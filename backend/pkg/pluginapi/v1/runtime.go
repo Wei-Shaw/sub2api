@@ -16,6 +16,9 @@ const (
 	UIBridgeVersion = 1
 	// TransportPluginName 是 go-plugin 中注册的唯一能力名称。
 	TransportPluginName = "oauth_transport"
+	// WebPluginName is the capability exposed by plugins which serve a
+	// same-origin web application through the host.
+	WebPluginName = "web_application"
 )
 
 // HandshakeConfig 防止普通可执行文件被误当成 Sub2API 插件启动。
@@ -31,6 +34,23 @@ type GRPCPlugin struct {
 	Impl TransportPluginServer
 }
 
+// WebGRPCPlugin registers the WebPlugin bridge alongside the legacy transport
+// bridge. It intentionally uses a generic Struct envelope, which keeps the
+// Web API independently versionable without regenerating the transport proto.
+type WebGRPCPlugin struct {
+	hcplugin.NetRPCUnsupportedPlugin
+	Impl WebPluginServer
+}
+
+func (p *WebGRPCPlugin) GRPCServer(_ *hcplugin.GRPCBroker, server *grpc.Server) error {
+	RegisterWebPluginServer(server, p.Impl)
+	return nil
+}
+
+func (p *WebGRPCPlugin) GRPCClient(_ context.Context, _ *hcplugin.GRPCBroker, conn *grpc.ClientConn) (any, error) {
+	return NewWebPluginClient(conn), nil
+}
+
 func (p *GRPCPlugin) GRPCServer(_ *hcplugin.GRPCBroker, server *grpc.Server) error {
 	RegisterTransportPluginServer(server, p.Impl)
 	return nil
@@ -44,6 +64,7 @@ func (p *GRPCPlugin) GRPCClient(_ context.Context, _ *hcplugin.GRPCBroker, conn 
 func ClientPluginMap() map[string]hcplugin.Plugin {
 	return map[string]hcplugin.Plugin{
 		TransportPluginName: &GRPCPlugin{},
+		WebPluginName:       &WebGRPCPlugin{},
 	}
 }
 
@@ -53,6 +74,17 @@ func Serve(impl TransportPluginServer) {
 		HandshakeConfig: HandshakeConfig,
 		Plugins: map[string]hcplugin.Plugin{
 			TransportPluginName: &GRPCPlugin{Impl: impl},
+		},
+		GRPCServer: hcplugin.DefaultGRPCServer,
+	})
+}
+
+// ServeWeb starts a plugin process implementing the WebPlugin bridge.
+func ServeWeb(impl WebPluginServer) {
+	hcplugin.Serve(&hcplugin.ServeConfig{
+		HandshakeConfig: HandshakeConfig,
+		Plugins: map[string]hcplugin.Plugin{
+			WebPluginName: &WebGRPCPlugin{Impl: impl},
 		},
 		GRPCServer: hcplugin.DefaultGRPCServer,
 	})
