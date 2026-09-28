@@ -1332,8 +1332,7 @@ function generateRoutedCodexFiles(
     minimax: 'MiniMax',
     opencode_go: 'OpenCode',
     typesafe: 'TypeSafe / Jev',
-    command_code: 'Command Code',
-    cline: 'Cline',
+    muse: 'Meta Muse',
     composite: 'Composite'
   }
   const label = labels[platform]
