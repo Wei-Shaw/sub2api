@@ -52,6 +52,8 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 
+	accounts = s.filterMuseAccounts(ctx, accounts)
+
 	diag := ModelAvailabilityDiagnosis{}
 	var earliestRecovery time.Duration
 	// A supporting account with no persisted cooldown is waiting on a runtime
