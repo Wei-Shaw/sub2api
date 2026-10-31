@@ -1320,6 +1320,7 @@ function generateRoutedCodexFiles(
     zhipu: 'glm-4.7',
     deepseek: 'deepseek-v4-pro',
     minimax: 'MiniMax-M3',
+    byteplus: 'dola-seed-2-1-turbo-260628',
     opencode_go: 'glm-5.3',
     ollama_cloud: 'gpt-oss:120b',
     composite: 'gpt-6.1-sol'
@@ -1336,6 +1337,7 @@ function generateRoutedCodexFiles(
     zhipu: 'Zhipu',
     deepseek: 'DeepSeek',
     minimax: 'MiniMax',
+    byteplus: 'BytePlus',
     opencode_go: 'OpenCode',
     typesafe: 'TypeSafe / Jev',
     command_code: 'Command Code',
