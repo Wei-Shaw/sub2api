@@ -940,7 +940,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		input.BillingModelSource,
 		result.UpstreamResponseModel,
 		result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.AudioUsage != nil || result.SearchCount > 0 || result.CacheStorageTokenHours > 0,
+		result.ImageCount > 0 || result.AudioUsage != nil || result.SearchCount > 0 ||
+			result.Usage.ServerToolUseCalls > 0 || result.CacheStorageTokenHours > 0,
 	); responseModel != "" && !strings.EqualFold(responseModel, strings.TrimSpace(billingModel)) {
 		if identified, responseChannelPriced := s.hasIdentifiedResponseModelPricing(ctx, responseModel, apiKey); identified &&
 			(!accountServesHostedModels(account) || !strings.Contains(strings.ToLower(responseModel), "claude") || responseChannelPriced) {
@@ -1219,7 +1220,10 @@ func (s *GatewayService) calculateRecordUsageCost(
 			applyUpstreamPriceFactor(tokenCost, result)
 		}
 	}
-	searchCount := result.SearchCount
+	// DeepSeek server_tool_use（tool_search/tool_fetch/tool_image_search，各
+	// ¥5/千次）与 Grok 原生 web_search 共用同一按次计费通道，次数直接合计；
+	// Gemini grounding 仅在两者都没有时按其已配置的独立价回退。
+	searchCount := result.SearchCount + result.Usage.ServerToolUseCalls
 	var price *float64
 	if searchCount > 0 {
 		price = groupSearchPricePer1kFromAPIKey(apiKey)
