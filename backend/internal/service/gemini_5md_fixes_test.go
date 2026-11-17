@@ -78,6 +78,14 @@ func (c *geminiResponsesStateMemoryCache) SetReasoningContent(context.Context, s
 func (c *geminiResponsesStateMemoryCache) GetReasoningContent(context.Context, string) (string, error) {
 	return "", ErrReasoningContentNotFound
 }
+func (c *geminiResponsesStateMemoryCache) SetAnthropicFileOwner(context.Context, string, int64, int64, string, time.Duration) error {
+	return nil
+}
+
+func (c *geminiResponsesStateMemoryCache) GetAnthropicFileOwner(context.Context, string) (int64, int64, string, bool, error) {
+	return 0, 0, "", false, nil
+}
+
 func (c *geminiResponsesStateMemoryCache) SetGeminiResponsesState(ctx context.Context, responseID string, payload []byte, _ time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
