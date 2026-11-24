@@ -463,6 +463,32 @@ describe('OpenAIQuotaResetCell — 外审 F6:影子禁用重置', () => {
 
 describe('OpenAIQuotaResetCell 自动用卡运行态', () => {
   it.each([
+    ['OPENAI_AUTO_RESET_NOTHING_TO_RESET', 'admin.accounts.autoResetCredit.nothingToReset'],
+    ['OPENAI_AUTO_RESET_UNCONFIRMED', 'admin.accounts.autoResetCredit.unconfirmed'],
+    ['RESET_FAILED', 'RESET_FAILED'],
+  ])('展示自动用卡结果并保留原始错误码：%s', (code, message) => {
+    const account = makeAccount({ extra: {
+      auto_reset_credit_enabled: true,
+      codex_auto_reset_credit_state: { status: 'failed', trigger_window: 'expiry', error_code: code }
+    } })
+    const wrapper = mount(OpenAIQuotaResetCell, { props: { account } })
+    const state = wrapper.get('[data-testid="auto-reset-credit-state"]')
+    expect(state.get(`[title="${code}"]`).text()).toBe(message)
+    expect(state.text()).not.toContain('autoStatus.success')
+    wrapper.unmount()
+  })
+
+  it('到期触发显示本地化原因', () => {
+    const account = makeAccount({ extra: {
+      auto_reset_credit_enabled: true,
+      codex_auto_reset_credit_state: { status: 'success', trigger_window: 'expiry', available_count: 0 }
+    } })
+    const wrapper = mount(OpenAIQuotaResetCell, { props: { account } })
+    expect(wrapper.get('[data-testid="auto-reset-credit-state"]').text()).toContain('admin.accounts.autoResetCredit.expiryTrigger')
+    wrapper.unmount()
+  })
+
+  it.each([
     ['checking', 'checking'],
     ['available', 'available'],
     ['resetting', 'resetting'],

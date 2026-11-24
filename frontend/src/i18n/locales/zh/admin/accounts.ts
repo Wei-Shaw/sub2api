@@ -1248,14 +1248,30 @@ export default {
 	  },
       autoResetCredit: {
 	    title: '自动使用重置卡',
-	    hint: '仅在实际用量达到阈值时使用最早到期的可用卡；默认关闭。无卡或失败时账号保持暂停。',
+	    hint: '任一已勾选的条件满足时，尝试使用最早到期的可用卡。默认关闭。',
 	    condition5h: '5h 触发',
 	    condition7d: '7d 触发',
-	    conditionRequired: '请至少选择一个自动用卡触发条件。',
+	    conditionRequired: '请至少勾选一个触发条件，或关闭「自动使用重置卡」总开关。',
 	    threshold5h: '5h 自动用卡阈值(%)',
 	    threshold7d: '7d 自动用卡阈值(%)',
 	    thresholdHint: '勾选的窗口独立判断，任一达到自身阈值即触发。可填写 0.1–100，默认均为 100。',
-	    thresholdInvalid: '自动使用重置卡阈值必须在 0.1% 到 100% 之间。'
+	    thresholdInvalid: '自动使用重置卡阈值必须在 0.1% 到 100% 之间。',
+	    enableExpiry: '重置卡到期前使用',
+	    expiryLeadTime: '提前时间',
+	    expiryUnit: '单位',
+	    minutes: '分钟',
+	    hours: '小时',
+	    days: '天',
+	    expiryHint: '进入到期前的指定时间范围后，即使用量为 0 也会尝试用卡。服务运行时每分钟检查，不保证精确时刻执行。请输入整数，范围为 1 分钟至 365 天；此条件默认关闭。',
+	    expiryInvalid: '到期提前量须为正整数，范围为 1 分钟至 365 天。',
+	    expiryPreviewAt: '预计到期触发时间：',
+	    expiryPreviewDue: '已进入到期触发范围，保存后将在下次检查时尝试使用。',
+	    expiryPreviewExpiresAt: '重置卡到期：',
+	    expiryPreviewUnavailable: '暂无完整的可用重置卡到期信息，请先在账号列表查询额度后重新打开。',
+	    expiryPreviewHint: '按本地时区 {timezone} 预览，仅表示到期条件；5h/7d 用量条件可能更早触发。',
+	    expiryTrigger: '即将到期',
+	    nothingToReset: '当前没有需要重置的额度窗口。',
+	    unconfirmed: '未确认重置结果，请查询当前额度。'
 	  },
       // Quota control (Anthropic OAuth/SetupToken only)
       quotaControl: {
