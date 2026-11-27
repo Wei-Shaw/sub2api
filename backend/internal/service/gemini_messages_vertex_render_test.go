@@ -115,7 +115,7 @@ func TestGeminiCompatForward_VertexStreamRendersSignaturesAndCacheUsage(t *testi
 
 				signatures := claudeTestDeltas(events, "signature_delta")
 				require.Len(t, signatures, 1)
-				require.Equal(t, "SIG_TAIL", signatures[0].Get("signature").String())
+				require.Equal(t, geminiVertexThinkingSignatureMarker+"SIG_TAIL", signatures[0].Get("signature").String())
 			},
 		},
 		{
@@ -130,7 +130,7 @@ func TestGeminiCompatForward_VertexStreamRendersSignaturesAndCacheUsage(t *testi
 			check: func(t *testing.T, events []gjson.Result) {
 				signatures := claudeTestDeltas(events, "signature_delta")
 				require.Len(t, signatures, 1)
-				require.Equal(t, "SIG_THOUGHT", signatures[0].Get("signature").String())
+				require.Equal(t, geminiVertexThinkingSignatureMarker+"SIG_THOUGHT", signatures[0].Get("signature").String())
 
 				var text strings.Builder
 				for _, delta := range claudeTestDeltas(events, "text_delta") {
@@ -224,7 +224,7 @@ func TestGeminiCompatForward_VertexNonStreamRendersThinkingSignatureAndEmptyInpu
 	thinking := content[0].(map[string]any)
 	require.Equal(t, "thinking", thinking["type"])
 	require.Equal(t, "Planning.", thinking["thinking"])
-	require.Equal(t, "SIG_THOUGHT", thinking["signature"])
+	require.Equal(t, geminiVertexThinkingSignatureMarker+"SIG_THOUGHT", thinking["signature"])
 
 	toolUse := content[1].(map[string]any)
 	require.Equal(t, "tool_use", toolUse["type"])

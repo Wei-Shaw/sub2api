@@ -58,8 +58,19 @@ func claudeStopReason(finishReason string, usedTool bool) string {
 	}
 }
 
+// ResponseTransformOptions 调整 Gemini→Claude 非流式转换的输出；零值不改变输出。
+type ResponseTransformOptions struct {
+	// ThinkingSignaturePrefix 加在 thinking 块签名前；tool_use 的签名不加。
+	ThinkingSignaturePrefix string
+}
+
 // TransformGeminiToClaude 将 Gemini 响应转换为 Claude 格式（非流式）
 func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *ClaudeUsage, error) {
+	return TransformGeminiToClaudeWithOptions(geminiResp, originalModel, ResponseTransformOptions{})
+}
+
+// TransformGeminiToClaudeWithOptions 同 TransformGeminiToClaude，按 opts 调整输出。
+func TransformGeminiToClaudeWithOptions(geminiResp []byte, originalModel string, opts ResponseTransformOptions) ([]byte, *ClaudeUsage, error) {
 	// 解包 v1internal 响应
 	var v1Resp V1InternalResponse
 	if err := json.Unmarshal(geminiResp, &v1Resp); err != nil {
@@ -91,6 +102,13 @@ func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *
 			return nil, nil, ErrMalformedFunctionCall
 		case invalidOutputFinishReasons[finishReason]:
 			return nil, nil, fmt.Errorf("%w: %s", ErrInvalidOutputWithoutContent, finishReason)
+		}
+	}
+	if opts.ThinkingSignaturePrefix != "" {
+		for i := range claudeResp.Content {
+			if block := &claudeResp.Content[i]; block.Type == "thinking" && block.Signature != "" {
+				block.Signature = opts.ThinkingSignaturePrefix + block.Signature
+			}
 		}
 	}
 

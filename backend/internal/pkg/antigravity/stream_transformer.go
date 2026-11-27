@@ -34,6 +34,8 @@ type StreamingProcessor struct {
 	webSearchQueries  []string
 	groundingChunks   []GeminiGroundingChunk
 	usageMapHook      UsageMapHook
+	// thinkingSignaturePrefix 加在 thinking 块签名前；tool_use 的签名不加。
+	thinkingSignaturePrefix string
 
 	// 累计 usage
 	inputTokens       int
@@ -55,6 +57,12 @@ func NewStreamingProcessor(originalModel string) *StreamingProcessor {
 		blockType:     BlockTypeNone,
 		originalModel: originalModel,
 	}
+}
+
+// SetThinkingSignaturePrefix sets a prefix for the signatures of thinking blocks.
+// tool_use signatures are not changed. An empty prefix keeps the output unchanged.
+func (p *StreamingProcessor) SetThinkingSignaturePrefix(prefix string) {
+	p.thinkingSignaturePrefix = prefix
 }
 
 // SetUsageMapHook sets an optional hook that modifies usage maps before they are emitted.
@@ -464,7 +472,7 @@ func (p *StreamingProcessor) endBlock() []byte {
 	// Thinking 块结束时发送暂存的签名
 	if p.blockType == BlockTypeThinking && p.pendingSignature != "" {
 		_, _ = result.Write(p.emitDelta("signature_delta", map[string]any{
-			"signature": p.pendingSignature,
+			"signature": p.thinkingSignaturePrefix + p.pendingSignature,
 		}))
 		p.pendingSignature = ""
 	}
@@ -513,7 +521,7 @@ func (p *StreamingProcessor) emitEmptyThinkingWithSignature(signature string) []
 		"thinking": "",
 	}))
 	_, _ = result.Write(p.emitDelta("signature_delta", map[string]any{
-		"signature": signature,
+		"signature": p.thinkingSignaturePrefix + signature,
 	}))
 	_, _ = result.Write(p.endBlock())
 

@@ -57,6 +57,11 @@ const (
 // Ref: https://ai.google.dev/gemini-api/docs/thought-signatures
 const geminiDummyThoughtSignature = "skip_thought_signature_validator"
 
+// geminiVertexThinkingSignatureMarker 标记 Vertex 账号回给客户端的 thinking 块签名。
+// 请求历史里只有带这个标记的思考签名会回传给 Vertex：会话中途从 Claude 切过来时，
+// 历史里的思考签名来自 Anthropic，发给 Vertex 只会换来签名校验失败。
+const geminiVertexThinkingSignatureMarker = "vertex-thought-v1:"
+
 type GeminiMessagesCompatService struct {
 	accountRepo               AccountRepository
 	groupRepo                 GroupRepository
@@ -553,7 +558,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		mappedModel = account.GetMappedModel(req.Model)
 	}
 
-	geminiReq, err := convertClaudeMessagesToGeminiGenerateContent(body, mappedModel)
+	// Vertex 账号的响应由 antigravity 处理器渲染：思考内容、thoughtSignature 与缓存用量都会回传给客户端，
+	// 非流式响应同样带思考内容；回给客户端的思考签名带 geminiVertexThinkingSignatureMarker。
+	renderWithAntigravity := account.IsVertexServiceAccount()
+	geminiReq, err := convertClaudeMessagesToGeminiRequest(body, mappedModel, renderWithAntigravity)
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -561,9 +569,6 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", ImageGenerationPermissionMessage())
 	}
 	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
-	// Vertex 账号的响应由 antigravity 处理器渲染：思考内容、thoughtSignature 与缓存用量都会回传给客户端，
-	// 非流式响应同样带思考内容。
-	renderWithAntigravity := account.IsVertexServiceAccount()
 	includeThoughts := (req.Stream || renderWithAntigravity) && claudeRequestEnablesThinking(body)
 	geminiReq = applyGeminiCompatThinkingConfig(geminiReq, body, mappedModel, includeThoughts)
 	originalClaudeBody := body
@@ -800,7 +805,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					stageName = "thinking+tools"
 					signatureRetryStage = 2
 				}
-				retryGeminiReq, txErr := convertClaudeMessagesToGeminiGenerateContent(strippedClaudeBody, mappedModel)
+				retryGeminiReq, txErr := convertClaudeMessagesToGeminiRequest(strippedClaudeBody, mappedModel, renderWithAntigravity)
 				if txErr == nil {
 					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: detected signature-related 400, retrying with downgraded Claude blocks (%s)", account.ID, stageName)
 					// 降级只改写历史块，思考参数沿用客户端原始请求。
@@ -2176,7 +2181,8 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	observeGeminiImageOutputs(c, unwrappedBody)
 
 	if renderWithAntigravity {
-		claudeResp, _, err := antigravity.TransformGeminiToClaude(unwrappedBody, originalModel)
+		claudeResp, _, err := antigravity.TransformGeminiToClaudeWithOptions(unwrappedBody, originalModel,
+			antigravity.ResponseTransformOptions{ThinkingSignaturePrefix: geminiVertexThinkingSignatureMarker})
 		if err != nil {
 			return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
 		}
@@ -2231,7 +2237,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 	}
 
-	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine)
+	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexThinkingSignatureMarker)
 	if err != nil {
 		return nil, err
 	}
@@ -3550,6 +3556,12 @@ func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {
 }
 
 func convertClaudeMessagesToGeminiGenerateContent(body []byte, model string) ([]byte, error) {
+	return convertClaudeMessagesToGeminiRequest(body, model, false)
+}
+
+// convertClaudeMessagesToGeminiRequest 同 convertClaudeMessagesToGeminiGenerateContent；
+// markedThinkingSignatures 见 convertClaudeMessagesToGeminiContents。
+func convertClaudeMessagesToGeminiRequest(body []byte, model string, markedThinkingSignatures bool) ([]byte, error) {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -3558,7 +3570,7 @@ func convertClaudeMessagesToGeminiGenerateContent(body []byte, model string) ([]
 	toolUseIDToName := make(map[string]string)
 
 	systemText := extractClaudeSystemText(req["system"])
-	contents, err := convertClaudeMessagesToGeminiContents(req["messages"], toolUseIDToName, gemini.SupportsMultimodalFunctionResponses(model))
+	contents, err := convertClaudeMessagesToGeminiContents(req["messages"], toolUseIDToName, gemini.SupportsMultimodalFunctionResponses(model), markedThinkingSignatures)
 	if err != nil {
 		return nil, err
 	}
@@ -3638,7 +3650,9 @@ func extractClaudeSystemText(system any) string {
 	}
 }
 
-func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[string]string, multimodalToolResults bool) ([]any, error) {
+// convertClaudeMessagesToGeminiContents 转换 Claude 历史。markedThinkingSignatures 为 true 时，思考块签名只有带
+// geminiVertexThinkingSignatureMarker 的才回传（去掉标记），tool_use 的签名不受影响。
+func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[string]string, multimodalToolResults bool, markedThinkingSignatures bool) ([]any, error) {
 	arr, ok := messages.([]any)
 	if !ok {
 		return nil, errors.New("messages must be an array")
@@ -3685,8 +3699,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 				// 历史思考块不回传给 Gemini：Gemini 的思考连续性由 thoughtSignature 承载。
 				if bt, _ := bm["type"].(string); bt == "thinking" || bt == "redacted_thinking" {
 					droppedThinking = true
-					if sig, _ := bm["signature"].(string); isRealGeminiThoughtSignature(sig) {
-						sig = strings.TrimSpace(sig)
+					if sig, ok := historyThinkingSignature(bm, markedThinkingSignatures); ok {
 						// 只带签名的空思考块是 antigravity 为它前面的文本 part 补发的签名。
 						if thinking, _ := bm["thinking"].(string); strings.TrimSpace(thinking) == "" && attachSignatureToTrailingText(parts, sig, carriedIndex) {
 							continue
@@ -3860,6 +3873,21 @@ func extractClaudeContentText(v any) string {
 		b, _ := json.Marshal(t)
 		return string(b)
 	}
+}
+
+// historyThinkingSignature 返回历史思考块上能回传给 Gemini 的签名。marked 为 true 时只认带
+// geminiVertexThinkingSignatureMarker 的签名，并去掉标记。
+func historyThinkingSignature(block map[string]any, marked bool) (string, bool) {
+	signature, _ := block["signature"].(string)
+	signature = strings.TrimSpace(signature)
+	if marked {
+		unmarked, found := strings.CutPrefix(signature, geminiVertexThinkingSignatureMarker)
+		if !found {
+			return "", false
+		}
+		signature = strings.TrimSpace(unmarked)
+	}
+	return signature, isRealGeminiThoughtSignature(signature)
 }
 
 // isRealGeminiThoughtSignature 判断历史块上的签名能否回传：空串与占位签名不算。
