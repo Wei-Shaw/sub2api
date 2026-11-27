@@ -13,6 +13,51 @@ import (
 
 var ErrMalformedFunctionCall = errors.New("upstream returned MALFORMED_FUNCTION_CALL")
 
+// ErrInvalidOutputWithoutContent 表示上游以模型产出无效的结束原因结束，且没有 text 或 tool_use 内容，客户端应重试。
+var ErrInvalidOutputWithoutContent = errors.New("upstream finished with an invalid-output reason and no content")
+
+// refusalFinishReasons 是内容被过滤的结束原因，对应 Claude 的 refusal。
+var refusalFinishReasons = map[string]bool{
+	"SAFETY":             true,
+	"PROHIBITED_CONTENT": true,
+	"SPII":               true,
+	"BLOCKLIST":          true,
+	"IMAGE_SAFETY":       true,
+	"RECITATION":         true,
+}
+
+// invalidOutputFinishReasons 是模型产出的调用或响应无效的结束原因。
+var invalidOutputFinishReasons = map[string]bool{
+	"MALFORMED_FUNCTION_CALL": true,
+	"UNEXPECTED_TOOL_CALL":    true,
+	"TOO_MANY_TOOL_CALLS":     true,
+	"MALFORMED_RESPONSE":      true,
+}
+
+// hasVisibleContent 判断响应里是否有 text 或 tool_use 块（思考块不算）。
+func hasVisibleContent(blocks []ClaudeContentItem) bool {
+	for _, block := range blocks {
+		if block.Type == "text" || block.Type == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeStopReason 把 Gemini finishReason 映射为 Claude stop_reason。
+func claudeStopReason(finishReason string, usedTool bool) string {
+	switch {
+	case refusalFinishReasons[finishReason]:
+		return "refusal"
+	case usedTool:
+		return "tool_use"
+	case finishReason == "MAX_TOKENS":
+		return "max_tokens"
+	default:
+		return "end_turn"
+	}
+}
+
 // TransformGeminiToClaude 将 Gemini 响应转换为 Claude 格式（非流式）
 func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *ClaudeUsage, error) {
 	// 解包 v1internal 响应
@@ -37,13 +82,17 @@ func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *
 		v1Resp.ModelVersion = directResp.ModelVersion
 	}
 
-	if len(v1Resp.Response.Candidates) > 0 && v1Resp.Response.Candidates[0].FinishReason == "MALFORMED_FUNCTION_CALL" {
-		return nil, nil, ErrMalformedFunctionCall
-	}
-
 	// 使用处理器转换
 	processor := NewNonStreamingProcessor()
 	claudeResp := processor.Process(&v1Resp.Response, v1Resp.ResponseID, originalModel)
+	if len(v1Resp.Response.Candidates) > 0 && !hasVisibleContent(claudeResp.Content) {
+		switch finishReason := v1Resp.Response.Candidates[0].FinishReason; {
+		case finishReason == "MALFORMED_FUNCTION_CALL":
+			return nil, nil, ErrMalformedFunctionCall
+		case invalidOutputFinishReasons[finishReason]:
+			return nil, nil, fmt.Errorf("%w: %s", ErrInvalidOutputWithoutContent, finishReason)
+		}
+	}
 
 	// 序列化
 	respBytes, err := json.Marshal(claudeResp)
@@ -283,11 +332,9 @@ func (p *NonStreamingProcessor) buildResponse(geminiResp *GeminiResponse, respon
 		}
 	}
 
-	stopReason := "end_turn"
-	if p.hasToolCall {
-		stopReason = "tool_use"
-	} else if finishReason == "MAX_TOKENS" {
-		stopReason = "max_tokens"
+	stopReason := claudeStopReason(finishReason, p.hasToolCall)
+	if geminiResp.promptBlocked() {
+		stopReason = "refusal"
 	}
 
 	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
