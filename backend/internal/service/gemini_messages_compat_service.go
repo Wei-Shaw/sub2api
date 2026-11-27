@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
@@ -560,7 +561,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", ImageGenerationPermissionMessage())
 	}
 	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
-	includeThoughts := req.Stream && claudeRequestEnablesThinking(body)
+	// Vertex 账号的响应由 antigravity 处理器渲染：思考内容、thoughtSignature 与缓存用量都会回传给客户端，
+	// 非流式响应同样带思考内容。
+	renderWithAntigravity := account.IsVertexServiceAccount()
+	includeThoughts := (req.Stream || renderWithAntigravity) && claudeRequestEnablesThinking(body)
 	geminiReq = applyGeminiCompatThinkingConfig(geminiReq, body, mappedModel, includeThoughts)
 	originalClaudeBody := body
 
@@ -1024,7 +1028,12 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	clientDisconnect := false
 	streamFinished := false
 	if req.Stream {
-		streamRes, err := s.handleStreamingResponse(c, resp, startTime, originalModel)
+		var streamRes *geminiStreamResult
+		if renderWithAntigravity {
+			streamRes, err = s.handleStreamingResponseWithAntigravity(c, resp, startTime, originalModel)
+		} else {
+			streamRes, err = s.handleStreamingResponse(c, resp, startTime, originalModel)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1048,7 +1057,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				usage = usageObj
 			}
 		} else {
-			usage, err = s.handleNonStreamingResponse(c, resp, originalModel)
+			usage, err = s.handleNonStreamingResponse(c, resp, originalModel, renderWithAntigravity)
 			if err != nil {
 				return nil, err
 			}
@@ -2147,7 +2156,9 @@ type geminiStreamResult struct {
 	finished         bool // 断开前已收到上游 finishReason
 }
 
-func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel string) (*ClaudeUsage, error) {
+// handleNonStreamingResponse 转换非流式响应。renderWithAntigravity 为 true 时响应体由 antigravity 的非流式处理器渲染，
+// 计费用量仍取自上游 usageMetadata。
+func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel string, renderWithAntigravity bool) (*ClaudeUsage, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream response")
@@ -2164,6 +2175,19 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	observer.ObserveGemini(unwrappedBody)
 	observeGeminiImageOutputs(c, unwrappedBody)
 
+	if renderWithAntigravity {
+		claudeResp, _, err := antigravity.TransformGeminiToClaude(unwrappedBody, originalModel)
+		if err != nil {
+			return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
+		}
+		c.Data(http.StatusOK, "application/json", claudeResp)
+		usage := extractGeminiUsage(unwrappedBody)
+		if usage == nil {
+			usage = &ClaudeUsage{}
+		}
+		return usage, nil
+	}
+
 	var geminiResp map[string]any
 	if err := json.Unmarshal(unwrappedBody, &geminiResp); err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
@@ -2173,6 +2197,57 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	c.JSON(http.StatusOK, claudeResp)
 
 	return usage, nil
+}
+
+// handleStreamingResponseWithAntigravity 用 antigravity 的流式处理器把上游 SSE 渲染为 Claude SSE。
+// 计费所需的用量（含图片输出 token）、图片张数与结束标记，按 handleStreamingResponse 的口径逐行取自上游。
+func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+	var usage *ClaudeUsage
+	finished := false
+	observeLine := func(line string) {
+		payload := strings.TrimSpace(line)
+		if !strings.HasPrefix(payload, "data:") {
+			return
+		}
+		payload = strings.TrimSpace(strings.TrimPrefix(payload, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			return
+		}
+		unwrappedBytes, err := unwrapGeminiResponse([]byte(payload))
+		if err != nil {
+			return
+		}
+		observer := upstreamResponseModelObserverFromContext(c)
+		if observer == nil {
+			observer = beginUpstreamResponseModelObservation(c)
+		}
+		observer.ObserveGemini(unwrappedBytes)
+		observeGeminiImageOutputs(c, unwrappedBytes)
+		if u := extractGeminiUsage(unwrappedBytes); u != nil {
+			usage = u
+		}
+		if gjson.GetBytes(unwrappedBytes, "candidates.0.finishReason").String() != "" {
+			finished = true
+		}
+	}
+
+	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine)
+	if err != nil {
+		return nil, err
+	}
+	// 与 handleStreamingResponse 一致：客户端断开前没有可计费输出时按读取失败返回，不记零用量。
+	if streamRes.clientDisconnect && !usage.hasObservedTokens() && observedGeminiImageOutputs(c) == 0 {
+		return nil, fmt.Errorf("stream read error: %w", context.Canceled)
+	}
+	if usage == nil {
+		usage = &ClaudeUsage{}
+	}
+	return &geminiStreamResult{
+		usage:            usage,
+		firstTokenMs:     streamRes.firstTokenMs,
+		clientDisconnect: streamRes.clientDisconnect,
+		finished:         finished,
+	}, nil
 }
 
 func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
