@@ -3645,6 +3645,8 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 	}
 
 	out := make([]any, 0, len(arr))
+	// prevCallIDs 是最近一条 assistant 消息里 tool_use 的 id，按调用顺序。
+	var prevCallIDs []string
 	for _, m := range arr {
 		mm, ok := m.(map[string]any)
 		if !ok {
@@ -3659,6 +3661,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 
 		parts := make([]any, 0)
 		droppedThinking := false
+		var callIDs []string
 		switch content := mm["content"].(type) {
 		case string:
 			// 字符串形式的 content，保留所有内容（包括空白）
@@ -3667,6 +3670,12 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 			// 如果只有一个 block，不过滤空白（让上游 API 报错）
 			singleBlock := len(content) == 1
 			var toolImageParts []any
+			// pendingSignature 是历史思考块携带的真实 thoughtSignature，只交给紧随其后的那个 part；
+			// 该 part 自带签名时作废，并行的后续调用保留占位签名。carriedIndex 是收到它的文本 part。
+			var pendingSignature string
+			carriedIndex := -1
+			var resultPositions []int
+			var resultIDs []string
 
 			for _, block := range content {
 				bm, ok := block.(map[string]any)
@@ -3676,6 +3685,14 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 				// 历史思考块不回传给 Gemini：Gemini 的思考连续性由 thoughtSignature 承载。
 				if bt, _ := bm["type"].(string); bt == "thinking" || bt == "redacted_thinking" {
 					droppedThinking = true
+					if sig, _ := bm["signature"].(string); isRealGeminiThoughtSignature(sig) {
+						sig = strings.TrimSpace(sig)
+						// 只带签名的空思考块是 antigravity 为它前面的文本 part 补发的签名。
+						if thinking, _ := bm["thinking"].(string); strings.TrimSpace(thinking) == "" && attachSignatureToTrailingText(parts, sig, carriedIndex) {
+							continue
+						}
+						pendingSignature = sig
+					}
 					continue
 				}
 				bt, _ := bm["type"].(string)
@@ -3685,7 +3702,13 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 						// 单个 block 时保留所有内容（包括空白）
 						// 多个 blocks 时过滤掉空白
 						if singleBlock || strings.TrimSpace(text) != "" {
-							parts = append(parts, map[string]any{"text": text})
+							part := map[string]any{"text": text}
+							if pendingSignature != "" {
+								part["thoughtSignature"] = pendingSignature
+								pendingSignature = ""
+								carriedIndex = len(parts)
+							}
+							parts = append(parts, part)
 						}
 					}
 				case "tool_use":
@@ -3694,8 +3717,13 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					if strings.TrimSpace(id) != "" && strings.TrimSpace(name) != "" {
 						toolUseIDToName[id] = name
 					}
+					callIDs = append(callIDs, id)
 					signature, _ := bm["signature"].(string)
 					signature = strings.TrimSpace(signature)
+					if signature == "" {
+						signature = pendingSignature
+					}
+					pendingSignature = ""
 					if signature == "" {
 						signature = geminiDummyThoughtSignature
 					}
@@ -3713,19 +3741,25 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 						name = "tool"
 					}
 					text := extractClaudeContentText(bm["content"])
-					images := extractClaudeToolResultImageParts(bm["content"])
-					if text == "" && len(images) > 0 && !multimodalToolResults {
+					media := extractClaudeToolResultMediaParts(bm["content"])
+					if text == "" && len(media) > 0 && !multimodalToolResults {
 						text = "[image attached below]"
+					}
+					result := map[string]any{"content": text}
+					if isError, _ := bm["is_error"].(bool); isError {
+						result = map[string]any{"error": text}
 					}
 					response := map[string]any{
 						"name":     name,
-						"response": map[string]any{"content": text},
+						"response": result,
 					}
-					if multimodalToolResults && len(images) > 0 {
-						response["parts"] = images
+					if multimodalToolResults && len(media) > 0 {
+						response["parts"] = media
 					} else {
-						toolImageParts = append(toolImageParts, images...)
+						toolImageParts = append(toolImageParts, media...)
 					}
+					resultPositions = append(resultPositions, len(parts))
+					resultIDs = append(resultIDs, toolUseID)
 					parts = append(parts, map[string]any{"functionResponse": response})
 				case "image":
 					if src, ok := bm["source"].(map[string]any); ok {
@@ -3742,6 +3776,12 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							}
 						}
 					}
+				case "document":
+					if part := claudeDocumentToGeminiPart(bm); part != nil {
+						parts = append(parts, part)
+					} else if b, err := json.Marshal(bm); err == nil {
+						parts = append(parts, map[string]any{"text": string(b)})
+					}
 				default:
 					// best-effort: preserve unknown blocks as text
 					if b, err := json.Marshal(bm); err == nil {
@@ -3749,9 +3789,13 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					}
 				}
 			}
+			orderGeminiFunctionResponsesByCalls(parts, resultPositions, resultIDs, prevCallIDs)
 			parts = append(parts, toolImageParts...)
 		default:
 			// ignore
+		}
+		if gRole == "model" {
+			prevCallIDs = callIDs
 		}
 		// 只含思考块的消息去掉思考后为空，整条跳过（Gemini 拒收空 parts）。
 		if droppedThinking && len(parts) == 0 {
@@ -3818,7 +3862,90 @@ func extractClaudeContentText(v any) string {
 	}
 }
 
-func extractClaudeToolResultImageParts(v any) []any {
+// isRealGeminiThoughtSignature 判断历史块上的签名能否回传：空串与占位签名不算。
+func isRealGeminiThoughtSignature(signature string) bool {
+	signature = strings.TrimSpace(signature)
+	return signature != "" && signature != geminiDummyThoughtSignature
+}
+
+// attachSignatureToTrailingText 把签名挂到 parts 末尾的文本 part 上，成功时返回 true。该 part 已有签名时，
+// 只有签名是从前面思考块转来的（下标为 carriedIndex）才被覆盖：紧随文本的签名块才是这段文本自己的签名。
+func attachSignatureToTrailingText(parts []any, signature string, carriedIndex int) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	last, ok := parts[len(parts)-1].(map[string]any)
+	if !ok {
+		return false
+	}
+	if _, isText := last["text"]; !isText || (last["thoughtSignature"] != nil && carriedIndex != len(parts)-1) {
+		return false
+	}
+	last["thoughtSignature"] = signature
+	return true
+}
+
+// orderGeminiFunctionResponsesByCalls 把 user 消息里的 functionResponse 按上一条 model 消息的
+// functionCall 顺序重排（按 tool_use_id 匹配），未知 id 的结果排在其后；其它 part 位置不变。
+// 发往 Vertex v1 的 functionCall/functionResponse 不带 id，同名并行调用只能按位置对应。
+func orderGeminiFunctionResponsesByCalls(parts []any, positions []int, resultIDs []string, callIDs []string) {
+	if len(positions) < 2 || len(callIDs) == 0 {
+		return
+	}
+	callOrder := make(map[string]int, len(callIDs))
+	for i, id := range callIDs {
+		if _, seen := callOrder[id]; !seen && id != "" {
+			callOrder[id] = i
+		}
+	}
+	order := make([]int, len(positions))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		rankA, knownA := callOrder[resultIDs[order[a]]]
+		rankB, knownB := callOrder[resultIDs[order[b]]]
+		if knownA != knownB {
+			return knownA
+		}
+		return knownA && rankA < rankB
+	})
+	results := make([]any, len(positions))
+	for i, pos := range positions {
+		results[i] = parts[pos]
+	}
+	for i, pos := range positions {
+		parts[pos] = results[order[i]]
+	}
+}
+
+// claudeDocumentToGeminiPart 转换 document 块：base64 来源转为 inlineData，纯文本来源转为 text part；
+// 其它来源返回 nil。
+func claudeDocumentToGeminiPart(block map[string]any) map[string]any {
+	source, ok := block["source"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	data, _ := source["data"].(string)
+	switch sourceType, _ := source["type"].(string); sourceType {
+	case "base64":
+		mediaType, _ := source["media_type"].(string)
+		if mediaType == "" || data == "" {
+			return nil
+		}
+		return map[string]any{"inlineData": map[string]any{"mimeType": mediaType, "data": data}}
+	case "text":
+		if data == "" {
+			return nil
+		}
+		return map[string]any{"text": data}
+	default:
+		return nil
+	}
+}
+
+// extractClaudeToolResultMediaParts 取出 tool_result 里的图片与 base64 文档，按出现顺序。
+func extractClaudeToolResultMediaParts(v any) []any {
 	arr, ok := v.([]any)
 	if !ok {
 		return nil
@@ -3827,7 +3954,18 @@ func extractClaudeToolResultImageParts(v any) []any {
 	parts := make([]any, 0)
 	for _, part := range arr {
 		pm, ok := part.(map[string]any)
-		if !ok || pm["type"] != "image" {
+		if !ok {
+			continue
+		}
+		if pm["type"] == "document" {
+			if source, _ := pm["source"].(map[string]any); source["type"] == "base64" {
+				if documentPart := claudeDocumentToGeminiPart(pm); documentPart != nil {
+					parts = append(parts, documentPart)
+				}
+			}
+			continue
+		}
+		if pm["type"] != "image" {
 			continue
 		}
 		source, ok := pm["source"].(map[string]any)
