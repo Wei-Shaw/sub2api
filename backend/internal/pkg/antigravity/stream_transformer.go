@@ -36,6 +36,8 @@ type StreamingProcessor struct {
 	usageMapHook      UsageMapHook
 	// thinkingSignaturePrefix 加在 thinking 块签名前；tool_use 的签名不加。
 	thinkingSignaturePrefix string
+	// dropTextSignatures 见 ResponseTransformOptions.DropTextSignatures。
+	dropTextSignatures bool
 
 	// 累计 usage
 	inputTokens       int
@@ -63,6 +65,12 @@ func NewStreamingProcessor(originalModel string) *StreamingProcessor {
 // tool_use signatures are not changed. An empty prefix keeps the output unchanged.
 func (p *StreamingProcessor) SetThinkingSignaturePrefix(prefix string) {
 	p.thinkingSignaturePrefix = prefix
+}
+
+// SetDropTextSignatures drops the signatures of text parts, so no empty thinking
+// block is emitted to carry them. Thinking and tool_use signatures are kept.
+func (p *StreamingProcessor) SetDropTextSignatures(drop bool) {
+	p.dropTextSignatures = drop
 }
 
 // SetUsageMapHook sets an optional hook that modifies usage maps before they are emitted.
@@ -288,6 +296,9 @@ func (p *StreamingProcessor) processPart(part *GeminiPart) []byte {
 		if part.Thought {
 			_, _ = result.Write(p.processThinking(part.Text, signature))
 		} else {
+			if p.dropTextSignatures {
+				signature = ""
+			}
 			_, _ = result.Write(p.processText(part.Text, signature))
 		}
 	}

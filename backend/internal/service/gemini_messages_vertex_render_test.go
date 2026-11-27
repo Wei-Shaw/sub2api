@@ -86,7 +86,7 @@ func TestGeminiCompatForward_VertexStreamRendersSignaturesAndCacheUsage(t *testi
 		check          func(t *testing.T, events []gjson.Result)
 	}{
 		{
-			name: "signed function call, trailing signature, growing cache and thought usage",
+			name: "signed function call, trailing text-part signature dropped, growing cache and thought usage",
 			chunks: []string{
 				`{"candidates":[{"content":{"role":"model","parts":[{"text":"Planning.","thought":true}]}}],"usageMetadata":{"promptTokenCount":1000,"cachedContentTokenCount":600,"thoughtsTokenCount":5}}`,
 				`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"Read","args":{"file_path":"/tmp/a.txt"}},"thoughtSignature":"SIG_CALL"}]}}],"usageMetadata":{"promptTokenCount":1000,"cachedContentTokenCount":800,"candidatesTokenCount":10,"thoughtsTokenCount":12}}`,
@@ -113,9 +113,9 @@ func TestGeminiCompatForward_VertexStreamRendersSignaturesAndCacheUsage(t *testi
 				require.Len(t, args, 1)
 				require.JSONEq(t, `{"file_path":"/tmp/a.txt"}`, args[0].Get("partial_json").String())
 
-				signatures := claudeTestDeltas(events, "signature_delta")
-				require.Len(t, signatures, 1)
-				require.Equal(t, geminiVertexThinkingSignatureMarker+"SIG_TAIL", signatures[0].Get("signature").String())
+				require.Empty(t, claudeTestDeltas(events, "signature_delta"), "the trailing text-part signature does not reach the client")
+				starts := claudeTestEventsOfType(events, "content_block_start")
+				require.Equal(t, "tool_use", starts[len(starts)-1].Get("content_block.type").String())
 			},
 		},
 		{

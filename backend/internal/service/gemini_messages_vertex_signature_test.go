@@ -95,7 +95,7 @@ func TestGeminiCompatForward_VertexSendsOnlyItsOwnThinkingSignatures(t *testing.
 			{"type":"text","text":"Read it."},
 			{"type":"thinking","thinking":"","signature":"` + geminiVertexThinkingSignatureMarker + `GEM_TEXT"}]},
 		{"role":"user","content":"next"}]}`
-	upstream := geminiTestSSE(`{"candidates":[{"content":{"role":"model","parts":[{"text":"Done.","thoughtSignature":"GEM_NEXT"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":2}}`)
+	upstream := geminiTestSSE(`{"candidates":[{"content":{"role":"model","parts":[{"text":"Next.","thought":true,"thoughtSignature":"GEM_NEXT"},{"text":"Done.","thoughtSignature":"GEM_DONE"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":2}}`)
 	svc, httpStub, c, rec := newGeminiVertexMessagesTestForward(t, upstream)
 
 	_, err := svc.Forward(context.Background(), c, geminiVertexAPIKeyTestAccount(""), []byte(reqBody))
@@ -112,6 +112,7 @@ func TestGeminiCompatForward_VertexSendsOnlyItsOwnThinkingSignatures(t *testing.
 	signatures := claudeTestDeltas(claudeTestSSEEvents(t, rec.Body.String()), "signature_delta")
 	require.Len(t, signatures, 1)
 	require.Equal(t, geminiVertexThinkingSignatureMarker+"GEM_NEXT", signatures[0].Get("signature").String())
+	require.NotContains(t, rec.Body.String(), "GEM_DONE", "a text-part signature does not reach the client")
 }
 
 func TestAntigravityClaudeStreamKeepsRawThinkingSignatures(t *testing.T) {

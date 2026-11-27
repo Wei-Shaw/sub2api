@@ -62,6 +62,14 @@ const geminiDummyThoughtSignature = "skip_thought_signature_validator"
 // 历史里的思考签名来自 Anthropic，发给 Vertex 只会换来签名校验失败。
 const geminiVertexThinkingSignatureMarker = "vertex-thought-v1:"
 
+// geminiVertexResponseOptions 是 Vertex 账号 /v1/messages 响应（流式与非流式）的渲染选项。
+// text part 的签名不回给客户端：只为承载它而输出的空 thinking 块排在文本之后时，
+// Claude Code 把最后一个块当作结果，得到空结果。Vertex 只强制校验 functionCall part 的签名。
+var geminiVertexResponseOptions = antigravity.ResponseTransformOptions{
+	ThinkingSignaturePrefix: geminiVertexThinkingSignatureMarker,
+	DropTextSignatures:      true,
+}
+
 type GeminiMessagesCompatService struct {
 	accountRepo               AccountRepository
 	groupRepo                 GroupRepository
@@ -2181,8 +2189,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	observeGeminiImageOutputs(c, unwrappedBody)
 
 	if renderWithAntigravity {
-		claudeResp, _, err := antigravity.TransformGeminiToClaudeWithOptions(unwrappedBody, originalModel,
-			antigravity.ResponseTransformOptions{ThinkingSignaturePrefix: geminiVertexThinkingSignatureMarker})
+		claudeResp, _, err := antigravity.TransformGeminiToClaudeWithOptions(unwrappedBody, originalModel, geminiVertexResponseOptions)
 		if err != nil {
 			return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
 		}
@@ -2237,7 +2244,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 	}
 
-	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexThinkingSignatureMarker)
+	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions)
 	if err != nil {
 		return nil, err
 	}

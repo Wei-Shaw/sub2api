@@ -62,6 +62,10 @@ func claudeStopReason(finishReason string, usedTool bool) string {
 type ResponseTransformOptions struct {
 	// ThinkingSignaturePrefix 加在 thinking 块签名前；tool_use 的签名不加。
 	ThinkingSignaturePrefix string
+	// DropTextSignatures 丢弃 text part 上的签名，不再输出只为承载它的空 thinking 块。
+	// Vertex 只强制校验 functionCall part 的签名，见
+	// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
+	DropTextSignatures bool
 }
 
 // TransformGeminiToClaude 将 Gemini 响应转换为 Claude 格式（非流式）
@@ -95,6 +99,7 @@ func TransformGeminiToClaudeWithOptions(geminiResp []byte, originalModel string,
 
 	// 使用处理器转换
 	processor := NewNonStreamingProcessor()
+	processor.dropTextSignatures = opts.DropTextSignatures
 	claudeResp := processor.Process(&v1Resp.Response, v1Resp.ResponseID, originalModel)
 	if len(v1Resp.Response.Candidates) > 0 && !hasVisibleContent(claudeResp.Content) {
 		switch finishReason := v1Resp.Response.Candidates[0].FinishReason; {
@@ -129,6 +134,8 @@ type NonStreamingProcessor struct {
 	thinkingSignature string
 	trailingSignature string
 	hasToolCall       bool
+	// dropTextSignatures 见 ResponseTransformOptions.DropTextSignatures。
+	dropTextSignatures bool
 }
 
 // NewNonStreamingProcessor 创建非流式响应处理器
@@ -245,6 +252,9 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 				p.thinkingSignature = signature
 			}
 		} else {
+			if p.dropTextSignatures {
+				signature = ""
+			}
 			// 普通 Text
 			if part.Text == "" {
 				// 空 text 带签名 - 暂存
