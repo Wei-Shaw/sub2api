@@ -2063,6 +2063,19 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
 		updated = rewritten
 	}
+	// A shared OAuth account can return a safety-review explanation that
+	// belongs to another downstream user's session. Keep the stable status,
+	// code and message, but never forward the review body.
+	for _, path := range []string{"response.error.misalignment", "error.misalignment"} {
+		if !gjson.GetBytes(updated, path).Exists() {
+			continue
+		}
+		next, err := sjson.DeleteBytes(updated, path)
+		if err != nil {
+			return payload, false
+		}
+		updated = next
+	}
 	if !isFailedEvent {
 		return updated, !bytes.Equal(updated, payload)
 	}
