@@ -1268,6 +1268,15 @@ export interface GrokModelDiagnostics {
   mappings: GrokModelDiagnosticItem[]
 }
 
+export type FingerprintProbePolicy = 'normal' | 'disable' | 'lowest_priority'
+
+export interface FingerprintProbeConfig {
+  enabled: boolean
+  model: string
+  interval_minutes: number
+  policy: FingerprintProbePolicy
+}
+
 export interface Account {
   id: number
   name: string
@@ -1290,6 +1299,13 @@ export interface Account {
     upstream_billing_group_sync_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
+    openai_fingerprint_probe_config?: FingerprintProbeConfig
+    openai_fingerprint_probe_state?: {
+      degraded: boolean
+      requested_model: string
+      detected_model: string
+      tested_at: string
+    }
     codex_reset_credit_snapshot?: {
       available_count?: number
       credits?: { expires_at?: string }[]

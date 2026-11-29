@@ -310,6 +310,24 @@ export async function testAccount(id: number): Promise<{
   return data
 }
 
+export interface AccountFingerprintChallenges {
+  prompts: string[]
+  challenge_token: string
+}
+
+export async function getFingerprintChallenges(signal: AbortSignal): Promise<AccountFingerprintChallenges> {
+  const { data } = await apiClient.get<AccountFingerprintChallenges>(
+    '/admin/accounts/test-fingerprint-challenges',
+    { signal }
+  )
+  return data
+}
+
+export async function getFingerprintModels(): Promise<string[]> {
+  const { data } = await apiClient.get<string[]>('/admin/accounts/fingerprint-models')
+  return data
+}
+
 /**
  * Refresh account credentials
  * @param id - Account ID
@@ -1165,6 +1183,8 @@ export const accountsAPI = {
   delete: deleteAccount,
   toggleStatus,
   testAccount,
+  getFingerprintChallenges,
+  getFingerprintModels,
   refreshCredentials,
   applyOAuthCredentials,
   getStats,

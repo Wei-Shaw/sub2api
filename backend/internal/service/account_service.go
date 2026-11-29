@@ -142,6 +142,7 @@ type AccountBillingSettingsUpdate struct {
 	ProbeEnabled, RateSyncEnabled, GroupSyncEnabled *bool
 	RateMultiplier                                  *float64
 	SetName, SetNotes                               bool
+	FingerprintProbeConfig                          *AccountFingerprintProbeConfig
 }
 
 type AccountBillingSettingsRepository interface {

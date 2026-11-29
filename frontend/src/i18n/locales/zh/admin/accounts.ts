@@ -775,6 +775,22 @@ export default {
         sub2apiNote: '对应对方用量明细的请求ID列',
         official: '{platform} 官方 API'
       },
+      fingerprintProbe: {
+        title: '降智探测',
+        enabled: '开启降智探测',
+        model: '探测模型',
+        intervalMinutes: '探测周期（分钟）',
+        policy: '降智后策略',
+        policies: {
+          normal: '正常调度',
+          disable: '降智商后自动禁用',
+          lowest_priority: '降智商后最低优先级'
+        },
+        modelRequired: '请输入探测模型',
+        intervalInvalid: '请输入 1 到 525600 之间的整数分钟数',
+        degraded: '已降智',
+        lastTestedAt: '上次探测 {time}'
+      },
       // OpenAI specific hints
       openai: {
         baseUrlHint: '留空使用官方 OpenAI API',
@@ -885,6 +901,9 @@ export default {
         testMode: '测试模式',
         testModeDefault: '常规请求',
         testModeCompact: 'Compact 探测',
+        testModeFingerprint: '模型指纹检测',
+        testPrompt: '测试提示词',
+        sendingTestRequest: '正在发送测试请求…',
         modelRestrictionDisabledByPassthrough: '自动透传默认忽略模型限制；开启“透传时按账号模型筛选”后，模型限制仅用于筛选候选账号。',
       },
       grok: {
@@ -1787,6 +1806,9 @@ export default {
       selectTestModel: '选择测试模型',
       testModel: '测试模型',
       testPrompt: '提示词："hi"',
+      fingerprintChallengesFailed: '无法准备指纹检测，重新选择测试模式后可重试。',
+      fingerprintResult: '真实模型：{model}',
+      fingerprintResultMissing: '未收到有效的模型指纹检测结果。',
       imagePromptLabel: '生图提示词',
       imagePromptPlaceholder: '例如：生成一只戴宇航员头盔的橘猫，像素插画风格，纯色背景。',
       imagePromptDefault: 'Generate a cute orange cat astronaut sticker on a clean pastel background.',

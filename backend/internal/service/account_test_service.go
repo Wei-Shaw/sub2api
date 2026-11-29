@@ -68,8 +68,9 @@ type TestEvent struct {
 // AccountTestOptions carries optional media for admin connectivity tests.
 // ImageDataURL / AudioDataURL are full data URLs (data:<mime>;base64,...).
 type AccountTestOptions struct {
-	ImageDataURL string
-	AudioDataURL string
+	ImageDataURL              string
+	AudioDataURL              string
+	FingerprintChallengeToken string
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -372,6 +373,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
+	if normalizeAccountTestMode(mode) == AccountTestModeFingerprint {
+		return s.testAccountFingerprint(c, account, modelID, prompt, testOpts.FingerprintChallengeToken)
+	}
 
 	// Synthetic UI load-test accounts exercise the real SSE parsing and modal
 	// interactions, but intentionally do not send their placeholder credentials
@@ -809,6 +813,7 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string) error {
 	ctx := c.Request.Context()
 	mode = normalizeAccountTestMode(mode)
+	fingerprint := accountFingerprintSampleFromContext(c) != nil
 
 	// Default to openai.DefaultTestModel for OpenAI testing
 	testModelID := modelID
@@ -899,7 +904,21 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if isOAuth {
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
-	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
+	responsePrompt := ""
+	if account.IsOpenAI() {
+		responsePrompt = prompt
+	}
+	payload := createOpenAIResponsesTestPayload(upstreamTestModelID, isOAuth, responsePrompt)
+	if fingerprint {
+		// Keep the challenge close to the SDK request. The Codex OAuth endpoint
+		// requires instructions, so use a neutral instruction for that endpoint.
+		payload["store"] = false
+		if isOAuth {
+			payload["instructions"] = "You are a helpful assistant."
+		} else {
+			delete(payload, "instructions")
+		}
+	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event once. A task-invalid Agent Identity response may
@@ -966,7 +985,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if isOAuth && s.accountRepo != nil {
+	if !fingerprint && isOAuth && s.accountRepo != nil {
 		if updates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(updates) > 0 {
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
@@ -976,7 +995,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
-		if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
+		if !fingerprint && !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
 			expectedTaskID := credentialAccount.GetCredential("task_id")
 			if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, expectedTaskID); err != nil {
 				return s.sendErrorAndEnd(c, fmt.Sprintf("Agent Identity task recovery failed: %s", err.Error()))
@@ -984,11 +1003,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			c.Request = c.Request.WithContext(markAgentIdentityTaskRecoveryTried(ctx))
 			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode)
 		}
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if !fingerprint && resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
 		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if !fingerprint && resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2133,6 +2152,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	authToken string,
 ) error {
 	ctx := c.Request.Context()
+	fingerprint := accountFingerprintSampleFromContext(c) != nil
 	apiURL := buildOpenAIChatCompletionsURL(normalizedBaseURL)
 
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
@@ -2176,10 +2196,10 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if !fingerprint && resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if !fingerprint && resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
 			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2792,6 +2812,10 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 // createOpenAITestPayload creates a test payload for OpenAI Responses API
 func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
+	return createOpenAIResponsesTestPayload(modelID, isOAuth, "")
+}
+
+func createOpenAIResponsesTestPayload(modelID string, isOAuth bool, prompt string) map[string]any {
 	payload := map[string]any{
 		"model": modelID,
 		"input": []map[string]any{
@@ -2800,7 +2824,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 				"content": []map[string]any{
 					{
 						"type": "input_text",
-						"text": "hi",
+						"text": accountTestTextPrompt(prompt),
 					},
 				},
 			},
@@ -2819,18 +2843,21 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 	return payload
 }
 
-func createOpenAIChatCompletionsTestPayload(modelID string, prompt string) map[string]any {
-	testPrompt := strings.TrimSpace(prompt)
-	if testPrompt == "" {
-		testPrompt = "hi"
+func accountTestTextPrompt(prompt string) string {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return "hi"
 	}
+	return prompt
+}
 
+func createOpenAIChatCompletionsTestPayload(modelID string, prompt string) map[string]any {
 	return map[string]any{
 		"model": modelID,
 		"messages": []map[string]any{
 			{
 				"role":    "user",
-				"content": testPrompt,
+				"content": accountTestTextPrompt(prompt),
 			},
 		},
 		"stream": true,
@@ -2894,6 +2921,10 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 // processOpenAIChatCompletionsStream processes SSE chunks from the
 // OpenAI-compatible Chat Completions API.
 func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, body io.Reader) error {
+	fingerprint := accountFingerprintSampleFromContext(c) != nil
+	if fingerprint {
+		body = io.LimitReader(body, accountFingerprintMaxResponseBytes)
+	}
 	reader := bufio.NewReader(body)
 	seenJSON := false
 	seenFinish := false
@@ -2922,6 +2953,9 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
+			if fingerprint && !seenFinish {
+				return s.sendErrorAndEnd(c, "Chat Completions fingerprint sample has no finish reason")
+			}
 			s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
@@ -2951,16 +2985,25 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 				continue
 			}
 			if delta, ok := choice["delta"].(map[string]any); ok {
+				if refusal, _ := delta["refusal"].(string); fingerprint && refusal != "" {
+					return s.sendErrorAndEnd(c, "The model refused the fingerprint prompt")
+				}
 				if text, ok := delta["content"].(string); ok && text != "" {
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
 			if message, ok := choice["message"].(map[string]any); ok {
+				if refusal, _ := message["refusal"].(string); fingerprint && refusal != "" {
+					return s.sendErrorAndEnd(c, "The model refused the fingerprint prompt")
+				}
 				if text, ok := message["content"].(string); ok && text != "" {
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
 			if finishReason, ok := choice["finish_reason"].(string); ok && finishReason != "" {
+				if fingerprint && finishReason != "stop" && finishReason != "end_turn" && finishReason != "completed" {
+					return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions fingerprint sample did not complete: %s", finishReason))
+				}
 				seenFinish = true
 			}
 		}
@@ -2969,8 +3012,13 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 // processOpenAIStream processes the SSE stream from OpenAI Responses API
 func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader) error {
+	sample := accountFingerprintSampleFromContext(c)
+	if sample != nil {
+		body = io.LimitReader(body, accountFingerprintMaxResponseBytes)
+	}
 	reader := bufio.NewReader(body)
 	seenCompleted := false
+	var fallbackText string
 
 	for {
 		line, err := reader.ReadString('\n')
@@ -3012,7 +3060,38 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			if delta, ok := data["delta"].(string); ok && delta != "" {
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
+		case "response.output_text.done":
+			if sample != nil && sample.streamedText.Len() == 0 && fallbackText == "" {
+				fallbackText = gjson.Get(jsonStr, "text").String()
+			}
+		case "response.output_item.done":
+			if sample != nil && sample.streamedText.Len() == 0 && fallbackText == "" {
+				fallbackText = gjson.Get(jsonStr, `item.content.#(type=="output_text").text`).String()
+			}
+		case "response.refusal.delta", "response.refusal.done", "response.incomplete":
+			if sample != nil {
+				return s.sendErrorAndEnd(c, "The Responses fingerprint sample was refused or incomplete")
+			}
 		case "response.completed", "response.done":
+			if sample != nil {
+				response := gjson.Get(jsonStr, "response")
+				if status := response.Get("status").String(); status != "" && status != "completed" {
+					return s.sendErrorAndEnd(c, fmt.Sprintf("Responses fingerprint sample did not complete: %s", status))
+				}
+				for _, item := range response.Get("output").Array() {
+					if item.Get(`content.#(type=="refusal")`).Exists() {
+						return s.sendErrorAndEnd(c, "The model refused the fingerprint prompt")
+					}
+				}
+				sample.finalText = extractOpenAIResponsesText([]byte(response.Raw))
+				if sample.finalText == "" && sample.streamedText.Len() == 0 {
+					sample.finalText = fallbackText
+				}
+				// Terminal snapshots can repeat the deltas already displayed.
+				if remaining, ok := strings.CutPrefix(sample.finalText, sample.streamedText.String()); ok && remaining != "" {
+					s.sendEvent(c, TestEvent{Type: "content", Text: remaining})
+				}
+			}
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
 		case "response.failed":
@@ -3291,6 +3370,15 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 }
 
 func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
+	if sample := accountFingerprintSampleFromContext(c); sample != nil {
+		switch event.Type {
+		case "content":
+			sample.streamedText.WriteString(event.Text)
+		case "status", "test_complete", "error":
+			// Emit the outcome after scoring and saving the response.
+			return
+		}
+	}
 	if event.Type == "test_complete" {
 		if suppress, ok := c.Get(accountTestSuppressCompletionContextKey); ok {
 			if suppressCompletion, _ := suppress.(bool); suppressCompletion {
@@ -3308,7 +3396,10 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
-	logAccountTestError(c, errorMsg)
+	// The outer fingerprint test reports sample failures with their full context.
+	if accountFingerprintSampleFromContext(c) == nil {
+		logAccountTestError(c, errorMsg)
+	}
 	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg})
 	return fmt.Errorf("%s", errorMsg)
 }

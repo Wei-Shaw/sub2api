@@ -647,6 +647,22 @@ export default {
         sub2apiNote: 'Matches the request ID column of its usage log',
         official: '{platform} official API'
       },
+      fingerprintProbe: {
+        title: 'Model degradation detection',
+        enabled: 'Enable model degradation detection',
+        model: 'Model to test',
+        intervalMinutes: 'Test interval (minutes)',
+        policy: 'When degradation is detected',
+        policies: {
+          normal: 'Keep normal scheduling',
+          disable: 'Disable automatically',
+          lowest_priority: 'Use lowest scheduling priority'
+        },
+        modelRequired: 'Enter a model to test',
+        intervalInvalid: 'Enter a whole number of minutes between 1 and 525600',
+        degraded: 'Degraded',
+        lastTestedAt: 'Last tested {time}'
+      },
       // OpenAI specific hints
       openai: {
         baseUrlHint: 'Leave default for official OpenAI API',
@@ -766,6 +782,9 @@ export default {
         testMode: 'Test mode',
         testModeDefault: 'Default request',
         testModeCompact: 'Compact probe',
+        testModeFingerprint: 'Model fingerprint detection',
+        testPrompt: 'Test prompt',
+        sendingTestRequest: 'Sending test request…',
         modelRestrictionDisabledByPassthrough: 'Automatic passthrough ignores model restrictions by default. Enable "Filter passthrough accounts by model" to use them for account selection only.',
       },
       grok: {
@@ -1689,6 +1708,9 @@ export default {
       selectTestModel: 'Select Test Model',
       testModel: 'Test model',
       testPrompt: 'Prompt: "hi"',
+      fingerprintChallengesFailed: 'Could not prepare fingerprint detection. Select the test mode again to retry.',
+      fingerprintResult: 'Actual model: {model}',
+      fingerprintResultMissing: 'No valid model fingerprint result was received.',
       imagePromptLabel: 'Image prompt',
       imagePromptPlaceholder: 'Example: Generate an orange cat astronaut sticker in pixel-art style on a solid background.',
       imagePromptDefault: 'Generate a cute orange cat astronaut sticker on a clean pastel background.',
