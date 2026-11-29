@@ -398,8 +398,14 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	previousResponseID := strings.TrimSpace(req.PreviousResponseID)
 	if previousResponseID != "" && NormalizeOpenAICompatiblePlatform(req.Platform) == PlatformOpenAI &&
 		(!req.StickyWeighted || !req.PreviousResponseCanMove) {
+		previousCtx := ctx
+		if !req.PreviousResponseCanMove {
+			// A hard continuation can only use the account that owns the
+			// response. Other accounts are not usable for this continuation.
+			previousCtx = allowOpenAIFingerprintLowPriority(ctx)
+		}
 		selection, err := s.service.selectAccountByPreviousResponseIDForCapability(
-			ctx,
+			previousCtx,
 			req.GroupID,
 			previousResponseID,
 			req.RequestedModel,
@@ -411,7 +417,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			return nil, decision, err
 		}
 		if selection != nil && selection.Account != nil {
-			compatible, _ := s.isAccountRequestCompatibleReason(withOpenAIImageSizeStickyAccount(ctx, selection.Account.ID), selection.Account, req)
+			compatible, _ := s.isAccountRequestCompatibleReason(withOpenAIImageSizeStickyAccount(previousCtx, selection.Account.ID), selection.Account, req)
 			hasGroupMetadata := len(selection.Account.GroupIDs) > 0 || len(selection.Account.AccountGroups) > 0
 			groupCompatible := !hasGroupMetadata || openAIStickyAccountMatchesGroup(selection.Account, req.GroupID)
 			if hasGroupMetadata && s.service != nil {
@@ -542,9 +548,13 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
-	account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
-	if account == nil || !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) || !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
+	recheckCtx := allowOpenAIFingerprintLowPriority(ctx)
+	account = s.service.recheckSelectedOpenAIAccountFromDB(recheckCtx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
+	if account == nil || !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) || !s.isAccountRequestCompatible(recheckCtx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 		clearBinding()
+		return nil, false, nil
+	}
+	if skipOpenAIFingerprintLowPriority(ctx, account) {
 		return nil, false, nil
 	}
 	// Free-tier soft gate: sticky session must not pin an over-quota free OAuth account.
@@ -1292,7 +1302,7 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 		if !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 			continue
 		}
-		account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
+		account = s.service.recheckSelectedOpenAIAccountFromDB(allowOpenAIFingerprintLowPriority(ctx), account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
 		if account == nil {
 			if accountID == req.StickyAccountID && strings.TrimSpace(req.SessionHash) != "" {
 				_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, req.SessionHash)
@@ -1829,6 +1839,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if vetoed, reason := openAIProfitControlVetoReason(ctx, account); vetoed {
 		return false, reason
 	}
+	if skipOpenAIFingerprintLowPriority(ctx, account) {
+		return false, "fingerprint_low_priority"
+	}
 	return true, ""
 }
 
@@ -2143,15 +2156,17 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 	excludedIDs map[int64]struct{},
 	requiredCapability OpenAIImagesCapability,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	selection, decision, err := s.selectAccountWithScheduler(ctx, groupID, "", sessionHash, requestedModel, excludedIDs, OpenAIUpstreamTransportHTTPSSE, "", requiredCapability, false, PlatformOpenAI, false, false)
-	if err == nil && selection != nil && selection.Account != nil {
-		return selection, decision, nil
-	}
-	// 如果要求 native 能力（如指定了模型）但没有可用的 APIKey 账号，回退到 basic（OAuth 账号）
-	if requiredCapability == OpenAIImagesCapabilityNative {
-		return s.selectAccountWithScheduler(ctx, groupID, "", sessionHash, requestedModel, excludedIDs, OpenAIUpstreamTransportHTTPSSE, "", OpenAIImagesCapabilityBasic, false, PlatformOpenAI, false, false)
-	}
-	return selection, decision, err
+	return s.selectOpenAIAccountByFingerprintPriority(ctx, groupID, PlatformOpenAI, excludedIDs, true, false, func(passCtx context.Context, exclusions map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		selection, decision, err := s.selectAccountWithScheduler(passCtx, groupID, "", sessionHash, requestedModel, exclusions, OpenAIUpstreamTransportHTTPSSE, "", requiredCapability, false, PlatformOpenAI, false, false)
+		if err == nil && selection != nil && selection.Account != nil {
+			return selection, decision, nil
+		}
+		// 如果要求 native 能力（如指定了模型）但没有可用的 APIKey 账号，回退到 basic（OAuth 账号）
+		if requiredCapability == OpenAIImagesCapabilityNative {
+			return s.selectAccountWithScheduler(passCtx, groupID, "", sessionHash, requestedModel, exclusions, OpenAIUpstreamTransportHTTPSSE, "", OpenAIImagesCapabilityBasic, false, PlatformOpenAI, false, false)
+		}
+		return selection, decision, err
+	})
 }
 
 // selectAccountWithScheduler wraps selectAccountWithSchedulerBySize with a
@@ -2176,23 +2191,27 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	selection, decision, err := s.selectAccountWithSchedulerBySize(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
-	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
-		return selection, decision, err
-	}
-	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
-		return selection, decision, err
-	}
-	// The circuit only ever quarantines PlatformOpenAI accounts.
-	if NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {
-		return selection, decision, err
-	}
-	blocked := s.getOpenAIProxyStreamCircuit().activeBlockCount(time.Now())
-	if blocked == 0 {
-		return selection, decision, err
-	}
-	s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
-	return s.selectAccountWithSchedulerBySize(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	canWait := requiredTransport != OpenAIUpstreamTransportResponsesWebsocketV2Ingress && requiredCapability != OpenAIEndpointCapabilityLive
+	hardContinuation := !previousResponseCanMove && strings.TrimSpace(previousResponseID) != ""
+	return s.selectOpenAIAccountByFingerprintPriority(ctx, groupID, platform, excludedIDs, canWait, hardContinuation, func(passCtx context.Context, exclusions map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		selection, decision, err := s.selectAccountWithSchedulerBySize(passCtx, groupID, previousResponseID, sessionHash, requestedModel, exclusions, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+		if err == nil || openAIProxyStreamQuarantineBypassed(passCtx) {
+			return selection, decision, err
+		}
+		if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
+			return selection, decision, err
+		}
+		// The circuit only ever quarantines PlatformOpenAI accounts.
+		if NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {
+			return selection, decision, err
+		}
+		blocked := s.getOpenAIProxyStreamCircuit().activeBlockCount(time.Now())
+		if blocked == 0 {
+			return selection, decision, err
+		}
+		s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
+		return s.selectAccountWithSchedulerBySize(withOpenAIProxyStreamQuarantineBypass(passCtx), groupID, previousResponseID, sessionHash, requestedModel, exclusions, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	})
 }
 
 // selectAccountWithSchedulerBySize runs selectAccountWithSchedulerOnce once per
@@ -2228,6 +2247,132 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerBySize(
 		}
 		return selection, decision, err
 	})
+}
+
+type openAIFingerprintPriorityKey struct{}
+
+type openAIFingerprintPriorityPass struct {
+	allowLowerPriority    bool
+	excludedLowerPriority bool
+}
+
+func beginOpenAIFingerprintPriorityPass(ctx context.Context, platform string) (context.Context, *openAIFingerprintPriorityPass) {
+	if NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI || ctx.Value(openAIFingerprintPriorityKey{}) != nil {
+		return ctx, nil
+	}
+	pass := &openAIFingerprintPriorityPass{}
+	return context.WithValue(ctx, openAIFingerprintPriorityKey{}, pass), pass
+}
+
+func skipOpenAIFingerprintLowPriority(ctx context.Context, account *Account) bool {
+	pass, _ := ctx.Value(openAIFingerprintPriorityKey{}).(*openAIFingerprintPriorityPass)
+	if pass == nil || pass.allowLowerPriority || account.FingerprintProbePolicy() != AccountFingerprintProbePolicyLowestPriority {
+		return false
+	}
+	pass.excludedLowerPriority = true
+	return true
+}
+
+func (p *openAIFingerprintPriorityPass) shouldFallback(err error) bool {
+	return p != nil && p.excludedLowerPriority &&
+		(err == nil || errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrNoAvailableCompactAccounts))
+}
+
+func allowOpenAIFingerprintLowPriority(ctx context.Context) context.Context {
+	pass, _ := ctx.Value(openAIFingerprintPriorityKey{}).(*openAIFingerprintPriorityPass)
+	if pass == nil || pass.allowLowerPriority {
+		return ctx
+	}
+	return context.WithValue(ctx, openAIFingerprintPriorityKey{}, &openAIFingerprintPriorityPass{allowLowerPriority: true})
+}
+
+// Keep a normal wait plan ahead of degraded accounts when the request can use
+// that plan. For an unusable plan, try the remaining pool without mutating the
+// caller's exclusions or changing the outcome when the retry finds no capacity.
+func (s *OpenAIGatewayService) selectOpenAIAccountByFingerprintPriority(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	excludedIDs map[int64]struct{},
+	canWait, hardContinuation bool,
+	selectAccount func(context.Context, map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error),
+) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	primaryCtx, pass := beginOpenAIFingerprintPriorityPass(ctx, platform)
+	if pass == nil {
+		return selectAccount(ctx, excludedIDs)
+	}
+	selectByPriority := func(exclusions map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		pass.excludedLowerPriority = false
+		selection, decision, err := selectAccount(primaryCtx, exclusions)
+		if (selection == nil || selection.Account == nil) && pass.shouldFallback(err) {
+			fallback, fallbackDecision, fallbackErr := selectAccount(allowOpenAIFingerprintLowPriority(primaryCtx), exclusions)
+			fallbackDecision.LatencyMs += decision.LatencyMs
+			return fallback, fallbackDecision, fallbackErr
+		}
+		return selection, decision, err
+	}
+	selection, decision, err := selectByPriority(excludedIDs)
+	if err != nil || selection == nil || selection.Account == nil ||
+		(hardContinuation && decision.StickyPreviousHit) || s.canUseFingerprintWaitPlan(ctx, selection, canWait) {
+		return selection, decision, err
+	}
+
+	// A sticky result can return before the first pass visits the pool.
+	if !pass.excludedLowerPriority && !s.hasFingerprintLowPriorityAccount(ctx, groupID, platform, excludedIDs) {
+		return selection, decision, err
+	}
+
+	exclusions := cloneExcludedAccountIDs(excludedIDs)
+	if exclusions == nil {
+		exclusions = make(map[int64]struct{})
+	}
+	for candidate := selection; candidate != nil && candidate.Account != nil; {
+		if _, excluded := exclusions[candidate.Account.ID]; excluded {
+			break
+		}
+		exclusions[candidate.Account.ID] = struct{}{}
+		alternative, alternativeDecision, alternativeErr := selectByPriority(exclusions)
+		decision.LatencyMs += alternativeDecision.LatencyMs
+		if alternativeErr != nil || alternative == nil || alternative.Account == nil {
+			break
+		}
+		if s.canUseFingerprintWaitPlan(ctx, alternative, canWait) {
+			alternativeDecision.LatencyMs = decision.LatencyMs
+			return alternative, alternativeDecision, nil
+		}
+		candidate = alternative
+	}
+	return selection, decision, err
+}
+
+func (s *OpenAIGatewayService) hasFingerprintLowPriorityAccount(ctx context.Context, groupID *int64, platform string, excludedIDs map[int64]struct{}) bool {
+	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
+	if err != nil {
+		return false
+	}
+	for i := range accounts {
+		account := &accounts[i]
+		if _, excluded := excludedIDs[account.ID]; !excluded && account.IsSchedulable() &&
+			account.FingerprintProbePolicy() == AccountFingerprintProbePolicyLowestPriority {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *OpenAIGatewayService) canUseFingerprintWaitPlan(ctx context.Context, selection *AccountSelectionResult, canWait bool) bool {
+	plan := selection.WaitPlan
+	if selection.Acquired || plan == nil {
+		return true
+	}
+	if !canWait {
+		return false
+	}
+	if s.concurrencyService == nil {
+		return true
+	}
+	waiting, err := s.concurrencyService.GetAccountWaitingCount(ctx, plan.AccountID)
+	return err != nil || waiting < plan.MaxWaiting
 }
 
 type openAIGroupPrivacyRequirementContextKey struct{}
@@ -2374,7 +2519,11 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	scheduler := s.getOpenAIAccountScheduler(ctx)
 	if scheduler == nil {
 		decision.Layer = openAIAccountScheduleLayerLoadBalance
-		if selection, hit, err := s.selectLegacyAccountByPreviousResponse(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform); err != nil {
+		previousCtx := ctx
+		if !previousResponseCanMove && strings.TrimSpace(previousResponseID) != "" {
+			previousCtx = allowOpenAIFingerprintLowPriority(ctx)
+		}
+		if selection, hit, err := s.selectLegacyAccountByPreviousResponse(previousCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform); err != nil {
 			return nil, decision, err
 		} else if hit {
 			decision.Layer = openAIAccountScheduleLayerPreviousResponse

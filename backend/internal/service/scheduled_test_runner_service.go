@@ -61,6 +61,11 @@ func (s *ScheduledTestRunnerService) Start() {
 			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] not started (invalid schedule): %v", err)
 			return
 		}
+		probeJob := cron.SkipIfStillRunning(cron.DefaultLogger)(cron.FuncJob(s.runFingerprintProbes))
+		if _, err := c.AddJob("* * * * *", probeJob); err != nil {
+			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] fingerprint schedule is invalid: %v", err)
+			return
+		}
 		s.cron = c
 		s.cron.Start()
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] started (tick=every minute)")
@@ -117,6 +122,37 @@ func (s *ScheduledTestRunnerService) runScheduled() {
 	}
 
 	wg.Wait()
+}
+
+func (s *ScheduledTestRunnerService) runFingerprintProbes() {
+	repo, err := s.accountTestSvc.fingerprintProbeRepository()
+	if err != nil {
+		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] %v", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	now := time.Now()
+
+	for ctx.Err() == nil {
+		claims, err := repo.ClaimDueAccountFingerprintProbes(ctx, now, time.Now().Add(3*time.Minute), scheduledTestDefaultMaxWorkers)
+		if err != nil {
+			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] claim fingerprint probes: %v", err)
+			return
+		}
+		if len(claims) == 0 {
+			return
+		}
+		var wg sync.WaitGroup
+		for _, claim := range claims {
+			wg.Go(func() {
+				if err := s.accountTestSvc.runScheduledFingerprintProbe(ctx, repo, claim); err != nil {
+					logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] save fingerprint probe for account %d: %v", claim.AccountID, err)
+				}
+			})
+		}
+		wg.Wait()
+	}
 }
 
 func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *ScheduledTestPlan) {
