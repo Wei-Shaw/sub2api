@@ -105,7 +105,10 @@ func TestStrictHTTPResponsesMergedReplay(t *testing.T) {
 			// Native WS still preserves the named delegation and server history.
 			var ws map[string]any
 			require.NoError(t, decodeOpenAIJSONUseNumber(body, &ws))
-			require.False(t, sanitizeOpenAIResponsesOrphanToolOutputs(ws, ws["input"].([]any), true))
+			wsInput, ok := ws["input"].([]any)
+			require.True(t, ok)
+			wsChanged := sanitizeOpenAIResponsesOrphanToolOutputs(ws, wsInput, true)
+			require.False(t, wsChanged)
 			require.False(t, openAIResponsesInputMayNeedOrphanCleanup(body))
 			next, changed, err := SanitizeStrictHTTPResponsesBody(body)
 			require.NoError(t, err)
