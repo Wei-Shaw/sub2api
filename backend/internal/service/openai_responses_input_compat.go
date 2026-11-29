@@ -121,6 +121,12 @@ func openAIResponsesInputMayNeedTruncation(_ []byte) bool {
 	return false
 }
 
+// SanitizeStrictHTTPResponsesBody exposes the same policy to HTTP ingress so
+// validation cannot reject malformed delegation items before forwarding repairs them.
+func SanitizeStrictHTTPResponsesBody(body []byte) ([]byte, bool, error) {
+	return sanitizeStrictHTTPResponsesBody(body)
+}
+
 // sanitizeStrictHTTPResponsesBody patches only input; untouched items retain
 // their raw JSON, including encrypted provider data and unknown numeric fields.
 func sanitizeStrictHTTPResponsesBody(body []byte) ([]byte, bool, error) {

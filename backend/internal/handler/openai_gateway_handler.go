@@ -595,6 +595,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	))
 
 	// 提前校验 function_call_output 是否具备可关联上下文，避免上游 400。
+	// Apply the strict HTTP policy before validation, including client replayed
+	// history and continuations carrying previous_response_id.
+	if repaired, _, err := service.SanitizeStrictHTTPResponsesBody(body); err != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+		return
+	} else {
+		body = repaired
+	}
 	if !h.validateFunctionCallOutputRequest(c, body, reqLog) {
 		return
 	}

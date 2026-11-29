@@ -671,6 +671,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					openAIWSRawPayloadHasToolCallOutput(currentBridgePayload.payloadRaw),
 				)
 			}
+			// The merged replay is about to cross an HTTP boundary. Repair stored
+			// items as well as this turn's input without changing native WS state.
+			if repaired, _, repairErr := sanitizeStrictHTTPResponsesBody(bridgePayloadRaw); repairErr != nil {
+				return fmt.Errorf("sanitize websocket http bridge replay input: %w", repairErr)
+			} else {
+				bridgePayloadRaw = repaired
+				bridgePayloadBytes = len(repaired)
+			}
 			grokCacheIdentity := ""
 			if account.Platform == PlatformGrok {
 				grokCacheIdentity, err = resolveGrokWSCacheIdentity(
