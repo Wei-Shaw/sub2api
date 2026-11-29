@@ -2029,6 +2029,16 @@
         </p>
       </div>
 
+      <section
+        v-if="supportsFingerprintProbe"
+        class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <h3 class="text-sm font-medium text-gray-900 dark:text-gray-100">
+          {{ t('admin.accounts.fingerprintProbe.title') }}
+        </h3>
+        <OpenAIFingerprintProbeFields v-model="fingerprintProbeForm" :disabled="submitting" />
+      </section>
+
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
@@ -3447,6 +3457,13 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import OpenAIFingerprintProbeFields from '@/components/account/OpenAIFingerprintProbeFields.vue'
+import {
+  OPENAI_FINGERPRINT_PROBE_CONFIG_KEY,
+  buildFingerprintProbeConfig,
+  readFingerprintProbeForm,
+  validateFingerprintProbeConfig
+} from '@/components/account/openaiFingerprintProbe'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   applyOpenAIImageSizeTiersToExtra,
@@ -3569,6 +3586,13 @@ const selectableGroups = computed(() => {
 // Spark 影子账号(parent_account_id 非空):代理恒继承母账号,不可独立编辑(外审 B/P1),
 // 故隐藏代理选择器。
 const isSparkShadow = computed(() => props.account?.parent_account_id != null)
+const supportsFingerprintProbe = computed(() => {
+  const account = props.account
+  return account?.platform === 'openai' &&
+    account.extra?.synthetic_ui_test !== true &&
+    (account.type === 'oauth' || account.type === 'setup-token' || account.type === 'apikey')
+})
+const fingerprintProbeForm = ref(readFingerprintProbeForm())
 
 const hideAccountLongContextBilling = computed(() => {
   return allSelectedGroupsEnableLongContextPricing(form.group_ids, props.groups)
@@ -4701,6 +4725,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   mixedScheduling.value = false
   allowOverages.value = false
 	const extra = newAccount.extra as Record<string, unknown> | undefined
+  fingerprintProbeForm.value = readFingerprintProbeForm(newAccount.extra?.openai_fingerprint_probe_config)
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
@@ -6281,6 +6306,19 @@ const handleSubmit = async () => {
     if (props.account.platform === 'openai' && (props.account.type === 'oauth' || props.account.type === 'setup-token' || props.account.type === 'apikey')) {
       const currentExtra = (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
+      delete newExtra[OPENAI_FINGERPRINT_PROBE_CONFIG_KEY]
+      if (supportsFingerprintProbe.value) {
+        const previous = buildFingerprintProbeConfig(readFingerprintProbeForm(props.account.extra?.openai_fingerprint_probe_config))
+        const next = buildFingerprintProbeConfig(fingerprintProbeForm.value)
+        if (JSON.stringify(next) !== JSON.stringify(previous)) {
+          const probeError = validateFingerprintProbeConfig(next)
+          if (probeError) {
+            appStore.showError(t(probeError))
+            return
+          }
+          newExtra[OPENAI_FINGERPRINT_PROBE_CONFIG_KEY] = next
+        }
+      }
       const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
       if (props.account.type === 'oauth' || props.account.type === 'setup-token') {
         newExtra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value
