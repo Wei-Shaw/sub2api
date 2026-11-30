@@ -15,9 +15,14 @@ RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app/plugin-service
 
+# The module replaces github.com/Wei-Shaw/sub2api with ../backend, so the
+# sibling module manifest must exist before dependency resolution.
+COPY backend/go.mod backend/go.sum /app/backend/
 COPY plugin-service/go.mod ./
 RUN go mod download
 
+# Backend source is needed by go build (shared pluginapi packages).
+COPY backend/ /app/backend/
 COPY plugin-service/ ./
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
