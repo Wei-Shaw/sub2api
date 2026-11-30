@@ -458,7 +458,9 @@ func TestOpenAICompatibility400SkipMonitoringByCode(t *testing.T) {
 			router.POST("/v1/responses", func(c *gin.Context) {
 				setCompatibility400Auth(c)
 				h.Responses(c)
-				events = c.MustGet(service.OpsUpstreamErrorsKey).([]*service.OpsUpstreamErrorEvent)
+				var ok bool
+				events, ok = c.MustGet(service.OpsUpstreamErrorsKey).([]*service.OpsUpstreamErrorEvent)
+				require.True(t, ok)
 			})
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-5.2","input":"hello"}`)))
@@ -540,7 +542,9 @@ func TestOpenAICompatibility400DisabledBaseline(t *testing.T) {
 				require.Empty(t, usage.created)
 			}
 			if events, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
-				for _, e := range events.([]*service.OpsUpstreamErrorEvent) {
+				list, isList := events.([]*service.OpsUpstreamErrorEvent)
+				require.True(t, isList)
+				for _, e := range list {
 					require.NotEqual(t, "failover_on_400", e.Kind)
 				}
 			}
