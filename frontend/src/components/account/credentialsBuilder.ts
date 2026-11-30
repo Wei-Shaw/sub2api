@@ -1,3 +1,11 @@
+import { openAIPlanTypeKey, openAIPlanTypeLabel, openAIPlanTypes } from '@/utils/planType'
+import {
+  BUILTIN_PLATFORM_CATALOG,
+  getProviderMode,
+  getProviderProfile,
+  type ProviderProtocolRule
+} from '@/constants/platformCatalog'
+
 export function applyInterceptWarmup(
   credentials: Record<string, unknown>,
   enabled: boolean,
@@ -37,13 +45,7 @@ export interface HeaderOverrideRow {
 
 /** 请求头覆写资格（与后端 IsHeaderOverrideEligible 保持一致） */
 export function isHeaderOverrideCapable(platform: string, type: string): boolean {
-  if (
-    platform === 'anthropic' ||
-    platform === 'openai' ||
-    platform === 'kimi' ||
-    platform === 'zhipu' ||
-    platform === 'deepseek'
-  ) {
+  if (platform === 'anthropic' || platform === 'openai' || isMultiProtocolApiKeyPlatform(platform)) {
     return type === 'apikey'
   }
   if (platform === 'grok') {
@@ -108,38 +110,120 @@ function utf8ByteLength(value: string): number {
   return HEADER_TEXT_ENCODER.encode(value).length
 }
 
+// ---------- 请求头覆写变量（与后端 account_header_override_vars.go 保持一致） ----------
+
+/** 可用变量名：转发时替换为本次请求的网关身份，仅 api_key 账号解析 */
+export const HEADER_OVERRIDE_VARIABLES = ['user_id', 'api_key_id', 'group_id', 'request_id'] as const
+export type HeaderOverrideVariable = (typeof HEADER_OVERRIDE_VARIABLES)[number]
+
+const HEADER_OVERRIDE_VARIABLE_OPEN = '{{'
+const HEADER_OVERRIDE_VARIABLE_CLOSE = '}}'
+const HEADER_OVERRIDE_VARIABLE_SET: ReadonlySet<string> = new Set(HEADER_OVERRIDE_VARIABLES)
+
+/** 变量在覆写值中的写法。花括号会被 vue-i18n 当作插值解析，因此只在代码里拼接。 */
+export function headerOverrideVariableToken(name: HeaderOverrideVariable): string {
+  return `${HEADER_OVERRIDE_VARIABLE_OPEN}${name}${HEADER_OVERRIDE_VARIABLE_CLOSE}`
+}
+
+/** 插入变量时建议的请求头名（值留给管理员按上游约定修改） */
+export const HEADER_OVERRIDE_VARIABLE_SUGGESTED_NAMES: Record<HeaderOverrideVariable, string> = {
+  user_id: 'x-gateway-user-id',
+  api_key_id: 'x-gateway-api-key-id',
+  group_id: 'x-gateway-group-id',
+  request_id: 'x-gateway-request-id'
+}
+
+export function headerOverrideHasVariable(value: string): boolean {
+  return value.includes(HEADER_OVERRIDE_VARIABLE_OPEN)
+}
+
+export type HeaderOverrideTemplatePart =
+  | { kind: 'literal'; text: string }
+  | { kind: 'variable'; name: HeaderOverrideVariable }
+
 /**
- * 校验请求头覆写行，返回首个错误的 i18n key（无错误返回 null）。
- * 名称为空但值非空 → invalidName；名称非法 → invalidName；
- * 禁止覆写 → blockedName；大小写不敏感重名 → duplicateName；
- * 值含控制字符或超长 → invalidValue；条目过多 → tooManyEntries。
+ * 解析覆写值模板。任何 "{{" 都必须构成完整且已知的变量（名称两侧允许空白），
+ * 否则返回 null —— 与后端保存校验同一规则，拼错的变量名不会被静默当成字面量。
  */
-export function validateHeaderOverrideRows(
-  rows: HeaderOverrideRow[]
-): 'invalidName' | 'blockedName' | 'duplicateName' | 'invalidValue' | 'tooManyEntries' | null {
+export function parseHeaderOverrideTemplate(value: string): HeaderOverrideTemplatePart[] | null {
+  const parts: HeaderOverrideTemplatePart[] = []
+  let rest = value
+  for (;;) {
+    const open = rest.indexOf(HEADER_OVERRIDE_VARIABLE_OPEN)
+    if (open < 0) {
+      if (rest) parts.push({ kind: 'literal', text: rest })
+      return parts
+    }
+    if (open > 0) parts.push({ kind: 'literal', text: rest.slice(0, open) })
+    rest = rest.slice(open + HEADER_OVERRIDE_VARIABLE_OPEN.length)
+    const close = rest.indexOf(HEADER_OVERRIDE_VARIABLE_CLOSE)
+    if (close < 0) return null
+    const name = rest.slice(0, close).trim()
+    if (!HEADER_OVERRIDE_VARIABLE_SET.has(name)) return null
+    parts.push({ kind: 'variable', name: name as HeaderOverrideVariable })
+    rest = rest.slice(close + HEADER_OVERRIDE_VARIABLE_CLOSE.length)
+  }
+}
+
+export type HeaderOverrideRowError =
+  | 'invalidName'
+  | 'blockedName'
+  | 'duplicateName'
+  | 'invalidValue'
+  | 'invalidVariable'
+  | 'variableNotAllowed'
+
+export interface HeaderOverrideValidationOptions {
+  /** 账号是否允许使用变量（仅 api_key 账号；OAuth 账号不会把网关身份发给上游） */
+  allowVariables?: boolean
+}
+
+/**
+ * 逐行校验，返回与 rows 等长的错误数组（无错误为 null）。
+ * 名称为空但值非空 / 名称非法 → invalidName；禁止覆写 → blockedName；
+ * 大小写不敏感重名 → duplicateName（后出现的行）；值含控制字符或超长 → invalidValue；
+ * 变量写法或变量名不对 → invalidVariable；账号类型不支持变量 → variableNotAllowed。
+ */
+export function getHeaderOverrideRowErrors(
+  rows: HeaderOverrideRow[],
+  options: HeaderOverrideValidationOptions = {}
+): Array<HeaderOverrideRowError | null> {
+  const allowVariables = options.allowVariables ?? true
   const seen = new Set<string>()
-  for (const row of rows) {
+  return rows.map((row) => {
     const name = row.name.trim()
     const value = row.value.trim()
-    if (!name) {
-      if (value) return 'invalidName'
-      continue
-    }
+    if (!name) return value ? 'invalidName' : null
     if (!isValidHeaderOverrideName(name) || name.length > HEADER_OVERRIDE_MAX_NAME_LENGTH) {
       return 'invalidName'
     }
     const lower = name.toLowerCase()
     if (HEADER_OVERRIDE_BLOCKED_NAMES.has(lower)) return 'blockedName'
     if (seen.has(lower)) return 'duplicateName'
+    seen.add(lower)
     if (
       HEADER_VALUE_INVALID_PATTERN.test(value) ||
       utf8ByteLength(value) > HEADER_OVERRIDE_MAX_VALUE_LENGTH
     ) {
       return 'invalidValue'
     }
-    seen.add(lower)
-  }
-  if (seen.size > HEADER_OVERRIDE_MAX_ENTRIES) return 'tooManyEntries'
+    if (headerOverrideHasVariable(value)) {
+      if (!allowVariables) return 'variableNotAllowed'
+      if (parseHeaderOverrideTemplate(value) === null) return 'invalidVariable'
+    }
+    return null
+  })
+}
+
+/** 校验请求头覆写行，返回首个错误的 i18n key（无错误返回 null）。 */
+export function validateHeaderOverrideRows(
+  rows: HeaderOverrideRow[],
+  options: HeaderOverrideValidationOptions = {}
+): HeaderOverrideRowError | 'tooManyEntries' | null {
+  const firstError = getHeaderOverrideRowErrors(rows, options).find((error) => error !== null)
+  if (firstError) return firstError
+  const named = rows.filter((row) => row.name.trim()).length
+  if (named > HEADER_OVERRIDE_MAX_ENTRIES) return 'tooManyEntries'
   return null
 }
 
@@ -248,21 +332,206 @@ export const GROK_BASE_URL_PRESETS: GrokBaseUrlPreset[] = [
   { label: 'eu-west-1', url: 'https://eu-west-1.api.x.ai/v1' }
 ]
 
-// ========== 国产供应商（Kimi / Zhipu / DeepSeek）base_url 预设 ==========
-// 与后端 service/domain_constants.go 的默认 base url 保持一致。
-// 账号类型（payg 按量付费 / coding 编程套餐）决定额度监控方式；
-// API 协议（chat_completions / anthropic / responses）决定转发端点与格式，
-// 两者正交。同协议请求零转换直通，跨协议组合才走转换链。
+// ========== 多协议 API Key 供应商（国产厂商与聚合平台） ==========
+// 默认端点、原生协议能力与内置分流规则来自平台清单（constants/platformCatalog，
+// 即后端 ProviderProfile），新登记的供应商无需在此补充。
+// 账号类型（account_mode，如 payg 按量付费 / coding 编程套餐）决定额度监控方式与
+// 默认端点；API 协议（chat_completions / anthropic / responses）决定转发端点与
+// 格式，两者正交。同协议请求零转换直通，跨协议组合才走转换链。
 
 export type CnAccountMode = 'payg' | 'coding'
+export type OpenCodeAccountMode = 'zen' | 'go'
+export type CnProviderPlatform = 'kimi' | 'zhipu' | 'deepseek' | 'minimax'
 
-/** deepseek / kimi 支持原生 responses；adaptive 会按入站协议选择原生端点。 */
+/** adaptive 按入站协议（或按模型规则）选择原生端点。 */
 export type CnApiProtocol = 'adaptive' | 'chat_completions' | 'anthropic' | 'responses'
 export type CnNativeApiProtocol = Exclude<CnApiProtocol, 'adaptive'>
 
-/** DeepSeek 与 Kimi（按量付费 / Coding Plan）提供原生 Responses 端点。 */
-export function cnSupportsNativeResponses(platform: string): boolean {
-  return platform === 'deepseek' || platform === 'kimi'
+const NATIVE_API_PROTOCOLS: CnNativeApiProtocol[] = ['chat_completions', 'anthropic', 'responses']
+
+export function isCNProviderPlatform(platform: string): platform is CnProviderPlatform {
+  return platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax'
+}
+
+/** 平台是否为多协议 API Key 供应商（平台清单中带 profile）。 */
+export function isMultiProtocolApiKeyPlatform(platform: string): boolean {
+  return !!getProviderProfile(platform)
+}
+
+/** 供应商在该接入模式下是否提供某协议的原生端点（未知模式按默认模式）。 */
+export function providerSupportsProtocol(platform: string, mode: string | undefined, protocol: CnNativeApiProtocol): boolean {
+  return !!getProviderMode(platform, mode)?.base_urls[protocol]
+}
+
+/** 供应商是否提供原生 Responses 端点（DeepSeek / Kimi / MiniMax / OpenCode 等）。 */
+export function cnSupportsNativeResponses(platform: string, mode?: string): boolean {
+  return providerSupportsProtocol(platform, mode, 'responses')
+}
+
+/** 该接入模式下可直连的原生协议（按 chat_completions、anthropic、responses 顺序）。 */
+export function providerNativeProtocols(platform: string, mode?: string): CnNativeApiProtocol[] {
+  return NATIVE_API_PROTOCOLS.filter(protocol => providerSupportsProtocol(platform, mode, protocol))
+}
+
+/** 供应商按模型名选择上游协议（多模型聚合平台），此时 adaptive 账号携带分流规则。 */
+export function providerRoutesByModel(platform: string): boolean {
+  return getProviderProfile(platform)?.routing === 'by_model'
+}
+
+/** 上游模型目录给出每个模型支持的协议；未命中分流规则的模型据此选协议。 */
+export function providerHasModelCatalog(platform: string): boolean {
+  return getProviderProfile(platform)?.model_catalog === true
+}
+
+/** 接入模式的展示名；未知模式原样显示。 */
+export function providerModeLabel(mode: string, t: (key: string) => string): string {
+  switch (mode) {
+    case 'payg':
+      return t('admin.accounts.cnProviders.accountMode.payg')
+    case 'coding':
+      return t('admin.accounts.cnProviders.accountMode.coding')
+    case 'zen':
+      return t('admin.accounts.opencodeGo.accountMode.zen')
+    case 'go':
+      return t('admin.accounts.opencodeGo.accountMode.go')
+    default:
+      return mode
+  }
+}
+
+/** 供应商的接入模式，默认模式在前。 */
+export function providerAccountModes(platform: string): string[] {
+  return getProviderProfile(platform)?.modes.map(item => item.mode) ?? []
+}
+
+/** 规范化接入模式：不在该供应商模式列表中的值回落默认模式。 */
+export function resolveProviderAccountMode(platform: string, value: unknown): string {
+  const profile = getProviderProfile(platform)
+  if (!profile) return typeof value === 'string' ? value : ''
+  if (typeof value === 'string' && profile.modes.some(item => item.mode === value)) return value
+  return profile.default_mode
+}
+
+function builtinModeBaseUrl(platform: string, mode: string, protocol: CnNativeApiProtocol): string {
+  const profile = BUILTIN_PLATFORM_CATALOG.platforms.find(spec => spec.id === platform)?.multi_protocol
+  return profile?.modes.find(item => item.mode === mode)?.base_urls[protocol] ?? ''
+}
+
+export const OPENCODE_GO_BASE_URL = builtinModeBaseUrl('opencode_go', 'go', 'chat_completions')
+export const OPENCODE_GO_ANTHROPIC_BASE_URL = builtinModeBaseUrl('opencode_go', 'go', 'anthropic')
+export const OPENCODE_ZEN_BASE_URL = builtinModeBaseUrl('opencode_go', 'zen', 'chat_completions')
+export const OPENCODE_ZEN_ANTHROPIC_BASE_URL = builtinModeBaseUrl('opencode_go', 'zen', 'anthropic')
+
+export function isOpenCodeGoPlatform(platform: string): boolean {
+  return platform === 'opencode_go'
+}
+
+export const OPENCODE_GO_PROTOCOL_RULES_KEY = 'protocol_rules'
+
+export interface OpenCodeGoProtocolRule {
+  pattern: string
+  /** 首选协议：入站协议不在模型支持的协议中时使用。 */
+  protocol: CnNativeApiProtocol
+  /** 模型同时支持的其他协议（不含 protocol）；入站协议在其中时同协议直通，免去协议转换。 */
+  extraProtocols?: CnNativeApiProtocol[]
+}
+
+function isNativeOpenCodeGoProtocol(value: unknown): value is CnNativeApiProtocol {
+  return value === 'chat_completions' || value === 'anthropic' || value === 'responses'
+}
+
+/** 从 protocols 列表中取出首选协议以外的原生协议（去重、保持顺序）。 */
+function extraRuleProtocols(protocol: CnNativeApiProtocol, protocols: unknown): CnNativeApiProtocol[] {
+  if (!Array.isArray(protocols)) return []
+  const extra: CnNativeApiProtocol[] = []
+  for (const item of protocols) {
+    if (isNativeOpenCodeGoProtocol(item) && item !== protocol && !extra.includes(item)) extra.push(item)
+  }
+  return extra
+}
+
+function buildRule(pattern: string, protocol: CnNativeApiProtocol, protocols?: unknown): OpenCodeGoProtocolRule {
+  const extra = extraRuleProtocols(protocol, protocols)
+  return extra.length > 0 ? { pattern, protocol, extraProtocols: extra } : { pattern, protocol }
+}
+
+/** 规则支持的协议集合，首项为首选协议。 */
+export function protocolRuleSet(rule: OpenCodeGoProtocolRule): CnNativeApiProtocol[] {
+  return [rule.protocol, ...extraRuleProtocols(rule.protocol, rule.extraProtocols)]
+}
+
+function normalizeProfileRules(rules: ProviderProtocolRule[] | undefined): OpenCodeGoProtocolRule[] {
+  return (rules ?? [])
+    .filter(rule => rule.pattern && isNativeOpenCodeGoProtocol(rule.protocol))
+    .map(rule => buildRule(rule.pattern, rule.protocol as CnNativeApiProtocol, rule.protocols))
+}
+
+function builtinProtocolRules(platform: string, mode: string): OpenCodeGoProtocolRule[] {
+  const profile = BUILTIN_PLATFORM_CATALOG.platforms.find(spec => spec.id === platform)?.multi_protocol
+  return normalizeProfileRules(profile?.modes.find(item => item.mode === mode)?.protocol_rules)
+}
+
+export const DEFAULT_OPENCODE_GO_PROTOCOL_RULES: OpenCodeGoProtocolRule[] = builtinProtocolRules('opencode_go', 'go')
+export const DEFAULT_OPENCODE_ZEN_PROTOCOL_RULES: OpenCodeGoProtocolRule[] = builtinProtocolRules('opencode_go', 'zen')
+
+/** 供应商该接入模式的内置分流规则（首条命中生效；未知模式按默认模式）。 */
+export function defaultProviderProtocolRules(platform: string, mode?: string): OpenCodeGoProtocolRule[] {
+  return normalizeProfileRules(getProviderMode(platform, mode)?.protocol_rules)
+}
+
+export function resolveOpenCodeAccountMode(value: unknown): OpenCodeAccountMode {
+  return value === 'zen' ? 'zen' : 'go'
+}
+
+export function defaultOpenCodeProtocolRules(mode: string = 'go'): OpenCodeGoProtocolRule[] {
+  return defaultProviderProtocolRules('opencode_go', mode === 'zen' ? 'zen' : 'go')
+}
+
+export function cloneOpenCodeGoProtocolRules(
+  rules: OpenCodeGoProtocolRule[] = DEFAULT_OPENCODE_GO_PROTOCOL_RULES
+): OpenCodeGoProtocolRule[] {
+  return rules.map(rule => buildRule(rule.pattern, rule.protocol, rule.extraProtocols))
+}
+
+export function parseOpenCodeGoProtocolRules(raw: unknown): OpenCodeGoProtocolRule[] | null {
+  if (raw == null) return null
+  if (!Array.isArray(raw)) return cloneOpenCodeGoProtocolRules()
+  const rules: OpenCodeGoProtocolRule[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const pattern = typeof (item as { pattern?: unknown }).pattern === 'string'
+      ? (item as { pattern: string }).pattern.trim()
+      : ''
+    const protocols = (item as { protocols?: unknown }).protocols
+    let protocol = (item as { protocol?: unknown }).protocol
+    // 与后端一致：只给了 protocols 时首项即首选协议。
+    if ((protocol == null || protocol === '') && Array.isArray(protocols)) protocol = protocols[0]
+    if (!pattern || !isNativeOpenCodeGoProtocol(protocol)) continue
+    rules.push(buildRule(pattern, protocol, protocols))
+  }
+  return rules
+}
+
+export function applyOpenCodeGoProtocolRules(
+  credentials: Record<string, unknown>,
+  rules: OpenCodeGoProtocolRule[],
+  mode: 'create' | 'edit'
+): void {
+  const serialized = rules
+    .filter(rule => isNativeOpenCodeGoProtocol(rule.protocol))
+    .map(rule => {
+      const entry: { pattern: string; protocol: CnNativeApiProtocol; protocols?: CnNativeApiProtocol[] } = {
+        pattern: rule.pattern.trim().toLowerCase(),
+        protocol: rule.protocol
+      }
+      const protocols = protocolRuleSet(rule)
+      if (protocols.length > 1) entry.protocols = protocols
+      return entry
+    })
+    .filter(rule => rule.pattern.length > 0)
+  if (serialized.length > 0 || mode === 'edit') {
+    credentials[OPENCODE_GO_PROTOCOL_RULES_KEY] = serialized
+  }
 }
 
 export interface CnBaseUrlPreset {
@@ -274,7 +543,7 @@ export interface CnBaseUrlPreset {
 }
 
 /** 各供应商按账号类型 × API 协议分档的快捷端点（点击快速填充，输入框仍可自由填写）。 */
-export const CN_BASE_URL_PRESETS: Record<'kimi' | 'zhipu' | 'deepseek', CnBaseUrlPreset[]> = {
+export const CN_BASE_URL_PRESETS: Record<CnProviderPlatform, CnBaseUrlPreset[]> = {
   kimi: [
     { mode: 'payg', protocol: 'chat_completions', label: 'Moonshot', url: 'https://api.moonshot.cn/v1' },
     { mode: 'payg', protocol: 'anthropic', label: 'Moonshot Anthropic', url: 'https://api.moonshot.cn/anthropic' },
@@ -293,51 +562,55 @@ export const CN_BASE_URL_PRESETS: Record<'kimi' | 'zhipu' | 'deepseek', CnBaseUr
     { mode: 'payg', protocol: 'chat_completions', label: 'DeepSeek', url: 'https://api.deepseek.com' },
     { mode: 'payg', protocol: 'anthropic', label: 'DeepSeek Anthropic', url: 'https://api.deepseek.com/anthropic' },
     { mode: 'payg', protocol: 'responses', label: 'DeepSeek Responses', url: 'https://api.deepseek.com' }
+  ],
+  minimax: [
+    { mode: 'payg', protocol: 'chat_completions', label: 'MiniMax CN', url: 'https://api.minimaxi.com/v1' },
+    { mode: 'payg', protocol: 'anthropic', label: 'MiniMax CN Anthropic', url: 'https://api.minimaxi.com/anthropic' },
+    { mode: 'payg', protocol: 'responses', label: 'MiniMax CN Responses', url: 'https://api.minimaxi.com/v1' },
+    { mode: 'payg', protocol: 'chat_completions', label: 'MiniMax Intl', url: 'https://api.minimax.io/v1' },
+    { mode: 'payg', protocol: 'anthropic', label: 'MiniMax Intl Anthropic', url: 'https://api.minimax.io/anthropic' },
+    { mode: 'payg', protocol: 'responses', label: 'MiniMax Intl Responses', url: 'https://api.minimax.io/v1' },
+    { mode: 'coding', protocol: 'chat_completions', label: 'MiniMax Coding CN', url: 'https://api.minimaxi.com/v1' },
+    { mode: 'coding', protocol: 'anthropic', label: 'MiniMax Coding CN Anthropic', url: 'https://api.minimaxi.com/anthropic' },
+    { mode: 'coding', protocol: 'responses', label: 'MiniMax Coding CN Responses', url: 'https://api.minimaxi.com/v1' },
+    { mode: 'coding', protocol: 'chat_completions', label: 'MiniMax Coding Intl', url: 'https://api.minimax.io/v1' },
+    { mode: 'coding', protocol: 'anthropic', label: 'MiniMax Coding Intl Anthropic', url: 'https://api.minimax.io/anthropic' },
+    { mode: 'coding', protocol: 'responses', label: 'MiniMax Coding Intl Responses', url: 'https://api.minimax.io/v1' }
   ]
 }
 
-/** 返回指定供应商 + 账号类型 + API 协议的默认 base url。 */
+/**
+ * 返回指定供应商 + 接入模式 + API 协议的默认 base url（来自平台清单）。
+ * 该模式不提供原生 Responses 时回落 Chat Completions 基址；不提供 Anthropic 时为空串。
+ */
 export function defaultCNBaseUrl(
   platform: string,
-  mode: CnAccountMode,
+  mode: string,
   protocol: CnApiProtocol = 'chat_completions'
 ): string {
-  if (protocol === 'anthropic') {
-    switch (platform) {
-      case 'kimi':
-        return mode === 'coding' ? 'https://api.kimi.com/coding' : 'https://api.moonshot.cn/anthropic'
-      case 'zhipu':
-        return 'https://open.bigmodel.cn/api/anthropic'
-      case 'deepseek':
-        return 'https://api.deepseek.com/anthropic'
-      default:
-        return ''
-    }
-  }
-  // responses：Kimi / DeepSeek 的 base 与 chat_completions 相同（端点路径差异由后端处理）。
-  switch (platform) {
-    case 'kimi':
-      return mode === 'coding' ? 'https://api.kimi.com/coding/v1' : 'https://api.moonshot.cn/v1'
-    case 'zhipu':
-      return mode === 'coding'
-        ? 'https://open.bigmodel.cn/api/coding/paas/v4'
-        : 'https://open.bigmodel.cn/api/paas/v4'
-    case 'deepseek':
-      return 'https://api.deepseek.com'
+  const baseUrls = getProviderMode(platform, mode)?.base_urls
+  if (!baseUrls) return ''
+  const chatBaseUrl = baseUrls.chat_completions ?? ''
+  switch (protocol) {
+    case 'anthropic':
+      return baseUrls.anthropic ?? ''
+    case 'responses':
+      return baseUrls.responses || chatBaseUrl
     default:
-      return ''
+      return chatBaseUrl
   }
 }
 
-/** 返回自适应模式下需要配置的原生协议及其默认端点。 */
+/** 返回自适应模式下各原生协议的默认端点；不提供的协议为空串。 */
 export function defaultCNAdaptiveBaseUrls(
-  platform: 'kimi' | 'zhipu' | 'deepseek',
-  mode: CnAccountMode
+  platform: string,
+  mode: string
 ): Record<CnNativeApiProtocol, string> {
+  const baseUrls = getProviderMode(platform, mode)?.base_urls ?? {}
   return {
-    chat_completions: defaultCNBaseUrl(platform, mode, 'chat_completions'),
-    anthropic: defaultCNBaseUrl(platform, mode, 'anthropic'),
-    responses: cnSupportsNativeResponses(platform) ? defaultCNBaseUrl(platform, mode, 'responses') : ''
+    chat_completions: baseUrls.chat_completions ?? '',
+    anthropic: baseUrls.anthropic ?? '',
+    responses: baseUrls.responses ?? ''
   }
 }
 
@@ -345,12 +618,73 @@ export function defaultCNAdaptiveBaseUrls(
 // CNProviderQuotaCell / CNProviderBalanceCell 与 AccountUsageCell 的占位符判定
 // 共用，避免多处复制条件后一处改另一处漏改。
 
-export function cnQuotaCellVisible(platform: string, accountMode: string): boolean {
-  return (platform === 'kimi' || platform === 'zhipu') && accountMode === 'coding'
+/** 用量单元格可见性判定所需的账号字段。 */
+export interface CNUsageCellAccount {
+  platform: string
+  type: string
+  credentials?: Record<string, unknown>
 }
 
-export function cnBalanceCellVisible(platform: string, accountMode: string): boolean {
-  return (platform === 'kimi' || platform === 'deepseek') && accountMode !== 'coding'
+// Command Code、Cline 的积分与用量接口只查官方主机上的 API Key 账号（与后端
+// commandCodeUsageSupported / clineAccountAPISupported 一致）：自定义中转的 Key 不发往
+// 官方接口，后端直接拒绝探测，单元格只会显示一行报错。
+const OFFICIAL_ACCOUNT_API_PLATFORMS = ['command_code', 'cline']
+
+function cnUsageCellAccountMode(account: CNUsageCellAccount): string {
+  const mode = account.credentials?.account_mode
+  return typeof mode === 'string' ? mode : ''
+}
+
+/** 与后端 Account.GetAPIProtocol 一致：按模型分流的供应商未指定原生协议时为 adaptive。 */
+function accountUsesAdaptiveProtocol(platform: string, mode: string, protocol: unknown): boolean {
+  if (protocol === 'adaptive') return true
+  if (protocol === 'chat_completions' || protocol === 'anthropic') return false
+  if (protocol === 'responses' && cnSupportsNativeResponses(platform, mode)) return false
+  return providerRoutesByModel(platform)
+}
+
+/**
+ * 账号实际使用的 Chat Completions 端点（与后端 Account.GetOpenAIBaseURL 一致）：adaptive
+ * 账号优先分协议端点，其次 base_url，都没填时为平台清单的默认端点。
+ */
+function accountChatBaseUrl(account: CNUsageCellAccount, mode: string): string {
+  const credentials = account.credentials
+  const baseUrls = credentials?.api_base_urls
+  if (baseUrls && typeof baseUrls === 'object' && accountUsesAdaptiveProtocol(account.platform, mode, credentials?.api_protocol)) {
+    const chat = (baseUrls as Record<string, unknown>).chat_completions
+    if (typeof chat === 'string' && chat.trim()) return chat.trim()
+  }
+  const baseUrl = credentials?.base_url
+  if (typeof baseUrl === 'string' && baseUrl.trim()) return baseUrl.trim()
+  return defaultCNBaseUrl(account.platform, mode)
+}
+
+/** 官方主机即平台清单默认端点的主机，且必须是 https。 */
+function officialAccountAPISupported(account: CNUsageCellAccount, mode: string): boolean {
+  if (account.type !== 'apikey') return false
+  try {
+    const target = new URL(accountChatBaseUrl(account, mode))
+    const official = new URL(defaultCNBaseUrl(account.platform, mode))
+    return target.protocol === 'https:' && target.hostname === official.hostname
+  } catch {
+    return false
+  }
+}
+
+export function cnQuotaCellVisible(account: CNUsageCellAccount): boolean {
+  const { platform } = account
+  const mode = cnUsageCellAccountMode(account)
+  if (platform === 'opencode_go') return mode !== 'zen'
+  // Command Code、Cline：订阅窗口与积分由一次探测同时刷新。
+  if (OFFICIAL_ACCOUNT_API_PLATFORMS.includes(platform)) return officialAccountAPISupported(account, mode)
+  return (platform === 'kimi' || platform === 'zhipu' || platform === 'minimax') && mode === 'coding'
+}
+
+export function cnBalanceCellVisible(account: CNUsageCellAccount): boolean {
+  const { platform } = account
+  const mode = cnUsageCellAccountMode(account)
+  if (OFFICIAL_ACCOUNT_API_PLATFORMS.includes(platform)) return officialAccountAPISupported(account, mode)
+  return (platform === 'kimi' || platform === 'deepseek') && mode !== 'coding'
 }
 
 /**
@@ -382,23 +716,12 @@ export interface PlanTypeOption {
 }
 
 /**
- * plan_type 值的友好显示标签，镜像 PlatformTypeBadge 的映射
- * （canonical 值 chatgptpro 显示为 Pro，team 显示为 Team）。未知值原样返回。
+ * plan_type 值的友好显示标签（ChatGPT 档位命名）。
+ * 与 PlatformTypeBadge 共用 openAIPlanTypeLabel，避免两处映射漂移；
+ * canonical 值 chatgptpro 显示为 Pro 200，team 显示为 Business。未知值原样返回。
  */
 export function planTypeDisplayLabel(value: string): string {
-  switch (value.trim().toLowerCase()) {
-    case 'plus':
-      return 'Plus'
-    case 'pro':
-    case 'chatgptpro':
-      return 'Pro'
-    case 'free':
-      return 'Free'
-    case 'team':
-      return 'Team'
-    default:
-      return value
-  }
+  return openAIPlanTypeLabel(value) || value
 }
 
 /**
@@ -410,30 +733,16 @@ export function readPlanType(credentials: Record<string, unknown> | undefined | 
   return typeof v === 'string' ? v : ''
 }
 
-/**
- * 构建 plan_type 下拉选项：清空 + Plus/Pro/Free 预设。
- * 若当前值是某预设的别名（如 chatgptpro↔Pro），用当前的 canonical 值占据该
- * 标签位（保留 canonical，显示友好标签，避免重复项）；若是完全预设外的值
- * （如 team 或异常值），追加为一项，避免编辑时下拉丢失原值。
- */
+/** Build SKU-preserving choices; aliases replace only the same canonical SKU. */
 export function buildPlanTypeOptions(current: string, clearLabel: string): PlanTypeOption[] {
   const cur = (current || '').trim()
-  const curLabel = cur ? planTypeDisplayLabel(cur) : ''
-  const presets: PlanTypeOption[] = [
-    { value: 'plus', label: 'Plus' },
-    { value: 'pro', label: 'Pro' },
-    { value: 'free', label: 'Free' }
-  ]
+  const key = openAIPlanTypeKey(cur)
   const opts: PlanTypeOption[] = [{ value: '', label: clearLabel }]
-  for (const p of presets) {
-    if (cur && p.value !== cur.toLowerCase() && p.label === curLabel) {
-      // 当前值是该预设的别名：用 canonical 当前值占位，标签仍显示友好名
-      opts.push({ value: cur, label: p.label })
-    } else {
-      opts.push(p)
-    }
+  for (const preset of openAIPlanTypes) {
+    const value = cur && key === openAIPlanTypeKey(preset) ? cur : preset
+    opts.push({ value, label: planTypeDisplayLabel(value) })
   }
-  if (cur && !opts.some(o => o.value.toLowerCase() === cur.toLowerCase())) {
+  if (cur && !opts.some(option => option.value === cur)) {
     opts.push({ value: cur, label: planTypeDisplayLabel(cur) })
   }
   return opts

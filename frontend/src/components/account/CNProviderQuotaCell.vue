@@ -4,7 +4,7 @@
     data-test="cn-provider-quota"
     class="min-w-[220px] space-y-1"
   >
-    <!-- Tier rows: 5h + weekly utilization bars (snapshot renders on mount).
+    <!-- Tier rows: 5h + weekly utilization bars from the current snapshot/probe.
          复用账号页 UsageProgressBar：同阈值配色、同倒计时格式。 -->
     <div v-if="data?.success && data.tiers?.length" class="space-y-1">
       <UsageProgressBar
@@ -74,16 +74,12 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-const readMode = (): string => {
-  const mode = props.account.credentials?.account_mode
-  return typeof mode === 'string' ? mode : ''
-}
-
-const visible = computed(() => cnQuotaCellVisible(props.account.platform, readMode()))
+const visible = computed(() => cnQuotaCellVisible(props.account))
 
 const loading = ref(false)
 const error = ref<string | null>(null)
-const data = ref<CNProviderQuotaProbeResult | null>(null)
+const probeData = ref<CNProviderQuotaProbeResult | null>(null)
+let probeGeneration = 0
 
 // 后端周期任务/手动探测写入的 extra 快照键（<provider>_ 前缀，与后端
 // cnQuotaExtraUpdates 对齐）。页面加载即有数据，无需等待探测。
@@ -108,7 +104,8 @@ const snapshotData = computed<CNProviderQuotaProbeResult | null>(() => {
   const platform = props.account.platform
   const used5h = readExtraNumber(`${platform}_5h_used_percent`)
   const usedWeekly = readExtraNumber(`${platform}_weekly_used_percent`)
-  if (used5h == null && usedWeekly == null) return null
+  const usedMonthly = readExtraNumber(`${platform}_monthly_used_percent`)
+  if (used5h == null && usedWeekly == null && usedMonthly == null) return null
   const tiers: CNProviderQuotaProbeResult['tiers'] = []
   if (used5h != null) {
     tiers.push({ window: '5h', used_percent: used5h, reset_at: readExtraString(`${platform}_5h_reset_at`) || undefined })
@@ -116,8 +113,23 @@ const snapshotData = computed<CNProviderQuotaProbeResult | null>(() => {
   if (usedWeekly != null) {
     tiers.push({ window: 'weekly', used_percent: usedWeekly, reset_at: readExtraString(`${platform}_weekly_reset_at`) || undefined })
   }
+  if (usedMonthly != null) {
+    tiers.push({ window: 'monthly', used_percent: usedMonthly, reset_at: readExtraString(`${platform}_monthly_reset_at`) || undefined })
+  }
   return { success: true, tiers } as CNProviderQuotaProbeResult
 })
+
+const data = computed(() => probeData.value ?? snapshotData.value)
+
+// A list refresh replaces account.extra even when its quota snapshot is
+// unchanged. Keep a manual probe until the quota values or snapshot version
+// actually change, rather than reverting it on unrelated account updates.
+watch(
+  [snapshotData, () => readExtraString(`${props.account.platform}_usage_updated_at`)],
+  (next, previous) => {
+    if (JSON.stringify(next) !== JSON.stringify(previous)) probeData.value = null
+  }
+)
 
 // 快照是否过期（无更新时间或超过 staleness 窗口）→ 挂载时需要自动探测。
 const snapshotIsStale = computed(() => {
@@ -131,7 +143,6 @@ const snapshotIsStale = computed(() => {
 // 避免静默失败导致单元格空白无提示）。
 onMounted(() => {
   if (!visible.value) return
-  data.value = snapshotData.value
   if (!snapshotIsStale.value) return
   // 模块级去抖：列表页每行一个实例，翻页/筛选/刷新会重复挂载；同一账号
   // 短时间内已自动探测过则跳过，避免对上游形成探测风暴。
@@ -161,34 +172,39 @@ const truncatedError = computed(() => {
   return error.value.length > 80 ? `${error.value.slice(0, 80)}...` : error.value
 })
 
-const windowLabel = (window: string) =>
-  window === 'weekly'
-    ? t('admin.accounts.cnProviders.windowWeekly')
-    : t('admin.accounts.cnProviders.window5h')
+const windowLabel = (window: string) => {
+  if (window === 'weekly') return t('admin.accounts.cnProviders.windowWeekly')
+  if (window === 'monthly') return t('admin.accounts.cnProviders.windowMonthly')
+  return t('admin.accounts.cnProviders.window5h')
+}
 
 const handleProbe = async () => {
   if (loading.value) return
+  const generation = ++probeGeneration
+  const accountID = props.account.id
   loading.value = true
   error.value = null
   try {
-    const result = await adminAPI.cnProviders.queryQuota(props.account.id)
+    const result = await adminAPI.cnProviders.queryQuota(accountID)
+    if (generation !== probeGeneration) return
     // 失败时保留已渲染的快照条形图（仅显示错误行），成功才覆盖。
     if (result.success) {
-      data.value = result
+      probeData.value = result
     } else {
       error.value = result.error || t('common.error')
     }
   } catch (e) {
-    error.value = extractErrorMessage(e)
+    if (generation === probeGeneration) error.value = extractErrorMessage(e)
   } finally {
-    loading.value = false
+    if (generation === probeGeneration) loading.value = false
   }
 }
 
 watch(
-  () => props.account.id,
+  [() => props.account.id, () => props.account.platform],
   () => {
-    data.value = null
+    probeGeneration++
+    probeData.value = null
     error.value = null
     loading.value = false
   }

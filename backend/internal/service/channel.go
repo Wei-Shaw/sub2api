@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -87,25 +88,28 @@ type AccountStatsPricingRule struct {
 
 // ChannelModelPricing 渠道模型定价条目
 type ChannelModelPricing struct {
-	ID                int64               `json:"id,omitempty"`
-	ChannelID         int64               `json:"channel_id,omitempty"`
-	Platform          string              `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
-	Models            []string            `json:"models"`
-	BillingMode       BillingMode         `json:"billing_mode"`
-	InputPrice        *float64            `json:"input_price"`
-	OutputPrice       *float64            `json:"output_price"`
-	CacheWritePrice   *float64            `json:"cache_write_price"`
-	CacheWrite1hPrice *float64            `json:"cache_write_1h_price"`
-	CacheReadPrice    *float64            `json:"cache_read_price"`
-	FastMultiplier    *float64            `json:"fast_multiplier"`
-	FlexMultiplier    *float64            `json:"flex_multiplier"`
-	ImageInputPrice   *float64            `json:"image_input_price"`
-	ImageOutputPrice  *float64            `json:"image_output_price"`
-	PerRequestPrice   *float64            `json:"per_request_price"`
-	Intervals         []PricingInterval   `json:"intervals"`
-	TimePricing       *ChannelTimePricing `json:"time_pricing,omitempty"`
-	CreatedAt         time.Time           `json:"created_at,omitempty"`
-	UpdatedAt         time.Time           `json:"updated_at,omitempty"`
+	ID                         int64               `json:"id,omitempty"`
+	ChannelID                  int64               `json:"channel_id,omitempty"`
+	Platform                   string              `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
+	Models                     []string            `json:"models"`
+	BillingMode                BillingMode         `json:"billing_mode"`
+	InputPrice                 *float64            `json:"input_price"`
+	OutputPrice                *float64            `json:"output_price"`
+	CacheWritePrice            *float64            `json:"cache_write_price"`
+	CacheWrite1hPrice          *float64            `json:"cache_write_1h_price"`
+	CacheWrite12hPrice         *float64            `json:"cache_write_12h_price"`
+	CacheReadPrice             *float64            `json:"cache_read_price"`
+	FastMultiplier             *float64            `json:"fast_multiplier"`
+	FlexMultiplier             *float64            `json:"flex_multiplier"`
+	UltrafastMultiplier        *float64            `json:"ultrafast_multiplier"`
+	ReasoningEffortMultipliers map[string]float64  `json:"reasoning_effort_multipliers,omitempty"`
+	ImageInputPrice            *float64            `json:"image_input_price"`
+	ImageOutputPrice           *float64            `json:"image_output_price"`
+	PerRequestPrice            *float64            `json:"per_request_price"`
+	Intervals                  []PricingInterval   `json:"intervals"`
+	TimePricing                *ChannelTimePricing `json:"time_pricing,omitempty"`
+	CreatedAt                  time.Time           `json:"created_at,omitempty"`
+	UpdatedAt                  time.Time           `json:"updated_at,omitempty"`
 }
 
 // ChannelTimePricing 渠道模型定价的分时倍率配置。
@@ -133,6 +137,7 @@ type PricingInterval struct {
 	OutputPrice          *float64  `json:"output_price"`
 	CacheWritePrice      *float64  `json:"cache_write_price"`
 	CacheWrite1hPrice    *float64  `json:"cache_write_1h_price"`
+	CacheWrite12hPrice   *float64  `json:"cache_write_12h_price"`
 	CacheReadPrice       *float64  `json:"cache_read_price"`
 	InputMultiplier      *float64  `json:"input_multiplier"`
 	OutputMultiplier     *float64  `json:"output_multiplier"`
@@ -207,9 +212,10 @@ func (p *ChannelModelPricing) GetTierByLabel(label string) *PricingInterval {
 	return nil
 }
 
-// Clone 返回 ChannelModelPricing 的拷贝（切片独立，指针字段共享，调用方只读安全）
+// Clone 返回 ChannelModelPricing 的拷贝（切片和映射独立，价格指针字段共享，调用方只读安全）
 func (p ChannelModelPricing) Clone() ChannelModelPricing {
 	cp := p
+	cp.ReasoningEffortMultipliers = maps.Clone(p.ReasoningEffortMultipliers)
 	if p.Models != nil {
 		cp.Models = make([]string, len(p.Models))
 		copy(cp.Models, p.Models)
@@ -306,6 +312,20 @@ func (c *Channel) IsBedrockCCCompatEnabled(platform string) bool {
 	return ok && enabled
 }
 
+// featureKeyExposeResponseModel is the Channel.FeaturesConfig key that lets
+// regular users see the final upstream response model in their usage records.
+const featureKeyExposeResponseModel = "expose_response_model"
+
+// IsResponseModelExposed 返回该渠道是否允许普通用户在使用记录中看到实际响应模型。
+// 默认关闭；仅暴露请求模型与最终响应模型，不暴露中间映射链。
+func (c *Channel) IsResponseModelExposed() bool {
+	if c == nil || c.FeaturesConfig == nil {
+		return false
+	}
+	enabled, ok := c.FeaturesConfig[featureKeyExposeResponseModel].(bool)
+	return ok && enabled
+}
+
 // deepCopyFeaturesConfig creates a deep copy of FeaturesConfig to prevent cache pollution.
 func deepCopyFeaturesConfig(src map[string]any) map[string]any {
 	dst := make(map[string]any, len(src))
@@ -380,6 +400,7 @@ func validateIntervalPrices(iv *PricingInterval, idx int) error {
 		{"output_price", iv.OutputPrice},
 		{"cache_write_price", iv.CacheWritePrice},
 		{"cache_write_1h_price", iv.CacheWrite1hPrice},
+		{"cache_write_12h_price", iv.CacheWrite12hPrice},
 		{"cache_read_price", iv.CacheReadPrice},
 		{"per_request_price", iv.PerRequestPrice},
 	}

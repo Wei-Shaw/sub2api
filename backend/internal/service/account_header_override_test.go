@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -31,11 +32,13 @@ func TestIsHeaderOverrideEligible(t *testing.T) {
 		{"kimi apikey", PlatformKimi, AccountTypeAPIKey, true},
 		{"zhipu apikey", PlatformZhipu, AccountTypeAPIKey, true},
 		{"deepseek apikey", PlatformDeepseek, AccountTypeAPIKey, true},
+		{"opencode go apikey", PlatformOpenCodeGo, AccountTypeAPIKey, true},
 		{"anthropic oauth", PlatformAnthropic, AccountTypeOAuth, false},
 		{"openai oauth", PlatformOpenAI, AccountTypeOAuth, false},
 		{"kimi oauth", PlatformKimi, AccountTypeOAuth, false},
 		{"zhipu oauth", PlatformZhipu, AccountTypeOAuth, false},
 		{"deepseek oauth", PlatformDeepseek, AccountTypeOAuth, false},
+		{"opencode go oauth", PlatformOpenCodeGo, AccountTypeOAuth, false},
 		{"gemini apikey", PlatformGemini, AccountTypeAPIKey, false},
 		{"grok apikey", PlatformGrok, AccountTypeAPIKey, true},
 		{"grok oauth", PlatformGrok, AccountTypeOAuth, true},
@@ -142,7 +145,7 @@ func TestApplyHeaderOverrides(t *testing.T) {
 	h["anthropic-beta"] = []string{"claude-code-20250219,oauth-2025-04-20"} // 非 canonical 原样 key
 	h.Set("Content-Type", "application/json")
 
-	acc.ApplyHeaderOverrides(h)
+	acc.ApplyHeaderOverrides(context.Background(), h)
 
 	// user-agent 覆盖且只有一个值（已知头恢复 wire casing）
 	require.Equal(t, []string{"override-agent/2.0"}, h["User-Agent"])
@@ -178,7 +181,7 @@ func TestApplyHeaderOverridesNoOpPaths(t *testing.T) {
 		credKeyHeaderOverrides:       map[string]any{"user-agent": "hacked"},
 	})
 	h := baseline()
-	oauth.ApplyHeaderOverrides(h)
+	oauth.ApplyHeaderOverrides(context.Background(), h)
 	require.Equal(t, "orig", h.Get("User-Agent"))
 
 	// 未启用开关
@@ -186,7 +189,7 @@ func TestApplyHeaderOverridesNoOpPaths(t *testing.T) {
 		credKeyHeaderOverrides: map[string]any{"user-agent": "hacked"},
 	})
 	h = baseline()
-	off.ApplyHeaderOverrides(h)
+	off.ApplyHeaderOverrides(context.Background(), h)
 	require.Equal(t, "orig", h.Get("User-Agent"))
 
 	// 禁止覆写的头（authorization / x-api-key / host 等）不会被应用
@@ -201,13 +204,13 @@ func TestApplyHeaderOverridesNoOpPaths(t *testing.T) {
 	})
 	h = http.Header{}
 	h.Set("Authorization", "Bearer real-key")
-	blocked.ApplyHeaderOverrides(h)
+	blocked.ApplyHeaderOverrides(context.Background(), h)
 	require.Equal(t, "Bearer real-key", h.Get("Authorization"))
 	require.Empty(t, h.Get("X-Api-Key"))
 	require.Empty(t, h.Get("Host"))
 
 	// nil header 不 panic
-	blocked.ApplyHeaderOverrides(nil)
+	blocked.ApplyHeaderOverrides(context.Background(), nil)
 }
 
 func TestApplyHeaderOverridesSetsTrustedProxyContextWithoutCustomOverrides(t *testing.T) {
