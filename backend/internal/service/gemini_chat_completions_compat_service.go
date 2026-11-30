@@ -219,15 +219,16 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 			}
 		}
 
-		// 上游不认我们补的思考档位 / 预算：去掉思考强度，同号重试一次。
+		// 上游不认我们补的思考档位 / 预算：同号重试，minimal 先降成 low，再不认就去掉强度。
 		if resp.StatusCode == http.StatusBadRequest && thinkingConfig != nil {
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp = &http.Response{StatusCode: resp.StatusCode, Header: resp.Header.Clone(), Body: io.NopCloser(bytes.NewReader(respBody))}
 			if isGeminiThinkingConfigUnsupportedError(respBody) {
-				logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream rejected thinkingConfig %v for %s, retrying without it", account.ID, thinkingConfig, mappedModel)
-				thinkingConfig = nil
-				geminiReq = stripGeminiThinkingStrength(geminiReq)
+				next := nextGeminiThinkingFallback(thinkingConfig)
+				logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream rejected thinkingConfig %v for %s, retrying with %v", account.ID, thinkingConfig, mappedModel, next)
+				thinkingConfig = next
+				geminiReq = geminiRequestAfterThinkingFallback(geminiReq, next)
 				buildReq, requestIDHeader = s.buildGeminiChatCompletionsUpstreamRequestFunc(
 					account,
 					mappedModel,

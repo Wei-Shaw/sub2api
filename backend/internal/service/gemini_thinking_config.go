@@ -20,7 +20,7 @@ import (
 //   - Gemini 2.5 用 thinkingBudget（要关思考时 Flash 发 0、Pro 不能关发最小 128）；
 //   - Gemini 1.x / 2.0 不支持思考，什么都不加；
 //   - 账号 credentials 设 gemini_thinking_passthrough=false 可以对单个号关掉；
-//   - 上游回「不支持这个思考档位」的 400 时，去掉 thinkingConfig 同号重试一次（见调用方）。
+//   - 上游回「不支持这个思考档位」的 400 时同号重试：minimal 先降成 low，再不认就去掉强度（见调用方）。
 // 原生 /v1beta 入口的 thinkingConfig 本来就原样透传，不走这里。
 
 // geminiThinkingIntent 是客户请求里的思考强度：Level 和 Budget 至少有一个。
@@ -283,4 +283,22 @@ func isGeminiThinkingConfigUnsupportedError(body []byte) bool {
 		}
 	}
 	return false
+}
+
+// nextGeminiThinkingFallback 决定上游不认思考档位后下一次重试带什么：minimal 先降成 low 再试
+// （11-30 灰度实测 1131 的 gemini-4-neon 拒 minimal，直接去掉强度会让它按默认重度思考，
+// 客户要的「少思考」反而变成最重）；其他档位、预算没有更保守的替代，返回 nil = 去掉强度。
+func nextGeminiThinkingFallback(tc map[string]any) map[string]any {
+	if level, _ := tc["thinkingLevel"].(string); level == "minimal" {
+		return map[string]any{"thinkingLevel": "low"}
+	}
+	return nil
+}
+
+// geminiRequestAfterThinkingFallback 按 next 改写请求体：next 为空就去掉强度，否则换成 next。
+func geminiRequestAfterThinkingFallback(geminiReq []byte, next map[string]any) []byte {
+	if len(next) == 0 {
+		return stripGeminiThinkingStrength(geminiReq)
+	}
+	return applyGeminiThinkingConfig(geminiReq, next)
 }
