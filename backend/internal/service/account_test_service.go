@@ -178,10 +178,9 @@ func (s *AccountTestService) SetOpenAIGatewayService(gateway *OpenAIGatewayServi
 	}
 }
 
-// FetchOpenAIAccountModels uses the shared cached discovery path for the test picker.
-// It only fills picker-only gaps (local display-name fallbacks, OAuth image choices)
-// on its own copy; the shared catalog and its cache stay untouched.
-func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, account *Account) ([]openai.Model, error) {
+// FetchOpenAIUpstreamAccountModels returns the upstream catalog after applying
+// the account's model mapping and filling display names for the admin picker.
+func (s *AccountTestService) FetchOpenAIUpstreamAccountModels(ctx context.Context, account *Account) ([]openai.Model, error) {
 	if s == nil || s.openaiGatewayService == nil {
 		return nil, errors.New("OpenAI model discovery service is unavailable")
 	}
@@ -215,13 +214,22 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 			model.Type = "model"
 		}
 	}
+	return payload.Data, nil
+}
+
+// FetchOpenAIAccountModels adds the OAuth image choices used by the test picker.
+func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, account *Account) ([]openai.Model, error) {
+	models, err := s.FetchOpenAIUpstreamAccountModels(ctx, account)
+	if err != nil {
+		return nil, err
+	}
 	// Codex discovery lists Responses drivers, not image_generation tool models.
 	// Add locally supported image choices only to the OAuth test picker; keep the
 	// shared upstream catalog and API-key discovery authoritative.
 	if account != nil && account.IsOpenAIOAuthLike() {
 		passthrough := account.IsOpenAIPassthroughEnabled()
-		seen := make(map[string]bool, len(payload.Data))
-		for _, model := range payload.Data {
+		seen := make(map[string]bool, len(models))
+		for _, model := range models {
 			seen[model.ID] = true
 		}
 		for _, model := range openai.DefaultModels {
@@ -229,7 +237,7 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 				if !passthrough && !IsGPTImageGenerationModel(account.GetMappedModel(model.ID)) {
 					continue
 				}
-				payload.Data = append(payload.Data, model)
+				models = append(models, model)
 				seen[model.ID] = true
 			}
 		}
@@ -251,11 +259,11 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 			if !IsGPTImageGenerationModel(target) {
 				continue
 			}
-			payload.Data = append(payload.Data, openai.Model{ID: publicID, Object: "model", Type: "model", OwnedBy: "openai", DisplayName: openaiCodexDisplayName(publicID)})
+			models = append(models, openai.Model{ID: publicID, Object: "model", Type: "model", OwnedBy: "openai", DisplayName: openaiCodexDisplayName(publicID)})
 			seen[publicID] = true
 		}
 	}
-	return payload.Data, nil
+	return models, nil
 }
 
 // NewAccountTestService creates a new AccountTestService

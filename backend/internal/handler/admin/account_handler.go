@@ -2849,13 +2849,22 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service.Account) {
 	// Handle OpenAI accounts
 	if account.IsOpenAI() {
+		upstreamOnly := c.Query("upstream_only") == "true"
 		// Prefer the shared, account-keyed upstream catalog. If discovery fails,
 		// retain the legacy local catalog below so the test dialog remains usable.
 		if h.accountTestService != nil {
-			if models, fetchErr := h.accountTestService.FetchOpenAIAccountModels(c.Request.Context(), account); fetchErr == nil {
+			fetchModels := h.accountTestService.FetchOpenAIAccountModels
+			if upstreamOnly {
+				fetchModels = h.accountTestService.FetchOpenAIUpstreamAccountModels
+			}
+			if models, fetchErr := fetchModels(c.Request.Context(), account); fetchErr == nil {
 				response.Success(c, models)
 				return
 			}
+		}
+		if upstreamOnly {
+			response.Error(c, http.StatusBadGateway, "Could not load the upstream model catalog")
+			return
 		}
 		// OpenAI 自动透传会绕过常规模型改写，测试/模型列表也应回落到默认模型集。
 		if account.IsOpenAIPassthroughEnabled() {
