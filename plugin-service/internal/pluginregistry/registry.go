@@ -88,3 +88,21 @@ func (r *Registry) RegisterRoutes(mux *http.ServeMux, deps RouteDeps) {
 		}
 	}
 }
+
+// RegisterRoutesFor mounts only one registered plugin. WebPlugin packages use
+// this to keep each install isolated to its declared route namespace.
+func (r *Registry) RegisterRoutesFor(key string, mux *http.ServeMux, deps RouteDeps) bool {
+	if r == nil {
+		return false
+	}
+	registered, ok := r.plugins[strings.TrimSpace(key)]
+	if !ok {
+		return false
+	}
+	if routable, ok := registered.(RoutablePlugin); ok {
+		routable.RegisterRoutes(mux, deps)
+	} else {
+		return false
+	}
+	return true
+}

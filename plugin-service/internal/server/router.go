@@ -20,6 +20,10 @@ import (
 )
 
 func NewRouter(cfg config.Config) http.Handler {
+	return NewRouterForPlugin(cfg, "")
+}
+
+func NewRouterForPlugin(cfg config.Config, pluginKey string) http.Handler {
 	history := newHistoryService(cfg)
 	storage := newMediaStorage(cfg)
 	registry := pluginregistry.New()
@@ -34,12 +38,16 @@ func NewRouter(cfg config.Config) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", app.Health)
-	registry.RegisterRoutes(mux, pluginregistry.RouteDeps{
+	deps := pluginregistry.RouteDeps{
 		Config:  cfg,
 		Auth:    principalMiddleware,
 		History: history,
 		Media:   storage,
-	})
+	}
+	if pluginKey == "" || !registry.RegisterRoutesFor(pluginKey, mux, deps) {
+		if pluginKey != "" { panic("unknown plugin key: " + pluginKey) }
+		registry.RegisterRoutes(mux, deps)
+	}
 	return app.WithCommonHeaders(mux)
 }
 
