@@ -87,7 +87,7 @@ func TestDropTextSignatures(t *testing.T) {
 			name:  "a signature in a trailing empty text part",
 			parts: `{"text":"Answer."},{"text":"","thoughtSignature":"SIG_TAIL"}`,
 			drop:  []testBlock{{Type: "text", Text: "Answer."}},
-			keep:  []testBlock{{Type: "text", Text: "Answer."}, {Type: "thinking", Signature: "SIG_TAIL"}},
+			keep:  []testBlock{{Type: "text", Text: "Answer."}},
 		},
 		{
 			name:  "a real thinking block keeps its signature",

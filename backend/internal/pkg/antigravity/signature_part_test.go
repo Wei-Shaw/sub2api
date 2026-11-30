@@ -10,23 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestProcessorsKeepSignatureOnlyPartsAndEmptyToolInput(t *testing.T) {
+func TestProcessorsKeepEmptyToolInputAndImageSignature(t *testing.T) {
 	tests := []struct {
 		name           string
 		parts          string
 		wantSignatures []string
 		wantNoArgsCall bool
 	}{
-		{
-			name:           "signature in a final empty text part after text",
-			parts:          `[{"text":"done"},{"text":"","thoughtSignature":"SIG_TAIL"}]`,
-			wantSignatures: []string{"SIG_TAIL"},
-		},
-		{
-			name:           "signature-only part without a text key",
-			parts:          `[{"text":"done"},{"thoughtSignature":"SIG_BARE"}]`,
-			wantSignatures: []string{"SIG_BARE"},
-		},
 		{
 			name:           "call without args keeps an empty input object",
 			parts:          `[{"functionCall":{"name":"TodoRead"},"thoughtSignature":"SIG_CALL"}]`,
@@ -82,5 +72,39 @@ func TestProcessorsKeepSignatureOnlyPartsAndEmptyToolInput(t *testing.T) {
 			}
 			require.Equal(t, tt.wantSignatures, got)
 		})
+	}
+}
+
+// 只带签名的 text part（空 text 或没有 text 字段）不产生内容块：回合以文本结束，与不设选项时一致。
+func TestSignatureOnlyTextPartAddsNoBlock(t *testing.T) {
+	tails := map[string]string{
+		"empty text part":   `{"text":"","thoughtSignature":"SIG_TAIL"}`,
+		"part without text": `{"thoughtSignature":"SIG_TAIL"}`,
+	}
+	options := map[string]ResponseTransformOptions{
+		"zero options":   {},
+		"vertex options": {ThinkingSignaturePrefix: "vertex-thought-v1:", DropTextSignatures: true},
+	}
+	want := []testBlock{{Type: "text", Text: "Hello world"}}
+
+	for tailName, tail := range tails {
+		for optionsName, opts := range options {
+			t.Run("stream/"+optionsName+"/"+tailName, func(t *testing.T) {
+				processor := NewStreamingProcessor("gemini-4-neon")
+				processor.SetThinkingSignaturePrefix(opts.ThinkingSignaturePrefix)
+				processor.SetDropTextSignatures(opts.DropTextSignatures)
+				out := string(processor.ProcessLine(`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello world"}]}}]}`))
+				out += string(processor.ProcessLine(`data: {"candidates":[{"content":{"role":"model","parts":[` + tail + `]},"finishReason":"STOP"}]}`))
+				final, _ := processor.Finish()
+				require.Equal(t, want, streamTestBlocks(t, out+string(final)))
+			})
+
+			t.Run("non-stream/"+optionsName+"/"+tailName, func(t *testing.T) {
+				body := `{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello world"},` + tail + `]},"finishReason":"STOP"}]}`
+				claudeResp, _, err := TransformGeminiToClaudeWithOptions([]byte(body), "gemini-4-neon", opts)
+				require.NoError(t, err)
+				require.Equal(t, want, nonStreamTestBlocks(t, claudeResp))
+			})
+		}
 	}
 }

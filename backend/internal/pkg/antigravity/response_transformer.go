@@ -229,9 +229,7 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 	}
 
 	// 2. Text 处理
-	// 流式响应可能把签名单独放在一个空 text part 里回传，见
-	// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
-	if part.Text != "" || part.Thought || (signature != "" && part.InlineData == nil) {
+	if part.Text != "" || part.Thought {
 		if part.Thought {
 			// Thinking part
 			p.flushText()

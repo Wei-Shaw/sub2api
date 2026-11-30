@@ -14,7 +14,7 @@ func TestThinkingSignaturePrefixMarksOnlyThinkingBlocks(t *testing.T) {
 	const chunk = `{"candidates":[{"content":{"role":"model","parts":[` +
 		`{"text":"plan","thought":true,"thoughtSignature":"SIG_THOUGHT"},` +
 		`{"functionCall":{"name":"Read","args":{}},"thoughtSignature":"SIG_CALL"},` +
-		`{"text":"","thoughtSignature":"SIG_TAIL"}]},"finishReason":"STOP"}]}`
+		`{"text":"Done.","thoughtSignature":"SIG_TAIL"}]},"finishReason":"STOP"}]}`
 
 	for _, prefix := range []string{"", "p:"} {
 		t.Run("stream/prefix="+prefix, func(t *testing.T) {
