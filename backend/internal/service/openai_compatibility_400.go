@@ -2,6 +2,7 @@ package service
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -117,13 +118,19 @@ func openAI400RequestCanReplay(body []byte, chat bool) bool {
 		case "reasoning_effort":
 			ok = val.Type == gjson.String && openAI400Member(val.Str, openAI400ReasoningEfforts)
 		case "stream_options":
-			ok = openAI400OnlyFields(val, openAI400StreamOptionsFields) && val.Get("include_usage").IsBool()
+			ok = req.Get("stream").Type == gjson.True && openAI400OnlyFields(val, openAI400StreamOptionsFields) &&
+				val.Get("include_usage").IsBool()
 		case "presence_penalty", "frequency_penalty":
 			ok = val.Type == gjson.Number && val.Num >= -2 && val.Num <= 2
 		case "stop":
-			ok = val.Type == gjson.String || len(val.Array()) <= 4 && openAI400Every(val, false, func(v gjson.Result) bool { return v.Type == gjson.String })
+			n := 0
+			ok = val.Type == gjson.String || openAI400Every(val, false, func(v gjson.Result) bool {
+				n++
+				return n <= 4 && v.Type == gjson.String
+			})
 		case "seed":
-			ok = val.Type == gjson.Number && !strings.ContainsAny(val.Raw, ".eE")
+			_, err := strconv.ParseInt(val.Raw, 10, 64)
+			ok = val.Type == gjson.Number && err == nil
 		case "temperature":
 			ok = val.Type == gjson.Number && val.Num >= 0 && val.Num <= 2
 		case "top_p":
@@ -179,7 +186,10 @@ func openAI400Message(item gjson.Result, chat bool) bool {
 
 func openAI400InlineImage(image gjson.Result, field string) bool {
 	detail := image.Get("detail")
-	return (!detail.Exists() || openAI400Member(detail.Str, openAI400Details)) && openAI400ImageDataURL.MatchString(image.Get(field).Str)
+	url := image.Get(field).Str
+	// Base64 must come in whole 4-character groups; the pattern already limits padding to the end.
+	return (!detail.Exists() || openAI400Member(detail.Str, openAI400Details)) && openAI400ImageDataURL.MatchString(url) &&
+		(len(url)-strings.IndexByte(url, ',')-1)%4 == 0
 }
 
 func openAI400Function(tool gjson.Result, chat bool) bool {

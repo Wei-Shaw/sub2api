@@ -66,7 +66,9 @@ func TestOpenAICompatibility400Forward(t *testing.T) {
 					c, _ := gin.CreateTestContext(rec)
 					c.Request = httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(request))
 					if scenario == "turn state" {
-						c.Request.Header.Set(openAICodexTurnStateHeader, "state from account A")
+						// Only the second value carries state; outbound requests copy both.
+						c.Request.Header.Add(openAICodexTurnStateHeader, "")
+						c.Request.Header.Add(openAICodexTurnStateHeader, "state from account A")
 					}
 					if scenario == "written stream" {
 						c.Writer.Header().Set("Content-Type", "text/event-stream")
@@ -220,8 +222,8 @@ func TestOpenAI400RequestCanReplay(t *testing.T) {
 		{"common chat options", `{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true},"presence_penalty":0.5,"frequency_penalty":-1,"stop":["\n\n","END"],"seed":7,"user":"u1","store":false,"reasoning_effort":"low","tool_choice":"auto","parallel_tool_calls":false}`, true},
 		{"common responses options", `{"input":"hi","reasoning":{"effort":"high","summary":"auto"},"store":true,"tool_choice":"none","parallel_tool_calls":true,"user":"u1"}`, true},
 		{"stop string", `{"messages":[{"role":"user","content":"hi"}],"stop":"END"}`, true},
-		{"unknown stream option", `{"messages":[{"role":"user","content":"hi"}],"stream_options":{"include_usage":true,"include_obfuscation":true}}`, false},
-		{"stream options without usage", `{"messages":[{"role":"user","content":"hi"}],"stream_options":{}}`, false},
+		{"unknown stream option", `{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true,"include_obfuscation":true}}`, false},
+		{"stream options without usage", `{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}`, false},
 		{"encrypted reasoning option", `{"input":"hi","reasoning":{"effort":"high","encrypted_content":"opaque"}}`, false},
 		{"unknown effort", `{"input":"hi","reasoning":{"effort":"extreme"}}`, false},
 		{"named tool choice", `{"input":"hi","tool_choice":{"type":"function","name":"local"}}`, false},
@@ -230,6 +232,14 @@ func TestOpenAI400RequestCanReplay(t *testing.T) {
 		{"penalty out of range", `{"messages":[{"role":"user","content":"hi"}],"presence_penalty":3}`, false},
 		{"chat option on responses", `{"input":"hi","stream_options":{"include_usage":true}}`, false},
 		{"responses option on chat", `{"messages":[{"role":"user","content":"hi"}],"reasoning":{"effort":"low"}}`, false},
+		{"stream options without stream", `{"messages":[{"role":"user","content":"hi"}],"stream_options":{"include_usage":true}}`, false},
+		{"stream options with stream false", `{"messages":[{"role":"user","content":"hi"}],"stream":false,"stream_options":{"include_usage":true}}`, false},
+		{"seed overflow", `{"messages":[{"role":"user","content":"hi"}],"seed":9223372036854775808}`, false},
+		{"negative seed", `{"messages":[{"role":"user","content":"hi"}],"seed":-3}`, true},
+		{"broken base64 image", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,A"}]}]}`, false},
+		{"padded base64 image", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAA="}]}]}`, true},
+		{"four stops", `{"messages":[{"role":"user","content":"hi"}],"stop":["a","b","c","d"]}`, true},
+		{"nonstring stop", `{"messages":[{"role":"user","content":"hi"}],"stop":["a",1]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, openAI400RequestCanReplay([]byte(tc.body), gjson.Get(tc.body, "messages").Exists()))
@@ -260,11 +270,17 @@ func TestOpenAI400ContentPartRequiredFields(t *testing.T) {
 }
 
 func TestOpenAICompatibility400IgnoresResponsesSubpath(t *testing.T) {
-	c, _ := newOpenAIUpstreamErrorTestContext(t)
-	c.Request.URL.Path = "/v1/responses/resp_A/cancel"
-	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
-	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{FailoverOn400: true}}, accountRepo: &stubOpenAIAccountRepo{}}
-	ctx := svc.WithOpenAI400FailoverRequest(context.Background(), account, []byte(`{"input":"hello"}`))
-	resp := newOpenAIUpstreamErrorResponse(http.StatusBadRequest, unsupportedContent400)
-	require.Nil(t, svc.failoverOpenAICompatibility400(ctx, c, account, resp, []byte(unsupportedContent400), false))
+	for _, tc := range []struct{ path, body string }{
+		{"/v1/responses/resp_A/cancel", `{"input":"hello"}`},
+		// The wildcard route forwards the suffix upstream, so a Chat-shaped body must not make it replayable.
+		{"/v1/responses/resp_A/chat/completions", `{"messages":[{"role":"user","content":"hello"}]}`},
+	} {
+		c, _ := newOpenAIUpstreamErrorTestContext(t)
+		c.Request.URL.Path = tc.path
+		account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{FailoverOn400: true}}, accountRepo: &stubOpenAIAccountRepo{}}
+		ctx := svc.WithOpenAI400FailoverRequest(context.Background(), account, []byte(tc.body))
+		resp := newOpenAIUpstreamErrorResponse(http.StatusBadRequest, unsupportedContent400)
+		require.Nil(t, svc.failoverOpenAICompatibility400(ctx, c, account, resp, []byte(unsupportedContent400), false), tc.path)
+	}
 }

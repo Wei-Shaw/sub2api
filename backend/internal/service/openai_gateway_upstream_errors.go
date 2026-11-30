@@ -359,16 +359,18 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Contex
 	if len(requestBody) == 0 || !shouldFailoverOnOpenAI400(body) {
 		return nil
 	}
+	// Responses subpaths can carry an account-owned response ID in the URL.
 	path := strings.TrimRight(c.Request.URL.Path, "/")
 	chat := strings.HasSuffix(path, "/chat/completions")
-	if !chat && !strings.HasSuffix(path, "/responses") {
+	if rawOpenAIResponsesRequestPathSuffix(c) != "" || (!chat && !strings.HasSuffix(path, "/responses")) {
 		return nil
 	}
 	// A queue or compact heartbeat commits the stream. Return a terminal
 	// error to the handler so neither the pool policy nor another account replays it.
 	committed := StopOpenAICompactSSEKeepaliveCommitted(c) || c.Writer.Written() || IsResponseCommitted(c)
 	action, kind := NextAccountStop, "http_error"
-	if !committed && c.GetHeader(openAICodexTurnStateHeader) == "" && openAI400RequestCanReplay(requestBody, chat) {
+	// Outbound requests copy every header value, so check all of them.
+	if !committed && len(c.Request.Header.Values(openAICodexTurnStateHeader)) == 0 && openAI400RequestCanReplay(requestBody, chat) {
 		action, kind = NextAccountRetry, "failover_on_400"
 	}
 
