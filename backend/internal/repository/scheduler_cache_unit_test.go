@@ -1121,3 +1121,22 @@ func TestBuildSchedulerMetadataAccount_KeepsOpenAIPassthroughForModelGate(t *tes
 		})
 	}
 }
+
+func TestBuildSchedulerMetadataAccount_KeepsModelOverrides(t *testing.T) {
+	overrides := map[string]any{
+		"gemini-4-neon": map[string]any{"priority": float64(5)},
+	}
+	account := service.Account{
+		ID:       1133,
+		Platform: service.PlatformGemini,
+		Extra: map[string]any{
+			service.AccountModelOverridesExtraKey: overrides,
+			"unused_large_field":                  "drop-me",
+		},
+	}
+
+	got := buildSchedulerMetadataAccount(account)
+
+	require.Equal(t, overrides, got.Extra[service.AccountModelOverridesExtraKey])
+	require.Nil(t, got.Extra["unused_large_field"])
+}

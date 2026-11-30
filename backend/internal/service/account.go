@@ -86,6 +86,10 @@ type Account struct {
 	headerOverrideCacheRawPtr         uintptr
 	headerOverrideCacheRawLen         int
 	headerOverrideCacheRawSig         uint64
+
+	// 按模型覆盖视图（account_model_override.go，非持久化字段）：ForModel 产出的视图记下号级原值，
+	// 写回调度缓存前用 WithoutModelOverride 还原，避免把某个模型的档位 / 倍率写成整个号的。
+	modelOverrideBase *accountModelOverrideBase
 }
 
 type OpenAIEndpointCapability string

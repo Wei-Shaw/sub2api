@@ -1022,6 +1022,9 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"auto_pause_5h_disabled",
 		"auto_pause_7d_disabled",
 		"model_rate_limits",
+		// 按模型的档位 / 成本 / 售价（account_model_override.go）：候选排序、利润门、售价区间在负载层读本投影，
+		// 裁掉它，调度会退回号级档位和倍率，与 hydrate 后的计费口径对不上。
+		service.AccountModelOverridesExtraKey,
 		// 选路能力过滤（route_ab_gemini.go）在负载层 / 粘性层读这个键，裁掉会让声明失效。
 		service.AccountRouteMissingCapsExtraKey,
 		// 选号阶段按请求体上限跳过账号（openAIAccountRejectsRequestBodySize）读的是本投影，
