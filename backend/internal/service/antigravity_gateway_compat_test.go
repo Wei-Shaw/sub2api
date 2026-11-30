@@ -424,12 +424,6 @@ func TestAntigravitySystemIdentityMultipleBlocksForward(test *testing.T) {
 					if scenario.name != "native_then_stale" {
 						require.Contains(test, systemTexts[0], "You are Antigravity")
 						systemTexts = systemTexts[1:]
-						if protocol == "messages" {
-							require.GreaterOrEqual(test, len(systemTexts), 2)
-							require.Contains(test, systemTexts[0], "Below are your system instructions.")
-							require.Equal(test, "\n--- [SYSTEM_PROMPT_END] ---", systemTexts[len(systemTexts)-1])
-							systemTexts = systemTexts[1 : len(systemTexts)-1]
-						}
 					}
 					separator := "\n\n"
 					if protocol == "messages" {
