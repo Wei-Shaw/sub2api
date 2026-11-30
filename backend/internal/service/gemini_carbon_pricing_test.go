@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,7 +65,7 @@ func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {
 	require.InDelta(t, 0.18e-6, pricing.CacheReadInputTokenCostPriority, 1e-15)
 	require.Zero(t, pricing.LongContextInputTokenThreshold)
 	require.Zero(t, pricing.CacheStorageCostPerTokenPerHour)
-	require.Contains(t, svc.ListModelNamesByProvider("gemini"), "gemini-4-carbon")
+	require.Contains(t, svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "gemini"}), "gemini-4-carbon")
 
 	var catalog map[string]map[string]any
 	require.NoError(t, json.Unmarshal(data, &catalog))
