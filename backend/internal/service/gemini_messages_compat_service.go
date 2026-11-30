@@ -58,8 +58,8 @@ const (
 const geminiDummyThoughtSignature = "skip_thought_signature_validator"
 
 // geminiVertexThinkingSignatureMarker 标记 Vertex 账号回给客户端的 thinking 块签名。
-// 请求历史里只有带这个标记的思考签名会回传给 Vertex：会话中途从 Claude 切过来时，
-// 历史里的思考签名来自 Anthropic，发给 Vertex 只会换来签名校验失败。
+// /v1/messages 的请求历史里，任何 Gemini 账号都只回传带这个标记的思考签名：其它账号类型的兼容渲染
+// 不输出思考签名，会话中途从 Claude 切过来时历史里的思考签名来自 Anthropic，发给 Gemini 只会换来签名校验失败。
 const geminiVertexThinkingSignatureMarker = "vertex-thought-v1:"
 
 // geminiVertexResponseOptions 是 Vertex 账号 /v1/messages 响应（流式与非流式）的渲染选项。
@@ -569,7 +569,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	// Vertex 账号的响应由 antigravity 处理器渲染：思考内容、thoughtSignature 与缓存用量都会回传给客户端，
 	// 非流式响应同样带思考内容；回给客户端的思考签名带 geminiVertexThinkingSignatureMarker。
 	renderWithAntigravity := account.IsVertexServiceAccount()
-	geminiReq, err := convertClaudeMessagesToGeminiRequest(body, mappedModel, renderWithAntigravity)
+	geminiReq, err := convertClaudeMessagesToGeminiRequest(body, mappedModel, true)
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -813,7 +813,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					stageName = "thinking+tools"
 					signatureRetryStage = 2
 				}
-				retryGeminiReq, txErr := convertClaudeMessagesToGeminiRequest(strippedClaudeBody, mappedModel, renderWithAntigravity)
+				retryGeminiReq, txErr := convertClaudeMessagesToGeminiRequest(strippedClaudeBody, mappedModel, true)
 				if txErr == nil {
 					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: detected signature-related 400, retrying with downgraded Claude blocks (%s)", account.ID, stageName)
 					// 降级只改写历史块，思考参数沿用客户端原始请求。

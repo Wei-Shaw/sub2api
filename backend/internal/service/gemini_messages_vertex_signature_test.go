@@ -115,6 +115,40 @@ func TestGeminiCompatForward_VertexSendsOnlyItsOwnThinkingSignatures(t *testing.
 	require.NotContains(t, rec.Body.String(), "GEM_DONE", "a text-part signature does not reach the client")
 }
 
+func TestGeminiCompatForward_AIStudioSendsNoThinkingSignatureFromHistory(t *testing.T) {
+	reqBody := `{"model":"gemini-4-neon","max_tokens":64,"stream":true,"messages":[
+		{"role":"user","content":"read a"},
+		{"role":"assistant","content":[
+			{"type":"thinking","thinking":"Claude planned this.","signature":"EqANTHROPIC_CALL"},
+			{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/a"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"A"}]},
+		{"role":"assistant","content":[
+			{"type":"thinking","thinking":"Claude answered.","signature":"EqANTHROPIC_TEXT"},
+			{"type":"text","text":"Read it."}]},
+		{"role":"user","content":"next"}]}`
+	upstream := geminiTestSSE(`{"candidates":[{"content":{"role":"model","parts":[{"text":"Done."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":2}}`)
+	aiStudio := &Account{
+		ID:          813,
+		Platform:    PlatformGemini,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "gemini-api-key"},
+		Concurrency: 1,
+	}
+	svc, httpStub, c, _ := newGeminiVertexMessagesTestForward(t, upstream)
+
+	_, err := svc.Forward(context.Background(), c, aiStudio, []byte(reqBody))
+	require.NoError(t, err)
+
+	sent, err := io.ReadAll(httpStub.lastReq.Body)
+	require.NoError(t, err)
+	require.NotContains(t, string(sent), "EqANTHROPIC", "an Anthropic signature must not reach Gemini")
+	contents := gjson.GetBytes(sent, "contents").Array()
+	require.Len(t, contents, 5)
+	require.Equal(t, geminiDummyThoughtSignature, contents[1].Get("parts.0.thoughtSignature").String())
+	require.Equal(t, "Read it.", contents[3].Get("parts.0.text").String())
+	require.False(t, contents[3].Get("parts.0.thoughtSignature").Exists())
+}
+
 func TestAntigravityClaudeStreamKeepsRawThinkingSignatures(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newAntigravityTestService(&config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}})
