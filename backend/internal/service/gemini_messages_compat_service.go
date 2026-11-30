@@ -620,7 +620,13 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
-	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
+	// 客户要的思考强度（output_config.effort / thinking）转换时会丢，这里按上游模型补成 thinkingConfig。
+	var thinkingConfig map[string]any
+	if geminiThinkingPassthroughEnabled(account) {
+		thinkingConfig = geminiThinkingConfigFor(mappedModel, geminiThinkingIntentFromClaudeBody(clientBody))
+	}
+	withThinking := func(r []byte) []byte { return applyGeminiThinkingConfig(r, thinkingConfig) }
+	geminiReq = withThinking(ensureGeminiFunctionCallThoughtSignatures(geminiReq))
 	originalClaudeBody := body
 	imageURLFallbackPending := claudeBodyHasImageURL(body)
 
@@ -858,9 +864,22 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				if retryGeminiReq, txErr := convertClaudeMessagesToGeminiGenerateContent(inlinedBody); txErr == nil {
 					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: upstream could not fetch image url, retrying with inlined images", account.ID)
 					originalClaudeBody = inlinedBody
-					geminiReq = ensureGeminiFunctionCallThoughtSignatures(retryGeminiReq)
+					geminiReq = withThinking(ensureGeminiFunctionCallThoughtSignatures(retryGeminiReq))
 					continue
 				}
+			}
+		}
+
+		// 上游不认我们补的思考档位 / 预算：去掉思考强度，同号重试一次。
+		if resp.StatusCode == http.StatusBadRequest && thinkingConfig != nil {
+			respBody := s.readUpstreamErrorBody(resp)
+			_ = resp.Body.Close()
+			resp = &http.Response{StatusCode: resp.StatusCode, Header: resp.Header.Clone(), Body: io.NopCloser(bytes.NewReader(respBody))}
+			if isGeminiThinkingConfigUnsupportedError(respBody) {
+				logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: upstream rejected thinkingConfig %v for %s, retrying without it", account.ID, thinkingConfig, mappedModel)
+				thinkingConfig = nil
+				geminiReq = stripGeminiThinkingStrength(geminiReq)
+				continue
 			}
 		}
 
@@ -915,7 +934,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				retryGeminiReq, txErr := convertClaudeMessagesToGeminiGenerateContent(strippedClaudeBody)
 				if txErr == nil {
 					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: detected signature-related 400, retrying with downgraded Claude blocks (%s)", account.ID, stageName)
-					geminiReq = retryGeminiReq
+					geminiReq = withThinking(retryGeminiReq)
 					// Consume one retry budget attempt and continue with the updated request payload.
 					if sleepErr := sleepGeminiBackoffCtx(ctx, 1); sleepErr != nil {
 						return nil, sleepErr
