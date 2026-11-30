@@ -44,11 +44,16 @@
             class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
           />
         </label>
-        <OpenAIFingerprintProbeFields
-          v-if="applyFingerprintProbe"
-          v-model="fingerprintProbeForm"
-          :disabled="submitting"
-        />
+        <div
+          :class="!applyFingerprintProbe && 'pointer-events-none opacity-50'"
+        >
+          <OpenAIFingerprintProbeFields
+            v-model="fingerprintProbeForm"
+            :account-ids="accountIds"
+            :show="show && applyFingerprintProbe"
+            :disabled="submitting || !applyFingerprintProbe"
+          />
+        </div>
       </section>
 
       <!-- OpenAI passthrough -->

@@ -34,7 +34,7 @@ export function isAccountFingerprintDegraded(account: Account): boolean {
 export function readFingerprintProbeForm(config?: FingerprintProbeConfig): FingerprintProbeForm {
   return {
     enabled: config?.enabled ?? false,
-    model: config?.model ?? 'gpt-6-astra',
+    model: config?.model ?? '',
     intervalMinutes: String(config?.interval_minutes ?? 60),
     policy: config?.policy ?? 'normal'
   }

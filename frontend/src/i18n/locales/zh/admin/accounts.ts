@@ -786,7 +786,8 @@ export default {
           disable: '降智商后自动禁用',
           lowest_priority: '降智商后最低优先级'
         },
-        modelRequired: '请输入探测模型',
+        modelRequired: '请选择探测模型',
+        modelCatalogFailed: '无法加载可用于指纹探测的模型',
         intervalInvalid: '请输入 1 到 525600 之间的整数分钟数',
         degraded: '已降智',
         lastTestedAt: '上次探测 {time}'

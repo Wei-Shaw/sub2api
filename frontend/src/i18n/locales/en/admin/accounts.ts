@@ -658,7 +658,8 @@ export default {
           disable: 'Disable automatically',
           lowest_priority: 'Use lowest scheduling priority'
         },
-        modelRequired: 'Enter a model to test',
+        modelRequired: 'Select a model to test',
+        modelCatalogFailed: 'Could not load the models available for fingerprint detection',
         intervalInvalid: 'Enter a whole number of minutes between 1 and 525600',
         degraded: 'Degraded',
         lastTestedAt: 'Last tested {time}'

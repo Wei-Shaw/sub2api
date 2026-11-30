@@ -2030,13 +2030,18 @@
       </div>
 
       <section
-        v-if="supportsFingerprintProbe"
+        v-if="account && supportsFingerprintProbe"
         class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <h3 class="text-sm font-medium text-gray-900 dark:text-gray-100">
           {{ t('admin.accounts.fingerprintProbe.title') }}
         </h3>
-        <OpenAIFingerprintProbeFields v-model="fingerprintProbeForm" :disabled="submitting" />
+        <OpenAIFingerprintProbeFields
+          v-model="fingerprintProbeForm"
+          :account-ids="[account.id]"
+          :show="show"
+          :disabled="submitting"
+        />
       </section>
 
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
