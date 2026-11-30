@@ -27,6 +27,7 @@ func NewWebRequestPayload(request *WebRequest) (*structpb.Struct, error) {
 		"host": request.Host, "headers": headers,
 		"body_base64": base64.StdEncoding.EncodeToString(request.Body),
 		"user_id":     request.UserID, "user_role": request.UserRole, "request_id": request.RequestID,
+		"capabilities": stringSliceValues(request.Capabilities),
 	})
 }
 

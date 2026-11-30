@@ -40,7 +40,7 @@ func startWebPluginRuntime(ctx context.Context, installation *PluginInstallation
 		return nil, errors.New("插件二进制哈希无效")
 	}
 	client := hcplugin.NewClient(&hcplugin.ClientConfig{
-		HandshakeConfig: pluginv1.HandshakeConfig, Plugins: pluginv1.ClientPluginMap(), Cmd: exec.CommandContext(context.WithoutCancel(ctx), installation.BinaryPath),
+		HandshakeConfig: pluginv1.HandshakeConfig, Plugins: pluginv1.ClientPluginMap(), Cmd: exec.CommandContext(context.WithoutCancel(ctx), installation.BinaryPath, "--plugin-id", installation.PluginKey, "--plugin-version", installation.Version),
 		AllowedProtocols: []hcplugin.Protocol{hcplugin.ProtocolGRPC}, StartTimeout: startTimeout,
 		SecureConfig: &hcplugin.SecureConfig{Checksum: checksum, Hash: sha256.New()}, Logger: hclog.NewNullLogger(), SyncStdout: io.Discard, SyncStderr: io.Discard,
 		UnixSocketConfig: &hcplugin.UnixSocketConfig{TempDir: socketDir}, SkipHostEnv: true,

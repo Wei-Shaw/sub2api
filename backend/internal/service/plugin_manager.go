@@ -57,6 +57,13 @@ type PluginManager struct {
 	route              atomic.Pointer[pluginRoute]
 }
 
+var activePluginManager atomic.Pointer[PluginManager]
+
+// ActivePluginManager returns the manager registered by the application
+// startup. HTTP plugin routes use this without adding a dependency cycle to
+// the router package.
+func ActivePluginManager() *PluginManager { return activePluginManager.Load() }
+
 func NewPluginManager(repo PluginRepository, encryptor SecretEncryptor, cfg *config.Config, hostInfo PluginHostInfo) *PluginManager {
 	return &PluginManager{
 		repo:               repo,
@@ -91,6 +98,7 @@ func (m *PluginManager) Start(ctx context.Context) error {
 	}
 	reconcileCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	m.started = true
+	activePluginManager.Store(m)
 	m.reconcileCancel = cancel
 	m.reconcileDone = make(chan struct{})
 	done := m.reconcileDone
@@ -105,6 +113,9 @@ func (m *PluginManager) Start(ctx context.Context) error {
 }
 
 func (m *PluginManager) Stop() {
+	if activePluginManager.Load() == m {
+		activePluginManager.Store(nil)
+	}
 	m.mu.Lock()
 	cancel := m.reconcileCancel
 	done := m.reconcileDone
@@ -131,6 +142,58 @@ func (m *PluginManager) Stop() {
 	for _, runtime := range runtimes {
 		runtime.drain(10 * time.Second)
 	}
+}
+
+// HandleWebRequest dispatches a request to the enabled WebPlugin whose route
+// matches the request path. The initial implementation starts an isolated
+// process per request; this keeps WebPlugin isolation correct while the
+// long-lived runtime pool is being added.
+func (m *PluginManager) HandleWebRequest(ctx context.Context, request *http.Request, userID int64, userRole string) (*pluginv1.WebResponse, bool, error) {
+	if m == nil || request == nil || request.URL == nil {
+		return nil, false, nil
+	}
+	installations, err := m.repo.List(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var selected *PluginInstallation
+	for _, installation := range installations {
+		if installation == nil || installation.Manifest.Type != "web" || installation.State != PluginStateEnabled {
+			continue
+		}
+		for _, route := range installation.Manifest.Routes {
+			if request.URL.Path == route || strings.HasPrefix(request.URL.Path, strings.TrimRight(route, "/")+"/") {
+				selected = installation
+				break
+			}
+		}
+		if selected != nil {
+			break
+		}
+	}
+	if selected == nil {
+		return nil, false, nil
+	}
+	local, err := m.ensureLocalInstallation(ctx, selected)
+	if err != nil {
+		return nil, true, err
+	}
+	socketDir := filepath.Join(m.installer.RootDir(), "runtime")
+	timeout := time.Duration(m.cfg.Plugins.StartTimeoutSeconds) * time.Second
+	runtime, err := startWebPluginRuntime(ctx, local, timeout, socketDir)
+	if err != nil {
+		return nil, true, err
+	}
+	defer runtime.kill()
+	body, err := io.ReadAll(io.LimitReader(request.Body, pluginConfigMaxBytes+1))
+	if err != nil {
+		return nil, true, err
+	}
+	if len(body) > pluginConfigMaxBytes {
+		return nil, true, errors.New("Web 插件请求体超过限制")
+	}
+	response, err := runtime.handle(ctx, &pluginv1.WebRequest{Method: request.Method, Path: request.URL.Path, RawQuery: request.URL.RawQuery, Host: request.Host, Headers: request.Header, Body: body, UserID: userID, UserRole: userRole, RequestID: fmt.Sprintf("web-%d", time.Now().UnixNano()), Capabilities: append([]string(nil), selected.Manifest.Permissions...)})
+	return response, true, err
 }
 
 func (m *PluginManager) List(ctx context.Context) ([]*PluginInstallation, error) {
@@ -558,8 +621,10 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	if err != nil {
 		return nil, err
 	}
-	if active := m.route.Load(); active != nil && active.pluginID != id {
-		return nil, errors.New("OpenAI OAuth 出站能力已有启用插件，请先停用当前插件")
+	if installation, err := m.repo.GetByID(ctx, id); err == nil && installation.Manifest.Type != "web" {
+		if active := m.route.Load(); active != nil && active.pluginID != id {
+			return nil, errors.New("OpenAI OAuth 出站能力已有启用插件，请先停用当前插件")
+		}
 	}
 	if installation.State == PluginStateEnabled && hasEnabledOpenAIBinding(installation.Bindings) {
 		installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
@@ -582,6 +647,26 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	installation, err = m.ensureLocalInstallation(ctx, installation)
 	if err != nil {
 		return nil, err
+	}
+	if installation.Manifest.Type == "web" {
+		for index := range installation.Bindings {
+			installation.Bindings[index].Enabled = true
+			installation.Bindings[index].RolloutPercent = rolloutPercent
+		}
+		if err := m.repo.BeginEnable(ctx, id, installation.BinarySHA256, installation.State); err != nil {
+			return nil, err
+		}
+		now := time.Now()
+		if err := m.repo.UpdateBindingsAndState(ctx, id, installation.Bindings, PluginStateEnabled, "", &now, PluginStateStarting, installation.BinarySHA256); err != nil {
+			return nil, err
+		}
+		result, err := m.repo.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		result.Compatibility = compatibility
+		result.RuntimeMessage = "Web 插件将在请求时启动"
+		return result, nil
 	}
 	originalBindings := append([]PluginBinding(nil), installation.Bindings...)
 	for index := range installation.Bindings {

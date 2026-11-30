@@ -89,3 +89,9 @@ Web plugins declare `type: "web"` and one or more `/plugins/<key>` routes in
 their manifest. The host starts the signed runtime and forwards requests over
 gRPC; plugins do not bind a public HTTP port. `NewWebRequestPayload` and
 `ParseWebResponsePayload` provide the bounded JSON envelope used by the bridge.
+
+Web manifests may request least-privilege host capabilities through
+`permissions`: current-user auth, plugin-scoped storage, object storage, the
+OpenAI gateway, and proxy resolution. The host only forwards the granted list;
+plugins never receive database connections, MinIO credentials, JWT signing
+keys, or upstream API keys directly.

@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pluginrelay"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -45,6 +47,27 @@ func RegisterPluginProxyRoutes(r *gin.Engine, upstreamBaseURL string, jwtAuth mi
 				return
 			}
 			attachPluginPrincipalHeaders(c.Request, c)
+		}
+		if manager := service.ActivePluginManager(); manager != nil {
+			role, _ := c.Get("user_role")
+			var id int64
+			if subject, ok := middleware.GetAuthSubjectFromContext(c); ok {
+				id = subject.UserID
+			}
+			webResponse, handled, webErr := manager.HandleWebRequest(c.Request.Context(), c.Request, id, fmt.Sprint(role))
+			if handled {
+				if webErr != nil {
+					c.String(http.StatusBadGateway, webErr.Error())
+					return
+				}
+				for key, values := range webResponse.Headers {
+					for _, value := range values {
+						c.Header(key, value)
+					}
+				}
+				c.Data(webResponse.StatusCode, "", webResponse.Body)
+				return
+			}
 		}
 		handler(c)
 	})

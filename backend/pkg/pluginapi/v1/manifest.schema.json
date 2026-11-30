@@ -14,6 +14,7 @@
     "author": { "type": "string", "maxLength": 160 },
     "type": { "enum": ["transport", "web"] },
     "routes": { "type": "array", "items": { "type": "string", "pattern": "^/plugins/[a-z0-9._-]+(?:/.*)?$" }, "uniqueItems": true },
+    "permissions": { "type": "array", "items": { "enum": ["host.auth.current_user.v1", "host.storage.plugin_namespace.v1", "host.storage.object_namespace.v1", "host.gateway.openai.v1", "host.proxy.resolve.v1"] }, "uniqueItems": true },
     "requires": {
       "type": "object",
       "additionalProperties": false,

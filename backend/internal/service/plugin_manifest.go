@@ -42,11 +42,12 @@ type PluginManifest struct {
 	Capabilities  []PluginCapability `json:"capabilities"`
 	// Type controls the host bridge used by the plugin. Empty means transport
 	// for backwards compatibility with v1 packages.
-	Type     string                   `json:"type,omitempty"`
-	Routes   []string                 `json:"routes,omitempty"`
-	Runtimes map[string]PluginRuntime `json:"runtimes"`
-	UI       PluginUIManifest         `json:"ui"`
-	Files    map[string]string        `json:"files"`
+	Type        string                   `json:"type,omitempty"`
+	Routes      []string                 `json:"routes,omitempty"`
+	Permissions []string                 `json:"permissions,omitempty"`
+	Runtimes    map[string]PluginRuntime `json:"runtimes"`
+	UI          PluginUIManifest         `json:"ui"`
+	Files       map[string]string        `json:"files"`
 }
 
 type PluginRequirements struct {
@@ -195,6 +196,16 @@ func (m PluginManifest) Validate() error {
 		cleaned := strings.TrimSpace(route)
 		if !strings.HasPrefix(cleaned, "/plugins/") || strings.Contains(cleaned, "..") || strings.Contains(cleaned, "?") || strings.Contains(cleaned, "#") {
 			return fmt.Errorf("Web 插件路由无效: %s", route)
+		}
+	}
+	if pluginType == "web" {
+		allowed := map[string]bool{pluginv1.HostCapabilityAuth: true, pluginv1.HostCapabilityPluginStore: true, pluginv1.HostCapabilityObjectStore: true, pluginv1.HostCapabilityGateway: true, pluginv1.HostCapabilityProxy: true}
+		seen := make(map[string]bool, len(m.Permissions))
+		for _, permission := range m.Permissions {
+			if !allowed[permission] || seen[permission] {
+				return fmt.Errorf("Web 插件权限无效: %s", permission)
+			}
+			seen[permission] = true
 		}
 	}
 	runtimeEntry, ok := m.Runtimes[m.RuntimeKey()]

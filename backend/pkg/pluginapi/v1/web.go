@@ -6,19 +6,28 @@ import "context"
 // same-origin /plugins/<id>/ HTTP namespace.
 const WebPluginCapability = "web.application.v1"
 
+const (
+	HostCapabilityAuth        = "host.auth.current_user.v1"
+	HostCapabilityPluginStore = "host.storage.plugin_namespace.v1"
+	HostCapabilityObjectStore = "host.storage.object_namespace.v1"
+	HostCapabilityGateway     = "host.gateway.openai.v1"
+	HostCapabilityProxy       = "host.proxy.resolve.v1"
+)
+
 // WebRequest is the transport-neutral HTTP envelope used by the WebPlugin
 // bridge. Bodies are streamed as BodyChunk values so large uploads do not need
 // to be buffered by the host.
 type WebRequest struct {
-	Method    string
-	Path      string
-	RawQuery  string
-	Host      string
-	Headers   map[string][]string
-	Body      []byte
-	UserID    int64
-	UserRole  string
-	RequestID string
+	Method       string
+	Path         string
+	RawQuery     string
+	Host         string
+	Headers      map[string][]string
+	Body         []byte
+	UserID       int64
+	UserRole     string
+	RequestID    string
+	Capabilities []string
 }
 
 // WebResponse is the complete response envelope for non-streaming handlers.
