@@ -328,7 +328,9 @@ func (s *SchedulerSnapshotService) UpdateAccountInCache(ctx context.Context, acc
 	if s.cache == nil || account == nil {
 		return nil
 	}
-	return s.cache.SetAccount(ctx, account)
+	// Callers pass the in-request account, which may be a per-model view
+	// (Account.ForModel); the cache must keep the account-level values.
+	return s.cache.SetAccount(ctx, account.WithoutModelOverride())
 }
 
 func (s *SchedulerSnapshotService) runInitialRebuild() {

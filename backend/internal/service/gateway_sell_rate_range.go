@@ -174,7 +174,7 @@ func (s *GatewayService) SellRateRangeCoverage(ctx context.Context, groupID *int
 	}
 	now := time.Now()
 	for i := range accounts {
-		acc := &accounts[i]
+		acc := accounts[i].ForModel(requestedModel)
 		if !acc.IsActive() || !acc.Schedulable || !s.isAccountAllowedForPlatform(acc, platform, useMixed) {
 			continue
 		}
