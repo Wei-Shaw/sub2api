@@ -232,7 +232,53 @@ func TestGeminiForwardAsChatCompletions_RetriesWithoutUnsupportedThinkingLevel(t
 	require.NoError(t, err)
 	require.Len(t, stub.sent, 2)
 	require.Equal(t, "minimal", gjson.GetBytes(stub.sent[0], "generationConfig.thinkingConfig.thinkingLevel").String())
-	require.False(t, gjson.GetBytes(stub.sent[1], "generationConfig.thinkingConfig.thinkingLevel").Exists())
+	// minimal 被拒先降成 low，不直接去掉（去掉会按模型默认重度思考）
+	require.Equal(t, "low", gjson.GetBytes(stub.sent[1], "generationConfig.thinkingConfig.thinkingLevel").String())
+}
+
+func TestGeminiForwardAsChatCompletions_MinimalThenLowRejectedDropsStrength(t *testing.T) {
+	rejectMinimal := `{"error":{"code":400,"message":"Thinking level is unsupported: THINKING_LEVEL_MINIMAL","status":"INVALID_ARGUMENT"}}`
+	rejectLow := `{"error":{"code":400,"message":"Thinking level is unsupported: THINKING_LEVEL_LOW","status":"INVALID_ARGUMENT"}}`
+	stub := &geminiSequenceHTTPUpstreamStub{statuses: []int{400, 400, 200}, bodies: []string{rejectMinimal, rejectLow, geminiThinkingTestOKBody}}
+	svc := newGeminiThinkingTestService(stub)
+	body := []byte(`{"model":"gemini-4-neon","reasoning_effort":"minimal","messages":[{"role":"user","content":"hi"}]}`)
+
+	_, err := svc.ForwardAsChatCompletions(context.Background(), geminiThinkingTestContext("/v1/chat/completions", body), geminiPoolModeAPIKeyAccount(), body)
+	require.NoError(t, err)
+	require.Len(t, stub.sent, 3)
+	require.Equal(t, "minimal", gjson.GetBytes(stub.sent[0], "generationConfig.thinkingConfig.thinkingLevel").String())
+	require.Equal(t, "low", gjson.GetBytes(stub.sent[1], "generationConfig.thinkingConfig.thinkingLevel").String())
+	require.False(t, gjson.GetBytes(stub.sent[2], "generationConfig.thinkingConfig").Exists())
+}
+
+func TestGeminiForwardMessages_DisabledThinkingFallsBackToLow(t *testing.T) {
+	stub := &geminiSequenceHTTPUpstreamStub{
+		statuses: []int{400, 200},
+		bodies:   []string{`{"error":{"message":"thinking level minimal is not supported for this model, please retry with other thinking level"}}`, geminiThinkingTestOKBody},
+	}
+	svc := newGeminiThinkingTestService(stub)
+	body := []byte(`{"model":"gemini-4-neon","max_tokens":100,"thinking":{"type":"disabled"},"messages":[{"role":"user","content":"hi"}]}`)
+
+	_, err := svc.Forward(context.Background(), geminiThinkingTestContext("/v1/messages", body), geminiPoolModeAPIKeyAccount(), body)
+	require.NoError(t, err)
+	require.Len(t, stub.sent, 2)
+	require.Equal(t, "minimal", gjson.GetBytes(stub.sent[0], "generationConfig.thinkingConfig.thinkingLevel").String())
+	require.Equal(t, "low", gjson.GetBytes(stub.sent[1], "generationConfig.thinkingConfig.thinkingLevel").String())
+}
+
+func TestNextGeminiThinkingFallback(t *testing.T) {
+	require.Equal(t, map[string]any{"thinkingLevel": "low"}, nextGeminiThinkingFallback(map[string]any{"thinkingLevel": "minimal"}))
+	require.Nil(t, nextGeminiThinkingFallback(map[string]any{"thinkingLevel": "low"}))
+	require.Nil(t, nextGeminiThinkingFallback(map[string]any{"thinkingLevel": "high"}))
+	require.Nil(t, nextGeminiThinkingFallback(map[string]any{"thinkingBudget": 0}))
+	require.Nil(t, nextGeminiThinkingFallback(nil))
+
+	req := []byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"minimal","includeThoughts":true}}}`)
+	lowered := geminiRequestAfterThinkingFallback(req, map[string]any{"thinkingLevel": "low"})
+	require.Equal(t, "low", gjson.GetBytes(lowered, "generationConfig.thinkingConfig.thinkingLevel").String())
+	require.True(t, gjson.GetBytes(lowered, "generationConfig.thinkingConfig.includeThoughts").Bool())
+	dropped := geminiRequestAfterThinkingFallback(req, nil)
+	require.False(t, gjson.GetBytes(dropped, "generationConfig.thinkingConfig.thinkingLevel").Exists())
 }
 
 func TestGeminiForwardMessages_SendsOutputConfigEffortAsThinkingLevel(t *testing.T) {
