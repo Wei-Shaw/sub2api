@@ -231,7 +231,7 @@ type groupAwareStubOpenAIAccountRepo struct {
 func (r groupAwareStubOpenAIAccountRepo) ListSchedulableByGroupIDAndPlatform(ctx context.Context, groupID int64, platform string) ([]Account, error) {
 	var result []Account
 	for _, acc := range r.accounts {
-		if acc.Platform == platform && openAIStickyAccountMatchesGroup(&acc, &groupID) {
+		if acc.Platform == platform && acc.matchesSchedulingGroup(&groupID) {
 			result = append(result, acc)
 		}
 	}
@@ -241,7 +241,7 @@ func (r groupAwareStubOpenAIAccountRepo) ListSchedulableByGroupIDAndPlatform(ctx
 func (r groupAwareStubOpenAIAccountRepo) ListSchedulableUngroupedByPlatform(ctx context.Context, platform string) ([]Account, error) {
 	var result []Account
 	for _, acc := range r.accounts {
-		if acc.Platform == platform && openAIStickyAccountMatchesGroup(&acc, nil) {
+		if acc.Platform == platform && acc.matchesSchedulingGroup(nil) {
 			result = append(result, acc)
 		}
 	}
