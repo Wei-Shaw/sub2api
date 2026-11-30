@@ -1102,8 +1102,9 @@ func enforceCacheControlLimit(body []byte) []byte {
 	return normalizeCacheControlTTLOrder(out)
 }
 
-// enforceCacheControlBlockLimit 强制执行 cache_control 块数量限制（最多 4 个）
-// 超限时优先移除工具断点，再移除 messages 断点，最后才移除 system 断点。
+// enforceCacheControlBlockLimit 强制执行 cache_control 块数量限制（最多 4 个）。
+// 顶层 cache_control 对象计入该上限且始终保留；超限时优先移除工具断点，
+// 再移除 messages 断点，最后才移除 system 断点。
 func enforceCacheControlBlockLimit(body []byte) []byte {
 	if len(body) == 0 {
 		return body
@@ -1127,7 +1128,12 @@ func enforceCacheControlBlockLimit(body []byte) []byte {
 		logger.LegacyPrintf("service.gateway", "%s", item.log)
 	}
 
-	count := len(messagePaths) + len(toolPaths) + len(systemPaths)
+	topLevelCount := 0
+	if gjson.GetBytes(out, "cache_control").IsObject() {
+		topLevelCount = 1
+	}
+
+	count := len(messagePaths) + len(toolPaths) + len(systemPaths) + topLevelCount
 	if count <= maxCacheControlBlocks {
 		if modified {
 			return out
