@@ -275,6 +275,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
+				if isClaudeFiveHourSelectionFailure(err) {
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					if streamStarted {
+						h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage, true)
+					} else {
+						setClaudeFiveHourLimitRetryHint(c)
+						h.responsesErrorResponse(c, http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage)
+					}
+					return
+				}
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, effectiveAPIKeyPlatform(c, apiKey))
 				cls = classifySelectionFailureError(err, cls)
 				if !cls.ModelNotFound {
@@ -731,6 +741,9 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 	} else if lastErr != nil && service.IsOpenAISilentRefusalErrorBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		status, code, message = http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage()
+	} else if isClaudeFiveHourFailover(lastErr) {
+		setClaudeFiveHourLimitRetryHint(c)
+		status, code, message = http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage
 	} else if lastErr != nil && statusCode == http.StatusTooManyRequests {
 		status, code, message = http.StatusTooManyRequests, "rate_limit_error", "All available accounts are currently rate-limited. Please retry later."
 	}

@@ -281,6 +281,11 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			)
 		}
 
+		// Let the handler render the same five-hour quota guidance as Messages.
+		if claudeSubscriptionFailureReason(account, resp.StatusCode, resp.Header) == GatewayFailureReasonClaudeFiveHourLimit {
+			return ErrClaudeFiveHourLimit
+		}
+
 		// 返回简化的错误响应
 		errMsg := "Upstream request failed"
 		switch resp.StatusCode {

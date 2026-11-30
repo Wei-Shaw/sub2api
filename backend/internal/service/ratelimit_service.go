@@ -1315,6 +1315,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 			slog.Warn("rate_limit_update_session_window_failed", "account_id", account.ID, "error", err)
 		}
 
+		s.recordClaudeFiveHourCooldown(ctx, account, headers, result.resetAt, time.Now())
 		slog.Info("anthropic_account_rate_limited", "account_id", account.ID, "reset_at", result.resetAt, "reset_in", time.Until(result.resetAt).Truncate(time.Second))
 		return
 	}
@@ -1387,6 +1388,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	}
 
 	// 根据重置时间反推5h窗口
+	s.recordClaudeFiveHourCooldown(ctx, account, headers, resetAt, time.Now())
 	windowEnd := resetAt
 	windowStart := resetAt.Add(-5 * time.Hour)
 	if err := s.accountRepo.UpdateSessionWindow(ctx, account.ID, &windowStart, &windowEnd, "rejected"); err != nil {
@@ -1580,6 +1582,10 @@ func (s *RateLimitService) persistAnthropicExhaustedWindowLimit(ctx context.Cont
 		return false
 	}
 	if !shouldPersistAnthropicWindowLimit(account, limit, now) {
+		// A prior response may have supplied this reset without naming the window.
+		if account.RateLimitResetAt != nil && limit.resetAt.Equal(*account.RateLimitResetAt) && !hasClaudeFiveHourCooldown(account, now) {
+			s.recordClaudeFiveHourCooldown(ctx, account, headers, limit.resetAt, now)
+		}
 		slog.Info("anthropic_window_rate_limit_kept",
 			"account_id", account.ID,
 			"window", limit.window,
@@ -1597,6 +1603,7 @@ func (s *RateLimitService) persistAnthropicExhaustedWindowLimit(ctx context.Cont
 			"error", err)
 		return true
 	}
+	s.recordClaudeFiveHourCooldown(ctx, account, headers, limit.resetAt, now)
 	slog.Info("anthropic_window_rate_limited",
 		"account_id", account.ID,
 		"window", limit.window,
