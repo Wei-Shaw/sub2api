@@ -8,6 +8,23 @@ This service is now a unified, independently deployable plugin host. It keeps sh
 
 The first hosted plugin is `image-generation`.
 
+The `cmd/webplugin` entrypoint exposes the existing plugin-service HTTP router
+through the Sub2API WebPlugin gRPC protocol. Build it with Go 1.27+ and provide
+`SUB2API_PLUGIN_ID` and `SUB2API_PLUGIN_VERSION` when creating a signed
+`.s2plugin` package. It keeps the existing database, auth and MinIO adapters
+behind the plugin process while the main host owns browser routing.
+
+Build a local Windows package with:
+
+```powershell
+pwsh ./tools/build-s2plugin.ps1 -Plugin image-generation
+pwsh ./tools/build-s2plugin.ps1 -Plugin ai-relay
+```
+
+The generated packages are unsigned development artifacts. Enable
+`plugins.allow_unsigned: true` only in an isolated local environment; use the
+publisher signing flow in `docs/PLUGIN_DEVELOPMENT.md` for production.
+
 ## Runtime
 
 ```bash
