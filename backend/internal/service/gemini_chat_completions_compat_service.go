@@ -101,7 +101,13 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	if err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
-	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
+	// 客户要的思考强度（reasoning_effort / extra_body.google.thinking_config）经 Responses、Claude 两次转换后
+	// 到不了 Gemini 请求，这里从原始 Chat Completions 请求体读出来，按上游模型补成 thinkingConfig。
+	var thinkingConfig map[string]any
+	if geminiThinkingPassthroughEnabled(account) {
+		thinkingConfig = geminiThinkingConfigFor(mappedModel, geminiThinkingIntentFromChatBody(originalChatBody))
+	}
+	geminiReq = applyGeminiThinkingConfig(ensureGeminiFunctionCallThoughtSignatures(geminiReq), thinkingConfig)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -199,16 +205,38 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 				if retryGeminiReq, txErr := convertClaudeMessagesToGeminiGenerateContent(inlinedBody); txErr == nil {
 					logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream could not fetch image url, retrying with inlined images", account.ID)
 					claudeBody = inlinedBody
+					geminiReq = applyGeminiThinkingConfig(ensureGeminiFunctionCallThoughtSignatures(retryGeminiReq), thinkingConfig)
 					buildReq, requestIDHeader = s.buildGeminiChatCompletionsUpstreamRequestFunc(
 						account,
 						mappedModel,
-						ensureGeminiFunctionCallThoughtSignatures(retryGeminiReq),
+						geminiReq,
 						clientStream,
 						useUpstreamStream,
 						GeminiRequestSessionID(c),
 					)
 					continue
 				}
+			}
+		}
+
+		// 上游不认我们补的思考档位 / 预算：去掉思考强度，同号重试一次。
+		if resp.StatusCode == http.StatusBadRequest && thinkingConfig != nil {
+			respBody := s.readUpstreamErrorBody(resp)
+			_ = resp.Body.Close()
+			resp = &http.Response{StatusCode: resp.StatusCode, Header: resp.Header.Clone(), Body: io.NopCloser(bytes.NewReader(respBody))}
+			if isGeminiThinkingConfigUnsupportedError(respBody) {
+				logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream rejected thinkingConfig %v for %s, retrying without it", account.ID, thinkingConfig, mappedModel)
+				thinkingConfig = nil
+				geminiReq = stripGeminiThinkingStrength(geminiReq)
+				buildReq, requestIDHeader = s.buildGeminiChatCompletionsUpstreamRequestFunc(
+					account,
+					mappedModel,
+					geminiReq,
+					clientStream,
+					useUpstreamStream,
+					GeminiRequestSessionID(c),
+				)
+				continue
 			}
 		}
 
