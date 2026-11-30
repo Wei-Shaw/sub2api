@@ -141,6 +141,7 @@ func TestOpenAICompatibility400Forward(t *testing.T) {
 					require.ErrorAs(t, err, &fo)
 					require.Equal(t, http.StatusBadRequest, fo.StatusCode)
 					require.JSONEq(t, unsupportedContent400, string(fo.ResponseBody))
+					require.JSONEq(t, unsupportedContent400, string(fo.ClientResponseBody))
 					require.Equal(t, GatewayFailureStageRequestCompatibility, fo.Stage)
 					require.Equal(t, OpenAIUnsupportedContentTypeReason, fo.Reason)
 					require.Equal(t, GatewayFailureScopeRequest, fo.Scope)
@@ -198,6 +199,28 @@ func TestOpenAI400RequestCanReplay(t *testing.T) {
 		{`{"model":"gpt-5.2"}`, false},
 	} {
 		require.Equal(t, tc.want, openAI400RequestCanReplay([]byte(tc.body)), tc.body)
+	}
+}
+
+func TestOpenAI400ContentPartRequiredFields(t *testing.T) {
+	for _, tc := range []struct {
+		part string
+		want bool
+	}{
+		{`{"type":"input_text","text":123}`, false},
+		{`{"type":"output_text","text":"answer"}`, true},
+		{`{"type":"input_image"}`, false},
+		{`{"type":"image_url","image_url":{}}`, false},
+		{`{"type":"image_url","image_url":{"url":"https://example.org/image.png"}}`, true},
+		{`{"type":"input_file"}`, false},
+		{`{"type":"input_file","file_url":"https://example.org/file.pdf"}`, true},
+		{`{"type":"file","file":{}}`, false},
+		{`{"type":"file","file":{"filename":"file.pdf","file_data":"data:application/pdf;base64,AA=="}}`, true},
+		{`{"type":"input_audio","input_audio":{"format":"wav"}}`, false},
+		{`{"type":"input_audio","input_audio":{"format":"wav","data":"AA=="}}`, true},
+	} {
+		body := []byte(`{"input":[{"role":"user","content":[{"type":"input_text","text":"hello"},` + tc.part + `]}]}`)
+		t.Run(tc.part, func(t *testing.T) { require.Equal(t, tc.want, openAI400RequestCanReplay(body)) })
 	}
 }
 

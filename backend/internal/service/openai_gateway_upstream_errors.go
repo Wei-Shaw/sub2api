@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -358,7 +359,7 @@ func openAI400RequestHasBoundState(value gjson.Result) bool {
 			bound = child.Get("id").Exists()
 		case "container":
 			bound = child.Type == gjson.String || openAI400RequestHasBoundState(child)
-		case "", "input", "messages", "tools", "content", "output", "file":
+		case "", "input", "messages", "tools", "content", "output", "file", "input_image_mask":
 			if child.IsObject() || child.IsArray() {
 				bound = openAI400RequestHasBoundState(child)
 			}
@@ -383,32 +384,66 @@ func openAI400RequestCanReplay(body []byte) bool {
 	if messages.Type == gjson.String {
 		return messages.Str != ""
 	}
-	if !messages.Exists() {
+	isResponsesInput := messages.Exists()
+	if !isResponsesInput {
 		messages = request.Get("messages")
 	}
 	if !messages.IsArray() {
 		return false
 	}
-	var recognized, unknownPart bool
+	var recognized, cannotReplay bool
 	messages.ForEach(func(_, message gjson.Result) bool {
+		if isResponsesInput {
+			itemType := message.Get("type").Str
+			// An item reference may contain only an id. Only the output kinds
+			// checked by AnalyzeToolCallOutputContextCoverageBytes above have
+			// proven inline call context.
+			if (itemType == "" && message.Get("id").Str != "") ||
+				(strings.HasSuffix(itemType, "_output") && !isCodexToolCallOutputItemType(itemType)) {
+				cannotReplay = true
+				return false
+			}
+		}
 		content := message.Get("content")
 		if content.Type == gjson.String && content.Str != "" {
 			recognized = true
 		} else if content.IsArray() {
 			content.ForEach(func(_, part gjson.Result) bool {
-				switch part.Get("type").Str {
-				case "input_text", "output_text", "text", "input_image", "image_url", "input_file", "file", "input_audio":
-					recognized = true
-				default:
-					unknownPart = true
+				if !openAI400ReplayableContentPart(part) {
+					cannotReplay = true
+					return false
 				}
-				return !unknownPart
+				recognized = true
+				return true
 			})
 		}
-		return !unknownPart
+		return !cannotReplay
 	})
-	return recognized && !unknownPart
+	return recognized && !cannotReplay
 }
+
+func openAI400ReplayableContentPart(part gjson.Result) bool {
+	switch part.Get("type").Str {
+	case "input_text", "output_text", "text":
+		return part.Get("text").Type == gjson.String
+	case "input_image":
+		return part.Get("image_url").Str != ""
+	case "image_url":
+		return part.Get("image_url.url").Str != ""
+	case "input_file":
+		return part.Get("file_url").Str != "" || (part.Get("file_data").Str != "" && part.Get("filename").Str != "")
+	case "file":
+		return part.Get("file.file_data").Str != "" && part.Get("file.filename").Str != ""
+	case "input_audio":
+		return part.Get("input_audio.data").Str != "" && part.Get("input_audio.format").Str != ""
+	default:
+		return false
+	}
+}
+
+// A relay may echo user text as error.param. Keep only protocol field names
+// and indexes in the compatibility error exposed to the client and ops.
+var openAI400ContentParamPath = regexp.MustCompile(`^(input|messages|content|tools)(\[[0-9]{1,9}\]|\.([0-9]{1,9}|content|type|text|image_url|url|file|file_id|file_url|file_data|filename|input_audio|format|data|input_image_mask))*$`)
 
 func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, passthrough bool) *UpstreamFailoverError {
 	if resp.StatusCode != http.StatusBadRequest || c == nil || c.Request == nil || c.Writer == nil || ctx == nil {
@@ -431,6 +466,9 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Contex
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
 	fields := openAIPassthroughErrorFields(account, body, openAIUpstreamClientErrorFallbackType,
 		extractUpstreamErrorMessage(body), openAIUpstreamClientErrorFallbackMessage)
+	if !openAI400ContentParamPath.MatchString(fields["param"]) {
+		delete(fields, "param")
+	}
 	clientBody, _ := json.Marshal(gin.H{"error": fields})
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		ProxyID:            opsUpstreamProxyID(account),
@@ -439,7 +477,6 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Contex
 		AccountID:          account.ID,
 		AccountName:        account.Name,
 		UpstreamStatusCode: resp.StatusCode,
-		UpstreamRequestID:  resp.Header.Get("x-request-id"),
 		Passthrough:        passthrough,
 		Kind:               "failover_on_400",
 		Message:            fields["message"],
@@ -448,12 +485,13 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Contex
 		Reason:             string(OpenAIUnsupportedContentTypeReason),
 	})
 	return &UpstreamFailoverError{
-		StatusCode:        resp.StatusCode,
-		ResponseBody:      clientBody,
-		Stage:             GatewayFailureStageRequestCompatibility,
-		Scope:             GatewayFailureScopeRequest,
-		Reason:            OpenAIUnsupportedContentTypeReason,
-		NextAccountAction: NextAccountRetry,
+		StatusCode:         resp.StatusCode,
+		ResponseBody:       body,
+		ClientResponseBody: clientBody,
+		Stage:              GatewayFailureStageRequestCompatibility,
+		Scope:              GatewayFailureScopeRequest,
+		Reason:             OpenAIUnsupportedContentTypeReason,
+		NextAccountAction:  NextAccountRetry,
 	}
 }
 

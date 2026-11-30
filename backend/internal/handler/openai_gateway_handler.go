@@ -3705,9 +3705,25 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
-	if failoverErr.Reason == service.OpenAIUnsupportedContentTypeReason && !streamStarted {
-		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
-		c.Data(statusCode, "application/json; charset=utf-8", responseBody)
+	if failoverErr.Reason == service.OpenAIUnsupportedContentTypeReason {
+		if h.applyOpenAIFailoverPassthroughRule(c, statusCode, responseBody, streamStarted) {
+			return
+		}
+		clientBody := failoverErr.ClientResponseBody
+		message := service.ExtractUpstreamErrorMessage(clientBody)
+		service.SetOpsUpstreamError(c, statusCode, message, "")
+		if streamStarted {
+			errType := gjson.GetBytes(clientBody, "error.type").Str
+			code := gjson.GetBytes(clientBody, "error.code").Str
+			if inboundIsResponses(c) {
+				service.MarkOpsStreamError(c, errType, message, statusCode)
+				writeResponsesFailedEvent(c, responsesFailedError{Type: errType, Code: mapResponsesErrorCode(errType, code), Message: message})
+			} else {
+				h.handleStreamingAwareErrorWithCode(c, statusCode, errType, code, message, true, false)
+			}
+			return
+		}
+		c.Data(statusCode, "application/json; charset=utf-8", clientBody)
 		return
 	}
 	if statusCode == http.StatusBadRequest && service.IsOpenAICompatibleModelNotFound400(responseBody) && !streamStarted {
