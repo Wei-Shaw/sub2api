@@ -314,10 +314,13 @@ const OpenAIUnsupportedContentTypeReason GatewayFailureReason = "openai_unsuppor
 
 type openAI400FailoverRequestKey struct{}
 
-// Only the Responses and Chat HTTP entry points opt in. Keep the original input
-// available on a matching 400: a protocol bridge may have removed a reference.
-func (s *OpenAIGatewayService) withOpenAI400FailoverRequest(ctx context.Context, account *Account, body []byte) context.Context {
+// WithOpenAI400FailoverRequest keeps the original client input for the allowlist.
+// Ingress normalization and protocol bridges can remove account-owned references.
+func (s *OpenAIGatewayService) WithOpenAI400FailoverRequest(ctx context.Context, account *Account, body []byte) context.Context {
 	if s.cfg == nil || !s.cfg.Gateway.FailoverOn400 || s.accountRepo == nil || account == nil || !account.IsOpenAIApiKey() || ctx == nil {
+		return ctx
+	}
+	if ctx.Value(openAI400FailoverRequestKey{}) != nil {
 		return ctx
 	}
 	return context.WithValue(ctx, openAI400FailoverRequestKey{}, body)
@@ -344,123 +347,29 @@ func shouldFailoverOnOpenAI400(body []byte) bool {
 	}
 }
 
-// Follow protocol fields only. Tool schemas, metadata and text can mention
-// file_id or previous_response_id without referencing a stored resource.
-func openAI400RequestHasBoundState(value gjson.Result) bool {
-	var bound bool
-	value.ForEach(func(key, child gjson.Result) bool {
-		switch key.Str {
-		case "previous_response_id", "conversation", "conversation_id", "file_id", "encrypted_content",
-			"vector_store_ids", "file_ids", "container_id", "approval_request_id":
-			bound = child.String() != ""
-		case "type":
-			bound = child.Str == "item_reference"
-		case "audio", "prompt":
-			bound = child.Get("id").Exists()
-		case "container":
-			bound = child.Type == gjson.String || openAI400RequestHasBoundState(child)
-		case "", "input", "messages", "tools", "content", "output", "file", "input_image_mask":
-			if child.IsObject() || child.IsArray() {
-				bound = openAI400RequestHasBoundState(child)
-			}
-		}
-		return !bound
-	})
-	return bound
-}
-
-// The phrase alone can also describe malformed input. Require a recognized
-// message content shape before trying the same input on a second upstream.
-func openAI400RequestCanReplay(body []byte) bool {
-	request := parseRawJSONView(body)
-	if openAI400RequestHasBoundState(request) {
-		return false
-	}
-	coverage := AnalyzeToolCallOutputContextCoverageBytes(body)
-	if coverage.HasFunctionCallOutput && !coverage.ContextCoversAllCallIDs {
-		return false
-	}
-	messages := request.Get("input")
-	if messages.Type == gjson.String {
-		return messages.Str != ""
-	}
-	isResponsesInput := messages.Exists()
-	if !isResponsesInput {
-		messages = request.Get("messages")
-	}
-	if !messages.IsArray() {
-		return false
-	}
-	var recognized, cannotReplay bool
-	messages.ForEach(func(_, message gjson.Result) bool {
-		if isResponsesInput {
-			itemType := message.Get("type").Str
-			// An item reference may contain only an id. Only the output kinds
-			// checked by AnalyzeToolCallOutputContextCoverageBytes above have
-			// proven inline call context.
-			if (itemType == "" && message.Get("id").Str != "") ||
-				(strings.HasSuffix(itemType, "_output") && !isCodexToolCallOutputItemType(itemType)) {
-				cannotReplay = true
-				return false
-			}
-		}
-		content := message.Get("content")
-		if content.Type == gjson.String && content.Str != "" {
-			recognized = true
-		} else if content.IsArray() {
-			content.ForEach(func(_, part gjson.Result) bool {
-				if !openAI400ReplayableContentPart(part) {
-					cannotReplay = true
-					return false
-				}
-				recognized = true
-				return true
-			})
-		}
-		return !cannotReplay
-	})
-	return recognized && !cannotReplay
-}
-
-func openAI400ReplayableContentPart(part gjson.Result) bool {
-	switch part.Get("type").Str {
-	case "input_text", "output_text", "text":
-		return part.Get("text").Type == gjson.String
-	case "input_image":
-		return part.Get("image_url").Str != ""
-	case "image_url":
-		return part.Get("image_url.url").Str != ""
-	case "input_file":
-		return part.Get("file_url").Str != "" || (part.Get("file_data").Str != "" && part.Get("filename").Str != "")
-	case "file":
-		return part.Get("file.file_data").Str != "" && part.Get("file.filename").Str != ""
-	case "input_audio":
-		return part.Get("input_audio.data").Str != "" && part.Get("input_audio.format").Str != ""
-	default:
-		return false
-	}
-}
-
 // A relay may echo user text as error.param. Keep only protocol field names
 // and indexes in the compatibility error exposed to the client and ops.
 var openAI400ContentParamPath = regexp.MustCompile(`^(input|messages|content|tools)(\[[0-9]{1,9}\]|\.([0-9]{1,9}|content|type|text|image_url|url|file|file_id|file_url|file_data|filename|input_audio|format|data|input_image_mask))*$`)
 
 func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, passthrough bool) *UpstreamFailoverError {
-	if resp.StatusCode != http.StatusBadRequest || c == nil || c.Request == nil || c.Writer == nil || ctx == nil {
+	if resp.StatusCode != http.StatusBadRequest || c == nil || c.Request == nil || c.Request.URL == nil || c.Writer == nil || ctx == nil {
 		return nil
 	}
 	requestBody, _ := ctx.Value(openAI400FailoverRequestKey{}).([]byte)
-	if len(requestBody) == 0 || !shouldFailoverOnOpenAI400(body) || IsResponseCommitted(c) {
+	if len(requestBody) == 0 || !shouldFailoverOnOpenAI400(body) {
 		return nil
 	}
-	// Responses subpaths can address resources owned by the original key.
-	if rawOpenAIResponsesRequestPathSuffix(c) != "" || c.GetHeader(openAICodexTurnStateHeader) != "" ||
-		!openAI400RequestCanReplay(requestBody) {
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	chat := strings.HasSuffix(path, "/chat/completions")
+	if !chat && !strings.HasSuffix(path, "/responses") {
 		return nil
 	}
-	// A keepalive can commit concurrently while the upstream is being read.
-	if StopOpenAICompactSSEKeepaliveCommitted(c) || c.Writer.Written() {
-		return nil
+	// A queue or compact heartbeat commits the stream. Return a terminal
+	// error to the handler so neither the pool policy nor another account replays it.
+	committed := StopOpenAICompactSSEKeepaliveCommitted(c) || c.Writer.Written() || IsResponseCommitted(c)
+	action, kind := NextAccountStop, "http_error"
+	if !committed && c.GetHeader(openAICodexTurnStateHeader) == "" && openAI400RequestCanReplay(requestBody, chat) {
+		action, kind = NextAccountRetry, "failover_on_400"
 	}
 
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
@@ -470,7 +379,7 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Contex
 		delete(fields, "param")
 	}
 	clientBody, _ := json.Marshal(gin.H{"error": fields})
-	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+	appendOpsUpstreamErrorWithRuleBody(c, OpsUpstreamErrorEvent{
 		ProxyID:            opsUpstreamProxyID(account),
 		ProxyName:          opsUpstreamProxyName(account),
 		Platform:           account.Platform,
@@ -478,12 +387,12 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Contex
 		AccountName:        account.Name,
 		UpstreamStatusCode: resp.StatusCode,
 		Passthrough:        passthrough,
-		Kind:               "failover_on_400",
+		Kind:               kind,
 		Message:            fields["message"],
 		Stage:              string(GatewayFailureStageRequestCompatibility),
 		Scope:              string(GatewayFailureScopeRequest),
 		Reason:             string(OpenAIUnsupportedContentTypeReason),
-	})
+	}, body)
 	return &UpstreamFailoverError{
 		StatusCode:         resp.StatusCode,
 		ResponseBody:       body,
@@ -491,7 +400,7 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Contex
 		Stage:              GatewayFailureStageRequestCompatibility,
 		Scope:              GatewayFailureScopeRequest,
 		Reason:             OpenAIUnsupportedContentTypeReason,
-		NextAccountAction:  NextAccountRetry,
+		NextAccountAction:  action,
 	}
 }
 

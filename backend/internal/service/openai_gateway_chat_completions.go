@@ -96,7 +96,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (*OpenAIForwardResult, error) {
-	ctx = s.withOpenAI400FailoverRequest(ctx, account, body)
+	ctx = s.WithOpenAI400FailoverRequest(ctx, account, body)
 	return s.forwardAsChatCompletions(ctx, c, account, body, promptCacheKey, defaultMappedModel, false)
 }
 

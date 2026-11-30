@@ -488,6 +488,10 @@ const (
 )
 
 func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
+	appendOpsUpstreamErrorWithRuleBody(c, ev, nil)
+}
+
+func appendOpsUpstreamErrorWithRuleBody(c *gin.Context, ev OpsUpstreamErrorEvent, ruleMatchBody []byte) {
 	if c == nil {
 		return
 	}
@@ -523,7 +527,7 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	existing = append(existing, &evCopy)
 	c.Set(OpsUpstreamErrorsKey, existing)
 
-	checkSkipMonitoringForUpstreamEvent(c, &evCopy)
+	checkSkipMonitoringForUpstreamEvent(c, &evCopy, ruleMatchBody)
 }
 
 // opsUpstreamProxyAttribution derives both attribution fields from one
@@ -615,7 +619,7 @@ func normalizeOpsUpstreamProxyAttribution(ev *OpsUpstreamErrorEvent) {
 // skip_monitoring passthrough rule. The final failure decides whether the
 // request error is hidden; an intermediate recovered attempt cannot suppress a
 // later client-visible failure.
-func checkSkipMonitoringForUpstreamEvent(c *gin.Context, ev *OpsUpstreamErrorEvent) {
+func checkSkipMonitoringForUpstreamEvent(c *gin.Context, ev *OpsUpstreamErrorEvent, body []byte) {
 	if ev.UpstreamStatusCode == 0 {
 		return
 	}
@@ -625,15 +629,15 @@ func checkSkipMonitoringForUpstreamEvent(c *gin.Context, ev *OpsUpstreamErrorEve
 		return
 	}
 
-	// Use the best available body representation for keyword matching.
-	// Even when body is empty, MatchRule can still match rules that only
-	// specify ErrorCodes (no Keywords), so we always call it.
-	body := ev.Detail
-	if body == "" {
-		body = ev.Message
+	// An explicitly supplied body is only used here, never copied to the event.
+	if body == nil {
+		text := ev.Detail
+		if text == "" {
+			text = ev.Message
+		}
+		body = []byte(text)
 	}
-
-	rule := svc.MatchRule(ev.Platform, ev.UpstreamStatusCode, []byte(body))
+	rule := svc.MatchRule(ev.Platform, ev.UpstreamStatusCode, body)
 	if rule != nil && rule.SkipMonitoring {
 		ev.SkipMonitoring = true
 	}

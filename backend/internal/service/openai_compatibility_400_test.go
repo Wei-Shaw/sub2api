@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -121,11 +120,17 @@ func TestOpenAICompatibility400Forward(t *testing.T) {
 					require.Error(t, err)
 					require.Len(t, upstream.requests, 1)
 					var fo *UpstreamFailoverError
+					if scenario == "written stream" || scenario == "marked committed" || scenario == "previous response" || scenario == "turn state" {
+						require.ErrorAs(t, err, &fo)
+						require.False(t, fo.ShouldRetryNextAccount())
+						require.False(t, fo.ShouldReportAccountScheduleFailure())
+						require.JSONEq(t, unsupportedContent400, string(fo.ClientResponseBody))
+						require.Len(t, upstream.requests, 1)
+						return
+					}
 					if scenario != "switch" {
 						require.False(t, errors.As(err, &fo), "%v", err)
-						if scenario != "written stream" {
-							require.Equal(t, http.StatusBadRequest, rec.Code)
-						}
+						require.Equal(t, http.StatusBadRequest, rec.Code)
 						if scenario == "disabled" {
 							want := `{"error":{"code":"unsupported_content_type","message":"Unsupported content type","param":"messages[0].content","type":"invalid_request_error"}}`
 							if route.passthrough {
@@ -173,32 +178,62 @@ func TestOpenAICompatibility400Forward(t *testing.T) {
 	}
 }
 
-func TestOpenAICompatibility400BoundState(t *testing.T) {
-	for _, field := range []string{
-		`"previous_response_id":"resp_1"`, `"conversation":{"id":"conv_1"}`,
-		`"input":[{"type":"item_reference","id":"msg_1"}]`,
-		`"input":[{"type":"reasoning","encrypted_content":"opaque"}]`,
-		`"messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"file-1"}}]}]`,
-	} {
-		require.True(t, openAI400RequestHasBoundState(gjson.Parse(fmt.Sprintf("{%s}", field))), field)
-	}
-}
-
 func TestOpenAI400RequestCanReplay(t *testing.T) {
 	for _, tc := range []struct {
-		body string
-		want bool
+		name, body string
+		want       bool
 	}{
-		{`{"input":"previous_response_id"}`, true},
-		{`{"messages":[{"content":"hi"}],"tools":[{"type":"function","function":{"parameters":{"properties":{"file_id":{"type":"string"}}}}]}`, true},
-		{`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}`, true},
-		{`{"input":[{"role":"user","content":[{"type":"unrecognized","text":"hi"}]}]}`, false},
-		{`{"input":"hello","tools":[{"type":"file_search","vector_store_ids":["vs_A"]}]}`, false},
-		{`{"input":[{"role":"user","content":"hi"},{"type":"function_call_output","call_id":"call_A","output":"ok"}]}`, false},
-		{`{"input":[{"role":"user","content":"hi"},{"type":"function_call","call_id":"call_A","name":"test","arguments":"{}"},{"type":"function_call_output","call_id":"call_A","output":"ok"}]}`, true},
-		{`{"model":"gpt-5.2"}`, false},
+		{"simple text", `{"input":"previous_response_id"}`, true},
+		{"chat function", `{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}`, true},
+		{"responses function and inline image", `{"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"},{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}],"tools":[{"type":"function","name":"local","strict":true}]}`, true},
+		{"previous response", `{"input":"hi","previous_response_id":"resp_A"}`, false},
+		{"conversation", `{"input":"hi","conversation":{"id":"conv_A"}}`, false},
+		{"unknown ID", `{"input":"hi","opaque_id":"abc"}`, false},
+		{"null previous response", `{"input":"hi","previous_response_id":null}`, false},
+		{"unknown field", `{"input":"hi","unknown":false}`, false},
+		{"mixed protocols", `{"input":"hi","messages":[{"role":"user","content":"hi"}]}`, false},
+		{"wrong stream type", `{"input":"hi","stream":"true"}`, false},
+		{"wrong model type", `{"input":"hi","model":42}`, false},
+		{"duplicate input", `{"input":"hi","input":[{"id":"msg_A"}]}`, false},
+		{"duplicate content", `{"input":[{"role":"user","content":"hi","content":null}]}`, false},
+		{"unknown message field", `{"input":[{"role":"user","content":"hi","future_option":true}]}`, false},
+		{"tool message", `{"input":[{"role":"tool","content":"hi"}]}`, false},
+		{"missing role", `{"input":[{"content":"hi"}]}`, false},
+		{"annotation on text", `{"input":[{"role":"user","content":[{"type":"input_text","text":"hi","annotations":[{"file_id":"file_A"}]}]}]}`, false},
+		{"tool environment", `{"input":"hi","tools":[{"type":"function","name":"local","environment":{"container_id":"cntr_A"}}]}`, false},
+		{"tool file", `{"input":"hi","tools":[{"type":"function","name":"local","file":{"id":"file_A"}}]}`, false},
+		{"nonobject parameters", `{"input":"hi","tools":[{"type":"function","name":"local","parameters":32}]}`, false},
+		{"schema file ID", `{"input":"hi","tools":[{"type":"function","name":"local","parameters":{"type":"object","properties":{"file_id":{"type":"string"}}}}]}`, false},
+		{"file search", `{"input":"hi","tools":[{"type":"file_search","vector_store_ids":["vs_A"]}]}`, false},
+		{"inline tool history", `{"input":[{"role":"user","content":"hi"},{"type":"function_call","call_id":"call_A","name":"test","arguments":"{}"},{"type":"function_call_output","call_id":"call_A","output":"ok"}]}`, false},
+		{"item reference", `{"input":[{"type":"item_reference","id":"msg_A"}]}`, false},
+		{"encrypted reasoning", `{"input":[{"type":"reasoning","encrypted_content":"opaque"}]}`, false},
+		{"external chat image", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.org/image.png"}}]}]}`, false},
+		{"unknown image field", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA==","future":false}]}]}`, false},
+		{"unknown chat image field", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA==","file_id":"file_A"}}]}]}`, false},
+		{"unknown tool field", `{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"local","future":true}}]}`, false},
+		{"null tool", `{"input":"hello","tools":[null]}`, false},
+		{"empty tools", `{"input":"hello","tools":[]}`, true},
+		{"sampling options", `{"model":"gpt-5.2","stream":false,"input":"hi","instructions":"brief","max_output_tokens":30,"temperature":0,"top_p":0.5}`, true},
+		{"unknown voice", `{"messages":[{"role":"user","content":"hi"}],"audio":{"voice":"voice_A","format":"wav"}}`, false},
+		{"missing input", `{"model":"gpt-5.2"}`, false},
+		{"common chat options", `{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true},"presence_penalty":0.5,"frequency_penalty":-1,"stop":["\n\n","END"],"seed":7,"user":"u1","store":false,"reasoning_effort":"low","tool_choice":"auto","parallel_tool_calls":false}`, true},
+		{"common responses options", `{"input":"hi","reasoning":{"effort":"high","summary":"auto"},"store":true,"tool_choice":"none","parallel_tool_calls":true,"user":"u1"}`, true},
+		{"stop string", `{"messages":[{"role":"user","content":"hi"}],"stop":"END"}`, true},
+		{"unknown stream option", `{"messages":[{"role":"user","content":"hi"}],"stream_options":{"include_usage":true,"include_obfuscation":true}}`, false},
+		{"stream options without usage", `{"messages":[{"role":"user","content":"hi"}],"stream_options":{}}`, false},
+		{"encrypted reasoning option", `{"input":"hi","reasoning":{"effort":"high","encrypted_content":"opaque"}}`, false},
+		{"unknown effort", `{"input":"hi","reasoning":{"effort":"extreme"}}`, false},
+		{"named tool choice", `{"input":"hi","tool_choice":{"type":"function","name":"local"}}`, false},
+		{"too many stops", `{"messages":[{"role":"user","content":"hi"}],"stop":["a","b","c","d","e"]}`, false},
+		{"fractional seed", `{"messages":[{"role":"user","content":"hi"}],"seed":1.5}`, false},
+		{"penalty out of range", `{"messages":[{"role":"user","content":"hi"}],"presence_penalty":3}`, false},
+		{"chat option on responses", `{"input":"hi","stream_options":{"include_usage":true}}`, false},
+		{"responses option on chat", `{"messages":[{"role":"user","content":"hi"}],"reasoning":{"effort":"low"}}`, false},
 	} {
-		require.Equal(t, tc.want, openAI400RequestCanReplay([]byte(tc.body)), tc.body)
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, openAI400RequestCanReplay([]byte(tc.body), gjson.Get(tc.body, "messages").Exists()))
+		})
 	}
 }
 
@@ -208,19 +243,19 @@ func TestOpenAI400ContentPartRequiredFields(t *testing.T) {
 		want bool
 	}{
 		{`{"type":"input_text","text":123}`, false},
-		{`{"type":"output_text","text":"answer"}`, true},
+		{`{"type":"output_text","text":"answer"}`, false},
 		{`{"type":"input_image"}`, false},
 		{`{"type":"image_url","image_url":{}}`, false},
-		{`{"type":"image_url","image_url":{"url":"https://example.org/image.png"}}`, true},
+		{`{"type":"image_url","image_url":{"url":"https://example.org/image.png"}}`, false},
 		{`{"type":"input_file"}`, false},
-		{`{"type":"input_file","file_url":"https://example.org/file.pdf"}`, true},
+		{`{"type":"input_file","file_url":"https://example.org/file.pdf"}`, false},
 		{`{"type":"file","file":{}}`, false},
-		{`{"type":"file","file":{"filename":"file.pdf","file_data":"data:application/pdf;base64,AA=="}}`, true},
+		{`{"type":"file","file":{"filename":"file.pdf","file_data":"data:application/pdf;base64,AA=="}}`, false},
 		{`{"type":"input_audio","input_audio":{"format":"wav"}}`, false},
-		{`{"type":"input_audio","input_audio":{"format":"wav","data":"AA=="}}`, true},
+		{`{"type":"input_audio","input_audio":{"format":"wav","data":"AA=="}}`, false},
 	} {
 		body := []byte(`{"input":[{"role":"user","content":[{"type":"input_text","text":"hello"},` + tc.part + `]}]}`)
-		t.Run(tc.part, func(t *testing.T) { require.Equal(t, tc.want, openAI400RequestCanReplay(body)) })
+		t.Run(tc.part, func(t *testing.T) { require.Equal(t, tc.want, openAI400RequestCanReplay(body, false)) })
 	}
 }
 
@@ -229,7 +264,7 @@ func TestOpenAICompatibility400IgnoresResponsesSubpath(t *testing.T) {
 	c.Request.URL.Path = "/v1/responses/resp_A/cancel"
 	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{FailoverOn400: true}}, accountRepo: &stubOpenAIAccountRepo{}}
-	ctx := svc.withOpenAI400FailoverRequest(context.Background(), account, []byte(`{"input":"hello"}`))
+	ctx := svc.WithOpenAI400FailoverRequest(context.Background(), account, []byte(`{"input":"hello"}`))
 	resp := newOpenAIUpstreamErrorResponse(http.StatusBadRequest, unsupportedContent400)
 	require.Nil(t, svc.failoverOpenAICompatibility400(ctx, c, account, resp, []byte(unsupportedContent400), false))
 }
