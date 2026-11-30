@@ -80,6 +80,19 @@ func TestGeminiThinkingConfigFor(t *testing.T) {
 	require.Equal(t, map[string]any{"thinkingBudget": 1024}, geminiThinkingConfigFor("gemini-2.5-flash", geminiThinkingIntent{Level: "low"}))
 	require.Equal(t, map[string]any{"thinkingBudget": 4096}, geminiThinkingConfigFor("gemini-2.5-pro", geminiThinkingIntent{Budget: intPtr(4096)}))
 	require.Equal(t, map[string]any{"thinkingBudget": 24576}, geminiThinkingConfigFor("models/gemini-2.5-flash", geminiThinkingIntent{Level: "high"}))
+	// 关思考：2.5 Flash 发 0，2.5 Pro 不能关发 128；和直接给预算 0 一致
+	require.Equal(t, map[string]any{"thinkingBudget": 0}, geminiThinkingConfigFor("gemini-2.5-flash", geminiThinkingIntent{Level: "minimal"}))
+	require.Equal(t, map[string]any{"thinkingBudget": 0}, geminiThinkingConfigFor("gemini-2.5-flash", geminiThinkingIntent{Budget: intPtr(0)}))
+	require.Equal(t, map[string]any{"thinkingBudget": 0}, geminiThinkingConfigFor("gemini-2.5-flash-lite", geminiThinkingIntent{Level: "minimal"}))
+	require.Equal(t, map[string]any{"thinkingBudget": 128}, geminiThinkingConfigFor("gemini-2.5-pro", geminiThinkingIntent{Level: "minimal"}))
+	// 1.x / 2.0 不支持思考：不加 thinkingConfig
+	require.Nil(t, geminiThinkingConfigFor("gemini-2.0-flash", geminiThinkingIntent{Level: "low"}))
+	require.Nil(t, geminiThinkingConfigFor("gemini-2.0-flash-lite-001", geminiThinkingIntent{Level: "high"}))
+	require.Nil(t, geminiThinkingConfigFor("gemini-2.0", geminiThinkingIntent{Level: "high"}))
+	require.Nil(t, geminiThinkingConfigFor("gemini-1.5-pro", geminiThinkingIntent{Budget: intPtr(1024)}))
+	require.Nil(t, geminiThinkingConfigFor("models/gemini-1.0-pro", geminiThinkingIntent{Level: "low"}))
+	// 3.x 名字里带 2 的数字不受影响
+	require.Equal(t, map[string]any{"thinkingLevel": "low"}, geminiThinkingConfigFor("gemini-3.2-flash", geminiThinkingIntent{Level: "low"}))
 }
 
 func TestApplyAndStripGeminiThinkingConfig(t *testing.T) {

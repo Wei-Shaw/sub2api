@@ -17,7 +17,8 @@ import (
 //   - 客户没传就什么都不加，保持模型默认；
 //   - Gemini 3 及以上（含 gemini-4-*）用 thinkingLevel：minimal / low / medium / high，
 //     xhigh / max 归到 high，只给了预算的按区间换档（与 geminiThinkingToReasoningEffort 的反向换算一致）；
-//   - Gemini 2.x 用 thinkingBudget；
+//   - Gemini 2.5 用 thinkingBudget（要关思考时 Flash 发 0、Pro 不能关发最小 128）；
+//   - Gemini 1.x / 2.0 不支持思考，什么都不加；
 //   - 账号 credentials 设 gemini_thinking_passthrough=false 可以对单个号关掉；
 //   - 上游回「不支持这个思考档位」的 400 时，去掉 thinkingConfig 同号重试一次（见调用方）。
 // 原生 /v1beta 入口的 thinkingConfig 本来就原样透传，不走这里。
@@ -115,11 +116,21 @@ func geminiThinkingIntentFromClaudeBody(body []byte) geminiThinkingIntent {
 	return geminiThinkingIntent{}
 }
 
-var geminiLegacyThinkingModelRe = regexp.MustCompile(`(^|/)gemini-(1|2)(\.|-)`)
+var (
+	// Gemini 1.x、2.0 没有思考，带 thinkingConfig 只会换来 400。
+	geminiNoThinkingModelRe = regexp.MustCompile(`(^|/)gemini-(1(\.|-)|2\.0(\.|-|$))`)
+	// 其余 2.x（2.5 起）只认 thinkingBudget。
+	geminiBudgetThinkingModelRe = regexp.MustCompile(`(^|/)gemini-2(\.|-)`)
+)
 
-// geminiModelUsesThinkingBudget：Gemini 2.x 只认 thinkingBudget，3 及以上（含 gemini-4-* 和别名）用 thinkingLevel。
+// geminiModelSupportsThinking：Gemini 1.x / 2.0 不支持思考配置。
+func geminiModelSupportsThinking(model string) bool {
+	return !geminiNoThinkingModelRe.MatchString(strings.ToLower(strings.TrimSpace(model)))
+}
+
+// geminiModelUsesThinkingBudget：Gemini 2.5 只认 thinkingBudget，3 及以上（含 gemini-4-* 和别名）用 thinkingLevel。
 func geminiModelUsesThinkingBudget(model string) bool {
-	return geminiLegacyThinkingModelRe.MatchString(strings.ToLower(strings.TrimSpace(model)))
+	return geminiBudgetThinkingModelRe.MatchString(strings.ToLower(strings.TrimSpace(model)))
 }
 
 // geminiModelLacksMinimalThinking：Pro 系列不能把思考压到 minimal，最低是 low（router 对 3.1-pro 也这么换）。
@@ -141,10 +152,15 @@ func geminiThinkingLevelFromBudget(budget int) string {
 	}
 }
 
-func geminiThinkingBudgetFromLevel(level string) int {
+// geminiThinkingBudgetFromLevel 给 Gemini 2.5 换预算。minimal 表示客户要关思考（thinking disabled /
+// reasoning_effort none / minimal）：Flash 系列发 0 真关掉；Pro 不能关，发最小值 128。
+func geminiThinkingBudgetFromLevel(model, level string) int {
 	switch level {
 	case "minimal":
-		return 512
+		if geminiModelLacksMinimalThinking(model) {
+			return 128
+		}
+		return 0
 	case "low":
 		return 1024
 	case "medium":
@@ -156,7 +172,7 @@ func geminiThinkingBudgetFromLevel(level string) int {
 
 // geminiThinkingConfigFor 按上游模型把思考强度换成 generationConfig.thinkingConfig；没指定强度返回 nil。
 func geminiThinkingConfigFor(model string, intent geminiThinkingIntent) map[string]any {
-	if intent.empty() {
+	if intent.empty() || !geminiModelSupportsThinking(model) {
 		return nil
 	}
 	if geminiModelUsesThinkingBudget(model) {
@@ -164,7 +180,7 @@ func geminiThinkingConfigFor(model string, intent geminiThinkingIntent) map[stri
 		if intent.Budget != nil {
 			budget = *intent.Budget
 		} else {
-			budget = geminiThinkingBudgetFromLevel(intent.Level)
+			budget = geminiThinkingBudgetFromLevel(model, intent.Level)
 		}
 		if budget < 0 {
 			budget = -1 // 动态思考
