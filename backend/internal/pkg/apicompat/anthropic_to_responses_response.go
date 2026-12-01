@@ -16,6 +16,20 @@ import (
 // Responses API response. This is the reverse of ResponsesToAnthropic and
 // enables Anthropic upstream responses to be returned in OpenAI Responses format.
 func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
+	return AnthropicToResponsesResponseWithOptions(resp, AnthropicToResponsesOptions{})
+}
+
+// AnthropicToResponsesOptions 是 Anthropic → Responses 转换的可选行为，零值与原转换一致。
+type AnthropicToResponsesOptions struct {
+	// ThinkingSignatureAsEncryptedContent 把 thinking 块的 signature 放进 reasoning 项的
+	// encrypted_content（没有思考文字、只有 signature 的块也出一个 reasoning 项）。
+	// 只给能认回这串内容的上游用（Gemini 号的 thoughtSignature 往返）；Anthropic 的
+	// signature 回不到 Anthropic，所以默认关。
+	ThinkingSignatureAsEncryptedContent bool
+}
+
+// AnthropicToResponsesResponseWithOptions 同 AnthropicToResponsesResponse，按 opts 调整。
+func AnthropicToResponsesResponseWithOptions(resp *AnthropicResponse, opts AnthropicToResponsesOptions) *ResponsesResponse {
 	id := resp.ID
 	if id == "" {
 		id = generateResponsesID()
@@ -36,6 +50,18 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking":
+			if opts.ThinkingSignatureAsEncryptedContent && block.Signature != "" {
+				item := ResponsesOutput{
+					Type:             "reasoning",
+					ID:               generateItemID(),
+					EncryptedContent: block.Signature,
+				}
+				if block.Thinking != "" {
+					item.Summary = []ResponsesSummary{{Type: "summary_text", Text: block.Thinking}}
+				}
+				outputs = append(outputs, item)
+				continue
+			}
 			if block.Thinking != "" {
 				outputs = append(outputs, ResponsesOutput{
 					Type: "reasoning",
@@ -167,6 +193,12 @@ type AnthropicEventToResponsesState struct {
 	CurrentContent []ResponsesContentPart // message
 	CurrentArgs    string                 // function_call
 	CurrentSummary string                 // reasoning
+	// CurrentEncryptedContent 收 signature_delta（只在 ThinkingSignatureAsEncryptedContent 时）。
+	CurrentEncryptedContent string // reasoning
+
+	// ThinkingSignatureAsEncryptedContent 同 AnthropicToResponsesOptions 的同名字段：
+	// thinking 块的 signature_delta 写进 reasoning 项的 encrypted_content。
+	ThinkingSignatureAsEncryptedContent bool
 
 	// Outputs accumulates every closed output item so that response.completed
 	// can carry the full output list. The OpenAI SDK's get_final_response()
@@ -409,7 +441,11 @@ func anthToResHandleContentBlockDelta(evt *AnthropicStreamEvent, state *Anthropi
 		})}
 
 	case "signature_delta":
-		// Anthropic signature deltas have no Responses equivalent; skip
+		// Anthropic 的 signature 在 Responses 里没有对应物，默认丢掉；
+		// 开了 ThinkingSignatureAsEncryptedContent 时收进 reasoning 项的 encrypted_content。
+		if state.ThinkingSignatureAsEncryptedContent && state.CurrentItemType == "reasoning" {
+			state.CurrentEncryptedContent += evt.Delta.Signature
+		}
 		return nil
 	}
 
@@ -419,6 +455,11 @@ func anthToResHandleContentBlockDelta(evt *AnthropicStreamEvent, state *Anthropi
 func anthToResHandleContentBlockStop(evt *AnthropicStreamEvent, state *AnthropicEventToResponsesState) []ResponsesStreamEvent {
 	switch state.CurrentItemType {
 	case "reasoning":
+		// 只带 signature、没有摘要的 reasoning 项不发 summary_text.done：它没有 summary[0]，
+		// 按下标累积的 SDK 会越界。
+		if state.ThinkingSignatureAsEncryptedContent && state.CurrentSummary == "" && state.CurrentEncryptedContent != "" {
+			return closeCurrentResponsesItem(state)
+		}
 		// Emit reasoning summary done + output item done
 		events := []ResponsesStreamEvent{
 			makeResponsesEvent(state, "response.reasoning_summary_text.done", &ResponsesStreamEvent{
@@ -549,6 +590,7 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 		if state.CurrentSummary != "" {
 			item.Summary = []ResponsesSummary{{Type: "summary_text", Text: state.CurrentSummary}}
 		}
+		item.EncryptedContent = state.CurrentEncryptedContent
 	}
 	state.Outputs = append(state.Outputs, item)
 
@@ -560,6 +602,7 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 	state.CurrentContent = nil
 	state.CurrentArgs = ""
 	state.CurrentSummary = ""
+	state.CurrentEncryptedContent = ""
 	state.TextAccum = ""
 	state.OutputIndex++
 	state.ContentIndex = 0

@@ -1,0 +1,421 @@
+//go:build unit
+
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+// testdata/gemini_responses/codex_0169_request.json 是 codex-cli 0.169.0（`codex exec`，
+// 模型 gemini-4-hydrogen）发出的 /v1/responses 请求，结构原样保留，只删短了提示词、
+// 工具描述和 namespace 子工具数量，去掉了会话 ID 等本机信息。
+
+const geminiResponsesTestSigA = "sig-A-from-gemini"
+
+func loadCodexResponsesFixture(t *testing.T) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/gemini_responses/codex_0169_request.json")
+	require.NoError(t, err)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	return body
+}
+
+func newGeminiResponsesTestService(status int, contentType, upstreamBody string) (*GeminiMessagesCompatService, *geminiCompatHTTPUpstreamStub) {
+	httpStub := &geminiCompatHTTPUpstreamStub{
+		response: &http.Response{
+			StatusCode: status,
+			Header:     http.Header{"Content-Type": []string{contentType}},
+			Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+		},
+	}
+	svc := &GeminiMessagesCompatService{
+		httpUpstream:     httpStub,
+		cfg:              &config.Config{},
+		rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
+	}
+	return svc, httpStub
+}
+
+func newGeminiResponsesTestContext(body []byte) (*gin.Context, *httptest.ResponseRecorder) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	return c, rec
+}
+
+func geminiResponsesTestAccount(id int64) *Account {
+	acc := geminiPoolModeAPIKeyAccount()
+	acc.ID = id
+	return acc
+}
+
+// Gemini 一轮：一段思考摘要，然后三次并行工具调用——两次同名 exec_command（只有第一个带
+// thoughtSignature，Gemini 并行调用就是这样给的），一次 namespace 下的 MCP 工具。
+const geminiResponsesParallelToolsSSE = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"先看看目录","thought":true}]}}]}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"ls"}},"thoughtSignature":"` + geminiResponsesTestSigA + `"},{"functionCall":{"name":"exec_command","args":{"cmd":"pwd"}}},{"functionCall":{"name":"mcp__node_repl__js","args":{"code":"1+1"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":30,"thoughtsTokenCount":10}}
+
+`
+
+type responsesSSEEvent struct {
+	Type string
+	Data gjson.Result
+}
+
+func parseResponsesSSE(t *testing.T, raw string) []responsesSSEEvent {
+	t.Helper()
+	var events []responsesSSEEvent
+	for _, frame := range strings.Split(raw, "\n\n") {
+		var typ, data string
+		for _, line := range strings.Split(frame, "\n") {
+			if v, ok := strings.CutPrefix(line, "event: "); ok {
+				typ = v
+			}
+			if v, ok := strings.CutPrefix(line, "data: "); ok {
+				data = v
+			}
+		}
+		if data == "" {
+			continue
+		}
+		require.True(t, gjson.Valid(data), "invalid SSE data: %s", data)
+		events = append(events, responsesSSEEvent{Type: typ, Data: gjson.Parse(data)})
+	}
+	return events
+}
+
+func doneItems(events []responsesSSEEvent) []gjson.Result {
+	var items []gjson.Result
+	for _, evt := range events {
+		if evt.Type == "response.output_item.done" {
+			items = append(items, evt.Data.Get("item"))
+		}
+	}
+	return items
+}
+
+func TestGeminiForwardAsResponses_CodexStreamingToolCalls(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "text/event-stream", geminiResponsesParallelToolsSSE)
+	body, err := json.Marshal(loadCodexResponsesFixture(t))
+	require.NoError(t, err)
+	c, rec := newGeminiResponsesTestContext(body)
+
+	result, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 120, result.Usage.InputTokens)
+	require.True(t, result.Stream)
+
+	// 上游请求：流式 generateContent、开发者消息进 systemInstruction、namespace 工具被摊平、
+	// web_search 变 googleSearch、思考强度带上、不加 8192 的输出上限。
+	require.NotNil(t, httpStub.lastReq)
+	require.Contains(t, httpStub.lastReq.URL.String(), "/v1beta/models/gemini-4-hydrogen:streamGenerateContent")
+	sent, err := io.ReadAll(httpStub.lastReq.Body)
+	require.NoError(t, err)
+	up := gjson.ParseBytes(sent)
+	require.Contains(t, up.Get("systemInstruction").Raw, "You are Codex")
+	var declared []string
+	for _, fn := range up.Get("tools.#.functionDeclarations|@flatten").Array() {
+		declared = append(declared, fn.Get("name").String())
+	}
+	require.Contains(t, declared, "exec_command")
+	require.Contains(t, declared, "mcp__node_repl__js")
+	require.Contains(t, declared, "multi_agent_v1__close_agent")
+	// AI Studio REST 下 googleSearch 会被规范成 google_search（normalizeGeminiRequestForAIStudio）
+	require.True(t, up.Get(`tools.#(google_search)`).Exists() || up.Get(`tools.#(googleSearch)`).Exists(),
+		"web_search should become googleSearch: %s", up.Get("tools").Raw)
+	require.Equal(t, "high", up.Get("generationConfig.thinkingConfig.thinkingLevel").String())
+	require.False(t, up.Get("generationConfig.maxOutputTokens").Exists())
+
+	events := parseResponsesSSE(t, rec.Body.String())
+	require.Equal(t, "response.created", events[0].Type)
+	require.Equal(t, "response.completed", events[len(events)-1].Type)
+
+	items := doneItems(events)
+	require.Len(t, items, 5)
+	// 思考摘要
+	require.Equal(t, "reasoning", items[0].Get("type").String())
+	require.Equal(t, "先看看目录", items[0].Get("summary.0.text").String())
+	// 签名 reasoning 项：summary 是空数组（Codex 必填），encrypted_content 是我们的签名包
+	require.Equal(t, "reasoning", items[1].Get("type").String())
+	require.True(t, items[1].Get("summary").IsArray())
+	require.Len(t, items[1].Get("summary").Array(), 0)
+	sig, ok := decodeGeminiResponsesSignature(items[1].Get("encrypted_content").String())
+	require.True(t, ok)
+	require.Equal(t, geminiResponsesTestSigA, sig.Signature)
+	require.Equal(t, items[2].Get("call_id").String(), sig.ToolID)
+	require.NotContains(t, items[1].Get("encrypted_content").String(), "700")
+	// 两次同名并行调用不能合成一次
+	require.Equal(t, "function_call", items[2].Get("type").String())
+	require.Equal(t, "exec_command", items[2].Get("name").String())
+	require.JSONEq(t, `{"cmd":"ls"}`, items[2].Get("arguments").String())
+	require.Equal(t, "exec_command", items[3].Get("name").String())
+	require.JSONEq(t, `{"cmd":"pwd"}`, items[3].Get("arguments").String())
+	require.NotEqual(t, items[2].Get("call_id").String(), items[3].Get("call_id").String())
+	// namespace 工具还原成 Codex 认的 namespace + name
+	require.Equal(t, "js", items[4].Get("name").String())
+	require.Equal(t, "mcp__node_repl", items[4].Get("namespace").String())
+
+	completed := events[len(events)-1].Data.Get("response")
+	require.Equal(t, "completed", completed.Get("status").String())
+	var namespaces []string
+	for _, item := range completed.Get("output").Array() {
+		if item.Get("type").String() == "function_call" {
+			namespaces = append(namespaces, item.Get("namespace").String())
+		}
+	}
+	require.Equal(t, []string{"", "", "mcp__node_repl"}, namespaces)
+	// 输出 token 含思考 token（30 + 10），与其他 Gemini 链路的计费口径一致
+	require.Equal(t, int64(40), completed.Get("usage.output_tokens").Int())
+}
+
+func TestGeminiForwardAsResponses_SignatureOnlyReasoningHasNoSummaryDoneEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, _ := newGeminiResponsesTestService(http.StatusOK, "text/event-stream", geminiResponsesParallelToolsSSE)
+	body := []byte(`{"model":"gemini-4-hydrogen","stream":true,"input":"hi"}`)
+	c, rec := newGeminiResponsesTestContext(body)
+
+	_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err)
+
+	events := parseResponsesSSE(t, rec.Body.String())
+	summaryDone := 0
+	for _, evt := range events {
+		if evt.Type == "response.reasoning_summary_text.done" {
+			summaryDone++
+		}
+	}
+	// 只有带摘要的那个 reasoning 项发 summary_text.done
+	require.Equal(t, 1, summaryDone)
+}
+
+// 把第一轮的输出原样放回 input（Codex store=false 的做法），再接上工具结果，看第二轮发给
+// Gemini 的请求里签名回没回来。
+func codexSecondTurnBody(t *testing.T, firstTurnSSE string) []byte {
+	t.Helper()
+	fixture := loadCodexResponsesFixture(t)
+	input := fixture["input"].([]any)
+	for _, item := range doneItems(parseResponsesSSE(t, firstTurnSSE)) {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(item.Raw), &m))
+		delete(m, "id") // Codex 回放时不带 id
+		input = append(input, m)
+		if m["type"] == "function_call" {
+			input = append(input, map[string]any{
+				"type":    "function_call_output",
+				"call_id": m["call_id"],
+				"output":  "ok",
+			})
+		}
+	}
+	fixture["input"] = input
+	fixture["stream"] = false
+	body, err := json.Marshal(fixture)
+	require.NoError(t, err)
+	return body
+}
+
+const geminiResponsesTextAnswerJSON = `{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":2}}`
+
+func firstTurnSSE(t *testing.T, accountID int64) string {
+	t.Helper()
+	svc, _ := newGeminiResponsesTestService(http.StatusOK, "text/event-stream", geminiResponsesParallelToolsSSE)
+	body, err := json.Marshal(loadCodexResponsesFixture(t))
+	require.NoError(t, err)
+	c, rec := newGeminiResponsesTestContext(body)
+	_, err = svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(accountID), body)
+	require.NoError(t, err)
+	return rec.Body.String()
+}
+
+func secondTurnFunctionCallParts(t *testing.T, firstAccount, secondAccount int64) []gjson.Result {
+	t.Helper()
+	body := codexSecondTurnBody(t, firstTurnSSE(t, firstAccount))
+	svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "application/json", geminiResponsesTextAnswerJSON)
+	c, rec := newGeminiResponsesTestContext(body)
+	_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(secondAccount), body)
+	require.NoError(t, err, rec.Body.String())
+	require.Equal(t, "done", gjson.Get(rec.Body.String(), `output.#(type=="message").content.0.text`).String())
+
+	sent, err := io.ReadAll(httpStub.lastReq.Body)
+	require.NoError(t, err)
+	var calls []gjson.Result
+	for _, content := range gjson.GetBytes(sent, "contents").Array() {
+		for _, part := range content.Get("parts").Array() {
+			if part.Get("functionCall").Exists() {
+				calls = append(calls, part)
+			}
+		}
+	}
+	return calls
+}
+
+func TestGeminiForwardAsResponses_SignatureRoundTripsOnSameAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	calls := secondTurnFunctionCallParts(t, 700, 700)
+	require.Len(t, calls, 3)
+	require.Equal(t, "exec_command", calls[0].Get("functionCall.name").String())
+	require.Equal(t, geminiResponsesTestSigA, calls[0].Get("thoughtSignature").String())
+	require.Equal(t, geminiDummyThoughtSignature, calls[1].Get("thoughtSignature").String())
+	// namespace 调用在回放里是 namespace + name，发给 Gemini 时要摊平成声明过的名字
+	require.Equal(t, "mcp__node_repl__js", calls[2].Get("functionCall.name").String())
+}
+
+func TestGeminiForwardAsResponses_SignatureDroppedAfterAccountSwitch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	calls := secondTurnFunctionCallParts(t, 700, 701)
+	require.Len(t, calls, 3)
+	for _, call := range calls {
+		require.Equal(t, geminiDummyThoughtSignature, call.Get("thoughtSignature").String())
+	}
+}
+
+func TestGeminiForwardAsResponses_NonStreamingKeepsSignatureAndNamespace(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"mcp__node_repl__js","args":{"code":"2"}},"thoughtSignature":"sig-B"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":5}}`
+	svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "application/json", upstream)
+	fixture := loadCodexResponsesFixture(t)
+	fixture["stream"] = false
+	body, err := json.Marshal(fixture)
+	require.NoError(t, err)
+	c, rec := newGeminiResponsesTestContext(body)
+
+	result, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err)
+	require.False(t, result.Stream)
+	require.Contains(t, httpStub.lastReq.URL.String(), ":generateContent")
+
+	out := gjson.Parse(rec.Body.String())
+	require.Equal(t, "gemini-4-hydrogen", out.Get("model").String())
+	items := out.Get("output").Array()
+	require.Len(t, items, 2)
+	require.Equal(t, "reasoning", items[0].Get("type").String())
+	require.True(t, items[0].Get("summary").IsArray())
+	sig, ok := decodeGeminiResponsesSignature(items[0].Get("encrypted_content").String())
+	require.True(t, ok)
+	require.Equal(t, "sig-B", sig.Signature)
+	require.Equal(t, items[1].Get("call_id").String(), sig.ToolID)
+	require.Equal(t, "js", items[1].Get("name").String())
+	require.Equal(t, "mcp__node_repl", items[1].Get("namespace").String())
+}
+
+func TestGeminiForwardAsResponses_RejectsPreviousResponseID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "application/json", geminiResponsesTextAnswerJSON)
+	body := []byte(`{"model":"gemini-4-hydrogen","input":"hi","previous_response_id":"resp_123"}`)
+	c, rec := newGeminiResponsesTestContext(body)
+
+	_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
+	require.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "previous_response_id")
+	require.Equal(t, 0, httpStub.calls)
+}
+
+func TestGeminiForwardAsResponses_KeepsClientOutputLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "application/json", geminiResponsesTextAnswerJSON)
+	body := []byte(`{"model":"gemini-4-hydrogen","input":"hi","max_output_tokens":300}`)
+	c, _ := newGeminiResponsesTestContext(body)
+
+	_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err)
+	sent, err := io.ReadAll(httpStub.lastReq.Body)
+	require.NoError(t, err)
+	require.Equal(t, int64(300), gjson.GetBytes(sent, "generationConfig.maxOutputTokens").Int())
+}
+
+func TestGeminiForwardAsResponses_UpstreamErrorUsesResponsesFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, _ := newGeminiResponsesTestService(http.StatusBadRequest, "application/json",
+		`{"error":{"code":400,"message":"Invalid JSON payload received.","status":"INVALID_ARGUMENT"}}`)
+	body := []byte(`{"model":"gemini-4-hydrogen","input":"hi"}`)
+	c, rec := newGeminiResponsesTestContext(body)
+
+	_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	errObj := gjson.Get(rec.Body.String(), "error")
+	require.Equal(t, "invalid_request_error", errObj.Get("type").String())
+	require.Equal(t, "invalid_request_error", errObj.Get("code").String())
+	require.Contains(t, errObj.Get("message").String(), "Invalid JSON payload")
+}
+
+func TestGeminiResponsesSignature_DecodeRejectsForeignContent(t *testing.T) {
+	_, ok := decodeGeminiResponsesSignature("gAAAAABopenai-encrypted-reasoning")
+	require.False(t, ok)
+	_, ok = decodeGeminiResponsesSignature(geminiResponsesSignaturePrefix + "!!!")
+	require.False(t, ok)
+	enc := encodeGeminiResponsesSignature("acct", "toolu_1", "s")
+	got, ok := decodeGeminiResponsesSignature(enc)
+	require.True(t, ok)
+	require.Equal(t, geminiResponsesSignature{Account: "acct", ToolID: "toolu_1", Signature: "s"}, got)
+	require.NotEqual(t, geminiResponsesAccountFingerprint(&Account{ID: 1}), geminiResponsesAccountFingerprint(&Account{ID: 2}))
+}
+
+func TestParseResponsesRouteRequest(t *testing.T) {
+	body := []byte(`{"model":"gemini-4-hydrogen","reasoning":{"effort":"High"},"max_output_tokens":10,"text":{"format":{"type":"json_schema"}},"tools":[{"type":"function","name":"web_search"},{"type":"web_search","external_web_access":false}]}`)
+	req := ParseResponsesRouteRequest(body, true)
+	require.Equal(t, "high", req.Thinking)
+	require.True(t, req.Stream)
+	require.ElementsMatch(t, []string{RouteCapResponseSchema, RouteCapOutputLimits, RouteCapGoogleSearch}, req.Needs)
+
+	plain := ParseResponsesRouteRequest([]byte(`{"tools":[{"type":"function","name":"web_search"}]}`), false)
+	require.Empty(t, plain.Needs)
+}
+
+// Chat 链路同样受益：两次同名并行调用以前会被拼成一个参数非法的调用。
+func TestGeminiChatCompletionsStreaming_ParallelSameNameCallsStaySeparate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(geminiResponsesParallelToolsSSE)),
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+
+	svc := &GeminiMessagesCompatService{}
+	_, err := svc.handleChatCompletionsStreamingResponseFromGemini(c, resp, time.Now(), "gemini-test", false, false)
+	require.NoError(t, err)
+
+	args := map[int64]string{}
+	names := map[int64]string{}
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		payload, ok := strings.CutPrefix(line, "data: ")
+		if !ok || payload == "[DONE]" {
+			continue
+		}
+		for _, tc := range gjson.Get(payload, "choices.0.delta.tool_calls").Array() {
+			idx := tc.Get("index").Int()
+			args[idx] += tc.Get("function.arguments").String()
+			if n := tc.Get("function.name").String(); n != "" {
+				names[idx] = n
+			}
+		}
+	}
+	require.Len(t, args, 3)
+	require.Equal(t, "exec_command", names[0])
+	require.JSONEq(t, `{"cmd":"ls"}`, args[0])
+	require.Equal(t, "exec_command", names[1])
+	require.JSONEq(t, `{"cmd":"pwd"}`, args[1])
+	// Chat 链路没有签名往返：不应出现任何 reasoning / 签名内容
+	require.NotContains(t, rec.Body.String(), geminiResponsesSignaturePrefix)
+}

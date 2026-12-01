@@ -135,6 +135,28 @@ func ParseChatCompletionsRouteRequest(body []byte, stream bool) GeminiRouteReque
 	return req
 }
 
+// ParseResponsesRouteRequest 解析 OpenAI Responses 请求体（/v1/responses 转发给 Gemini 号时用）。
+func ParseResponsesRouteRequest(body []byte, stream bool) GeminiRouteRequest {
+	req := GeminiRouteRequest{Stream: stream, BodyBytes: len(body)}
+	req.Thinking = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String()))
+	switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "text.format.type").String())) {
+	case "json_schema", "json_object":
+		req.Needs = append(req.Needs, RouteCapResponseSchema)
+	}
+	if v := gjson.GetBytes(body, "max_output_tokens"); v.Exists() && v.Type != gjson.Null {
+		req.Needs = append(req.Needs, RouteCapOutputLimits)
+	}
+	// 与 apicompat.ResponsesToAnthropicRequest 一致：这几种内置工具会被转成 Gemini 的 googleSearch。
+	for _, tool := range gjson.GetBytes(body, "tools").Array() {
+		typ := strings.ToLower(strings.TrimSpace(tool.Get("type").String()))
+		if typ == "web_search" || typ == "google_search" || typ == "web_search_20250305" {
+			req.Needs = append(req.Needs, RouteCapGoogleSearch)
+			break
+		}
+	}
+	return req
+}
+
 // geminiNativeToolsUseGoogleSearch 判断原生请求的 tools 里有没有谷歌搜索类内置工具。
 func geminiNativeToolsUseGoogleSearch(body []byte) bool {
 	for _, tool := range gjson.GetBytes(body, "tools").Array() {
