@@ -125,6 +125,46 @@ func TestConvertGeminiRequestToOpenAIChat_FullConversation(t *testing.T) {
 	require.Equal(t, "谢谢", lp[2].(map[string]any)["text"])
 }
 
+// 有的客户端（google-genai Go SDK 写的 agent）把 functionResponse 放在 role=model 里，
+// 官方 Gemini 接受；以前转换时整段丢掉，tool_calls 没有结果，llmapi 回 400 invalid request error。
+func TestConvertGeminiRequestToOpenAIChat_FunctionResponseInModelRole(t *testing.T) {
+	body := `{
+	  "contents":[
+	    {"role":"user","parts":[{"text":"列一下目录"}]},
+	    {"role":"model","parts":[{"functionCall":{"name":"list_dir","args":{"path":"D:\\a"}},"thoughtSignature":"SIG1"}]},
+	    {"role":"model","parts":[{"functionResponse":{"name":"list_dir","response":{"output":"x.lua"}}}]},
+	    {"role":"model","parts":[{"text":"再看一个"},{"functionCall":{"name":"read_file","args":{"path":"x.lua"}}},{"functionResponse":{"name":"read_file","response":{"output":"print(1)"}}}]},
+	    {"role":"user","parts":[{"functionCall":{"name":"read_file","args":{"path":"y.lua"}}}]},
+	    {"role":"model","parts":[{"functionResponse":{"name":"read_file","response":{"output":"print(2)"}}}]}
+	  ]
+	}`
+	out, err := convertGeminiRequestToOpenAIChat([]byte(body), "m", true)
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(out, &got))
+	msgs := got["messages"].([]any)
+
+	roles := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		roles = append(roles, m.(map[string]any)["role"].(string))
+	}
+	require.Equal(t, []string{"user", "assistant", "tool", "assistant", "tool", "assistant", "tool"}, roles,
+		"functionResponse 不管写在哪个 role 下都拆成 tool 消息，functionCall 都归 assistant")
+
+	a1 := msgs[1].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
+	require.Equal(t, "SIG1", a1["extra_content"].(map[string]any)["google"].(map[string]any)["thought_signature"])
+	require.Equal(t, a1["id"], msgs[2].(map[string]any)["tool_call_id"])
+
+	a2 := msgs[3].(map[string]any)
+	require.Equal(t, "再看一个", a2["content"])
+	require.Equal(t, a2["tool_calls"].([]any)[0].(map[string]any)["id"], msgs[4].(map[string]any)["tool_call_id"])
+	require.JSONEq(t, `{"output":"print(1)"}`, msgs[4].(map[string]any)["content"].(string))
+
+	a3 := msgs[5].(map[string]any)
+	require.Equal(t, a3["tool_calls"].([]any)[0].(map[string]any)["id"], msgs[6].(map[string]any)["tool_call_id"],
+		"写在 user 里的 functionCall 也不能丢")
+}
+
 func TestConvertGeminiRequestToOpenAIChat_TextOnlyUsesStringContent(t *testing.T) {
 	out, err := convertGeminiRequestToOpenAIChat([]byte(`{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":20000}}}`), "m", false)
 	require.NoError(t, err)
@@ -318,4 +358,38 @@ func TestGeminiForwardAsChatCompletions_OpenAIChatUpstream(t *testing.T) {
 	require.NoError(t, err)
 	requireOpenAIChatUpstreamRequest(t, stub, "google-vertex/gemini-3.8-flash", false)
 	require.Contains(t, rec.Body.String(), "hi there")
+}
+
+// 上游每帧一个并行调用：不带 index、或者 index 每帧从 0 重新数。以前按帧内位置归槽，
+// 几个调用的参数被拼进同一个 functionCall（{...}{...}），解析失败变成 _raw_arguments。
+func TestOpenAIChatSSEToGemini_ParallelToolCallsAcrossFrames(t *testing.T) {
+	frame := func(tc string) string {
+		return `data: {"id":"s1","choices":[{"delta":{"tool_calls":[` + tc + `]},"finish_reason":null,"index":0}]}` + "\n\n"
+	}
+	cases := map[string]string{
+		"no index, with id": frame(`{"id":"a","function":{"name":"read_file","arguments":"{\"p\":\"a\"}"}}`) +
+			frame(`{"id":"b","function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
+			frame(`{"id":"c","function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
+		"index resets to 0 each frame": frame(`{"index":0,"id":"a","function":{"name":"read_file","arguments":"{\"p\":\"a\"}"}}`) +
+			frame(`{"index":0,"id":"b","function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
+			frame(`{"index":0,"id":"c","function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
+		"no index no id, fragments": frame(`{"function":{"name":"read_file","arguments":"{\"p\":"}}`) +
+			frame(`{"function":{"arguments":"\"a\"}"}}`) +
+			frame(`{"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
+			frame(`{"function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			body += `data: {"id":"s1","choices":[{"delta":{},"finish_reason":"tool_calls","index":0}]}` + "\n\ndata: [DONE]\n\n"
+			chunks := readGeminiSSEChunks(t, newOpenAIChatToGeminiSSE(io.NopCloser(strings.NewReader(body)), "gemini-4-neon", false))
+			last := chunks[len(chunks)-1]
+			parts := last["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
+			require.Len(t, parts, 3)
+			want := []string{`{"name":"read_file","args":{"p":"a"}}`, `{"name":"read_file","args":{"p":"b"}}`, `{"name":"grep","args":{"q":"x"}}`}
+			for i, p := range parts {
+				b, _ := json.Marshal(p.(map[string]any)["functionCall"])
+				require.JSONEq(t, want[i], string(b))
+			}
+		})
+	}
 }

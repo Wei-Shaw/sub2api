@@ -2291,6 +2291,9 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	openToolIndex := -1
 	openToolID := ""
 	openToolName := ""
+	// 只在 openToolIndex >= 0 时有意义，开新块时重新赋值。
+	openToolCallID := ""
+	openToolArgsIsString := false
 	seenToolJSON := ""
 
 	reader := bufio.NewReader(resp.Body)
@@ -2469,8 +2472,8 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					openBlockType = ""
 				}
 
-				// If we receive streamed tool args in pieces, keep a single tool block open and emit deltas.
-				if openToolIndex >= 0 && openToolName != name {
+				// 只有确实是同一个调用的分片（同 id，或字符串分片）才续写当前块；同名的并行调用各开一块。
+				if openToolIndex >= 0 && !geminiFunctionCallContinuesOpenTool(fc, openToolName, openToolCallID, openToolArgsIsString) {
 					writeSSE(c.Writer, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
 						"index": openToolIndex,
@@ -2484,6 +2487,8 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					openToolID = "toolu_" + randomHex(8)
 					openToolIndex = nextBlockIndex
 					openToolName = name
+					openToolCallID = geminiFunctionCallID(fc)
+					openToolArgsIsString = geminiFunctionCallArgsIsString(fc)
 					nextBlockIndex++
 					sawToolUse = true
 
@@ -3490,6 +3495,39 @@ func extractGeminiParts(geminiResp map[string]any) []map[string]any {
 		}
 	}
 	return nil
+}
+
+// geminiFunctionCallContinuesOpenTool 判断流里新来的 functionCall part 是不是在续写当前打开的工具块。
+// Gemini 原生流里每个 functionCall part 都是一次完整的调用（args 是对象），并行调用一帧一个，
+// 同名的也要各开一个块；以前按「名字相同就续写」，同名并行调用的参数被拼进同一个块
+// （下游 tool_calls[index] 里是 {...}{...}，不是合法 JSON）。只有两种情况算续写：带同一个 id，
+// 或者中转把 args 当字符串分片下发（同名、前后都是字符串）。
+func geminiFunctionCallContinuesOpenTool(fc map[string]any, openName, openCallID string, openArgsIsString bool) bool {
+	if id := geminiFunctionCallID(fc); id != "" && openCallID != "" {
+		return id == openCallID
+	}
+	name, _ := fc["name"].(string)
+	if strings.TrimSpace(name) == "" {
+		name = "tool"
+	}
+	if name != openName || !openArgsIsString {
+		return false
+	}
+	switch fc["args"].(type) {
+	case string, nil:
+		return true
+	}
+	return false
+}
+
+func geminiFunctionCallID(fc map[string]any) string {
+	id, _ := fc["id"].(string)
+	return strings.TrimSpace(id)
+}
+
+func geminiFunctionCallArgsIsString(fc map[string]any) bool {
+	_, ok := fc["args"].(string)
+	return ok
 }
 
 func computeGeminiTextDelta(seen, incoming string) (delta, newSeen string) {
