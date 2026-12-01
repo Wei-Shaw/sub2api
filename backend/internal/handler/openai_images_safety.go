@@ -51,6 +51,7 @@ func (h *OpenAIGatewayHandler) recordOpenAIImagesSafetyRefusal(c *gin.Context, a
 		}
 	}
 	if account != nil {
+		in.AccountID = account.ID
 		in.Provider = account.Platform
 	}
 	go func() {

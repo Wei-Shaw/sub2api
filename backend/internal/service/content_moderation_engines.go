@@ -158,11 +158,15 @@ func (s *ContentModerationService) updateEngineProfile(ctx context.Context, cfg 
 	return nil
 }
 
-func (s *ContentModerationService) engineConfigView(cfg *ContentModerationConfig) *ContentModerationConfigView {
+func (s *ContentModerationService) engineConfigViewWithContext(ctx context.Context, cfg *ContentModerationConfig) *ContentModerationConfigView {
+	excludedAccounts := s.resolveExcludedAccountsView(ctx, cfg.ExcludedAccountIDs)
 	view := s.configView(cfg.effectiveEngine(cfg.Engine))
+	view.ExcludedAccounts = excludedAccounts
 	view.EngineConfigs = map[string]*ContentModerationConfigView{}
 	for _, engine := range []string{ContentModerationEngineOpenAI, ContentModerationEngineTypeSafe} {
-		view.EngineConfigs[engine] = s.configView(cfg.effectiveEngine(engine))
+		subView := s.configView(cfg.effectiveEngine(engine))
+		subView.ExcludedAccounts = excludedAccounts
+		view.EngineConfigs[engine] = subView
 	}
 	return view
 }
