@@ -221,13 +221,16 @@ func convertGeminiRequestToOpenAIChat(body []byte, model string, stream bool) ([
 		}
 		role, _ := content["role"].(string)
 		parts, _ := content["parts"].([]any)
-		if role == "model" || role == "assistant" {
-			if msg := geminiModelTurnToOpenAI(parts, st); msg != nil {
-				messages = append(messages, msg)
+		isModel := role == "model" || role == "assistant"
+		for _, run := range splitGeminiPartsBySpeaker(parts, isModel) {
+			if run.model {
+				if msg := geminiModelTurnToOpenAI(run.parts, st); msg != nil {
+					messages = append(messages, msg)
+				}
+				continue
 			}
-			continue
+			messages = append(messages, geminiUserTurnToOpenAI(run.parts, st)...)
 		}
-		messages = append(messages, geminiUserTurnToOpenAI(parts, st)...)
 	}
 	if len(messages) == 0 {
 		return nil, errors.New("request has no contents")
@@ -250,6 +253,37 @@ func convertGeminiRequestToOpenAIChat(body []byte, model string, stream bool) ([
 		out["stream_options"] = map[string]any{"include_usage": true}
 	}
 	return json.Marshal(out)
+}
+
+type geminiPartRun struct {
+	model bool
+	parts []any
+}
+
+// splitGeminiPartsBySpeaker 按「谁说的」把一轮 parts 切成连续的几段。functionCall 一定是模型说的，
+// functionResponse 一定是工具结果，跟 content.role 写的是什么无关：官方 Gemini 接受
+// role=model 里放 functionResponse（有的 Go SDK 客户端就这么发），OpenAI Chat 却必须拆成
+// tool 消息，否则 assistant 的 tool_calls 没有结果、上游直接 400。其余 parts（文本、图片、
+// 思考）跟着 content.role 走。
+func splitGeminiPartsBySpeaker(parts []any, isModel bool) []geminiPartRun {
+	runs := make([]geminiPartRun, 0, 1)
+	for _, raw := range parts {
+		speakerIsModel := isModel
+		if pm, _ := raw.(map[string]any); pm != nil {
+			switch {
+			case firstPresent(pm, "functionCall", "function_call") != nil:
+				speakerIsModel = true
+			case firstPresent(pm, "functionResponse", "function_response") != nil:
+				speakerIsModel = false
+			}
+		}
+		if n := len(runs); n > 0 && runs[n-1].model == speakerIsModel {
+			runs[n-1].parts = append(runs[n-1].parts, raw)
+			continue
+		}
+		runs = append(runs, geminiPartRun{model: speakerIsModel, parts: []any{raw}})
+	}
+	return runs
 }
 
 func firstPresent(m map[string]any, keys ...string) any {
@@ -861,7 +895,84 @@ func newOpenAIChatToGeminiSSE(src io.ReadCloser, model string, includeThoughts b
 }
 
 type pendingToolCall struct {
-	name, args, signature string
+	id, name, args, signature string
+}
+
+// openAIToolCallSlots 把流里零散的 tool_calls 分片归到各自的调用上。不能只看「帧内位置」：
+// 有的上游每帧只发一个并行调用、不带 index（或 index 每帧从 0 重新数），按位置归会把几个
+// 调用的参数拼到同一个槽里（{...}{...}，不是合法 JSON）。按 id 优先、index 其次归槽；
+// 两者都没有时，带名字且上一个调用已有名字算新调用，否则算上一个调用的参数分片。
+type openAIToolCallSlots struct {
+	calls   map[int]*pendingToolCall // 槽号按出现顺序 0,1,2…
+	byID    map[string]int
+	byIndex map[int]int // 上游 index → 槽号
+	last    int
+}
+
+// openAIToolCallStartsNew：没有 id 的分片带着名字来到一个已有调用的槽，判断它是新调用还是同一个调用的续写。
+//   - 槽里参数已是一段完整 JSON → 新调用（并行调用每帧一个、index 每帧从 0 数）。
+//   - 槽里参数为空：带 id 的是标准流第一帧（"arguments":""），后续分片属于它（给 id 的上游每个新调用
+//     都会带新 id）；没 id 时，名字不同才算新调用（前一个是无参工具），名字相同算续写（有的网关每个
+//     分片都重复 name）。代价：不给 id 的流里同一个无参工具并行调两次会被合成一次，几乎不会出现。
+//   - 参数没拼完 → 续写。
+func openAIToolCallStartsNew(p *pendingToolCall, tc openAIChatToolCall) bool {
+	if tc.Function.Name == "" || p.name == "" {
+		return false
+	}
+	args := strings.TrimSpace(p.args)
+	if args == "" {
+		return p.id == "" && tc.Function.Name != p.name
+	}
+	return json.Valid([]byte(args))
+}
+
+func newOpenAIToolCallSlots() *openAIToolCallSlots {
+	return &openAIToolCallSlots{calls: map[int]*pendingToolCall{}, byID: map[string]int{}, byIndex: map[int]int{}, last: -1}
+}
+
+func (s *openAIToolCallSlots) slotFor(tc openAIChatToolCall) *pendingToolCall {
+	id := strings.TrimSpace(tc.ID)
+	key := -1
+	if id != "" {
+		if k, ok := s.byID[id]; ok {
+			key = k
+		}
+	}
+	if key < 0 && tc.Index != nil {
+		if k, ok := s.byIndex[*tc.Index]; ok {
+			// 同一个 index 来了另一个 id，或者没 id 但槽里已经是个完整调用、又来一个带名字的：
+			// 上游在按帧内位置编号（每帧从 0 数），这是新的调用。
+			p := s.calls[k]
+			sameCall := id == "" || p.id == "" || p.id == id
+			if id == "" && openAIToolCallStartsNew(p, tc) {
+				sameCall = false
+			}
+			if sameCall {
+				key = k
+			}
+		}
+	}
+	if key < 0 && id == "" && tc.Index == nil && s.last >= 0 {
+		if !openAIToolCallStartsNew(s.calls[s.last], tc) {
+			key = s.last
+		}
+	}
+	if key < 0 {
+		key = len(s.calls)
+		s.calls[key] = &pendingToolCall{}
+	}
+	p := s.calls[key]
+	if id != "" {
+		s.byID[id] = key
+		if p.id == "" {
+			p.id = id
+		}
+	}
+	if tc.Index != nil {
+		s.byIndex[*tc.Index] = key
+	}
+	s.last = key
+	return p
 }
 
 func pumpOpenAIChatSSEToGemini(src io.Reader, w io.Writer, model string, includeThoughts bool) error {
@@ -871,7 +982,7 @@ func pumpOpenAIChatSSEToGemini(src io.Reader, w io.Writer, model string, include
 		modelVersion = model
 		finishReason string
 		usage        *openAIChatUsage
-		toolCalls    = map[int]*pendingToolCall{}
+		toolCalls    = newOpenAIToolCallSlots()
 		finished     bool
 	)
 	emit := func(chunk map[string]any) error {
@@ -894,14 +1005,14 @@ func pumpOpenAIChatSSEToGemini(src io.Reader, w io.Writer, model string, include
 			return nil
 		}
 		finished = true
-		parts := make([]any, 0, len(toolCalls))
-		idx := make([]int, 0, len(toolCalls))
-		for i := range toolCalls {
+		parts := make([]any, 0, len(toolCalls.calls))
+		idx := make([]int, 0, len(toolCalls.calls))
+		for i := range toolCalls.calls {
 			idx = append(idx, i)
 		}
 		sort.Ints(idx)
 		for _, i := range idx {
-			tc := toolCalls[i]
+			tc := toolCalls.calls[i]
 			parts = append(parts, geminiFunctionCallPart(tc.name, tc.args, tc.signature))
 		}
 		if len(parts) == 0 {
@@ -944,7 +1055,7 @@ func pumpOpenAIChatSSEToGemini(src io.Reader, w io.Writer, model string, include
 	}
 }
 
-func handleOpenAIChatChunk(payload []byte, includeThoughts bool, responseID, modelVersion *string, model string, finishReason *string, usage **openAIChatUsage, toolCalls map[int]*pendingToolCall, w io.Writer, emitParts func([]any) error) error {
+func handleOpenAIChatChunk(payload []byte, includeThoughts bool, responseID, modelVersion *string, model string, finishReason *string, usage **openAIChatUsage, toolCalls *openAIToolCallSlots, w io.Writer, emitParts func([]any) error) error {
 	var chunk struct {
 		ID      string           `json:"id"`
 		Model   string           `json:"model"`
@@ -994,16 +1105,8 @@ func handleOpenAIChatChunk(payload []byte, includeThoughts bool, responseID, mod
 				return err
 			}
 		}
-		for pos, tc := range ch.Delta.ToolCalls {
-			i := pos
-			if tc.Index != nil {
-				i = *tc.Index
-			}
-			p := toolCalls[i]
-			if p == nil {
-				p = &pendingToolCall{}
-				toolCalls[i] = p
-			}
+		for _, tc := range ch.Delta.ToolCalls {
+			p := toolCalls.slotFor(tc)
 			if tc.Function.Name != "" {
 				p.name = tc.Function.Name
 			}

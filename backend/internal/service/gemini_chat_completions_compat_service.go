@@ -939,19 +939,6 @@ func (s *GeminiMessagesCompatService) startGeminiOpenAICompatStream(c *gin.Conte
 	return flusher, nil
 }
 
-// geminiToolArgsStartNewCall 判断同名 functionCall 片段是新调用还是上一个调用的续写。
-// Gemini 每个 functionCall part 都是一次完整调用，并行调用同一个工具（Codex 一次跑几条
-// exec_command）会连着来几个同名 part；只有上一个调用的参数还不是完整 JSON 时才当续写，
-// 参数完全相同的重复片段（累积式上游重发）照旧忽略。
-// 任一边是空参数（还没下发参数）时当作分段下发的同一个调用：有的中转先发一个空参数的
-// functionCall、再发累积好的参数，不能拆成「空调用 + 真调用」两次。
-func geminiToolArgsStartNewCall(seenArgs, incomingArgs string) bool {
-	if seenArgs == "" || incomingArgs == "" {
-		return false
-	}
-	return incomingArgs != seenArgs && json.Valid([]byte(seenArgs))
-}
-
 // streamGeminiAsAnthropicEvents 读 Gemini SSE，把每个片段转成 Claude 流式事件交给 sink。
 // signToolCall 非空时，带 thoughtSignature 的 functionCall 之前先发一个只带 signature 的
 // thinking 块（Responses 客户端靠它把签名带回下一轮）。
@@ -996,6 +983,8 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 	seenThought := ""
 	openToolIndex := -1
 	openToolName := ""
+	openToolCallID := ""
+	openToolArgsIsString := false
 	seenToolJSON := ""
 
 	closeOpenBlock := func() bool {
@@ -1011,18 +1000,11 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 		if openToolIndex < 0 {
 			return false
 		}
-		// 空参数的调用在这里才补上 `{}`（见下面 argsJSONText 的说明）。
-		if seenToolJSON == "" {
-			if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
-				Type:  "content_block_delta",
-				Delta: &apicompat.AnthropicDelta{Type: "input_json_delta", PartialJSON: "{}"},
-			}) {
-				return true
-			}
-		}
 		disconnected := emitAnthropicEvent(&apicompat.AnthropicStreamEvent{Type: "content_block_stop"})
 		openToolIndex = -1
 		openToolName = ""
+		openToolCallID = ""
+		openToolArgsIsString = false
 		seenToolJSON = ""
 		return disconnected
 	}
@@ -1167,21 +1149,12 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 								if strings.TrimSpace(name) == "" {
 									name = "tool"
 								}
-								// 空参数（args 缺失、空串、空对象）先不下发：有的中转先发一个空参数的
-								// functionCall 再发累积好的参数，先发出去的 `{}` 收不回来，会和后面的参数
-								// 拼成非法 JSON。调用结束时还没有参数再补 `{}`（closeOpenTool）。
-								argsJSONText := ""
+								argsJSONText := "{}"
 								switch v := fc["args"].(type) {
 								case nil:
 								case string:
-									if t := strings.TrimSpace(v); t != "" && t != "{}" {
+									if strings.TrimSpace(v) != "" {
 										argsJSONText = v
-									}
-								case map[string]any:
-									if len(v) > 0 {
-										if b, err := json.Marshal(v); err == nil {
-											argsJSONText = string(b)
-										}
 									}
 								default:
 									if b, err := json.Marshal(v); err == nil && len(b) > 0 {
@@ -1191,7 +1164,7 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 								if closeOpenBlock() {
 									return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
 								}
-								if openToolIndex >= 0 && (openToolName != name || geminiToolArgsStartNewCall(seenToolJSON, argsJSONText)) {
+								if openToolIndex >= 0 && !geminiFunctionCallContinuesOpenTool(fc, openToolName, openToolCallID, openToolArgsIsString, seenToolJSON) {
 									if closeOpenTool() {
 										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
 									}
@@ -1209,6 +1182,8 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 									nextBlockIndex++
 									openToolIndex = idx
 									openToolName = name
+									openToolCallID = geminiFunctionCallID(fc)
+									openToolArgsIsString = geminiFunctionCallArgsIsString(fc)
 									sawToolUse = true
 									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
 										Type:  "content_block_start",
