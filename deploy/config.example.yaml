@@ -467,6 +467,9 @@ gateway:
     sticky_escape_ttft_ms: 15000
     # 错误率 EWMA 超过该阈值时跳过 sticky，默认 0.5，仅在明显降级时触发
     sticky_escape_error_rate: 0.5
+    # 账号最近一次上游过载（503 / server_is_overloaded）后的 sticky 逃逸窗口（秒）；
+    # 默认 60，0 表示关闭该快速路径
+    sticky_escape_overload_window_seconds: 60
   # OpenAI HTTP upstream protocol strategy.
   # OpenAI HTTP 上游协议策略（默认 HTTP/2；代理明确不兼容时可临时回退 HTTP/1.1）。
   openai_http2:

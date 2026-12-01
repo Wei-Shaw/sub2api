@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strconv"
 	"sync"
 	"testing"
@@ -2969,6 +2970,213 @@ func TestDefaultOpenAIAccountScheduler_ShouldEscapeStickyAccount_ThresholdBounda
 	require.Empty(t, reason)
 	require.InDelta(t, 0.655936, errorRate, 1e-9)
 	require.InDelta(t, 15000, observedTTFT, 1e-9)
+}
+
+func TestDefaultOpenAIAccountScheduler_ShouldEscapeStickyAccount_RecentOverloadWindow(t *testing.T) {
+	stats := newOpenAIAccountRuntimeStats()
+	accountID := int64(21511)
+	scheduler := &defaultOpenAIAccountScheduler{stats: stats}
+	cfg := openAIStickyEscapeConfig{
+		enabled:        true,
+		ttftMs:         15000,
+		errorRate:      0.5,
+		overloadWindow: 60 * time.Second,
+	}
+
+	// Healthy account without any overload marker keeps its sticky session.
+	_, _, _, shouldEscape := scheduler.shouldEscapeStickyAccount(accountID, cfg)
+	require.False(t, shouldEscape)
+
+	// An overload older than the window must not escape the binding.
+	stats.reportOverloadAt(accountID, time.Now().Add(-61*time.Second))
+	reason, _, _, shouldEscape := scheduler.shouldEscapeStickyAccount(accountID, cfg)
+	require.False(t, shouldEscape)
+	require.Empty(t, reason)
+
+	stats.reportOverloadAt(accountID, time.Now())
+	reason, _, _, shouldEscape = scheduler.shouldEscapeStickyAccount(accountID, cfg)
+	require.True(t, shouldEscape)
+	require.Equal(t, "recent_overload", reason)
+
+	// 0 disables the overload fast path without touching errorRate/ttft escape.
+	disabled := cfg
+	disabled.overloadWindow = 0
+	_, _, _, shouldEscape = scheduler.shouldEscapeStickyAccount(accountID, disabled)
+	require.False(t, shouldEscape)
+
+	globallyDisabled := cfg
+	globallyDisabled.enabled = false
+	_, _, _, shouldEscape = scheduler.shouldEscapeStickyAccount(accountID, globallyDisabled)
+	require.False(t, shouldEscape)
+}
+
+func TestReportOpenAIAccountScheduleResult_ReportsOnlyRetryableOverload(t *testing.T) {
+	capacityShedBody := []byte(`{"error":{"code":"server_is_overloaded","message":"servers are overloaded"}}`)
+	cases := []struct {
+		name    string
+		success bool
+		err     error
+		want    bool
+	}{
+		{name: "503_overload", err: &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable}, want: true},
+		{name: "529_overload", err: &UpstreamFailoverError{StatusCode: 529}, want: true},
+		{name: "400_capacity_shed", err: &UpstreamFailoverError{StatusCode: http.StatusBadRequest, RequestScopedTransient: true, ResponseBody: capacityShedBody}, want: true},
+		{name: "400_request_error", err: &UpstreamFailoverError{StatusCode: http.StatusBadRequest}, want: false},
+		{name: "401_auth_error", err: &UpstreamFailoverError{StatusCode: http.StatusUnauthorized}, want: false},
+		{name: "429_rate_limit", err: &UpstreamFailoverError{StatusCode: http.StatusTooManyRequests}, want: false},
+		{name: "untyped_error", err: errors.New("upstream error: 503"), want: false},
+		{name: "success", success: true, want: false},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := newOpenAIAccountRuntimeStats()
+			svc := &OpenAIGatewayService{
+				openaiAccountStats: stats,
+				rateLimitService:   newOpenAIAdvancedSchedulerRateLimitService("true"),
+			}
+			accountID := int64(21600 + i)
+			account := &Account{ID: accountID, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+
+			svc.ReportOpenAIAccountScheduleResult(account, "gpt-5.1", tc.success, nil, tc.err)
+
+			_, marked := stats.lastOverloadAt(accountID)
+			require.Equal(t, tc.want, marked)
+		})
+	}
+}
+
+// newOpenAIStickyOverloadEscapeTestService builds a two-account pool whose
+// sticky binding points at account 21501. 21501 is permanently at concurrency
+// limit, so once sticky escapes the only obtainable selection is 21502.
+func newOpenAIStickyOverloadEscapeTestService(t *testing.T, sessionHash string) (*OpenAIGatewayService, *schedulerTestGatewayCache, int64, []Account) {
+	t.Helper()
+	groupID := int64(10105)
+	accounts := []Account{
+		{ID: 21501, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 0, GroupIDs: []int64{groupID}},
+		{ID: 21502, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 1, GroupIDs: []int64{groupID}},
+	}
+	cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:" + sessionHash: 21501}}
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIScheduler.StickyEscapeEnabled = true
+	cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs = 15000
+	cfg.Gateway.OpenAIScheduler.StickyEscapeErrorRate = 0.5
+	cfg.Gateway.OpenAIScheduler.StickyEscapeOverloadWindowSeconds = 60
+	concurrencyCache := schedulerTestConcurrencyCache{
+		loadMap: map[int64]*AccountLoadInfo{
+			21501: {AccountID: 21501, LoadRate: 100, WaitingCount: 5, CurrentConcurrency: 1},
+			21502: {AccountID: 21502, LoadRate: 0},
+		},
+	}
+	svc := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+		cache:              cache,
+		cfg:                cfg,
+		rateLimitService:   newOpenAIAdvancedSchedulerRateLimitService("true"),
+		concurrencyService: NewConcurrencyService(concurrencyCache),
+		openaiAccountStats: newOpenAIAccountRuntimeStats(),
+	}
+	return svc, cache, groupID, accounts
+}
+
+func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionStickyEscapeByRecentOverload(t *testing.T) {
+	ctx := context.Background()
+	sessionHash := "session_hash_sticky_recent_overload"
+	svc, cache, groupID, accounts := newOpenAIStickyOverloadEscapeTestService(t, sessionHash)
+
+	// Baseline: the healthy bound account keeps its sticky session.
+	selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", sessionHash, "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.NotNil(t, selection.Account)
+	require.Equal(t, int64(21501), selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerSessionSticky, decision.Layer)
+	require.True(t, decision.StickySessionHit)
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+
+	// One retryable overload must make the next request of the same session
+	// escape the binding instead of pinning the overloaded account.
+	svc.ReportOpenAIAccountScheduleResult(&accounts[0], "gpt-5.1", false, nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable})
+
+	selection, decision, err = svc.SelectAccountWithScheduler(ctx, &groupID, "", sessionHash, "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.NotNil(t, selection.Account)
+	require.Equal(t, int64(21502), selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerLoadBalance, decision.Layer)
+	require.False(t, decision.StickySessionHit)
+	require.Equal(t, int64(21501), cache.sessionBindings["openai:"+sessionHash])
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+
+	// After the window expires the original binding is usable again.
+	svc.openaiAccountStats.reportOverloadAt(21501, time.Now().Add(-61*time.Second))
+	selection, decision, err = svc.SelectAccountWithScheduler(ctx, &groupID, "", sessionHash, "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.NotNil(t, selection.Account)
+	require.Equal(t, int64(21501), selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerSessionSticky, decision.Layer)
+	require.True(t, decision.StickySessionHit)
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+}
+
+func TestOpenAIGatewayService_SelectAccountWithScheduler_NonOverloadFailureKeepsSticky(t *testing.T) {
+	ctx := context.Background()
+	sessionHash := "session_hash_sticky_non_overload"
+	svc, _, groupID, accounts := newOpenAIStickyOverloadEscapeTestService(t, sessionHash)
+
+	for _, failure := range []error{
+		&UpstreamFailoverError{StatusCode: http.StatusBadRequest},
+		&UpstreamFailoverError{StatusCode: http.StatusUnauthorized},
+	} {
+		svc.ReportOpenAIAccountScheduleResult(&accounts[0], "gpt-5.1", false, nil, failure)
+	}
+
+	selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", sessionHash, "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.NotNil(t, selection.Account)
+	require.Equal(t, int64(21501), selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerSessionSticky, decision.Layer)
+	require.True(t, decision.StickySessionHit)
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+}
+
+func TestOpenAISessionStickyOverloadEscapeRespectsDisableStickyEscape(t *testing.T) {
+	groupID := int64(10106)
+	account := Account{ID: 21521, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 50, GroupIDs: []int64{groupID}}
+	svc := &OpenAIGatewayService{
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{account}},
+		cache:       &schedulerTestGatewayCache{},
+	}
+	stats := newOpenAIAccountRuntimeStats()
+	stats.reportOverloadAt(account.ID, time.Now())
+	scheduler := &defaultOpenAIAccountScheduler{service: svc, stats: stats}
+	req := OpenAIAccountScheduleRequest{GroupID: &groupID, Platform: PlatformOpenAI, SessionHash: "session_hash_disable_overload_escape", StickyAccountID: account.ID, PreserveStickyBinding: true}
+
+	selection, escaped, err := scheduler.selectBySessionHash(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, escaped)
+	require.Nil(t, selection)
+
+	req.DisableStickyEscape = true
+	selection, escaped, err = scheduler.selectBySessionHash(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, escaped)
+	require.NotNil(t, selection)
+	require.NotNil(t, selection.Account)
+	require.Equal(t, account.ID, selection.Account.ID)
+	require.True(t, selection.Acquired)
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
 }
 
 func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionSticky_ForceHTTP(t *testing.T) {

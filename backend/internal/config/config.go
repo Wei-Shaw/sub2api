@@ -1498,6 +1498,9 @@ type GatewayOpenAISchedulerConfig struct {
 	StickyEscapeTTFTMs int `mapstructure:"sticky_escape_ttft_ms"`
 	// StickyEscapeErrorRate: 错误率 EWMA 超过该阈值时跳过 sticky
 	StickyEscapeErrorRate float64 `mapstructure:"sticky_escape_error_rate"`
+	// StickyEscapeOverloadWindowSeconds: 账号最近一次上游过载（503 /
+	// server_is_overloaded）后的 sticky 逃逸窗口（秒）；<=0 关闭。
+	StickyEscapeOverloadWindowSeconds int `mapstructure:"sticky_escape_overload_window_seconds"`
 }
 
 // GatewayUsageRecordConfig 使用量记录异步队列配置
@@ -2766,6 +2769,10 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_enabled", true)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_error_rate", 0.0)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_ttft_ms", 0)
+	// The overload escape window also needs an effective (non-zero) default: 60s
+	// keeps a just-overloaded account out of its sticky sessions, while an
+	// explicit 0 in config or env still disables it.
+	viper.SetDefault("gateway.openai_scheduler.sticky_escape_overload_window_seconds", 60)
 
 	// server.trusted_proxies and security.forwarded_client_ip_headers are the
 	// other exception: load() distinguishes explicit configuration from absence
@@ -3748,6 +3755,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.OpenAIScheduler.StickyEscapeErrorRate < 0 || c.Gateway.OpenAIScheduler.StickyEscapeErrorRate > 1 {
 		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_error_rate must be between 0 and 1")
+	}
+	if c.Gateway.OpenAIScheduler.StickyEscapeOverloadWindowSeconds < 0 {
+		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_overload_window_seconds must not be negative")
 	}
 	if c.Gateway.MaxLineSize < 0 {
 		return fmt.Errorf("gateway.max_line_size must be non-negative")

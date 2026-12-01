@@ -124,6 +124,10 @@ type OpenAIAccountSchedulerMetricsSnapshot struct {
 type OpenAIAccountScheduler interface {
 	Select(ctx context.Context, req OpenAIAccountScheduleRequest) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error)
 	ReportResult(accountID int64, success bool, firstTokenMs *int)
+	// ReportOverload records a retryable upstream overload (503 /
+	// server_is_overloaded) so the account's active sticky sessions can escape it
+	// for the configured short window.
+	ReportOverload(accountID int64)
 	ReportSwitch()
 	SnapshotMetrics() OpenAIAccountSchedulerMetricsSnapshot
 }
@@ -197,6 +201,9 @@ type openAIAccountRuntimeStats struct {
 type openAIAccountRuntimeStat struct {
 	errorRateEWMABits atomic.Uint64
 	ttftEWMABits      atomic.Uint64
+	// lastOverloadAtUnixNano is the last time this account returned a retryable
+	// upstream overload (503 / server_is_overloaded); 0 means never seen.
+	lastOverloadAtUnixNano atomic.Int64
 }
 
 func newOpenAIAccountRuntimeStats() *openAIAccountRuntimeStats {
@@ -267,6 +274,36 @@ func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstT
 			}
 		}
 	}
+}
+
+func (s *openAIAccountRuntimeStats) reportOverload(accountID int64) {
+	s.reportOverloadAt(accountID, time.Now())
+}
+
+func (s *openAIAccountRuntimeStats) reportOverloadAt(accountID int64, at time.Time) {
+	if s == nil || accountID <= 0 || at.IsZero() {
+		return
+	}
+	s.loadOrCreate(accountID).lastOverloadAtUnixNano.Store(at.UnixNano())
+}
+
+func (s *openAIAccountRuntimeStats) lastOverloadAt(accountID int64) (time.Time, bool) {
+	if s == nil || accountID <= 0 {
+		return time.Time{}, false
+	}
+	value, ok := s.accounts.Load(accountID)
+	if !ok {
+		return time.Time{}, false
+	}
+	stat, _ := value.(*openAIAccountRuntimeStat)
+	if stat == nil {
+		return time.Time{}, false
+	}
+	nanos := stat.lastOverloadAtUnixNano.Load()
+	if nanos <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(0, nanos), true
 }
 
 func (s *openAIAccountRuntimeStats) snapshot(accountID int64) (errorRate float64, ttft float64, hasTTFT bool) {
@@ -365,9 +402,10 @@ func (b *openAISelectionProbeBudget) wasAttempted(accountID int64) bool {
 }
 
 type openAIStickyEscapeConfig struct {
-	enabled   bool
-	ttftMs    float64
-	errorRate float64
+	enabled        bool
+	ttftMs         float64
+	errorRate      float64
+	overloadWindow time.Duration
 }
 
 func newDefaultOpenAIAccountScheduler(service *OpenAIGatewayService, stats *openAIAccountRuntimeStats) OpenAIAccountScheduler {
@@ -647,6 +685,14 @@ func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int6
 		return "", 0, 0, false
 	}
 	errorRate, ttft, hasTTFT := s.stats.snapshot(accountID)
+	// A just-overloaded account kept scheduling its own sticky session, turning a
+	// single 503 into a pinned-session outage. Escape it for a short window; the
+	// existing errorRate/ttft checks below stay unchanged as the slower signal.
+	if cfg.overloadWindow > 0 {
+		if lastOverloadAt, ok := s.stats.lastOverloadAt(accountID); ok && time.Since(lastOverloadAt) < cfg.overloadWindow {
+			return "recent_overload", errorRate, ttft, true
+		}
+	}
 	if hasTTFT && ttft > cfg.ttftMs {
 		return "ttft", errorRate, ttft, true
 	}
@@ -1839,6 +1885,13 @@ func (s *defaultOpenAIAccountScheduler) ReportResult(accountID int64, success bo
 	s.stats.report(accountID, success, firstTokenMs)
 }
 
+func (s *defaultOpenAIAccountScheduler) ReportOverload(accountID int64) {
+	if s == nil || s.stats == nil {
+		return
+	}
+	s.stats.reportOverload(accountID)
+}
+
 func (s *defaultOpenAIAccountScheduler) ReportSwitch() {
 	if s == nil {
 		return
@@ -2577,6 +2630,9 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 		return healthTripped
 	}
 	scheduler.ReportResult(accountID, success, firstTokenMs)
+	if !success && len(observedErr) > 0 && isOpenAIAccountScheduleOverloadFailure(observedErr[0]) {
+		scheduler.ReportOverload(accountID)
+	}
 	return healthTripped
 }
 
@@ -2651,16 +2707,22 @@ func (s *OpenAIGatewayService) openAIStickyEscapeConfig() openAIStickyEscapeConf
 		if errorRate == 0 && cfg.StickyEscapeTTFTMs == 0 && cfg.StickyEscapeErrorRate == 0 {
 			errorRate = 0.5
 		}
+		overloadWindow := time.Duration(0)
+		if cfg.StickyEscapeOverloadWindowSeconds > 0 {
+			overloadWindow = time.Duration(cfg.StickyEscapeOverloadWindowSeconds) * time.Second
+		}
 		return openAIStickyEscapeConfig{
-			enabled:   enabled,
-			ttftMs:    ttftMs,
-			errorRate: errorRate,
+			enabled:        enabled,
+			ttftMs:         ttftMs,
+			errorRate:      errorRate,
+			overloadWindow: overloadWindow,
 		}
 	}
 	return openAIStickyEscapeConfig{
-		enabled:   true,
-		ttftMs:    15000,
-		errorRate: 0.5,
+		enabled:        true,
+		ttftMs:         15000,
+		errorRate:      0.5,
+		overloadWindow: 60 * time.Second,
 	}
 }
 

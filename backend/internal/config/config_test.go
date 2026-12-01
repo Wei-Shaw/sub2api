@@ -616,6 +616,9 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	if cfg.Gateway.OpenAIScheduler.StickyEscapeErrorRate != 0.5 {
 		t.Fatalf("Gateway.OpenAIScheduler.StickyEscapeErrorRate = %v, want 0.5", cfg.Gateway.OpenAIScheduler.StickyEscapeErrorRate)
 	}
+	if cfg.Gateway.OpenAIScheduler.StickyEscapeOverloadWindowSeconds != 60 {
+		t.Fatalf("Gateway.OpenAIScheduler.StickyEscapeOverloadWindowSeconds = %d, want 60", cfg.Gateway.OpenAIScheduler.StickyEscapeOverloadWindowSeconds)
+	}
 	if !cfg.Gateway.OpenAIWS.SessionHashReadOldFallback {
 		t.Fatalf("Gateway.OpenAIWS.SessionHashReadOldFallback = false, want true")
 	}
@@ -695,6 +698,18 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	if cfg.Gateway.OpenAIWS.MaxIngressConnectionsPerAPIKey != 64 {
 		t.Fatalf("Gateway.OpenAIWS.MaxIngressConnectionsPerAPIKey = %d, want 64", cfg.Gateway.OpenAIWS.MaxIngressConnectionsPerAPIKey)
 	}
+}
+
+func TestLoadStickyEscapeOverloadWindowFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+
+	// An explicit 0 must disable the overload escape even though the registered
+	// default is 60.
+	t.Setenv("GATEWAY_OPENAI_SCHEDULER_STICKY_ESCAPE_OVERLOAD_WINDOW_SECONDS", "0")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 0, cfg.Gateway.OpenAIScheduler.StickyEscapeOverloadWindowSeconds)
 }
 
 func TestLoadOpenAIWSClientFirstMessageTimeoutFromEnv(t *testing.T) {
@@ -2577,6 +2592,11 @@ func TestValidateConfig_OpenAIWSRules(t *testing.T) {
 			name:    "sticky_escape_error_rate 不能大于 1",
 			mutate:  func(c *Config) { c.Gateway.OpenAIScheduler.StickyEscapeErrorRate = 1.1 },
 			wantErr: "gateway.openai_scheduler.sticky_escape_error_rate",
+		},
+		{
+			name:    "sticky_escape_overload_window_seconds 不能为负数",
+			mutate:  func(c *Config) { c.Gateway.OpenAIScheduler.StickyEscapeOverloadWindowSeconds = -1 },
+			wantErr: "gateway.openai_scheduler.sticky_escape_overload_window_seconds",
 		},
 	}
 

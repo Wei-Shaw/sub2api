@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -298,6 +299,26 @@ func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
 	// retry/client-status classification. Plain-text upstream errors remain
 	// supported by scanning the whole body only when it is not valid JSON.
 	return !gjson.ValidBytes(upstreamBody) && match(string(upstreamBody))
+}
+
+// isOpenAIAccountScheduleOverloadFailure reports whether err is a retryable
+// upstream overload that should temporarily escape active sticky sessions.
+// Only HTTP 503/529 or an explicit server_is_overloaded capacity-shed body
+// qualify; request-level failures (400/401/403/429, context window, ...) must
+// not poison account stickiness.
+func isOpenAIAccountScheduleOverloadFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var failoverErr *UpstreamFailoverError
+	if !errors.As(err, &failoverErr) || failoverErr == nil {
+		return false
+	}
+	switch failoverErr.StatusCode {
+	case http.StatusServiceUnavailable, 529:
+		return true
+	}
+	return failoverErr.IsOpenAICapacityShed()
 }
 
 func (s *OpenAIGatewayService) shouldFailoverUpstreamError(statusCode int) bool {
