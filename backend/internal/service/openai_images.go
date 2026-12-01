@@ -1782,7 +1782,20 @@ func fetchOpenAIImageDownloadURL(
 }
 
 func downloadOpenAIImageBytes(ctx context.Context, client *req.Client, headers http.Header, downloadURL string, errorBodyReadLimit int64) ([]byte, error) {
-	request := client.R().
+	downloadURL = strings.TrimSpace(downloadURL)
+	// download_url/url/image_url come from untrusted JSON, so reject non-public
+	// destinations before making any outbound request. The guarded client below
+	// re-checks the resolved address at dial time to stop DNS rebinding.
+	if _, err := validateOpenAIImageDownloadURL(ctx, downloadURL, defaultOpenAIImageHostResolver); err != nil {
+		return nil, err
+	}
+	guardedClient := newOpenAIImageDownloadClient(client, defaultOpenAIImageHostResolver)
+	if guardedClient == nil {
+		return nil, errOpenAIImageDownloadClientMissing
+	}
+	defer guardedClient.CloseIdleConnections()
+
+	request := guardedClient.R().
 		SetContext(ctx).
 		DisableAutoReadResponse()
 
