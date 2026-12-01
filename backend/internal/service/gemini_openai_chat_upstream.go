@@ -909,17 +909,19 @@ type openAIToolCallSlots struct {
 	last    int
 }
 
-// openAIToolCallLooksComplete：槽里已有名字，参数已是一段完整 JSON；或者参数为空且这个调用
-// 没有 id（不给 id 的流里的无参工具）。有的网关每个参数分片都重复带 name，参数没拼完时再来带
-// 名字的分片仍属同一个调用。带 id 的调用参数为空，是标准流的第一帧（"arguments":""），
-// 不能当成已完成：给 id 的上游每个新调用都会带新 id。
-func openAIToolCallLooksComplete(p *pendingToolCall) bool {
-	if p.name == "" {
+// openAIToolCallStartsNew：没有 id 的分片带着名字来到一个已有调用的槽，判断它是新调用还是同一个调用的续写。
+//   - 槽里参数已是一段完整 JSON → 新调用（并行调用每帧一个、index 每帧从 0 数）。
+//   - 槽里参数为空：带 id 的是标准流第一帧（"arguments":""），后续分片属于它（给 id 的上游每个新调用
+//     都会带新 id）；没 id 时，名字不同才算新调用（前一个是无参工具），名字相同算续写（有的网关每个
+//     分片都重复 name）。代价：不给 id 的流里同一个无参工具并行调两次会被合成一次，几乎不会出现。
+//   - 参数没拼完 → 续写。
+func openAIToolCallStartsNew(p *pendingToolCall, tc openAIChatToolCall) bool {
+	if tc.Function.Name == "" || p.name == "" {
 		return false
 	}
 	args := strings.TrimSpace(p.args)
 	if args == "" {
-		return p.id == ""
+		return p.id == "" && tc.Function.Name != p.name
 	}
 	return json.Valid([]byte(args))
 }
@@ -942,7 +944,7 @@ func (s *openAIToolCallSlots) slotFor(tc openAIChatToolCall) *pendingToolCall {
 			// 上游在按帧内位置编号（每帧从 0 数），这是新的调用。
 			p := s.calls[k]
 			sameCall := id == "" || p.id == "" || p.id == id
-			if id == "" && openAIToolCallLooksComplete(p) && tc.Function.Name != "" {
+			if id == "" && openAIToolCallStartsNew(p, tc) {
 				sameCall = false
 			}
 			if sameCall {
@@ -951,11 +953,7 @@ func (s *openAIToolCallSlots) slotFor(tc openAIChatToolCall) *pendingToolCall {
 		}
 	}
 	if key < 0 && id == "" && tc.Index == nil && s.last >= 0 {
-		// 带名字且上一个调用已经完整（或还没参数）才算新调用；参数没拼完时，
-		// 每个分片都重复带 name 的网关仍续写同一个调用。
-		last := s.calls[s.last]
-		newCall := tc.Function.Name != "" && openAIToolCallLooksComplete(last)
-		if !newCall {
+		if !openAIToolCallStartsNew(s.calls[s.last], tc) {
 			key = s.last
 		}
 	}
