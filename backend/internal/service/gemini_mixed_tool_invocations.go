@@ -30,7 +30,9 @@ func geminiMixedToolsModeFor(account *Account) geminiMixedToolsMode {
 		return geminiMixedToolsModeNone
 	}
 	if v, ok := geminiMixedToolInvocationsAccounts.Load(account.ID); ok {
-		return v.(geminiMixedToolsMode)
+		if mode, ok := v.(geminiMixedToolsMode); ok {
+			return mode
+		}
 	}
 	return geminiMixedToolsModeNone
 }
