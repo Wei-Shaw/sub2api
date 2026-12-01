@@ -347,6 +347,19 @@ func asDeepSeekResponsesSlice(value any) ([]any, bool) {
 }
 
 func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
+	return trimOpenAIEncryptedInputItems(reqBody, true)
+}
+
+// trimOpenAIEncryptedReasoningContentItems strips encrypted reasoning fields while
+// preserving native compaction items. Account-failover attempts use this variant:
+// native compaction can be the only persisted representation of earlier history,
+// so it is dropped only by the reactive invalid_encrypted_content retry after the
+// upstream proves it cannot be hydrated.
+func trimOpenAIEncryptedReasoningContentItems(reqBody map[string]any) bool {
+	return trimOpenAIEncryptedInputItems(reqBody, false)
+}
+
+func trimOpenAIEncryptedInputItems(reqBody map[string]any, dropCompaction bool) bool {
 	if len(reqBody) == 0 {
 		return false
 	}
@@ -361,7 +374,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item)
+			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item, dropCompaction)
 			if itemChanged {
 				changed = true
 			}
@@ -383,7 +396,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item)
+			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item, dropCompaction)
 			if itemChanged {
 				changed = true
 			}
@@ -407,7 +420,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		reqBody["input"] = filtered
 		return true
 	case map[string]any:
-		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(input)
+		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(input, dropCompaction)
 		if !changed {
 			return false
 		}
@@ -426,7 +439,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 	}
 }
 
-func sanitizeEncryptedReasoningInputItem(item any) (next any, changed bool, keep bool) {
+func sanitizeEncryptedReasoningInputItem(item any, dropCompaction bool) (next any, changed bool, keep bool) {
 	inputItem, ok := item.(map[string]any)
 	if !ok {
 		return item, false, true
@@ -435,6 +448,9 @@ func sanitizeEncryptedReasoningInputItem(item any) (next any, changed bool, keep
 	itemType, _ := inputItem["type"].(string)
 	switch strings.TrimSpace(itemType) {
 	case "compaction", "compaction_summary":
+		if !dropCompaction {
+			return item, false, true
+		}
 		if _, encrypted := inputItem["encrypted_content"]; encrypted {
 			return nil, true, false
 		}
@@ -462,6 +478,240 @@ func sanitizeEncryptedReasoningInputItem(item any) (next any, changed bool, keep
 		return nil, true, false
 	}
 	return inputItem, true, true
+}
+
+// trimOpenAIEncryptedContentParts removes provider-bound encrypted content
+// fragments from Responses input items. Codex multi-agent messages
+// (agent_message, item ids such as amsg_*) carry opaque ciphertext as content[]
+// parts of type "encrypted_content" instead of item-level
+// reasoning.encrypted_content, so sanitizeEncryptedReasoningInputItem never sees
+// them. Plaintext parts, tool calls and tool outputs are preserved; an item whose
+// content becomes empty is removed so the input stays structurally valid.
+func trimOpenAIEncryptedContentParts(reqBody map[string]any) bool {
+	if len(reqBody) == 0 {
+		return false
+	}
+	inputValue, has := reqBody["input"]
+	if !has {
+		return false
+	}
+
+	switch input := inputValue.(type) {
+	case []any:
+		filtered := input[:0]
+		changed := false
+		for _, item := range input {
+			nextItem, itemChanged, keep := trimOpenAIEncryptedContentPartInputItem(item)
+			if itemChanged {
+				changed = true
+			}
+			if !keep {
+				continue
+			}
+			filtered = append(filtered, nextItem)
+		}
+		if !changed {
+			return false
+		}
+		if len(filtered) == 0 {
+			delete(reqBody, "input")
+			return true
+		}
+		reqBody["input"] = filtered
+		return true
+	case []map[string]any:
+		filtered := input[:0]
+		changed := false
+		for _, item := range input {
+			nextItem, itemChanged, keep := trimOpenAIEncryptedContentPartInputItem(item)
+			if itemChanged {
+				changed = true
+			}
+			if !keep {
+				continue
+			}
+			nextMap, ok := nextItem.(map[string]any)
+			if !ok {
+				filtered = append(filtered, item)
+				continue
+			}
+			filtered = append(filtered, nextMap)
+		}
+		if !changed {
+			return false
+		}
+		if len(filtered) == 0 {
+			delete(reqBody, "input")
+			return true
+		}
+		reqBody["input"] = filtered
+		return true
+	case map[string]any:
+		nextItem, changed, keep := trimOpenAIEncryptedContentPartInputItem(input)
+		if !changed {
+			return false
+		}
+		if !keep {
+			delete(reqBody, "input")
+			return true
+		}
+		nextMap, ok := nextItem.(map[string]any)
+		if !ok {
+			return false
+		}
+		reqBody["input"] = nextMap
+		return true
+	default:
+		return false
+	}
+}
+
+func trimOpenAIEncryptedContentPartInputItem(item any) (next any, changed bool, keep bool) {
+	inputItem, ok := item.(map[string]any)
+	if !ok {
+		return item, false, true
+	}
+	content, has := inputItem["content"]
+	if !has {
+		return item, false, true
+	}
+	switch parts := content.(type) {
+	case []any:
+		filtered := parts[:0]
+		dropped := false
+		for _, part := range parts {
+			if isOpenAIEncryptedContentPart(part) {
+				dropped = true
+				continue
+			}
+			filtered = append(filtered, part)
+		}
+		if !dropped {
+			return item, false, true
+		}
+		if len(filtered) == 0 {
+			return nil, true, false
+		}
+		inputItem["content"] = filtered
+		return inputItem, true, true
+	case []map[string]any:
+		filtered := parts[:0]
+		dropped := false
+		for _, part := range parts {
+			if isOpenAIEncryptedContentPart(part) {
+				dropped = true
+				continue
+			}
+			filtered = append(filtered, part)
+		}
+		if !dropped {
+			return item, false, true
+		}
+		if len(filtered) == 0 {
+			return nil, true, false
+		}
+		inputItem["content"] = filtered
+		return inputItem, true, true
+	case map[string]any:
+		if !isOpenAIEncryptedContentPart(parts) {
+			return item, false, true
+		}
+		return nil, true, false
+	default:
+		return item, false, true
+	}
+}
+
+func isOpenAIEncryptedContentPart(part any) bool {
+	partMap, ok := part.(map[string]any)
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(stringValue(partMap["type"])), "encrypted_content")
+}
+
+// stripOpenAIUnhydratableEncryptedContent removes every encrypted-content carrier
+// after the upstream rejected the payload with invalid_encrypted_content:
+// reasoning.encrypted_content, compaction/compaction_summary items, and
+// encrypted content[] fragments. Plaintext parts, tool calls and tool outputs are
+// preserved.
+func stripOpenAIUnhydratableEncryptedContent(reqBody map[string]any) bool {
+	trimmedReasoning := trimOpenAIEncryptedReasoningItems(reqBody)
+	trimmedParts := trimOpenAIEncryptedContentParts(reqBody)
+	return trimmedReasoning || trimmedParts
+}
+
+// SanitizeOpenAIAccountFailoverEncryptedContent derives a failover attempt body
+// for an account that cannot be shown to own the client-supplied encrypted
+// history. It removes only account-bound encrypted payloads: reasoning
+// encrypted_content (the item skeleton, id and summary are kept) and content[]
+// parts of type "encrypted_content" (Codex agent_message / amsg_* items). Native
+// compaction items are preserved because they can be the only persisted
+// representation of earlier history; the reactive invalid_encrypted_content retry
+// removes them only after the upstream proves they cannot be hydrated.
+//
+// The input slice is never mutated; a distinct body is returned only when
+// changed is true.
+func SanitizeOpenAIAccountFailoverEncryptedContent(body []byte) (sanitized []byte, changed bool, err error) {
+	if len(body) == 0 || !openAIRequestBodyHasAccountBoundEncryptedContent(body) {
+		return body, false, nil
+	}
+	var decoded map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
+		return body, false, fmt.Errorf("decode account-failover body: %w", err)
+	}
+	strippedReasoning := trimOpenAIEncryptedReasoningContentItems(decoded)
+	strippedParts := trimOpenAIEncryptedContentParts(decoded)
+	if !strippedReasoning && !strippedParts {
+		return body, false, nil
+	}
+	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
+	if marshalErr != nil {
+		return body, false, fmt.Errorf("serialize account-failover body: %w", marshalErr)
+	}
+	return out, true, nil
+}
+
+// openAIRequestBodyHasAccountBoundEncryptedContent reports whether any input item
+// carries account-bound encrypted payload, avoiding a decode on the common path.
+func openAIRequestBodyHasAccountBoundEncryptedContent(body []byte) bool {
+	input := parseRawJSONView(body).Get("input")
+	if !input.Exists() {
+		return false
+	}
+	checkItem := func(item gjson.Result) bool {
+		if !item.IsObject() {
+			return false
+		}
+		if strings.TrimSpace(item.Get("type").String()) == "reasoning" && item.Get("encrypted_content").Exists() {
+			return true
+		}
+		content := item.Get("content")
+		if content.IsArray() {
+			found := false
+			content.ForEach(func(_, part gjson.Result) bool {
+				if strings.EqualFold(strings.TrimSpace(part.Get("type").String()), "encrypted_content") {
+					found = true
+					return false
+				}
+				return true
+			})
+			return found
+		}
+		return content.IsObject() && strings.EqualFold(strings.TrimSpace(content.Get("type").String()), "encrypted_content")
+	}
+	if input.IsArray() {
+		found := false
+		input.ForEach(func(_, item gjson.Result) bool {
+			if checkItem(item) {
+				found = true
+				return false
+			}
+			return true
+		})
+		return found
+	}
+	return checkItem(input)
 }
 
 // SanitizeOpenAICrossModeFailoverReasoning derives a failover attempt body from
