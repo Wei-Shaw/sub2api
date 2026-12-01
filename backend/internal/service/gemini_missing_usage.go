@@ -202,6 +202,7 @@ func geminiRequestForEstimateFromChat(chatBody []byte) []byte {
 	if err := json.Unmarshal(chatBody, &ccReq); err != nil {
 		return nil
 	}
+	stripChatReasoningReplayForGemini(&ccReq)
 	responsesReq, err := apicompat.ChatCompletionsToResponses(&ccReq)
 	if err != nil {
 		return nil

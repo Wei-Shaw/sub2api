@@ -42,6 +42,9 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	clientStream := ccReq.Stream
 	includeUsage := ccReq.StreamOptions != nil && ccReq.StreamOptions.IncludeUsage
 
+	// 历史里的思考回放不能变成正文里的 <thinking> 喂给 Gemini（见 gemini_chat_reasoning_replay.go）。
+	stripChatReasoningReplayForGemini(&ccReq)
+
 	responsesReq, err := apicompat.ChatCompletionsToResponses(&ccReq)
 	if err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
