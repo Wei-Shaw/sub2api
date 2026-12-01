@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -34,8 +36,9 @@ import (
 //  2. thoughtSignature 往返。Gemini 3 起，带工具调用的一轮要把上游给的 thoughtSignature
 //     原样带回 functionCall，否则只能填占位签名、模型丢掉调用前的推理。Codex 用 store=false，
 //     下一轮会把 reasoning 项的 encrypted_content 原样带回来，所以签名就放在工具调用前面的
-//     reasoning 项里：encrypted_content = "gsig1." + base64url(JSON{账号指纹, 工具 ID, 签名})。
-//     签名只在发它的账号上有效，下一轮换了号就不带（退回占位签名）。
+//     reasoning 项里：encrypted_content = "gsig1." + base64url(JSON{工具 ID, 签名, MAC})，
+//     MAC 用服务端密钥绑定账号，客户端看不出是哪个号、也伪造不了。签名只在发它的账号上有效，
+//     下一轮换了号就不带（退回占位签名）。
 
 const geminiResponsesSignaturePrefix = "gsig1."
 
@@ -46,29 +49,54 @@ var (
 )
 
 type geminiResponsesSignature struct {
-	// Account 是账号指纹（不直接暴露账号 ID）。
-	Account string `json:"a"`
 	// ToolID 是这次工具调用的 call_id（= Claude tool_use id）。
 	ToolID string `json:"t"`
 	// Signature 是 Gemini 给的 thoughtSignature。
 	Signature string `json:"s"`
+	// MAC = HMAC(服务端密钥, 账号 ID ∥ 工具 ID ∥ 签名)，只有同一个账号能验过，客户端看不出账号、
+	// 也改不了内容。
+	MAC string `json:"m"`
 }
 
-// geminiResponsesAccountFingerprint 给签名标账号用：同一个号得到同一个值，看不出账号 ID。
-func geminiResponsesAccountFingerprint(account *Account) string {
-	if account == nil {
-		return ""
+// geminiResponsesSigner 签发 / 校验某个账号的签名包。密钥由 JWT secret 派生（与
+// openai_live_attestation 同样做法，加域分隔）；没配 secret 时为 nil，Responses 链路就不回传签名、
+// 下一轮用占位签名。
+type geminiResponsesSigner struct {
+	key       [32]byte
+	accountID int64
+}
+
+func newGeminiResponsesSigner(cfg *config.Config, account *Account) *geminiResponsesSigner {
+	if cfg == nil || account == nil || strings.TrimSpace(cfg.JWT.Secret) == "" {
+		return nil
 	}
-	sum := sha256.Sum256([]byte("gemini-responses-signature-account:" + strconv.FormatInt(account.ID, 10)))
-	return hex.EncodeToString(sum[:8])
+	return &geminiResponsesSigner{
+		key:       sha256.Sum256([]byte("sub2api/gemini-responses-signature/v1\x00" + cfg.JWT.Secret)),
+		accountID: account.ID,
+	}
 }
 
-func encodeGeminiResponsesSignature(accountFingerprint, toolID, thoughtSignature string) string {
-	payload, err := json.Marshal(geminiResponsesSignature{Account: accountFingerprint, ToolID: toolID, Signature: thoughtSignature})
+func (s *geminiResponsesSigner) mac(toolID, thoughtSignature string) string {
+	h := hmac.New(sha256.New, s.key[:])
+	_, _ = h.Write([]byte(strconv.FormatInt(s.accountID, 10) + "\x00" + toolID + "\x00" + thoughtSignature))
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func (s *geminiResponsesSigner) encode(toolID, thoughtSignature string) string {
+	payload, err := json.Marshal(geminiResponsesSignature{ToolID: toolID, Signature: thoughtSignature, MAC: s.mac(toolID, thoughtSignature)})
 	if err != nil {
 		return ""
 	}
 	return geminiResponsesSignaturePrefix + base64.RawURLEncoding.EncodeToString(payload)
+}
+
+// verify 解出本账号签发、未被改动的签名；别的账号签的、被改过的、或根本不是我们的内容都返回 false。
+func (s *geminiResponsesSigner) verify(encrypted string) (geminiResponsesSignature, bool) {
+	sig, ok := decodeGeminiResponsesSignature(encrypted)
+	if !ok || !hmac.Equal([]byte(sig.MAC), []byte(s.mac(sig.ToolID, sig.Signature))) {
+		return geminiResponsesSignature{}, false
+	}
+	return sig, true
 }
 
 func decodeGeminiResponsesSignature(encrypted string) (geminiResponsesSignature, bool) {
@@ -84,17 +112,17 @@ func decodeGeminiResponsesSignature(encrypted string) (geminiResponsesSignature,
 	if err := json.Unmarshal(raw, &sig); err != nil {
 		return geminiResponsesSignature{}, false
 	}
-	if sig.ToolID == "" || strings.TrimSpace(sig.Signature) == "" {
+	if sig.ToolID == "" || strings.TrimSpace(sig.Signature) == "" || sig.MAC == "" {
 		return geminiResponsesSignature{}, false
 	}
 	return sig, true
 }
 
-// collectGeminiResponsesToolSignatures 从 Responses input 里找我们发出的签名 reasoning 项，
-// 返回 工具 ID → thoughtSignature。不是这个账号发的签名不要（换号后带过去会被上游拒）。
-func collectGeminiResponsesToolSignatures(input any, accountFingerprint string) map[string]string {
+// collectGeminiResponsesToolSignatures 从 Responses input 里找本账号签发的签名 reasoning 项，
+// 返回 工具 ID → thoughtSignature。别的账号签的不要（换号后带过去会被上游拒）。
+func collectGeminiResponsesToolSignatures(input any, signer *geminiResponsesSigner) map[string]string {
 	items, ok := input.([]any)
-	if !ok || accountFingerprint == "" {
+	if !ok || signer == nil {
 		return nil
 	}
 	var out map[string]string
@@ -103,8 +131,8 @@ func collectGeminiResponsesToolSignatures(input any, accountFingerprint string) 
 		if !ok || stringValueOf(item["type"]) != "reasoning" {
 			continue
 		}
-		sig, ok := decodeGeminiResponsesSignature(stringValueOf(item["encrypted_content"]))
-		if !ok || sig.Account != accountFingerprint {
+		sig, ok := signer.verify(stringValueOf(item["encrypted_content"]))
+		if !ok {
 			continue
 		}
 		if out == nil {
@@ -219,7 +247,7 @@ func geminiResponseToResponses(
 // custom/freeform 工具降成单参数 input 的函数、tool_search 代理、namespace 摊平，历史里的
 // custom_tool_call / tool_search_call 一并改写），再把本账号签发的签名挂回 tool_use。
 // 返回的 mapping 用来把回包里的调用还原成客户端声明的形态。
-func prepareGeminiResponsesRequest(body []byte, accountFingerprint string, clientStream bool) ([]byte, apicompat.ResponsesClientToolMapping, error) {
+func prepareGeminiResponsesRequest(body []byte, signer *geminiResponsesSigner, clientStream bool) ([]byte, apicompat.ResponsesClientToolMapping, error) {
 	var none apicompat.ResponsesClientToolMapping
 	if prev := strings.TrimSpace(gjsonString(body, "previous_response_id")); prev != "" {
 		return nil, none, errGeminiResponsesPreviousResponseID
@@ -239,7 +267,7 @@ func prepareGeminiResponsesRequest(body []byte, accountFingerprint string, clien
 	if err := dec.Decode(&reqMap); err != nil || reqMap == nil {
 		return nil, none, errGeminiResponsesBadBody
 	}
-	signatures := collectGeminiResponsesToolSignatures(reqMap["input"], accountFingerprint)
+	signatures := collectGeminiResponsesToolSignatures(reqMap["input"], signer)
 
 	var responsesReq apicompat.ResponsesRequest
 	if err := json.Unmarshal(adapted, &responsesReq); err != nil {
@@ -291,8 +319,8 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 		return nil, s.writeResponsesCompatError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 	}
 
-	fingerprint := geminiResponsesAccountFingerprint(account)
-	claudeBody, toolMapping, err := prepareGeminiResponsesRequest(body, fingerprint, head.Stream)
+	signer := newGeminiResponsesSigner(s.cfg, account)
+	claudeBody, toolMapping, err := prepareGeminiResponsesRequest(body, signer, head.Stream)
 	if err != nil {
 		return nil, s.writeResponsesCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -301,9 +329,9 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 		responses:    true,
 		originalBody: body,
 		toolMapping:  toolMapping,
-		signToolCall: func(toolID, thoughtSignature string) string {
-			return encodeGeminiResponsesSignature(fingerprint, toolID, thoughtSignature)
-		},
+	}
+	if signer != nil {
+		client.signToolCall = signer.encode
 	}
 	return s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, claudeBody, head.Model, head.Stream, startTime, client)
 }
@@ -311,7 +339,7 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 // geminiRequestForEstimateFromResponses 走和 ForwardAsResponses 相同的转换链得到 generateContent
 // 请求体，只给缺用量时的输入 token 估算用。
 func geminiRequestForEstimateFromResponses(responsesBody []byte) []byte {
-	claudeBody, _, err := prepareGeminiResponsesRequest(responsesBody, "", false)
+	claudeBody, _, err := prepareGeminiResponsesRequest(responsesBody, nil, false)
 	if err != nil {
 		return nil
 	}

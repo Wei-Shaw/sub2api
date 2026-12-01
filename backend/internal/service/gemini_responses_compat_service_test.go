@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -46,7 +47,7 @@ func newGeminiResponsesTestService(status int, contentType, upstreamBody string)
 	}
 	svc := &GeminiMessagesCompatService{
 		httpUpstream:     httpStub,
-		cfg:              &config.Config{},
+		cfg:              geminiResponsesTestConfig(),
 		rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
 	}
 	return svc, httpStub
@@ -359,16 +360,60 @@ func TestGeminiForwardAsResponses_UpstreamErrorUsesResponsesFormat(t *testing.T)
 	require.Contains(t, errObj.Get("message").String(), "Invalid JSON payload")
 }
 
-func TestGeminiResponsesSignature_DecodeRejectsForeignContent(t *testing.T) {
-	_, ok := decodeGeminiResponsesSignature("gAAAAABopenai-encrypted-reasoning")
-	require.False(t, ok)
-	_, ok = decodeGeminiResponsesSignature(geminiResponsesSignaturePrefix + "!!!")
-	require.False(t, ok)
-	enc := encodeGeminiResponsesSignature("acct", "toolu_1", "s")
-	got, ok := decodeGeminiResponsesSignature(enc)
+func geminiResponsesTestConfig() *config.Config {
+	cfg := &config.Config{}
+	cfg.JWT.Secret = "test-jwt-secret"
+	return cfg
+}
+
+func TestGeminiResponsesSignature_BoundToAccountAndTamperProof(t *testing.T) {
+	cfg := geminiResponsesTestConfig()
+	s700 := newGeminiResponsesSigner(cfg, &Account{ID: 700})
+	s701 := newGeminiResponsesSigner(cfg, &Account{ID: 701})
+	enc := s700.encode("toolu_1", "sig-x")
+
+	got, ok := s700.verify(enc)
 	require.True(t, ok)
-	require.Equal(t, geminiResponsesSignature{Account: "acct", ToolID: "toolu_1", Signature: "s"}, got)
-	require.NotEqual(t, geminiResponsesAccountFingerprint(&Account{ID: 1}), geminiResponsesAccountFingerprint(&Account{ID: 2}))
+	require.Equal(t, "toolu_1", got.ToolID)
+	require.Equal(t, "sig-x", got.Signature)
+
+	// 别的账号验不过；内容里也看不出账号 ID
+	_, ok = s701.verify(enc)
+	require.False(t, ok)
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(enc, geminiResponsesSignaturePrefix))
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "700")
+
+	// 改过签名或工具 ID 都验不过；客户端也没法替任何账号伪造
+	tampered, _ := json.Marshal(geminiResponsesSignature{ToolID: got.ToolID, Signature: "forged", MAC: got.MAC})
+	_, ok = s700.verify(geminiResponsesSignaturePrefix + base64.RawURLEncoding.EncodeToString(tampered))
+	require.False(t, ok)
+	other := newGeminiResponsesSigner(&config.Config{JWT: config.JWTConfig{Secret: "attacker-guess"}}, &Account{ID: 700})
+	_, ok = s700.verify(other.encode("toolu_1", "forged"))
+	require.False(t, ok)
+
+	// 不是我们的内容
+	_, ok = s700.verify("gAAAAABopenai-encrypted-reasoning")
+	require.False(t, ok)
+	_, ok = s700.verify(geminiResponsesSignaturePrefix + "!!!")
+	require.False(t, ok)
+
+	// 没配 JWT secret：不签发
+	require.Nil(t, newGeminiResponsesSigner(&config.Config{}, &Account{ID: 700}))
+}
+
+func TestGeminiForwardAsResponses_NoSecretMeansNoSignatureRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, _ := newGeminiResponsesTestService(http.StatusOK, "text/event-stream", geminiResponsesParallelToolsSSE)
+	svc.cfg = &config.Config{}
+	body, err := json.Marshal(loadCodexResponsesFixture(t))
+	require.NoError(t, err)
+	c, rec := newGeminiResponsesTestContext(body)
+	_, err = svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err)
+	require.NotContains(t, rec.Body.String(), geminiResponsesSignaturePrefix)
+	items := doneItems(parseResponsesSSE(t, rec.Body.String()))
+	require.Equal(t, "function_call", items[len(items)-1].Get("type").String())
 }
 
 func TestParseResponsesRouteRequest(t *testing.T) {
@@ -572,7 +617,7 @@ func TestGeminiForwardAsResponses_ThinkingConfigRejectedDropsAddedIncludeThought
 	}}
 	svc := &GeminiMessagesCompatService{
 		httpUpstream:     httpStub,
-		cfg:              &config.Config{},
+		cfg:              geminiResponsesTestConfig(),
 		rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
 	}
 	body := []byte(`{"model":"gemini-4-hydrogen","input":"hi","reasoning":{"summary":"auto"}}`)
@@ -621,7 +666,7 @@ func TestGeminiForwardAsResponses_MixedBuiltinToolsRetryWithServerSideInvocation
 		stub := &geminiCompatHTTPUpstreamSeqStub{responses: responses}
 		return &GeminiMessagesCompatService{
 			httpUpstream:     stub,
-			cfg:              &config.Config{},
+			cfg:              geminiResponsesTestConfig(),
 			rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
 		}, stub
 	}
@@ -667,7 +712,7 @@ func TestGeminiForwardAsResponses_MixedBuiltinToolsDropSearchWhenFlagIgnored(t *
 		stub := &geminiCompatHTTPUpstreamSeqStub{responses: responses}
 		return &GeminiMessagesCompatService{
 			httpUpstream:     stub,
-			cfg:              &config.Config{},
+			cfg:              geminiResponsesTestConfig(),
 			rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
 		}, stub
 	}
