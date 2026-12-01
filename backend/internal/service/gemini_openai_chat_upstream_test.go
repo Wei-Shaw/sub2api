@@ -373,6 +373,13 @@ func TestOpenAIChatSSEToGemini_ParallelToolCallsAcrossFrames(t *testing.T) {
 		"index resets to 0 each frame": frame(`{"index":0,"id":"a","function":{"name":"read_file","arguments":"{\"p\":\"a\"}"}}`) +
 			frame(`{"index":0,"id":"b","function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
 			frame(`{"index":0,"id":"c","function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
+		"index 0 every frame, no id": frame(`{"index":0,"function":{"name":"read_file","arguments":"{\"p\":\"a\"}"}}`) +
+			frame(`{"index":0,"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
+			frame(`{"index":0,"function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
+		"index 0, name repeated on every fragment": frame(`{"index":0,"function":{"name":"read_file","arguments":"{\"p\":"}}`) +
+			frame(`{"index":0,"function":{"name":"read_file","arguments":"\"a\"}"}}`) +
+			frame(`{"index":1,"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
+			frame(`{"index":2,"function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
 		"no index no id, fragments": frame(`{"function":{"name":"read_file","arguments":"{\"p\":"}}`) +
 			frame(`{"function":{"arguments":"\"a\"}"}}`) +
 			frame(`{"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +

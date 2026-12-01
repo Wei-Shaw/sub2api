@@ -909,6 +909,13 @@ type openAIToolCallSlots struct {
 	last    int
 }
 
+// openAIToolCallLooksComplete：槽里已有名字、参数已是一段完整 JSON。有的网关每个参数分片都重复带
+// name，参数没拼完时再来带名字的分片仍属同一个调用，所以要看参数是否已完整。
+func openAIToolCallLooksComplete(p *pendingToolCall) bool {
+	args := strings.TrimSpace(p.args)
+	return p.name != "" && args != "" && json.Valid([]byte(args))
+}
+
 func newOpenAIToolCallSlots() *openAIToolCallSlots {
 	return &openAIToolCallSlots{calls: map[int]*pendingToolCall{}, byID: map[string]int{}, byIndex: map[int]int{}, last: -1}
 }
@@ -923,8 +930,14 @@ func (s *openAIToolCallSlots) slotFor(tc openAIChatToolCall) *pendingToolCall {
 	}
 	if key < 0 && tc.Index != nil {
 		if k, ok := s.byIndex[*tc.Index]; ok {
-			// 同一个 index 来了另一个 id：上游在按帧内位置编号，这是新的调用。
-			if p := s.calls[k]; id == "" || p.id == "" || p.id == id {
+			// 同一个 index 来了另一个 id，或者没 id 但槽里已经是个完整调用、又来一个带名字的：
+			// 上游在按帧内位置编号（每帧从 0 数），这是新的调用。
+			p := s.calls[k]
+			sameCall := id == "" || p.id == "" || p.id == id
+			if id == "" && openAIToolCallLooksComplete(p) && tc.Function.Name != "" {
+				sameCall = false
+			}
+			if sameCall {
 				key = k
 			}
 		}
