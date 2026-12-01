@@ -909,11 +909,12 @@ type openAIToolCallSlots struct {
 	last    int
 }
 
-// openAIToolCallLooksComplete：槽里已有名字、参数已是一段完整 JSON。有的网关每个参数分片都重复带
-// name，参数没拼完时再来带名字的分片仍属同一个调用，所以要看参数是否已完整。
+// openAIToolCallLooksComplete：槽里已有名字，参数为空（无参工具）或已是一段完整 JSON。
+// 有的网关每个参数分片都重复带 name，参数没拼完时再来带名字的分片仍属同一个调用，
+// 所以要看参数是否已完整。
 func openAIToolCallLooksComplete(p *pendingToolCall) bool {
 	args := strings.TrimSpace(p.args)
-	return p.name != "" && args != "" && json.Valid([]byte(args))
+	return p.name != "" && (args == "" || json.Valid([]byte(args)))
 }
 
 func newOpenAIToolCallSlots() *openAIToolCallSlots {
@@ -946,8 +947,7 @@ func (s *openAIToolCallSlots) slotFor(tc openAIChatToolCall) *pendingToolCall {
 		// 带名字且上一个调用已经完整（或还没参数）才算新调用；参数没拼完时，
 		// 每个分片都重复带 name 的网关仍续写同一个调用。
 		last := s.calls[s.last]
-		newCall := tc.Function.Name != "" && last.name != "" &&
-			(strings.TrimSpace(last.args) == "" || openAIToolCallLooksComplete(last))
+		newCall := tc.Function.Name != "" && openAIToolCallLooksComplete(last)
 		if !newCall {
 			key = s.last
 		}

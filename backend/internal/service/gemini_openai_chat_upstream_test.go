@@ -404,3 +404,20 @@ func TestOpenAIChatSSEToGemini_ParallelToolCallsAcrossFrames(t *testing.T) {
 		})
 	}
 }
+
+// 无参工具（arguments 为空）后面紧跟同 index、不带 id 的另一个调用，也要分槽。
+func TestOpenAIChatSSEToGemini_NoArgToolThenRepeatedIndex(t *testing.T) {
+	frame := func(tc string) string {
+		return `data: {"id":"s1","choices":[{"delta":{"tool_calls":[` + tc + `]},"finish_reason":null,"index":0}]}` + "\n\n"
+	}
+	body := frame(`{"index":0,"function":{"name":"now","arguments":""}}`) +
+		frame(`{"index":0,"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
+		`data: {"id":"s1","choices":[{"delta":{},"finish_reason":"tool_calls","index":0}]}` + "\n\ndata: [DONE]\n\n"
+	chunks := readGeminiSSEChunks(t, newOpenAIChatToGeminiSSE(io.NopCloser(strings.NewReader(body)), "gemini-4-neon", false))
+	parts := chunks[len(chunks)-1]["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
+	require.Len(t, parts, 2)
+	b0, _ := json.Marshal(parts[0].(map[string]any)["functionCall"])
+	b1, _ := json.Marshal(parts[1].(map[string]any)["functionCall"])
+	require.JSONEq(t, `{"name":"now","args":{}}`, string(b0))
+	require.JSONEq(t, `{"name":"read_file","args":{"p":"b"}}`, string(b1))
+}
