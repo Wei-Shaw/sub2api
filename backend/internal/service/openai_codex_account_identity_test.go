@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -24,6 +25,26 @@ type codexAccountIdentityRepoStub struct {
 
 func (s *codexAccountIdentityRepoStub) GetByID(_ context.Context, _ int64) (*Account, error) {
 	return s.account, nil
+}
+
+func TestCodexOutboundSessionAndThreadIDsUseUUIDV7(t *testing.T) {
+	account := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "chatgpt-account-11"}}
+	sessionID := scopeCodexAccountIdentityValue(account, 77, "session", "client-session")
+	threadID := scopeCodexAccountIdentityValue(account, 77, "thread", "client-thread")
+	installationID := scopeCodexAccountIdentityValue(account, 77, "installation", "client-installation")
+
+	for _, value := range []string{sessionID, threadID} {
+		parsed, err := uuid.Parse(value)
+		require.NoError(t, err, value)
+		require.Equal(t, uuid.Version(7), parsed.Version(), value)
+		require.Equal(t, uuid.RFC4122, parsed.Variant(), value)
+	}
+	parsedInstallation, err := uuid.Parse(installationID)
+	require.NoError(t, err)
+	require.Equal(t, uuid.Version(4), parsedInstallation.Version())
+	require.Equal(t, sessionID, scopeCodexAccountIdentityValue(account, 77, "session", "client-session"))
+	require.NotEqual(t, sessionID, scopeCodexAccountIdentityValue(account, 78, "session", "client-session"))
+	require.NotEqual(t, sessionID, threadID)
 }
 
 func TestCodexRequestBodyIdentityNamespaceIsStablePerOAuthAccount(t *testing.T) {
