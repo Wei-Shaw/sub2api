@@ -66,6 +66,15 @@ func TestBuildContentModerationLogWhere_BlockedIncludesAllBlockActions(t *testin
 	require.NotContains(t, sql, "l.action = 'block'")
 }
 
+func TestBuildContentModerationLogWhere_ErrorExcludesImageSafetyEvidence(t *testing.T) {
+	where, args := buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: "error"})
+
+	require.Empty(t, args)
+	sql := strings.Join(where, " AND ")
+	require.Contains(t, sql, "l.error <> ''")
+	require.Contains(t, sql, "l.action <> '"+service.ContentModerationActionImageSafety+"'")
+}
+
 func TestCountModerationHitsUsesScopedWindowAndExclusions(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
