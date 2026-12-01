@@ -110,9 +110,12 @@ func codexProviderQualifiedModelID(modelID string) string {
 // OpenAIModelsResponse carries either an OpenAI model list or a Codex manifest
 // together with upstream and client caching metadata.
 type OpenAIModelsResponse struct {
-	Body                         []byte
-	ETag                         string
-	upstreamETag                 string
+	Body         []byte
+	ETag         string
+	upstreamETag string
+	// sourceETags lists the upstream catalog ETags of every manifest merged
+	// into this one; empty when the manifest comes from a single upstream.
+	sourceETags                  []string
 	upstreamSourceBody           []byte
 	convertedFromOpenAIModelList bool
 	NotModified                  bool
@@ -2164,13 +2167,17 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 	return manifest, nil
 }
 
+// codexModelsManifestBodyETag returns a weak ETag for a gateway-built catalog.
+// The tag only needs semantic equivalence, and a weak tag survives reverse
+// proxies that compress responses: they rewrite strong tags to weak ones, which
+// would otherwise stop matching the value echoed in x-models-etag.
 func codexModelsManifestBodyETag(body []byte) string {
 	sum := sha256.Sum256(body)
-	return fmt.Sprintf(`"%x"`, sum)
+	return fmt.Sprintf(`W/"%x"`, sum)
 }
 
-// CodexModelsManifestETag returns the strong ETag for a generated client
-// catalog. It is based on the final JSON body after local filtering.
+// CodexModelsManifestETag returns the ETag for a generated client catalog. It
+// is based on the final JSON body after local filtering.
 func CodexModelsManifestETag(body []byte) string {
 	return codexModelsManifestBodyETag(body)
 }
@@ -2700,6 +2707,9 @@ func cloneOpenAIModelsResponse(manifest *OpenAIModelsResponse) *OpenAIModelsResp
 	}
 	if manifest.upstreamSourceBody != nil {
 		cloned.upstreamSourceBody = append([]byte(nil), manifest.upstreamSourceBody...)
+	}
+	if manifest.sourceETags != nil {
+		cloned.sourceETags = append([]string(nil), manifest.sourceETags...)
 	}
 	return &cloned
 }

@@ -495,6 +495,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		writeCtx, cancel := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
 		defer cancel()
 		message = restoreCodexToolNamesFromContext(c, message)
+		message = rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), message)
 		return clientConn.Write(writeCtx, coderws.MessageText, message)
 	}
 
