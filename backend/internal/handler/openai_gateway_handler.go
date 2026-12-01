@@ -979,7 +979,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if isPoolAttempt {
 			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
-		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
+		// 粘性会话 / previous_response 归属命中是“目标账号可 hydrate 这些加密项”的唯一
+		// 可靠证据；没有该证据的换号 attempt 在发送前剥离账号绑定的加密内容。
+		encryptedHistoryOwnerMatched := scheduleDecision.StickySessionHit || scheduleDecision.StickyPreviousHit
+		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState, encryptedHistoryOwnerMatched)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1170,7 +1173,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					continue
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
+				if openAIForwardFailureCountsAsAccountFailure(err) {
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
+				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
@@ -4419,6 +4424,15 @@ func (h *OpenAIGatewayHandler) ensureForwardErrorResponse(c *gin.Context, stream
 	}
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed", streamStarted)
 	return true
+}
+
+// openAIForwardFailureCountsAsAccountFailure reports whether a non-failover
+// Forward error should be recorded in the account scheduler. Payload-level
+// failures (unhydratable replayed encrypted content) describe the request, not
+// the selected account: counting them would raise the account error rate and feed
+// the sticky-escape loop that produced the failure.
+func openAIForwardFailureCountsAsAccountFailure(err error) bool {
+	return err != nil && !service.IsOpenAIInvalidEncryptedContentError(err)
 }
 
 func shouldLogOpenAIForwardFailureAsWarn(c *gin.Context, wroteFallback bool) bool {
