@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // Gemini 换号原因。这些失败只和当前账号（或它背后的中转）有关，同组的其它账号可能接得住，
@@ -463,6 +464,9 @@ const (
 	geminiStreamCutFrameNative   = "native"
 	geminiStreamCutFrameMessages = "messages"
 	geminiStreamCutFrameChat     = "chat"
+	// geminiStreamCutFrameResponses：Responses 客户端（Codex）只把 response.failed 当终止事件，
+	// 普通 error 帧会被当成「流没结束就断了」去盲重连。
+	geminiStreamCutFrameResponses = "responses"
 )
 
 // endGeminiStreamOnWatchdogCut 处理「内容已经转发给客户端之后，上游停了超过空闲超时」：
@@ -489,6 +493,19 @@ func endGeminiStreamOnWatchdogCut(c *gin.Context, err error, frame string) bool 
 			"error": map[string]any{"type": "upstream_error", "code": string(GeminiStreamIdleTimeoutReason), "message": geminiStreamCutMessage},
 		})
 		payload = "data: " + string(b) + "\n\n"
+	case geminiStreamCutFrameResponses:
+		b, _ := json.Marshal(map[string]any{
+			"type": "response.failed",
+			"response": map[string]any{
+				"id":         "resp_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
+				"object":     "response",
+				"created_at": time.Now().Unix(),
+				"status":     "failed",
+				"output":     []any{},
+				"error":      map[string]any{"code": string(GeminiStreamIdleTimeoutReason), "message": geminiStreamCutMessage},
+			},
+		})
+		payload = "event: response.failed\ndata: " + string(b) + "\n\n"
 	default:
 		payload = "data: " + string(geminiSyntheticErrorBody(http.StatusGatewayTimeout, "DEADLINE_EXCEEDED", geminiStreamCutMessage)) + "\n\n"
 	}

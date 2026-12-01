@@ -430,8 +430,17 @@ type ResponsesOutput struct {
 // execution 固定为 "client"（codex 的必填字段，非 client 的调用会被静默忽略），
 // arguments 是 JSON 对象而非 function_call 语义下的字符串。其余类型走默认结构体
 // 序列化，输出逐字节不变。
+//
+// reasoning 项的 summary 是必填数组：Codex 按 {summary: Vec<_>} 反序列化 reasoning，
+// 缺这个字段整项被丢掉，里面的 encrypted_content 也就回不来。没有摘要时写 []。
 func (o ResponsesOutput) MarshalJSON() ([]byte, error) {
 	type responsesOutputAlias ResponsesOutput
+	if o.Type == "reasoning" && len(o.Summary) == 0 {
+		return json.Marshal(struct {
+			responsesOutputAlias
+			Summary []ResponsesSummary `json:"summary"`
+		}{responsesOutputAlias(o), []ResponsesSummary{}})
+	}
 	if o.Type != "tool_search_call" {
 		return json.Marshal(responsesOutputAlias(o))
 	}

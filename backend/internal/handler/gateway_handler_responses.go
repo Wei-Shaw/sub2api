@@ -166,15 +166,43 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 
+	// Gemini 分组：与 /v1/chat/completions 同一套选号（会话粘性键、router 带来的售价区间、
+	// 换号次数、能力过滤），转发走 GeminiMessagesCompatService.ForwardAsResponses。
+	// 其他平台保持原来的 Anthropic / Antigravity 路径不变。
+	groupPlatform := effectiveAPIKeyPlatform(c, apiKey)
+	isGeminiGroup := groupPlatform == service.PlatformGemini
+	selectionSessionHash := sessionHash
+	var sellRange *service.SellRateRange
+
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	if isGeminiGroup {
+		selectionSessionHash = chatCompletionsSelectionSessionHash(groupPlatform, sessionHash, service.GeminiRequestSessionID(c))
+		sellRange = installSellRateRange(c, apiKey)
+		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
+		fs.SetCapabilityMissPoolCheck(func(ctx context.Context, tried map[int64]struct{}) bool {
+			return h.gatewayService.GeminiCapabilityMissCoversPool(ctx, apiKey.GroupID, reqModel, tried)
+		})
+		fs.RequestedModel = reqModel
+		routeReq := service.ParseResponsesRouteRequest(body, reqStream)
+		routeReq.Model = reqModel
+		c.Request = c.Request.WithContext(service.WithGeminiRouteRequest(c.Request.Context(), routeReq))
+		requestCtx = c.Request.Context()
+	}
 
 	for {
 		if requestCtx.Err() != nil {
 			return
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(requestCtx, apiKey.GroupID, sessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(requestCtx, apiKey.GroupID, selectionSessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
+			if len(fs.FailedAccountIDs) == 0 && sellRange.Rejected() {
+				// 区间外没有号才是价格结论；区间内的号只是忙或限流时走下面的容量错误。
+				if lowest, found, covered := h.gatewayService.SellRateRangeCoverage(requestCtx, apiKey.GroupID, reqModel, sellRange); !covered {
+					h.responsesErrorResponse(c, http.StatusConflict, service.SellRateOutOfRangeCode, service.SellRateOutOfRangeMessage(lowest, found))
+					return
+				}
+			}
 			if len(fs.FailedAccountIDs) == 0 {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, effectiveAPIKeyPlatform(c, apiKey))
 				cls = classifySelectionFailureError(err, cls)
@@ -203,6 +231,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				}
 				return
 			}
+		}
+		if isGeminiGroup {
+			selection = preferAccountWithFreeSlot(requestCtx, selection, fs.FailedAccountIDs, func(excluded map[int64]struct{}) (*service.AccountSelectionResult, error) {
+				return h.gatewayService.SelectAccountWithLoadAwareness(requestCtx, apiKey.GroupID, selectionSessionHash, reqModel, excluded, "", int64(0))
+			})
 		}
 		account := selection.Account
 		setOpsSelectedServiceAccount(c, account)
@@ -249,11 +282,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		account = latest
 		selection.Account = latest
 		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
 		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+
+		if isGeminiGroup && account.Platform != service.PlatformGemini {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			fs.FailedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 
 		// 5. Forward request
 		writerSizeBeforeForward := c.Writer.Size()
@@ -263,7 +304,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		var result *service.ForwardResult
 		setActualUpstreamEndpoint(c, "")
-		if shouldUseAntigravityCompat(account) {
+		if isGeminiGroup {
+			h.gatewayService.StartRouteAttempt(c, selection, reqStream)
+		}
+		if account.Platform == service.PlatformGemini {
+			if h.geminiCompatService == nil {
+				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				return
+			}
+			result, err = h.geminiCompatService.ForwardAsResponses(requestCtx, c, account, forwardBody)
+		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
@@ -279,6 +332,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
+		}
+		if isGeminiGroup {
+			h.gatewayService.FinishRouteAttempt(c, reqStream, err == nil)
 		}
 
 		if err != nil {
@@ -325,11 +381,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 		quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 		sessionID := service.ExtractClientSessionID(c)
+		var routeDecision []byte
+		if isGeminiGroup {
+			routeDecision = service.RouteDecisionJSON(c)
+		}
 		stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 		h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 			if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 				Result:             result,
 				QuotaPlatform:      quotaPlatform,
+				RouteDecision:      routeDecision,
 				APIKey:             apiKey,
 				User:               apiKey.User,
 				Account:            account,
@@ -382,6 +443,14 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 			status = http.StatusServiceUnavailable
 		}
 		message = lastErr.ClientMessage
+	} else if service.IsGeminiCapabilityMissExhausted(lastErr) {
+		// 所有号都不支持这个请求（Gemini 分组）：回传上游原因，按请求错误处理。
+		msg := service.ExtractUpstreamErrorMessage(lastErr.ResponseBody)
+		service.SetOpsUpstreamError(c, statusCode, msg, "")
+		code, message = "invalid_request_error", msg
+	} else if service.IsGeminiCapabilityMissInconclusive(lastErr) {
+		// 最后一个号不支持，但前面有号是上游故障或换号次数用完：按上游故障返回。
+		status = http.StatusBadGateway
 	} else if lastErr != nil && service.IsOpenAISilentRefusalErrorBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		status, code, message = http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage()
