@@ -28,6 +28,7 @@ type openAIWSClientFrameConn struct {
 	waitingForNextTurn   atomic.Bool
 	// The relay observes upstream payloads, while clients must keep seeing the
 	// model identifier they supplied for the current turn.
+	handleClientTurn     func(context.Context, []byte) (bool, error)
 	restoreResponseModel func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
 	// Upstream reports its own catalog ETag; clients compare it with the ETag
@@ -608,16 +609,26 @@ func (c *openAIWSClientFrameConn) ReadFrame(ctx context.Context) (coderws.Messag
 	if c.controlCtx != nil {
 		controlCtx = c.controlCtx
 	}
-	msgType, payload, err := readOpenAIWSClientMessageWithTimeoutStart(
-		controlCtx,
-		c.conn,
-		c.interTurnIdleTimeout,
-		coderws.StatusNormalClosure,
-		"websocket idle timeout",
-		c.interTurnStarted,
-		func() bool { return c.waitingForNextTurn.Load() },
-	)
-	return msgType, payload, err
+	for {
+		msgType, payload, err := readOpenAIWSClientMessageWithTimeoutStart(
+			controlCtx,
+			c.conn,
+			c.interTurnIdleTimeout,
+			coderws.StatusNormalClosure,
+			"websocket idle timeout",
+			c.interTurnStarted,
+			func() bool { return c.waitingForNextTurn.Load() },
+		)
+		if err != nil || c.handleClientTurn == nil ||
+			(msgType != coderws.MessageText && msgType != coderws.MessageBinary) ||
+			strings.TrimSpace(gjson.GetBytes(payload, "type").String()) != "response.create" {
+			return msgType, payload, err
+		}
+		handled, err := c.handleClientTurn(ctx, payload)
+		if err != nil || !handled {
+			return msgType, payload, err
+		}
+	}
 }
 
 func (c *openAIWSClientFrameConn) markTurnStarted() {
@@ -983,6 +994,18 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		rewriteModelsETag: func(payload []byte) []byte {
 			return rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), payload)
 		},
+	}
+	if hooks != nil && hooks.HandleClientTurn != nil {
+		clientFrameConn.handleClientTurn = func(readCtx context.Context, payload []byte) (bool, error) {
+			// A bridged turn shares the same no-overlap rule as native turns.
+			// The relay reader is the sole caller and waits for it to finish.
+			if !turnLifecycle.beginResponseCreate(nil) {
+				err := errors.New("overlapping response.create is not supported")
+				return false, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
+			}
+			defer turnLifecycle.cancelResponseCreate()
+			return hooks.HandleClientTurn(readCtx, payload)
+		}
 	}
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
 		inner: clientFrameConn,

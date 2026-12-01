@@ -76,6 +76,14 @@ func openAIWSHTTPBridgeToolUpstreamName(account *Account) string {
 	return "OpenAI WS HTTP bridge"
 }
 
+// ResponsesSSEMaxLineSize bounds a Responses SSE record while relaying it.
+func ResponsesSSEMaxLineSize(cfg *config.Config) int {
+	if cfg != nil && cfg.Gateway.MaxLineSize > 0 {
+		return cfg.Gateway.MaxLineSize
+	}
+	return defaultMaxLineSize
+}
+
 // ResolveOpenAIWSClientFirstMessageTimeout returns the effective client ingress deadline.
 func ResolveOpenAIWSClientFirstMessageTimeout(cfg *config.Config) time.Duration {
 	seconds := config.DefaultOpenAIWSClientFirstMessageTimeoutSeconds
@@ -754,10 +762,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		return result
 	}
 
-	maxLineSize := defaultMaxLineSize
-	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.cfg.Gateway.MaxLineSize
-	}
+	maxLineSize := ResponsesSSEMaxLineSize(s.cfg)
 	if hasResponsesClientToolMapping(clientToolMapping) {
 		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize, s.cfg)
 	}
