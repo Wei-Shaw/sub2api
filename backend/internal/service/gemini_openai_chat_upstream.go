@@ -909,12 +909,19 @@ type openAIToolCallSlots struct {
 	last    int
 }
 
-// openAIToolCallLooksComplete：槽里已有名字，参数为空（无参工具）或已是一段完整 JSON。
-// 有的网关每个参数分片都重复带 name，参数没拼完时再来带名字的分片仍属同一个调用，
-// 所以要看参数是否已完整。
+// openAIToolCallLooksComplete：槽里已有名字，参数已是一段完整 JSON；或者参数为空且这个调用
+// 没有 id（不给 id 的流里的无参工具）。有的网关每个参数分片都重复带 name，参数没拼完时再来带
+// 名字的分片仍属同一个调用。带 id 的调用参数为空，是标准流的第一帧（"arguments":""），
+// 不能当成已完成：给 id 的上游每个新调用都会带新 id。
 func openAIToolCallLooksComplete(p *pendingToolCall) bool {
+	if p.name == "" {
+		return false
+	}
 	args := strings.TrimSpace(p.args)
-	return p.name != "" && (args == "" || json.Valid([]byte(args)))
+	if args == "" {
+		return p.id == ""
+	}
+	return json.Valid([]byte(args))
 }
 
 func newOpenAIToolCallSlots() *openAIToolCallSlots {

@@ -421,3 +421,27 @@ func TestOpenAIChatSSEToGemini_NoArgToolThenRepeatedIndex(t *testing.T) {
 	require.JSONEq(t, `{"name":"now","args":{}}`, string(b0))
 	require.JSONEq(t, `{"name":"read_file","args":{"p":"b"}}`, string(b1))
 }
+
+// 标准流第一帧带 id、arguments 为空，后续分片不带 id 但重复 name：仍是同一个调用，不能多出一个无参调用。
+func TestOpenAIChatSSEToGemini_IDFirstFrameEmptyArgsThenNameRepeatingFragments(t *testing.T) {
+	frame := func(tc string) string {
+		return `data: {"id":"s1","choices":[{"delta":{"tool_calls":[` + tc + `]},"finish_reason":null,"index":0}]}` + "\n\n"
+	}
+	for name, body := range map[string]string{
+		"with index": frame(`{"index":0,"id":"call_1","function":{"name":"read_file","arguments":""}}`) +
+			frame(`{"index":0,"function":{"name":"read_file","arguments":"{\"p\":"}}`) +
+			frame(`{"index":0,"function":{"name":"read_file","arguments":"\"a\"}"}}`),
+		"no index": frame(`{"id":"call_1","function":{"name":"read_file","arguments":""}}`) +
+			frame(`{"function":{"name":"read_file","arguments":"{\"p\":"}}`) +
+			frame(`{"function":{"name":"read_file","arguments":"\"a\"}"}}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			body += `data: {"id":"s1","choices":[{"delta":{},"finish_reason":"tool_calls","index":0}]}` + "\n\ndata: [DONE]\n\n"
+			chunks := readGeminiSSEChunks(t, newOpenAIChatToGeminiSSE(io.NopCloser(strings.NewReader(body)), "gemini-4-neon", false))
+			parts := chunks[len(chunks)-1]["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
+			require.Len(t, parts, 1)
+			b, _ := json.Marshal(parts[0].(map[string]any)["functionCall"])
+			require.JSONEq(t, `{"name":"read_file","args":{"p":"a"}}`, string(b))
+		})
+	}
+}
