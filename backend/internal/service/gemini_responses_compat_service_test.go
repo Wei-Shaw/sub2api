@@ -611,3 +611,50 @@ func TestStripGeminiIncludeThoughts(t *testing.T) {
 	require.False(t, gjson.GetBytes(out, "generationConfig.thinkingConfig").Exists(), string(out))
 	require.Equal(t, int64(1), gjson.GetBytes(out, "generationConfig.temperature").Int())
 }
+
+// 1131 / 1135 这类上游要求显式开启「内置工具 + 函数调用」：Codex 每次都带 web_search，
+// 第一次 400 后同号带上开关重试成功；之后同一个号的混合请求直接带开关。
+func TestGeminiForwardAsResponses_MixedBuiltinToolsRetryWithServerSideInvocations(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const mixedErr = `{"error":{"code":400,"message":"Please enable tool_config.include_server_side_tool_invocations to use Built-in tools with Function calling.","status":"INVALID_ARGUMENT"}}`
+	newSvc := func(responses ...geminiStubResponse) (*GeminiMessagesCompatService, *geminiCompatHTTPUpstreamSeqStub) {
+		stub := &geminiCompatHTTPUpstreamSeqStub{responses: responses}
+		return &GeminiMessagesCompatService{
+			httpUpstream:     stub,
+			cfg:              &config.Config{},
+			rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
+		}, stub
+	}
+	body, err := json.Marshal(loadCodexResponsesFixture(t)) // exec_command 等函数 + web_search
+	require.NoError(t, err)
+	account := geminiResponsesTestAccount(77001)
+
+	svc, stub := newSvc(geminiStubResponse{status: http.StatusBadRequest, body: mixedErr}, geminiStubResponse{status: http.StatusOK, body: geminiResponsesTextAnswerJSON})
+	c, rec := newGeminiResponsesTestContext(body)
+	_, err = svc.ForwardAsResponses(context.Background(), c, account, body)
+	require.NoError(t, err, rec.Body.String())
+	require.Len(t, stub.bodies, 2)
+	require.False(t, gjson.GetBytes(stub.bodies[0], "toolConfig.includeServerSideToolInvocations").Exists())
+	require.True(t, gjson.GetBytes(stub.bodies[1], "toolConfig.includeServerSideToolInvocations").Bool(), string(stub.bodies[1][:200]))
+
+	// 同一个号的下一次请求：第一次就带上
+	svc2, stub2 := newSvc(geminiStubResponse{status: http.StatusOK, body: geminiResponsesTextAnswerJSON})
+	c2, rec2 := newGeminiResponsesTestContext(body)
+	_, err = svc2.ForwardAsResponses(context.Background(), c2, account, body)
+	require.NoError(t, err, rec2.Body.String())
+	require.Len(t, stub2.bodies, 1)
+	require.True(t, gjson.GetBytes(stub2.bodies[0], "toolConfig.includeServerSideToolInvocations").Bool())
+
+	// 别的号不受影响；没有内置工具的请求也不加
+	svc3, stub3 := newSvc(geminiStubResponse{status: http.StatusOK, body: geminiResponsesTextAnswerJSON})
+	c3, _ := newGeminiResponsesTestContext(body)
+	_, err = svc3.ForwardAsResponses(context.Background(), c3, geminiResponsesTestAccount(77002), body)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(stub3.bodies[0], "toolConfig.includeServerSideToolInvocations").Exists())
+	plain := []byte(`{"model":"gemini-4-hydrogen","input":"hi","tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{}}}]}`)
+	svc4, stub4 := newSvc(geminiStubResponse{status: http.StatusOK, body: geminiResponsesTextAnswerJSON})
+	c4, _ := newGeminiResponsesTestContext(plain)
+	_, err = svc4.ForwardAsResponses(context.Background(), c4, account, plain)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(stub4.bodies[0], "toolConfig.includeServerSideToolInvocations").Exists())
+}
