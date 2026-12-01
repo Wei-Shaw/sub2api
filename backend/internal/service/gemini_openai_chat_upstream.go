@@ -943,7 +943,12 @@ func (s *openAIToolCallSlots) slotFor(tc openAIChatToolCall) *pendingToolCall {
 		}
 	}
 	if key < 0 && id == "" && tc.Index == nil && s.last >= 0 {
-		if !(tc.Function.Name != "" && s.calls[s.last].name != "") {
+		// 带名字且上一个调用已经完整（或还没参数）才算新调用；参数没拼完时，
+		// 每个分片都重复带 name 的网关仍续写同一个调用。
+		last := s.calls[s.last]
+		newCall := tc.Function.Name != "" && last.name != "" &&
+			(strings.TrimSpace(last.args) == "" || openAIToolCallLooksComplete(last))
+		if !newCall {
 			key = s.last
 		}
 	}

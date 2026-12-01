@@ -864,7 +864,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 								if closeOpenBlock() {
 									return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
 								}
-								if openToolIndex >= 0 && !geminiFunctionCallContinuesOpenTool(fc, openToolName, openToolCallID, openToolArgsIsString) {
+								if openToolIndex >= 0 && !geminiFunctionCallContinuesOpenTool(fc, openToolName, openToolCallID, openToolArgsIsString, seenToolJSON) {
 									if closeOpenTool() {
 										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
 									}

@@ -380,6 +380,10 @@ func TestOpenAIChatSSEToGemini_ParallelToolCallsAcrossFrames(t *testing.T) {
 			frame(`{"index":0,"function":{"name":"read_file","arguments":"\"a\"}"}}`) +
 			frame(`{"index":1,"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
 			frame(`{"index":2,"function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
+		"no index no id, name on every fragment": frame(`{"function":{"name":"read_file","arguments":"{\"p\":"}}`) +
+			frame(`{"function":{"name":"read_file","arguments":"\"a\"}"}}`) +
+			frame(`{"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +
+			frame(`{"function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}`),
 		"no index no id, fragments": frame(`{"function":{"name":"read_file","arguments":"{\"p\":"}}`) +
 			frame(`{"function":{"arguments":"\"a\"}"}}`) +
 			frame(`{"function":{"name":"read_file","arguments":"{\"p\":\"b\"}"}}`) +

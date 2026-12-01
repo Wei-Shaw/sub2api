@@ -2473,7 +2473,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				}
 
 				// 只有确实是同一个调用的分片（同 id，或字符串分片）才续写当前块；同名的并行调用各开一块。
-				if openToolIndex >= 0 && !geminiFunctionCallContinuesOpenTool(fc, openToolName, openToolCallID, openToolArgsIsString) {
+				if openToolIndex >= 0 && !geminiFunctionCallContinuesOpenTool(fc, openToolName, openToolCallID, openToolArgsIsString, seenToolJSON) {
 					writeSSE(c.Writer, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
 						"index": openToolIndex,
@@ -3501,8 +3501,9 @@ func extractGeminiParts(geminiResp map[string]any) []map[string]any {
 // Gemini 原生流里每个 functionCall part 都是一次完整的调用（args 是对象），并行调用一帧一个，
 // 同名的也要各开一个块；以前按「名字相同就续写」，同名并行调用的参数被拼进同一个块
 // （下游 tool_calls[index] 里是 {...}{...}，不是合法 JSON）。只有两种情况算续写：带同一个 id，
-// 或者中转把 args 当字符串分片下发（同名、前后都是字符串）。
-func geminiFunctionCallContinuesOpenTool(fc map[string]any, openName, openCallID string, openArgsIsString bool) bool {
+// 或者中转把 args 当字符串分片下发（同名、前后都是字符串，且已收到的参数还不是完整 JSON；
+// 已经完整时，只有累积重发/重复帧——新串和已收到的互为前缀——才算同一个调用）。
+func geminiFunctionCallContinuesOpenTool(fc map[string]any, openName, openCallID string, openArgsIsString bool, openArgsSoFar string) bool {
 	if id := geminiFunctionCallID(fc); id != "" && openCallID != "" {
 		return id == openCallID
 	}
@@ -3513,8 +3514,13 @@ func geminiFunctionCallContinuesOpenTool(fc map[string]any, openName, openCallID
 	if name != openName || !openArgsIsString {
 		return false
 	}
-	switch fc["args"].(type) {
-	case string, nil:
+	switch args := fc["args"].(type) {
+	case nil:
+		return true
+	case string:
+		if seen := strings.TrimSpace(openArgsSoFar); seen != "" && json.Valid([]byte(seen)) {
+			return args == "" || strings.HasPrefix(args, openArgsSoFar) || strings.HasPrefix(openArgsSoFar, args)
+		}
 		return true
 	}
 	return false

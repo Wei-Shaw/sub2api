@@ -172,16 +172,38 @@ func TestGeminiMessagesStream_ParallelSameNameToolCallsGetOwnBlock(t *testing.T)
 
 func TestGeminiFunctionCallContinuesOpenTool(t *testing.T) {
 	obj := map[string]any{"name": "read_file", "args": map[string]any{"path": "b"}}
-	require.False(t, geminiFunctionCallContinuesOpenTool(obj, "read_file", "", false), "同名完整调用 → 新块")
-	require.False(t, geminiFunctionCallContinuesOpenTool(obj, "read_file", "", true), "对象参数不是分片")
+	require.False(t, geminiFunctionCallContinuesOpenTool(obj, "read_file", "", false, `{"path":"a"}`), "同名完整调用 → 新块")
+	require.False(t, geminiFunctionCallContinuesOpenTool(obj, "read_file", "", true, `{"path":`), "对象参数不是分片")
 
 	frag := map[string]any{"name": "read_file", "args": `"b"}`}
-	require.True(t, geminiFunctionCallContinuesOpenTool(frag, "read_file", "", true), "字符串分片续写")
-	require.False(t, geminiFunctionCallContinuesOpenTool(frag, "grep", "", true), "换名字 → 新块")
+	require.True(t, geminiFunctionCallContinuesOpenTool(frag, "read_file", "", true, `{"path":`), "字符串分片续写")
+	require.False(t, geminiFunctionCallContinuesOpenTool(map[string]any{"name": "read_file", "args": `{"path":"b"}`}, "read_file", "", true, `{"path":"a"}`), "已收完整 JSON 又来一份完整字符串参数 → 新块")
+	require.True(t, geminiFunctionCallContinuesOpenTool(map[string]any{"name": "read_file", "args": `{"path":"a"}`}, "read_file", "", true, `{"path":"a"}`), "累积重发同一份 → 同一个调用")
+	require.False(t, geminiFunctionCallContinuesOpenTool(frag, "grep", "", true, `{"path":`), "换名字 → 新块")
 
 	withID := map[string]any{"name": "read_file", "id": "c1", "args": map[string]any{"path": "b"}}
-	require.True(t, geminiFunctionCallContinuesOpenTool(withID, "read_file", "c1", false), "同 id 续写")
-	require.False(t, geminiFunctionCallContinuesOpenTool(map[string]any{"name": "read_file", "id": "c2", "args": `x`}, "read_file", "c1", true), "不同 id → 新块")
+	require.True(t, geminiFunctionCallContinuesOpenTool(withID, "read_file", "c1", false, `{"path":"a"}`), "同 id 续写")
+	require.False(t, geminiFunctionCallContinuesOpenTool(map[string]any{"name": "read_file", "id": "c2", "args": `x`}, "read_file", "c1", true, ""), "不同 id → 新块")
+}
+
+func TestGeminiStreams_SameNameStringArgsCompleteCallsSplit(t *testing.T) {
+	frames := ""
+	for _, a := range []string{`{"path":"a"}`, `{"path":"b"}`} {
+		raw, _ := json.Marshal(map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{
+			map[string]any{"functionCall": map[string]any{"name": "read_file", "args": a}},
+		}}}}})
+		frames += "data: " + string(raw) + "\n\n"
+	}
+	c, w := newGeminiStreamTestContext("/v1/chat/completions")
+	_, err := (&GeminiMessagesCompatService{}).handleChatCompletionsStreamingResponseFromGemini(c, geminiSSEResponse(frames), time.Now(), "m", false, false)
+	require.NoError(t, err)
+	require.Contains(t, w.Body.String(), `"index":1`, "两份完整的字符串参数是两个调用")
+	require.NotContains(t, w.Body.String(), `}{`)
+
+	c2, w2 := newGeminiStreamTestContext("/v1/messages")
+	_, err = (&GeminiMessagesCompatService{}).handleStreamingResponse(c2, geminiSSEResponse(frames), time.Now(), "m")
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(w2.Body.String(), `"type":"tool_use"`))
 }
 
 func TestGeminiChatCompletionsStream_StringArgFragmentsStillMerge(t *testing.T) {
