@@ -943,8 +943,13 @@ func (s *GeminiMessagesCompatService) startGeminiOpenAICompatStream(c *gin.Conte
 // Gemini 每个 functionCall part 都是一次完整调用，并行调用同一个工具（Codex 一次跑几条
 // exec_command）会连着来几个同名 part；只有上一个调用的参数还不是完整 JSON 时才当续写，
 // 参数完全相同的重复片段（累积式上游重发）照旧忽略。
+// 任一边是空参数（还没下发参数）时当作分段下发的同一个调用：有的中转先发一个空参数的
+// functionCall、再发累积好的参数，不能拆成「空调用 + 真调用」两次。
 func geminiToolArgsStartNewCall(seenArgs, incomingArgs string) bool {
-	return seenArgs != "" && incomingArgs != seenArgs && json.Valid([]byte(seenArgs))
+	if seenArgs == "" || incomingArgs == "" {
+		return false
+	}
+	return incomingArgs != seenArgs && json.Valid([]byte(seenArgs))
 }
 
 // streamGeminiAsAnthropicEvents 读 Gemini SSE，把每个片段转成 Claude 流式事件交给 sink。
@@ -1005,6 +1010,15 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 	closeOpenTool := func() bool {
 		if openToolIndex < 0 {
 			return false
+		}
+		// 空参数的调用在这里才补上 `{}`（见下面 argsJSONText 的说明）。
+		if seenToolJSON == "" {
+			if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+				Type:  "content_block_delta",
+				Delta: &apicompat.AnthropicDelta{Type: "input_json_delta", PartialJSON: "{}"},
+			}) {
+				return true
+			}
 		}
 		disconnected := emitAnthropicEvent(&apicompat.AnthropicStreamEvent{Type: "content_block_stop"})
 		openToolIndex = -1
@@ -1153,12 +1167,21 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 								if strings.TrimSpace(name) == "" {
 									name = "tool"
 								}
-								argsJSONText := "{}"
+								// 空参数（args 缺失、空串、空对象）先不下发：有的中转先发一个空参数的
+								// functionCall 再发累积好的参数，先发出去的 `{}` 收不回来，会和后面的参数
+								// 拼成非法 JSON。调用结束时还没有参数再补 `{}`（closeOpenTool）。
+								argsJSONText := ""
 								switch v := fc["args"].(type) {
 								case nil:
 								case string:
-									if strings.TrimSpace(v) != "" {
+									if t := strings.TrimSpace(v); t != "" && t != "{}" {
 										argsJSONText = v
+									}
+								case map[string]any:
+									if len(v) > 0 {
+										if b, err := json.Marshal(v); err == nil {
+											argsJSONText = string(b)
+										}
 									}
 								default:
 									if b, err := json.Marshal(v); err == nil && len(b) > 0 {

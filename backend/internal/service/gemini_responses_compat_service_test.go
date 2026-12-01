@@ -706,3 +706,52 @@ func TestGeminiForwardAsResponses_MixedBuiltinToolsDropSearchWhenFlagIgnored(t *
 	require.Len(t, stub2.bodies, 1)
 	require.False(t, hasSearch(stub2.bodies[0]))
 }
+
+// 中转把一次调用分段下发：先空参数、再完整参数，同一个调用不能拆成两个。
+func TestGeminiChatCompletionsStreaming_StagedArgsStayOneCall(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sse := `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"exec_command"}}]}}]}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"ls"}}}]},"finishReason":"STOP"}]}
+
+`
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	_, err := (&GeminiMessagesCompatService{}).handleChatCompletionsStreamingResponseFromGemini(c, resp, time.Now(), "gemini-test", false, false)
+	require.NoError(t, err)
+	args := map[int64]string{}
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		payload, ok := strings.CutPrefix(line, "data: ")
+		if !ok || payload == "[DONE]" {
+			continue
+		}
+		for _, tc := range gjson.Get(payload, "choices.0.delta.tool_calls").Array() {
+			args[tc.Get("index").Int()] += tc.Get("function.arguments").String()
+		}
+	}
+	require.Len(t, args, 1, rec.Body.String())
+	require.JSONEq(t, `{"cmd":"ls"}`, args[0])
+}
+
+// 没有参数的调用照旧拿到 `{}`。
+func TestGeminiChatCompletionsStreaming_NoArgsCallGetsEmptyObject(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sse := `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"list_mcp_resources"}}]},"finishReason":"STOP"}]}
+
+`
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	_, err := (&GeminiMessagesCompatService{}).handleChatCompletionsStreamingResponseFromGemini(c, resp, time.Now(), "gemini-test", false, false)
+	require.NoError(t, err)
+	got := ""
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if payload, ok := strings.CutPrefix(line, "data: "); ok && payload != "[DONE]" {
+			for _, tc := range gjson.Get(payload, "choices.0.delta.tool_calls").Array() {
+				got += tc.Get("function.arguments").String()
+			}
+		}
+	}
+	require.JSONEq(t, `{}`, got)
+}
