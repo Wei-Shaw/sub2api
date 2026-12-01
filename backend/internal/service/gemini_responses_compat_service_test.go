@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -418,4 +419,195 @@ func TestGeminiChatCompletionsStreaming_ParallelSameNameCallsStaySeparate(t *tes
 	require.JSONEq(t, `{"cmd":"pwd"}`, args[1])
 	// Chat 链路没有签名往返：不应出现任何 reasoning / 签名内容
 	require.NotContains(t, rec.Body.String(), geminiResponsesSignaturePrefix)
+}
+
+// Codex 的 apply_patch 是 custom（freeform）工具：发给 Gemini 时降成只有一个 input 字符串参数的函数，
+// 回包要还原成 custom_tool_call（Codex 只按这个类型路由），下一轮回放的 custom_tool_call /
+// custom_tool_call_output 再变回 functionCall / functionResponse。
+const geminiResponsesApplyPatchSSE = `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"apply_patch","args":{"input":"*** Begin Patch\n*** Add File: hello.txt\n+hi\n*** End Patch"}},"thoughtSignature":"sig-patch"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}
+
+`
+
+func geminiResponsesApplyPatchBody(t *testing.T, input []any, stream bool) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"model":  "gemini-4-hydrogen",
+		"stream": stream,
+		"store":  false,
+		"tools": []any{
+			map[string]any{"type": "custom", "name": "apply_patch", "description": "edit files",
+				"format": map[string]any{"type": "grammar", "syntax": "lark", "definition": "start: /.+/"}},
+		},
+		"input": input,
+	})
+	require.NoError(t, err)
+	return body
+}
+
+func TestGeminiForwardAsResponses_CustomToolRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	user := map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "create hello.txt"}}}
+
+	svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "text/event-stream", geminiResponsesApplyPatchSSE)
+	body := geminiResponsesApplyPatchBody(t, []any{user}, true)
+	c, rec := newGeminiResponsesTestContext(body)
+	_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err)
+
+	sent, err := io.ReadAll(httpStub.lastReq.Body)
+	require.NoError(t, err)
+	decl := gjson.GetBytes(sent, `tools.0.functionDeclarations.#(name=="apply_patch")`)
+	require.True(t, decl.Exists())
+	require.Equal(t, "STRING", decl.Get("parameters.properties.input.type").String())
+
+	events := parseResponsesSSE(t, rec.Body.String())
+	sawInputDone := false
+	for _, evt := range events {
+		require.NotEqual(t, "response.function_call_arguments.delta", evt.Type, "custom tool must not stream as function_call")
+		if evt.Type == "response.custom_tool_call_input.done" {
+			sawInputDone = true
+		}
+	}
+	require.True(t, sawInputDone)
+	items := doneItems(events)
+	require.Len(t, items, 2)
+	require.Equal(t, "reasoning", items[0].Get("type").String())
+	require.Equal(t, "custom_tool_call", items[1].Get("type").String())
+	require.Equal(t, "apply_patch", items[1].Get("name").String())
+	require.Equal(t, "*** Begin Patch\n*** Add File: hello.txt\n+hi\n*** End Patch", items[1].Get("input").String())
+	sig, ok := decodeGeminiResponsesSignature(items[0].Get("encrypted_content").String())
+	require.True(t, ok)
+	require.Equal(t, items[1].Get("call_id").String(), sig.ToolID)
+
+	// 第二轮：Codex 回放 reasoning + custom_tool_call + custom_tool_call_output
+	history := []any{user}
+	for _, item := range items {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(item.Raw), &m))
+		delete(m, "id")
+		history = append(history, m)
+	}
+	history = append(history, map[string]any{"type": "custom_tool_call_output", "call_id": items[1].Get("call_id").String(), "output": "Success. Updated the following files:\nA hello.txt\n"})
+	svc2, httpStub2 := newGeminiResponsesTestService(http.StatusOK, "application/json", geminiResponsesTextAnswerJSON)
+	body2 := geminiResponsesApplyPatchBody(t, history, false)
+	c2, rec2 := newGeminiResponsesTestContext(body2)
+	_, err = svc2.ForwardAsResponses(context.Background(), c2, geminiResponsesTestAccount(700), body2)
+	require.NoError(t, err, rec2.Body.String())
+	sent2, err := io.ReadAll(httpStub2.lastReq.Body)
+	require.NoError(t, err)
+	var call, resp gjson.Result
+	for _, content := range gjson.GetBytes(sent2, "contents").Array() {
+		for _, part := range content.Get("parts").Array() {
+			if part.Get("functionCall").Exists() {
+				call = part
+			}
+			if part.Get("functionResponse").Exists() {
+				resp = part
+			}
+		}
+	}
+	require.Equal(t, "apply_patch", call.Get("functionCall.name").String())
+	require.Equal(t, "*** Begin Patch\n*** Add File: hello.txt\n+hi\n*** End Patch", call.Get("functionCall.args.input").String())
+	require.Equal(t, "sig-patch", call.Get("thoughtSignature").String())
+	require.Equal(t, "apply_patch", resp.Get("functionResponse.name").String())
+	require.Contains(t, resp.Get("functionResponse.response").Raw, "Updated the following files")
+}
+
+// 思考摘要只给客户端看：Codex 下一轮把带 summary 的 reasoning 项原样带回来时，摘要文字不能
+// 以任何形式（正文、<thinking> 标签）进入发给 Gemini 的请求——Chat 链路以前就栽在这上面。
+func TestGeminiForwardAsResponses_ReplayedReasoningSummaryNeverReachesModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const summary = "SECRET-SUMMARY-TEXT I should list the directory first"
+	input := []any{
+		map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "list files"}}},
+		map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": summary}}},
+		map[string]any{"type": "reasoning", "summary": []any{}, "content": []any{map[string]any{"type": "reasoning_text", "text": summary}}, "encrypted_content": "gAAAAB-openai-opaque"},
+		map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "Listing now."}}},
+		map[string]any{"type": "function_call", "call_id": "toolu_1", "name": "exec_command", "arguments": `{"cmd":"ls"}`},
+		map[string]any{"type": "function_call_output", "call_id": "toolu_1", "output": "a.txt"},
+	}
+	body, err := json.Marshal(map[string]any{
+		"model": "gemini-4-hydrogen", "input": input, "reasoning": map[string]any{"effort": "medium", "summary": "auto"},
+		"tools": []any{map[string]any{"type": "function", "name": "exec_command", "parameters": map[string]any{"type": "object", "properties": map[string]any{"cmd": map[string]any{"type": "string"}}}}},
+	})
+	require.NoError(t, err)
+	svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "application/json", geminiResponsesTextAnswerJSON)
+	c, rec := newGeminiResponsesTestContext(body)
+	_, err = svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err, rec.Body.String())
+
+	sent, err := io.ReadAll(httpStub.lastReq.Body)
+	require.NoError(t, err)
+	require.NotContains(t, string(sent), "SECRET-SUMMARY-TEXT")
+	require.NotContains(t, string(sent), "<thinking")
+	require.NotContains(t, string(sent), "gAAAAB")
+	require.Contains(t, string(sent), "Listing now.")
+	// 不是我们签发的 encrypted_content：工具调用用占位签名
+	require.Equal(t, geminiDummyThoughtSignature, gjson.GetBytes(sent, "contents.1.parts.#(functionCall).thoughtSignature").String())
+	// reasoning.summary=auto → 请上游回思考摘要；effort=medium → thinkingLevel
+	require.True(t, gjson.GetBytes(sent, "generationConfig.thinkingConfig.includeThoughts").Bool())
+	require.Equal(t, "medium", gjson.GetBytes(sent, "generationConfig.thinkingConfig.thinkingLevel").String())
+}
+
+func TestGeminiForwardAsResponses_NoThoughtSummaryWhenNotRequested(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, reasoning := range []string{`{}`, `{"summary":"none"}`, `{"effort":"low"}`} {
+		svc, httpStub := newGeminiResponsesTestService(http.StatusOK, "application/json", geminiResponsesTextAnswerJSON)
+		body := []byte(`{"model":"gemini-4-hydrogen","input":"hi","reasoning":` + reasoning + `}`)
+		c, _ := newGeminiResponsesTestContext(body)
+		_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+		require.NoError(t, err)
+		sent, err := io.ReadAll(httpStub.lastReq.Body)
+		require.NoError(t, err)
+		require.False(t, gjson.GetBytes(sent, "generationConfig.thinkingConfig.includeThoughts").Exists(), reasoning)
+	}
+}
+
+// 上游不认 thinkingConfig：先降强度，再不认就连我们补的 includeThoughts 一起撤掉，同号重试成功。
+func TestGeminiForwardAsResponses_ThinkingConfigRejectedDropsAddedIncludeThoughts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	httpStub := &geminiCompatHTTPUpstreamSeqStub{responses: []geminiStubResponse{
+		{status: http.StatusBadRequest, body: `{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"includeThoughts\" at 'generation_config.thinking_config': Cannot find field.","status":"INVALID_ARGUMENT"}}`},
+		{status: http.StatusOK, body: geminiResponsesTextAnswerJSON},
+	}}
+	svc := &GeminiMessagesCompatService{
+		httpUpstream:     httpStub,
+		cfg:              &config.Config{},
+		rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
+	}
+	body := []byte(`{"model":"gemini-4-hydrogen","input":"hi","reasoning":{"summary":"auto"}}`)
+	c, rec := newGeminiResponsesTestContext(body)
+	_, err := svc.ForwardAsResponses(context.Background(), c, geminiResponsesTestAccount(700), body)
+	require.NoError(t, err, rec.Body.String())
+	require.Len(t, httpStub.bodies, 2)
+	require.True(t, gjson.GetBytes(httpStub.bodies[0], "generationConfig.thinkingConfig.includeThoughts").Bool())
+	require.False(t, gjson.GetBytes(httpStub.bodies[1], "generationConfig.thinkingConfig").Exists(), string(httpStub.bodies[1]))
+	require.Equal(t, "done", gjson.Get(rec.Body.String(), `output.0.content.0.text`).String())
+}
+
+type geminiStubResponse struct {
+	status int
+	body   string
+}
+
+type geminiCompatHTTPUpstreamSeqStub struct {
+	responses []geminiStubResponse
+	bodies    [][]byte
+}
+
+func (s *geminiCompatHTTPUpstreamSeqStub) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	body, _ := io.ReadAll(req.Body)
+	s.bodies = append(s.bodies, body)
+	r := s.responses[min(len(s.bodies)-1, len(s.responses)-1)]
+	return &http.Response{StatusCode: r.status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(r.body))}, nil
+}
+
+func (s *geminiCompatHTTPUpstreamSeqStub) DoWithTLS(req *http.Request, p string, id int64, cc int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return s.Do(req, p, id, cc)
+}
+
+func TestStripGeminiIncludeThoughts(t *testing.T) {
+	out := stripGeminiIncludeThoughts([]byte(`{"generationConfig":{"thinkingConfig":{"includeThoughts":true},"temperature":1}}`))
+	require.False(t, gjson.GetBytes(out, "generationConfig.thinkingConfig").Exists(), string(out))
+	require.Equal(t, int64(1), gjson.GetBytes(out, "generationConfig.temperature").Int())
 }

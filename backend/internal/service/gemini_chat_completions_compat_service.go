@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // ForwardAsChatCompletions serves OpenAI Chat Completions clients through
@@ -76,8 +77,8 @@ type geminiOpenAICompatClient struct {
 	originalBody []byte
 	// includeUsage 是 Chat 的 stream_options.include_usage。
 	includeUsage bool
-	// namespaces 是 Responses 请求里被摊平的 Codex namespace 工具，回包时还原。
-	namespaces map[string]apicompat.ResponsesNamespaceName
+	// toolMapping 记录 Responses 请求里被降级的客户端工具（namespace / custom / tool_search），回包时还原。
+	toolMapping apicompat.ResponsesClientToolMapping
 	// signToolCall 把 Gemini 回给某个工具调用的 thoughtSignature 编进 reasoning.encrypted_content，
 	// 只在 Responses 客户端时非空（见 gemini_responses_compat_service.go）。
 	signToolCall func(toolID, thoughtSignature string) string
@@ -144,8 +145,18 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 	// 客户要的思考强度（reasoning_effort / extra_body.google.thinking_config）经 Responses、Claude 两次转换后
 	// 到不了 Gemini 请求，这里从原始 Chat Completions 请求体读出来，按上游模型补成 thinkingConfig。
 	var thinkingConfig map[string]any
+	addedIncludeThoughts := false
 	if geminiThinkingPassthroughEnabled(account) {
 		thinkingConfig = geminiThinkingConfigFor(mappedModel, geminiThinkingIntentFromChatBody(originalChatBody))
+		// Responses 客户端要思考摘要（Codex 默认 reasoning.summary=auto）：请上游回 thought 片段，
+		// 转成 reasoning 项的 summary。思考摘要只往客户端下发，下一轮回放时整项丢弃，不会进模型输入。
+		if client.responses && geminiModelSupportsThinking(mappedModel) && geminiResponsesWantsThoughtSummary(originalChatBody) {
+			if thinkingConfig == nil {
+				thinkingConfig = map[string]any{}
+			}
+			thinkingConfig["includeThoughts"] = true
+			addedIncludeThoughts = true
+		}
 	}
 	geminiReq = applyGeminiThinkingConfig(ensureGeminiFunctionCallThoughtSignatures(geminiReq), thinkingConfig)
 
@@ -269,6 +280,11 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 				logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream rejected thinkingConfig %v for %s, retrying with %v", account.ID, thinkingConfig, mappedModel, next)
 				thinkingConfig = next
 				geminiReq = geminiRequestAfterThinkingFallback(geminiReq, next)
+				if next == nil && addedIncludeThoughts {
+					// 上游连 thinkingConfig 都不认：我们补的 includeThoughts 也撤掉，只是不回思考摘要。
+					geminiReq = stripGeminiIncludeThoughts(geminiReq)
+					addedIncludeThoughts = false
+				}
 				buildReq, requestIDHeader = s.buildGeminiChatCompletionsUpstreamRequestFunc(
 					account,
 					mappedModel,
@@ -715,9 +731,9 @@ func geminiResponseToAnthropic(
 	return &anthropicResp, usage, nil
 }
 
-// writeGeminiOpenAICompatJSON 写非流式回包；Responses 回包里被摊平的 namespace 工具名先还原。
+// writeGeminiOpenAICompatJSON 写非流式回包；Responses 回包里被降级的客户端工具调用先还原。
 func writeGeminiOpenAICompatJSON(c *gin.Context, clientResp any, client *geminiOpenAICompatClient) {
-	if client == nil || !client.responses || len(client.namespaces) == 0 {
+	if client == nil || !client.responses {
 		c.JSON(http.StatusOK, clientResp)
 		return
 	}
@@ -726,7 +742,7 @@ func writeGeminiOpenAICompatJSON(c *gin.Context, clientResp any, client *geminiO
 		c.JSON(http.StatusOK, clientResp)
 		return
 	}
-	if restored, _, restoreErr := apicompat.RestoreResponsesNamespaceCalls(payload, client.namespaces); restoreErr == nil {
+	if restored, _, restoreErr := apicompat.RestoreResponsesClientToolPayload(payload, client.toolMapping); restoreErr == nil {
 		payload = restored
 	}
 	c.Data(http.StatusOK, "application/json; charset=utf-8", payload)
@@ -789,12 +805,13 @@ func (k *geminiChatEventSink) finish() bool {
 	return false
 }
 
-// geminiResponsesEventSink：Claude 事件 → Responses 事件，被摊平的 namespace 工具名还原后写出。
+// geminiResponsesEventSink：Claude 事件 → Responses 事件，被降级的客户端工具调用还原后写出
+// （custom 工具要改走 custom_tool_call 生命周期，所以一个事件可能变成零个或多个）。
 type geminiResponsesEventSink struct {
-	c          *gin.Context
-	flusher    http.Flusher
-	anth       *apicompat.AnthropicEventToResponsesState
-	namespaces map[string]apicompat.ResponsesNamespaceName
+	c        *gin.Context
+	flusher  http.Flusher
+	anth     *apicompat.AnthropicEventToResponsesState
+	restorer *apicompat.ResponsesClientToolStreamRestorer
 }
 
 func (k *geminiResponsesEventSink) writeEvents(events []apicompat.ResponsesStreamEvent) bool {
@@ -803,13 +820,15 @@ func (k *geminiResponsesEventSink) writeEvents(events []apicompat.ResponsesStrea
 		if err != nil {
 			continue
 		}
-		if len(k.namespaces) > 0 {
-			if restored, _, restoreErr := apicompat.RestoreResponsesNamespaceCalls(data, k.namespaces); restoreErr == nil {
-				data = restored
-			}
+		payloads, _, err := k.restorer.RestoreEvent(data)
+		if err != nil {
+			payloads = [][]byte{data}
 		}
-		if _, err := io.WriteString(k.c.Writer, "event: "+evt.Type+"\ndata: "+string(data)+"\n\n"); err != nil {
-			return true
+		for _, payload := range payloads {
+			eventType := gjson.GetBytes(payload, "type").String()
+			if _, err := io.WriteString(k.c.Writer, "event: "+eventType+"\ndata: "+string(payload)+"\n\n"); err != nil {
+				return true
+			}
 		}
 	}
 	return false
@@ -867,7 +886,7 @@ func (s *GeminiMessagesCompatService) handleResponsesStreamingResponseFromGemini
 	anthState := apicompat.NewAnthropicEventToResponsesState()
 	anthState.Model = originalModel
 	anthState.ThinkingSignatureAsEncryptedContent = client.signToolCall != nil
-	sink := &geminiResponsesEventSink{c: c, flusher: flusher, anth: anthState, namespaces: client.namespaces}
+	sink := &geminiResponsesEventSink{c: c, flusher: flusher, anth: anthState, restorer: apicompat.NewResponsesClientToolStreamRestorer(client.toolMapping)}
 	return s.streamGeminiAsAnthropicEvents(c, resp, startTime, originalModel, isOAuth, sink, anthState, geminiStreamCutFrameResponses, client.signToolCall)
 }
 

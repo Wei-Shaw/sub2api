@@ -302,3 +302,25 @@ func geminiRequestAfterThinkingFallback(geminiReq []byte, next map[string]any) [
 	}
 	return applyGeminiThinkingConfig(geminiReq, next)
 }
+
+// geminiResponsesWantsThoughtSummary：Responses 请求的 reasoning.summary 有值（auto / concise /
+// detailed）时，客户端要看思考摘要，Gemini 只有 includeThoughts=true 才回 thought 片段。
+func geminiResponsesWantsThoughtSummary(body []byte) bool {
+	summary := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "reasoning.summary").String()))
+	return summary != "" && summary != "none"
+}
+
+// stripGeminiIncludeThoughts 去掉 includeThoughts（只用于我们自己补的那个：上游不认 thinkingConfig
+// 时连它一起撤掉），thinkingConfig 空了就整个删掉。
+func stripGeminiIncludeThoughts(geminiReq []byte) []byte {
+	out := geminiReq
+	if stripped, err := sjson.DeleteBytes(out, "generationConfig.thinkingConfig.includeThoughts"); err == nil {
+		out = stripped
+	}
+	if tc := gjson.GetBytes(out, "generationConfig.thinkingConfig"); tc.Exists() && tc.IsObject() && len(tc.Map()) == 0 {
+		if stripped, err := sjson.DeleteBytes(out, "generationConfig.thinkingConfig"); err == nil {
+			out = stripped
+		}
+	}
+	return out
+}

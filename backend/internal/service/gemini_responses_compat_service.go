@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // OpenAI Responses 客户端（Codex 等）经 Gemini 号转发。
@@ -27,8 +28,9 @@ import (
 //
 // Responses 专有的两件事在这里处理：
 //
-//  1. Codex 把 MCP 工具按 namespace 分组声明，Gemini 不认 namespace：先摊平成普通函数，
-//     回包里的函数调用再还原成 namespace + name。
+//  1. Codex 的客户端工具（namespace 分组的 MCP 工具、custom/freeform 工具如 apply_patch、
+//     tool_search）Gemini 都不认：先降成普通函数（与 Anthropic Responses 链路同一套），
+//     回包里的调用再还原成客户端声明的形态。
 //  2. thoughtSignature 往返。Gemini 3 起，带工具调用的一轮要把上游给的 thoughtSignature
 //     原样带回 functionCall，否则只能填占位签名、模型丢掉调用前的推理。Codex 用 store=false，
 //     下一轮会把 reasoning 项的 encrypted_content 原样带回来，所以签名就放在工具调用前面的
@@ -212,35 +214,40 @@ func geminiResponseToResponses(
 	return resp, usage, nil
 }
 
-// prepareGeminiResponsesRequest 把 Responses 请求体转成 Claude 请求体：摊平 namespace 工具、
-// 把本账号签发的签名挂回 tool_use。返回摊平表（回包时还原用）；请求不合法时返回 400 文案。
-func prepareGeminiResponsesRequest(body []byte, accountFingerprint string, clientStream bool) ([]byte, map[string]apicompat.ResponsesNamespaceName, error) {
-	dec := json.NewDecoder(bytes.NewReader(body))
+// prepareGeminiResponsesRequest 把 Responses 请求体转成 Claude 请求体。工具先走和 Anthropic
+// Responses 链路同一套客户端工具降级（adaptResponsesClientToolsForAnthropic：additional_tools 提升、
+// custom/freeform 工具降成单参数 input 的函数、tool_search 代理、namespace 摊平，历史里的
+// custom_tool_call / tool_search_call 一并改写），再把本账号签发的签名挂回 tool_use。
+// 返回的 mapping 用来把回包里的调用还原成客户端声明的形态。
+func prepareGeminiResponsesRequest(body []byte, accountFingerprint string, clientStream bool) ([]byte, apicompat.ResponsesClientToolMapping, error) {
+	var none apicompat.ResponsesClientToolMapping
+	if prev := strings.TrimSpace(gjsonString(body, "previous_response_id")); prev != "" {
+		return nil, none, errGeminiResponsesPreviousResponseID
+	}
+	adapted, mapping, err := adaptResponsesClientToolsForAnthropic(body)
+	if err != nil {
+		var syntaxErr *json.SyntaxError
+		if errors.As(err, &syntaxErr) {
+			return nil, none, errGeminiResponsesBadBody
+		}
+		return nil, none, err
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(adapted))
 	dec.UseNumber()
 	var reqMap map[string]any
 	if err := dec.Decode(&reqMap); err != nil || reqMap == nil {
-		return nil, nil, errGeminiResponsesBadBody
-	}
-	if prev := strings.TrimSpace(stringValueOf(reqMap["previous_response_id"])); prev != "" {
-		return nil, nil, errGeminiResponsesPreviousResponseID
-	}
-	names, _, err := apicompat.FlattenResponsesNamespaces(reqMap)
-	if err != nil {
-		return nil, nil, err
+		return nil, none, errGeminiResponsesBadBody
 	}
 	signatures := collectGeminiResponsesToolSignatures(reqMap["input"], accountFingerprint)
 
-	normalized, err := json.Marshal(reqMap)
-	if err != nil {
-		return nil, nil, errGeminiResponsesBadBody
-	}
 	var responsesReq apicompat.ResponsesRequest
-	if err := json.Unmarshal(normalized, &responsesReq); err != nil {
-		return nil, nil, errGeminiResponsesBadBody
+	if err := json.Unmarshal(adapted, &responsesReq); err != nil {
+		return nil, none, errGeminiResponsesBadBody
 	}
 	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(&responsesReq)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	anthropicReq.Stream = clientStream
 	// 转 Claude 时没给 max_output_tokens 会补默认 8192，到 Gemini 就成了 maxOutputTokens=8192
@@ -249,13 +256,17 @@ func prepareGeminiResponsesRequest(body []byte, accountFingerprint string, clien
 		anthropicReq.MaxTokens = 0
 	}
 	if err := applyGeminiResponsesToolSignatures(anthropicReq, signatures); err != nil {
-		return nil, nil, errGeminiResponsesBadBody
+		return nil, none, errGeminiResponsesBadBody
 	}
 	claudeBody, err := json.Marshal(anthropicReq)
 	if err != nil {
-		return nil, nil, fmt.Errorf("marshal responses compat request: %w", err)
+		return nil, none, fmt.Errorf("marshal responses compat request: %w", err)
 	}
-	return claudeBody, names, nil
+	return claudeBody, mapping, nil
+}
+
+func gjsonString(body []byte, path string) string {
+	return gjson.GetBytes(body, path).String()
 }
 
 // ForwardAsResponses serves OpenAI Responses clients (Codex and others) through
@@ -281,7 +292,7 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 	}
 
 	fingerprint := geminiResponsesAccountFingerprint(account)
-	claudeBody, names, err := prepareGeminiResponsesRequest(body, fingerprint, head.Stream)
+	claudeBody, toolMapping, err := prepareGeminiResponsesRequest(body, fingerprint, head.Stream)
 	if err != nil {
 		return nil, s.writeResponsesCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -289,7 +300,7 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 	client := &geminiOpenAICompatClient{
 		responses:    true,
 		originalBody: body,
-		namespaces:   names,
+		toolMapping:  toolMapping,
 		signToolCall: func(toolID, thoughtSignature string) string {
 			return encodeGeminiResponsesSignature(fingerprint, toolID, thoughtSignature)
 		},
