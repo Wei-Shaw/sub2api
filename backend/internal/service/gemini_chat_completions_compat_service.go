@@ -160,11 +160,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 	}
 	geminiReq = applyGeminiThinkingConfig(ensureGeminiFunctionCallThoughtSignatures(geminiReq), thinkingConfig)
 	// 已知要求显式开启「内置工具 + 函数调用」的号，搜索和函数同时出现时直接带上开关，省一次 400 重试。
-	mixedToolsEnabled := false
-	if geminiMixedToolInvocationsRequired(account) {
-		if enabled, changed := enableGeminiMixedToolInvocationsIfNeeded(geminiReq); changed {
-			geminiReq, mixedToolsEnabled = enabled, true
-		}
+	mixedToolsMode := geminiMixedToolsModeFor(account)
+	if adjusted, changed := applyGeminiMixedToolsMode(geminiReq, mixedToolsMode); changed {
+		geminiReq = adjusted
 	}
 
 	proxyURL := ""
@@ -280,15 +278,16 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 		// 上游要求显式开启「内置工具（googleSearch）+ 函数调用」：同号带上
 		// toolConfig.includeServerSideToolInvocations 重试一次，并记住这个号。Codex 每个请求都带
 		// web_search，客户端又不知道 Gemini 的这个开关，不处理就是 400。
-		if resp.StatusCode == http.StatusBadRequest && !mixedToolsEnabled {
+		if resp.StatusCode == http.StatusBadRequest && mixedToolsMode < geminiMixedToolsModeDropSearch {
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp = &http.Response{StatusCode: resp.StatusCode, Header: resp.Header.Clone(), Body: io.NopCloser(bytes.NewReader(respBody))}
 			if isGeminiMixedToolInvocationsRequiredError(respBody) {
-				if enabled, changed := enableGeminiMixedToolInvocationsIfNeeded(geminiReq); changed {
-					logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream requires includeServerSideToolInvocations for built-in tools with function calling, retrying", account.ID)
-					markGeminiMixedToolInvocationsRequired(account)
-					geminiReq, mixedToolsEnabled = enabled, true
+				if adjusted, changed := applyGeminiMixedToolsMode(geminiReq, mixedToolsMode+1); changed {
+					mixedToolsMode++
+					logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream rejects built-in tools with function calling, retrying with mixed-tools mode %d", account.ID, mixedToolsMode)
+					markGeminiMixedToolsMode(account, mixedToolsMode)
+					geminiReq = adjusted
 					buildReq, requestIDHeader = s.buildGeminiChatCompletionsUpstreamRequestFunc(
 						account,
 						mappedModel,
