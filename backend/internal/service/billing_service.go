@@ -529,39 +529,35 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 
-	// Gemini 4 Argon (Google AI pricing: $2 input / $10 output / $0.10 cached
-	// input per MTok, promotional through 2026-11-30; official rates double to
-	// $4/$20/$0.20 from 2026-12-01). One rate covers every prompt length.
+	// Gemini 4 Argon (Google AI pricing: $4 input / $20 output / $0.20 cached
+	// input per MTok; Priority is 1.8x). One rate covers every prompt length.
 	// Antigravity's -high/-low/-medium aliases are matched below so unavailable
 	// remote pricing never records token-bearing requests at $0.
-	s.fallbackPrices["gemini-4-argon"] = &ModelPricing{
-		InputPricePerToken:     2e-6,
-		OutputPricePerToken:    10e-6,
-		CacheReadPricePerToken: 0.1e-6,
-		SupportsCacheBreakdown: false,
-	}
-
-	// Gemini 4 Carbon: introductory Google AI rates through 2026-11-30.
-	// From 2026-12-01 the published $2/$10/$0.10 per MTok rates double
-	// to $4/$20/$0.20. Only implicit caching is supported (no storage fee).
-	s.fallbackPrices["gemini-4-carbon"] = &ModelPricing{
-		InputPricePerToken:             2e-6,
-		OutputPricePerToken:            10e-6,
-		CacheReadPricePerToken:         0.1e-6,
-		InputPricePerTokenPriority:     3.6e-6,
-		OutputPricePerTokenPriority:    18e-6,
-		CacheReadPricePerTokenPriority: 0.18e-6,
-		SupportsCacheBreakdown:         false,
-	}
-
-	// Gemini 4 Argon Cyber Permissive (Vertex AI pricing: $4 input / $20 output /
-	// $0.20 cached input per MTok). The Gemini 4 Argon promotion does not apply.
-	s.fallbackPrices["gemini-4-argon-cyber-permissive"] = &ModelPricing{
+	s.fallbackPrices["gemini-4-argon"] = pricingWithPriorityMultiplier(&ModelPricing{
 		InputPricePerToken:     4e-6,
 		OutputPricePerToken:    20e-6,
 		CacheReadPricePerToken: 0.2e-6,
 		SupportsCacheBreakdown: false,
-	}
+	}, 1.8)
+
+	// Gemini 4 Carbon (Google AI pricing: $4 input / $20 output / $0.20 cached
+	// input per MTok; Priority is 1.8x). One rate covers every prompt length.
+	// Only implicit caching is supported (no storage fee).
+	s.fallbackPrices["gemini-4-carbon"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     4e-6,
+		OutputPricePerToken:    20e-6,
+		CacheReadPricePerToken: 0.2e-6,
+		SupportsCacheBreakdown: false,
+	}, 1.8)
+
+	// Gemini 4 Argon Cyber Permissive (Vertex AI pricing: $4 input / $20 output /
+	// $0.20 cached input per MTok; Priority is 1.8x).
+	s.fallbackPrices["gemini-4-argon-cyber-permissive"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     4e-6,
+		OutputPricePerToken:    20e-6,
+		CacheReadPricePerToken: 0.2e-6,
+		SupportsCacheBreakdown: false,
+	}, 1.8)
 
 	// Gemini 4 Hydrogen (Google AI pricing: $1.50 input / $7.50 output /
 	// $0.075 cached input per MTok; Priority is 1.8x). One rate covers every
@@ -1240,7 +1236,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if normalizeGeminiThinkingTierAlias(lastSegment(strings.TrimSpace(modelLower))) == "gemini-4-carbon" {
 		return s.fallbackPrices["gemini-4-carbon"]
 	}
-	// Cyber 变体不享受 Gemini 4 Argon 的优惠价，必须先于 "gemini-4-argon" 判。
+	// Cyber 变体按独立条目匹配，须先于 "gemini-4-argon" 判断。
 	if strings.Contains(modelLower, "gemini-4-argon-cyber") {
 		return s.fallbackPrices["gemini-4-argon-cyber-permissive"]
 	}
