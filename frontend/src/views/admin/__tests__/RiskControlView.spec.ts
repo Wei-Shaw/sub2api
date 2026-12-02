@@ -91,6 +91,8 @@ const baseConfig = (): ContentModerationConfig => ({
   api_key_statuses: [],
   timeout_ms: 3000,
   sample_rate: 100,
+  excluded_account_ids: [],
+  excluded_accounts: [],
   all_groups: true,
   group_ids: [],
   record_non_hits: false,

@@ -1854,18 +1854,7 @@ function applyConfig(config: ContentModerationConfig) {
   configForm.sample_rate = config.sample_rate ?? 100
   configForm.all_groups = config.all_groups
   configForm.group_ids = Array.isArray(config.group_ids) ? [...config.group_ids] : []
-  if (Array.isArray(config.excluded_accounts) && config.excluded_accounts.length > 0) {
-    configForm.excluded_accounts = config.excluded_accounts.map((item) => ({ ...item }))
-  } else if (Array.isArray(config.excluded_account_ids) && config.excluded_account_ids.length > 0) {
-    configForm.excluded_accounts = config.excluded_account_ids.map((id) => ({
-      id,
-      name: `#${id}`,
-      platform: '',
-      type: '',
-    }))
-  } else {
-    configForm.excluded_accounts = []
-  }
+  configForm.excluded_accounts = config.excluded_accounts.map((item) => ({ ...item }))
   configForm.record_non_hits = config.record_non_hits
   configForm.worker_count = config.worker_count || 4
   configForm.queue_size = config.queue_size || 32768

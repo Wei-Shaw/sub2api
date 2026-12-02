@@ -108,21 +108,20 @@ func TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects(t *t
 	require.Empty(t, hashCache.checked, "排除账户不得查询 Redis 违规哈希")
 	require.Empty(t, repo.logs)
 
-	// 事后 image_safety 与 cyber_policy 对排除账户同样最优先忽略。
+	// 事后 image_safety 与 cyber_policy 是上游给出的判定，排除账户不豁免：仍需留证与计数。
 	svc.RecordImageSafetyEvent(context.Background(), ImageSafetyRecordInput{
-		AccountID:      101,
 		UserID:         88,
 		Model:          "gpt-image-1",
 		Prompt:         "unsafe image",
 		UpstreamStatus: 400,
 	})
 	svc.RecordCyberPolicyEvent(context.Background(), CyberPolicyRecordInput{
-		AccountID:       202,
 		UserID:          88,
 		Model:           "gpt-5.4",
 		UpstreamMessage: "cyber policy violation",
 	})
-	require.Empty(t, repo.logs)
+	require.Len(t, repo.logs, 2, "排除账户不得豁免上游安全事件留证")
+	repo.logs = nil
 
 	// 2. 非排除账户 303：正常执行拦截。
 	hashCache.hasResult = false
@@ -362,6 +361,20 @@ func TestContentModeration_ExternalImageURLNotCachedInCleanCache(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, dInline2.Allowed)
 	require.Equal(t, int32(3), upstreamCalls.Load(), "内联 Base64 图片应继续命中 Clean Cache")
+
+	// 3. 超过上限的多张内联图片每次只随机抽检一张：放行结论不得缓存，后续请求必须重新抽检。
+	multiBody := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"multi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,BBBB"}}]}]}`)
+	for i := range 2 {
+		dMulti, checkErr := svc.Check(context.Background(), ContentModerationCheckInput{
+			UserID:   1,
+			Protocol: ContentModerationProtocolOpenAIChat,
+			Model:    "gpt-5.4",
+			Body:     multiBody,
+		})
+		require.NoError(t, checkErr)
+		require.True(t, dMulti.Allowed)
+		require.Equal(t, int32(4+i), upstreamCalls.Load(), "抽检的多图输入不得命中 Clean Cache")
+	}
 }
 
 func TestContentModeration_ConfigChangeInvalidatesCleanCacheEvalDigest(t *testing.T) {

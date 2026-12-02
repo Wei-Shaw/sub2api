@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -13,11 +14,21 @@ import (
 const (
 	defaultModerationAccountSearchLimit = 20
 	maxModerationAccountSearchLimit     = 50
+	maxModerationAccountSearchRunes     = 100
 )
 
 func escapeModerationLikePattern(raw string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return replacer.Replace(raw)
+}
+
+// truncateModerationAccountSearch 清洗非法 UTF-8 并按字符截断，避免 PG 拒绝截断出的半个多字节字符。
+func truncateModerationAccountSearch(raw string) string {
+	search := strings.TrimSpace(strings.ToValidUTF8(raw, ""))
+	if utf8.RuneCountInString(search) > maxModerationAccountSearchRunes {
+		search = strings.TrimSpace(string([]rune(search)[:maxModerationAccountSearchRunes]))
+	}
+	return search
 }
 
 func (r *contentModerationRepository) SearchModerationAccounts(
@@ -54,10 +65,7 @@ func (r *contentModerationRepository) SearchModerationAccounts(
 		))
 	}
 
-	search := strings.TrimSpace(filter.Search)
-	if len(search) > 100 {
-		search = search[:100]
-	}
+	search := truncateModerationAccountSearch(filter.Search)
 	if search != "" {
 		idCandidate := strings.TrimSpace(strings.TrimPrefix(search, "#"))
 		if parsedID, err := strconv.ParseInt(idCandidate, 10, 64); err == nil && parsedID > 0 {

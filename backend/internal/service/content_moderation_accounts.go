@@ -24,12 +24,6 @@ type ContentModerationAccountSearchFilter struct {
 	Limit     int
 }
 
-// ContentModerationAccountDirectory 为可选仓储能力接口，避免侵入既有单测桩实现。
-type ContentModerationAccountDirectory interface {
-	SearchModerationAccounts(ctx context.Context, filter ContentModerationAccountSearchFilter) ([]ContentModerationExcludedAccount, error)
-	ListModerationAccountsByIDs(ctx context.Context, ids []int64) ([]ContentModerationExcludedAccount, error)
-}
-
 func normalizeExcludedAccountIDs(ids []int64) []int64 {
 	if len(ids) == 0 {
 		return []int64{}
@@ -64,11 +58,7 @@ func (s *ContentModerationService) SearchAccounts(
 	if !filter.AllGroups && len(filter.GroupIDs) == 0 {
 		return []ContentModerationExcludedAccount{}, nil
 	}
-	dir, ok := s.repo.(ContentModerationAccountDirectory)
-	if !ok {
-		return []ContentModerationExcludedAccount{}, nil
-	}
-	items, err := dir.SearchModerationAccounts(ctx, filter)
+	items, err := s.repo.SearchModerationAccounts(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -81,20 +71,14 @@ func (s *ContentModerationService) SearchAccounts(
 func (s *ContentModerationService) resolveExcludedAccountsView(
 	ctx context.Context,
 	ids []int64,
-) []ContentModerationExcludedAccount {
+) ([]ContentModerationExcludedAccount, error) {
 	normalized := normalizeExcludedAccountIDs(ids)
 	if len(normalized) == 0 {
-		return []ContentModerationExcludedAccount{}
+		return []ContentModerationExcludedAccount{}, nil
 	}
-
-	var fetched []ContentModerationExcludedAccount
-	if s != nil && s.repo != nil {
-		if dir, ok := s.repo.(ContentModerationAccountDirectory); ok {
-			items, err := dir.ListModerationAccountsByIDs(ctx, normalized)
-			if err == nil {
-				fetched = items
-			}
-		}
+	fetched, err := s.repo.ListModerationAccountsByIDs(ctx, normalized)
+	if err != nil {
+		return nil, fmt.Errorf("resolve excluded moderation accounts: %w", err)
 	}
 
 	byID := make(map[int64]ContentModerationExcludedAccount, len(fetched))
@@ -108,13 +92,13 @@ func (s *ContentModerationService) resolveExcludedAccountsView(
 			out = append(out, item)
 			continue
 		}
-		// 即使账户已被删除或测试桩未挂载目录查询，也保留回退项确保管理员可在界面看到并移除。
+		// 账户已被删除时保留 #ID 回退项，确保管理员可在界面看到并移除。
 		out = append(out, ContentModerationExcludedAccount{
 			ID:   id,
 			Name: fmt.Sprintf("#%d", id),
 		})
 	}
-	return out
+	return out, nil
 }
 
 type accountModerationHookContextKey struct{}

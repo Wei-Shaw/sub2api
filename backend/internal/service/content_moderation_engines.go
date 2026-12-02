@@ -158,8 +158,11 @@ func (s *ContentModerationService) updateEngineProfile(ctx context.Context, cfg 
 	return nil
 }
 
-func (s *ContentModerationService) engineConfigViewWithContext(ctx context.Context, cfg *ContentModerationConfig) *ContentModerationConfigView {
-	excludedAccounts := s.resolveExcludedAccountsView(ctx, cfg.ExcludedAccountIDs)
+func (s *ContentModerationService) engineConfigViewWithContext(ctx context.Context, cfg *ContentModerationConfig) (*ContentModerationConfigView, error) {
+	excludedAccounts, err := s.resolveExcludedAccountsView(ctx, cfg.ExcludedAccountIDs)
+	if err != nil {
+		return nil, err
+	}
 	view := s.configView(cfg.effectiveEngine(cfg.Engine))
 	view.ExcludedAccounts = excludedAccounts
 	view.EngineConfigs = map[string]*ContentModerationConfigView{}
@@ -168,7 +171,7 @@ func (s *ContentModerationService) engineConfigViewWithContext(ctx context.Conte
 		subView.ExcludedAccounts = excludedAccounts
 		view.EngineConfigs[engine] = subView
 	}
-	return view
+	return view, nil
 }
 
 func scopedModerationKeyHash(key string, engine ...string) string {
