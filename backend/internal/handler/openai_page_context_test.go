@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -89,9 +90,6 @@ func TestNormalizeCodexTerminalInfoBoundaries(t *testing.T) {
 		{"boolean output", "output", false},
 		{"numeric output", "output", 42},
 		{"object output", "output", map[string]any{"text": "context"}},
-		{"name prefix", "name", "terminal_info_extra"},
-		{"name case", "name", "Terminal_info"},
-		{"unknown context", "name", "arbitrary_context"},
 		{"other type", "type", "custom_tool_call_output"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -126,7 +124,7 @@ func TestNormalizeCodexTerminalInfoPreservesUnrelatedResults(t *testing.T) {
 	body := pageContextRequest(t,
 		pageContextItem("terminal_info", "retest context"),
 		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "terminal_info", "call_id": "call_real", "output": "real result"},
-		pageContextItem("read_file", "unrelated result"))
+		map[string]any{"type": "function_call_output", "name": "read_file", "output": "unrelated result"})
 	got, changed := normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
 	require.Equal(t, "message", gjson.GetBytes(got, "input.0.type").String())
@@ -139,6 +137,103 @@ func TestNormalizeCodexTerminalInfoPreservesUnrelatedResults(t *testing.T) {
 	require.False(t, h.validateFunctionCallOutputRequest(c, got, zap.NewNop()))
 	require.Equal(t, 400, w.Code)
 	require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+}
+
+func TestNormalizeCodexAgentContextUnknownNames(t *testing.T) {
+	const browserTabs = `{"tabs":[{"title":"Example","url":"https://example.com"}]}`
+	longName := strings.Repeat("a", 129)
+	body := pageContextRequest(t,
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "output": browserTabs},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "some_new_context", "output": "new context"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "terminal_info_extra", "output": "suffix name"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "Terminal_info", "output": "case name"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "bad>name</x", "output": "unsafe name"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "output": "missing name"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": longName, "output": ""},
+		map[string]any{"role": "user", "content": "hello"},
+	)
+	h := &OpenAIGatewayHandler{}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
+	require.Equal(t, 400, w.Code)
+	require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+
+	got, changed := normalizeCodexUntrustedContext(body)
+	require.True(t, changed)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	require.True(t, h.validateFunctionCallOutputRequest(c, got, zap.NewNop()))
+	require.False(t, c.Writer.Written())
+	for i, want := range []struct{ tag, output string }{
+		{"browser_tabs", browserTabs},
+		{"some_new_context", "new context"},
+		{"terminal_info_extra", "suffix name"},
+		{"Terminal_info", "case name"},
+		{"agent_context", "unsafe name"},
+		{"agent_context", "missing name"},
+		{"agent_context", ""},
+	} {
+		item := gjson.GetBytes(got, "input").Array()[i]
+		require.Equal(t, "message", item.Get("type").String())
+		require.Equal(t, "user", item.Get("role").String())
+		require.Equal(t, "<external_"+want.tag+">"+want.output+"</external_"+want.tag+">", item.Get("content.0.text").String())
+		require.False(t, item.Get("call_id").Exists())
+		require.False(t, item.Get("id").Exists())
+	}
+	require.Equal(t, "hello", gjson.GetBytes(got, "input.7.content").String())
+	again, changed := normalizeCodexUntrustedContext(got)
+	require.False(t, changed)
+	require.Equal(t, got, again)
+}
+
+func TestNormalizeCodexAgentContextEscapedAndBlankCallID(t *testing.T) {
+	for _, body := range []string{
+		`{"input":[{"type":"function_call_output","namespace":"\u0061gent","name":"browser_tabs","output":"tabs"}]}`,
+		`{"input":[{"type":"function_call_output","namespace":"agent","name":"browser_tabs","call_id":"  ","output":"tabs"}]}`,
+	} {
+		got, changed := normalizeCodexUntrustedContext([]byte(body))
+		require.True(t, changed)
+		require.Equal(t, "<external_browser_tabs>tabs</external_browser_tabs>", gjson.GetBytes(got, "input.0.content.0.text").String())
+	}
+}
+
+func TestNormalizeCodexAgentContextKeepsToolOutputsRejected(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		item map[string]any
+	}{
+		{"no namespace", map[string]any{"type": "function_call_output", "name": "read_file", "output": "file body"}},
+		{"other namespace", map[string]any{"type": "function_call_output", "namespace": "codex_app", "name": "read_file", "output": "file body"}},
+		{"non-string output", map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "output": []any{map[string]any{"url": "https://example.com"}}}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			body := pageContextRequest(t, testCase.item)
+			got, changed := normalizeCodexUntrustedContext(body)
+			require.False(t, changed)
+			require.Equal(t, body, got)
+			h := &OpenAIGatewayHandler{}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
+			require.Equal(t, 400, w.Code)
+			require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+		})
+	}
+}
+
+func TestNormalizeCodexAgentContextLeavesCallIDItems(t *testing.T) {
+	body := []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"agent","name":"browser_tabs","call_id":"call_real","output":"tabs"}]}`)
+	got, changed := normalizeCodexUntrustedContext(body)
+	require.False(t, changed)
+	require.Equal(t, body, got)
+	// Items with a call_id keep the original validation path.
+	h := &OpenAIGatewayHandler{}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
+	require.Equal(t, 400, w.Code)
+	require.Contains(t, w.Body.String(), "item_reference")
 }
 
 func TestNormalizeCodexAdditionalUntrustedContext(t *testing.T) {
@@ -209,7 +304,7 @@ func TestNormalizeCodexAdditionalUntrustedContextPreservesRealAndMalformedOutput
 	}
 	// Recognized external context cannot make an unrelated tool result valid.
 	body := pageContextRequest(t, pageContextItem("browser_info", "tab"),
-		pageContextItem("read_file", "result"))
+		map[string]any{"type": "function_call_output", "name": "read_file", "output": "result"})
 	got, changed := normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
 	h := &OpenAIGatewayHandler{}
@@ -304,7 +399,7 @@ func TestNormalizeCodexPageContextPreservesHistoryAndToolValidation(t *testing.T
 		require.JSONEq(t, gjson.GetBytes(body, index).Raw, gjson.GetBytes(got, index).Raw)
 	}
 
-	badTool := pageContextItem("read_file", "result")
+	badTool := map[string]any{"type": "function_call_output", "name": "read_file", "output": "result"}
 	body = pageContextRequest(t, pageContextItem("codex_apps_open_page", `{"page_id":null}`), badTool)
 	got, changed = normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
@@ -346,7 +441,6 @@ func TestNormalizeCodexPageContextRejectsUnrelatedOrMalformedItems(t *testing.T)
 		{"null call id", "call_id", nil},
 		{"other namespace", "namespace", "codex_app"},
 		{"missing namespace", "namespace", ""},
-		{"other tool", "name", "read_file"},
 		{"other type", "type", "custom_tool_call_output"},
 		{"not JSON", "output", "some text"},
 		{"not snapshot", "output", `{"other":null}`},
@@ -407,8 +501,6 @@ func TestNormalizeCodexBrowserTabsBoundaries(t *testing.T) {
 	}{
 		{"real call id", "call_id", "call_real"},
 		{"other namespace", "namespace", "browser"},
-		{"name prefix", "name", "browser_tabs_extra"},
-		{"name case", "name", "Browser_tabs"},
 		{"empty output", "output", ""},
 		{"blank output", "output", " \n\t"},
 		{"object output", "output", map[string]any{"tabs": 2}},
@@ -420,6 +512,17 @@ func TestNormalizeCodexBrowserTabsBoundaries(t *testing.T) {
 			got, changed := normalizeCodexUntrustedContext(body)
 			require.False(t, changed)
 			require.Equal(t, body, got)
+		})
+	}
+}
+
+func TestNormalizeCodexBrowserTabsNameVariantsUseOwnTag(t *testing.T) {
+	for _, name := range []string{"browser_tabs_extra", "Browser_tabs"} {
+		t.Run(name, func(t *testing.T) {
+			body := pageContextRequest(t, pageContextItem(name, "Tab 1: https://example.com/"))
+			got, changed := normalizeCodexUntrustedContext(body)
+			require.True(t, changed)
+			require.Equal(t, "<external_"+name+">Tab 1: https://example.com/</external_"+name+">", gjson.GetBytes(got, "input.0.content.0.text").String())
 		})
 	}
 }
