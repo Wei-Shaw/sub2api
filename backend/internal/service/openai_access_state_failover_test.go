@@ -40,6 +40,46 @@ func (r *openAIAuthPolicyAccountRepo) SetError(context.Context, int64, string) e
 	return nil
 }
 
+func TestOpenAIAPIKeyCreditBalanceExhaustedStopsScheduling(t *testing.T) {
+	const exhausted = `{"error":{"code":"credit_balance_exhausted","message":"You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.","param":null,"type":"insufficient_quota"}}`
+	for _, tt := range []struct {
+		name        string
+		credentials map[string]any
+		body        string
+		wantBlocked bool
+	}{
+		{name: "ordinary account", body: exhausted, wantBlocked: true},
+		{name: "pool mode", credentials: map[string]any{"pool_mode": true}, body: exhausted, wantBlocked: true},
+		{
+			name: "custom error codes exclude 429",
+			credentials: map[string]any{
+				"custom_error_codes_enabled": true,
+				"custom_error_codes":         []any{float64(http.StatusUnauthorized)},
+			},
+			body:        exhausted,
+			wantBlocked: true,
+		},
+		{name: "pool mode rate limit", credentials: map[string]any{"pool_mode": true}, body: `{"error":{"code":"rate_limit_exceeded"}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &openAIAuthPolicyAccountRepo{}
+			rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			gateway := &OpenAIGatewayService{rateLimitService: rateLimits}
+			rateLimits.SetAccountRuntimeBlocker(gateway)
+			account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: tt.credentials}
+			shouldDisable := gateway.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, nil, []byte(tt.body), "gpt-5")
+			require.Equal(t, tt.wantBlocked, shouldDisable)
+			require.Equal(t, tt.wantBlocked, gateway.isOpenAIAccountRuntimeBlocked(account))
+			if tt.wantBlocked {
+				require.Equal(t, 1, repo.setErrorCalls)
+			} else {
+				require.Zero(t, repo.setErrorCalls)
+			}
+			require.Zero(t, repo.tempCalls)
+		})
+	}
+}
+
 type openAIAuthPolicy403Counter struct {
 	counts []int64
 }
