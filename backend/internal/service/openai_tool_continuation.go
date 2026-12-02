@@ -156,6 +156,16 @@ func AnalyzeToolContinuationSignals(reqBody map[string]any) ToolContinuationSign
 
 // ValidateFunctionCallOutputContextBytes 基于 raw JSON 校验工具输出续链，避免 handler 预校验阶段全量解码大 input。
 func ValidateFunctionCallOutputContextBytes(body []byte) FunctionCallOutputValidation {
+	return validateFunctionCallOutputContextBytes(body, false)
+}
+
+// ValidateHTTPFunctionCallOutputContext also recognizes browser state retained in
+// Codex Desktop's compacted history. This preflight only inspects the input.
+func ValidateHTTPFunctionCallOutputContext(body []byte) FunctionCallOutputValidation {
+	return validateFunctionCallOutputContextBytes(body, true)
+}
+
+func validateFunctionCallOutputContextBytes(body []byte, allowCompactedBrowserTabs bool) FunctionCallOutputValidation {
 	result := FunctionCallOutputValidation{}
 	if len(body) == 0 {
 		return result
@@ -166,6 +176,7 @@ func ValidateFunctionCallOutputContextBytes(body []byte) FunctionCallOutputValid
 		return result
 	}
 
+	var pendingBrowserTabs bool
 	var callIDs map[string]struct{}
 	var referenceIDs map[string]struct{}
 	input.ForEach(func(_, item gjson.Result) bool {
@@ -174,9 +185,22 @@ func ValidateFunctionCallOutputContextBytes(body []byte) FunctionCallOutputValid
 		}
 		itemType := item.Get("type").String()
 		switch {
+		case pendingBrowserTabs && itemType == "compaction":
+			content := item.Get("encrypted_content")
+			if content.Type == gjson.String && strings.TrimSpace(content.Str) != "" {
+				pendingBrowserTabs = false
+			}
 		case isCodexToolCallOutputItemType(itemType):
+			callIDField := item.Get("call_id")
+			if allowCompactedBrowserTabs && !callIDField.Exists() && itemType == "function_call_output" &&
+				item.Get("namespace").Str == "agent" && item.Get("name").Str == "browser_tabs" &&
+				strings.HasPrefix(item.Get("id").Str, "fco_") && item.Get("output").Exists() {
+				// Only a later compaction item makes this a retained history item.
+				pendingBrowserTabs = true
+				return true
+			}
 			result.HasFunctionCallOutput = true
-			callID := strings.TrimSpace(item.Get("call_id").String())
+			callID := strings.TrimSpace(callIDField.String())
 			if callID == "" {
 				result.HasFunctionCallOutputMissingCallID = true
 				return true
@@ -201,6 +225,10 @@ func ValidateFunctionCallOutputContextBytes(body []byte) FunctionCallOutputValid
 		}
 		return !result.HasFunctionCallOutput || !result.HasToolCallContext
 	})
+	if pendingBrowserTabs {
+		result.HasFunctionCallOutput = true
+		result.HasFunctionCallOutputMissingCallID = true
+	}
 	if !result.HasFunctionCallOutput || result.HasToolCallContext || len(callIDs) == 0 || len(referenceIDs) == 0 {
 		return result
 	}

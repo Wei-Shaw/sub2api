@@ -1730,7 +1730,7 @@ func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context,
 		return true
 	}
 
-	validation := service.ValidateFunctionCallOutputContextBytes(body)
+	validation := service.ValidateHTTPFunctionCallOutputContext(body)
 	if !validation.HasFunctionCallOutput {
 		return true
 	}
