@@ -177,7 +177,9 @@ func TestFilterCodexModelIDsForGroupUsesDisplayPolicy(t *testing.T) {
 	group := &Group{
 		Platform:         PlatformOpenAI,
 		ModelsListConfig: GroupModelsListConfig{Enabled: true, Models: []string{"display-model"}},
-		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{"request-model"}},
+		// The request allowlist still bounds discovery, but allowing a model
+		// to be requested does not force it into a narrower display list.
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"display-model", "request-model"}},
 	}
 	got := FilterCodexModelIDsForGroup([]string{"display-model", "request-model"}, group)
 	require.Equal(t, []string{"display-model"}, got)
