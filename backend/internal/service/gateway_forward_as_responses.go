@@ -44,6 +44,11 @@ func (s *GatewayService) ForwardAsResponses(
 	if normalized {
 		body = normalizedBody
 	}
+	if itemTypesBody, itemTypesChanged, itemTypesErr := normalizeOpenAIResponsesInputItemTypes(body); itemTypesErr != nil {
+		return nil, itemTypesErr
+	} else if itemTypesChanged {
+		body = itemTypesBody
+	}
 
 	// 1. Lower Codex client-side tools to function tools understood by Anthropic.
 	adaptedBody, clientToolMapping, err := adaptResponsesClientToolsForAnthropic(body)
