@@ -734,7 +734,7 @@ func TestDefaultPricingIncludesGemini36FlashRates(t *testing.T) {
 }
 
 func TestPricingService_Gemini4ArgonThinkingTiersUseBasePricing(t *testing.T) {
-	basePricing := &LiteLLMModelPricing{InputCostPerToken: 2e-6, OutputCostPerToken: 10e-6, CacheReadInputTokenCost: 0.1e-6}
+	basePricing := &LiteLLMModelPricing{InputCostPerToken: 4e-6, OutputCostPerToken: 20e-6, CacheReadInputTokenCost: 0.2e-6}
 	cyberPricing := &LiteLLMModelPricing{InputCostPerToken: 4e-6, OutputCostPerToken: 20e-6, CacheReadInputTokenCost: 0.2e-6}
 	svc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
 		"gemini-4-argon":                  basePricing,
@@ -764,11 +764,11 @@ func TestBillingService_Gemini4ArgonFallbacksAreBillable(t *testing.T) {
 		model               string
 		input, output, read float64
 	}{
-		{"gemini-4-argon", 2, 10, 0.1},
-		{"gemini-4-argon-high", 2, 10, 0.1},
-		{"gemini-4-argon-low", 2, 10, 0.1},
-		{"gemini-4-argon-medium", 2, 10, 0.1},
-		{"models/gemini-4-argon", 2, 10, 0.1},
+		{"gemini-4-argon", 4, 20, 0.2},
+		{"gemini-4-argon-high", 4, 20, 0.2},
+		{"gemini-4-argon-low", 4, 20, 0.2},
+		{"gemini-4-argon-medium", 4, 20, 0.2},
+		{"models/gemini-4-argon", 4, 20, 0.2},
 		{"gemini-4-argon-cyber-permissive", 4, 20, 0.2},
 		{"gemini-4-argon-cyber", 4, 20, 0.2},
 		{"publishers/google/models/gemini-4-argon-cyber-permissive", 4, 20, 0.2},
@@ -780,6 +780,9 @@ func TestBillingService_Gemini4ArgonFallbacksAreBillable(t *testing.T) {
 			require.InDelta(t, tc.output, cost.OutputCost, 1e-12)
 			require.InDelta(t, tc.read, cost.CacheReadCost, 1e-12)
 			require.InDelta(t, tc.input+tc.output+tc.read, cost.TotalCost, 1e-12)
+			priority, err := svc.CalculateCostWithServiceTier(tc.model, tokens, 1, "priority")
+			require.NoError(t, err)
+			require.InDelta(t, (tc.input+tc.output+tc.read)*1.8, priority.TotalCost, 1e-12)
 		})
 	}
 }
@@ -798,8 +801,8 @@ func TestDefaultPricingIncludesGemini4ArgonRates(t *testing.T) {
 		provider            string
 		input, output, read float64
 	}{
-		{"gemini-4-argon", "gemini", 2e-6, 10e-6, 0.1e-6},
-		{"gemini-4-argon-high", "gemini", 2e-6, 10e-6, 0.1e-6},
+		{"gemini-4-argon", "gemini", 4e-6, 20e-6, 0.2e-6},
+		{"gemini-4-argon-high", "gemini", 4e-6, 20e-6, 0.2e-6},
 		{"gemini-4-argon-cyber-permissive", "vertex_ai-language-models", 4e-6, 20e-6, 0.2e-6},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
