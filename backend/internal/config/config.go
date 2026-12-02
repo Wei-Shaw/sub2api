@@ -1348,10 +1348,13 @@ func (c *UserMessageQueueConfig) GetEffectiveMode() string {
 const DefaultOpenAIWSClientFirstMessageTimeoutSeconds = 30
 
 // DefaultOpenAIWSTurnSlotWaitTimeoutSeconds bounds how long an ingress turn may
-// wait for user or bound-account concurrency slots to free up. It is kept
-// well below the HTTP sticky wait because a WebSocket turn holds a client that is
-// already waiting on a reply; a long wait reads as a hang rather than as queuing.
-const DefaultOpenAIWSTurnSlotWaitTimeoutSeconds = 30
+// wait for user or bound-account concurrency slots to free up. Codex retries
+// WebSocket connections up to 5 times before falling back to HTTP (and its
+// stream_idle_timeout_ms defaults to 5 minutes), so a 60s wait window lets
+// clients absorb up to ~5 minutes of transient concurrency saturation without
+// dropping back to HTTP. Deployments behind a reverse proxy should keep proxy
+// read/idle timeouts above this value.
+const DefaultOpenAIWSTurnSlotWaitTimeoutSeconds = 60
 
 // GatewayOpenAIWSConfig OpenAI Responses WebSocket 配置。
 // 注意：默认全局开启；如需回滚可使用 force_http 或关闭 enabled。

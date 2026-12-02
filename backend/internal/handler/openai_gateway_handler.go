@@ -3649,12 +3649,49 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
 				}
-				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
-				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
-				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
+				if turn > 1 {
+					// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
+					releaseTurnSlots()
+					// 非首轮 turn 需要重新抢占 user + account 两个并发槽，避免长连接空闲占槽。
+					// 通过双槽协调器有上限地排队等待：
+					// - 任何阻塞等待期间都不持有另一个槽，避免用户槽堵账号槽或账号槽堵用户槽；
+					// - 避免个人或账号短暂满并发时直接 1013 断开连接，迫使客户端回退 HTTP 重发大上下文。
+					userReleaseFunc, accountReleaseFunc, failedSlot, err := h.acquireOpenAIWSTurnSlots(
+						ctx, reqLog, turn,
+						subject.UserID, subject.Concurrency, apiKey.ID,
+						account.ID, accountMaxConcurrency, accountMaxWaiting,
+						wsTurnWaitTimeout, accountWaitTimeout,
+					)
+					if err != nil {
+						if failedSlot == openAIWSTurnSlotKindUser {
+							if openAIWSSlotErrorIsBusy(ctx, err) {
+								reqLog.Warn("openai.websocket_turn_user_slot_unavailable",
+									zap.Int("turn", turn),
+									zap.Int64("user_id", subject.UserID),
+									zap.Int("user_max_concurrency", subject.Concurrency),
+									zap.Error(err),
+								)
+								return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "too many concurrent requests, please retry later", err)
+							}
+							return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire user concurrency slot", err)
+						}
+						if openAIWSSlotErrorIsBusy(ctx, err) {
+							return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", err)
+						}
+						return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire account concurrency slot", err)
+					}
+					currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
+					currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
+				}
+				// 长连接跨峰谷/倍率刷新防护：放在拿到本轮并发槽之后，按实际放行时刻
+				// 重装门、复核当前账号并冻结定价，避免等槽期间跨峰谷切换仍沿用排队前的
+				// 过期定价；越线即释放本轮槽位并要求客户端重连重选。
 				turnBillingCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
 				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
+					if turn > 1 {
+						releaseTurnSlots()
+					}
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
 						zap.Int("turn", turn),
 						zap.Int64("account_id", account.ID),
@@ -3665,39 +3702,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if turn == 1 {
 					return nil
 				}
-				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
-				releaseTurnSlots()
-				// 非首轮 turn 需要重新抢占 user + account 两个并发槽，避免长连接空闲占槽。
-				// 通过双槽协调器有上限地排队等待：
-				// - 任何阻塞等待期间都不持有另一个槽，避免用户槽堵账号槽或账号槽堵用户槽；
-				// - 避免个人或账号短暂满并发时直接 1013 断开连接，迫使客户端回退 HTTP 重发大上下文。
-				userReleaseFunc, accountReleaseFunc, failedSlot, err := h.acquireOpenAIWSTurnSlots(
-					ctx, reqLog, turn,
-					subject.UserID, subject.Concurrency, apiKey.ID,
-					account.ID, accountMaxConcurrency, accountMaxWaiting,
-					wsTurnWaitTimeout, accountWaitTimeout,
-				)
-				if err != nil {
-					if failedSlot == openAIWSTurnSlotKindUser {
-						if openAIWSSlotErrorIsBusy(ctx, err) {
-							reqLog.Warn("openai.websocket_turn_user_slot_unavailable",
-								zap.Int("turn", turn),
-								zap.Int64("user_id", subject.UserID),
-								zap.Int("user_max_concurrency", subject.Concurrency),
-								zap.Error(err),
-							)
-							return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "too many concurrent requests, please retry later", err)
-						}
-						return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire user concurrency slot", err)
-					}
-					if openAIWSSlotErrorIsBusy(ctx, err) {
-						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", err)
-					}
-					return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire account concurrency slot", err)
+				if err := checkSimpleModeTurnBilling(); err != nil {
+					releaseTurnSlots()
+					return err
 				}
-				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
-				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-				return checkSimpleModeTurnBilling()
+				return nil
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				turnStart := getTurnStart(turn)
