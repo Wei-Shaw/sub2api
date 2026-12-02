@@ -2627,6 +2627,14 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 	return s.getOpenAIWSProtocolResolver().Resolve(account).Transport == requiredTransport
 }
 
+// ScheduleFirstTokenMs returns the latency sample used for account selection.
+func (r *OpenAIForwardResult) ScheduleFirstTokenMs() *int {
+	if r.OpenAIWSMode {
+		return r.wsScheduleFirstTokenMs
+	}
+	return r.FirstTokenMs
+}
+
 func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Account, model string, success bool, firstTokenMs *int, observedErr ...error) bool {
 	if account == nil {
 		return false

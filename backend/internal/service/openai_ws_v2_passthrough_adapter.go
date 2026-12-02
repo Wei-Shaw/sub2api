@@ -1251,6 +1251,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					ResponseHeaders:               cloneHeader(handshakeHeaders),
 					Duration:                      turn.Duration,
 					FirstTokenMs:                  turn.FirstTokenMs,
+					wsScheduleFirstTokenMs:        turn.NonTerminalFirstTokenMs,
 				}
 				logOpenAIWSV2Passthrough(
 					"relay_turn_completed account_id=%d turn=%d request_id=%s terminal_event=%s turn_requested_model=%s turn_upstream_model=%s duration_ms=%d first_token_ms=%d input_tokens=%d output_tokens=%d cache_read_tokens=%d",
@@ -1393,6 +1394,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		ResponseHeaders:               cloneHeader(handshakeHeaders),
 		Duration:                      relayResult.Duration,
 		FirstTokenMs:                  relayResult.FirstTokenMs,
+		wsScheduleFirstTokenMs:        relayResult.NonTerminalFirstTokenMs,
 	}
 
 	turnCount := int(completedTurns.Load())
@@ -1601,7 +1603,8 @@ func relayErrorText(err error) string {
 // codex.* frames are WebSocket-only out-of-band events, not model output.
 func openAIWSFirstTokenEventFunc(mode string) func(eventType string, message []byte) bool {
 	return func(eventType string, message []byte) bool {
-		if strings.HasPrefix(strings.TrimSpace(eventType), "codex.") {
+		eventType = strings.TrimSpace(eventType)
+		if eventType == "" || strings.HasPrefix(eventType, "codex.") {
 			return false
 		}
 		return openAIStreamDataStartsTTFT(string(message), eventType, false, mode)
