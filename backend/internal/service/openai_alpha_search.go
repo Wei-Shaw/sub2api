@@ -91,16 +91,6 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		return nil, fmt.Errorf("read alpha search response: %w", err)
 	}
 
-	// API key 中转可能只拒绝独立搜索端点。直接换号，不重试同一账号，
-	// 也不把这次 400 计入账号健康；耗尽时仍透传最后一次上游响应。
-	if account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest {
-		return nil, &UpstreamFailoverError{
-			StatusCode:      resp.StatusCode,
-			ResponseBody:    respBody,
-			ResponseHeaders: resp.Header,
-			Reason:          OpenAIAlphaSearchRejectedReason,
-		}
-	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMessage, respBody) ||
@@ -123,6 +113,20 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 				return nil, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMessage, retryableOnSameAccount)
 			}
 			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+		}
+	}
+
+	// API key 中转可能只拒绝独立搜索端点。上面的既有分类（访问状态、transient
+	// 等）保持原有副作用；其余会被直接透传的 400，除 cyber_policy 与上下文
+	// 窗口超限这类请求级错误外，直接换号，不重试同一账号，也不把这次 400
+	// 计入账号健康；耗尽时仍透传最后一次上游响应。
+	if account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
+		!isOpenAIAlphaSearchRequestScoped400(sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody))), respBody) {
+		return nil, &UpstreamFailoverError{
+			StatusCode:      resp.StatusCode,
+			ResponseBody:    respBody,
+			ResponseHeaders: resp.Header,
+			Reason:          OpenAIAlphaSearchRejectedReason,
 		}
 	}
 
@@ -555,6 +559,15 @@ func isOpenAIAlphaSearchEndpointUnsupported(account *Account, statusCode int) bo
 		return false
 	}
 	return statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed
+}
+
+// isOpenAIAlphaSearchRequestScoped400 reports 400s that blame the request rather
+// than the account/endpoint, which main passes through without rotating.
+func isOpenAIAlphaSearchRequestScoped400(upstreamMessage string, responseBody []byte) bool {
+	if hit, _, _ := detectOpenAICyberPolicy(responseBody); hit {
+		return true
+	}
+	return isOpenAIContextWindowError(upstreamMessage, responseBody)
 }
 
 func shouldApplyOpenAIAlphaSearchAccountErrorSideEffects(statusCode int, upstreamMessage string, responseBody []byte) bool {
