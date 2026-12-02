@@ -159,6 +159,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		nil,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		false,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
@@ -204,6 +205,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		configuredModels,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		group.CodexModelsManifestConfig.KeepHiddenAutoModes,
 	)
 	if err != nil {
 		return fmt.Errorf("merge group configured Codex models: %w", err)
@@ -1456,11 +1458,17 @@ func BuildDeepSeekCodexModelsManifest(modelIDs []string) ([]byte, error) {
 	return BuildCodexModelsManifest(modelIDs)
 }
 
+// mergeConfiguredCodexModelsManifest applies the group's picker policy to a
+// Codex manifest. keepHiddenAutoModes keeps automatic modes (codex-auto-*) that
+// the group did not explicitly select, provided the source already hides them
+// from the picker, byte-for-byte as they appear in body. Visible automatic
+// modes are still removed unless selected.
 func mergeConfiguredCodexModelsManifest(
 	body []byte,
 	configuredModels []string,
 	selectedModels []string,
 	filterBySelection bool,
+	keepHiddenAutoModes bool,
 ) ([]byte, bool, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -1508,7 +1516,15 @@ func mergeConfiguredCodexModelsManifest(
 			_, explicitlyEnabled := selected[descriptor.Slug]
 			explicitlyEnabled = filterBySelection && explicitlyEnabled
 			if !explicitlyEnabled {
-				changed = true
+				if !keepHiddenAutoModes || !codexModelHidden(rawModel) {
+					changed = true
+					continue
+				}
+				// Codex resolves its approval reviewer from this catalog, and
+				// upstream already hides the entry from the picker; forward it
+				// untouched so the manifest can keep the upstream ETag.
+				seen[descriptor.Slug] = struct{}{}
+				merged = append(merged, rawModel)
 				continue
 			}
 			visibleModel, visibilityChanged, err := codexModelWithVisibility(rawModel, "list")
@@ -1559,6 +1575,17 @@ func mergeConfiguredCodexModelsManifest(
 		return nil, false, err
 	}
 	return mergedBody, true, nil
+}
+
+// codexModelHidden reports whether a manifest entry is hidden from the picker.
+func codexModelHidden(rawModel json.RawMessage) bool {
+	var descriptor struct {
+		Visibility string `json:"visibility"`
+	}
+	if err := json.Unmarshal(rawModel, &descriptor); err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(descriptor.Visibility), "hide")
 }
 
 func codexModelWithVisibility(rawModel json.RawMessage, visibility string) (json.RawMessage, bool, error) {
