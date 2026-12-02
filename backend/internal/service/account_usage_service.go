@@ -277,9 +277,9 @@ type UsageInfo struct {
 	// 状态标记（从 ForbiddenType / HTTP 错误码推导）
 	NeedsVerify bool `json:"needs_verify,omitempty"` // 需要人工验证（forbidden_type=validation）
 	IsBanned    bool `json:"is_banned,omitempty"`    // 账号被封（forbidden_type=violation）
-	NeedsReauth bool `json:"needs_reauth,omitempty"` // token 失效需重新授权（401）
+	NeedsReauth bool `json:"needs_reauth,omitempty"` // 已确认需要重新授权
 
-	// 错误码（机器可读）：forbidden / unauthenticated / rate_limited / network_error
+	// 错误码（机器可读）：forbidden / unauthenticated / access_token_expired / rate_limited / network_error
 	ErrorCode string `json:"error_code,omitempty"`
 
 	// 获取 usage 时的错误信息（降级返回，而非 500）
@@ -428,13 +428,9 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 		return usage, err
 	}
 
-	// Antigravity 平台：使用 AntigravityQuotaFetcher 获取额度
 	if account.Platform == PlatformAntigravity {
-		usage, err := s.getAntigravityUsage(ctx, account, forceProbe)
-		if err == nil {
-			s.tryClearRecoverableAccountError(ctx, account)
-		}
-		return usage, err
+		// Quota responses cannot establish that a refresh credential recovered.
+		return s.getAntigravityUsage(ctx, account, forceProbe)
 	}
 
 	if account.Platform == PlatformGrok {
@@ -1182,8 +1178,14 @@ func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool
 
 // getAntigravityUsage 获取 Antigravity 账户额度；force 跳过缓存（仍经 singleflight 合并并发请求）。
 func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
+	now := time.Now()
+	if account.Type == AccountTypeOAuth {
+		if usage := antigravityQuotaAuthStatus(account, now); usage != nil {
+			enrichUsageWithAccountError(usage, account)
+			return usage, nil
+		}
+	}
 	if s.antigravityQuotaFetcher == nil || !s.antigravityQuotaFetcher.CanFetch(account) {
-		now := time.Now()
 		return &UsageInfo{UpdatedAt: &now}, nil
 	}
 
@@ -1422,6 +1424,34 @@ func antigravityCacheTTL(info *UsageInfo) time.Duration {
 	return apiCacheTTL
 }
 
+// antigravityQuotaAuthStatus uses local credential state so checking quota never
+// sends a known-expired access token or starts a token refresh.
+func antigravityQuotaAuthStatus(account *Account, now time.Time) *UsageInfo {
+	if account.Status == StatusError {
+		message := strings.ToLower(account.ErrorMessage)
+		if strings.HasPrefix(message, "token refresh failed (non-retryable):") &&
+			(strings.Contains(message, "invalid_grant") || strings.Contains(message, "invalid_refresh_token")) {
+			return &UsageInfo{
+				UpdatedAt:   &now,
+				ErrorCode:   errorCodeUnauthenticated,
+				Error:       "OAuth refresh credential was rejected",
+				NeedsReauth: true,
+			}
+		}
+	}
+
+	expiresAt := account.GetCredentialAsTime("expires_at")
+	if expiresAt == nil || now.Before(*expiresAt) {
+		return nil
+	}
+	return &UsageInfo{
+		UpdatedAt:   &now,
+		ErrorCode:   errorCodeAccessTokenExpired,
+		Error:       "OAuth access token expired",
+		NeedsReauth: strings.TrimSpace(account.GetCredential("refresh_token")) == "",
+	}
+}
+
 // buildAntigravityDegradedUsage 从 FetchQuota 错误构建降级 UsageInfo
 func buildAntigravityDegradedUsage(err error) *UsageInfo {
 	now := time.Now()
@@ -1440,8 +1470,8 @@ func buildAntigravityDegradedUsage(err error) *UsageInfo {
 	case strings.Contains(errStr, "HTTP 401") ||
 		strings.Contains(errStr, "UNAUTHENTICATED") ||
 		strings.Contains(errStr, "invalid_grant"):
+		// This endpoint only checks the access token.
 		info.ErrorCode = errorCodeUnauthenticated
-		info.NeedsReauth = true
 	case strings.Contains(errStr, "HTTP 429"):
 		info.ErrorCode = errorCodeRateLimited
 	default:
@@ -1458,7 +1488,7 @@ func buildAntigravityDegradedUsage(err error) *UsageInfo {
 //
 // 场景 2（降级路径）：被封号的账号 OAuth token 失效，FetchAvailableModels 返回 401，
 //
-//	降级逻辑设置了 needs_reauth，但账号实际是 403 封号/需验证，需覆盖为正确状态。
+//	已知的封禁或验证状态优先于额度查询的认证错误。
 func enrichUsageWithAccountError(info *UsageInfo, account *Account) {
 	if info == nil || account == nil || account.Status != StatusError {
 		return

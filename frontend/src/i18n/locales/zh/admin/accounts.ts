@@ -647,6 +647,8 @@ export default {
       copyLink: '复制链接',
       linkCopied: '链接已复制',
       needsReauth: '需要重新授权',
+      accessTokenExpired: '访问令牌已过期',
+      usageAuthenticationFailed: '额度查询认证失败',
       rateLimited: '限流中',
       usageError: '获取失败',
       testing: '测试中...',
