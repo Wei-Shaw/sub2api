@@ -30,6 +30,9 @@ func TestOpenAIStreamingPassthroughRepairsConcatenatedJSONDocumentsInSingleDataL
 
 func TestOpenAIWSv2StreamingRepairsConcatenatedJSONDocumentsInSingleMessage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	previousSettings, _ := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{openAITTFTMode: OpenAITTFTModeSemantic})
+	t.Cleanup(func() { gatewayForwardingCache.Store(previousSettings) })
 
 	largeInProgress, outputItemAdded, completed := openAIConcatenatedJSONTestEvents(t)
 	captureConn := &openAIWSCaptureConn{events: [][]byte{
@@ -82,7 +85,8 @@ func TestOpenAIWSv2StreamingRepairsConcatenatedJSONDocumentsInSingleMessage(t *t
 	require.NotNil(t, result)
 	require.Equal(t, 7, result.Usage.InputTokens)
 	require.Equal(t, 9, result.Usage.OutputTokens)
-	require.Nil(t, result.FirstTokenMs)
+	require.NotNil(t, result.FirstTokenMs)
+	require.Nil(t, result.ScheduleFirstTokenMs())
 	assertOpenAISSEFrames(t, recorder.Body.String(), []string{
 		"response.in_progress",
 		"response.output_item.added",
@@ -91,8 +95,8 @@ func TestOpenAIWSv2StreamingRepairsConcatenatedJSONDocumentsInSingleMessage(t *t
 }
 
 func TestOpenAIWSv2RejectsMalformedTypedEventBeforeWritingDownstream(t *testing.T) {
-	largeInProgress, _, _ := openAIConcatenatedJSONTestEvents(t)
-	testOpenAIWSv2RejectsMalformedEventBeforeWritingDownstream(t, []byte(largeInProgress+"unexpected-tail"))
+	largeInProgress, outputItemAdded, _ := openAIConcatenatedJSONTestEvents(t)
+	testOpenAIWSv2RejectsMalformedEventBeforeWritingDownstream(t, []byte(largeInProgress+"unexpected-tail"), []byte(outputItemAdded))
 }
 
 func TestOpenAIWSv2RejectsMalformedUntypedMessageBeforeWritingDownstream(t *testing.T) {
@@ -160,17 +164,17 @@ func TestOpenAIWSv2RejectsMalformedEventAfterWritingDownstream(t *testing.T) {
 	assertOpenAISSEFrames(t, recorder.Body.String(), []string{"response.output_text.delta"})
 }
 
-func testOpenAIWSv2RejectsMalformedEventBeforeWritingDownstream(t *testing.T, malformedMessage []byte) {
+func testOpenAIWSv2RejectsMalformedEventBeforeWritingDownstream(t *testing.T, malformedMessage []byte, preamble ...[]byte) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	_, _, completed := openAIConcatenatedJSONTestEvents(t)
 	outputTextDelta := `{"type":"response.output_text.delta","delta":"ok","sequence_number":3}`
-	captureConn := &openAIWSCaptureConn{events: [][]byte{
+	captureConn := &openAIWSCaptureConn{events: append(preamble,
 		malformedMessage,
 		[]byte(outputTextDelta),
 		[]byte(completed),
-	}}
+	)}
 
 	cfg := &config.Config{}
 	cfg.Security.URLAllowlist.Enabled = false
