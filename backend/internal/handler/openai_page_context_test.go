@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -140,11 +141,15 @@ func TestNormalizeCodexTerminalInfoPreservesUnrelatedResults(t *testing.T) {
 
 func TestNormalizeCodexAgentContextUnknownNames(t *testing.T) {
 	const browserTabs = `{"tabs":[{"title":"Example","url":"https://example.com"}]}`
+	longName := strings.Repeat("a", 129)
 	body := pageContextRequest(t,
 		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "output": browserTabs},
 		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "some_new_context", "output": "new context"},
 		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "terminal_info_extra", "output": "suffix name"},
 		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "Terminal_info", "output": "case name"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "bad>name</x", "output": "unsafe name"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "output": "missing name"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": longName, "output": ""},
 		map[string]any{"role": "user", "content": "hello"},
 	)
 	h := &OpenAIGatewayHandler{}
@@ -160,15 +165,23 @@ func TestNormalizeCodexAgentContextUnknownNames(t *testing.T) {
 	c, _ = gin.CreateTestContext(w)
 	require.True(t, h.validateFunctionCallOutputRequest(c, got, zap.NewNop()))
 	require.False(t, c.Writer.Written())
-	for i, output := range []string{browserTabs, "new context", "suffix name", "case name"} {
+	for i, want := range []struct{ tag, output string }{
+		{"browser_tabs", browserTabs},
+		{"some_new_context", "new context"},
+		{"terminal_info_extra", "suffix name"},
+		{"Terminal_info", "case name"},
+		{"agent_context", "unsafe name"},
+		{"agent_context", "missing name"},
+		{"agent_context", ""},
+	} {
 		item := gjson.GetBytes(got, "input").Array()[i]
 		require.Equal(t, "message", item.Get("type").String())
 		require.Equal(t, "user", item.Get("role").String())
-		require.Equal(t, "<external_agent_context>"+output+"</external_agent_context>", item.Get("content.0.text").String())
+		require.Equal(t, "<external_"+want.tag+">"+want.output+"</external_"+want.tag+">", item.Get("content.0.text").String())
 		require.False(t, item.Get("call_id").Exists())
 		require.False(t, item.Get("id").Exists())
 	}
-	require.Equal(t, "hello", gjson.GetBytes(got, "input.4.content").String())
+	require.Equal(t, "hello", gjson.GetBytes(got, "input.7.content").String())
 	again, changed := normalizeCodexUntrustedContext(got)
 	require.False(t, changed)
 	require.Equal(t, got, again)
@@ -181,7 +194,7 @@ func TestNormalizeCodexAgentContextEscapedAndBlankCallID(t *testing.T) {
 	} {
 		got, changed := normalizeCodexUntrustedContext([]byte(body))
 		require.True(t, changed)
-		require.Equal(t, "<external_agent_context>tabs</external_agent_context>", gjson.GetBytes(got, "input.0.content.0.text").String())
+		require.Equal(t, "<external_browser_tabs>tabs</external_browser_tabs>", gjson.GetBytes(got, "input.0.content.0.text").String())
 	}
 }
 
@@ -488,8 +501,6 @@ func TestNormalizeCodexBrowserTabsBoundaries(t *testing.T) {
 	}{
 		{"real call id", "call_id", "call_real"},
 		{"other namespace", "namespace", "browser"},
-		{"name prefix", "name", "browser_tabs_extra"},
-		{"name case", "name", "Browser_tabs"},
 		{"empty output", "output", ""},
 		{"blank output", "output", " \n\t"},
 		{"object output", "output", map[string]any{"tabs": 2}},
@@ -501,6 +512,17 @@ func TestNormalizeCodexBrowserTabsBoundaries(t *testing.T) {
 			got, changed := normalizeCodexUntrustedContext(body)
 			require.False(t, changed)
 			require.Equal(t, body, got)
+		})
+	}
+}
+
+func TestNormalizeCodexBrowserTabsNameVariantsUseOwnTag(t *testing.T) {
+	for _, name := range []string{"browser_tabs_extra", "Browser_tabs"} {
+		t.Run(name, func(t *testing.T) {
+			body := pageContextRequest(t, pageContextItem(name, "Tab 1: https://example.com/"))
+			got, changed := normalizeCodexUntrustedContext(body)
+			require.True(t, changed)
+			require.Equal(t, "<external_"+name+">Tab 1: https://example.com/</external_"+name+">", gjson.GetBytes(got, "input.0.content.0.text").String())
 		})
 	}
 }

@@ -13,6 +13,10 @@ import (
 
 var codexSelectedPageName = regexp.MustCompile(`^codex_apps_selected_page_part_([1-9][0-9]*)_of_([1-9][0-9]*)$`)
 
+// codexContextTagName is the shape of the context names Codex derives from
+// its context keys; only such names are safe to embed in a tag.
+var codexContextTagName = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
+
 // mayContainCodexAgentContext is the cheap gate for agent context outputs.
 // Names are not enumerated: Codex keeps adding context tools, and any agent
 // namespace output without a call_id is injected context, not a tool result.
@@ -101,12 +105,18 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 
 // codexUntrustedContextText renders an agent context output as user text.
 // Known context names keep their existing tags and format checks. Any other
-// name is still context when it comes from the agent namespace, so it uses a
-// generic tag instead of failing the request; the name is client supplied and
-// must not be interpolated into the tag unchecked.
+// name is still context when it comes from the agent namespace, so it is
+// rendered the way Codex renders context when it does not send it as a tool
+// output: <external_{name}>. The name is client supplied, so it is only used
+// as a tag when it has the shape Codex derives names in; anything else falls
+// back to a generic tag.
 func codexUntrustedContextText(name, output string) (string, bool) {
 	if !knownCodexUntrustedContextName(name) {
-		return "<external_agent_context>" + output + "</external_agent_context>", true
+		tag := "agent_context"
+		if codexContextTagName.MatchString(name) {
+			tag = name
+		}
+		return "<external_" + tag + ">" + output + "</external_" + tag + ">", true
 	}
 	if !validCodexUntrustedContext(name, output) {
 		return "", false
@@ -120,7 +130,7 @@ func codexUntrustedContextText(name, output string) (string, bool) {
 
 func knownCodexUntrustedContextName(name string) bool {
 	switch name {
-	case "codex_apps_open_page", "browser_info", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
+	case "codex_apps_open_page", "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
 		return true
 	}
 	return codexSelectedPageName.MatchString(name)
