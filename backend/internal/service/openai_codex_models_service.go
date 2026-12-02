@@ -50,12 +50,11 @@ const (
 
 // FilterCodexModelIDsForGroup removes dedicated media-generation models,
 // wildcard mapping keys, and Codex automatic modes from a client catalog.
-// Automatic modes are retained only when the group's enabled model allowlist
-// explicitly selects the exact slug; account model mappings describe routing
-// and are not feature opt-ins. Wildcard keys such as "foo-*" are routing
-// patterns, not concrete Codex models. When the allowlist is enabled the
-// catalog is additionally restricted by FilterForListing (wildcard entries
-// expand against the catalog).
+// Automatic modes are retained only when the group's enabled model display
+// configuration explicitly selects the exact slug; account model mappings
+// describe routing and are not feature opt-ins. Wildcard keys such as "foo-*"
+// are routing patterns, not concrete Codex models. The fork's display filter
+// remains independent of the request allowlist.
 func FilterCodexModelIDsForGroup(modelIDs []string, group *Group) []string {
 	explicitlyEnabled := make(map[string]struct{})
 	if group != nil && group.ModelListingEnabled() {
@@ -87,7 +86,7 @@ func FilterCodexModelIDsForGroup(modelIDs []string, group *Group) []string {
 		filtered = append(filtered, modelID)
 	}
 	if group != nil && group.ModelListingEnabled() {
-		filtered = group.ModelAllowlist.FilterForListing(filtered)
+		filtered = group.ModelListingAllowlist().FilterForListing(filtered)
 	}
 	return filtered
 }

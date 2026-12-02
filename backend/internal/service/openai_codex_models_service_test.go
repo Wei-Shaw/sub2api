@@ -171,6 +171,18 @@ func TestFilterCodexModelIDsForGroupOmitsWildcardKeys(t *testing.T) {
 	require.Equal(t, []string{"deepseek-v4-pro", "gpt-5.5"}, got)
 }
 
+func TestFilterCodexModelIDsForGroupUsesDisplayPolicy(t *testing.T) {
+	t.Parallel()
+
+	group := &Group{
+		Platform:         PlatformOpenAI,
+		ModelsListConfig: GroupModelsListConfig{Enabled: true, Models: []string{"display-model"}},
+		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{"request-model"}},
+	}
+	got := FilterCodexModelIDsForGroup([]string{"display-model", "request-model"}, group)
+	require.Equal(t, []string{"display-model"}, got)
+}
+
 func decodeCodexManifestModels(t *testing.T, body []byte) []map[string]any {
 	t.Helper()
 
