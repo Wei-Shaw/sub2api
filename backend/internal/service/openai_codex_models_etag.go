@@ -29,7 +29,13 @@ const (
 	codexModelsETagHeader          = "x-models-etag"
 
 	codexModelsETagRegistryMaxEntries = 4096
-	codexModelsETagRegistryTTL        = 24 * time.Hour
+	// The Codex client caches the catalog for 300s and only renews that cache
+	// when the ETag is unchanged. The served manifest also depends on group
+	// configuration and schedulable accounts, none of which change the upstream
+	// ETag, so a recorded mapping can go stale. Ten minutes keeps the per-turn
+	// full download away (at most one refresh per window) while bounding how
+	// long a stale mapping can hide a changed catalog.
+	codexModelsETagRegistryTTL = 10 * time.Minute
 )
 
 type codexModelsETagKey struct {
@@ -90,6 +96,20 @@ func (r *codexModelsETagRegistry) record(groupID int64, upstreamETags []string, 
 		r.entries[codexModelsETagKey{groupID: groupID, upstream: upstream}] = codexModelsETagEntry{served: served, recordedAt: now}
 	}
 	r.evictLocked(now)
+}
+
+// clearGroup drops every mapping of a group.
+func (r *codexModelsETagRegistry) clearGroup(groupID int64) {
+	if r == nil || groupID <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key := range r.entries {
+		if key.groupID == groupID {
+			delete(r.entries, key)
+		}
+	}
 }
 
 func (r *codexModelsETagRegistry) lookup(groupID int64, upstream string, now time.Time) (string, bool) {
@@ -154,11 +174,20 @@ func (r *OpenAIModelsResponse) upstreamCatalogETags() []string {
 // was served with for every upstream catalog ETag it was derived from. The
 // mapping lets codex.response.metadata events carry an ETag the client
 // recognizes. Verbatim manifests are recorded too, so their ETag is kept.
+// A manifest without any upstream ETag (for example one built from group
+// configuration alone) invalidates the group's earlier mappings: they describe
+// a catalog the group no longer serves, so later metadata events lose the
+// header instead of reporting a stale ETag.
 func (s *OpenAIGatewayService) RecordCodexModelsManifestETag(groupID int64, manifest *OpenAIModelsResponse) {
 	if manifest == nil {
 		return
 	}
-	codexModelsETags.record(groupID, manifest.upstreamCatalogETags(), manifest.ETag, time.Now())
+	upstreamETags := manifest.upstreamCatalogETags()
+	if len(upstreamETags) == 0 {
+		codexModelsETags.clearGroup(groupID)
+		return
+	}
+	codexModelsETags.record(groupID, upstreamETags, manifest.ETag, time.Now())
 }
 
 // rewriteCodexResponseMetadataModelsETag translates the x-models-etag header of

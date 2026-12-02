@@ -177,3 +177,22 @@ func TestCodexResponseMetadataUnknownModelsETagIsRemovedOverWebSocket(t *testing
 		})
 	}
 }
+
+func TestCodexResponseMetadataETagNotRewrittenAfterConfiguredManifestOverWebSocket(t *testing.T) {
+	const groupID int64 = 96_031
+	svc := &OpenAIGatewayService{}
+	svc.RecordCodexModelsManifestETag(groupID, &OpenAIModelsResponse{
+		ETag:         `W/"scheduled-manifest"`,
+		upstreamETag: `W/"upstream-catalog"`,
+	})
+	// The group is now served from its configuration: no upstream ETag.
+	svc.RecordCodexModelsManifestETag(groupID, &OpenAIModelsResponse{ETag: `W/"configured-manifest"`})
+
+	events := runCodexMetadataWSTurn(t, false, groupID, [][]byte{
+		[]byte(`{"type":"codex.response.metadata","headers":{"x-models-etag":"W/\"upstream-catalog\"","x-codex-other":"kept"}}`),
+		[]byte(`{"type":"response.completed","response":{"id":"resp_metadata_configured","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`),
+	})
+	metadata := codexMetadataEvent(t, events)
+	require.False(t, gjson.GetBytes(metadata, "headers.x-models-etag").Exists())
+	require.Equal(t, "kept", gjson.GetBytes(metadata, "headers.x-codex-other").String())
+}

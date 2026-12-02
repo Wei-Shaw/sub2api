@@ -158,3 +158,52 @@ func TestRecordCodexModelsManifestETagUsesEveryUpstreamSource(t *testing.T) {
 	local := &OpenAIModelsResponse{ETag: `W/"local-only"`}
 	require.Empty(t, local.upstreamCatalogETags())
 }
+
+func TestCodexModelsETagRegistryTTLIsShort(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, 10*time.Minute, codexModelsETagRegistryTTL)
+
+	now := time.Unix(1_800_000_000, 0)
+	registry := newCodexModelsETagRegistry(16, codexModelsETagRegistryTTL)
+	registry.record(7, []string{`"u"`}, `"served"`, now)
+	_, ok := registry.lookup(7, `"u"`, now.Add(9*time.Minute))
+	require.True(t, ok)
+	_, ok = registry.lookup(7, `"u"`, now.Add(11*time.Minute))
+	require.False(t, ok, "mappings past the TTL must not be used")
+}
+
+func TestCodexModelsETagRegistryClearGroup(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(1_800_000_000, 0)
+	registry := newCodexModelsETagRegistry(16, time.Hour)
+	registry.record(7, []string{`"a"`, `"b"`}, `"served-7"`, now)
+	registry.record(8, []string{`"a"`}, `"served-8"`, now)
+	registry.clearGroup(7)
+	registry.clearGroup(0)
+	(*codexModelsETagRegistry)(nil).clearGroup(7)
+
+	_, ok := registry.lookup(7, `"a"`, now)
+	require.False(t, ok)
+	_, ok = registry.lookup(7, `"b"`, now)
+	require.False(t, ok)
+	served, ok := registry.lookup(8, `"a"`, now)
+	require.True(t, ok)
+	require.Equal(t, `"served-8"`, served)
+}
+
+func TestRecordCodexModelsManifestETagWithoutUpstreamClearsGroup(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 77_002
+	svc := &OpenAIGatewayService{}
+	svc.RecordCodexModelsManifestETag(groupID, &OpenAIModelsResponse{ETag: `W/"scheduled"`, upstreamETag: `W/"up"`})
+	_, ok := codexModelsETags.lookup(groupID, `W/"up"`, time.Now())
+	require.True(t, ok)
+
+	// Group switched to the configuration branch: no upstream ETag.
+	svc.RecordCodexModelsManifestETag(groupID, &OpenAIModelsResponse{ETag: `W/"configured"`})
+	_, ok = codexModelsETags.lookup(groupID, `W/"up"`, time.Now())
+	require.False(t, ok, "stale mapping must be dropped")
+}
