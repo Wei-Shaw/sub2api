@@ -58,8 +58,8 @@ const (
 // expand against the catalog).
 func FilterCodexModelIDsForGroup(modelIDs []string, group *Group) []string {
 	explicitlyEnabled := make(map[string]struct{})
-	if group != nil && group.ModelAllowlistEnabled() {
-		for _, modelID := range group.ModelAllowlist.Models {
+	if group != nil && group.ModelListingEnabled() {
+		for _, modelID := range group.ModelListingAllowlist().Models {
 			modelID = strings.TrimSpace(modelID)
 			if strings.HasPrefix(modelID, codexAutoModelPrefix) {
 				explicitlyEnabled[modelID] = struct{}{}
@@ -86,7 +86,7 @@ func FilterCodexModelIDsForGroup(modelIDs []string, group *Group) []string {
 		}
 		filtered = append(filtered, modelID)
 	}
-	if group != nil && group.ModelAllowlistEnabled() {
+	if group != nil && group.ModelListingEnabled() {
 		filtered = group.ModelAllowlist.FilterForListing(filtered)
 	}
 	return filtered
@@ -157,8 +157,8 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	body, _, err = mergeConfiguredCodexModelsManifest(
 		body,
 		nil,
-		group.ModelAllowlist.Models,
-		group.ModelAllowlistEnabled(),
+		group.ModelListingAllowlist().Models,
+		group.ModelListingEnabled(),
 		false,
 	)
 	if err != nil {
@@ -203,15 +203,15 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 	body, changed, err := mergeConfiguredCodexModelsManifest(
 		manifest.Body,
 		configuredModels,
-		group.ModelAllowlist.Models,
-		group.ModelAllowlistEnabled(),
+		group.ModelListingAllowlist().Models,
+		group.ModelListingEnabled(),
 		group.CodexModelsManifestConfig.KeepHiddenAutoModes,
 	)
 	if err != nil {
 		return fmt.Errorf("merge group configured Codex models: %w", err)
 	}
-	if group.CodexModelsManifestConfig.Enabled && group.ModelAllowlistEnabled() {
-		body, err = orderPinnedCodexModelsBySelection(body, group.ModelAllowlist)
+	if group.CodexModelsManifestConfig.Enabled && group.ModelListingEnabled() {
+		body, err = orderPinnedCodexModelsBySelection(body, group.ModelListingAllowlist())
 		if err != nil {
 			return fmt.Errorf("order pinned Codex models: %w", err)
 		}
@@ -300,15 +300,15 @@ func openAIConfiguredCodexModelIDs(accounts []Account) []string {
 
 func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group) []string {
 	models := supplementUnmappedOpenAIModels(accounts, openAIConfiguredCodexModelIDs(accounts))
-	if group == nil || !group.ModelAllowlistEnabled() {
+	if group == nil || !group.ModelListingEnabled() {
 		return filterRetiredOpenAIModelIDs(accounts, models)
 	}
 
-	seen := make(map[string]struct{}, len(models)+len(group.ModelAllowlist.Models))
+	seen := make(map[string]struct{}, len(models)+len(group.ModelListingAllowlist().Models))
 	for _, modelID := range models {
 		seen[modelID] = struct{}{}
 	}
-	for _, selectedModel := range group.ModelAllowlist.Models {
+	for _, selectedModel := range group.ModelListingAllowlist().Models {
 		selectedModel = strings.TrimSpace(selectedModel)
 		if selectedModel == "" || strings.Contains(selectedModel, "*") {
 			continue
