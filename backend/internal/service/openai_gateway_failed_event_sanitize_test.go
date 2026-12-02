@@ -84,3 +84,19 @@ func TestStripOpenAISafetyReviewDetailsFromFailedResponseForClient(t *testing.T)
 		require.Equal(t, in, string(stripOpenAISafetyReviewDetailsFromFailedResponseForClient([]byte(in))))
 	}
 }
+
+// SSE data lines may omit "type"; the event: line names the event and the
+// HTTP SSE path passes that resolved type in.
+func TestSanitizeOpenAIFailedEventWithoutTypeFieldStripsSafetyReviewDetails(t *testing.T) {
+	failed := []byte(`{"response":{"status":"failed","error":{"code":"misalignment_policy_violation","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}}`)
+	out, changed := sanitizeOpenAIResponseFailedEventForClient(failed, "response.failed", false)
+	require.True(t, changed)
+	require.False(t, gjson.GetBytes(out, "response.error.misalignment").Exists())
+	require.Equal(t, "blocked", gjson.GetBytes(out, "response.error.message").String())
+
+	errEvent := []byte(`{"error":{"code":"misalignment_policy_violation","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}`)
+	out, changed = sanitizeOpenAIResponseFailedEventForClient(errEvent, "error", false)
+	require.True(t, changed)
+	require.False(t, gjson.GetBytes(out, "error.misalignment").Exists())
+	require.NotContains(t, string(out), "another user's private")
+}

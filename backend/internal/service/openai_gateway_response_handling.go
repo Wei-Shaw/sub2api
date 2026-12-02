@@ -2020,7 +2020,17 @@ func stripOpenAISafetyReviewDetailsForClient(payload []byte) ([]byte, bool) {
 	if !bytes.Contains(payload, []byte("misalignment")) {
 		return payload, true
 	}
-	if t := gjson.GetBytes(payload, "type").String(); t != "response.failed" && t != "error" {
+	return stripOpenAISafetyReviewDetailsForClientEvent(payload, gjson.GetBytes(payload, "type").String())
+}
+
+// stripOpenAISafetyReviewDetailsForClientEvent strips using an already resolved
+// event type, so SSE frames whose data omits "type" (the event: line names it)
+// are still covered.
+func stripOpenAISafetyReviewDetailsForClientEvent(payload []byte, eventType string) ([]byte, bool) {
+	if eventType != "response.failed" && eventType != "error" {
+		return payload, true
+	}
+	if !bytes.Contains(payload, []byte("misalignment")) {
 		return payload, true
 	}
 	updated := payload
@@ -2065,7 +2075,7 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
 		updated = rewritten
 	}
-	next, ok := stripOpenAISafetyReviewDetailsForClient(updated)
+	next, ok := stripOpenAISafetyReviewDetailsForClientEvent(updated, eventType)
 	if !ok {
 		return payload, false
 	}
