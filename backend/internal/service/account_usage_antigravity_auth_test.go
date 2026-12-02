@@ -41,7 +41,7 @@ func TestAntigravityUsage_AuthenticationStatus(t *testing.T) {
 		{name: "known refresh rejection", expiresAt: fresh, refreshToken: "fake-refresh", accountError: "Token refresh failed (non-retryable): invalid_grant", wantCode: "unauthenticated", wantReauth: true},
 		{name: "known verification restriction", expiresAt: expired, refreshToken: "fake-refresh", accountError: "403 VALIDATION_REQUIRED", wantCode: "forbidden", wantForbidden: "validation"},
 		{name: "401 cannot establish refresh rejection", expiresAt: fresh, refreshToken: "fake-refresh", accountError: "Token refresh failed (non-retryable): invalid_client", upstreamCode: 401, upstreamBody: "UNAUTHENTICATED", wantCode: "unauthenticated", wantCalls: 1},
-		{name: "401 with unknown expiration", expiresAt: "legacy", refreshToken: "fake-refresh", upstreamCode: 401, upstreamBody: "invalid_grant", wantCode: "unauthenticated", wantCalls: 1},
+		{name: "401 with unknown expiration", expiresAt: "legacy", refreshToken: "fake-refresh", upstreamCode: 401, upstreamBody: "invalid_grant", wantCode: "unauthenticated", wantCalls: 1, renew: true},
 		{name: "verified ban", expiresAt: fresh, refreshToken: "fake-refresh", upstreamCode: 403, upstreamBody: "TOS_VIOLATION", wantCode: "forbidden", wantForbidden: "violation", wantCalls: 1},
 		{name: "rate limit", expiresAt: fresh, refreshToken: "fake-refresh", upstreamCode: 429, upstreamBody: "RESOURCE_EXHAUSTED", wantCode: "rate_limited", wantCalls: 1},
 		{name: "valid access token", expiresAt: fresh, refreshToken: "fake-refresh", upstreamCode: 200, wantCalls: 3},
@@ -51,7 +51,7 @@ func TestAntigravityUsage_AuthenticationStatus(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				calls.Add(1)
-				if tc.upstreamCode == 200 {
+				if tc.upstreamCode == 200 || req.Header.Get("Authorization") == "Bearer renewed-fake-access" {
 					body := `{}`
 					if req.URL.Path == "/v1internal:fetchAvailableModels" {
 						body = `{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.75}}}}`
@@ -104,6 +104,11 @@ func TestAntigravityUsage_AuthenticationStatus(t *testing.T) {
 			require.Zero(t, repo.clearCalls)
 
 			if tc.renew {
+				cached, err := svc.GetUsage(context.Background(), account.ID)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantCode, cached.ErrorCode)
+				require.Equal(t, tc.wantCalls, calls.Load())
+
 				// Another authorized path saved renewed credentials. The next quota
 				// read should recover without a manual cache bypass or reauthorization.
 				repo.accounts[0].Credentials["expires_at"] = fresh
@@ -113,7 +118,7 @@ func TestAntigravityUsage_AuthenticationStatus(t *testing.T) {
 				require.Empty(t, usage.ErrorCode)
 				require.False(t, usage.NeedsReauth)
 				require.Contains(t, usage.AntigravityQuota, "gemini-3-flash")
-				require.Equal(t, int32(3), calls.Load())
+				require.Equal(t, tc.wantCalls+3, calls.Load())
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -119,8 +120,9 @@ type windowStatsCacheKey struct {
 
 // antigravityUsageCache 缓存 Antigravity 额度数据
 type antigravityUsageCache struct {
-	usageInfo *UsageInfo
-	timestamp time.Time
+	accessTokenHash [sha256.Size]byte
+	usageInfo       *UsageInfo
+	timestamp       time.Time
 }
 
 const (
@@ -1158,7 +1160,7 @@ func (s *AccountUsageService) getGeminiUsage(ctx context.Context, account *Accou
 // cachedAntigravityUsage returns the account's cached usage while it is fresh, unless force is
 // set: a manual refresh (the usage cell's query button, force=true) must reach Google, or an
 // account upgraded or reset upstream keeps showing the old figures for the cache TTL.
-func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool) (*UsageInfo, bool) {
+func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, accessTokenHash [sha256.Size]byte, force bool) (*UsageInfo, bool) {
 	if force {
 		return nil, false
 	}
@@ -1167,7 +1169,7 @@ func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool
 		return nil, false
 	}
 	cache, ok := cached.(*antigravityUsageCache)
-	if !ok || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
+	if !ok || cache.accessTokenHash != accessTokenHash || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
 		return nil, false
 	}
 	usage := cache.usageInfo
@@ -1189,16 +1191,14 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		return &UsageInfo{UpdatedAt: &now}, nil
 	}
 
-	// 1. 检查缓存
-	if usage, ok := s.cachedAntigravityUsage(account.ID, force); ok {
+	accessTokenHash := sha256.Sum256([]byte(account.GetCredential("access_token")))
+	if usage, ok := s.cachedAntigravityUsage(account.ID, accessTokenHash, force); ok {
 		return usage, nil
 	}
 
-	// 2. singleflight 防止并发击穿
-	flightKey := fmt.Sprintf("ag-usage:%d", account.ID)
+	flightKey := fmt.Sprintf("ag-usage:%d:%x", account.ID, accessTokenHash)
 	result, flightErr, _ := s.cache.antigravityFlight.Do(flightKey, func() (any, error) {
-		// 再次检查缓存（等待期间可能已被填充）
-		if usage, ok := s.cachedAntigravityUsage(account.ID, force); ok {
+		if usage, ok := s.cachedAntigravityUsage(account.ID, accessTokenHash, force); ok {
 			return usage, nil
 		}
 
@@ -1212,16 +1212,18 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 			degraded := buildAntigravityDegradedUsage(err)
 			enrichUsageWithAccountError(degraded, account)
 			s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
-				usageInfo: degraded,
-				timestamp: time.Now(),
+				accessTokenHash: accessTokenHash,
+				usageInfo:       degraded,
+				timestamp:       time.Now(),
 			})
 			return degraded, nil
 		}
 
 		enrichUsageWithAccountError(fetchResult.UsageInfo, account)
 		s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
-			usageInfo: fetchResult.UsageInfo,
-			timestamp: time.Now(),
+			accessTokenHash: accessTokenHash,
+			usageInfo:       fetchResult.UsageInfo,
+			timestamp:       time.Now(),
 		})
 		return fetchResult.UsageInfo, nil
 	})
