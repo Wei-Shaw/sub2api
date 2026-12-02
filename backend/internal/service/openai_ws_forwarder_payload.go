@@ -645,9 +645,18 @@ func openAIWSRawItemsHasPrefix(items []json.RawMessage, prefix []json.RawMessage
 
 func openAIWSRawItemsHasFunctionCallOutput(items []json.RawMessage) bool {
 	for _, item := range items {
-		if isCodexToolCallOutputItemType(gjson.GetBytes(item, "type").String()) {
-			return true
+		itemType := gjson.GetBytes(item, "type").String()
+		if !isCodexToolCallOutputItemType(itemType) {
+			continue
 		}
+		if isStandaloneNamedFunctionCallOutput(
+			itemType,
+			gjson.GetBytes(item, "call_id").String(),
+			gjson.GetBytes(item, "name").String(),
+		) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -667,6 +676,9 @@ func openAIWSRawItemsHaveToolCallContextForOutputs(items []json.RawMessage) bool
 				contextCallIDs[callID] = struct{}{}
 			}
 		case isCodexToolCallOutputItemType(itemType):
+			if isStandaloneNamedFunctionCallOutput(itemType, callID, gjson.GetBytes(item, "name").String()) {
+				continue
+			}
 			if callID == "" {
 				return false
 			}
@@ -729,14 +741,21 @@ func openAIWSRawPayloadHasToolCallOutput(payload []byte) bool {
 	}
 	if input.IsArray() {
 		for _, item := range input.Array() {
-			if isCodexToolCallOutputItemType(item.Get("type").String()) {
-				return true
+			itemType := item.Get("type").String()
+			if !isCodexToolCallOutputItemType(itemType) {
+				continue
 			}
+			if isStandaloneNamedFunctionCallOutput(itemType, item.Get("call_id").String(), item.Get("name").String()) {
+				continue
+			}
+			return true
 		}
 		return false
 	}
 	if input.Type == gjson.JSON {
-		return isCodexToolCallOutputItemType(input.Get("type").String())
+		itemType := input.Get("type").String()
+		return isCodexToolCallOutputItemType(itemType) &&
+			!isStandaloneNamedFunctionCallOutput(itemType, input.Get("call_id").String(), input.Get("name").String())
 	}
 	return false
 }
