@@ -1102,8 +1102,7 @@ func openAIStreamClientOutputStarted(c *gin.Context, localStarted bool) bool {
 	return OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0
 }
 
-// openAIPassthroughPendingMaxBytes 是 pendingLines 暂存的字节上限。超长工具参数
-// （如整文件写入）超过上限后放弃暂存保护、按原顺序放行。
+// Bound the lifecycle metadata staged before the first output.
 const openAIPassthroughPendingMaxBytes = 4 << 20
 
 func openAIStreamEventIsPreamble(eventType string) bool {
@@ -1209,13 +1208,8 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 				}
 			}
 			return false
-		case "function_call":
-			// Function arguments are not usable until the item/done boundary. Keep
-			// every partial delta attempt-local so a late capacity failure can be
-			// discarded and retried without leaking half of a JSON document.
-			return false
-		case "custom_tool_call":
-			return false
+		case "function_call", "custom_tool_call":
+			return openAIStreamItemHasVisibleOutput(item)
 		case "compaction":
 			return item.Get("encrypted_content").String() != ""
 		default:
@@ -1300,11 +1294,7 @@ func openAIStreamDataStartsClientOutput(data, eventType string) bool {
 		"response.function_call_arguments.done",
 		"response.custom_tool_call_input.delta",
 		"response.custom_tool_call_input.done":
-		// 没吐完的工具参数对客户端不可执行。这些帧留在 pendingLines 里，
-		// 直到携带完整参数的 response.output_item.done 一起放行；上游在
-		// 参数中途失败时缓冲整体丢弃、按 pre-output 规则换号，下游永远
-		// 只会看到完整的工具调用。
-		return false
+		return openAIStreamDataStartsVisibleOutput(trimmed, eventType)
 	}
 	return !openAIStreamEventIsPreamble(eventType)
 }
@@ -1429,14 +1419,6 @@ func openAIStreamDataStartsAnswerOutput(data, eventType string) bool {
 		return false
 	}
 	switch eventType {
-	case "response.function_call_arguments.delta",
-		"response.function_call_arguments.done",
-		"response.custom_tool_call_input.delta",
-		"response.custom_tool_call_input.done":
-		// 这些帧被扣在 pendingLines 里、还没写给客户端；答案输出以携带完整
-		// 参数的 output_item.done（放行点）为准。中途失败时客户端并未收到
-		// 任何答案，保持可换号。
-		return false
 	case "response.output_item.added", "response.output_item.done":
 		item := gjson.Get(trimmed, "item")
 		if strings.TrimSpace(item.Get("type").String()) == "reasoning" {
@@ -2187,12 +2169,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	terminalOrigin := s.newOpenAIStreamErrorOrigin(c, account, true, upstreamRequestID)
 	defer terminalOrigin.record()
 	// pendingLines 在首个可见输出前保留前导事件，确保无输出失败仍可安全 failover。
-	// 工具调用参数帧也扣在这里直到 item 完成；pendingBytes 超出上限即放弃保护
-	// 立刻放行（fail-open），迟到的保护不能变成饿死下游。
-	// toolArgsHold 另给参数暂存单独设时长/字节上限（见 openai_tool_args_hold.go）。
 	pendingLines := make([]string, 0, 8)
 	pendingBytes := 0
-	toolArgsHold := newOpenAIToolArgsHold()
 	var relayGate *relay.CommitGate
 	if s.teamoRelayEnabled(c) {
 		markTeamoRelayPath(c, "responses_passthrough")
@@ -2341,7 +2319,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			suppressCurrentEvent = codexFailureTerminal && (eventType == "error" || (sawBareError && !sawResponseFailed && eventType != "response.failed"))
 		}
 		lineStartsClientOutput := false
-		lineEventType := ""
 		forceFlushFailedEvent := false
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
@@ -2378,7 +2355,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
-			lineEventType = eventType
 			observeReasoning(dataBytes, eventType)
 			if codexFailureTerminal && sawBareError && !sawResponseFailed && eventType != "response.failed" {
 				suppressCurrentEvent = true
@@ -2545,13 +2521,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			if relayGate == nil && !clientOutputStarted && !lineStartsClientOutput &&
 				pendingBytes+len(line) > openAIPassthroughPendingMaxBytes {
 				lineStartsClientOutput = true
-			}
-			if relayGate == nil && !clientOutputStarted && !lineStartsClientOutput &&
-				toolArgsHold.Exceeded(lineEventType, len(line)) {
-				// 参数暂存超出预算：连同已扣的帧一起放行，后续参数边生成边下发。
-				// 半截参数一旦写出就是答案输出，之后失败不能再按「仅推理」换号重放。
-				lineStartsClientOutput = true
-				pendingAnswerOutput = true
 			}
 			if !clientOutputStarted && !lineStartsClientOutput {
 				if relayGate != nil {

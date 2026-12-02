@@ -63,7 +63,7 @@ func TestNativeRelayToolsAndTerminalVerdictsAreNotReplayed(t *testing.T) {
 		name, wire string
 		failover   bool
 	}{
-		{"partial_client_tool", created + reasoning + nativeSafetyFrame(`{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","name":"lookup","arguments":""}}`) + nativeSafetyFrame(`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{"}`) + failed, true},
+		{"partial_client_tool", created + reasoning + nativeSafetyFrame(`{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","name":"lookup","arguments":""}}`) + nativeSafetyFrame(`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{"}`) + failed, false},
 		{"executable_tool", created + reasoning + nativeSafetyFrame(`{"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","name":"lookup","arguments":"{}"}}`) + failed, false},
 		{"opaque_tool", created + reasoning + nativeSafetyFrame(`{"type":"response.web_search_call.in_progress","item_id":"ws_1"}`) + failed, false},
 		{"unknown_reasoning_family", created + nativeSafetyFrame(`{"type":"response.reasoning_side_effect.delta","delta":"opaque"}`) + failed, false},
