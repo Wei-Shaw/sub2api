@@ -2009,6 +2009,49 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
+var openAISafetyReviewDetailPaths = []string{"response.error.misalignment", "error.misalignment"}
+
+// stripOpenAISafetyReviewDetailsForClient removes the upstream safety-review body
+// from a client-visible response.failed / error event. A shared OAuth account can
+// return an explanation that belongs to another downstream user's session; the
+// stable status, code and message are kept. Other payloads are returned as-is
+// without allocation. The bool is false only when the delete itself failed.
+func stripOpenAISafetyReviewDetailsForClient(payload []byte) ([]byte, bool) {
+	if !bytes.Contains(payload, []byte("misalignment")) {
+		return payload, true
+	}
+	if t := gjson.GetBytes(payload, "type").String(); t != "response.failed" && t != "error" {
+		return payload, true
+	}
+	updated := payload
+	for _, path := range openAISafetyReviewDetailPaths {
+		if !gjson.GetBytes(updated, path).Exists() {
+			continue
+		}
+		next, err := sjson.DeleteBytes(updated, path)
+		if err != nil {
+			return payload, false
+		}
+		updated = next
+	}
+	return updated, true
+}
+
+// stripOpenAISafetyReviewDetailsFromFailedResponseForClient is the non-streaming
+// counterpart: payload is a bare Responses object, stripped only when failed.
+func stripOpenAISafetyReviewDetailsFromFailedResponseForClient(payload []byte) []byte {
+	if !bytes.Contains(payload, []byte("misalignment")) ||
+		gjson.GetBytes(payload, "status").String() != "failed" ||
+		!gjson.GetBytes(payload, "error.misalignment").Exists() {
+		return payload
+	}
+	next, err := sjson.DeleteBytes(payload, "error.misalignment")
+	if err != nil {
+		return payload
+	}
+	return next
+}
+
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
 	eventType = strings.TrimSpace(eventType)
 	isFailedEvent := eventType == "response.failed"
@@ -2022,19 +2065,11 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
 		updated = rewritten
 	}
-	// A shared OAuth account can return a safety-review explanation that
-	// belongs to another downstream user's session. Keep the stable status,
-	// code and message, but never forward the review body.
-	for _, path := range []string{"response.error.misalignment", "error.misalignment"} {
-		if !gjson.GetBytes(updated, path).Exists() {
-			continue
-		}
-		next, err := sjson.DeleteBytes(updated, path)
-		if err != nil {
-			return payload, false
-		}
-		updated = next
+	next, ok := stripOpenAISafetyReviewDetailsForClient(updated)
+	if !ok {
+		return payload, false
 	}
+	updated = next
 	if !isFailedEvent {
 		return updated, !bytes.Equal(updated, payload)
 	}
