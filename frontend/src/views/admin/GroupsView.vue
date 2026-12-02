@@ -866,8 +866,6 @@
           </div>
         </div>
 
-        <GroupModelDisplaySettings v-model="createModelsListConfig" :candidates="createModelAllowlistState.items.map(item => item.id)" :loading="createModelAllowlistLoading" />
-
         <!-- 图片生成计费配置 -->
         <div
           v-if="supportsImagePricingPlatform(createForm.platform)"
@@ -2463,8 +2461,6 @@
             </div>
           </div>
         </div>
-
-        <GroupModelDisplaySettings v-model="editModelsListConfig" :candidates="editModelAllowlistState.items.map(item => item.id)" :loading="editModelAllowlistLoading" />
 
         <!-- 图片生成计费配置 -->
         <div
@@ -4209,7 +4205,6 @@ import TablePageLayout from "@/components/layout/TablePageLayout.vue";
 import DataTable from "@/components/common/DataTable.vue";
 import Pagination from "@/components/common/Pagination.vue";
 import Toggle from "@/components/common/Toggle.vue";
-import GroupModelDisplaySettings from "./GroupModelDisplaySettings.vue";
 import HelpTooltip from "@/components/common/HelpTooltip.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
@@ -4803,8 +4798,6 @@ const compositeRouteForm = reactive<CompositeRouteFormState>({
 const createMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const editMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const createModelAllowlistState = reactive(createInitialModelAllowlistState());
-const createModelsListConfig = ref({ enabled: false, models: [] as string[] });
-const editModelsListConfig = ref({ enabled: false, models: [] as string[] });
 const editModelAllowlistState = reactive(createInitialModelAllowlistState());
 const createModelAllowlistLoading = ref(false);
 const editModelAllowlistLoading = ref(false);
@@ -4825,6 +4818,7 @@ const createCodexManifestDefaults = (): CodexModelsManifestConfig => ({
   enabled: false,
   account_ids: [],
   fallback_to_scheduler: false,
+  keep_hidden_auto_modes: false,
 });
 const editCodexManifestConfig = ref<CodexModelsManifestConfig>(createCodexManifestDefaults());
 const editCodexManifestAccountNames = ref<Record<number, string>>({});
@@ -5769,7 +5763,6 @@ const closeCreateModal = () => {
   createForm.reasoning_effort_mappings = [];
   createReasoningEffortPolicyRef.value?.resetValidation();
   resetModelAllowlistState(createModelAllowlistState);
-  createModelsListConfig.value = { enabled: false, models: [] };
   createModelRoutingRules.value = [];
 };
 
@@ -5894,7 +5887,6 @@ const handleCreateGroup = async () => {
         createModelRoutingRules.value,
       ),
       model_allowlist: buildModelAllowlistConfig(createModelAllowlistState),
-      models_list_config: createModelsListConfig.value,
       // 创建时固定账号 manifest 固定发送关闭状态（后端创建路径禁止开启）
       codex_models_manifest_config: createCodexManifestDefaults(),
       supported_model_scopes: normalizeSupportedModelScopesForPlatform(
@@ -6098,7 +6090,6 @@ const handleEdit = async (group: AdminGroup) => {
     group.platform,
   );
   resetModelAllowlistState(editModelAllowlistState, group.model_allowlist);
-  editModelsListConfig.value = { enabled: group.models_list_config?.enabled ?? false, models: [...(group.models_list_config?.models ?? [])] };
   // 固定账号 manifest 配置：回显配置并异步解析已存账号名称（失败显示 #<id>）
   const savedCodexManifestConfig =
     group.codex_models_manifest_config ?? createCodexManifestDefaults();
@@ -6106,6 +6097,7 @@ const handleEdit = async (group: AdminGroup) => {
     enabled: savedCodexManifestConfig.enabled ?? false,
     account_ids: [...(savedCodexManifestConfig.account_ids ?? [])],
     fallback_to_scheduler: savedCodexManifestConfig.fallback_to_scheduler ?? false,
+    keep_hidden_auto_modes: savedCodexManifestConfig.keep_hidden_auto_modes ?? false,
   };
   editCodexManifestAccountNames.value = {};
   for (const id of editCodexManifestConfig.value.account_ids) {
@@ -6252,7 +6244,6 @@ const handleUpdateGroup = async () => {
         editModelRoutingRules.value,
       ),
       model_allowlist: buildModelAllowlistConfig(editModelAllowlistState),
-      models_list_config: editModelsListConfig.value,
       // 非 openai 平台提交关闭状态，与后端归一化一致
       codex_models_manifest_config:
         editForm.platform === "openai"
@@ -6260,6 +6251,7 @@ const handleUpdateGroup = async () => {
               enabled: editCodexManifestConfig.value.enabled,
               account_ids: [...editCodexManifestConfig.value.account_ids],
               fallback_to_scheduler: editCodexManifestConfig.value.fallback_to_scheduler,
+              keep_hidden_auto_modes: editCodexManifestConfig.value.keep_hidden_auto_modes ?? false,
             }
           : createCodexManifestDefaults(),
       supported_model_scopes: normalizeSupportedModelScopesForPlatform(
@@ -6686,7 +6678,6 @@ watch(
     createForm.allow_image_generation = defaultAllowImageGenerationForPlatform(newVal);
     resetDisabledBatchImagePricing(createForm);
     resetModelAllowlistState(createModelAllowlistState);
-    createModelsListConfig.value = { enabled: false, models: [] };
     loadModelAllowlistCandidates("create", 0, newVal);
   },
 );
