@@ -128,7 +128,7 @@ func knownCodexUntrustedContextName(name string) bool {
 
 func validCodexUntrustedContext(name, output string) bool {
 	switch name {
-	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
+	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
 		return strings.TrimSpace(output) != ""
 	case "untrusted_content":
 		// Codex's fallback for an unnamed context source can carry any text, including an empty value.
