@@ -2133,6 +2133,12 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		normalized = next
 		changed = true
 	}
+	if next, itemTypesChanged, err := normalizeOpenAIResponsesInputItemTypes(normalized); err != nil {
+		return body, false, fmt.Errorf("normalize websocket Responses input item types: %w", err)
+	} else if itemTypesChanged {
+		normalized = next
+		changed = true
+	}
 	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
 		return body, false, err
 	} else if normalizedReasoningContent {
