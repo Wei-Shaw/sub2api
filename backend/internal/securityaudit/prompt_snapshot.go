@@ -573,7 +573,11 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 func normalizedPromptSegments(values []promptSegment) []promptSegment {
 	normalized := make([]promptSegment, 0, len(values))
 	for _, value := range values {
-		value.text = strings.TrimSpace(value.text)
+		// Bound every extracted text before it reaches the scanner: inline
+		// base64 image data URIs embedded in ordinary text are stripped and
+		// over-long text is truncated, so one history message cannot exhaust
+		// the shared prompt-guard deadline with hundreds of chunks.
+		value.text = sanitizePromptAuditText(strings.TrimSpace(value.text))
 		if value.text != "" {
 			normalized = append(normalized, value)
 		}
