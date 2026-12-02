@@ -2,7 +2,11 @@
   <AppLayout>
     <div class="space-y-6">
       <BillingExplanation />
-      <UsageStatsCards :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+      <UsageStatsCards v-if="usageStats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+
+      <p v-else class="card p-4 text-sm text-gray-500" role="status">
+        {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
+      </p>
 
       <div class="space-y-4">
         <div class="card p-4">
@@ -221,7 +225,6 @@
 </template>
 
 <script setup lang="ts">
-import BillingExplanation from "@/components/user/BillingExplanation.vue"
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -232,6 +235,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
+import BillingExplanation from '@/components/user/BillingExplanation.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
@@ -332,6 +336,7 @@ const applyErrorFilters = () => {
 let abortController: AbortController | null = null
 let chartReqSeq = 0
 let statsReqSeq = 0
+let errorReqSeq = 0
 let modelStatsReqSeq = 0
 
 const formatLocalDate = (date: Date): string =>
@@ -470,6 +475,7 @@ const loadLogs = async () => {
 
 const loadStats = async () => {
   const seq = ++statsReqSeq
+  usageStats.value = null
   endpointStatsLoading.value = true
   try {
     const stats = await usageAPI.getStats(normalizedFilters.value)
@@ -868,12 +874,15 @@ const resetErrorRows = () => {
   if (activeTab.value === 'errors') {
     void loadErrors()
   } else {
+    ++errorReqSeq
+    errorLoading.value = false
     errorRows.value = []
     errorTotal.value = 0
   }
 }
 
 const loadErrors = async () => {
+  const seq = ++errorReqSeq
   errorLoading.value = true
   try {
     const resp = await usageAPI.listMyErrorRequests({
@@ -888,13 +897,17 @@ const loadErrors = async () => {
       sort_by: errorSortBy.value,
       sort_order: errorSortOrder.value,
     })
+    if (seq !== errorReqSeq) return
     errorRows.value = resp.items
     errorTotal.value = resp.total
   } catch (error) {
+    if (seq !== errorReqSeq) return
+    errorRows.value = []
+    errorTotal.value = 0
     console.error('[UsageView] loadErrors failed:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errorLoading.value = false
+    if (seq === errorReqSeq) errorLoading.value = false
   }
 }
 
@@ -930,6 +943,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  ++errorReqSeq
   abortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
 })

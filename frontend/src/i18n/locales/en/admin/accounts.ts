@@ -154,6 +154,7 @@ export default {
             example: 'Example: …/organization/org-0610bE2D…/projects/proj_0798F20…/api_keys → org-0610bE2D… goes into "Organization ID", proj_0798F20… into "Project ID"',
           },
         },
+        schedulingThresholdCreateHint: 'Optional: override the platform auto-pause threshold for this account (upstream usage-window percent). Leave unchecked to follow the system setting.',
         balance: 'Balance --',
         window5h: '5h',
         windowWeekly: '7d',
@@ -285,7 +286,7 @@ export default {
         ungrouped: 'Ungrouped',
         hint: 'Displayed as "group / base score / sticky bonus". The base score is computed within the current filtered candidate set and includes priority, load, queue depth, error rate, first-token latency, reset window, quota headroom, billing rate, and related factors. The sticky bonus applies only when sticky weighting is enabled for previous_response_id or session_hash. Higher scores are preferred.'
       },
-      usageWindowsHint: '"5h / 7d" are the upstream account\'s official rolling usage windows (e.g. OpenAI ChatGPT, Claude). They are imposed by the upstream provider on the account itself — not configured by Sloth Code, and unrelated to the models you map. Usage resets automatically once each window rolls over, and the limit cannot be lifted from within Sloth Code.',
+      usageWindowsHint: '"5h / 7d" are the upstream account\'s official rolling usage windows (e.g. OpenAI ChatGPT, Claude). They are imposed by the upstream provider on the account itself — not configured by this site, and unrelated to the models you map. Usage resets automatically once each window rolls over, and the limit cannot be lifted from within this site.',
       ollamaCloud: {
         title: 'Ollama Cloud usage',
         sessionSecurityHint: 'The browser session is encrypted at rest and sent only to the fixed official settings URL.',
@@ -344,7 +345,7 @@ export default {
         groupUnavailable: 'The upstream returned no group name or description to sync.',
         groupFailed: 'Failed to sync upstream group details',
         groupSynced: 'Account name and notes synced',
-        trustWarning: 'This rate is declared by the upstream site for the current API key. Sloth Code cannot verify that it matches actual charges. The upstream site or an intermediary may return forged, stale, or modified data. Verify it against bills, balance changes, and actual usage.',
+        trustWarning: 'This rate is declared by the upstream site for the current API key. This site cannot verify that it matches actual charges. The upstream site or an intermediary may return forged, stale, or modified data. Verify it against bills, balance changes, and actual usage.',
         autoProbe: 'Automatically probe upstream declared rate',
         autoProbeHint: 'Refresh the upstream declared rate on the global interval. This switch alone does not change the account rate.',
         syncRate: 'Sync upstream declared rate',
@@ -644,9 +645,9 @@ export default {
       upstreamRequestIdHeaderHelp: {
         intro: 'Name of the response header in which the direct upstream declares its request ID. The value is recorded in the "Upstream ID" column of the usage log; leave empty to record nothing.',
         examplesTitle: 'Common values',
-        compatibleGateway: 'Compatible gateway',
         sub2apiNote: 'Matches the request ID column of its usage log',
-        official: '{platform} official API'
+        official: '{platform} official API',
+        compatibleGateway: 'Compatible gateway'
       },
       // OpenAI specific hints
       openai: {
@@ -794,8 +795,8 @@ export default {
         searchTestHint:
           'Standalone web_search probe (same as gateway /v1/web_search). Not a free-form chat with tools.',
         ttsTextLabel: 'TTS text',
-        ttsTextPlaceholder: 'Example: Hello from Sloth Code connectivity test.',
-        ttsTextDefault: 'Hello from Sloth Code account connectivity test.',
+        ttsTextPlaceholder: 'Example: Hello from the gateway connectivity test.',
+        ttsTextDefault: 'Hello from the gateway account connectivity test.',
         ttsTestHint: 'Standalone /v1/tts with language=en; success reports audio byte size.',
         sttTestHint: 'Standalone /v1/stt with a synthetic silent WAV; success means the endpoint is reachable.',
         realtimeTestHint:

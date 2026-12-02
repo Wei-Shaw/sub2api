@@ -171,6 +171,20 @@ func TestFilterCodexModelIDsForGroupOmitsWildcardKeys(t *testing.T) {
 	require.Equal(t, []string{"deepseek-v4-pro", "gpt-5.5"}, got)
 }
 
+func TestFilterCodexModelIDsForGroupUsesDisplayPolicy(t *testing.T) {
+	t.Parallel()
+
+	group := &Group{
+		Platform:         PlatformOpenAI,
+		ModelsListConfig: GroupModelsListConfig{Enabled: true, Models: []string{"display-model"}},
+		// The request allowlist still bounds discovery, but allowing a model
+		// to be requested does not force it into a narrower display list.
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"display-model", "request-model"}},
+	}
+	got := FilterCodexModelIDsForGroup([]string{"display-model", "request-model"}, group)
+	require.Equal(t, []string{"display-model"}, got)
+}
+
 func decodeCodexManifestModels(t *testing.T, body []byte) []map[string]any {
 	t.Helper()
 
@@ -1388,10 +1402,13 @@ func TestBuildGroupConfiguredCodexModelsManifestUsesAdministratorConfiguration(t
 	require.EqualValues(t, 1_000_000, models[0]["context_window"])
 	require.Equal(t, codexModelsManifestBodyETag(manifest.Body), manifest.ETag)
 
+	// Generated manifests carry a weak ETag; the strong form of the same tag
+	// must still revalidate.
+	require.True(t, strings.HasPrefix(manifest.ETag, "W/"))
 	notModified, configured, err := svc.BuildGroupConfiguredCodexModelsManifest(
 		context.Background(),
 		group,
-		"W/"+manifest.ETag,
+		strings.TrimPrefix(manifest.ETag, "W/"),
 	)
 	require.NoError(t, err)
 	require.True(t, configured)
