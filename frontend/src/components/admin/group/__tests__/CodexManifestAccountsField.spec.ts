@@ -102,6 +102,20 @@ describe("CodexManifestAccountsField", () => {
     expect(enabled.text()).toContain("admin.groups.codexModelsManifest.enabledHint");
   });
 
+  it("offers the hidden automatic modes switch independently of pinned accounts", async () => {
+    const wrapper = mountField(disabledConfig());
+    const toggle = wrapper.find('[data-testid="codex-manifest-keep-hidden-auto-modes-toggle"]');
+
+    expect(toggle.exists()).toBe(true);
+    expect(wrapper.text()).toContain("admin.groups.codexModelsManifest.keepHiddenAutoModes");
+
+    await toggle.trigger("click");
+
+    const emitted = wrapper.emitted("update:modelValue");
+    expect(emitted).toHaveLength(1);
+    expect(emitted?.[0]?.[0]).toEqual({ ...disabledConfig(), keep_hidden_auto_modes: true });
+  });
+
   it("selects accounts from search results and removes them via tags", async () => {
     vi.mocked(adminAPI.accounts.list).mockResolvedValue({
       items: [
