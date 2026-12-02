@@ -1776,14 +1776,14 @@ func normalizeCodexDelegationBootstrap(body []byte) ([]byte, bool) {
 	// 已有任务通过 send_message_to_thread 唤醒时会携带 previous_response_id；
 	// 完整历史回放还会带有已配对的调用项。delegation 仍是客户端注入的用户输入，
 	// 不属于这些历史调用的结果，因此允许它与可明确配对的历史上下文共存。
-	return normalizeCodexCallOutputBootstrap(body, isCodexDelegationCandidate, true)
+	return normalizeCodexCallOutputBootstrap(body, isCodexDelegationCandidate, true, nil)
 }
 
 func normalizeCodexAutomationBootstrap(body []byte) ([]byte, bool) {
-	return normalizeCodexCallOutputBootstrap(body, isCodexAutomationCandidate, false)
+	return normalizeCodexCallOutputBootstrap(body, isCodexAutomationCandidate, false, normalizeScheduledHeartbeats)
 }
 
-func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]any) bool, allowHistoricalContext bool) ([]byte, bool) {
+func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]any) bool, allowHistoricalContext bool, normalizeReplay func([]any) bool) ([]byte, bool) {
 	if !hasCodexAppFunctionCallOutput(body) {
 		return body, false
 	}
@@ -1805,6 +1805,14 @@ func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]
 	input, ok := request["input"].([]any)
 	if !ok {
 		return body, false
+	}
+
+	if normalizeReplay != nil && normalizeReplay(input) {
+		normalized, err := json.Marshal(request)
+		if err != nil {
+			return body, false
+		}
+		return normalized, true
 	}
 
 	// Responses built-ins follow the *_call / *_call_output naming convention,
@@ -1849,14 +1857,7 @@ func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]
 		if !ok {
 			continue
 		}
-		input[i] = map[string]any{
-			"type": "message",
-			"role": "user",
-			"content": []any{map[string]any{
-				"type": "input_text",
-				"text": output,
-			}},
-		}
+		input[i] = codexUserInput(output)
 		changed = true
 	}
 	if !changed {
