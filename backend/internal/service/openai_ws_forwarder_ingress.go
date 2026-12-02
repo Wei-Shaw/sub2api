@@ -647,12 +647,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			var turnReplayInput, turnAccountFailoverInput []json.RawMessage
 			var turnReplayInputExists, turnAccountFailoverInputExists bool
+			var turnItems []json.RawMessage
+			var turnItemsExists, turnItemsParsed bool
 			cacheTurn := ResponsesWSBridgeReplayInputFits(currentBridgePayload.payloadRaw, ResponsesWSBridgeHistoryLimit)
 			if cacheTurn {
 				items, exists, extractErr := openAIWSExtractNormalizedInputSequence(currentBridgePayload.payloadRaw)
 				if extractErr != nil {
 					return fmt.Errorf("build websocket http bridge replay input: %w", extractErr)
 				}
+				turnItems, turnItemsExists, turnItemsParsed = items, exists, true
 				cacheTurn = history.reserve(ResponsesWSBridgeReplayItemsBytes(items))
 				if cacheTurn {
 					items = CloneResponsesWSBridgeReplayItems(items)
@@ -662,7 +665,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					turnAccountFailoverInput, turnAccountFailoverInputExists = buildOpenAIWSReplayInputSequenceFromItems(
 						bridgeAccountFailoverInput, bridgeAccountFailoverInputExists, items, exists, needsBridgeReplay,
 					)
-					turnBytes := ResponsesWSBridgeReplayItemsBytes(turnReplayInput) + ResponsesWSBridgeReplayItemsBytes(turnAccountFailoverInput)
+					turnBytes := ResponsesWSBridgeReplayUnionBytes(turnReplayInput, turnAccountFailoverInput)
 					cacheTurn = history.resize(turnBytes)
 				}
 			} else {
@@ -672,9 +675,18 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if needsBridgeReplay {
 					return NewResponsesWSBridgeHistoryCloseError()
 				}
-				turnReplayInput, turnAccountFailoverInput = nil, nil
-				turnReplayInputExists, turnAccountFailoverInputExists = false, false
+				turnReplayInput, turnReplayInputExists = nil, false
 				history.resize(0)
+				// 本轮不进入历史，但独立请求仍须能跨账号重试：failover 输入仅在本轮
+				// 生命周期内引用（回合结束即随 historyLost 丢弃），不占用历史预算。
+				if !turnItemsParsed {
+					items, exists, extractErr := openAIWSExtractNormalizedInputSequence(currentBridgePayload.payloadRaw)
+					if extractErr != nil {
+						return fmt.Errorf("build websocket http bridge failover input: %w", extractErr)
+					}
+					turnItems, turnItemsExists = items, exists
+				}
+				turnAccountFailoverInput, turnAccountFailoverInputExists = turnItems, turnItemsExists
 			}
 			if needsBridgeReplay && turnReplayInputExists {
 				updatedPayload, setInputErr := setOpenAIWSPayloadInputSequence(
@@ -785,7 +797,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					)
 					bridgeAccountFailoverInputExists = true
 				}
-				history.resize(ResponsesWSBridgeReplayItemsBytes(bridgeReplayInput) + ResponsesWSBridgeReplayItemsBytes(bridgeAccountFailoverInput))
+				history.resize(ResponsesWSBridgeReplayUnionBytes(bridgeReplayInput, bridgeAccountFailoverInput))
 			}
 			history.budget.LogSize(openAIWSLegacyBridgeHistoryPath)
 			if bridgeTurnState := strings.TrimSpace(result.ResponseHeaders.Get(openAIWSTurnStateHeader)); bridgeTurnState != "" {

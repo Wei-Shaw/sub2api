@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -161,4 +162,171 @@ func TestOpenAIWSHTTPBridgeHistoryOverLimitReconnectsWithFullInput(t *testing.T)
 			require.Equal(t, processBytes, sharedResponsesWSBridgeHistory.bytes.Load())
 		})
 	}
+}
+
+func bridgeHistoryTestResponse(status int, body string) *http.Response {
+	contentType := "text/event-stream"
+	if status != http.StatusOK {
+		contentType = "application/json"
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {contentType}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func bridgeHistoryTestCompleted(id string) string {
+	return fmt.Sprintf("data: {\"type\":\"response.completed\",\"response\":{\"id\":%q,\"output\":[]}}\n\n", id)
+}
+
+func TestResponsesWSBridgeReplayUnionBytes(t *testing.T) {
+	shared := []json.RawMessage{json.RawMessage(`{"a":1}`), json.RawMessage(`{"b":2}`)}
+	require.Equal(t, ResponsesWSBridgeReplayItemsBytes(shared), ResponsesWSBridgeReplayUnionBytes(shared, shared))
+	require.Zero(t, ResponsesWSBridgeReplayUnionBytes(nil, nil))
+
+	extended := append(append([]json.RawMessage(nil), shared...), json.RawMessage(`{"c":3}`))
+	want := ResponsesWSBridgeReplayItemsBytes(extended) + len(shared)*responsesWSBridgeHistoryItemOverhead
+	require.Equal(t, want, ResponsesWSBridgeReplayUnionBytes(extended, shared))
+
+	distinct := []json.RawMessage{json.RawMessage(`{"a":1}`)}
+	require.Equal(t, ResponsesWSBridgeReplayItemsBytes(shared)+ResponsesWSBridgeReplayItemsBytes(distinct),
+		ResponsesWSBridgeReplayUnionBytes(shared, distinct))
+}
+
+// An independent turn that is not retained in history must still be able to
+// fail over to another account with the current turn's input.
+func TestOpenAIWSHTTPBridgeUncachedIndependentTurnKeepsFailoverRetryPayload(t *testing.T) {
+	const free = 1000
+	connHistory := &ResponsesWSBridgeHistory{}
+	require.True(t, connHistory.TryReserve(ResponsesWSBridgeHistoryLimit-free))
+	t.Cleanup(func() { connHistory.Release(ResponsesWSBridgeHistoryLimit - free) })
+	processBytes := sharedResponsesWSBridgeHistory.bytes.Load()
+
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		bridgeHistoryTestResponse(http.StatusOK, bridgeHistoryTestCompleted("resp_first")),
+		bridgeHistoryTestResponse(http.StatusTooManyRequests, `{"error":{"message":"rate limited"}}`),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	account := &Account{
+		ID: 72, Platform: PlatformGrok, Type: AccountTypeOAuth,
+		Credentials: map[string]any{"base_url": xai.DefaultCLIBaseURL},
+	}
+
+	done := make(chan error, 1)
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		_, firstMessage, err := conn.Read(r.Context())
+		if err != nil {
+			done <- err
+			return
+		}
+		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ginCtx.Request = r
+		hooks := &OpenAIWSIngressHooks{BridgeHistory: connHistory}
+		done <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "access-token", firstMessage, hooks)
+	}))
+	defer wsServer.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.CloseNow() })
+
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"grok","input":"first"}`)))
+	_, frame, err := client.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "resp_first", gjson.GetBytes(frame, "response.id").String())
+
+	// Larger than the remaining connection budget: this turn is not cached.
+	big := strings.Repeat("y", 4*free)
+	require.NoError(t, client.Write(ctx, coderws.MessageText,
+		[]byte(fmt.Sprintf(`{"type":"response.create","model":"grok","input":[{"type":"message","role":"user","content":%q}]}`, big))))
+
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for bridge to return")
+	}
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, runErr, &failoverErr)
+	retryPayload, ok := OpenAIWSCurrentTurnRetryPayload(runErr)
+	require.True(t, ok)
+	require.NotEmpty(t, retryPayload, "uncached independent turn must remain retryable on another account")
+	require.Equal(t, big, gjson.GetBytes(retryPayload, "input.0.content").String())
+	require.False(t, gjson.GetBytes(retryPayload, "previous_response_id").Exists())
+	require.Equal(t, processBytes, sharedResponsesWSBridgeHistory.bytes.Load())
+}
+
+// Replay and account-failover sequences share item bodies, so a single frame
+// between limit/2 and limit must still be cacheable for a follow-up turn.
+func TestOpenAIWSHTTPBridgeSharedItemsCountedOnceForLargeFrame(t *testing.T) {
+	processBytes := sharedResponsesWSBridgeHistory.bytes.Load()
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		bridgeHistoryTestResponse(http.StatusOK, bridgeHistoryTestCompleted("resp_first")),
+		bridgeHistoryTestResponse(http.StatusOK, bridgeHistoryTestCompleted("resp_second")),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	account := &Account{
+		ID: 73, Platform: PlatformGrok, Type: AccountTypeOAuth,
+		Credentials: map[string]any{"base_url": xai.DefaultCLIBaseURL},
+	}
+
+	// Between limit/2 and limit, so counting the shared items twice would overflow.
+	bigSize := ResponsesWSBridgeHistoryLimit * 5 / 8
+	big := strings.Repeat("z", bigSize)
+
+	done := make(chan error, 1)
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		conn.SetReadLimit(int64(bigSize) + 4096)
+		_, firstMessage, err := conn.Read(r.Context())
+		if err != nil {
+			done <- err
+			return
+		}
+		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ginCtx.Request = r
+		done <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "access-token", firstMessage, nil)
+	}))
+	defer wsServer.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.CloseNow() })
+	client.SetReadLimit(1 << 20)
+
+	read := func(id string) {
+		_, frame, readErr := client.Read(ctx)
+		require.NoError(t, readErr)
+		require.Equal(t, id, gjson.GetBytes(frame, "response.id").String())
+	}
+	require.NoError(t, client.Write(ctx, coderws.MessageText,
+		[]byte(fmt.Sprintf(`{"type":"response.create","model":"grok","input":[{"type":"message","role":"user","content":%q}]}`, big))))
+	read("resp_first")
+	require.Greater(t, sharedResponsesWSBridgeHistory.bytes.Load()-processBytes, int64(bigSize))
+	require.Less(t, sharedResponsesWSBridgeHistory.bytes.Load()-processBytes, int64(ResponsesWSBridgeHistoryLimit))
+
+	require.NoError(t, client.Write(ctx, coderws.MessageText,
+		[]byte(`{"type":"response.create","model":"grok","previous_response_id":"resp_first","input":"next"}`)))
+	read("resp_second")
+	require.Len(t, upstream.requests, 2)
+
+	require.NoError(t, client.Close(coderws.StatusNormalClosure, ""))
+	require.NoError(t, <-done)
+	require.Equal(t, processBytes, sharedResponsesWSBridgeHistory.bytes.Load())
 }

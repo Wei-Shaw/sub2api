@@ -105,6 +105,31 @@ func ResponsesWSBridgeReplayItemsBytes(items []json.RawMessage) int {
 	return size
 }
 
+// ResponsesWSBridgeReplayUnionBytes measures two replay sequences that may share
+// item bodies. Identical sequences count once; otherwise each sequence pays for
+// its own slice entries but a body referenced by both is counted once.
+func ResponsesWSBridgeReplayUnionBytes(a, b []json.RawMessage) int {
+	if len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) {
+		return ResponsesWSBridgeReplayItemsBytes(a)
+	}
+	seen := make(map[*byte]struct{}, len(a))
+	for _, item := range a {
+		if len(item) > 0 {
+			seen[&item[0]] = struct{}{}
+		}
+	}
+	size := ResponsesWSBridgeReplayItemsBytes(a) + len(b)*responsesWSBridgeHistoryItemOverhead
+	for _, item := range b {
+		if len(item) == 0 {
+			continue
+		}
+		if _, shared := seen[&item[0]]; !shared {
+			size += len(item)
+		}
+	}
+	return size
+}
+
 // CloneResponsesWSBridgeReplayItems gives replay items their own backing bytes
 // so retaining an item cannot keep an entire client frame alive.
 func CloneResponsesWSBridgeReplayItems(items []json.RawMessage) []json.RawMessage {
