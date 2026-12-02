@@ -30,6 +30,9 @@ type openAIWSClientFrameConn struct {
 	// model identifier they supplied for the current turn.
 	restoreResponseModel func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
+	// Upstream reports its own catalog ETag; clients compare it with the ETag
+	// of the manifest the gateway served them.
+	rewriteModelsETag func([]byte) []byte
 }
 
 // openAIWSPolicyEnforcingFrameConn wraps a client-side FrameConn and runs
@@ -645,11 +648,17 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if normalized, changed := normalizeCompletedImageGenerationStatus(payload); changed {
 			payload = normalized
 		}
+		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(payload); ok {
+			payload = stripped
+		}
 		if c.restoreResponseModel != nil {
 			payload = c.restoreResponseModel(payload)
 		}
 		if c.restoreToolNames != nil {
 			payload = c.restoreToolNames(payload)
+		}
+		if c.rewriteModelsETag != nil {
+			payload = c.rewriteModelsETag(payload)
 		}
 	}
 	return c.conn.Write(ctx, msgType, payload)
@@ -969,6 +978,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 		restoreToolNames: func(payload []byte) []byte {
 			return restoreCodexToolNamesFromContext(c, payload)
+		},
+		rewriteModelsETag: func(payload []byte) []byte {
+			return rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), payload)
 		},
 	}
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
