@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	mathrand "math/rand"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -2415,23 +2416,30 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 }
 
 type selectionFailureStats struct {
-	Total              int
-	Eligible           int
-	Excluded           int
-	Unschedulable      int
-	PlatformFiltered   int
-	ModelUnsupported   int
-	ModelRateLimited   int
-	ProfitThreshold    int
-	ProfitInvalidRate  int
-	SamplePlatformIDs  []int64
-	SampleMappingIDs   []int64
-	SampleRateLimitIDs []string
+	Total             int
+	Eligible          int
+	Excluded          int
+	Unschedulable     int
+	PlatformFiltered  int
+	ModelUnsupported  int
+	ModelRateLimited  int
+	ProfitThreshold   int
+	ProfitInvalidRate int
+	// ModelRateLimitedReasons breaks ModelRateLimited down by the persisted
+	// model-level cooldown reason (e.g. upstream_404_model_not_found). Empty or
+	// unrecognized reasons are bucketed as "other" so the key set stays bounded.
+	ModelRateLimitedReasons map[string]int
+	SamplePlatformIDs       []int64
+	SampleMappingIDs        []int64
+	SampleRateLimitIDs      []string
 }
 
 type selectionFailureDiagnosis struct {
 	Category string
 	Detail   string
+	// Reason carries the persisted cooldown reason for model_rate_limited. It is
+	// diagnostics-only and never feeds back into scheduling decisions.
+	Reason string
 }
 
 func (s *GatewayService) logDetailedSelectionFailure(
@@ -2445,9 +2453,14 @@ func (s *GatewayService) logDetailedSelectionFailure(
 	allowMixedScheduling bool,
 ) selectionFailureStats {
 	stats := s.collectSelectionFailureStats(ctx, accounts, requestedModel, platform, excludedIDs, allowMixedScheduling)
+	reasonCounts := formatSelectionFailureReasonCounts(stats.ModelRateLimitedReasons)
+	if reasonCounts == "" {
+		reasonCounts = "-"
+	}
 	logger.LegacyPrintf(
 		"service.gateway",
-		"[SelectAccountDetailed] group_id=%v model=%s platform=%s session=%s total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d profit_threshold=%d profit_invalid_account_rate=%d sample_platform_filtered=%v sample_model_unsupported=%v sample_model_rate_limited=%v",
+		"[SelectAccountDetailed] request_id=%s group_id=%v model=%s platform=%s session=%s total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d model_rate_limited_reasons=%s profit_threshold=%d profit_invalid_account_rate=%d sample_platform_filtered=%v sample_model_unsupported=%v sample_model_rate_limited=%v",
+		selectionFailureRequestID(ctx),
 		derefGroupID(groupID),
 		requestedModel,
 		platform,
@@ -2459,6 +2472,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		stats.PlatformFiltered,
 		stats.ModelUnsupported,
 		stats.ModelRateLimited,
+		reasonCounts,
 		stats.ProfitThreshold,
 		stats.ProfitInvalidRate,
 		stats.SamplePlatformIDs,
@@ -2466,6 +2480,17 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		stats.SampleRateLimitIDs,
 	)
 	return stats
+}
+
+// selectionFailureRequestID extracts the request-scoped ID used by the request
+// logger so the selection-failure log line can be joined with the final error
+// and upstream events for the same request.
+func selectionFailureRequestID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	requestID, _ := ctx.Value(ctxkey.RequestID).(string)
+	return strings.TrimSpace(requestID)
 }
 
 func (s *GatewayService) collectSelectionFailureStats(
@@ -2496,6 +2521,14 @@ func (s *GatewayService) collectSelectionFailureStats(
 			stats.SampleMappingIDs = appendSelectionFailureSampleID(stats.SampleMappingIDs, acc.ID)
 		case "model_rate_limited":
 			stats.ModelRateLimited++
+			reason := strings.TrimSpace(diagnosis.Reason)
+			if reason == "" {
+				reason = modelRateLimitDiagnosticOtherReason
+			}
+			if stats.ModelRateLimitedReasons == nil {
+				stats.ModelRateLimitedReasons = make(map[string]int, 4)
+			}
+			stats.ModelRateLimitedReasons[reason]++
 			remaining := acc.GetRateLimitRemainingTimeWithContext(ctx, requestedModel).Truncate(time.Second)
 			stats.SampleRateLimitIDs = appendSelectionFailureRateSample(stats.SampleRateLimitIDs, acc.ID, remaining)
 		case openAIProfitFilterReasonThreshold:
@@ -2541,9 +2574,15 @@ func (s *GatewayService) diagnoseSelectionFailure(
 	}
 	if !s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) {
 		remaining := acc.GetRateLimitRemainingTimeWithContext(ctx, requestedModel).Truncate(time.Second)
+		reason := modelRateLimitDiagnosticOtherReason
+		if diagnostic, ok := acc.activeModelRateLimitDiagnostic(ctx, requestedModel); ok {
+			remaining = diagnostic.Remaining.Truncate(time.Second)
+			reason = diagnostic.Reason
+		}
 		return selectionFailureDiagnosis{
 			Category: "model_rate_limited",
-			Detail:   fmt.Sprintf("remaining=%s", remaining),
+			Detail:   fmt.Sprintf("remaining=%s reason=%s", remaining, reason),
+			Reason:   reason,
 		}
 	}
 	if vetoed, reason := openAIProfitControlVetoReason(ctx, acc); vetoed {
@@ -2585,7 +2624,7 @@ func appendSelectionFailureRateSample(samples []string, accountID int64, remaini
 }
 
 func summarizeSelectionFailureStats(stats selectionFailureStats) string {
-	return fmt.Sprintf(
+	summary := fmt.Sprintf(
 		"total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d profit_threshold=%d profit_invalid_account_rate=%d",
 		stats.Total,
 		stats.Eligible,
@@ -2597,6 +2636,36 @@ func summarizeSelectionFailureStats(stats selectionFailureStats) string {
 		stats.ProfitThreshold,
 		stats.ProfitInvalidRate,
 	)
+	// Keep the legacy summary prefix verbatim: handlers parse
+	// model_rate_limited=<n> to classify the failure. The breakdown is appended
+	// only when present and never reuses the "<name>=<n>" form of that key.
+	if reasons := formatSelectionFailureReasonCounts(stats.ModelRateLimitedReasons); reasons != "" {
+		summary += " model_rate_limited_reasons=" + reasons
+	}
+	return summary
+}
+
+// formatSelectionFailureReasonCounts renders reason counts deterministically
+// (sorted by reason, comma separated) for both the error summary and logs.
+func formatSelectionFailureReasonCounts(counts map[string]int) string {
+	if len(counts) == 0 {
+		return ""
+	}
+	reasons := make([]string, 0, len(counts))
+	for reason := range counts {
+		reasons = append(reasons, reason)
+	}
+	sort.Strings(reasons)
+	var b strings.Builder
+	for i, reason := range reasons {
+		if i > 0 {
+			_ = b.WriteByte(',')
+		}
+		_, _ = b.WriteString(reason)
+		_ = b.WriteByte(':')
+		_, _ = b.WriteString(strconv.Itoa(counts[reason]))
+	}
+	return b.String()
 }
 
 // isModelSupportedByAccountWithContext 根据账户平台检查模型支持（带 context）
