@@ -330,3 +330,99 @@ func TestOpenAIWSHTTPBridgeSharedItemsCountedOnceForLargeFrame(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Equal(t, processBytes, sharedResponsesWSBridgeHistory.bytes.Load())
 }
+
+func TestResponsesWSBridgeReplayUnionBytesPrefixAndAliases(t *testing.T) {
+	head := []json.RawMessage{json.RawMessage(`{"a":1}`), json.RawMessage(`{"b":2}`)}
+	replay := append(append([]json.RawMessage(nil), head...), json.RawMessage(`{"r":1}`))
+	failover := append(append([]json.RawMessage(nil), head...), json.RawMessage(`{"f":1}`))
+	want := ResponsesWSBridgeReplayItemsBytes(replay) + len(failover)*responsesWSBridgeHistoryItemOverhead + len(`{"f":1}`)
+	require.Equal(t, want, ResponsesWSBridgeReplayUnionBytes(replay, failover))
+
+	// A shorter view of the same backing bytes is a different body and must not
+	// be treated as already counted.
+	body := json.RawMessage(`{"long":"value"}`)
+	view := body[:7]
+	require.Equal(t,
+		ResponsesWSBridgeReplayItemsBytes([]json.RawMessage{body})+ResponsesWSBridgeReplayItemsBytes([]json.RawMessage{view}),
+		ResponsesWSBridgeReplayUnionBytes([]json.RawMessage{body}, []json.RawMessage{view}))
+}
+
+// Retaining a turn can need more budget than the turn held (each sequence gets
+// its own header array). When that growth does not fit, the history must be
+// dropped instead of being kept under-accounted.
+func TestOpenAIWSHTTPBridgeEndOfTurnResizeFailureDropsHistory(t *testing.T) {
+	const n = 200
+	itemRaw := `{"type":"message","role":"user","content":"x"}`
+	items := make([]string, n)
+	for i := range items {
+		items[i] = itemRaw
+	}
+	outItem := `{"type":"message","id":"m1","role":"assistant","content":[]}`
+	itemsBytes := n * (len(itemRaw) + responsesWSBridgeHistoryItemOverhead)
+	collector := len(outItem) + responsesWSBridgeHistoryItemOverhead + len("m1")
+	free := itemsBytes + collector + 100
+
+	conn := &ResponsesWSBridgeHistory{}
+	pre := ResponsesWSBridgeHistoryLimit - free
+	require.True(t, conn.TryReserve(pre))
+	t.Cleanup(func() { conn.Release(pre) })
+	processBytes := sharedResponsesWSBridgeHistory.bytes.Load()
+
+	heldAtTurn2 := -1
+	hooks := &OpenAIWSIngressHooks{BridgeHistory: conn, BeforeTurn: func(turn int) error {
+		if turn == 2 {
+			heldAtTurn2 = conn.bytes - pre
+		}
+		return nil
+	}}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		bridgeHistoryTestResponse(http.StatusOK, fmt.Sprintf(
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_first\",\"output\":[%s]}}\n\n", outItem)),
+		bridgeHistoryTestResponse(http.StatusOK, bridgeHistoryTestCompleted("resp_second")),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	account := &Account{
+		ID: 74, Platform: PlatformGrok, Type: AccountTypeOAuth,
+		Credentials: map[string]any{"base_url": xai.DefaultCLIBaseURL},
+	}
+	done := make(chan error, 1)
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wsConn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = wsConn.CloseNow() }()
+		_, firstMessage, err := wsConn.Read(r.Context())
+		if err != nil {
+			done <- err
+			return
+		}
+		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ginCtx.Request = r
+		done <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, wsConn, account, "access-token", firstMessage, hooks)
+	}))
+	defer wsServer.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.CloseNow() })
+
+	require.NoError(t, client.Write(ctx, coderws.MessageText,
+		[]byte(`{"type":"response.create","model":"grok","input":[`+strings.Join(items, ",")+`]}`)))
+	_, frame, err := client.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "resp_first", gjson.GetBytes(frame, "response.id").String())
+
+	require.NoError(t, client.Write(ctx, coderws.MessageText,
+		[]byte(`{"type":"response.create","model":"grok","previous_response_id":"resp_first","input":"next"}`)))
+	runErr := <-done
+	require.Zero(t, heldAtTurn2, "history that does not fit must be released, not kept under-accounted")
+	var closeErr *OpenAIWSClientCloseError
+	require.True(t, errors.As(runErr, &closeErr))
+	require.Equal(t, coderws.StatusTryAgainLater, closeErr.StatusCode())
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, processBytes, sharedResponsesWSBridgeHistory.bytes.Load())
+}

@@ -112,22 +112,38 @@ func ResponsesWSBridgeReplayUnionBytes(a, b []json.RawMessage) int {
 	if len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) {
 		return ResponsesWSBridgeReplayItemsBytes(a)
 	}
-	seen := make(map[*byte]struct{}, len(a))
-	for _, item := range a {
+	size := ResponsesWSBridgeReplayItemsBytes(a) + len(b)*responsesWSBridgeHistoryItemOverhead
+	// The sequences usually share a leading run of bodies; walk it by index so
+	// the lookup set only covers the diverging tail. A body shared outside the
+	// tails is counted twice, which over-estimates and stays within budget.
+	prefix := 0
+	for prefix < len(a) && prefix < len(b) && sameResponsesWSBridgeReplayBody(a[prefix], b[prefix]) {
+		prefix++
+	}
+	seen := make(map[*byte]int, len(a)-prefix)
+	for _, item := range a[prefix:] {
 		if len(item) > 0 {
-			seen[&item[0]] = struct{}{}
+			seen[&item[0]] = len(item)
 		}
 	}
-	size := ResponsesWSBridgeReplayItemsBytes(a) + len(b)*responsesWSBridgeHistoryItemOverhead
-	for _, item := range b {
+	for _, item := range b[prefix:] {
 		if len(item) == 0 {
 			continue
 		}
-		if _, shared := seen[&item[0]]; !shared {
+		if seenLen, shared := seen[&item[0]]; !shared || seenLen != len(item) {
 			size += len(item)
 		}
 	}
 	return size
+}
+
+// sameResponsesWSBridgeReplayBody reports whether two items are the same
+// retained body, not merely equal bytes.
+func sameResponsesWSBridgeReplayBody(a, b json.RawMessage) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return len(a) == 0 || &a[0] == &b[0]
 }
 
 // CloneResponsesWSBridgeReplayItems gives replay items their own backing bytes
