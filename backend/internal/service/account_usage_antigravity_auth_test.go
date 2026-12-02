@@ -18,7 +18,8 @@ import (
 func TestAntigravityUsage_AuthenticationStatus(t *testing.T) {
 	t.Setenv(antigravityForwardBaseURLEnv, "")
 	now := time.Now()
-	expired := now.Add(-time.Minute).Unix()
+	expired := now.Add(-antigravityOAuthExpirySkew - time.Minute).Unix()
+	withinRefreshMargin := now.Add(-time.Minute).Unix()
 	fresh := now.Add(time.Hour).Format(time.RFC3339)
 
 	tests := []struct {
@@ -38,7 +39,11 @@ func TestAntigravityUsage_AuthenticationStatus(t *testing.T) {
 		{name: "expired with refresh token", expiresAt: expired, refreshToken: "fake-refresh", wantCode: "access_token_expired", upstreamCode: 200, renew: true},
 		{name: "forced query skips known expired access token", expiresAt: expired, refreshToken: "fake-refresh", wantCode: "access_token_expired", force: true},
 		{name: "expired without refresh token", expiresAt: expired, wantCode: "access_token_expired", wantReauth: true},
-		{name: "known refresh rejection", expiresAt: fresh, refreshToken: "fake-refresh", accountError: "Token refresh failed (non-retryable): invalid_grant", wantCode: "unauthenticated", wantReauth: true},
+		{name: "past refresh margin but still accepted", expiresAt: withinRefreshMargin, refreshToken: "fake-refresh", upstreamCode: 200, wantCalls: 3, force: true},
+		{name: "known refresh rejection and expired access", expiresAt: expired, refreshToken: "fake-refresh", accountError: "Token refresh failed (non-retryable): invalid_grant", wantCode: "access_token_expired", wantReauth: true},
+		{name: "known refresh and access rejection", expiresAt: fresh, refreshToken: "fake-refresh", accountError: "Token refresh failed (non-retryable): invalid_grant", upstreamCode: 401, wantCode: "unauthenticated", wantReauth: true, wantCalls: 1},
+		{name: "saved refresh error does not hide successful quota", expiresAt: fresh, refreshToken: "fake-refresh", accountError: "Token refresh failed (non-retryable): invalid_grant", upstreamCode: 200, wantCalls: 3},
+		{name: "access rejected without refresh", expiresAt: fresh, upstreamCode: 401, wantCode: "unauthenticated", wantReauth: true, wantCalls: 1},
 		{name: "known verification restriction", expiresAt: expired, refreshToken: "fake-refresh", accountError: "403 VALIDATION_REQUIRED", wantCode: "forbidden", wantForbidden: "validation"},
 		{name: "401 cannot establish refresh rejection", expiresAt: fresh, refreshToken: "fake-refresh", accountError: "Token refresh failed (non-retryable): invalid_client", upstreamCode: 401, upstreamBody: "UNAUTHENTICATED", wantCode: "unauthenticated", wantCalls: 1},
 		{name: "401 with unknown expiration", expiresAt: "legacy", refreshToken: "fake-refresh", upstreamCode: 401, upstreamBody: "invalid_grant", wantCode: "unauthenticated", wantCalls: 1, renew: true},
