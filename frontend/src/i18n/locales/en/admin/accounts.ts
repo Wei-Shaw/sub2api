@@ -647,6 +647,7 @@ export default {
         examplesTitle: 'Common values',
         sub2apiNote: 'Matches the request ID column of its usage log',
         official: '{platform} official API'
+        compatibleGateway: 'Compatible gateway'
       },
       // OpenAI specific hints
       openai: {

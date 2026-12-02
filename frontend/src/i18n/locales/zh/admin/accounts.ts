@@ -775,6 +775,7 @@ export default {
         examplesTitle: '常见取值',
         sub2apiNote: '对应对方用量明细的请求ID列',
         official: '{platform} 官方 API'
+        compatibleGateway: '兼容网关'
       },
       // OpenAI specific hints
       openai: {
