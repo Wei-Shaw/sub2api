@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -1861,18 +1862,24 @@ func (s *PricingService) getHashFilePath() string {
 	return filepath.Join(s.cfg.Pricing.DataDir, "model_pricing.sha256")
 }
 
-// ListModelNamesByProvider returns all model names in the catalog whose
-// LiteLLMProvider matches the given provider string (case-insensitive).
-// The returned slice is sorted alphabetically.
-func (s *PricingService) ListModelNamesByProvider(provider string) []string {
+// ListModelNamesForPlatform returns sorted catalog names for channel pricing sync.
+func (s *PricingService) ListModelNamesForPlatform(platform domain.PlatformSpec) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider := strings.TrimSpace(platform.LiteLLMProvider)
 	names := make([]string, 0)
 	for name, p := range s.pricingData {
-		if strings.ToLower(p.LiteLLMProvider) == provider {
+		if strings.EqualFold(p.LiteLLMProvider, provider) {
 			names = append(names, name)
+			continue
+		}
+		// Antigravity also routes Gemini models. Their catalog entries can
+		// carry different provider labels (e.g. Gemini or Vertex AI).
+		if platform.ID == domain.PlatformAntigravity && strings.HasPrefix(name, "gemini-") {
+			if _, supported := domain.DefaultAntigravityModelMapping[name]; supported {
+				names = append(names, name)
+			}
 		}
 	}
 	sort.Strings(names)
