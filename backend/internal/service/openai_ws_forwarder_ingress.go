@@ -744,7 +744,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			collector := &openAIWSToolCallReplayCollector{
-				all:      openAIWSReplayOutput{reserve: history.reserve},
+				all:      ResponsesWSReplayOutput{reserve: history.reserve},
 				reserve:  history.reserve,
 				disabled: !cacheTurn,
 			}

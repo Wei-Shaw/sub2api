@@ -482,6 +482,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	reqModel := ingressFields.Model
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
+	bridgeScope := responsesWSBridgeScopeFromContext(c)
+	if !bridgeScope.allowsRoute(c, apiKey) {
+		h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", responsesWSBridgePreviousCode, responsesWSBridgePlatformError, streamStarted, false)
+		return
+	}
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
@@ -824,6 +829,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
+		if !bridgeScope.acceptAccount(selection) {
+			h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", responsesWSBridgePreviousCode, responsesWSBridgePlatformError, streamStarted, false)
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
@@ -2823,11 +2832,14 @@ func (h *OpenAIGatewayHandler) responsesWebSocket(c *gin.Context, responsesPOST 
 	}
 	isComposite := apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite
 	var bridge *responsesWSHTTPBridge
+	var bridgeHistory *service.ResponsesWSBridgeHistory
 	if responsesPOST != nil && (isComposite || isResponsesWSHTTPBridgePlatform(effectiveAPIKeyPlatform(c, apiKey))) {
 		bridge = &responsesWSHTTPBridge{
 			dispatch:     responsesPOST,
 			request:      c.Request,
 			maxEventSize: service.ResponsesSSEMaxLineSize(h.cfg),
+			keyID:        apiKey.ID,
+			groupID:      apiKey.Group.ID,
 			responseIDs:  make(map[string]struct{}),
 			writeFrame: func(writeCtx context.Context, event []byte) error {
 				writeCtx, cancel := context.WithTimeout(writeCtx, service.ResolveOpenAIWSClientWriteTimeout(h.cfg))
@@ -2835,6 +2847,8 @@ func (h *OpenAIGatewayHandler) responsesWebSocket(c *gin.Context, responsesPOST 
 				return wsConn.Write(writeCtx, coderws.MessageText, event)
 			},
 		}
+		defer bridge.close()
+		bridgeHistory = &bridge.capacity
 	}
 	var reqModel, wsRouteModel, wsPlatform string
 	for {
@@ -2887,8 +2901,12 @@ func (h *OpenAIGatewayHandler) responsesWebSocket(c *gin.Context, responsesPOST 
 			wsPlatform = decision.TargetPlatform
 		}
 
-		handled, bridgeErr := bridge.handle(ctx, firstMessage, reqModel, isResponsesWSHTTPBridgePlatform(wsPlatform))
+		handled, bridgeErr := bridge.handle(ctx, firstMessage, reqModel, wsPlatform)
 		if bridgeErr != nil {
+			var closeErr *service.OpenAIWSClientCloseError
+			if errors.As(bridgeErr, &closeErr) {
+				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
+			}
 			return
 		}
 		if !handled {
@@ -2922,7 +2940,7 @@ func (h *OpenAIGatewayHandler) responsesWebSocket(c *gin.Context, responsesPOST 
 			if model == "" {
 				model = bridge.lastHTTPModel
 			}
-			toHTTP := false
+			platform := wsPlatform
 			if isComposite && model != "" && model != reqModel && gjson.ValidBytes(payload) {
 				if _, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
 					// The native ingress already rejects conflicting fields.
@@ -2933,9 +2951,9 @@ func (h *OpenAIGatewayHandler) responsesWebSocket(c *gin.Context, responsesPOST 
 					return true, bridge.writeFrame(turnCtx, responsesWSBridgeError(http.StatusInternalServerError, "server_error", "",
 						"Failed to resolve composite model route"))
 				}
-				toHTTP = decision.Matched && isResponsesWSHTTPBridgePlatform(decision.TargetPlatform)
+				platform = decision.TargetPlatform
 			}
-			return bridge.handle(turnCtx, payload, model, toHTTP)
+			return bridge.handle(turnCtx, payload, model, platform)
 		}
 	}
 	previousResponseID := strings.TrimSpace(gjson.GetBytes(firstMessage, "previous_response_id").String())
@@ -3372,6 +3390,7 @@ func (h *OpenAIGatewayHandler) responsesWebSocket(c *gin.Context, responsesPOST 
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			BridgeHistory:               bridgeHistory,
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
 			InitialTurnStartedAt:        firstTurnStartedAt,

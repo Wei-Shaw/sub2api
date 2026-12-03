@@ -265,7 +265,7 @@ func prepareOpenAIWSHTTPBridgeBody(account *Account, payload []byte) ([]byte, er
 type openAIWSToolCallReplayCollector struct {
 	items    []json.RawMessage
 	seen     map[string]struct{}
-	all      openAIWSReplayOutput
+	all      ResponsesWSReplayOutput
 	reserve  func(int) bool
 	disabled bool
 	overflow bool
@@ -282,7 +282,7 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 		}
 		c.overflow = c.overflow || c.all.overflow
 		if c.overflow {
-			c.all = openAIWSReplayOutput{}
+			c.all = ResponsesWSReplayOutput{}
 			c.items, c.seen = nil, nil
 		}
 		return !c.overflow
@@ -313,16 +313,37 @@ func (c *openAIWSToolCallReplayCollector) AllItems() []json.RawMessage {
 	return slices.Clone(c.all.items)
 }
 
-// openAIWSReplayOutput collects completed output items once, even when both
+// ResponsesWSReplayOutput collects completed output items once, even when both
 // output_item.done and the terminal response carry the same item.
-type openAIWSReplayOutput struct {
+// ResponsesWSReplayOutput collects each completed output item once.
+type ResponsesWSReplayOutput struct {
 	items    []json.RawMessage
 	seen     map[string]struct{}
 	overflow bool
 	reserve  func(int) bool
 }
 
-func (c *openAIWSReplayOutput) addItem(item gjson.Result) {
+// NewResponsesWSReplayOutput reserves space for each item before storing it.
+func NewResponsesWSReplayOutput(reserve func(int) bool) *ResponsesWSReplayOutput {
+	return &ResponsesWSReplayOutput{reserve: reserve}
+}
+
+func (c *ResponsesWSReplayOutput) AddEvent(eventType string, message []byte) {
+	if c.overflow {
+		return
+	}
+	forEachOpenAIWSReplayOutputItem(eventType, message, func(item gjson.Result) bool {
+		c.addItem(item)
+		return !c.overflow
+	})
+}
+
+// Snapshot returns immutable output items and whether they all fit.
+func (c *ResponsesWSReplayOutput) Snapshot() ([]json.RawMessage, bool) {
+	return c.items, !c.overflow
+}
+
+func (c *ResponsesWSReplayOutput) addItem(item gjson.Result) {
 	if c.overflow || !item.Exists() || item.Type != gjson.JSON {
 		return
 	}

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -89,6 +90,12 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 	const nativeModel = "gpt-5.4"
 	const bridgeModel = "deepseek-flash"
 	const mappedBridgeModel = "deepseek-v4-flash"
+	const userItem = `{"type":"message","role":"user","content":[{"type":"input_text","text":"Find the result"}]}`
+	const toolCall = `{"type":"function_call","id":"fc_lookup","call_id":"call_lookup","name":"lookup","arguments":"{}"}`
+	const toolOutput = `{"type":"function_call_output","call_id":"call_lookup","output":"42"}`
+	const assistantItem = `{"id":"msg_answer","type":"message","role":"assistant","content":[{"type":"output_text","text":"The result is 42."}]}`
+	const nextUserItem = `{"type":"message","role":"user","content":[{"type":"input_text","text":"Summarize"}]}`
+	var changePostRoute atomic.Bool
 	var nativeConnections, nativeTurns, httpTurns, posts atomic.Int32
 	httpRequests := make(chan []byte, 4)
 	nativeRequests := make(chan []byte, 3)
@@ -103,8 +110,14 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 			turn := httpTurns.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_http_%d\",\"model\":%q}}\n\n", turn, mappedBridgeModel)
-			_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
-			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_http_%d\",\"model\":%q,\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n", turn, mappedBridgeModel)
+			output := assistantItem
+			if turn == 1 {
+				output = toolCall
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":%s}\n\n", toolCall)
+			} else {
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+			}
+			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_http_%d\",\"model\":%q,\"status\":\"completed\",\"output\":[%s],\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n", turn, mappedBridgeModel, output)
 			return
 		}
 		conn, err := coderws.Accept(w, r, nil)
@@ -129,7 +142,7 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	group := compositeWSGroup(nativeModel, bridgeModel)
+	group := compositeWSGroup(nativeModel, bridgeModel, "kimi-k2.5")
 	groupID := group.ID
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Default.RateMultiplier = 1
@@ -154,7 +167,7 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 			},
 		},
 	}}
-	usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 4)}
+	usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 5)}
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
 	concurrency := service.NewConcurrencyService(&concurrencyCacheMock{
@@ -177,11 +190,19 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
 		c.Next()
 	})
-	router.GET(path, h.ResponsesWebSocketWithHTTPBridge(router))
+	finished := make(chan struct{})
+	handle := h.ResponsesWebSocketWithHTTPBridge(router)
+	router.GET(path, func(c *gin.Context) {
+		defer close(finished)
+		handle(c)
+	})
 	router.POST(path, func(c *gin.Context) {
 		posts.Add(1)
 		if c.GetHeader("Upgrade") != "" || c.GetHeader("Authorization") != "Bearer test" {
 			t.Error("bridged request must keep API authorization and remove upgrade headers")
+		}
+		if changePostRoute.Swap(false) {
+			c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformKimi))
 		}
 		h.Responses(c)
 	})
@@ -203,36 +224,58 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 		require.Equal(t, wantType, gjson.GetBytes(event, "type").String(), "%s", event)
 		return event
 	}
-	readHTTP := func(id string) {
+	readHTTP := func(id string, tool bool) {
 		require.Equal(t, id, gjson.GetBytes(read("response.created"), "response.id").String())
-		require.Equal(t, "hello", gjson.GetBytes(read("response.output_text.delta"), "delta").String())
-		require.Equal(t, bridgeModel, gjson.GetBytes(read("response.completed"), "response.model").String())
+		if tool {
+			require.JSONEq(t, toolCall, gjson.GetBytes(read("response.output_item.done"), "item").Raw)
+		} else {
+			require.Equal(t, "hello", gjson.GetBytes(read("response.output_text.delta"), "delta").String())
+		}
+		completed := read("response.completed")
+		require.Equal(t, id, gjson.GetBytes(completed, "response.id").String())
+		require.Equal(t, bridgeModel, gjson.GetBytes(completed, "response.model").String())
 	}
 	readContinuationError := func() {
 		event := read("error")
 		require.Equal(t, int64(http.StatusBadRequest), gjson.GetBytes(event, "status").Int())
+		require.Equal(t, "previous_response_not_found", gjson.GetBytes(event, "error.code").String())
 		require.Contains(t, gjson.GetBytes(event, "error.message").String(), "send the full input")
 	}
 
-	send(`{"type":"response.create","model":"deepseek-flash","input":"first"}`)
-	readHTTP("resp_http_1")
+	send(`{"type":"response.create","model":"deepseek-flash","input":[` + userItem + `]}`)
+	readHTTP("resp_http_1", true)
 	send(`{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_http_1","input":"invalid"}`)
+	readContinuationError()
+	send(`{"type":"response.create","model":"kimi-k2.5","previous_response_id":"resp_http_1","input":"invalid"}`)
 	readContinuationError()
 	send(`{"type":"response.create","model":"gpt-5.4","input":"native"}`)
 	read("response.completed")
 	send(`{"type":"response.create","model":"deepseek-flash","previous_response_id":"resp_native_1","input":"invalid"}`)
 	readContinuationError()
-	send(`{"type":"response.create","model":"deepseek-flash","input":"second"}`)
-	readHTTP("resp_http_2")
+
+	second := `{"type":"response.create","model":"deepseek-flash","previous_response_id":"resp_http_1","input":[` + toolOutput + `]}`
+	changePostRoute.Store(true)
+	send(second)
+	readContinuationError()
+	send(second)
+	readHTTP("resp_http_2", false)
+	send(`{"type":"response.create","previous_response_id":"resp_http_2","input":[` + nextUserItem + `]}`)
+	readHTTP("resp_http_3", false)
 	send(`{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_native_1","input":"continued"}`)
 	read("response.completed")
 
-	require.Equal(t, int32(2), posts.Load(), "bridged turns dispatched to the POST route")
-	require.Equal(t, int32(2), httpTurns.Load())
+	require.Equal(t, int32(4), posts.Load(), "bridged turns, including the POST whose route changed")
+	require.Equal(t, int32(3), httpTurns.Load())
 	require.Equal(t, int32(1), nativeConnections.Load(), "native upstream connection survived a bridged turn")
 	require.Equal(t, int32(2), nativeTurns.Load())
-	for range 2 {
+	wantInput := []string{
+		"[" + userItem + "]",
+		"[" + strings.Join([]string{userItem, toolCall, toolOutput}, ",") + "]",
+		"[" + strings.Join([]string{userItem, toolCall, toolOutput, assistantItem, nextUserItem}, ",") + "]",
+	}
+	for _, want := range wantInput {
 		body := <-httpRequests
+		require.JSONEq(t, want, gjson.GetBytes(body, "input").Raw)
 		require.Equal(t, mappedBridgeModel, gjson.GetBytes(body, "model").String())
 		require.True(t, gjson.GetBytes(body, "stream").Bool())
 		require.False(t, gjson.GetBytes(body, "type").Exists())
@@ -242,7 +285,7 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 	require.Equal(t, "resp_native_1", gjson.GetBytes(<-nativeRequests, "previous_response_id").String())
 
 	usageByAccount := make(map[int64]int)
-	for range 4 {
+	for range 5 {
 		select {
 		case log := <-usage.created:
 			usageByAccount[log.AccountID]++
@@ -252,5 +295,189 @@ func testResponsesWSHTTPBridgeThroughGateway(t *testing.T, mode string) {
 			t.Fatal("missing usage record")
 		}
 	}
-	require.Equal(t, map[int64]int{9901: 2, 9902: 2}, usageByAccount)
+	require.Equal(t, map[int64]int{9901: 2, 9902: 3}, usageByAccount)
+
+	require.NoError(t, client.Close(coderws.StatusNormalClosure, ""))
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("gateway did not finish the websocket")
+	}
+}
+
+func TestResponsesWSHTTPBridgeHistoryLimits(t *testing.T) {
+	for _, limit := range []string{"snapshots", "connection", "expanded input"} {
+		t.Run(limit, func(t *testing.T) {
+			bridge := &responsesWSHTTPBridge{
+				responseIDs: make(map[string]struct{}),
+			}
+			t.Cleanup(bridge.close)
+			const id = "resp_old"
+			save := func(id string, history responsesWSBridgeHistory) {
+				require.True(t, bridge.reserve(history.bytes, ""))
+				bridge.rememberResponseID(id)
+				bridge.saveHistory(id, history)
+			}
+			// Model switch guards still recognize response IDs after their replay
+			// snapshots are evicted.
+			old := []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","content":"old"}`)}
+			save(id, responsesWSBridgeHistory{routePlatform: service.PlatformDeepseek,
+				items: old, bytes: service.ResponsesWSBridgeReplayItemsBytes(old)})
+			payload := `{"type":"response.create","previous_response_id":"resp_old","input":"next"}`
+			switch limit {
+			case "snapshots":
+				for i := range responsesWSBridgeMaxHistoryTurns {
+					save(fmt.Sprintf("resp_%d", i), responsesWSBridgeHistory{bytes: 2})
+				}
+				require.Len(t, bridge.history, responsesWSBridgeMaxHistoryTurns)
+			case "connection":
+				save("resp_full", responsesWSBridgeHistory{bytes: service.ResponsesWSBridgeHistoryLimit})
+				require.Len(t, bridge.history, 1)
+			case "expanded input":
+				// Shared immutable bytes exercise expansion without allocating 64 MiB.
+				const mib = 1 << 20
+				item := json.RawMessage(`{"type":"message","role":"user","content":"` + strings.Repeat("x", mib) + `"}`)
+				items := make([]json.RawMessage, service.ResponsesWSBridgeHistoryLimit/mib-1)
+				for i := range items {
+					items[i] = item
+				}
+				bridge.forgetHistory(id)
+				save(id, responsesWSBridgeHistory{
+					routePlatform: service.PlatformDeepseek,
+					items:         items,
+					bytes:         service.ResponsesWSBridgeReplayItemsBytes(items),
+				})
+				payload = `{"type":"response.create","previous_response_id":"resp_old","input":"` +
+					strings.Repeat("y", 2*mib) + `"}`
+			}
+			// There is no POST handler. The budget check must precede dispatch.
+			handled, err := bridge.handle(t.Context(), []byte(payload), "deepseek-flash", service.PlatformDeepseek)
+			require.True(t, handled)
+			require.ErrorIs(t, err, service.ErrResponsesWSBridgeHistoryLimit)
+			var closeErr *service.OpenAIWSClientCloseError
+			require.ErrorAs(t, err, &closeErr)
+			require.Equal(t, coderws.StatusTryAgainLater, closeErr.StatusCode())
+		})
+	}
+}
+
+func TestResponsesWSHTTPBridgeLargeMultiTurnHistory(t *testing.T) {
+	var posts int
+	bridge := &responsesWSHTTPBridge{
+		request:      httptest.NewRequest(http.MethodGet, "/v1/responses", nil),
+		maxEventSize: 1024,
+		responseIDs:  make(map[string]struct{}),
+		writeFrame:   func(context.Context, []byte) error { return nil },
+		dispatch: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			posts++
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.Less(t, posts*1_800_000, len(body))
+			require.False(t, gjson.GetBytes(body, "previous_response_id").Exists())
+			scope, ok := r.Context().Value(responsesWSBridgeScopeKey{}).(*responsesWSBridgeScope)
+			require.True(t, ok)
+			scope.accountPlatform = service.PlatformDeepseek
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_%d\",\"output\":[]}}\n\n", posts)
+		}),
+	}
+	t.Cleanup(bridge.close)
+	for i := range 4 {
+		previous := ""
+		if i > 0 {
+			previous = fmt.Sprintf(`"previous_response_id":"resp_%d",`, i)
+		}
+		payload := fmt.Appendf(nil, `{"type":"response.create",%s"input":%q}`, previous, strings.Repeat(string(rune('a'+i)), 1_800_000))
+		handled, err := bridge.handle(t.Context(), payload, "deepseek-flash", service.PlatformDeepseek)
+		require.NoError(t, err)
+		require.True(t, handled)
+	}
+	require.Equal(t, 4, posts)
+}
+
+func TestResponsesWSHTTPBridgeProcessLimitReconnectsWithFullInput(t *testing.T) {
+	// Other connections can temporarily hold the process budget. Keep them
+	// live throughout the retry to verify a full turn can run without replay.
+	for range 8 {
+		budget := &service.ResponsesWSBridgeHistory{}
+		require.True(t, budget.TryReserve(service.ResponsesWSBridgeHistoryLimit))
+		t.Cleanup(func() { budget.Release(service.ResponsesWSBridgeHistoryLimit) })
+	}
+
+	group := &service.Group{ID: 2, Platform: service.PlatformDeepseek}
+	apiKey := &service.APIKey{ID: 1, Group: group, GroupID: &group.ID}
+	h := &OpenAIGatewayHandler{
+		cfg: &config.Config{}, gatewayService: &service.OpenAIGatewayService{},
+		billingCacheService: &service.BillingCacheService{}, apiKeyService: &service.APIKeyService{},
+		concurrencyHelper: NewConcurrencyHelper(service.NewConcurrencyService(nil), SSEPingFormatNone, 0),
+	}
+	router := gin.New()
+	posted := make(chan []byte, 2)
+	finished := make(chan struct{}, 2)
+	const path = "/v1/responses"
+	handle := h.ResponsesWebSocketWithHTTPBridge(router)
+	router.GET(path, func(c *gin.Context) {
+		defer func() { finished <- struct{}{} }()
+		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		handle(c)
+	})
+	var posts atomic.Int32
+	router.POST(path, func(c *gin.Context) {
+		body, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		scope := responsesWSBridgeScopeFromContext(c)
+		scope.accountPlatform = service.PlatformDeepseek
+		posted <- body
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(c.Writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_%d\",\"output\":[]}}\n\n", posts.Add(1))
+	})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	dial := func() *coderws.Conn {
+		conn, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+path, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.CloseNow() })
+		return conn
+	}
+	send := func(conn *coderws.Conn, payload string) {
+		require.NoError(t, conn.Write(ctx, coderws.MessageText, []byte(payload)))
+	}
+	readCompleted := func(conn *coderws.Conn, wantID string) {
+		_, event, err := conn.Read(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
+		require.Equal(t, wantID, gjson.GetBytes(event, "response.id").String())
+	}
+	waitFinished := func() {
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			t.Fatal("gateway did not finish the websocket")
+		}
+	}
+	first := dial()
+	send(first, `{"type":"response.create","model":"deepseek-flash","input":"initial"}`)
+	readCompleted(first, "resp_1")
+	send(first, `{"type":"response.create","model":"deepseek-flash","previous_response_id":"resp_1","input":"more"}`)
+	_, _, err := first.Read(ctx)
+	require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err))
+	waitFinished()
+	require.Equal(t, int32(1), posts.Load())
+	retry := dial()
+	const full = `[{"type":"message","role":"user","content":"initial"},{"type":"message","role":"user","content":"more"}]`
+	send(retry, `{"type":"response.create","model":"deepseek-flash","input":`+full+`}`)
+	readCompleted(retry, "resp_2")
+	require.NoError(t, retry.Close(coderws.StatusNormalClosure, ""))
+	waitFinished()
+	require.Equal(t, int32(2), posts.Load())
+	<-posted
+	body := <-posted
+	require.JSONEq(t, full, gjson.GetBytes(body, "input").Raw)
+	require.False(t, gjson.GetBytes(body, "previous_response_id").Exists())
 }
