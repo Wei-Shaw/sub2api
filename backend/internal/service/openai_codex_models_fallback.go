@@ -76,13 +76,20 @@ func (s *OpenAIGatewayService) BuildLocalCodexModelsFallbackManifest(
 // listing filter /v1/models uses, so the degraded catalog can never advertise a
 // model the group allowlist would reject. A list made only of wildcard entries
 // has no concrete names to offer, so its patterns are expanded against the
-// local candidates (account mappings and the default catalog).
+// models the group accounts can serve (mapping keys, and the default catalog
+// when an account is unrestricted).
 func localCodexFallbackModelIDs(group *Group, accounts []Account) []string {
 	var modelIDs []string
 	if group != nil && group.ModelAllowlistEnabled() {
 		modelIDs = concreteCodexModelIDs(group.ModelAllowlist.Models)
 		if len(modelIDs) == 0 && groupModelAllowlistHasWildcard(group.ModelAllowlist.Models) {
-			modelIDs = append(openAIConfiguredCodexModelIDs(accounts), openai.DefaultModelIDs()...)
+			// Same candidate set as the configured manifest: mapping keys,
+			// plus the default catalog only when an account can serve
+			// unmapped models.
+			modelIDs = supplementUnmappedOpenAIModels(accounts, openAIConfiguredCodexModelIDs(accounts))
+			if len(modelIDs) == 0 {
+				modelIDs = openai.DefaultModelIDs()
+			}
 		}
 	}
 	if len(modelIDs) == 0 {

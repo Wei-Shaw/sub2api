@@ -98,13 +98,26 @@ func TestBuildLocalCodexModelsFallbackManifestWildcardOnlyAllowlistStaysWithinAl
 
 	require.NoError(t, err)
 	require.True(t, configured)
+	// The only account is restricted to its mapping, so the default catalog is
+	// not a candidate: advertising gpt-5.5 would offer a model it cannot serve.
+	require.Equal(t, []string{"gpt-5.5-custom"}, codexFallbackManifestSlugs(t, manifest))
+}
+
+func TestBuildLocalCodexModelsFallbackManifestWildcardOnlyAllowlistExpandsDefaultCatalog(t *testing.T) {
+	accounts := []Account{newCodexFallbackAPIKeyAccount(nil)}
+	group := &Group{ID: 7, Platform: PlatformOpenAI}
+	group.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"gpt-5.5*"}}
+
+	manifest, configured, err := newCodexFallbackTestService(accounts).
+		BuildLocalCodexModelsFallbackManifest(context.Background(), group, "")
+
+	require.NoError(t, err)
+	require.True(t, configured)
 	slugs := codexFallbackManifestSlugs(t, manifest)
-	require.Contains(t, slugs, "gpt-5.5-custom")
 	require.Contains(t, slugs, "gpt-5.5")
 	for _, slug := range slugs {
 		require.True(t, group.ModelAllowlist.Allows(slug), "fallback must not advertise %q outside the allowlist", slug)
 	}
-	require.NotContains(t, slugs, "other-alias")
 	require.NotContains(t, slugs, "gpt-5.6-sol")
 }
 

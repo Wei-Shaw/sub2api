@@ -180,7 +180,11 @@ func (h *OpenAIGatewayHandler) writeLocalCodexModelsFallback(c *gin.Context, gro
 	if h == nil || h.gatewayService == nil {
 		return false
 	}
-	reqLog := requestLogger(c, "handler.openai_gateway.codex_models")
+	var groupID int64
+	if group != nil {
+		groupID = group.ID
+	}
+	reqLog := requestLogger(c, "handler.openai_gateway.codex_models", zap.Int64("group_id", groupID))
 	manifest, configured, err := h.gatewayService.BuildLocalCodexModelsFallbackManifest(
 		c.Request.Context(),
 		group,
