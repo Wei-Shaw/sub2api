@@ -2667,6 +2667,14 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 		return true
 	}
 	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() {
+		// Pool mode only skips the default cooldown. A temporary-unschedulable
+		// rule the admin configured explicitly still applies, matching the
+		// pool-mode branch of HandleUpstreamError.
+		ruleCtx := withTempUnschedulableModel(ctx, []string{requestedModel})
+		if tempUnschedRulesApply(account, statusCode, responseBody, tempUnschedulableModel(ruleCtx, nil)) &&
+			s.tryTempUnschedulable(ruleCtx, account, statusCode, responseBody) {
+			return true
+		}
 		slog.Info("upstream_model_not_found_pool_mode_cooldown_skipped", "account_id", account.ID, "model", modelKey, "reason", reason)
 		return true
 	}

@@ -554,7 +554,7 @@ func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeFailsOverWithoutMo
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
-	account.Credentials["pool_mode"] = true
+	account.Credentials = map[string]any{"pool_mode": true}
 
 	handled := svc.HandleUpstreamModelNotFound(
 		context.Background(),
@@ -567,6 +567,25 @@ func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeFailsOverWithoutMo
 	require.True(t, handled, "a pool-mode model-not-found must still fail the attempt over")
 	require.Zero(t, repo.tempCalls)
 	require.Empty(t, repo.modelRateLimitCalls)
+}
+
+func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeHonorsExplicitTempUnschedRule(t *testing.T) {
+	repo := &modelNotFoundAccountRepoStub{}
+	svc := &RateLimitService{accountRepo: repo}
+	account := openAIModelNotFoundTempAccount()
+	account.Credentials["pool_mode"] = true
+
+	handled := svc.HandleUpstreamModelNotFound(
+		context.Background(),
+		account,
+		"gpt-5.4",
+		http.StatusNotFound,
+		[]byte(`{"error":{"code":"model_not_found","message":"model not found"}}`),
+	)
+
+	require.True(t, handled)
+	require.Len(t, repo.modelRateLimitCalls, 1, "an admin-configured rule still applies in pool mode")
+	require.NotEqual(t, upstreamModelNotFoundReason, repo.modelRateLimitCalls[0].reason, "the default 30-minute cooldown must not be written")
 }
 
 func TestRateLimitService_HandleUpstreamModelNotFound_PoolMode401FailsOverWithoutModelRateLimit(t *testing.T) {
