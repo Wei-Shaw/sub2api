@@ -985,7 +985,8 @@ func isOpenAIAPIKeyCreditBalanceExhausted(account *Account, statusCode int, body
 	return statusCode == http.StatusTooManyRequests && account != nil &&
 		account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
 		(openAIStreamFailedEventErrorCode(body) == openAICreditBalanceExhaustedCode ||
-			extractUpstreamErrorCode(body) == openAICreditBalanceExhaustedCode)
+			extractUpstreamErrorCode(body) == openAICreditBalanceExhaustedCode ||
+			(gjson.GetBytes(body, "type").String() == "error" && strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "code").String()), openAICreditBalanceExhaustedCode)))
 }
 
 // Exhausted credits affect every model on the API-key account, including in pool mode.

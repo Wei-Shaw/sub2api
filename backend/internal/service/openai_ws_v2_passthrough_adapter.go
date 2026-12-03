@@ -21,6 +21,7 @@ import (
 )
 
 type openAIWSClientFrameConn struct {
+	account              *Account
 	conn                 *coderws.Conn
 	controlCtx           context.Context
 	interTurnIdleTimeout time.Duration
@@ -703,6 +704,9 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		ctx = context.Background()
 	}
 	if msgType == coderws.MessageText {
+		if safe, changed := sanitizeOpenAICreditExhaustedEventForClient(c.account, payload); changed {
+			payload = safe
+		}
 		if normalized, changed := normalizeCompletedImageGenerationStatus(payload); changed {
 			payload = normalized
 		}
@@ -1029,6 +1033,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
 	clientFrameConn := &openAIWSClientFrameConn{
+		account:              account,
 		conn:                 clientConn,
 		controlCtx:           ctx,
 		interTurnIdleTimeout: s.openAIWSIngressInterTurnIdleTimeout(),
@@ -1394,6 +1399,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
+				if !wroteDownstream && (eventType == "error" || eventType == "response.failed") && isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, payload) {
+					if completedTurns.Load() > 0 {
+						s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)
+						return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, openAIUpstreamAccessUnavailableClientMessage, nil)
+					}
+					return s.newOpenAIStreamFailoverErrorWithModel(c, account, true, handshakeHeaders.Get("x-request-id"), payload, extractOpenAISSEErrorMessage(payload), capturedSessionModel, handshakeHeaders)
+				}
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
 				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)

@@ -725,9 +725,9 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		safeguardHit := isClaudeSafeguardForAccount(account, http.StatusOK, payload, originalModel, billingModel, upstreamModel)
 		shouldFailover := false
 		if !safeguardHit {
-			shouldFailover = openAIStreamFailedEventShouldFailover(payload, message)
+			shouldFailover = openAIStreamFailedEventShouldFailover(account, payload, message)
 			if strings.TrimSpace(terminalEventType) == "error" {
-				shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
+				shouldFailover = openAIStreamErrorEventShouldFailover(account, payload, message)
 			}
 		}
 		if shouldFailover {
@@ -1300,9 +1300,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				safeguardHit := isClaudeSafeguardForAccount(account, http.StatusOK, payloadBytes, originalModel, billingModel, upstreamModel)
 				shouldFailover := false
 				if !safeguardHit {
-					shouldFailover = openAIStreamFailedEventShouldFailover(payloadBytes, message)
+					shouldFailover = openAIStreamFailedEventShouldFailover(account, payloadBytes, message)
 					if isBareErrorEvent {
-						shouldFailover = openAIStreamErrorEventShouldFailover(payloadBytes, message)
+						shouldFailover = openAIStreamErrorEventShouldFailover(account, payloadBytes, message)
 					}
 				}
 				if !clientOutputStarted && shouldFailover {
@@ -1318,7 +1318,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
 				// 使按错误码配置的透传规则可命中。
 				if isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, payloadBytes) {
-					 s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
+					s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 					errMsg = openAIUpstreamAccessUnavailableClientMessage
 				} else if status, et, em, matched := applyOpenAIStreamFailedErrorPassthroughRule(
 					c, account.Platform, payloadBytes, message,
