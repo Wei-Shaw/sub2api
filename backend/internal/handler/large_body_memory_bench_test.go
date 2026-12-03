@@ -100,12 +100,17 @@ func buildLargeResponsesBody(tb testing.TB, target int, stream bool) []byte {
 type largeBodyUpstream struct {
 	service.HTTPUpstream
 	stream        bool
+	captureBody   io.Writer
 	upstreamBytes atomic.Int64
 	probe         func(stage string)
 }
 
 func (u *largeBodyUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
-	n, _ := io.Copy(io.Discard, req.Body)
+	dst := u.captureBody
+	if dst == nil {
+		dst = io.Discard
+	}
+	n, _ := io.Copy(dst, req.Body)
 	_ = req.Body.Close()
 	u.upstreamBytes.Store(n)
 	if u.probe != nil {
