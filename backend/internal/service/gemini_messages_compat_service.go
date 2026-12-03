@@ -16,6 +16,7 @@ import (
 	mathrand "math/rand"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -3671,6 +3672,9 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 	}
 
 	out := make([]any, 0, len(arr))
+	// prevCallIDs 是最近一条 assistant 消息里 tool_use 的 id，按调用顺序；下一条 user 消息的
+	// functionResponse 按它重排（发给上游前 id 会被 stripGeminiFunctionIDs 删掉，只能按位置对应）。
+	var prevCallIDs []string
 	for _, m := range arr {
 		mm, ok := m.(map[string]any)
 		if !ok {
@@ -3685,6 +3689,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 
 		parts := make([]any, 0)
 		droppedThinking := false
+		var callIDs []string
 		switch content := mm["content"].(type) {
 		case string:
 			// 字符串形式的 content，保留所有内容（包括空白）
@@ -3693,6 +3698,8 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 			// 如果只有一个 block，不过滤空白（让上游 API 报错）
 			singleBlock := len(content) == 1
 			var toolImageParts []any
+			var resultPositions []int
+			var resultIDs []string
 
 			for _, block := range content {
 				bm, ok := block.(map[string]any)
@@ -3715,6 +3722,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					if strings.TrimSpace(id) != "" && strings.TrimSpace(name) != "" {
 						toolUseIDToName[id] = name
 					}
+					callIDs = append(callIDs, id)
 					signature, _ := bm["signature"].(string)
 					signature = strings.TrimSpace(signature)
 					if signature == "" {
@@ -3734,19 +3742,24 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 						name = "tool"
 					}
 					text := extractClaudeContentText(bm["content"])
-					images := extractClaudeToolResultImageParts(bm["content"])
-					if text == "" && len(images) > 0 {
+					media := extractClaudeToolResultImageParts(bm["content"])
+					if text == "" && len(media) > 0 {
 						text = "[image attached below]"
 					}
+					// 失败的调用放 response.error，模型才分得清报错和正常输出（Gemini 文档的约定）。
+					result := map[string]any{"content": text}
+					if isError, _ := bm["is_error"].(bool); isError {
+						result = map[string]any{"error": text}
+					}
+					resultPositions = append(resultPositions, len(parts))
+					resultIDs = append(resultIDs, toolUseID)
 					parts = append(parts, map[string]any{
 						"functionResponse": map[string]any{
-							"name": name,
-							"response": map[string]any{
-								"content": text,
-							},
+							"name":     name,
+							"response": result,
 						},
 					})
-					toolImageParts = append(toolImageParts, images...)
+					toolImageParts = append(toolImageParts, media...)
 				case "image":
 					if src, ok := bm["source"].(map[string]any); ok {
 						if srcType, _ := src["type"].(string); srcType == "url" {
@@ -3781,6 +3794,14 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					// Gemini 不需要历史里的思考文本（工具调用要的 thoughtSignature 挂在
 					// functionCall 上），按 unknown block 转成 JSON 文本塞回去反而污染上下文，直接丢掉。
 					droppedThinking = true
+				case "document":
+					// base64 文档（PDF 等）转 inlineData、纯文本来源转 text；其它来源（url、content 等）
+					// 仍按 unknown block 转 JSON 文本。
+					if part := claudeDocumentToGeminiPart(bm); part != nil {
+						parts = append(parts, part)
+					} else if b, err := json.Marshal(bm); err == nil {
+						parts = append(parts, map[string]any{"text": string(b)})
+					}
 				default:
 					// best-effort: preserve unknown blocks as text
 					if b, err := json.Marshal(bm); err == nil {
@@ -3788,9 +3809,13 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					}
 				}
 			}
+			orderGeminiFunctionResponsesByCalls(parts, resultPositions, resultIDs, prevCallIDs)
 			parts = append(parts, toolImageParts...)
 		default:
 			// ignore
+		}
+		if gRole == "model" {
+			prevCallIDs = callIDs
 		}
 
 		if droppedThinking && len(parts) == 0 {
@@ -3859,6 +3884,68 @@ func extractClaudeContentText(v any) string {
 	}
 }
 
+// orderGeminiFunctionResponsesByCalls 把一条 user 消息里的 functionResponse 按上一条 model 消息的
+// functionCall 顺序重排（按 tool_use_id 匹配），未知 id 的结果排在已知的之后；其它 part 位置不变。
+// Claude Code 按完成顺序回 tool_result，而发给上游的 functionCall/functionResponse 不带 id，
+// 同名并行调用只能按位置对应，不重排就会互相拿错结果。
+func orderGeminiFunctionResponsesByCalls(parts []any, positions []int, resultIDs []string, callIDs []string) {
+	if len(positions) < 2 || len(callIDs) == 0 {
+		return
+	}
+	callOrder := make(map[string]int, len(callIDs))
+	for i, id := range callIDs {
+		if _, seen := callOrder[id]; !seen && id != "" {
+			callOrder[id] = i
+		}
+	}
+	order := make([]int, len(positions))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		rankA, knownA := callOrder[resultIDs[order[a]]]
+		rankB, knownB := callOrder[resultIDs[order[b]]]
+		if knownA != knownB {
+			return knownA
+		}
+		return knownA && rankA < rankB
+	})
+	results := make([]any, len(positions))
+	for i, pos := range positions {
+		results[i] = parts[pos]
+	}
+	for i, pos := range positions {
+		parts[pos] = results[order[i]]
+	}
+}
+
+// claudeDocumentToGeminiPart 转换 document 块：base64 来源转 inlineData，纯文本来源转 text part；
+// 其它来源返回 nil。
+func claudeDocumentToGeminiPart(block map[string]any) map[string]any {
+	source, ok := block["source"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	data, _ := source["data"].(string)
+	switch sourceType, _ := source["type"].(string); sourceType {
+	case "base64":
+		mediaType, _ := source["media_type"].(string)
+		if mediaType == "" || data == "" {
+			return nil
+		}
+		return map[string]any{"inlineData": map[string]any{"mimeType": mediaType, "data": data}}
+	case "text":
+		if data == "" {
+			return nil
+		}
+		return map[string]any{"text": data}
+	default:
+		return nil
+	}
+}
+
+// extractClaudeToolResultImageParts 取出 tool_result 里的 base64 图片和 base64 文档（Claude Code 读 PDF
+// 时是 document 块），按出现顺序转成 inlineData part。
 func extractClaudeToolResultImageParts(v any) []any {
 	arr, ok := v.([]any)
 	if !ok {
@@ -3868,7 +3955,18 @@ func extractClaudeToolResultImageParts(v any) []any {
 	parts := make([]any, 0)
 	for _, part := range arr {
 		pm, ok := part.(map[string]any)
-		if !ok || pm["type"] != "image" {
+		if !ok {
+			continue
+		}
+		if pm["type"] == "document" {
+			if source, _ := pm["source"].(map[string]any); source["type"] == "base64" {
+				if documentPart := claudeDocumentToGeminiPart(pm); documentPart != nil {
+					parts = append(parts, documentPart)
+				}
+			}
+			continue
+		}
+		if pm["type"] != "image" {
 			continue
 		}
 		source, ok := pm["source"].(map[string]any)
