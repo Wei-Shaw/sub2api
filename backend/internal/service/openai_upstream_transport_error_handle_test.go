@@ -326,6 +326,25 @@ func TestTempUnscheduleOpenAITransportError_NilAccountRepo_InMemoryBlockOnly(t *
 		"in-memory block must apply even when accountRepo is nil")
 }
 
+func TestTempUnscheduleOpenAITransportError_PoolModeSkipsCooldown(t *testing.T) {
+	repo := &openaiTransportAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: &config.Config{}}
+	account := &Account{
+		ID:          8542,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"pool_mode": true},
+	}
+
+	svc.tempUnscheduleOpenAITransportError(context.Background(), account, "connection refused", openAITransportReachabilityCooldown)
+
+	require.Empty(t, repo.tempUnschedCalls)
+	require.Nil(t, account.TempUnschedulableUntil)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}
+
 // context.DeadlineExceeded is NOT special-cased — a slow upstream is worth failing over.
 func TestHandleOpenAIUpstreamTransportError_DeadlineExceeded_StillFailsOver(t *testing.T) {
 	repo := &openaiTransportAccountRepoStub{}
