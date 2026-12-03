@@ -573,10 +573,11 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 func normalizedPromptSegments(values []promptSegment) []promptSegment {
 	normalized := make([]promptSegment, 0, len(values))
 	for _, value := range values {
-		// Bound every extracted text before it reaches the scanner: inline
-		// base64 image data URIs embedded in ordinary text are stripped and
-		// over-long text is truncated, so one history message cannot exhaust
-		// the shared prompt-guard deadline with hundreds of chunks.
+		// Inline base64 images serialized into ordinary text (for example a
+		// summarized history JSON) are replaced by a placeholder before the
+		// scanner sees them, so one embedded image cannot turn into hundreds of
+		// chunks racing the shared prompt-guard deadline. Text is never
+		// truncated here: everything the upstream receives is still audited.
 		value.text = sanitizePromptAuditText(strings.TrimSpace(value.text))
 		if value.text != "" {
 			normalized = append(normalized, value)
