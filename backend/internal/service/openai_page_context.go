@@ -1,14 +1,13 @@
-package handler
+package service
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 var codexSelectedPageName = regexp.MustCompile(`^codex_apps_selected_page_part_([1-9][0-9]*)_of_([1-9][0-9]*)$`)
@@ -23,17 +22,17 @@ var codexContextTagName = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
 // The type and namespace are JSON strings, which appear literally unless a
 // \u escape spells their letters; without either the body cannot match.
 func mayContainCodexAgentContext(body []byte) bool {
-	if !service.JSONMayEscapePlainASCII(body) &&
+	if !JSONMayEscapePlainASCII(body) &&
 		(!bytes.Contains(body, []byte("function_call_output")) || !bytes.Contains(body, []byte("agent"))) {
 		return false
 	}
-	return service.ResponsesInputHasAgentFunctionCallOutput(body)
+	return ResponsesInputHasAgentFunctionCallOutput(body)
 }
 
-// Codex injects external context as standalone outputs, without a model tool call.
-// Use the legacy user-message representation for HTTP Responses interoperability.
-func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
-	if !mayContainCodexAgentContext(body) || !hasUniqueJSONMembers(body) {
+// NormalizeCodexUntrustedContext renders standalone Codex agent context as
+// user messages for an HTTP Responses upstream.
+func NormalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
+	if !mayContainCodexAgentContext(body) || !HasUniqueJSONMembers(body) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
@@ -176,7 +175,7 @@ func validCodexPageContext(name, output string) bool {
 }
 
 func validCodexPageSnapshot(text string) bool {
-	if !hasUniqueJSONMembers([]byte(text)) {
+	if !HasUniqueJSONMembers([]byte(text)) {
 		return false
 	}
 	var snapshot map[string]json.RawMessage
@@ -192,4 +191,60 @@ func validCodexPageSnapshot(text string) bool {
 	}
 	var value string
 	return json.Unmarshal(id, &value) == nil && strings.TrimSpace(value) != ""
+}
+
+// HasUniqueJSONMembers reports whether body is a single JSON value with unique
+// names in every object.
+func HasUniqueJSONMembers(body []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if !consumeUniqueJSONValue(decoder) {
+		return false
+	}
+	_, err := decoder.Token()
+	return err == io.EOF
+}
+
+func consumeUniqueJSONValue(decoder *json.Decoder) bool {
+	token, err := decoder.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return true
+	}
+
+	switch delim {
+	case '{':
+		members := make(map[string]struct{})
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return false
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return false
+			}
+			if _, duplicate := members[key]; duplicate {
+				return false
+			}
+			members[key] = struct{}{}
+			if !consumeUniqueJSONValue(decoder) {
+				return false
+			}
+		}
+		end, err := decoder.Token()
+		return err == nil && end == json.Delim('}')
+	case '[':
+		for decoder.More() {
+			if !consumeUniqueJSONValue(decoder) {
+				return false
+			}
+		}
+		end, err := decoder.Token()
+		return err == nil && end == json.Delim(']')
+	default:
+		return false
+	}
 }

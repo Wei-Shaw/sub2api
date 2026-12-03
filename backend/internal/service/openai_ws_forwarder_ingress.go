@@ -634,6 +634,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					bridgeAccountFailoverInput, _ = stripOpenAIInvalidEncryptedContentFromReplayItems(bridgeAccountFailoverInput, invalidDigests)
 				}
 			}
+			// Normalize agent context before checking tool coverage or building replay history.
+			if account.IsOpenAI() {
+				if normalized, changed := NormalizeCodexUntrustedContext(currentBridgePayload.payloadRaw); changed {
+					currentBridgePayload.payloadRaw = normalized
+					currentBridgePayload.payloadBytes = len(normalized)
+				}
+			}
 			bridgePayloadRaw := currentBridgePayload.payloadRaw
 			bridgePayloadBytes := currentBridgePayload.payloadBytes
 			toolOutputCoverage := AnalyzeToolCallOutputContextCoverageBytes(currentBridgePayload.payloadRaw)
