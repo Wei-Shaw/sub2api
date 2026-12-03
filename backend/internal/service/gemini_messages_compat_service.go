@@ -1181,11 +1181,13 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			upstreamResponseModelObserverFromContext(c).ObserveGemini(collectedBytes)
 			observeGeminiImageOutputs(c, collectedBytes)
 			claudeResp, usageObj2 := convertGeminiToClaudeMessage(collected, originalModel, collectedBytes, false)
-			c.JSON(http.StatusOK, claudeResp)
 			usage = usageObj2
-			if usageObj != nil && (usageObj.InputTokens > 0 || usageObj.OutputTokens > 0) {
+			if usageObj != nil && (usageObj.InputTokens > 0 || usageObj.OutputTokens > 0 || usageObj.CacheReadInputTokens > 0) {
 				usage = usageObj
 			}
+			// Report the same usage we bill, so the client-visible body and usage_logs agree.
+			claudeResp["usage"] = claudeUsageMap(usage)
+			c.JSON(http.StatusOK, claudeResp)
 		} else {
 			usage, err = s.handleNonStreamingResponse(c, resp, originalModel)
 			if err != nil {
@@ -2562,19 +2564,13 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		stopReason = "tool_use"
 	}
 
-	usageObj := map[string]any{
-		"output_tokens": usage.OutputTokens,
-	}
-	if usage.InputTokens > 0 {
-		usageObj["input_tokens"] = usage.InputTokens
-	}
 	writeSSE(c.Writer, "message_delta", map[string]any{
 		"type": "message_delta",
 		"delta": map[string]any{
 			"stop_reason":   stopReason,
 			"stop_sequence": nil,
 		},
-		"usage": usageObj,
+		"usage": claudeUsageMap(&usage),
 	})
 	writeSSE(c.Writer, "message_stop", map[string]any{
 		"type": "message_stop",
@@ -3211,13 +3207,27 @@ func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel strin
 		"content":       contentBlocks,
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
-		"usage": map[string]any{
-			"input_tokens":  usage.InputTokens,
-			"output_tokens": usage.OutputTokens,
-		},
+		"usage":         claudeUsageMap(usage),
 	}
 
 	return resp, usage
+}
+
+// claudeUsageMap renders usage the way Anthropic reports it to the client.
+// input_tokens excludes cache reads, so cache_read_input_tokens must travel
+// with it: without it the downstream biller sees only the uncached part, and
+// a fully cached turn (input_tokens=0) looks like missing usage and gets
+// re-estimated at the full input price.
+func claudeUsageMap(usage *ClaudeUsage) map[string]any {
+	if usage == nil {
+		usage = &ClaudeUsage{}
+	}
+	return map[string]any{
+		"input_tokens":                usage.InputTokens,
+		"output_tokens":               usage.OutputTokens,
+		"cache_creation_input_tokens": usage.CacheCreationInputTokens,
+		"cache_read_input_tokens":     usage.CacheReadInputTokens,
+	}
 }
 
 func isGeminiInlineImageMIMEType(mimeType string) bool {
