@@ -71,10 +71,19 @@ func (s *OpenAIGatewayService) BuildLocalCodexModelsFallbackManifest(
 // localCodexFallbackModelIDs resolves the local model list in the same priority
 // order the fallback documents. An enabled group list wins over account
 // mappings, and mappings win over the default catalog.
+//
+// The result always passes through FilterCodexModelIDsForGroup, the same
+// listing filter /v1/models uses, so the degraded catalog can never advertise a
+// model the group allowlist would reject. A list made only of wildcard entries
+// has no concrete names to offer, so its patterns are expanded against the
+// local candidates (account mappings and the default catalog).
 func localCodexFallbackModelIDs(group *Group, accounts []Account) []string {
 	var modelIDs []string
 	if group != nil && group.ModelAllowlistEnabled() {
 		modelIDs = concreteCodexModelIDs(group.ModelAllowlist.Models)
+		if len(modelIDs) == 0 && groupModelAllowlistHasWildcard(group.ModelAllowlist.Models) {
+			modelIDs = append(openAIConfiguredCodexModelIDs(accounts), openai.DefaultModelIDs()...)
+		}
 	}
 	if len(modelIDs) == 0 {
 		modelIDs = openAIConfiguredCodexModelIDs(accounts)
@@ -82,7 +91,16 @@ func localCodexFallbackModelIDs(group *Group, accounts []Account) []string {
 	if len(modelIDs) == 0 {
 		modelIDs = openai.DefaultModelIDs()
 	}
-	return filterRetiredOpenAIModelIDs(accounts, modelIDs)
+	return FilterCodexModelIDsForGroup(filterRetiredOpenAIModelIDs(accounts, modelIDs), group)
+}
+
+func groupModelAllowlistHasWildcard(models []string) bool {
+	for _, modelID := range models {
+		if strings.Contains(modelID, "*") {
+			return true
+		}
+	}
+	return false
 }
 
 // concreteCodexModelIDs keeps concrete model names. Wildcard patterns are

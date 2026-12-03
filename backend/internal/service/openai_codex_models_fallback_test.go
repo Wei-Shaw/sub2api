@@ -86,6 +86,41 @@ func TestBuildLocalCodexModelsFallbackManifestPrefersGroupModelsListConfig(t *te
 	require.Equal(t, []string{"gpt-5.6-luna", "gpt-6.2-sol"}, codexFallbackManifestSlugs(t, manifest))
 }
 
+func TestBuildLocalCodexModelsFallbackManifestWildcardOnlyAllowlistStaysWithinAllowlist(t *testing.T) {
+	accounts := []Account{
+		newCodexFallbackAPIKeyAccount(map[string]any{"gpt-5.5-custom": "upstream-model", "other-alias": "upstream-model"}),
+	}
+	group := &Group{ID: 7, Platform: PlatformOpenAI}
+	group.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"gpt-5.5*"}}
+
+	manifest, configured, err := newCodexFallbackTestService(accounts).
+		BuildLocalCodexModelsFallbackManifest(context.Background(), group, "")
+
+	require.NoError(t, err)
+	require.True(t, configured)
+	slugs := codexFallbackManifestSlugs(t, manifest)
+	require.Contains(t, slugs, "gpt-5.5-custom")
+	require.Contains(t, slugs, "gpt-5.5")
+	for _, slug := range slugs {
+		require.True(t, group.ModelAllowlist.Allows(slug), "fallback must not advertise %q outside the allowlist", slug)
+	}
+	require.NotContains(t, slugs, "other-alias")
+	require.NotContains(t, slugs, "gpt-5.6-sol")
+}
+
+func TestBuildLocalCodexModelsFallbackManifestWildcardOnlyAllowlistWithoutMatchKeepsUpstreamError(t *testing.T) {
+	accounts := []Account{newCodexFallbackAPIKeyAccount(map[string]any{"alias-a": "target-a"})}
+	group := &Group{ID: 7, Platform: PlatformOpenAI}
+	group.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"no-such-family-*"}}
+
+	manifest, configured, err := newCodexFallbackTestService(accounts).
+		BuildLocalCodexModelsFallbackManifest(context.Background(), group, "")
+
+	require.NoError(t, err)
+	require.False(t, configured)
+	require.Nil(t, manifest)
+}
+
 func TestBuildLocalCodexModelsFallbackManifestUsesAccountModelMapping(t *testing.T) {
 	accounts := []Account{
 		newCodexFallbackAPIKeyAccount(map[string]any{"alias-b": "target-b", "alias-a": "target-a"}),
