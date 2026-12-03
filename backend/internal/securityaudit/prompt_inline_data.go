@@ -58,14 +58,14 @@ func sanitizePromptAuditText(value string) string {
 		if payloadStart < 0 || !inlineBase64PayloadIsImage(value[payloadStart:payloadEnd]) {
 			continue
 		}
-		out.WriteString(value[last:payloadStart])
-		out.WriteString(promptInlineImagePlaceholder)
+		_, _ = out.WriteString(value[last:payloadStart])
+		_, _ = out.WriteString(promptInlineImagePlaceholder)
 		last = payloadEnd
 	}
 	if last == 0 {
 		return value
 	}
-	out.WriteString(value[last:])
+	_, _ = out.WriteString(value[last:])
 	return out.String()
 }
 
