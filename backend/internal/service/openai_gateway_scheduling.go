@@ -1289,6 +1289,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		// are not selected again before the bucket is rebuilt.
 		if reason := openAICompatibleAccountEligibilityFailureReason(ctx, acc, platform, requestedModel, false, requiredCapability); reason != "" {
 			filterStats.exclude(reason)
+			if reason == "model_rate_limited" {
+				filterStats.excludeModelRateLimited(ctx, acc, requestedModel)
+			}
 			continue
 		}
 		if !parentHealthyForShadow(acc, parentLookupL2) {

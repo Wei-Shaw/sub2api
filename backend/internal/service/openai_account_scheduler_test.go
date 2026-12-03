@@ -4053,3 +4053,48 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_LegacyAccountModelRoute
 		selection.ReleaseFunc()
 	}
 }
+
+func TestOpenAISelectionFilterStats_ModelRateLimitReasonBreakdown(t *testing.T) {
+	model := "gpt-5.4"
+	resetAt := time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339)
+	accounts := []Account{
+		{
+			ID:          41001,
+			Platform:    PlatformOpenAI,
+			Status:      StatusActive,
+			Schedulable: true,
+			Extra:       modelRateLimitExtra(model, resetAt, upstreamModelNotFoundReason),
+		},
+		{
+			ID:          41002,
+			Platform:    PlatformOpenAI,
+			Status:      StatusActive,
+			Schedulable: true,
+			Extra:       modelRateLimitExtra(model, resetAt, ""),
+		},
+	}
+
+	filterStats := openAISelectionFilterStats{pool: len(accounts)}
+	for i := range accounts {
+		filterStats.exclude("model_rate_limited")
+		filterStats.excludeModelRateLimited(context.Background(), &accounts[i], model)
+	}
+
+	summary := filterStats.summary("")
+	require.Contains(t, summary, "pool=2, filtered: model_rate_limited=2",
+		"the aggregate token must stay byte-compatible for the handler regex")
+	require.Contains(t, summary, "model_rate_limited_reasons=other:1,upstream_404_model_not_found:1",
+		"the breakdown must attribute each cooldown to its persisted reason")
+}
+
+func TestOpenAISelectionFilterStats_SummaryWithoutBreakdownIsUnchanged(t *testing.T) {
+	stats := openAISelectionFilterStats{
+		pool:    3,
+		reasons: map[string]int{"model_rate_limited": 2, "runtime_blocked": 1},
+	}
+	require.Equal(t, "pool=3, filtered: model_rate_limited=2 runtime_blocked=1", stats.summary(""))
+
+	withExtra := stats.summary("selection_order_empty")
+	require.Equal(t, "pool=3, filtered: model_rate_limited=2 runtime_blocked=1, selection_order_empty", withExtra,
+		"the trailing stage marker must stay last when no breakdown exists")
+}
