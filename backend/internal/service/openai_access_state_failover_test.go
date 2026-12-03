@@ -47,6 +47,7 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedStopsScheduling(t *testing.T) {
 		credentials map[string]any
 		body        string
 		wantBlocked bool
+		wantTemp    bool
 	}{
 		{name: "ordinary account", body: exhausted, wantBlocked: true},
 		{name: "pool mode", credentials: map[string]any{"pool_mode": true}, body: exhausted, wantBlocked: true},
@@ -56,8 +57,33 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedStopsScheduling(t *testing.T) {
 				"custom_error_codes_enabled": true,
 				"custom_error_codes":         []any{float64(http.StatusUnauthorized)},
 			},
+			body: exhausted,
+		},
+		{
+			name: "pool mode custom error codes include 429",
+			credentials: map[string]any{
+				"pool_mode":                  true,
+				"custom_error_codes_enabled": true,
+				"custom_error_codes":         []any{float64(http.StatusTooManyRequests)},
+			},
 			body:        exhausted,
 			wantBlocked: true,
+		},
+		{
+			name: "temp unschedulable rule takes precedence",
+			credentials: map[string]any{
+				"temp_unschedulable_enabled": true,
+				"temp_unschedulable_rules": []any{map[string]any{
+					"error_code":       float64(http.StatusTooManyRequests),
+					"keywords":         []any{"no credits remaining"},
+					"duration_minutes": float64(30),
+					"description":      "wait for top-up",
+					"scope":            TempUnschedScopeAccount,
+				}},
+			},
+			body:        exhausted,
+			wantBlocked: true,
+			wantTemp:    true,
 		},
 		{name: "pool mode rate limit", credentials: map[string]any{"pool_mode": true}, body: `{"error":{"code":"rate_limit_exceeded"}}`},
 	} {
@@ -70,12 +96,16 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedStopsScheduling(t *testing.T) {
 			shouldDisable := gateway.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, nil, []byte(tt.body), "gpt-5")
 			require.Equal(t, tt.wantBlocked, shouldDisable)
 			require.Equal(t, tt.wantBlocked, gateway.isOpenAIAccountRuntimeBlocked(account))
-			if tt.wantBlocked {
+			if tt.wantBlocked && !tt.wantTemp {
 				require.Equal(t, 1, repo.setErrorCalls)
 			} else {
 				require.Zero(t, repo.setErrorCalls)
 			}
-			require.Zero(t, repo.tempCalls)
+			if tt.wantTemp {
+				require.Equal(t, 1, repo.tempCalls)
+			} else {
+				require.Zero(t, repo.tempCalls)
+			}
 		})
 	}
 }
