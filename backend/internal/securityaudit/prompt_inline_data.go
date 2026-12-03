@@ -37,10 +37,12 @@ var inlineImageDataURIPattern = regexp.MustCompile(
 // scan, and the text is never truncated: an over-long prompt keeps the
 // existing fail-closed timeout path.
 //
-// Accepted residual: an attacker who forges a structurally complete image file
-// whose bytes double as readable base64 text can still hide that text from the
-// guard. This is no wider than what main already allows (instructions can be
-// base64-encoded, and structured images are never audited).
+// Accepted residual: only the format signature and trailer are verified, not
+// the inner structure. A sender can wrap base64-alphabet text (for example
+// words joined by "+") in roughly 20 characters of forged framing and hide it
+// from the guard. This is accepted because the sender controls the request
+// anyway: instructions can already be base64-encoded or sent as structured
+// images, which are not audited at all.
 func sanitizePromptAuditText(value string) string {
 	if value == "" || (!strings.Contains(value, ";base64,") && !strings.Contains(value, ";BASE64,")) {
 		return value
@@ -55,9 +57,6 @@ func sanitizePromptAuditText(value string) string {
 		payloadStart, payloadEnd := match[2], match[3]
 		if payloadStart < 0 || !inlineBase64PayloadIsImage(value[payloadStart:payloadEnd]) {
 			continue
-		}
-		if out.Len() == 0 {
-			out.Grow(len(value))
 		}
 		out.WriteString(value[last:payloadStart])
 		out.WriteString(promptInlineImagePlaceholder)
@@ -79,6 +78,11 @@ func inlineBase64PayloadIsImage(payload string) bool {
 		return false
 	}
 	payload = strings.ReplaceAll(payload, `\/`, "/")
+	// Cheap signature check on the first bytes before decoding the whole blob.
+	head, err := base64.StdEncoding.DecodeString(payload[:16])
+	if err != nil || !hasInlineImageSignature(head) {
+		return false
+	}
 	data, err := base64.StdEncoding.Strict().DecodeString(payload)
 	if err != nil {
 		return false
@@ -95,4 +99,11 @@ func inlineBase64PayloadIsImage(payload string) bool {
 	default:
 		return false
 	}
+}
+
+func hasInlineImageSignature(head []byte) bool {
+	return bytes.HasPrefix(head, []byte("\x89PNG\r\n\x1a\n")) ||
+		bytes.HasPrefix(head, []byte{0xff, 0xd8, 0xff}) ||
+		bytes.HasPrefix(head, []byte("GIF87a")) || bytes.HasPrefix(head, []byte("GIF89a")) ||
+		(len(head) >= 12 && bytes.Equal(head[:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")))
 }
