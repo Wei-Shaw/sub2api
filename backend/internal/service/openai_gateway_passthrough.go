@@ -783,6 +783,9 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isClaudeSafeguardForAccount(account, statusCode, responseBody) {
 		return false
 	}
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, responseBody) {
+		return true
+	}
 	if isOpenAIContextWindowError("", responseBody) {
 		return false
 	}
@@ -2542,11 +2545,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		// 合成帧是客户端最终看到的错误，命中规则时用自定义文案；code/type 仍取上游原值，
 		// 而 ops 记录与账号状态副作用已在上方用原始 payload 完成。cyber policy 帧与写
 		// 路径保持一致，不套用管理员文案。
-		failedSource := bareErrorPayload
+		failedSource, _ := sanitizeOpenAICreditExhaustedEventForClient(account, bareErrorPayload)
 		if account != nil {
 			if hit, _, _ := detectOpenAICyberPolicy(bareErrorPayload); !hit {
 				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, bareErrorPayload, "error"); ok {
-					if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(bareErrorPayload, message); changed {
+					if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(failedSource, message); changed {
 						failedSource = rewritten
 					}
 				}
@@ -2756,6 +2759,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				ruleMatchPayload = nil
 			}
 			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClient(
+				account,
 				dataBytes,
 				eventType,
 				openAIStreamClientOutputStarted(c, clientOutputStarted),
