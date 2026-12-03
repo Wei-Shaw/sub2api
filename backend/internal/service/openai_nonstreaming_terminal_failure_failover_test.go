@@ -94,7 +94,7 @@ func TestNonStreamingSSEToJSON_UnclassifiedFailedEventFailsOver(t *testing.T) {
 	body := sseTerminalBody("response.failed", string(payload))
 
 	// 前提：流式分类器对同一帧的裁决就是「换号」。翻转不是新政策，是补齐。
-	require.True(t, openAIStreamFailedEventShouldFailover(payload, "upstream rejected request"))
+	require.True(t, openAIStreamFailedEventShouldFailover(nil, payload, "upstream rejected request"))
 
 	result, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
 
@@ -157,8 +157,8 @@ func TestNonStreamingSSEToJSON_BareErrorEventUsesConservativeClassifier(t *testi
 		data := `{"type":"error","error":{"message":"upstream rejected request"}}`
 
 		// 同一条文案：failed 判换号，error 判不换号——差异就在分派。
-		require.True(t, openAIStreamFailedEventShouldFailover([]byte(data), "upstream rejected request"))
-		require.False(t, openAIStreamErrorEventShouldFailover([]byte(data), "upstream rejected request"))
+		require.True(t, openAIStreamFailedEventShouldFailover(nil, []byte(data), "upstream rejected request"))
+		require.False(t, openAIStreamErrorEventShouldFailover(nil, []byte(data), "upstream rejected request"))
 
 		result, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c,
 			newNonStreamingFailoverAccount(), sseTerminalBody("error", data), "model", "model")
@@ -215,7 +215,7 @@ func TestNonStreamingSSEToJSON_MatchesStreamingClassifierVerdict(t *testing.T) {
 	for _, data := range payloads {
 		t.Run(data[:min(len(data), 60)], func(t *testing.T) {
 			payload := []byte(data)
-			want := openAIStreamFailedEventShouldFailover(payload, extractOpenAISSEErrorMessage(payload))
+			want := openAIStreamFailedEventShouldFailover(nil, payload, extractOpenAISSEErrorMessage(payload))
 
 			c, _ := newNonStreamingFailoverContext(t)
 			svc := newNonStreamingFailoverService()
