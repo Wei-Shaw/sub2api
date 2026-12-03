@@ -674,6 +674,22 @@ readLoop:
 			if !markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage) {
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 			}
+			if clientPayload, creditFailure := sanitizeOpenAICreditExhaustedEventForClient(account, message); creditFailure {
+				lease.MarkBroken()
+				headers := lease.HandshakeHeaders()
+				upstreamMessage := extractOpenAISSEErrorMessage(message)
+				if !wroteDownstream && !clientDisconnected {
+					return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, headers.Get("x-request-id"), message, upstreamMessage, mappedModel, headers)
+				}
+				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, message, upstreamMessage, headers, mappedModel)
+				s.recordOpenAIStreamUpstreamError(c, account, false, headers.Get("x-request-id"), "stream_failed", message, upstreamMessage)
+				if eventType == "error" {
+					clientPayload = buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, 0, clientPayload, openAIUpstreamAccessUnavailableClientMessage)
+				}
+				upstreamTerminalEvent = "response.failed"
+				emitStreamMessage(clientPayload, true)
+				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", openAIUpstreamAccessUnavailableClientMessage)
+			}
 		case "response.incomplete":
 			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 		}
