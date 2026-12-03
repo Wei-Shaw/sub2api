@@ -3563,9 +3563,20 @@ func computeGeminiTextDelta(seen, incoming string) (delta, newSeen string) {
 	if seen != "" && len(incoming) > len(seen) && strings.HasPrefix(incoming, seen) {
 		return incoming[len(seen):], incoming
 	}
+	// Snapshot resend: some compatible upstreams resend the whole accumulated
+	// text (e.g. on the final chunk with finishReason/usage). Drop it, but only
+	// when the chunk is long enough to be a snapshot — short delta chunks that
+	// happen to repeat the start of the answer ("**", "- ", "#") must be kept.
+	if len(incoming) >= geminiTextSnapshotMinBytes && strings.HasPrefix(seen, incoming) {
+		return "", seen
+	}
 	// Delta mode: treat incoming as an incremental chunk.
 	return incoming, seen + incoming
 }
+
+// geminiTextSnapshotMinBytes is the shortest chunk computeGeminiTextDelta will
+// treat as a resent snapshot of text already emitted.
+const geminiTextSnapshotMinBytes = 8
 
 // computeGeminiSnapshotDelta 用于工具调用参数：同一个调用的参数可能整份重发（快照），
 // 和已发内容相同或是其前缀时当重复忽略，以它开头时只发多出来的部分。

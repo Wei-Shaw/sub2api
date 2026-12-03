@@ -22,6 +22,9 @@ func TestComputeGeminiTextDelta(t *testing.T) {
 		{name: "delta chunk equal to the whole text so far is kept", chunks: []string{"ha", "ha"}, want: "haha"},
 		{name: "plain delta stream", chunks: []string{"Hello", ", ", "world"}, want: "Hello, world"},
 		{name: "cumulative stream", chunks: []string{"Hel", "Hello", "Hello, world"}, want: "Hello, world"},
+		{name: "cumulative stream resending the final snapshot", chunks: []string{"Hello", "Hello, world", "Hello, world"}, want: "Hello, world"},
+		{name: "delta stream followed by a full-text resend", chunks: []string{"The answer", " is 42.", "The answer is 42."}, want: "The answer is 42."},
+		{name: "long chunk repeating an earlier prefix is a rewind", chunks: []string{"Hello, world", "Hello, w"}, want: "Hello, world"},
 		{name: "trailing NUL and empty chunks are ignored", chunks: []string{"a", "", "b\u0000"}, want: "ab"},
 	}
 	for _, tt := range tests {
