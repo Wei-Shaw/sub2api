@@ -187,11 +187,8 @@ func ValidateFunctionCallOutputContextBytes(body []byte) FunctionCallOutputValid
 		itemType := item.Get("type").String()
 		switch {
 		case isCodexToolCallOutputItemType(itemType):
-			callID := strings.TrimSpace(item.Get("call_id").String())
-			if isStandaloneNamedFunctionCallOutput(itemType, callID, item.Get("name").String()) {
-				return true
-			}
 			result.HasFunctionCallOutput = true
+			callID := strings.TrimSpace(item.Get("call_id").String())
 			if callID == "" {
 				result.HasFunctionCallOutputMissingCallID = true
 				return true
@@ -341,11 +338,6 @@ func ValidateFunctionCallOutputContext(reqBody map[string]any) FunctionCallOutpu
 		itemType, _ := itemMap["type"].(string)
 		switch {
 		case isCodexToolCallOutputItemType(itemType):
-			callID, _ := itemMap["call_id"].(string)
-			name, _ := itemMap["name"].(string)
-			if isStandaloneNamedFunctionCallOutput(itemType, callID, name) {
-				continue
-			}
 			result.HasFunctionCallOutput = true
 		case isCodexToolCallContextItemType(itemType):
 			callID, _ := itemMap["call_id"].(string)
@@ -374,10 +366,6 @@ func ValidateFunctionCallOutputContext(reqBody map[string]any) FunctionCallOutpu
 		case isCodexToolCallOutputItemType(itemType):
 			callID, _ := itemMap["call_id"].(string)
 			callID = strings.TrimSpace(callID)
-			name, _ := itemMap["name"].(string)
-			if isStandaloneNamedFunctionCallOutput(itemType, callID, name) {
-				continue
-			}
 			if callID == "" {
 				result.HasFunctionCallOutputMissingCallID = true
 				continue
