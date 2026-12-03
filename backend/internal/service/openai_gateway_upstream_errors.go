@@ -276,6 +276,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if hit, _, _ := detectOpenAICyberPolicy(upstreamBody); hit {
 		return false
 	}
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, upstreamBody) {
+		return true
+	}
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
@@ -431,7 +434,7 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		failoverErr.RequestScopedTransient = false
 		failoverErr.Stage = GatewayFailureStageAccountAuth
 		failoverErr.Scope = GatewayFailureScopeAccount
-		failoverErr.Reason = GatewayFailureReason(openAICreditBalanceExhaustedCode)
+		failoverErr.Reason = OpenAICreditBalanceExhaustedReason
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
@@ -451,7 +454,8 @@ const (
 	openAIUpstreamAccessUnavailableClientMessage = "Upstream access is temporarily unavailable, please retry later"
 	// OpenAIUpstreamAccessStateReason marks a provider credential whose
 	// account, workspace, or organization is unavailable.
-	OpenAIUpstreamAccessStateReason = GatewayFailureReason("openai_upstream_access_state")
+	OpenAIUpstreamAccessStateReason    = GatewayFailureReason("openai_upstream_access_state")
+	OpenAICreditBalanceExhaustedReason = GatewayFailureReason(openAICreditBalanceExhaustedCode)
 	// OpenAIHTTPContinuationUnsupportedReason identifies accounts that cannot
 	// preserve an official Responses HTTP continuation without dropping state.
 	OpenAIHTTPContinuationUnsupportedReason = GatewayFailureReason("openai_http_continuation_unsupported")
