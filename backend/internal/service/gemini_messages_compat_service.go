@@ -4118,11 +4118,10 @@ func isClaudeWebSearchToolMap(tool map[string]any) bool {
 	return strings.HasPrefix(toolType, "web_search") || toolType == "google_search"
 }
 
-// geminiUnsupportedToolSchemaKeys 是 Gemini functionDeclarations.parameters
-// （OpenAPI Schema 子集）不认识的 JSON Schema 关键字。Vertex / AI Studio 遇到
-// 未知字段会直接回 400 "Invalid JSON payload received. Unknown name ..."。
-// propertyNames 常见于 Zod/TypeBox 生成的 record 类型（pi、opencode、ai-sdk 等客户端）；
-// examples 是注解字段，Gemini 只认单数的 example。
+// geminiUnsupportedToolSchemaKeys 是不加提示、直接删掉的 JSON Schema 关键字：元数据、引用、
+// 以及我们一直静默删除的约束（Zod/TypeBox 的 record 会带 propertyNames / additionalProperties，
+// AI Studio 对 additionalProperties 也回 400）。examples 是注解字段，Gemini 只认单数的 example。
+// 不在 geminiSchemaFields 里的其它关键字也会删掉，但会作为提示写进 description。
 var geminiUnsupportedToolSchemaKeys = map[string]struct{}{
 	"$schema":               {},
 	"$id":                   {},
@@ -4144,36 +4143,109 @@ var geminiUnsupportedToolSchemaKeys = map[string]struct{}{
 	"deprecated":            {},
 }
 
-// cleanToolSchema 清理工具的 JSON Schema，移除 Gemini 不支持的字段
+// geminiSchemaFields 是 functionDeclarations.parameters 允许出现的字段：Vertex AI v1 Schema
+// （https://docs.cloud.google.com/vertex-ai/docs/reference/rest/v1/Schema）与 Gemini API Schema
+// （https://ai.google.dev/api/caching#Schema）的交集——两边都会对未知字段回 400
+// "Invalid JSON payload received. Unknown name ..."，我们的号两种上游都有。
+// Vertex 独有的 additionalProperties / ref / defs 不放进来。
+var geminiSchemaFields = map[string]bool{
+	"type": true, "format": true, "title": true, "description": true, "nullable": true, "default": true,
+	"items": true, "minItems": true, "maxItems": true, "enum": true, "properties": true, "propertyOrdering": true,
+	"required": true, "minProperties": true, "maxProperties": true, "minimum": true, "maximum": true,
+	"minLength": true, "maxLength": true, "pattern": true, "example": true, "anyOf": true,
+}
+
+// geminiSchemaFormats 是按类型允许的 format 取值。Gemini API 的 STRING 只认 enum 和 date-time
+// （其它值回 400 "only 'enum' and 'date-time' are supported for STRING type"），比 Vertex 列的少。
+var geminiSchemaFormats = map[string]map[string]bool{
+	"STRING":  {"enum": true, "date-time": true},
+	"NUMBER":  {"float": true, "double": true},
+	"INTEGER": {"int32": true, "int64": true},
+}
+
+// cleanToolSchema 清理工具的 JSON Schema，只留 Gemini 认的字段（移植自上游 b089e6089）。
 func cleanToolSchema(schema any) any {
+	return cleanToolSchemaNode(schema, true)
+}
+
+// cleanToolSchemaNode 清理一个值。schemaNode 为 false 时它是数据（default、example、enum 取值等），
+// 只原样复制、不按 schema 过滤。
+func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	if schema == nil {
 		return nil
 	}
 
 	switch v := schema.(type) {
 	case map[string]any:
+		if !schemaNode {
+			cleaned := make(map[string]any, len(v))
+			for key, value := range v {
+				cleaned[key] = cleanToolSchemaNode(value, false)
+			}
+			return cleaned
+		}
+
 		cleaned := make(map[string]any)
+		dropped := make(map[string]any)
 		for key, value := range v {
 			// 跳过不支持的字段
 			if _, unsupported := geminiUnsupportedToolSchemaKeys[key]; unsupported || strings.HasPrefix(key, "x-") {
 				// x-* 是厂商扩展（例如 MCP 的 x-mcp-header），Gemini 同样不认识。
 				continue
 			}
-			if key == "properties" {
+			// const 在下方折算为 enum。
+			if key == "const" {
+				continue
+			}
+			if key == "oneOf" {
+				if _, hasAnyOf := v["anyOf"]; !hasAnyOf {
+					key = "anyOf"
+				}
+			}
+			if !geminiSchemaFields[key] {
+				dropped[key] = value
+				continue
+			}
+
+			switch key {
+			case "properties":
 				// properties 的键是用户定义的参数名，不是 schema 关键字：
 				// 参数名叫 deprecated / propertyNames 之类时不能被当成关键字删掉，
 				// 否则 required 会引用一个不存在的属性。
 				if props, ok := value.(map[string]any); ok {
 					cleanedProps := make(map[string]any, len(props))
 					for name, propSchema := range props {
-						cleanedProps[name] = cleanToolSchema(propSchema)
+						cleanedProps[name] = cleanToolSchemaNode(propSchema, true)
 					}
 					cleaned[key] = cleanedProps
-					continue
+				} else {
+					cleaned[key] = cleanToolSchemaNode(value, false)
+				}
+			case "items", "anyOf":
+				cleaned[key] = cleanToolSchemaNode(value, true)
+			default:
+				cleaned[key] = cleanToolSchemaNode(value, false)
+			}
+		}
+		if constValue, exists := v["const"]; exists {
+			if stringValue, ok := constValue.(string); ok {
+				if originalEnum, hasEnum := v["enum"].([]any); hasEnum {
+					intersection := make([]any, 0, 1)
+					for _, value := range originalEnum {
+						if enumString, ok := value.(string); ok && enumString == stringValue {
+							intersection = append(intersection, stringValue)
+							break
+						}
+					}
+					cleaned["enum"] = intersection
+				} else {
+					cleaned["enum"] = []any{stringValue}
+				}
+				if _, hasType := cleaned["type"]; !hasType {
+					cleaned["type"] = "STRING"
 				}
 			}
-			// 递归清理嵌套对象
-			cleaned[key] = cleanToolSchema(value)
+			// 非字符串常量 Gemini 表达不了：去掉常量，保留原 type，不转字符串也不推断类型。
 		}
 		if enum, ok := cleaned["enum"].([]any); ok {
 			if normalized, ok := normalizeGeminiEnum(enum); ok {
@@ -4204,16 +4276,56 @@ func cleanToolSchema(schema any) any {
 				}
 			}
 		}
+		if format, ok := cleaned["format"].(string); ok {
+			typeName, _ := cleaned["type"].(string)
+			if !geminiSchemaFormats[typeName][format] {
+				dropped["format"] = format
+				delete(cleaned, "format")
+			}
+		}
+		appendDroppedSchemaConstraints(cleaned, dropped)
 		return cleaned
 	case []any:
 		cleaned := make([]any, len(v))
 		for i, item := range v {
-			cleaned[i] = cleanToolSchema(item)
+			cleaned[i] = cleanToolSchemaNode(item, schemaNode)
 		}
 		return cleaned
 	default:
 		return v
 	}
+}
+
+// appendDroppedSchemaConstraints 把删掉的关键字以提示写进 description 末尾，模型仍能读到这些约束。
+// 按关键字排序，同一份 schema 每次得到相同的请求体（不破坏隐式前缀缓存）。
+func appendDroppedSchemaConstraints(schema map[string]any, dropped map[string]any) {
+	keys := make([]string, 0, len(dropped))
+	for key := range dropped {
+		if !strings.HasPrefix(key, "$") {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	hints := make([]string, 0, len(keys))
+	for _, key := range keys {
+		value, isString := dropped[key].(string)
+		if !isString {
+			encoded, err := json.Marshal(dropped[key])
+			if err != nil {
+				continue
+			}
+			value = string(encoded)
+		}
+		hints = append(hints, key+": "+value)
+	}
+	hint := "[Constraint: " + strings.Join(hints, ", ") + "]"
+	if description, _ := schema["description"].(string); strings.TrimSpace(description) != "" {
+		hint = description + " " + hint
+	}
+	schema["description"] = hint
 }
 
 func normalizeGeminiEnum(values []any) ([]any, bool) {
