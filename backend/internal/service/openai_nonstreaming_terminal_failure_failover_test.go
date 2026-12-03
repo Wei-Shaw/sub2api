@@ -417,7 +417,7 @@ func TestIsOpenAIStreamDeterministicClientError_GuardsProviderAndTransientErrors
 
 	// Retryable bare error with status=400 must keep failing over.
 	retryable400 := []byte(`{"type":"error","status":400,"error":{"message":"Temporary upstream error, please try again"}}`)
-	require.True(t, openAIStreamErrorEventShouldFailover(retryable400, "Temporary upstream error, please try again"))
+	require.True(t, openAIStreamErrorEventShouldFailover(nil, retryable400, "Temporary upstream error, please try again"))
 }
 
 // 裸 error 帧走的是更保守的那个分类器：只有正向识别为瞬时才换号。
