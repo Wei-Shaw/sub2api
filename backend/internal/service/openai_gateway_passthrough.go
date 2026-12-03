@@ -1492,11 +1492,14 @@ func openAIStreamDataStartsTTFT(data, eventType string, forceOutput bool, mode s
 }
 
 // openAIStreamFailedEventErrorCode 提取流内 failed 事件的错误码（小写），
-// 兼容 response.failed 的嵌套形态与裸 error 形态。
+// 兼容 response.failed 的嵌套形态与 error 事件的嵌套和顶层字段。
 func openAIStreamFailedEventErrorCode(payload []byte) string {
 	code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String()))
 	if code == "" {
 		code = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.code").String()))
+	}
+	if code == "" && gjson.GetBytes(payload, "type").String() == "error" {
+		code = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "code").String()))
 	}
 	return code
 }
@@ -1590,11 +1593,14 @@ var openAIStreamErrorStatusPaths = []string{
 }
 
 func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
+	code := openAIStreamFailedEventErrorCode(payload)
+	if code == openAICreditBalanceExhaustedCode {
+		return http.StatusTooManyRequests
+	}
 	if isOpenAIContextWindowError(message, payload) {
 		return http.StatusBadRequest
 	}
 
-	code := openAIStreamFailedEventErrorCode(payload)
 	errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.type").String()))
 	if errType == "" {
 		errType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()))
@@ -2162,6 +2168,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	responseFailedPending := false
 	var bareErrorPayload []byte
 	bareErrorAccountSideEffectsPending := false
+	creditBalanceExhaustedBlocked := false
 	// Passthrough leaves upstream events untouched; the tracker only learns the
 	// upstream created_at so a synthesized response.failed matches the stream.
 	var createdAtTracker responsesCreatedAtStamper
@@ -2363,7 +2370,13 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					}
 				}
 				if outputStarted && !cyberHit {
-					if codexFailureTerminal && eventType == "error" {
+					creditBalanceExhausted := isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, dataBytes)
+					if creditBalanceExhausted {
+						if !creditBalanceExhaustedBlocked {
+							_, creditBalanceExhaustedBlocked = s.handleOpenAIStreamTerminalAccountSideEffects(c, account, dataBytes, failedMessage, resp.Header, mappedModel)
+						}
+						bareErrorAccountSideEffectsPending = false
+					} else if codexFailureTerminal && eventType == "error" {
 						// Wait for the authoritative response.failed before mutating
 						// account health; EOF synthesis applies the pending effect.
 						bareErrorAccountSideEffectsPending = true

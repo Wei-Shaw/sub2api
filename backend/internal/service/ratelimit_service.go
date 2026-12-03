@@ -979,10 +979,18 @@ func (s *RateLimitService) GeminiCooldown(ctx context.Context, account *Account)
 	return s.geminiQuotaService.CooldownForAccount(ctx, account)
 }
 
+const openAICreditBalanceExhaustedCode = "credit_balance_exhausted"
+
+func isOpenAIAPIKeyCreditBalanceExhausted(account *Account, statusCode int, body []byte) bool {
+	return statusCode == http.StatusTooManyRequests && account != nil &&
+		account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
+		(openAIStreamFailedEventErrorCode(body) == openAICreditBalanceExhaustedCode ||
+			extractUpstreamErrorCode(body) == openAICreditBalanceExhaustedCode)
+}
+
 // Exhausted credits affect every model on the API-key account, including in pool mode.
 func (s *RateLimitService) handleOpenAIAPIKeyCreditBalanceExhausted(ctx context.Context, account *Account, statusCode int, body []byte) bool {
-	if statusCode != http.StatusTooManyRequests || account == nil || account.Platform != PlatformOpenAI ||
-		account.Type != AccountTypeAPIKey || extractUpstreamErrorCode(body) != "credit_balance_exhausted" {
+	if !isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, body) {
 		return false
 	}
 	s.handleAuthError(ctx, account, "OpenAI API credits exhausted (429): credit_balance_exhausted")
