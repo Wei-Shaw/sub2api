@@ -133,6 +133,51 @@ func (s *UserRepoSuite) TestGetLatestUsedAtByUserIDs_UsesUsageLogs() {
 	s.Require().True(got[userWithUsage.ID].Equal(newer))
 }
 
+// The latest usage lookup must return each user's newest row even when older
+// rows are inserted after it and must never widen the result set with users
+// that have no usage history.
+func (s *UserRepoSuite) TestGetLatestUsedAtByUserIDs_PicksLatestPerUserRegardlessOfInsertOrder() {
+	oldest := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	middle := time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Second)
+	newest := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+
+	userA := s.mustCreateUser(&service.User{Email: "latest-a@example.com"})
+	userB := s.mustCreateUser(&service.User{Email: "latest-b@example.com"})
+	userWithoutUsage := s.mustCreateUser(&service.User{Email: "latest-none@example.com"})
+
+	// Insert A out of chronological order, then B with a single row.
+	s.mustInsertUsageLog(userA.ID, middle)
+	s.mustInsertUsageLog(userA.ID, newest)
+	s.mustInsertUsageLog(userA.ID, oldest)
+	s.mustInsertUsageLog(userB.ID, oldest)
+
+	got, err := s.repo.GetLatestUsedAtByUserIDs(s.ctx, []int64{userA.ID, userB.ID, userWithoutUsage.ID})
+	s.Require().NoError(err)
+	s.Require().Len(got, 2)
+	s.Require().Contains(got, userA.ID)
+	s.Require().Contains(got, userB.ID)
+	s.Require().NotContains(got, userWithoutUsage.ID)
+	s.Require().True(got[userA.ID].Equal(newest))
+	s.Require().True(got[userB.ID].Equal(oldest))
+
+	single, err := s.repo.GetLatestUsedAtByUserID(s.ctx, userA.ID)
+	s.Require().NoError(err)
+	s.Require().NotNil(single)
+	s.Require().True(single.Equal(newest))
+}
+
+func (s *UserRepoSuite) TestGetLatestUsedAtByUserIDs_EmptyInputReturnsEmptyMap() {
+	got, err := s.repo.GetLatestUsedAtByUserIDs(s.ctx, nil)
+	s.Require().NoError(err)
+	s.Require().NotNil(got)
+	s.Require().Empty(got)
+
+	got, err = s.repo.GetLatestUsedAtByUserIDs(s.ctx, []int64{})
+	s.Require().NoError(err)
+	s.Require().NotNil(got)
+	s.Require().Empty(got)
+}
+
 func (s *UserRepoSuite) TestListWithFilters_SortByLastUsedAtDesc_UsesUsageLogsNotLastActiveAt() {
 	lastUsedOlder := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
 	lastUsedNewer := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
