@@ -2890,13 +2890,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = wsPricingCtx
 
-	strictPreviousResponseAffinity := previousResponseID != "" && requestPlatform == service.PlatformOpenAI
-	schedulePreviousResponseCanMove := previousResponseCanMove && !strictPreviousResponseAffinity
-
 	for {
 		if ctx.Err() != nil {
 			return
 		}
+		// Re-evaluated on every selection: a current-turn failover replay clears
+		// previousResponseID because the retry payload already carries the full
+		// input, so it must not be held to the original continuation chain.
+		strictPreviousResponseAffinity := previousResponseID != "" && requestPlatform == service.PlatformOpenAI
+		schedulePreviousResponseCanMove := previousResponseCanMove && !strictPreviousResponseAffinity
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			ctx,
@@ -2934,7 +2936,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
-		if strictPreviousResponseAffinity && !scheduleDecision.StickyPreviousHit {
+		// API-key accounts resolve previous_response_id upstream (same as the HTTP
+		// path), so a missing local binding is forwarded and the upstream decides;
+		// only OAuth-like accounts, whose chain lives on the bound upstream session,
+		// fail loudly here.
+		if strictPreviousResponseAffinity && !scheduleDecision.StickyPreviousHit && !account.IsOpenAIApiKey() {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
