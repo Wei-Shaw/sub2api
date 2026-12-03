@@ -2936,11 +2936,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
-		// API-key accounts resolve previous_response_id upstream (same as the HTTP
-		// path), so a missing local binding is forwarded and the upstream decides;
-		// only OAuth-like accounts, whose chain lives on the bound upstream session,
-		// fail loudly here.
-		if strictPreviousResponseAffinity && !scheduleDecision.StickyPreviousHit && !account.IsOpenAIApiKey() {
+		if strictPreviousResponseAffinity && !scheduleDecision.StickyPreviousHit {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
