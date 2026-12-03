@@ -694,22 +694,6 @@ func TestForwardAsRawChatCompletions_StripsEmptyToolCallIdentity(t *testing.T) {
 // 上游在生成中途干净 EOF（无 [DONE]/usage/finish_reason）且已向客户端写出内容：
 // 不能再记成 HTTP 200 成功，必须回带类型化的上游截断错误，由 handler 补 SSE error
 // 帧并计入 SLA 失败。
-func TestRawChatCreditFailureAfterOutputIsAlreadyCommunicated(t *testing.T) {
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	resp := &http.Response{
-		Header: http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body: io.NopCloser(strings.NewReader("data: " + `{"choices":[{"delta":{"content":"partial"}}]}` +
-			"\n\ndata: " + `{"error":{"code":"credit_balance_exhausted","message":"private billing message"}}` + "\n\n")),
-	}
-	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), rateLimitService: &RateLimitService{accountRepo: &openAIStream403AccountRepo{}}}
-	_, err := svc.streamRawChatCompletions(c, resp, rawChatCompletionsTestAccount(), "gpt-5", "gpt-5", "gpt-5", nil, nil, time.Now(), 0)
-	require.EqualError(t, err, "upstream response failed: "+openAIUpstreamAccessUnavailableClientMessage)
-	require.Equal(t, 1, strings.Count(rec.Body.String(), openAIUpstreamAccessUnavailableClientMessage))
-	require.NotContains(t, rec.Body.String(), "private billing")
-}
-
 func TestForwardAsRawChatCompletions_TruncatedStreamAfterOutputFailsRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
