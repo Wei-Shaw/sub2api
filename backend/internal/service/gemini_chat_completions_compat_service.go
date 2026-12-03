@@ -981,6 +981,7 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 	openBlockType := ""
 	seenText := ""
 	seenThought := ""
+	seenImages := map[string]struct{}{}
 	openToolIndex := -1
 	openToolName := ""
 	openToolCallID := ""
@@ -1137,6 +1138,55 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 									Delta: &apicompat.AnthropicDelta{
 										Type: "text_delta",
 										Text: delta,
+									},
+								}) {
+									return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
+								}
+								continue
+							}
+
+							// 生图模型的 inlineData：和非流式（convertGeminiToClaudeMessage includeInlineData）
+							// 一样转成 markdown data URL 放进 content，否则流式客户端只拿到空回答。
+							// thought 片段里的图是草稿，不当回答发；同一张图重复下发只发一次。
+							if inline, _ := firstPresent(part, "inlineData", "inline_data").(map[string]any); inline != nil {
+								if geminiPartIsThought(part) {
+									continue
+								}
+								mimeType, _ := firstPresent(inline, "mimeType", "mime_type").(string)
+								data, _ := inline["data"].(string)
+								if !isGeminiInlineImageMIMEType(mimeType) || !isValidBase64(data) {
+									continue
+								}
+								if _, dup := seenImages[data]; dup {
+									continue
+								}
+								seenImages[data] = struct{}{}
+								if openToolIndex >= 0 {
+									if closeOpenTool() {
+										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
+									}
+								}
+								if openBlockType != "text" {
+									if closeOpenBlock() {
+										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
+									}
+									idx := nextBlockIndex
+									nextBlockIndex++
+									openBlockIndex = idx
+									openBlockType = "text"
+									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+										Type:         "content_block_start",
+										Index:        &idx,
+										ContentBlock: &apicompat.AnthropicContentBlock{Type: "text", Text: ""},
+									}) {
+										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
+									}
+								}
+								if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+									Type: "content_block_delta",
+									Delta: &apicompat.AnthropicDelta{
+										Type: "text_delta",
+										Text: fmt.Sprintf("![image](data:%s;base64,%s)", mimeType, data),
 									},
 								}) {
 									return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
