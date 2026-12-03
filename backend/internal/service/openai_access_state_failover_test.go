@@ -80,6 +80,119 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedStopsScheduling(t *testing.T) {
 	}
 }
 
+func TestOpenAIAPIKeyCreditBalanceExhaustedInResponsesStream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const upstreamError = `{"code":"credit_balance_exhausted","message":"You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.","param":null,"type":"insufficient_quota"}`
+	const errorEvent = "event: error\ndata: " + `{"error":` + upstreamError + `,"sequence_number":2,"type":"error"}` + "\n\n"
+	const failedEvent = "event: response.failed\ndata: " + `{"type":"response.failed","sequence_number":3,"response":{"id":"resp_credits","status":"failed","output":[],"error":` + upstreamError + `}}` + "\n\n"
+	const lifecycleEvents = "event: response.created\ndata: " +
+		`{"type":"response.created","sequence_number":0,"response":{"id":"resp_credits","status":"in_progress","output":[],"error":null}}` + "\n\n" +
+		"event: response.in_progress\ndata: " +
+		`{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_credits","status":"in_progress","output":[],"error":null}}` + "\n\n"
+	const partialOutput = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
+	for _, passthrough := range []bool{false, true} {
+		mode := "native"
+		if passthrough {
+			mode = "passthrough"
+		}
+		t.Run(mode, func(t *testing.T) {
+			for _, tt := range []struct {
+				name       string
+				stream     string
+				wantReplay bool
+			}{
+				{
+					name:       "OpenAI upstream event sequence",
+					stream:     lifecycleEvents + errorEvent + failedEvent,
+					wantReplay: true,
+				},
+				{
+					name:       "error before output",
+					stream:     errorEvent,
+					wantReplay: true,
+				},
+				{
+					name:       "top-level error code before output",
+					stream:     "event: error\ndata: " + `{"type":"error","code":"credit_balance_exhausted","message":"You have no credits remaining."}` + "\n\n",
+					wantReplay: true,
+				},
+				{
+					name:       "response.failed before output",
+					stream:     failedEvent,
+					wantReplay: true,
+				},
+				{
+					name:   "error after output",
+					stream: partialOutput + errorEvent,
+				},
+				{
+					name:   "paired errors after output",
+					stream: partialOutput + errorEvent + failedEvent,
+				},
+				{
+					name: "generic terminal after credit error",
+					stream: partialOutput + errorEvent +
+						"data: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error"}}}` + "\n\n",
+				},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					repo := &openAIStream403AccountRepo{}
+					svc := &OpenAIGatewayService{
+						cfg:              &config.Config{},
+						toolCorrector:    NewCodexToolCorrector(),
+						rateLimitService: &RateLimitService{accountRepo: repo},
+					}
+					account := &Account{
+						ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+						Credentials: map[string]any{
+							"pool_mode":                    true,
+							"pool_mode_retry_status_codes": []any{float64(http.StatusTooManyRequests)},
+						},
+					}
+					require.True(t, account.IsPoolModeRetryableStatus(http.StatusTooManyRequests))
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"req_credits"}},
+						Body:       io.NopCloser(strings.NewReader(tt.stream)),
+					}
+
+					var err error
+					if passthrough {
+						_, err = svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), "gpt-5", "gpt-5")
+					} else {
+						_, err = svc.handleStreamingResponse(c.Request.Context(), resp, c, account, time.Now(), "gpt-5", "gpt-5")
+					}
+
+					require.Error(t, err)
+					require.Equal(t, 1, repo.setErrorCalls)
+					require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+					var failoverErr *UpstreamFailoverError
+					if tt.wantReplay {
+						require.ErrorAs(t, err, &failoverErr)
+						require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+						require.True(t, failoverErr.IsCredentialFailure())
+						require.True(t, failoverErr.ShouldRetryNextAccount())
+						require.False(t, failoverErr.RetryableOnSameAccount)
+						require.False(t, c.Writer.Written())
+						events, ok := c.Get(OpsUpstreamErrorsKey)
+						require.True(t, ok)
+						upstreamErrors := events.([]*OpsUpstreamErrorEvent)
+						require.Len(t, upstreamErrors, 1)
+						require.Equal(t, "failover", upstreamErrors[0].Kind)
+						require.Equal(t, http.StatusTooManyRequests, upstreamErrors[0].UpstreamStatusCode)
+						require.Equal(t, "req_credits", upstreamErrors[0].UpstreamRequestID)
+					} else {
+						require.NotErrorAs(t, err, &failoverErr)
+						require.True(t, c.Writer.Written())
+					}
+				})
+			}
+		})
+	}
+}
+
 type openAIAuthPolicy403Counter struct {
 	counts []int64
 }
