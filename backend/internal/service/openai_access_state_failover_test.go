@@ -126,6 +126,15 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedInResponsesStream(t *testing.T) {
 					stream: partialOutput + errorEvent,
 				},
 				{
+					name: "top-level error after output",
+					stream: partialOutput + "event: error\ndata: " +
+						`{"type":"error","status":429,"code":"credit_balance_exhausted","message":"You have no credits remaining."}` + "\n\n",
+				},
+				{
+					name:   "response.failed after output",
+					stream: partialOutput + failedEvent,
+				},
+				{
 					name:   "paired errors after output",
 					stream: partialOutput + errorEvent + failedEvent,
 				},
@@ -150,7 +159,8 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedInResponsesStream(t *testing.T) {
 						},
 					}
 					require.True(t, account.IsPoolModeRetryableStatus(http.StatusTooManyRequests))
-					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					recorder := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(recorder)
 					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 					resp := &http.Response{
 						StatusCode: http.StatusOK,
@@ -172,6 +182,8 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedInResponsesStream(t *testing.T) {
 					if tt.wantReplay {
 						require.ErrorAs(t, err, &failoverErr)
 						require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+						require.Equal(t, http.StatusBadGateway, failoverErr.ClientStatusCode)
+						require.Equal(t, OpenAICreditBalanceExhaustedReason, failoverErr.Reason)
 						require.True(t, failoverErr.IsCredentialFailure())
 						require.True(t, failoverErr.ShouldRetryNextAccount())
 						require.False(t, failoverErr.RetryableOnSameAccount)
@@ -186,6 +198,14 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedInResponsesStream(t *testing.T) {
 					} else {
 						require.NotErrorAs(t, err, &failoverErr)
 						require.True(t, c.Writer.Written())
+						body := recorder.Body.String()
+						require.Contains(t, body, `"type":"response.failed"`)
+						require.NotContains(t, body, "credit_balance_exhausted")
+						require.NotContains(t, body, "You have no credits remaining")
+						require.NotContains(t, body, "insufficient_quota")
+						if tt.name != "generic terminal after credit error" {
+							require.Contains(t, body, openAIUpstreamAccessUnavailableClientMessage)
+						}
 					}
 				})
 			}
