@@ -60,7 +60,7 @@ func TestTeamoRelayNativeResponsesCommitBoundary(t *testing.T) {
 		{"preamble_failure", []string{created, failure, text, complete}, true, true, ""},
 		{"partial_tool_failure", []string{created,
 			`{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","name":"lookup","arguments":""}}`,
-			`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{"}`, failure}, true, true, ""},
+			`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{"}`, failure}, false, true, "arguments"},
 		{"output_failure", []string{created, text, failure}, false, true, "hello"},
 		{"reasoning_failure", []string{created, `{"type":"response.reasoning_summary_text.delta","delta":"thinking"}`, failure}, false, true, "thinking"},
 		{"reasoning_truncated", []string{created, `{"type":"response.reasoning_summary_text.delta","delta":"thinking"}`}, false, true, "thinking"},

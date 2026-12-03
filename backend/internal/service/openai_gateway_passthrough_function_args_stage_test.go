@@ -12,18 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 这一组守住「下游只会看到完整的工具调用」：参数增量扣在 pendingLines 里，
-// 直到携带完整参数的 output_item.done 一起放行；参数中途上游失败则整体丢弃
-// 缓冲并换号（线上账号 69 的 overloaded 流中期失败类）。
-
-func TestOpenAIStreamingPassthroughHoldsFunctionArgsUntilItemDone(t *testing.T) {
-	preamble := "event: response.created\n" +
+func TestOpenAIStreamingPassthroughFlushesFirstFunctionArgumentFragment(t *testing.T) {
+	firstFlush := "event: response.created\n" +
 		`data: {"type":"response.created","response":{"id":"resp_fc"}}` + "\n\n" +
 		"event: response.output_item.added\n" +
 		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","name":"exec","call_id":"c1","arguments":""}}` + "\n\n" +
 		"event: response.function_call_arguments.delta\n" +
-		`data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"cmd\":"}` + "\n\n" +
-		"event: response.function_call_arguments.delta\n" +
+		`data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"cmd\":"}` + "\n\n"
+	rest := "event: response.function_call_arguments.delta\n" +
 		`data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"\"ls\"}"}` + "\n\n" +
 		"event: response.function_call_arguments.done\n" +
 		`data: {"type":"response.function_call_arguments.done","output_index":0,"arguments":"{\"cmd\":\"ls\"}"}` + "\n\n"
@@ -31,7 +27,7 @@ func TestOpenAIStreamingPassthroughHoldsFunctionArgsUntilItemDone(t *testing.T) 
 		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":"exec","call_id":"c1","arguments":"{\"cmd\":\"ls\"}"}}` + "\n\n"
 	terminal := "event: response.completed\n" +
 		`data: {"type":"response.completed","response":{"id":"resp_fc","usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}` + "\n\n"
-	upstream := preamble + itemDone + terminal
+	upstream := firstFlush + rest + itemDone + terminal
 
 	result, recorder, writer, err := runPassthroughFlushTest(t, io.NopCloser(strings.NewReader(upstream)), -1)
 
@@ -39,13 +35,13 @@ func TestOpenAIStreamingPassthroughHoldsFunctionArgsUntilItemDone(t *testing.T) 
 	require.NotNil(t, result)
 	// 字节原样、顺序不变地到达下游
 	require.Equal(t, upstream, recorder.Body.String())
-	// 但第一次 flush 发生在 item.done 边界：参数增量之前一个字节都没写出
+	// The first flush contains the preamble through the first argument delta.
 	require.NotEmpty(t, writer.flushBodyLengths)
-	require.Equal(t, len(preamble)+len(itemDone), writer.flushBodyLengths[0])
+	require.Equal(t, len(firstFlush), writer.flushBodyLengths[0])
 	require.Equal(t, 3, result.usage.InputTokens)
 }
 
-func TestOpenAIStreamingPassthroughFailsOverWhenUpstreamDiesMidFunctionArgs(t *testing.T) {
+func TestOpenAIStreamingPassthroughKeepsFailureOnStreamAfterFirstFunctionArgs(t *testing.T) {
 	upstream := "event: response.created\n" +
 		`data: {"type":"response.created","response":{"id":"resp_fc"}}` + "\n\n" +
 		"event: response.output_item.added\n" +
@@ -59,10 +55,9 @@ func TestOpenAIStreamingPassthroughFailsOverWhenUpstreamDiesMidFunctionArgs(t *t
 
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	// 半截参数一个字节都不能漏给下游
-	require.Empty(t, recorder.Body.String())
-	require.Empty(t, writer.flushBodyLengths)
+	require.False(t, errors.As(err, &failoverErr))
+	require.Contains(t, recorder.Body.String(), "response.function_call_arguments.delta")
+	require.NotEmpty(t, writer.flushBodyLengths)
 }
 
 func TestOpenAIStreamingPassthroughVisibleTextStillFlushesImmediately(t *testing.T) {
@@ -80,8 +75,8 @@ func TestOpenAIStreamingPassthroughVisibleTextStillFlushesImmediately(t *testing
 
 func TestOpenAIStreamingPassthroughPendingCapFailsOpen(t *testing.T) {
 	big := strings.Repeat("x", openAIPassthroughPendingMaxBytes)
-	upstream := "event: response.function_call_arguments.delta\n" +
-		`data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"` + big + `"}` + "\n\n" +
+	upstream := "event: response.created\n" +
+		`data: {"type":"response.created","response":{"id":"r"},"padding":"` + big + `"}` + "\n\n" +
 		"event: response.completed\n" +
 		`data: {"type":"response.completed","response":{"id":"resp_big","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}` + "\n\n"
 

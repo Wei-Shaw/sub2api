@@ -284,8 +284,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	answerOutputStarted := false
 	pendingAnswerOutput := false
 	answerOutputReached := func() bool { return answerOutputStarted || pendingAnswerOutput }
-	// toolArgsHold bounds the pre-output tool-argument hold (openai_tool_args_hold.go).
-	toolArgsHold := newOpenAIToolArgsHold()
 	codexFailureTerminal := account != nil && account.IsOpenAIOAuthLike()
 	upstreamRequestID := opsUpstreamRequestID(account, resp.Header)
 	var streamEarlyErr error
@@ -794,12 +792,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				line = s.replaceModelInSSELine(line, mappedModel, originalModel)
 			}
 			startsClientOutput := forceFlushFailedEvent || openAIStreamDataStartsClientOutput(data, eventType)
-			if !startsClientOutput && !clientOutputStarted && toolArgsHold.Exceeded(eventType, len(line)) {
-				// 参数暂存超出预算：放行已扣的帧，之后参数边生成边下发；
-				// 半截参数写出即答案输出，之后失败不能再按「仅推理」换号重放。
-				startsClientOutput = true
-				pendingAnswerOutput = true
-			}
 			// Keep upstream progress (and its existing timeout/TTFT semantics)
 			// separate from releasing data to the caller. Only known textual
 			// reasoning may stay held beyond the old progress boundary.
@@ -843,9 +835,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
 				shouldFlush := queueDrained && (clientOutputStarted || releaseClientOutput)
 				if nativeFirstDeliveryNeedsFlush(nativeRelayHold, relayCommitStarted.Load(), firstTokenMs != nil, startsVisibleOutput, releaseClientOutput) {
-					// 保证首个 token 事件尽快出站，避免影响 TTFT。工具参数增量
-					// 是可见输出但被暂存（见 openAIStreamDataStartsClientOutput），
-					// 不能借 TTFT 通道提前出站，否则参数中途失败又漏半截给下游。
+					// 首个可交付事件及时出站，包括工具参数的第一个非空分片。
 					shouldFlush = true
 				}
 				eventShouldFlush = eventShouldFlush || shouldFlush

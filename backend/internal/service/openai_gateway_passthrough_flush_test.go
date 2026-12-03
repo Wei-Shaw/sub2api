@@ -237,7 +237,7 @@ func TestOpenAIStreamingPassthroughFailedBeforeOutputCanStillFailOverWithoutFlus
 	require.Empty(t, writer.flushBodyLengths)
 }
 
-func TestOpenAIStreamingPassthroughFailedDuringFunctionArgumentsCanFailOverWithoutPartialJSON(t *testing.T) {
+func TestOpenAIStreamingPassthroughFailedDuringFunctionArgumentsDoesNotReplayPartialJSON(t *testing.T) {
 	upstream := "event: response.created\n" +
 		`data: {"type":"response.created","response":{"id":"resp_tool_failover"}}` + "\n\n" +
 		"event: response.output_item.added\n" +
@@ -251,18 +251,16 @@ func TestOpenAIStreamingPassthroughFailedDuringFunctionArgumentsCanFailOverWitho
 
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Empty(t, recorder.Body.String())
-	require.Empty(t, writer.flushBodyLengths)
+	require.False(t, errors.As(err, &failoverErr))
+	require.Contains(t, recorder.Body.String(), "response.function_call_arguments.delta")
+	require.NotEmpty(t, writer.flushBodyLengths)
 }
 
-func TestOpenAIStreamingPassthroughCompleteFunctionArgumentsFlushAtDoneBoundary(t *testing.T) {
+func TestOpenAIStreamingPassthroughFunctionArgumentsFlushBeforeDone(t *testing.T) {
 	prefix := "event: response.output_item.added\n" +
 		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"exec","arguments":""}}` + "\n\n" +
 		"event: response.function_call_arguments.delta\n" +
 		`data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"{\"cmd\":\"pwd\"}"}` + "\n\n"
-	// 暂存的工具参数在携带完整 arguments 的 response.output_item.done 边界整体放行
-	//（而非 function_call_arguments.done），下游永远只看到完整的工具调用。
 	done := "event: response.function_call_arguments.done\n" +
 		`data: {"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_1","arguments":"{\"cmd\":\"pwd\"}"}` + "\n\n" +
 		"event: response.output_item.done\n" +
@@ -275,7 +273,7 @@ func TestOpenAIStreamingPassthroughCompleteFunctionArgumentsFlushAtDoneBoundary(
 	require.NoError(t, err)
 	require.Equal(t, prefix+done+terminal, recorder.Body.String())
 	require.NotEmpty(t, writer.flushBodyLengths)
-	require.Equal(t, len(prefix)+len(done), writer.flushBodyLengths[0])
+	require.Equal(t, len(prefix), writer.flushBodyLengths[0])
 }
 
 func TestOpenAIStreamingPassthroughNonRetryableFailedBeforeOutputFlushesAtBoundary(t *testing.T) {

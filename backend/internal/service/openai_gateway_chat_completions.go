@@ -753,8 +753,6 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		defer relayGate.Close()
 	}
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
-	// toolArgsHold bounds the pre-output tool-argument hold (openai_tool_args_hold.go).
-	toolArgsHold := newOpenAIToolArgsHold()
 	var streamFailoverErr *UpstreamFailoverError
 	var streamNonFailoverErr error
 	terminalEventType := ""
@@ -956,12 +954,6 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		}
 
 		eventStartsClientOutput := openAIStreamDataStartsClientOutput(payload, event.Type)
-		if !eventStartsClientOutput && !clientOutputStarted && relayGate == nil && toolArgsHold.Exceeded(event.Type, len(payload)) {
-			// 参数暂存超出预算：放行已扣的块，之后参数边生成边下发；
-			// 半截参数写出即答案输出，之后失败不能再按「仅推理」换号重放。
-			eventStartsClientOutput = true
-			pendingAnswerOutput = true
-		}
 		if openAIStreamDataStartsAnswerOutput(payload, event.Type) {
 			pendingAnswerOutput = true
 		}
