@@ -373,7 +373,7 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		bindCustomMessagePassthroughRule(c, PlatformOpenAI, streamFailedInternalHint, streamFailedCustomMessage, false)
-		message, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.failed")
+		message, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.failed")
 		require.True(t, ok)
 		require.Equal(t, streamFailedCustomMessage, message)
 	})
@@ -382,14 +382,14 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		bindCustomMessagePassthroughRule(c, PlatformOpenAI, streamFailedInternalHint, streamFailedCustomMessage, true)
-		_, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.failed")
+		_, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.failed")
 		require.False(t, ok)
 	})
 
 	t.Run("no_rule_bound", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		_, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.failed")
+		_, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.failed")
 		require.False(t, ok)
 	})
 
@@ -397,7 +397,7 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		bindCustomMessagePassthroughRule(c, PlatformOpenAI, "some_other_upstream", streamFailedCustomMessage, false)
-		_, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.failed")
+		_, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.failed")
 		require.False(t, ok)
 	})
 
@@ -405,7 +405,7 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		bindCustomMessagePassthroughRule(c, PlatformAnthropic, streamFailedInternalHint, streamFailedCustomMessage, false)
-		_, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.failed")
+		_, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.failed")
 		require.False(t, ok)
 	})
 
@@ -415,7 +415,7 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		bindCustomMessagePassthroughRule(c, PlatformOpenAI, streamFailedInternalHint, "", false)
-		_, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.failed")
+		_, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.failed")
 		require.False(t, ok)
 	})
 
@@ -423,7 +423,7 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		bindCustomMessagePassthroughRule(c, PlatformOpenAI, streamFailedInternalHint, "   ", false)
-		_, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.failed")
+		_, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.failed")
 		require.False(t, ok)
 	})
 
@@ -432,7 +432,7 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		c, _ := gin.CreateTestContext(rec)
 		bindErrorCodeCustomMessageRule(c, PlatformOpenAI, http.StatusTooManyRequests, streamFailedCustomMessage)
 		rateLimited := []byte(`{"type":"response.failed","response":{"status":"failed","error":{"type":"requests","code":"rate_limit_exceeded","message":"Rate limit reached"}}}`)
-		message, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, rateLimited, "response.failed")
+		message, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, rateLimited, "response.failed")
 		require.True(t, ok)
 		require.Equal(t, streamFailedCustomMessage, message)
 	})
@@ -441,7 +441,7 @@ func TestOpenAIStreamFailedErrorPassthroughMessage(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		bindCustomMessagePassthroughRule(c, PlatformOpenAI, streamFailedInternalHint, streamFailedCustomMessage, false)
-		_, ok := openAIStreamFailedErrorPassthroughMessage(c, PlatformOpenAI, payload, "response.output_text.delta")
+		_, ok := openAIStreamFailedErrorPassthroughMessage(c, &Account{Platform: PlatformOpenAI}, payload, "response.output_text.delta")
 		require.False(t, ok)
 	})
 }

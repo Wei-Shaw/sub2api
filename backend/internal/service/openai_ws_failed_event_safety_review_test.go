@@ -279,16 +279,19 @@ func newSafetyReviewForwardV2Service(t *testing.T, events ...string) (*OpenAIGat
 }
 
 func TestOpenAIWSV2CreditFailureForHTTPClient(t *testing.T) {
+	const created = `{"type":"response.created","response":{"id":"resp_key","object":"response","created_at":1700000000,"status":"in_progress","output":[]}}`
 	for _, tc := range []struct {
-		name   string
-		stream bool
-		events []string
+		name          string
+		stream        bool
+		events        []string
+		wantCreatedAt int64
 	}{
-		{"nonstream error", false, []string{creditErrorFrame}},
-		{"nonstream failed", false, []string{creditFailedFrame}},
-		{"pre-output failed", true, []string{creditFailedFrame}},
-		{"post-output error", true, []string{`{"type":"response.output_text.delta","delta":"partial"}`, creditErrorFrame}},
-		{"post-output failed", true, []string{`{"type":"response.output_text.delta","delta":"partial"}`, creditFailedFrame}},
+		{"nonstream error", false, []string{creditErrorFrame}, 0},
+		{"nonstream failed", false, []string{creditFailedFrame}, 0},
+		{"pre-output failed", true, []string{creditFailedFrame}, 0},
+		{"post-output error", true, []string{`{"type":"response.output_text.delta","delta":"partial"}`, creditErrorFrame}, 0},
+		{"post-output failed", true, []string{`{"type":"response.output_text.delta","delta":"partial"}`, creditFailedFrame}, 0},
+		{"post-output error keeps upstream created_at", true, []string{created, `{"type":"response.output_text.delta","delta":"partial"}`, creditErrorFrame}, 1700000000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, account := newSafetyReviewForwardV2Service(t, tc.events...)
@@ -313,6 +316,16 @@ func TestOpenAIWSV2CreditFailureForHTTPClient(t *testing.T) {
 			require.Contains(t, rec.Body.String(), openAIUpstreamAccessUnavailableClientMessage)
 			require.NotContains(t, rec.Body.String(), "private")
 			require.NotContains(t, rec.Body.String(), openAICreditBalanceExhaustedCode)
+			if tc.wantCreatedAt > 0 {
+				var failed []byte
+				for _, line := range strings.Split(rec.Body.String(), "\n") {
+					if data, ok := extractOpenAISSEDataLine(line); ok && gjson.Get(data, "type").String() == "response.failed" {
+						failed = []byte(data)
+					}
+				}
+				require.NotNil(t, failed, rec.Body.String())
+				require.Equal(t, tc.wantCreatedAt, gjson.GetBytes(failed, "response.created_at").Int())
+			}
 		})
 	}
 }

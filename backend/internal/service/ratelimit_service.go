@@ -331,7 +331,7 @@ func (s *RateLimitService) CheckErrorPolicy(ctx context.Context, account *Accoun
 // HandleUpstreamError 处理上游错误响应，标记账号状态
 // 返回是否应该停止该账号的调度
 func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, requestedModel ...string) (shouldDisable bool) {
-	if s.handleOpenAIAPIKeyCreditBalanceExhausted(ctx, account, statusCode, responseBody) {
+	if handled, _ := s.handleOpenAIAPIKeyCreditBalanceExhausted(ctx, account, statusCode, responseBody, requestedModel...); handled {
 		return true
 	}
 	ctx = withTempUnschedulableModel(ctx, requestedModel)
@@ -990,12 +990,23 @@ func isOpenAIAPIKeyCreditBalanceExhausted(account *Account, statusCode int, body
 }
 
 // Exhausted credits affect every model on the API-key account, including in pool mode.
-func (s *RateLimitService) handleOpenAIAPIKeyCreditBalanceExhausted(ctx context.Context, account *Account, statusCode int, body []byte) bool {
+// An explicit custom error code list still decides whether 429 may change account
+// state, and administrator temp-unschedulable rules take precedence; permanently
+// disabling the account is the fallback. disabled reports that fallback.
+func (s *RateLimitService) handleOpenAIAPIKeyCreditBalanceExhausted(ctx context.Context, account *Account, statusCode int, body []byte, requestedModel ...string) (handled, disabled bool) {
 	if !isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, body) {
-		return false
+		return false, false
+	}
+	if !account.ShouldHandleErrorCode(statusCode) {
+		slog.Info("account_error_code_skipped", "account_id", account.ID, "status_code", statusCode, "reason", openAICreditBalanceExhaustedCode)
+		return false, false
+	}
+	if tempUnschedRulesApply(account, statusCode, body, tempUnschedulableModel(ctx, requestedModel)) &&
+		s.tryTempUnschedulable(ctx, account, statusCode, body, requestedModel...) {
+		return true, false
 	}
 	s.handleAuthError(ctx, account, "OpenAI API credits exhausted (429): credit_balance_exhausted")
-	return true
+	return true, true
 }
 
 // handleAuthError 处理认证类错误(401/403)，停止账号调度

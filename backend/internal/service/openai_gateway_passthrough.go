@@ -1921,7 +1921,7 @@ func applyOpenAIStreamFailedErrorPassthroughRule(
 // 以免为已提交的失败重复打 skip_monitoring 标记（ops 上游错误事件已在判定前记录）。
 func openAIStreamFailedErrorPassthroughMessage(
 	c *gin.Context,
-	platform string,
+	account *Account,
 	payload []byte,
 	eventType string,
 ) (string, bool) {
@@ -1938,8 +1938,8 @@ func openAIStreamFailedErrorPassthroughMessage(
 	}
 	failedMessage := extractOpenAISSEErrorMessage(payload)
 	ruleBody := openAIStreamFailedEventPassthroughBody(payload, failedMessage)
-	upstreamStatus := openAIStreamFailedEventSemanticStatus(payload, failedMessage)
-	rule := svc.MatchRule(platform, upstreamStatus, ruleBody)
+	upstreamStatus := openAIStreamFailedEventSemanticStatus(account, payload, failedMessage)
+	rule := svc.MatchRule(account.Platform, upstreamStatus, ruleBody)
 	if rule == nil || rule.PassthroughBody || rule.CustomMessage == nil {
 		return "", false
 	}
@@ -2545,7 +2545,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		failedSource, _ := sanitizeOpenAICreditExhaustedEventForClient(account, bareErrorPayload)
 		if account != nil {
 			if hit, _, _ := detectOpenAICyberPolicy(bareErrorPayload); !hit {
-				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, bareErrorPayload, "error"); ok {
+				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account, bareErrorPayload, "error"); ok {
 					if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(failedSource, message); changed {
 						failedSource = rewritten
 					}
@@ -2769,7 +2769,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			if !cyberHit && account != nil && ruleMatchPayload != nil && openAIStreamClientOutputStarted(c, clientOutputStarted) {
 				// Passthrough 同样无法在已提交输出后改 HTTP 状态码；命中错误透传规则时
 				// 只改写终止帧文案，事件与错误码保持上游原样。
-				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, ruleMatchPayload, eventType); ok {
+				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account, ruleMatchPayload, eventType); ok {
 					if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(dataBytes, message); changed {
 						dataBytes = rewritten
 						trimmedData = strings.TrimSpace(string(rewritten))

@@ -411,7 +411,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			failedSource, _ := sanitizeOpenAICreditExhaustedEventForClient(account, bareErrorPayload)
 			if account != nil {
 				if hit, _, _ := detectOpenAICyberPolicy(bareErrorPayload); !hit {
-					if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, bareErrorPayload, "error"); ok {
+					if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account, bareErrorPayload, "error"); ok {
 						if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(failedSource, message); changed {
 							failedSource = rewritten
 						}
@@ -803,7 +803,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// 已向客户端输出内容后无法再改 HTTP 状态码；命中错误透传规则时只替换
 				// 终止帧的文案（事件类型/错误码/sequence_number 保持不变），避免把上游
 				// 内部路由与 request_id 直接暴露给客户端。
-				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, ruleMatchPayload, eventType); ok {
+				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account, ruleMatchPayload, eventType); ok {
 					if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(dataBytes, message); changed {
 						dataBytes = rewritten
 						data = string(rewritten)
