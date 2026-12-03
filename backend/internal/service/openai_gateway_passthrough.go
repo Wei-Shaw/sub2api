@@ -764,6 +764,9 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isClaudeSafeguardForAccount(account, statusCode, responseBody) {
 		return false
 	}
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, responseBody) {
+		return true
+	}
 	if isOpenAIContextWindowError("", responseBody) {
 		return false
 	}
@@ -2415,7 +2418,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if clientDisconnected || !writePendingLines() {
 			return
 		}
-		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), bareErrorPayload, failedMessage)); err != nil {
+		clientPayload, _ := sanitizeOpenAICreditExhaustedEventForClient(account, bareErrorPayload)
+		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), clientPayload, failedMessage)); err != nil {
 			clientDisconnected = true
 			return
 		}
@@ -2615,6 +2619,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			}
 			imageCounter.AddSSEData(dataBytes)
 			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClient(
+				account,
 				dataBytes,
 				eventType,
 				openAIStreamClientOutputStarted(c, clientOutputStarted),

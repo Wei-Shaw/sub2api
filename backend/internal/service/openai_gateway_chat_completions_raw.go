@@ -356,6 +356,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	pendingLines := make([]string, 0, 8)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
+	var creditFailure error
 
 	writeLine := func(line string) {
 		if clientDisconnected {
@@ -393,6 +394,20 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		refusalDetector.ObserveSSELine(line)
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
+			if isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, []byte(trimmedPayload)) {
+				upstreamPayload := []byte(trimmedPayload)
+				message := extractOpenAISSEErrorMessage(upstreamPayload)
+				if !clientOutputStarted && !clientDisconnected {
+					return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, true, requestID, upstreamPayload, message, upstreamModel, resp.Header)
+				}
+				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, upstreamPayload, message, resp.Header, upstreamModel)
+				s.recordOpenAIStreamUpstreamError(c, account, true, requestID, "stream_failed", upstreamPayload, message)
+				clientPayload, _ := sanitizeOpenAICreditExhaustedEventForClient(account, upstreamPayload)
+				writeLine("data: " + string(clientPayload) + "\n")
+				flushPending = true
+				creditFailure = errors.New(openAIUpstreamAccessUnavailableClientMessage)
+				break
+			}
 			terminal.ObserveDataLine(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
@@ -479,6 +494,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 	}
 
+	if creditFailure != nil {
+		return resultWithUsage(), creditFailure
+	}
 	if scanErr != nil && !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded) &&
 		!errors.Is(scanErr, errAnthropicNativeStreamIdle) {
 		logger.L().Warn("openai chat_completions raw: stream read error",
