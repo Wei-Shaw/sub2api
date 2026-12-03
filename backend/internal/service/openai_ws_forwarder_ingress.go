@@ -1128,6 +1128,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		turnStart := time.Now()
 		wroteDownstream := false
+		creditExhaustedSideEffectsApplied := false
 		upstreamPayload := payload
 		if account.UsesOpenAICodexProtocol() {
 			// 与 HTTP 路径 applyCodexOAuthTransform 对齐：codex 后端只收列表形式的 input，
@@ -1218,6 +1219,18 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			if eventType == "error" || eventType == "response.failed" {
 				markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+				if isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, upstreamMessage) {
+					headers := lease.HandshakeHeaders()
+					if !wroteDownstream {
+						// Same contract as the pre-output rate-limit failover below:
+						// the failover error applies the account side effects.
+						lease.MarkBroken()
+						return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, headers.Get("x-request-id"), upstreamMessage, extractOpenAISSEErrorMessage(upstreamMessage), mappedModel, headers)
+					}
+					if !creditExhaustedSideEffectsApplied {
+						creditExhaustedSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, mappedModel, headers, upstreamMessage)
+					}
+				}
 			}
 			terminateOnRelayedError := false
 			if eventType == "error" {
@@ -1401,7 +1414,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if isTerminalEvent || terminateOnRelayedError {
 				terminalEvent := "error"
 				if isTerminalEvent {
-					terminalEvent = s.handleOpenAIWSTerminalTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
+					terminalEvent = normalizeOpenAIWSTerminalEvent(eventType)
+					if !creditExhaustedSideEffectsApplied {
+						terminalEvent = s.handleOpenAIWSTerminalTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
+					}
 				}
 				// 客户端已断连时，上游连接的 session 状态不可信，标记 broken 避免回池复用。
 				if clientDisconnected {
