@@ -3,6 +3,7 @@ package apicompat
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -57,14 +58,60 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 		out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
 		// Enable thinking for non-low efforts
 		if effort != "low" {
-			out.Thinking = &AnthropicThinking{
-				Type:         "enabled",
-				BudgetTokens: defaultThinkingBudget(effort),
+			if claudeRequiresAdaptiveThinking(req.Model) {
+				// Manual budgets return 400 on these models; adaptive thinking
+				// follows output_config.effort, so the requested level is kept.
+				out.Thinking = &AnthropicThinking{Type: "adaptive"}
+			} else {
+				out.Thinking = &AnthropicThinking{
+					Type:         "enabled",
+					BudgetTokens: defaultThinkingBudget(effort),
+				}
 			}
 		}
 	}
 
 	return out, nil
+}
+
+// claudeRequiresAdaptiveThinking reports Claude models that reject manual
+// extended thinking (thinking.type=enabled + budget_tokens) with a 400 and only
+// accept adaptive thinking: Fable 5.x, Mythos, Opus 4.7+, Sonnet 5+ and Haiku 5.5+.
+// Opus/Sonnet 4.6 accept both forms and older models accept only enabled.
+func claudeRequiresAdaptiveThinking(model string) bool {
+	lower := strings.ToLower(model)
+	idx := strings.Index(lower, "claude-")
+	if idx < 0 {
+		return false
+	}
+	parts := strings.FieldsFunc(lower[idx+len("claude-"):], func(r rune) bool {
+		return r == '-' || r == '.' || r == '@' || r == '[' || r == ':'
+	})
+	if len(parts) < 2 {
+		return false
+	}
+	major, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return false
+	}
+	minor := 0
+	// A date suffix (claude-opus-4-20250514) is not a minor version.
+	if len(parts) > 2 && len(parts[2]) <= 2 {
+		if v, err := strconv.Atoi(parts[2]); err == nil {
+			minor = v
+		}
+	}
+	switch parts[0] {
+	case "fable", "mythos":
+		return true
+	case "opus":
+		return major > 4 || (major == 4 && minor >= 7)
+	case "sonnet":
+		return major >= 5
+	case "haiku":
+		return major > 5 || (major == 5 && minor >= 5)
+	}
+	return false
 }
 
 // defaultThinkingBudget returns a sensible thinking budget based on effort level.
