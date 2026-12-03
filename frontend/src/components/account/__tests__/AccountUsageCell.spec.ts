@@ -128,6 +128,23 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['access_token_expired', false, 'accessTokenExpired'],
+    ['unauthenticated', false, 'usageAuthenticationFailed'],
+    ['unauthenticated', true, 'needsReauth'],
+  ])('labels Antigravity usage error %s (reauth %s)', async (errorCode, needsReauth, label) => {
+    getUsage.mockResolvedValue({ error_code: errorCode, error: 'quota unavailable', needs_reauth: needsReauth })
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6403 }) },
+      global: { stubs: { AccountQuotaInfo: true } }
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(`admin.accounts.${label}`)
+    expect(wrapper.text().includes('admin.accounts.needsReauth')).toBe(needsReauth)
+    wrapper.unmount()
+  })
+
   it('shows Antigravity local usage and separate account/user costs when the upstream query fails', async () => {
     getUsage.mockRejectedValue(new Error('upstream quota unavailable'))
     const wrapper = mount(AccountUsageCell, {
