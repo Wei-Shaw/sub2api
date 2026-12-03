@@ -121,6 +121,9 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	stateCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
 	if s != nil && s.rateLimitService != nil && s.rateLimitService.handleOpenAIAPIKeyCreditBalanceExhausted(stateCtx, account, statusCode, responseBody) {
+		if s.rateLimitService.runtimeBlocker != s {
+			s.BlockAccountScheduling(account, time.Time{}, "auth_error")
+		}
 		return true
 	}
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
