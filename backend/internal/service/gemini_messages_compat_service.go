@@ -2521,7 +2521,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					}
 				}
 
-				delta, newSeen := computeGeminiTextDelta(seenToolJSON, argsJSONText)
+				delta, newSeen := computeGeminiSnapshotDelta(seenToolJSON, argsJSONText)
 				seenToolJSON = newSeen
 				if delta != "" {
 					writeSSE(c.Writer, "content_block_delta", map[string]any{
@@ -3547,7 +3547,29 @@ func geminiFunctionCallArgsIsString(fc map[string]any) bool {
 	return ok
 }
 
+// computeGeminiTextDelta 算出文本 / 思考流里这一块还没发给客户端的部分。
+//
+// Gemini 的 streamGenerateContent 是增量式的，个别兼容上游会回累积式（每块带上目前为止的全文）。
+// 只有 incoming 比已发的长、且以已发全文开头时才按累积式剥前缀；其它情况一律当增量原样发出。
+// 原来「incoming 是已发文本的前缀就当重复丢掉」会吞掉正常的增量块：正文以 "**" 开头时，后面
+// 单独一块 "**"（加粗收尾）就被丢了；和已发全文相同的增量块（"ha" 之后再来 "ha"）也被丢了。
 func computeGeminiTextDelta(seen, incoming string) (delta, newSeen string) {
+	incoming = strings.TrimSuffix(incoming, "\u0000")
+	if incoming == "" {
+		return "", seen
+	}
+
+	// Cumulative mode: incoming is the full text so far plus something new.
+	if seen != "" && len(incoming) > len(seen) && strings.HasPrefix(incoming, seen) {
+		return incoming[len(seen):], incoming
+	}
+	// Delta mode: treat incoming as an incremental chunk.
+	return incoming, seen + incoming
+}
+
+// computeGeminiSnapshotDelta 用于工具调用参数：同一个调用的参数可能整份重发（快照），
+// 和已发内容相同或是其前缀时当重复忽略，以它开头时只发多出来的部分。
+func computeGeminiSnapshotDelta(seen, incoming string) (delta, newSeen string) {
 	incoming = strings.TrimSuffix(incoming, "\u0000")
 	if incoming == "" {
 		return "", seen
