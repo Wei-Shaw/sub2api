@@ -931,6 +931,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if wsErr == nil {
 				break
 			}
+			var accountFailover *UpstreamFailoverError
+			if errors.As(wsErr, &accountFailover) {
+				return nil, accountFailover
+			}
 			if c != nil && c.Writer != nil && c.Writer.Written() {
 				break
 			}

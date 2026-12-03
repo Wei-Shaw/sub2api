@@ -381,7 +381,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				clientPayload, _ := sanitizeOpenAICreditExhaustedEventForClient(account, upstreamPayload)
 				writeLine("data: " + string(clientPayload) + "\n")
 				flushPending = true
-				creditFailure = errors.New(openAIUpstreamAccessUnavailableClientMessage)
+				creditFailure = fmt.Errorf("upstream response failed: %s", openAIUpstreamAccessUnavailableClientMessage)
 				break
 			}
 			terminal.ObserveDataLine(trimmedPayload)

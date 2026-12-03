@@ -170,6 +170,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, openAIFirstOutputDynamicScanLines(&firstOutputScanGuard)))
 	}
 	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
+	documentScanner.joinErrorData = account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -265,6 +266,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	bareErrorAccountSideEffectsPending := false
 	creditBalanceExhaustedBlocked := false
 	pendingSSEEventType := ""
+	var pendingErrorEventLine bool
 	eventInProgress := false
 	eventStartsClientOutput := false
 	eventStartsTTFTOutput := false
@@ -516,6 +518,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if streamEarlyErr != nil {
 			return
 		}
+		if line == "" && pendingErrorEventLine {
+			pendingErrorEventLine = false
+			if !clientDisconnected && !failureDelivered {
+				if _, err := writePendingString("event: error\n"); err != nil {
+					handlePendingWriteError(err)
+					return
+				}
+			}
+		}
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
 			eventType = strings.TrimSpace(eventType)
@@ -523,6 +534,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if deferAPIKeyErrorEventLine && !codexFailureTerminal && eventType == "error" {
 				// Wait for the payload before forwarding the event name. A credit
 				// failure needs a response.failed terminal in place of this frame.
+				pendingErrorEventLine = true
 				return
 			}
 			if forwardsKeepaliveDirect(eventType) {
@@ -536,7 +548,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
-			deferredErrorEventLine := deferAPIKeyErrorEventLine && !codexFailureTerminal && pendingSSEEventType == "error"
+			deferredErrorEventLine := pendingErrorEventLine
+			pendingErrorEventLine = false
 			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
@@ -643,9 +656,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					shouldFailover := false
 					if !cyberHit {
 						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamErrorEventShouldFailover(account, dataBytes, failedMessage)
 						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamFailedEventShouldFailover(account, dataBytes, failedMessage)
 						}
 					}
 					if shouldFailover {
@@ -2093,30 +2106,45 @@ func sanitizeOpenAICreditExhaustedEventForClient(account *Account, payload []byt
 	if !isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, payload) {
 		return payload, false
 	}
-	// Replace the complete error object so billing links and any provider-specific
-	// fields stay out of the client event. Callers retain the original for account health.
-	clientError := gin.H{
-		"code":    "upstream_error",
-		"type":    "upstream_error",
-		"message": openAIUpstreamAccessUnavailableClientMessage,
-	}
-	updated := payload
-	for _, path := range []string{"response.error", "error"} {
-		if gjson.GetBytes(payload, path).IsObject() {
-			updated, _ = sjson.SetBytes(updated, path, clientError)
+	// Construct only protocol fields. Providers may attach billing details at
+	// any level, including beside a string-valued error.
+	clientError := gin.H{"code": "upstream_error", "type": "upstream_error", "message": openAIUpstreamAccessUnavailableClientMessage}
+	event := gin.H{}
+	kind := gjson.GetBytes(payload, "type").String()
+	switch {
+	case kind == "response.failed" || gjson.GetBytes(payload, "response.error").Exists():
+		response := gin.H{"object": "response", "status": "failed", "output": []any{}, "error": clientError}
+		for _, field := range []string{"id", "model"} {
+			if value := gjson.GetBytes(payload, "response."+field); value.Type == gjson.String {
+				response[field] = value.Str
+			}
 		}
-	}
-	for _, field := range []string{"code", "message"} {
-		if gjson.GetBytes(payload, field).Exists() {
-			updated, _ = sjson.SetBytes(updated, field, clientError[field])
+		if created := gjson.GetBytes(payload, "response.created_at"); created.Type == gjson.Number {
+			response["created_at"] = created.Int()
 		}
-	}
-	for _, path := range []string{"status_code", "status"} {
-		if gjson.GetBytes(payload, path).Int() == http.StatusTooManyRequests {
-			updated, _ = sjson.SetBytes(updated, path, http.StatusBadGateway)
+		var usage apicompat.ResponsesUsage
+		if raw := gjson.GetBytes(payload, "response.usage"); raw.IsObject() && json.Unmarshal([]byte(raw.Raw), &usage) == nil {
+			usage.ServerSideToolUsageDetails = nil
+			response["usage"] = usage
 		}
+		event["type"] = "response.failed"
+		event["response"] = response
+	case kind == "error":
+		event["type"] = "error"
+		if gjson.GetBytes(payload, "code").Exists() {
+			event["code"] = "upstream_error"
+			event["message"] = openAIUpstreamAccessUnavailableClientMessage
+		} else {
+			event["error"] = clientError
+		}
+	default:
+		event["error"] = clientError
 	}
-	return updated, true
+	if seq := gjson.GetBytes(payload, "sequence_number"); seq.Type == gjson.Number {
+		event["sequence_number"] = seq.Int()
+	}
+	clientPayload, _ := json.Marshal(event)
+	return clientPayload, true
 }
 
 func sanitizeOpenAIResponseFailedEventForClient(account *Account, payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
