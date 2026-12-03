@@ -303,9 +303,10 @@ func openAIRequestBodyHasImageGenerationDeclaration(body []byte) bool {
 	if len(body) == 0 || !openAIBodyMayDeclareImageGeneration(body) || !gjson.ValidBytes(body) {
 		return false
 	}
-	return openAIJSONToolsContainImageGeneration(gjson.GetBytes(body, "tools")) ||
-		openAIJSONInputContainsImageGenTool(gjson.GetBytes(body, "input")) ||
-		openAIJSONToolChoiceSelectsImageGeneration(gjson.GetBytes(body, "tool_choice"))
+	root := parseRawJSONView(body)
+	return openAIJSONToolsContainImageGeneration(root.Get("tools")) ||
+		openAIJSONInputContainsImageGenTool(root.Get("input")) ||
+		openAIJSONToolChoiceSelectsImageGeneration(root.Get("tool_choice"))
 }
 
 func openAIRequestBodyImageGenerationToolNeedsNormalization(body []byte) bool {
