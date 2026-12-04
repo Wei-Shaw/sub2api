@@ -429,6 +429,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		SetOpsUpstreamModel(c, upstreamModel)
+		// 在模型映射之后执行，按最终上游模型补齐官方基础提示词。
+		if shouldRewriteCodexInstructionsRaw(account, normalized) {
+			rewritten, rewriteErr := rewriteCodexInstructionsRaw(account, normalized)
+			if rewriteErr != nil {
+				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", rewriteErr)
+			}
+			normalized = rewritten
+		}
 		if isCodexCLI && codexImageGenerationExplicitToolPolicy == codexImageGenerationExplicitToolPolicyStrip {
 			if stripped, changed, stripErr := stripOpenAIImageGenerationToolsFromRawPayload(normalized); stripErr != nil {
 				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", stripErr)
@@ -659,6 +667,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", compatErr)
 					} else if compatChanged {
 						boundaryPayload = compatBody
+					}
+					if shouldRewriteCodexInstructionsRaw(account, boundaryPayload) {
+						rewritten, rewriteErr := rewriteCodexInstructionsRaw(account, boundaryPayload)
+						if rewriteErr != nil {
+							return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", rewriteErr)
+						}
+						boundaryPayload = rewritten
 					}
 				}
 				currentBridgePayload.payloadRaw = boundaryPayload
@@ -1695,6 +1710,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", compatErr)
 				} else if compatChanged {
 					boundaryPayload = compatBody
+				}
+				if shouldRewriteCodexInstructionsRaw(account, boundaryPayload) {
+					rewritten, rewriteErr := rewriteCodexInstructionsRaw(account, boundaryPayload)
+					if rewriteErr != nil {
+						return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", rewriteErr)
+					}
+					boundaryPayload = rewritten
 				}
 			}
 			currentPayload = boundaryPayload

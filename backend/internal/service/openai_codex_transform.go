@@ -1471,6 +1471,94 @@ func codexSystemMessageDeveloperFields(hasType bool, content any) map[string]any
 	return fields
 }
 
+// shouldRewriteCodexInstructionsRaw reports whether a raw Codex request body
+// needs system->developer or instructions->developer-input rewriting.
+// Official Codex CLI frames that already carry the official base prompt in
+// leading developer input without top-level instructions or system messages
+// return false and skip scanning/rewriting.
+func shouldRewriteCodexInstructionsRaw(account *Account, body []byte) bool {
+	if account == nil || !account.UsesOpenAICodexProtocol() || account.Platform == PlatformGrok {
+		return false
+	}
+	if gjson.GetBytes(body, "instructions").Exists() || gjson.GetBytes(body, `input.#(role=="system")`).Exists() {
+		return true
+	}
+	return strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) == "" && !codexInputHasOfficialBasePrompt(body)
+}
+
+// rewriteCodexInstructionsRaw 是 HTTP 透传与 Responses WebSocket 入口共用的原始字节改写：
+// system 消息改为 developer，再把基础提示词与客户端 instructions 迁入 input 前缀。
+// 改写前后其余字节保持客户端原样，首轮改写与续接轮免改写的 tools 字节一致，不破坏上游前缀缓存。
+func rewriteCodexInstructionsRaw(account *Account, body []byte) ([]byte, error) {
+	body, err := rewriteCodexSystemMessagesToDeveloperRaw(body)
+	if err != nil {
+		return body, err
+	}
+	model, _, err := decodeCodexJSONString(gjson.GetBytes(body, "model"))
+	if err != nil {
+		return body, fmt.Errorf("decode codex model: %w", err)
+	}
+	return moveCodexInstructionsToInputRaw(body, codexOutboundBasePrompt(account, strings.TrimSpace(model)))
+}
+
+// decodeCodexJSONString 按 encoding/json 语义解码 JSON 字符串值，非字符串值返回 isString=false。
+// gjson 解码孤立代理项（如 "\uD800A"）时会连带吞掉其后的转义字符，改写出的文本须与 map 实现一致。
+func decodeCodexJSONString(value gjson.Result) (text string, isString bool, err error) {
+	if value.Type != gjson.String {
+		return "", false, nil
+	}
+	if err := json.Unmarshal([]byte(value.Raw), &text); err != nil {
+		return "", false, err
+	}
+	return text, true, nil
+}
+
+// rewriteCodexSystemMessagesToDeveloperRaw 是 rewriteCodexSystemMessagesToDeveloper 的原始字节版本，
+// 只改写 system 消息的相关字段，其余字节保持客户端原样。
+func rewriteCodexSystemMessagesToDeveloperRaw(body []byte) ([]byte, error) {
+	input := gjson.GetBytes(body, "input")
+	if !input.IsArray() {
+		return body, nil
+	}
+	var systemItems []int
+	index := 0
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.IsObject() && item.Get("role").String() == "system" {
+			systemItems = append(systemItems, index)
+		}
+		index++
+		return true
+	})
+	for _, i := range systemItems {
+		item := gjson.GetBytes(body, fmt.Sprintf("input.%d", i))
+		var content any
+		text, isString, err := decodeCodexJSONString(item.Get("content"))
+		if err != nil {
+			return body, fmt.Errorf("decode codex system message input.%d.content: %w", i, err)
+		}
+		if isString {
+			content = text
+		}
+		fields := codexSystemMessageDeveloperFields(item.Get("type").Exists(), content)
+		for _, key := range []string{"role", "type", "content"} {
+			value, ok := fields[key]
+			if !ok {
+				continue
+			}
+			raw, marshalErr := marshalOpenAIUpstreamJSON(value)
+			if marshalErr != nil {
+				return body, fmt.Errorf("marshal codex system message input.%d.%s: %w", i, key, marshalErr)
+			}
+			next, err := sjson.SetRawBytes(body, fmt.Sprintf("input.%d.%s", i, key), raw)
+			if err != nil {
+				return body, fmt.Errorf("rewrite codex system message input.%d.%s: %w", i, key, err)
+			}
+			body = next
+		}
+	}
+	return body, nil
+}
+
 // moveCodexInstructionsToInput 按官方 Codex 线格式组装 input 前缀：前导 additional_tools 之后
 // 依次插入官方基础提示词 base 与客户端 instructions 两条 developer 消息，并删除顶层 instructions。
 // 空白或非字符串 instructions 直接删除。base 为空、instructions 本身或 input 前导 developer 消息
@@ -1500,6 +1588,64 @@ func moveCodexInstructionsToInput(reqBody map[string]any, basePrompt string) boo
 	return true
 }
 
+// moveCodexInstructionsToInputRaw 是 moveCodexInstructionsToInput 的原始字节版本：只改 input 与 instructions，
+// 原有 input 元素与其余字段（如 tools 的键顺序）保持客户端原样，同一会话各轮的出站字节稳定。
+func moveCodexInstructionsToInputRaw(body []byte, basePrompt string) ([]byte, error) {
+	instructions := gjson.GetBytes(body, "instructions")
+	var instructionsValue any
+	text, isString, err := decodeCodexJSONString(instructions)
+	if err != nil {
+		return body, fmt.Errorf("decode codex instructions: %w", err)
+	}
+	if isString {
+		instructionsValue = text
+	}
+	input := gjson.GetBytes(body, "input")
+	inputSupported := !input.Exists() || input.Type == gjson.Null || input.Type == gjson.String || input.IsArray()
+	previousResponseID := gjson.GetBytes(body, "previous_response_id")
+	continuation := previousResponseID.Type == gjson.String && strings.TrimSpace(previousResponseID.String()) != ""
+	deleteInstructions, prefix := planCodexInstructionsMove(instructionsValue, instructions.Exists(), inputSupported, continuation, codexInputHasOfficialBasePrompt(body), basePrompt)
+	if deleteInstructions {
+		next, err := sjson.DeleteBytes(body, "instructions")
+		if err != nil {
+			return body, fmt.Errorf("delete codex instructions: %w", err)
+		}
+		body = next
+	}
+	if len(prefix) == 0 {
+		return body, nil
+	}
+	var items []string
+	switch {
+	case input.IsArray():
+		input.ForEach(func(_, item gjson.Result) bool {
+			items = append(items, item.Raw)
+			return true
+		})
+	case input.Type == gjson.String && strings.TrimSpace(input.String()) != "":
+		// 直接沿用客户端的 JSON 字符串字节作为 user 消息内容。
+		items = append(items, `{"type":"message","role":"user","content":`+input.Raw+`}`)
+	}
+	at := 0
+	for at < len(items) && gjson.Get(items[at], "type").String() == "additional_tools" {
+		at++
+	}
+	merged := make([]string, 0, len(items)+len(prefix))
+	merged = append(merged, items[:at]...)
+	for _, message := range prefix {
+		raw, err := marshalOpenAIUpstreamJSON(message)
+		if err != nil {
+			return body, fmt.Errorf("marshal codex developer input: %w", err)
+		}
+		merged = append(merged, string(raw))
+	}
+	merged = append(merged, items[at:]...)
+	next, err := sjson.SetRawBytes(body, "input", []byte("["+strings.Join(merged, ",")+"]"))
+	if err != nil {
+		return body, fmt.Errorf("set codex input: %w", err)
+	}
+	return next, nil
+}
 
 // planCodexInstructionsMove 决定 instructions 迁入 input 的动作，供 map 与原始字节两种实现共用。
 // 返回是否删除顶层 instructions，以及插在前导 additional_tools 之后的 developer 消息。
