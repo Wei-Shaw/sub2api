@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -302,19 +303,20 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 	}
 
 	// ChatGPT internal Codex endpoint does not accept role:"system".
-	// Mirror its text into instructions because Codex OAuth requires it. Some
-	// callers must also keep the guidance in input as developer (notably
-	// Responses JSON object mode), while Chat Completions compatibility can
-	// omit text-only messages after promoting them losslessly.
-	if extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
+	// Non-compact Codex requests follow the official wire shape where all
+	// instructions live in input as developer messages, so rewrite system items
+	// in place without mirroring into top-level instructions. Legacy compact
+	// retains top-level instructions promotion.
+	if opts.IsCompact {
+		if extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
+			result.Modified = true
+		}
+	} else if rewriteCodexSystemMessagesToDeveloper(reqBody) {
 		result.Modified = true
 	}
 
-	// instructions 处理逻辑：根据是否是 Codex CLI 分别调用不同方法
-	if !opts.SkipDefaultInstructions && applyInstructions(reqBody, opts.IsCodexCLI) {
-		result.Modified = true
-	}
-	if isCodexSparkModel(normalizedModel) && applyCodexSparkImageUnsupportedInstructions(reqBody) {
+	// 非 compact 请求的官方基础提示词由出站 moveCodexInstructionsToInput 统一补齐；compact 保留顶层 instructions。
+	if opts.IsCompact && !opts.SkipDefaultInstructions && applyInstructions(reqBody, opts.IsCodexCLI) {
 		result.Modified = true
 	}
 	// gpt-5.3-codex-spark rejects the image_generation tool upstream (HTTP 400,
@@ -354,6 +356,10 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		} else {
 			reqBody["input"] = []any{}
 		}
+		result.Modified = true
+	}
+
+	if !opts.IsCompact && isCodexSparkModel(normalizedModel) && applyCodexSparkImageUnsupportedInstructions(reqBody) {
 		result.Modified = true
 	}
 
@@ -1125,37 +1131,14 @@ func applyCodexImageGenerationBridgeInstructions(reqBody map[string]any) bool {
 	if isCodexSparkModel(firstNonEmptyString(reqBody["model"])) {
 		return false
 	}
-
-	existing, _ := reqBody["instructions"].(string)
-	if strings.Contains(existing, codexImageGenerationBridgeMarker) {
-		return false
-	}
-
-	existing = strings.TrimRight(existing, " \t\r\n")
-	if strings.TrimSpace(existing) == "" {
-		reqBody["instructions"] = codexImageGenerationBridgeText
-		return true
-	}
-
-	reqBody["instructions"] = existing + "\n\n" + codexImageGenerationBridgeText
-	return true
+	return appendCodexDeveloperMessageToInput(reqBody, codexImageGenerationBridgeText, codexImageGenerationBridgeMarker)
 }
 
 func applyCodexSparkImageUnsupportedInstructions(reqBody map[string]any) bool {
 	if len(reqBody) == 0 {
 		return false
 	}
-	existing, _ := reqBody["instructions"].(string)
-	if strings.Contains(existing, codexSparkImageUnsupportedMarker) {
-		return false
-	}
-	existing = strings.TrimRight(existing, " \t\r\n")
-	if strings.TrimSpace(existing) == "" {
-		reqBody["instructions"] = codexSparkImageUnsupportedText
-		return true
-	}
-	reqBody["instructions"] = existing + "\n\n" + codexSparkImageUnsupportedText
-	return true
+	return appendCodexDeveloperMessageToInput(reqBody, codexSparkImageUnsupportedText, codexSparkImageUnsupportedMarker)
 }
 
 func validateOpenAIResponsesImageModel(reqBody map[string]any, model string) error {
@@ -1319,6 +1302,223 @@ func extractTextFromContent(content any) string {
 	default:
 		return ""
 	}
+}
+
+var codexOfficialBasePromptPrefixes = []string{
+	"You are Codex",
+	"You are GPT-5.1 running in the Codex CLI",
+	"You are GPT-5.2 running in the Codex CLI",
+}
+
+// isCodexOfficialBasePrompt 判断文本是否为官方 Codex 基础提示词。
+func isCodexOfficialBasePrompt(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	for _, prefix := range codexOfficialBasePromptPrefixes {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexInputHasOfficialBasePrompt reports whether the leading developer prefix
+// of input (after any leading additional_tools items) already contains an
+// official Codex base prompt.
+func codexInputHasOfficialBasePrompt(body []byte) bool {
+	found := false
+	gjson.GetBytes(body, "input").ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").String() == "additional_tools" {
+			return true
+		}
+		if item.Get("role").String() != "developer" {
+			return false
+		}
+		text := item.Get("content")
+		if text.IsArray() {
+			text = text.Get("0.text")
+		}
+		found = text.Type == gjson.String && isCodexOfficialBasePrompt(text.String())
+		return !found
+	})
+	return found
+}
+
+// codexInputItemsHaveOfficialBasePrompt 是 codexInputHasOfficialBasePrompt 的已解码版本。
+func codexInputItemsHaveOfficialBasePrompt(input []any) bool {
+	for _, raw := range input {
+		item, _ := raw.(map[string]any)
+		if item["type"] == "additional_tools" {
+			continue
+		}
+		if item["role"] != "developer" {
+			return false
+		}
+		var text string
+		switch content := item["content"].(type) {
+		case string:
+			text = content
+		case []any:
+			if len(content) > 0 {
+				part, _ := content[0].(map[string]any)
+				text, _ = part["text"].(string)
+			}
+		}
+		if isCodexOfficialBasePrompt(text) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexOutboundBasePrompt returns the official Codex base prompt for outbound
+// Codex requests, or an empty string for native CN Responses upstreams.
+func codexOutboundBasePrompt(account *Account, model string) string {
+	if account.UsesNativeCNResponses() {
+		return ""
+	}
+	return defaultCodexSynthInstructions(model)
+}
+
+func newCodexDeveloperInputMessage(text string) map[string]any {
+	return map[string]any{
+		"type":    "message",
+		"role":    "developer",
+		"content": []any{map[string]any{"type": "input_text", "text": text}},
+	}
+}
+
+func newCodexUserInputMessage(text string) map[string]any {
+	return map[string]any{"type": "message", "role": "user", "content": text}
+}
+
+func codexMutableInputSlice(reqBody map[string]any) ([]any, bool) {
+	switch v := reqBody["input"].(type) {
+	case nil:
+		return nil, true
+	case []any:
+		return v, true
+	case string:
+		if strings.TrimSpace(v) != "" {
+			return []any{newCodexUserInputMessage(v)}, true
+		}
+		return nil, true
+	default:
+		return nil, false
+	}
+}
+
+// appendCodexDeveloperMessageToInput appends a developer message right after
+// leading additional_tools and developer items, deduplicating by marker.
+func appendCodexDeveloperMessageToInput(reqBody map[string]any, text, marker string) bool {
+	if len(reqBody) == 0 || strings.TrimSpace(text) == "" {
+		return false
+	}
+	input, ok := codexMutableInputSlice(reqBody)
+	if !ok {
+		return false
+	}
+	if marker != "" && inputContainsText(input, marker) {
+		return false
+	}
+	at := 0
+	for at < len(input) {
+		item, ok := input[at].(map[string]any)
+		if !ok {
+			break
+		}
+		if item["type"] == "additional_tools" || item["role"] == "developer" {
+			at++
+			continue
+		}
+		break
+	}
+	reqBody["input"] = slices.Insert(input, at, any(newCodexDeveloperInputMessage(text)))
+	return true
+}
+
+// rewriteCodexSystemMessagesToDeveloper rewrites role:"system" items in input
+// to role:"developer" in place without mirroring into top-level instructions.
+func rewriteCodexSystemMessagesToDeveloper(reqBody map[string]any) bool {
+	input, ok := reqBody["input"].([]any)
+	if !ok || len(input) == 0 {
+		return false
+	}
+	modified := false
+	for _, item := range input {
+		m, ok := item.(map[string]any)
+		if !ok || m["role"] != "system" {
+			continue
+		}
+		_, hasType := m["type"]
+		for key, value := range codexSystemMessageDeveloperFields(hasType, m["content"]) {
+			m[key] = value
+		}
+		modified = true
+	}
+	return modified
+}
+
+// codexSystemMessageDeveloperFields 返回 system 消息改写为 developer 时要写入的字段：
+// role 改为 developer，缺 type 时补 message，字符串 content 包装为 input_text 数组。
+func codexSystemMessageDeveloperFields(hasType bool, content any) map[string]any {
+	fields := map[string]any{"role": "developer"}
+	if !hasType {
+		fields["type"] = "message"
+	}
+	if text, ok := content.(string); ok {
+		fields["content"] = []any{map[string]any{"type": "input_text", "text": text}}
+	}
+	return fields
+}
+
+// moveCodexInstructionsToInput 按官方 Codex 线格式组装 input 前缀：前导 additional_tools 之后
+// 依次插入官方基础提示词 base 与客户端 instructions 两条 developer 消息，并删除顶层 instructions。
+// 空白或非字符串 instructions 直接删除。base 为空、instructions 本身或 input 前导 developer 消息
+// 已是官方基础提示词时不插入 base。
+// 续接请求（previous_response_id）不改 input：基础提示词已在上游对话链中；按 Responses API 语义，
+// instructions 只作用于本轮、不随 previous_response_id 延续，因此保留在顶层，避免逐轮写入对话历史。
+func moveCodexInstructionsToInput(reqBody map[string]any, basePrompt string) bool {
+	instructions, hasInstructions := reqBody["instructions"]
+	input, inputSupported := codexMutableInputSlice(reqBody)
+	continuation := strings.TrimSpace(firstNonEmptyString(reqBody["previous_response_id"])) != ""
+	deleteInstructions, prefix := planCodexInstructionsMove(instructions, hasInstructions, inputSupported, continuation, codexInputItemsHaveOfficialBasePrompt(input), basePrompt)
+	if deleteInstructions {
+		delete(reqBody, "instructions")
+	}
+	if len(prefix) == 0 {
+		return deleteInstructions
+	}
+	at := 0
+	for at < len(input) {
+		item, _ := input[at].(map[string]any)
+		if item["type"] != "additional_tools" {
+			break
+		}
+		at++
+	}
+	reqBody["input"] = slices.Insert(input, at, prefix...)
+	return true
+}
+
+
+// planCodexInstructionsMove 决定 instructions 迁入 input 的动作，供 map 与原始字节两种实现共用。
+// 返回是否删除顶层 instructions，以及插在前导 additional_tools 之后的 developer 消息。
+func planCodexInstructionsMove(instructions any, hasInstructions, inputSupported, continuation, inputHasBase bool, basePrompt string) (bool, []any) {
+	text, _ := instructions.(string)
+	if strings.TrimSpace(text) == "" {
+		text = ""
+	}
+	if !inputSupported || continuation {
+		return hasInstructions && text == "", nil
+	}
+	var prefix []any
+	if strings.TrimSpace(basePrompt) != "" && !isCodexOfficialBasePrompt(text) && !inputHasBase {
+		prefix = append(prefix, newCodexDeveloperInputMessage(basePrompt))
+	}
+	if text != "" {
+		prefix = append(prefix, newCodexDeveloperInputMessage(text))
+	}
+	return hasInstructions, prefix
 }
 
 // extractSystemMessagesFromInput scans input for role=="system" and mirrors
