@@ -50,6 +50,11 @@ func (a *Account) IsGeminiOpenAIChatUpstream() bool {
 // doGeminiUpstream 是 Gemini 转发路径发上游请求的统一入口：普通号原样交给 httpUpstream，
 // OpenAI Chat 上游模式的号在这里做协议转换。
 func (s *GeminiMessagesCompatService) doGeminiUpstream(req *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+	// 按号配置的最大输出上限（gemini_max_output_cap.go）；改写出的新请求在这里放请求体，原请求由调用方放。
+	if capped := applyGeminiMaxOutputTokensCap(req, account); capped != req {
+		defer releaseGeminiUpstreamRequestBody(capped)
+		req = capped
+	}
 	if !account.IsGeminiOpenAIChatUpstream() {
 		return s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	}
