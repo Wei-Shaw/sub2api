@@ -2366,6 +2366,7 @@
           </div>
           <button
             type="button"
+            data-testid="temp-unsched-toggle"
             @click="tempUnschedEnabled = !tempUnschedEnabled"
             :class="[
               'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -2445,6 +2446,7 @@
                   <label class="input-label">{{ t('admin.accounts.tempUnschedulable.errorCode') }}</label>
                   <input
                     v-model.number="rule.error_code"
+                    data-testid="temp-unsched-error-code"
                     type="number"
                     min="100"
                     max="599"
@@ -2456,6 +2458,7 @@
                   <label class="input-label">{{ t('admin.accounts.tempUnschedulable.durationMinutes') }}</label>
                   <input
                     v-model.number="rule.duration_minutes"
+                    data-testid="temp-unsched-duration"
                     type="number"
                     min="1"
                     class="input"
@@ -2465,7 +2468,7 @@
                 <div class="sm:col-span-2">
                   <label class="input-label">{{ t('admin.accounts.tempUnschedulable.scope') }}</label>
                   <div
-                    class="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                    class="grid grid-cols-1 gap-2 sm:grid-cols-3"
                     role="radiogroup"
                     :aria-label="t('admin.accounts.tempUnschedulable.scope')"
                   >
@@ -2504,6 +2507,7 @@
                   <label class="input-label">{{ t('admin.accounts.tempUnschedulable.keywords') }}</label>
                   <input
                     v-model="rule.keywords"
+                    data-testid="temp-unsched-keywords"
                     type="text"
                     class="input"
                     :placeholder="t('admin.accounts.tempUnschedulable.keywordsPlaceholder')"
@@ -2525,6 +2529,7 @@
 
           <button
             type="button"
+            data-testid="temp-unsched-add-rule"
             @click="addTempUnschedRule()"
             class="w-full rounded-lg border-2 border-dashed border-gray-300 px-4 py-2 text-sm text-gray-600 transition-colors hover:border-gray-400 hover:text-gray-700 dark:border-dark-500 dark:text-gray-400 dark:hover:border-dark-400 dark:hover:text-gray-300"
           >
@@ -3895,7 +3900,8 @@ import type {
   OpenAICompactMode,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
-  TempUnschedulableScope
+  TempUnschedulableScope,
+  TempUnschedulableScopeChoice
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -4106,8 +4112,9 @@ interface TempUnschedRuleForm {
   keywords: string
   duration_minutes: number | null
   description: string
-  // 作用范围：account 暂停整个账号，model 只冷却本次请求的模型。
-  scope: TempUnschedulableScope
+  // 作用范围：auto 不写 scope，由后端按错误码处理（401 暂停整个账号，其余只冷却本次请求的模型）；
+  // account / model 是管理员显式选择，保存时写入 scope。
+  scope: TempUnschedulableScopeChoice
 }
 
 // State
@@ -4601,7 +4608,12 @@ const geminiHelpLinks = {
 
 // Computed: current preset mappings based on platform
 const presetMappings = computed(() => getPresetMappingsByPlatform(form.platform))
-const tempUnschedScopeOptions = computed<Array<{ value: TempUnschedulableScope; label: string; description: string }>>(() => [
+const tempUnschedScopeOptions = computed<Array<{ value: TempUnschedulableScopeChoice; label: string; description: string }>>(() => [
+  {
+    value: 'auto',
+    label: t('admin.accounts.tempUnschedulable.scopeAuto'),
+    description: t('admin.accounts.tempUnschedulable.scopeAutoDesc')
+  },
   {
     value: 'model',
     label: t('admin.accounts.tempUnschedulable.scopeModel'),
@@ -4622,7 +4634,7 @@ const tempUnschedPresets = computed(() => [
       keywords: 'overloaded, too many',
       duration_minutes: 60,
       description: t('admin.accounts.tempUnschedulable.presets.overloadDesc'),
-      scope: 'model' as const
+      scope: 'auto' as const
     }
   },
   {
@@ -4632,7 +4644,7 @@ const tempUnschedPresets = computed(() => [
       keywords: 'rate limit, too many requests',
       duration_minutes: 10,
       description: t('admin.accounts.tempUnschedulable.presets.rateLimitDesc'),
-      scope: 'model' as const
+      scope: 'auto' as const
     }
   },
   {
@@ -4642,7 +4654,7 @@ const tempUnschedPresets = computed(() => [
       keywords: 'unavailable, maintenance',
       duration_minutes: 30,
       description: t('admin.accounts.tempUnschedulable.presets.unavailableDesc'),
-      scope: 'model' as const
+      scope: 'auto' as const
     }
   }
 ])
@@ -5022,7 +5034,7 @@ const addTempUnschedRule = (preset?: TempUnschedRuleForm) => {
     keywords: '',
     duration_minutes: 30,
     description: '',
-    scope: 'model'
+    scope: 'auto'
   })
 }
 
@@ -5045,7 +5057,7 @@ const buildTempUnschedRules = (rules: TempUnschedRuleForm[]) => {
     keywords: string[]
     duration_minutes: number
     description: string
-    scope: TempUnschedulableScope
+    scope?: TempUnschedulableScope
   }> = []
 
   for (const rule of rules) {
@@ -5066,7 +5078,8 @@ const buildTempUnschedRules = (rules: TempUnschedRuleForm[]) => {
       keywords,
       duration_minutes: Math.trunc(duration),
       description: rule.description.trim(),
-      scope: rule.scope
+      // 只有管理员显式选了作用范围才写 scope，否则保持后端缺省语义。
+      ...(rule.scope === 'auto' ? {} : { scope: rule.scope })
     })
   }
 

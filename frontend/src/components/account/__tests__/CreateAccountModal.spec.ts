@@ -609,3 +609,49 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createOpenAICodexPATMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBe(false)
   })
 })
+
+describe('CreateAccountModal temp-unschedulable rule scope', () => {
+  beforeEach(() => {
+    authIsSimpleMode.value = true
+    createAccountMock.mockReset().mockResolvedValue({ id: 42, platform: 'openai', type: 'apikey' })
+  })
+
+  async function submitWithRule(errorCode: number, keywords: string, pickScope?: 'model' | 'account') {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('openai account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    await wrapper.get('[data-testid="temp-unsched-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="temp-unsched-add-rule"]').trigger('click')
+    await wrapper.get('[data-testid="temp-unsched-error-code"]').setValue(String(errorCode))
+    await wrapper.get('[data-testid="temp-unsched-keywords"]').setValue(keywords)
+    expect(wrapper.get('[data-testid="temp-unsched-scope-auto"]').attributes('aria-checked')).toBe('true')
+    if (pickScope) {
+      await wrapper.get(`[data-testid="temp-unsched-scope-${pickScope}"]`).trigger('click')
+    }
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    return createAccountMock.mock.calls[0]?.[0]?.credentials?.temp_unschedulable_rules
+  }
+
+  it('saves a new 401 rule without scope when the scope radio is left untouched', async () => {
+    const rules = await submitWithRule(401, 'invalid_api_key')
+
+    expect(rules).toEqual([{ error_code: 401, keywords: ['invalid_api_key'], duration_minutes: 30, description: '' }])
+    expect(rules[0]).not.toHaveProperty('scope')
+  })
+
+  it('writes scope=model only when the admin explicitly picks model', async () => {
+    const rules = await submitWithRule(503, 'overloaded', 'model')
+
+    expect(rules).toEqual([{ error_code: 503, keywords: ['overloaded'], duration_minutes: 30, description: '', scope: 'model' }])
+  })
+
+  it('writes scope=account when the admin explicitly picks account', async () => {
+    const rules = await submitWithRule(401, 'invalid_api_key', 'account')
+
+    expect(rules).toEqual([{ error_code: 401, keywords: ['invalid_api_key'], duration_minutes: 30, description: '', scope: 'account' }])
+  })
+})

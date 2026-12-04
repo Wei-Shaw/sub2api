@@ -1044,6 +1044,8 @@ export interface GeminiCredentials {
 }
 
 export type TempUnschedulableScope = 'account' | 'model'
+// 规则编辑器里的作用范围选项：auto 表示不写 scope，由后端按错误码决定。
+export type TempUnschedulableScopeChoice = 'auto' | TempUnschedulableScope
 
 export interface TempUnschedulableRule {
   error_code: number
