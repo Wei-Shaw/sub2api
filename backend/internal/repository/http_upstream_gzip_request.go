@@ -117,7 +117,7 @@ func (s *httpUpstreamService) gzipUpstreamRequestBody(req *http.Request) *http.R
 	out.Body = io.NopCloser(bytes.NewReader(buf.Bytes()))
 	_ = req.Body.Close() // the HTTP client will own and close the replacement
 
-	slog.Debug("upstream_request_gzip_compressed",
+	slog.Info("upstream_request_gzip_compressed",
 		"host", req.URL.Host,
 		"raw_bytes", len(raw),
 		"wire_bytes", buf.Len(),
