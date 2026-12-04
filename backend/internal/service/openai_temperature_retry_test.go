@@ -56,7 +56,10 @@ func TestTemperatureRetryGateway(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/stream=%t/reject=%t", path, stream, reject), func(t *testing.T) {
 					body := []byte(fmt.Sprintf(`{"model":"gpt-6-astra","stream":%t,"temperature":0.7,"top_p":0.9,"input":"hello"}`, stream))
 					if path == "/v1/chat/completions" {
-						body = []byte(fmt.Sprintf(`{"model":"gpt-6-astra","stream":%t,"temperature":0.7,"top_p":0.9,"messages":[{"role":"user","content":"hello"}]}`, stream))
+						// chat → responses 转换对 gpt-5 及以后各代会先剥掉采样参数
+						// （见 TestTemperatureRetryChatCompletionsReasoningModelStripsUpfront），
+						// 所以这里用仍会转发 temperature 的非推理模型来覆盖拒绝后重试。
+						body = []byte(fmt.Sprintf(`{"model":"gpt-4.1","stream":%t,"temperature":0.7,"top_p":0.9,"messages":[{"role":"user","content":"hello"}]}`, stream))
 					}
 					success := `{"id":"resp_ok","object":"response","model":"gpt-6-astra","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":11,"output_tokens":5,"total_tokens":16}}`
 					response := newOpenAIRejectedFieldTestResponse(200, success)
@@ -105,7 +108,7 @@ func TestTemperatureRetryGateway(t *testing.T) {
 }
 
 func TestTemperatureRetryStopsAfterRemoval(t *testing.T) {
-	body := []byte(`{"model":"gpt-6-astra","temperature":0,"messages":[{"role":"user","content":"hello"}]}`)
+	body := []byte(`{"model":"gpt-4.1","temperature":0,"messages":[{"role":"user","content":"hello"}]}`)
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
 		newOpenAIRejectedFieldTestResponse(400, temperatureRejection),
 		newOpenAIRejectedFieldTestResponse(400, temperatureRejection),
@@ -113,4 +116,27 @@ func TestTemperatureRetryStopsAfterRemoval(t *testing.T) {
 	_, err := newOpenAIRejectedFieldTestService(upstream).ForwardAsChatCompletions(context.Background(), newOpenAIRejectedFieldTestContext(body), newOpenAIRejectedFieldTestAccount(), body, "", "")
 	require.Error(t, err)
 	require.Len(t, upstream.bodies, 2)
+}
+
+// gpt-6-astra 是推理模型：chat → responses 转换在发出前就剥掉 temperature/top_p，
+// 不再依赖上游拒绝后重试（那条重试只认 temperature，管不到 top_p）。
+func TestTemperatureRetryChatCompletionsReasoningModelStripsUpfront(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gpt-6-astra","stream":%t,"temperature":0.7,"top_p":0.9,"messages":[{"role":"user","content":"hello"}]}`, stream))
+			success := `{"id":"resp_ok","object":"response","model":"gpt-6-astra","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":11,"output_tokens":5,"total_tokens":16}}`
+			response := newOpenAIRejectedFieldTestResponse(200, "data: {\"type\":\"response.completed\",\"response\":"+success+"}\n\ndata: [DONE]\n\n")
+			response.Header.Set("Content-Type", "text/event-stream")
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{response}}
+			c := newOpenAIRejectedFieldTestContext(body)
+			c.Request.URL.Path = "/v1/chat/completions"
+
+			result, err := newOpenAIRejectedFieldTestService(upstream).ForwardAsChatCompletions(context.Background(), c, newOpenAIRejectedFieldTestAccount(), body, "", "")
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Len(t, upstream.bodies, 1)
+			require.False(t, gjson.GetBytes(upstream.bodies[0], "temperature").Exists())
+			require.False(t, gjson.GetBytes(upstream.bodies[0], "top_p").Exists())
+		})
+	}
 }
