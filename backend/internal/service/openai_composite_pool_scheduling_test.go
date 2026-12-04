@@ -103,7 +103,7 @@ func accountInGroup(account *Account, groupID int64) bool {
 	if account == nil {
 		return false
 	}
-	return openAIStickyAccountMatchesGroup(account, &groupID)
+	return account.matchesSchedulingGroup(&groupID)
 }
 
 func (r *compositePoolTestRepo) listByPlatform(platform string) []Account {
@@ -137,7 +137,7 @@ func (r *compositePoolTestRepo) ListSchedulableByGroupIDAndPlatform(_ context.Co
 func (r *compositePoolTestRepo) ListSchedulableUngroupedByPlatform(_ context.Context, platform string) ([]Account, error) {
 	var out []Account
 	for i := range r.accounts {
-		if r.accounts[i].Platform == platform && openAIStickyAccountMatchesGroup(&r.accounts[i], nil) {
+		if r.accounts[i].Platform == platform && r.accounts[i].matchesSchedulingGroup(nil) {
 			out = append(out, r.accounts[i])
 		}
 	}
@@ -633,7 +633,7 @@ func TestOpenAICompositePool_AdvancedSchedulerStickyRespectsPoolMembership(t *te
 //
 // 绑定的 sticky 账号从同组解绑（GroupIDs 变更）或 model_mapping 不再 claim 后，
 // 命中缓存的 sticky 账号不得因「平台属于池 + 可调度」而继续命中：
-// 组归属经 openAIAccountMatchesSchedulingGroup / openAIStickyAccountMatchesGroup
+// 组归属经 openAIAccountMatchesSchedulingGroup / matchesSchedulingGroup
 // （GroupIDs/AccountGroups）复检，模型资格经 claims 谓词复检；随后绑定清理。
 
 func TestOpenAICompositePool_StickyMissAfterAccountLeavesGroupOrLosesMapping(t *testing.T) {

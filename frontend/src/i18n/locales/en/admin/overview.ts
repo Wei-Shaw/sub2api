@@ -613,7 +613,7 @@ export default {
       today: 'Today',
       total: 'Last 30d',
       sortBy: 'Sort By',
-      sortCurrentPageOnly: 'Sorts current page only',
+      sortAllMatchingUsers: 'Sorts all matching users',
       noSubscription: 'No subscription',
       publicGroupCount: '+{count} public',
       exclusiveLabel: 'exclusive',
@@ -1179,7 +1179,9 @@ export default {
         searchEmpty: 'No matching accounts',
         fallback: 'Fall back to the scheduler when all pinned accounts are unavailable',
         fallbackHint: 'Off: return 503 / the upstream error. On: fall back to the existing scheduler path.',
-        selectAtLeastOne: 'Select at least one account after enabling pinned accounts'
+        selectAtLeastOne: 'Select at least one account after enabling pinned accounts',
+        keepHiddenAutoModes: 'Keep upstream-hidden Codex automatic modes',
+        keepHiddenAutoModesHint: 'Keep automatic modes such as codex-auto-review that upstream already hides from the model picker instead of removing them. Codex then reviews approvals with its dedicated reviewer model, and an otherwise unchanged upstream manifest keeps its ETag. Off by default.'
       },
       compositeRoutes: {
         action: 'Routes',

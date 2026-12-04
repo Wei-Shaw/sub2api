@@ -219,6 +219,32 @@ func TestLoadSimpleModeKeyRateLimitEnabledFromEnvironment(t *testing.T) {
 	require.True(t, cfg.SimpleModeKeyRateLimitEnabled)
 }
 
+func TestLoadSimpleModeGroupIsolation(t *testing.T) {
+	for _, tt := range []struct {
+		name, mode, yaml, env string
+		shared, isolated      bool
+	}{
+		{"default", RunModeSimple, "", "", true, false},
+		{"yaml with empty env", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "", false, true},
+		{"env opt-in", RunModeSimple, "", "true", false, true},
+		{"explicit opt-out", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "false", true, false},
+		{"standard", RunModeStandard, "", "true", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0o600))
+			t.Setenv("CONFIG_FILE", path)
+			t.Setenv("RUN_MODE", tt.mode)
+			t.Setenv("SIMPLE_MODE_GROUP_ISOLATION", tt.env)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tt.shared, cfg.UsesSharedSimpleModePool())
+			require.Equal(t, tt.isolated, cfg.SimpleModeGroupIsolationEnabled())
+		})
+	}
+}
+
 func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("REDIS_USERNAME", "app-user")
@@ -646,8 +672,8 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	if !cfg.Gateway.OpenAIWS.HTTPBridgeEnabled {
 		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeEnabled = false, want true")
 	}
-	if cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes != 15*1024*1024 {
-		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeThresholdBytes = %d, want %d", cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes, 15*1024*1024)
+	if cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes != 0 {
+		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeThresholdBytes = %d, want 0 (follow upstream)", cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes)
 	}
 	if cfg.Gateway.OpenAIWS.RetryBackoffInitialMS != 120 {
 		t.Fatalf("Gateway.OpenAIWS.RetryBackoffInitialMS = %d, want 120", cfg.Gateway.OpenAIWS.RetryBackoffInitialMS)

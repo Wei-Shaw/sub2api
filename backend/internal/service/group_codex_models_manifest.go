@@ -25,6 +25,7 @@ func normalizeCodexModelsManifestConfig(platform string, cfg GroupCodexModelsMan
 	out := GroupCodexModelsManifestConfig{
 		Enabled:             cfg.Enabled,
 		FallbackToScheduler: cfg.FallbackToScheduler,
+		KeepHiddenAutoModes: cfg.KeepHiddenAutoModes,
 	}
 	if len(cfg.AccountIDs) == 0 {
 		return out
