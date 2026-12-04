@@ -254,6 +254,18 @@ func TestOpenAIStreamCapacityShedLongRetryAfterSkipsSameAccountReplay(t *testing
 	}
 }
 
+func TestOpenAIOAuth429WrappedCapacityShedLongRetryAfterSkipsDeadlineWindow(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 921, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	payload := []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"slow_down","message":"Our servers are currently overloaded. Please try again later.","headers":{"retry-after":"315"}}}`)
+	err := svc.newOpenAIAccountFailoverError(account, http.StatusTooManyRequests, nil, payload, "Our servers are currently overloaded. Please try again later.", false, false)
+
+	require.True(t, err.RequestScopedTransient)
+	require.False(t, err.RetryableOnSameAccount)
+	require.True(t, err.SameAccountRetryDeadline.IsZero())
+	require.Equal(t, 315*time.Second, err.UpstreamRetryAfter)
+}
+
 // 上游降载的真实序列是「event: error → event: response.failed」。error 帧不算
 // 客户端输出：若把它当首输出 flush，clientOutputStarted 被固化，随后的 failed
 // 事件就进不了 pre-output failover 分支，只能把致命错误原样转发给客户端。
