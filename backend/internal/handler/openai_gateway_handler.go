@@ -3483,6 +3483,14 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
+	if failoverErr.Reason == service.OpenAIAlphaSearchRejectedReason && !streamStarted && !c.Writer.Written() {
+		// 每个号都不支持独立搜索：原样透传最后一次上游响应（状态码、响应体、
+		// Content-Type），而不是映射成 502。Router 可再换资源组，记为可重试。
+		service.SetRouterOutcome(c, service.RouterOutcomeRetryableAbort)
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
+		h.gatewayService.WriteAlphaSearchResponse(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody)
+		return
+	}
 	if failoverErr.Reason == service.OpenAIContentAuditRejectedReason {
 		service.SetRouterOutcome(c, service.RouterOutcomeTerminalError)
 		service.SetOpsUpstreamError(c, http.StatusForbidden, failoverErr.ClientMessage, "")

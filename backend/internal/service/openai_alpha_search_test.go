@@ -275,6 +275,7 @@ func TestForwardAlphaSearchAPIKeyMapsModelAndPassesThroughError(t *testing.T) {
 	result, err := service.ForwardAlphaSearch(context.Background(), c, account, body)
 
 	require.NoError(t, err)
+	// 不是「不支持」类的 400（请求本身有问题）不换号，原样透传。
 	// 上游错误透传不是一次成功的搜索：不返回 result、不产生按次计费。
 	require.Nil(t, result)
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
@@ -283,6 +284,91 @@ func TestForwardAlphaSearchAPIKeyMapsModelAndPassesThroughError(t *testing.T) {
 	require.Equal(t, "Bearer sk-test", upstream.lastReq.Header.Get("Authorization"))
 	require.Equal(t, "upstream-5.6", gjson.GetBytes(upstream.lastBody, "model").String())
 	require.True(t, gjson.GetBytes(upstream.lastBody, "commands.search_query").IsArray())
+}
+
+// 移植自上游 df3c42814：API-key 中转对独立搜索回「不支持」400 时换号，
+// 不写响应、不改账号状态，最后一次上游响应留给 handler 在耗尽时透传。
+func TestForwardAlphaSearchAPIKeyFailsOverOnUnsupportedBadRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"id":"search-session","model":"gpt-5.6-sol","commands":{"search_query":[{"q":"news"}]}}`)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/alpha/search", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	upstreamBody := `{"error":{"type":"invalid_request_error","message":"The /v1/alpha/search endpoint is not supported. Use a supported endpoint before retrying."}}`
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+	}}
+	repo := &alphaSearchAccountStateRepo{}
+	cfg := &config.Config{}
+	service := &OpenAIGatewayService{
+		cfg: cfg, httpUpstream: upstream, accountRepo: repo,
+		rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil),
+	}
+	account := &Account{
+		ID:       7,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "sk-test",
+			"base_url": "https://compat.example/v4",
+			"model_mapping": map[string]any{
+				"gpt-5.6-sol": "upstream-5.6",
+			},
+			// 即使开了池模式且 400 在重试码里，也不应同号重试。
+			"pool_mode":                    true,
+			"pool_mode_retry_status_codes": []any{400},
+		},
+	}
+
+	result, err := service.ForwardAlphaSearch(context.Background(), c, account, body)
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Nil(t, result)
+	require.Equal(t, OpenAIAlphaSearchRejectedReason, failoverErr.Reason)
+	require.Equal(t, http.StatusBadRequest, failoverErr.StatusCode)
+	require.Equal(t, upstreamBody, string(failoverErr.ResponseBody))
+	require.Equal(t, "application/json", failoverErr.ResponseHeaders.Get("Content-Type"))
+	require.False(t, failoverErr.RetryableOnSameAccount)
+	require.False(t, c.Writer.Written())
+	require.Zero(t, repo.setErrorCalls)
+	require.Equal(t, "https://compat.example/v4/alpha/search", upstream.lastReq.URL.String())
+	require.Equal(t, "upstream-5.6", gjson.GetBytes(upstream.lastBody, "model").String())
+}
+
+func TestIsOpenAIAlphaSearchUnsupportedBadRequest(t *testing.T) {
+	apiKey := &Account{Type: AccountTypeAPIKey}
+	oauth := &Account{Type: AccountTypeOAuth}
+	for _, tc := range []struct {
+		name    string
+		account *Account
+		status  int
+		body    string
+		want    bool
+	}{
+		{"zero endpoint not supported", apiKey, 400, `{"error":{"message":"The /v1/alpha/search endpoint is not supported. Use a supported endpoint before retrying.","type":"invalid_request_error"}}`, true},
+		{"unsupported code only", apiKey, 400, `{"error":{"message":"","code":"unsupported_endpoint"}}`, true},
+		{"model unsupported", apiKey, 400, `{"error":{"message":"Unsupported model for search: gpt-5.6-sol"}}`, true},
+		{"does not support", apiKey, 400, `{"message":"this channel does not support alpha search"}`, true},
+		{"invalid url", apiKey, 400, `{"error":{"message":"Invalid URL (POST /v1/alpha/search)"}}`, true},
+		{"chinese", apiKey, 400, `{"error":{"message":"当前分组不支持该接口"}}`, true},
+		{"plain text", apiKey, 400, `alpha search endpoint not supported`, true},
+		{"request error", apiKey, 400, `{"error":{"type":"invalid_request_error","message":"bad search"}}`, false},
+		{"missing param", apiKey, 400, `{"error":{"type":"invalid_request_error","message":"Missing required parameter: 'commands'.","param":"commands"}}`, false},
+		{"account disabled", apiKey, 400, `{"error":{"type":"invalid_request_error","message":"organization has been disabled"}}`, false},
+		{"plain text request error", apiKey, 400, `bad request`, false},
+		{"oauth", oauth, 400, `{"error":{"message":"endpoint not supported"}}`, false},
+		{"not 400", apiKey, 422, `{"error":{"message":"endpoint not supported"}}`, false},
+		{"nil account", nil, 400, `{"error":{"message":"endpoint not supported"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, isOpenAIAlphaSearchUnsupportedBadRequest(tc.account, tc.status, []byte(tc.body)))
+		})
+	}
 }
 
 func TestForwardAlphaSearchReturnsFailoverBeforeWriting(t *testing.T) {

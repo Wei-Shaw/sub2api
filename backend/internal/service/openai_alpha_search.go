@@ -19,6 +19,11 @@ import (
 const (
 	chatgptCodexAlphaSearchURL   = "https://chatgpt.com/backend-api/codex/alpha/search"
 	openAIPlatformAlphaSearchURL = "https://api.openai.com/v1/alpha/search"
+
+	// OpenAIAlphaSearchRejectedReason 标记 API-key 上游以 400 明确表示不支持
+	// 独立搜索（端点 / 模型 / 参数不支持）。换号但不计入账号健康、不同号重试；
+	// 号用完时 handler 原样透传最后一次上游响应。
+	OpenAIAlphaSearchRejectedReason GatewayFailureReason = "openai_alpha_search_rejected"
 )
 
 // ForwardAlphaSearch proxies Codex standalone web search without binding the
@@ -97,6 +102,19 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		return s.forwardAlphaSearchViaResponsesWebSearch(ctx, c, account, body, token, proxyURL, requestedModel, upstreamModel)
 	}
 
+	// 有的 API-key 中转 /v1/responses 正常，却对独立搜索端点回 400「not supported」。
+	// 直接换号：不同号重试，也不把这次 400 计入账号健康；耗尽时透传最后一次上游响应。
+	// 只认「不支持」类 400，请求本身写错的 400 仍立即透传，不会把每个号都试一遍。
+	if isOpenAIAlphaSearchUnsupportedBadRequest(account, resp.StatusCode, respBody) {
+		s.appendOpenAIAlphaSearchFailoverOpsEvent(c, account, resp, respBody)
+		return nil, &UpstreamFailoverError{
+			StatusCode:      resp.StatusCode,
+			ResponseBody:    respBody,
+			ResponseHeaders: resp.Header.Clone(),
+			Reason:          OpenAIAlphaSearchRejectedReason,
+		}
+	}
+
 	if resp.StatusCode >= http.StatusBadRequest {
 		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if s.shouldFailoverOpenAIUpstreamResponse(resp.StatusCode, upstreamMessage, respBody) ||
@@ -125,12 +143,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	if !account.IsShadow() {
 		s.UpdateCodexUsageSnapshotFromHeaders(ctx, account.ID, resp.Header)
 	}
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
-	c.Data(resp.StatusCode, contentType, respBody)
+	s.WriteAlphaSearchResponse(c, resp.StatusCode, resp.Header, respBody)
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// 非 2xx（错误/重定向）已原样透传给客户端：不是一次成功的搜索，不计费。
 		return nil, nil
@@ -143,6 +156,41 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		Duration:        time.Since(upstreamStart),
 		WebSearchCalls:  1,
 	}, nil
+}
+
+// WriteAlphaSearchResponse 原样写回选中的独立搜索上游响应，
+// 也用于换号耗尽后透传最后一次「不支持」400。
+func (s *OpenAIGatewayService) WriteAlphaSearchResponse(c *gin.Context, status int, headers http.Header, body []byte) {
+	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), headers, s.responseHeaderFilter)
+	contentType := headers.Get("Content-Type")
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	c.Data(status, contentType, body)
+}
+
+func (s *OpenAIGatewayService) appendOpenAIAlphaSearchFailoverOpsEvent(c *gin.Context, account *Account, resp *http.Response, respBody []byte) {
+	upstreamDetail := ""
+	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
+		maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
+		if maxBytes <= 0 {
+			maxBytes = 2048
+		}
+		upstreamDetail = truncateString(string(respBody), maxBytes)
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		UpstreamStatusCode: resp.StatusCode,
+		UpstreamRequestID:  opsUpstreamRequestID(account, resp.Header),
+		UpstreamCFRay:      opsUpstreamCFRay(account, resp.Header),
+		Kind:               "failover",
+		Message:            sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody))),
+		Detail:             upstreamDetail,
+	})
 }
 
 func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
@@ -549,6 +597,48 @@ func isOpenAIAlphaSearchEndpointUnsupported(account *Account, statusCode int) bo
 		return false
 	}
 	return statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed
+}
+
+// openAIAlphaSearchUnsupportedMarkers 是「这个上游不支持」类 400 的关键词（小写）。
+// 生产实例：Zero 1117 回 "The /v1/alpha/search endpoint is not supported. Use a
+// supported endpoint before retrying."。故意不认泛泛的 invalid_request_error：
+// 请求本身写错时每个号都会拒，换号只会白白多打上游。
+var openAIAlphaSearchUnsupportedMarkers = []string{
+	"not support", // not supported / does not support
+	"unsupported", // unsupported endpoint / unsupported_parameter / Unsupported model
+	"invalid url", // OpenAI 风格的未知路由
+	"unknown endpoint",
+	"不支持",
+}
+
+// isOpenAIAlphaSearchUnsupportedBadRequest 判断 API-key 号对独立搜索回的 400
+// 是否属于上游能力差异（端点 / 模型 / 参数不支持），换个号可能就能成功。
+func isOpenAIAlphaSearchUnsupportedBadRequest(account *Account, statusCode int, body []byte) bool {
+	if account == nil || account.Type != AccountTypeAPIKey || statusCode != http.StatusBadRequest {
+		return false
+	}
+	candidates := []string{
+		extractUpstreamErrorMessage(body),
+		gjson.GetBytes(body, "error.code").String(),
+		gjson.GetBytes(body, "error.type").String(),
+	}
+	if strings.TrimSpace(strings.Join(candidates, "")) == "" {
+		// 非 JSON 的纯文本错误页：退回扫描响应体开头。
+		raw := body
+		if len(raw) > 1024 {
+			raw = raw[:1024]
+		}
+		candidates = []string{string(raw)}
+	}
+	for _, candidate := range candidates {
+		text := strings.ToLower(candidate)
+		for _, marker := range openAIAlphaSearchUnsupportedMarkers {
+			if strings.Contains(text, marker) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func shouldApplyOpenAIAlphaSearchAccountErrorSideEffects(statusCode int) bool {
