@@ -1293,8 +1293,22 @@ func openAIStreamDataStartsClientOutput(data, eventType string) bool {
 	case "response.function_call_arguments.delta",
 		"response.function_call_arguments.done",
 		"response.custom_tool_call_input.delta",
-		"response.custom_tool_call_input.done":
+		"response.custom_tool_call_input.done",
+		// 空 text / 空 delta 的这几类事件不携带任何客户端可用内容。若把它们当成
+		// 已开始输出，clientOutputStarted 被固化，随后的 overloaded / response.failed
+		// 就进不了首字前换号分支。移植自上游 c591412c4（只取空事件判定部分）。
+		"response.output_text.done",
+		"response.reasoning_summary_text.done",
+		"response.reasoning_text.done",
+		"response.refusal.delta":
 		return openAIStreamDataStartsVisibleOutput(trimmed, eventType)
+	case "response.refusal.done":
+		// openAIStreamDataStartsVisibleOutput 不认 refusal 字段，交给它会把非空
+		// refusal 误判为没有输出，这里单独判。
+		if !gjson.Valid(trimmed) {
+			return true
+		}
+		return gjson.Get(trimmed, "refusal").String() != ""
 	}
 	return !openAIStreamEventIsPreamble(eventType)
 }
