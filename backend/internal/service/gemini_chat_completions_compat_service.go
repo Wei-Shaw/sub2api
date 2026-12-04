@@ -1249,7 +1249,7 @@ func (s *GeminiMessagesCompatService) streamGeminiAsAnthropicEvents(
 									}
 								}
 
-								delta, newSeen := computeGeminiTextDelta(seenToolJSON, argsJSONText)
+								delta, newSeen := computeGeminiSnapshotDelta(seenToolJSON, argsJSONText)
 								seenToolJSON = newSeen
 								if delta != "" {
 									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{

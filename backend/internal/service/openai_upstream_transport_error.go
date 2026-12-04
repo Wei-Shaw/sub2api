@@ -49,6 +49,29 @@ var persistentUpstreamTransportErrorMarkers = []string{
 	"no such host", // DNS resolution failure (bad/expired proxy hostname)
 }
 
+// upstreamProxyAuthTransportErrorMarkers are the persistent markers caused by
+// rejected proxy credentials — a local configuration fault rather than the
+// upstream being unreachable.
+var upstreamProxyAuthTransportErrorMarkers = []string{
+	"authentication failed",
+	"proxy authentication required",
+}
+
+// isUpstreamProxyAuthTransportError reports whether err is a proxy credential
+// rejection (SOCKS5 auth failure / HTTP 407).
+func isUpstreamProxyAuthTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range upstreamProxyAuthTransportErrorMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyUpstreamTransportError decides whether a transport-level upstream error
 // is durable (Persistent — evict the account + alert) or a transient blip
 // (fail over to a healthy account but keep this one schedulable).
@@ -152,7 +175,12 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	}
 
 	if classifyUpstreamTransportError(err).Persistent {
-		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr)
+		// pool_mode 号（上游自己有号池，比如 grok 中转）连不上多半是上游短暂重启，会自己恢复：
+		// 只让这次请求换号，不把整个号停 10 分钟。代理账号密码被拒是我们这边的配置问题，照常冷却。
+		// 对应上游 Wei-Shaw/sub2api 76ddf1e78 + 4b43302f5。
+		if !account.IsPoolMode() || isUpstreamProxyAuthTransportError(err) {
+			s.tempUnscheduleOpenAITransportError(ctx, account, safeErr)
+		}
 	}
 
 	return &UpstreamFailoverError{

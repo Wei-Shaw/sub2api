@@ -14,7 +14,7 @@ const geminiImageOutputCounterKey = "gemini_image_output_counter"
 //
 // 取「单个 payload 内的最大值」而不是累加：Gemini 兼容上游的 SSE 分片可能是
 // 累积式的（同一份内容在后续 chunk 里重复整段回来——本文件同目录的
-// computeGeminiTextDelta 就是为此存在的），逐 chunk 累加会把同一张图算很多次。
+// computeGeminiTextDelta / computeGeminiSnapshotDelta 就是为此存在的），逐 chunk 累加会把同一张图算很多次。
 // 计费上宁可少算不可多算，所以用 max 兜底：
 //   - 非流式：整份响应体只观测一次，max 即真实张数；
 //   - 累积式流：最后一个 chunk 含全部图片，max 仍是真实张数；

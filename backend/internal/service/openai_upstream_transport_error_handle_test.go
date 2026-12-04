@@ -358,3 +358,42 @@ func TestHandleOpenAIAccountUpstreamError_RecordsOllamaActivityOnly(t *testing.T
 	_, ok = deferred.lastUsedUpdates.Load(int64(505))
 	require.False(t, ok, "non-Ollama non-2xx must not schedule Ollama activity")
 }
+
+func openAITransportPoolModeAccount(id int64) *Account {
+	return &Account{
+		ID:          id,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"pool_mode": true},
+	}
+}
+
+// pool_mode 号连不上上游：只换号，不冷却（上游 76ddf1e78 + 4b43302f5）。
+func TestHandleOpenAIUpstreamTransportError_PoolModeReachabilityFailsOverWithoutCooldown(t *testing.T) {
+	repo := &openaiTransportAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: &config.Config{}}
+	account := openAITransportPoolModeAccount(8542)
+	c, _ := newOpenAITransportErrTestContext()
+
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, svc.handleOpenAIUpstreamTransportError(context.Background(), c, account,
+		errors.New(`Post "https://pool.example.test/v1/chat/completions": dial tcp 10.0.0.2:443: connect: connection refused`), false), &failover)
+	require.Empty(t, repo.tempUnschedCalls)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}
+
+// pool_mode 号代理账号密码被拒是本地配置问题，照常冷却。
+func TestHandleOpenAIUpstreamTransportError_PoolModeProxyAuthStillCoolsDown(t *testing.T) {
+	repo := &openaiTransportAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: &config.Config{}}
+	account := openAITransportPoolModeAccount(8543)
+	c, _ := newOpenAITransportErrTestContext()
+
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, svc.handleOpenAIUpstreamTransportError(context.Background(), c, account,
+		errors.New(`Post "https://pool.example.test/v1/responses": socks connect tcp 10.0.0.1:1080->pool.example.test:443: username/password authentication failed`), false), &failover)
+	require.Len(t, repo.tempUnschedCalls, 1)
+	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}

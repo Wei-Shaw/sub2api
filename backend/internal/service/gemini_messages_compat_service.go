@@ -16,6 +16,7 @@ import (
 	mathrand "math/rand"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -2520,7 +2521,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					}
 				}
 
-				delta, newSeen := computeGeminiTextDelta(seenToolJSON, argsJSONText)
+				delta, newSeen := computeGeminiSnapshotDelta(seenToolJSON, argsJSONText)
 				seenToolJSON = newSeen
 				if delta != "" {
 					writeSSE(c.Writer, "content_block_delta", map[string]any{
@@ -3546,7 +3547,40 @@ func geminiFunctionCallArgsIsString(fc map[string]any) bool {
 	return ok
 }
 
+// computeGeminiTextDelta 算出文本 / 思考流里这一块还没发给客户端的部分。
+//
+// Gemini 的 streamGenerateContent 是增量式的，个别兼容上游会回累积式（每块带上目前为止的全文）。
+// 只有 incoming 比已发的长、且以已发全文开头时才按累积式剥前缀；其它情况一律当增量原样发出。
+// 原来「incoming 是已发文本的前缀就当重复丢掉」会吞掉正常的增量块：正文以 "**" 开头时，后面
+// 单独一块 "**"（加粗收尾）就被丢了；和已发全文相同的增量块（"ha" 之后再来 "ha"）也被丢了。
 func computeGeminiTextDelta(seen, incoming string) (delta, newSeen string) {
+	incoming = strings.TrimSuffix(incoming, "\u0000")
+	if incoming == "" {
+		return "", seen
+	}
+
+	// Cumulative mode: incoming is the full text so far plus something new.
+	if seen != "" && len(incoming) > len(seen) && strings.HasPrefix(incoming, seen) {
+		return incoming[len(seen):], incoming
+	}
+	// Snapshot resend: some compatible upstreams resend the whole accumulated
+	// text (e.g. on the final chunk with finishReason/usage). Drop it, but only
+	// when the chunk is long enough to be a snapshot — short delta chunks that
+	// happen to repeat the start of the answer ("**", "- ", "#") must be kept.
+	if len(incoming) >= geminiTextSnapshotMinBytes && strings.HasPrefix(seen, incoming) {
+		return "", seen
+	}
+	// Delta mode: treat incoming as an incremental chunk.
+	return incoming, seen + incoming
+}
+
+// geminiTextSnapshotMinBytes is the shortest chunk computeGeminiTextDelta will
+// treat as a resent snapshot of text already emitted.
+const geminiTextSnapshotMinBytes = 8
+
+// computeGeminiSnapshotDelta 用于工具调用参数：同一个调用的参数可能整份重发（快照），
+// 和已发内容相同或是其前缀时当重复忽略，以它开头时只发多出来的部分。
+func computeGeminiSnapshotDelta(seen, incoming string) (delta, newSeen string) {
 	incoming = strings.TrimSuffix(incoming, "\u0000")
 	if incoming == "" {
 		return "", seen
@@ -3671,6 +3705,9 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 	}
 
 	out := make([]any, 0, len(arr))
+	// prevCallIDs 是最近一条 assistant 消息里 tool_use 的 id，按调用顺序；下一条 user 消息的
+	// functionResponse 按它重排（发给上游前 id 会被 stripGeminiFunctionIDs 删掉，只能按位置对应）。
+	var prevCallIDs []string
 	for _, m := range arr {
 		mm, ok := m.(map[string]any)
 		if !ok {
@@ -3685,6 +3722,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 
 		parts := make([]any, 0)
 		droppedThinking := false
+		var callIDs []string
 		switch content := mm["content"].(type) {
 		case string:
 			// 字符串形式的 content，保留所有内容（包括空白）
@@ -3693,6 +3731,8 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 			// 如果只有一个 block，不过滤空白（让上游 API 报错）
 			singleBlock := len(content) == 1
 			var toolImageParts []any
+			var resultPositions []int
+			var resultIDs []string
 
 			for _, block := range content {
 				bm, ok := block.(map[string]any)
@@ -3715,6 +3755,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					if strings.TrimSpace(id) != "" && strings.TrimSpace(name) != "" {
 						toolUseIDToName[id] = name
 					}
+					callIDs = append(callIDs, id)
 					signature, _ := bm["signature"].(string)
 					signature = strings.TrimSpace(signature)
 					if signature == "" {
@@ -3734,19 +3775,24 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 						name = "tool"
 					}
 					text := extractClaudeContentText(bm["content"])
-					images := extractClaudeToolResultImageParts(bm["content"])
-					if text == "" && len(images) > 0 {
+					media := extractClaudeToolResultImageParts(bm["content"])
+					if text == "" && len(media) > 0 {
 						text = "[image attached below]"
 					}
+					// 失败的调用放 response.error，模型才分得清报错和正常输出（Gemini 文档的约定）。
+					result := map[string]any{"content": text}
+					if isError, _ := bm["is_error"].(bool); isError {
+						result = map[string]any{"error": text}
+					}
+					resultPositions = append(resultPositions, len(parts))
+					resultIDs = append(resultIDs, toolUseID)
 					parts = append(parts, map[string]any{
 						"functionResponse": map[string]any{
-							"name": name,
-							"response": map[string]any{
-								"content": text,
-							},
+							"name":     name,
+							"response": result,
 						},
 					})
-					toolImageParts = append(toolImageParts, images...)
+					toolImageParts = append(toolImageParts, media...)
 				case "image":
 					if src, ok := bm["source"].(map[string]any); ok {
 						if srcType, _ := src["type"].(string); srcType == "url" {
@@ -3781,6 +3827,14 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					// Gemini 不需要历史里的思考文本（工具调用要的 thoughtSignature 挂在
 					// functionCall 上），按 unknown block 转成 JSON 文本塞回去反而污染上下文，直接丢掉。
 					droppedThinking = true
+				case "document":
+					// base64 文档（PDF 等）转 inlineData、纯文本来源转 text；其它来源（url、content 等）
+					// 仍按 unknown block 转 JSON 文本。
+					if part := claudeDocumentToGeminiPart(bm); part != nil {
+						parts = append(parts, part)
+					} else if b, err := json.Marshal(bm); err == nil {
+						parts = append(parts, map[string]any{"text": string(b)})
+					}
 				default:
 					// best-effort: preserve unknown blocks as text
 					if b, err := json.Marshal(bm); err == nil {
@@ -3788,9 +3842,13 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					}
 				}
 			}
+			orderGeminiFunctionResponsesByCalls(parts, resultPositions, resultIDs, prevCallIDs)
 			parts = append(parts, toolImageParts...)
 		default:
 			// ignore
+		}
+		if gRole == "model" {
+			prevCallIDs = callIDs
 		}
 
 		if droppedThinking && len(parts) == 0 {
@@ -3859,6 +3917,68 @@ func extractClaudeContentText(v any) string {
 	}
 }
 
+// orderGeminiFunctionResponsesByCalls 把一条 user 消息里的 functionResponse 按上一条 model 消息的
+// functionCall 顺序重排（按 tool_use_id 匹配），未知 id 的结果排在已知的之后；其它 part 位置不变。
+// Claude Code 按完成顺序回 tool_result，而发给上游的 functionCall/functionResponse 不带 id，
+// 同名并行调用只能按位置对应，不重排就会互相拿错结果。
+func orderGeminiFunctionResponsesByCalls(parts []any, positions []int, resultIDs []string, callIDs []string) {
+	if len(positions) < 2 || len(callIDs) == 0 {
+		return
+	}
+	callOrder := make(map[string]int, len(callIDs))
+	for i, id := range callIDs {
+		if _, seen := callOrder[id]; !seen && id != "" {
+			callOrder[id] = i
+		}
+	}
+	order := make([]int, len(positions))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		rankA, knownA := callOrder[resultIDs[order[a]]]
+		rankB, knownB := callOrder[resultIDs[order[b]]]
+		if knownA != knownB {
+			return knownA
+		}
+		return knownA && rankA < rankB
+	})
+	results := make([]any, len(positions))
+	for i, pos := range positions {
+		results[i] = parts[pos]
+	}
+	for i, pos := range positions {
+		parts[pos] = results[order[i]]
+	}
+}
+
+// claudeDocumentToGeminiPart 转换 document 块：base64 来源转 inlineData，纯文本来源转 text part；
+// 其它来源返回 nil。
+func claudeDocumentToGeminiPart(block map[string]any) map[string]any {
+	source, ok := block["source"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	data, _ := source["data"].(string)
+	switch sourceType, _ := source["type"].(string); sourceType {
+	case "base64":
+		mediaType, _ := source["media_type"].(string)
+		if mediaType == "" || data == "" {
+			return nil
+		}
+		return map[string]any{"inlineData": map[string]any{"mimeType": mediaType, "data": data}}
+	case "text":
+		if data == "" {
+			return nil
+		}
+		return map[string]any{"text": data}
+	default:
+		return nil
+	}
+}
+
+// extractClaudeToolResultImageParts 取出 tool_result 里的 base64 图片和 base64 文档（Claude Code 读 PDF
+// 时是 document 块），按出现顺序转成 inlineData part。
 func extractClaudeToolResultImageParts(v any) []any {
 	arr, ok := v.([]any)
 	if !ok {
@@ -3868,7 +3988,18 @@ func extractClaudeToolResultImageParts(v any) []any {
 	parts := make([]any, 0)
 	for _, part := range arr {
 		pm, ok := part.(map[string]any)
-		if !ok || pm["type"] != "image" {
+		if !ok {
+			continue
+		}
+		if pm["type"] == "document" {
+			if source, _ := pm["source"].(map[string]any); source["type"] == "base64" {
+				if documentPart := claudeDocumentToGeminiPart(pm); documentPart != nil {
+					parts = append(parts, documentPart)
+				}
+			}
+			continue
+		}
+		if pm["type"] != "image" {
 			continue
 		}
 		source, ok := pm["source"].(map[string]any)
@@ -4020,11 +4151,10 @@ func isClaudeWebSearchToolMap(tool map[string]any) bool {
 	return strings.HasPrefix(toolType, "web_search") || toolType == "google_search"
 }
 
-// geminiUnsupportedToolSchemaKeys 是 Gemini functionDeclarations.parameters
-// （OpenAPI Schema 子集）不认识的 JSON Schema 关键字。Vertex / AI Studio 遇到
-// 未知字段会直接回 400 "Invalid JSON payload received. Unknown name ..."。
-// propertyNames 常见于 Zod/TypeBox 生成的 record 类型（pi、opencode、ai-sdk 等客户端）；
-// examples 是注解字段，Gemini 只认单数的 example。
+// geminiUnsupportedToolSchemaKeys 是不加提示、直接删掉的 JSON Schema 关键字：元数据、引用、
+// 以及我们一直静默删除的约束（Zod/TypeBox 的 record 会带 propertyNames / additionalProperties，
+// AI Studio 对 additionalProperties 也回 400）。examples 是注解字段，Gemini 只认单数的 example。
+// 不在 geminiSchemaFields 里的其它关键字也会删掉，但会作为提示写进 description。
 var geminiUnsupportedToolSchemaKeys = map[string]struct{}{
 	"$schema":               {},
 	"$id":                   {},
@@ -4046,36 +4176,109 @@ var geminiUnsupportedToolSchemaKeys = map[string]struct{}{
 	"deprecated":            {},
 }
 
-// cleanToolSchema 清理工具的 JSON Schema，移除 Gemini 不支持的字段
+// geminiSchemaFields 是 functionDeclarations.parameters 允许出现的字段：Vertex AI v1 Schema
+// （https://docs.cloud.google.com/vertex-ai/docs/reference/rest/v1/Schema）与 Gemini API Schema
+// （https://ai.google.dev/api/caching#Schema）的交集——两边都会对未知字段回 400
+// "Invalid JSON payload received. Unknown name ..."，我们的号两种上游都有。
+// Vertex 独有的 additionalProperties / ref / defs 不放进来。
+var geminiSchemaFields = map[string]bool{
+	"type": true, "format": true, "title": true, "description": true, "nullable": true, "default": true,
+	"items": true, "minItems": true, "maxItems": true, "enum": true, "properties": true, "propertyOrdering": true,
+	"required": true, "minProperties": true, "maxProperties": true, "minimum": true, "maximum": true,
+	"minLength": true, "maxLength": true, "pattern": true, "example": true, "anyOf": true,
+}
+
+// geminiSchemaFormats 是按类型允许的 format 取值。Gemini API 的 STRING 只认 enum 和 date-time
+// （其它值回 400 "only 'enum' and 'date-time' are supported for STRING type"），比 Vertex 列的少。
+var geminiSchemaFormats = map[string]map[string]bool{
+	"STRING":  {"enum": true, "date-time": true},
+	"NUMBER":  {"float": true, "double": true},
+	"INTEGER": {"int32": true, "int64": true},
+}
+
+// cleanToolSchema 清理工具的 JSON Schema，只留 Gemini 认的字段（移植自上游 b089e6089）。
 func cleanToolSchema(schema any) any {
+	return cleanToolSchemaNode(schema, true)
+}
+
+// cleanToolSchemaNode 清理一个值。schemaNode 为 false 时它是数据（default、example、enum 取值等），
+// 只原样复制、不按 schema 过滤。
+func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	if schema == nil {
 		return nil
 	}
 
 	switch v := schema.(type) {
 	case map[string]any:
+		if !schemaNode {
+			cleaned := make(map[string]any, len(v))
+			for key, value := range v {
+				cleaned[key] = cleanToolSchemaNode(value, false)
+			}
+			return cleaned
+		}
+
 		cleaned := make(map[string]any)
+		dropped := make(map[string]any)
 		for key, value := range v {
 			// 跳过不支持的字段
 			if _, unsupported := geminiUnsupportedToolSchemaKeys[key]; unsupported || strings.HasPrefix(key, "x-") {
 				// x-* 是厂商扩展（例如 MCP 的 x-mcp-header），Gemini 同样不认识。
 				continue
 			}
-			if key == "properties" {
+			// const 在下方折算为 enum。
+			if key == "const" {
+				continue
+			}
+			if key == "oneOf" {
+				if _, hasAnyOf := v["anyOf"]; !hasAnyOf {
+					key = "anyOf"
+				}
+			}
+			if !geminiSchemaFields[key] {
+				dropped[key] = value
+				continue
+			}
+
+			switch key {
+			case "properties":
 				// properties 的键是用户定义的参数名，不是 schema 关键字：
 				// 参数名叫 deprecated / propertyNames 之类时不能被当成关键字删掉，
 				// 否则 required 会引用一个不存在的属性。
 				if props, ok := value.(map[string]any); ok {
 					cleanedProps := make(map[string]any, len(props))
 					for name, propSchema := range props {
-						cleanedProps[name] = cleanToolSchema(propSchema)
+						cleanedProps[name] = cleanToolSchemaNode(propSchema, true)
 					}
 					cleaned[key] = cleanedProps
-					continue
+				} else {
+					cleaned[key] = cleanToolSchemaNode(value, false)
+				}
+			case "items", "anyOf":
+				cleaned[key] = cleanToolSchemaNode(value, true)
+			default:
+				cleaned[key] = cleanToolSchemaNode(value, false)
+			}
+		}
+		if constValue, exists := v["const"]; exists {
+			if stringValue, ok := constValue.(string); ok {
+				if originalEnum, hasEnum := v["enum"].([]any); hasEnum {
+					intersection := make([]any, 0, 1)
+					for _, value := range originalEnum {
+						if enumString, ok := value.(string); ok && enumString == stringValue {
+							intersection = append(intersection, stringValue)
+							break
+						}
+					}
+					cleaned["enum"] = intersection
+				} else {
+					cleaned["enum"] = []any{stringValue}
+				}
+				if _, hasType := cleaned["type"]; !hasType {
+					cleaned["type"] = "STRING"
 				}
 			}
-			// 递归清理嵌套对象
-			cleaned[key] = cleanToolSchema(value)
+			// 非字符串常量 Gemini 表达不了：去掉常量，保留原 type，不转字符串也不推断类型。
 		}
 		if enum, ok := cleaned["enum"].([]any); ok {
 			if normalized, ok := normalizeGeminiEnum(enum); ok {
@@ -4106,16 +4309,56 @@ func cleanToolSchema(schema any) any {
 				}
 			}
 		}
+		if format, ok := cleaned["format"].(string); ok {
+			typeName, _ := cleaned["type"].(string)
+			if !geminiSchemaFormats[typeName][format] {
+				dropped["format"] = format
+				delete(cleaned, "format")
+			}
+		}
+		appendDroppedSchemaConstraints(cleaned, dropped)
 		return cleaned
 	case []any:
 		cleaned := make([]any, len(v))
 		for i, item := range v {
-			cleaned[i] = cleanToolSchema(item)
+			cleaned[i] = cleanToolSchemaNode(item, schemaNode)
 		}
 		return cleaned
 	default:
 		return v
 	}
+}
+
+// appendDroppedSchemaConstraints 把删掉的关键字以提示写进 description 末尾，模型仍能读到这些约束。
+// 按关键字排序，同一份 schema 每次得到相同的请求体（不破坏隐式前缀缓存）。
+func appendDroppedSchemaConstraints(schema map[string]any, dropped map[string]any) {
+	keys := make([]string, 0, len(dropped))
+	for key := range dropped {
+		if !strings.HasPrefix(key, "$") {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	hints := make([]string, 0, len(keys))
+	for _, key := range keys {
+		value, isString := dropped[key].(string)
+		if !isString {
+			encoded, err := json.Marshal(dropped[key])
+			if err != nil {
+				continue
+			}
+			value = string(encoded)
+		}
+		hints = append(hints, key+": "+value)
+	}
+	hint := "[Constraint: " + strings.Join(hints, ", ") + "]"
+	if description, _ := schema["description"].(string); strings.TrimSpace(description) != "" {
+		hint = description + " " + hint
+	}
+	schema["description"] = hint
 }
 
 func normalizeGeminiEnum(values []any) ([]any, bool) {
