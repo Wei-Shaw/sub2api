@@ -138,8 +138,49 @@ func TestMoveCodexInstructionsToInput_Prefix(t *testing.T) {
 			mapBody, err := json.Marshal(reqBody)
 			require.NoError(t, err)
 			require.JSONEq(t, tc.want, string(mapBody))
+
+			rawBody, err := moveCodexInstructionsToInputRaw([]byte(tc.body), tc.base)
+			require.NoError(t, err)
+			require.JSONEq(t, string(mapBody), string(rawBody))
+			if !tc.wantModified {
+				require.Equal(t, tc.body, string(rawBody))
+			}
 		})
 	}
+}
+
+func TestRewriteCodexSystemMessagesToDeveloperRaw(t *testing.T) {
+	const (
+		user         = `{"content": "Hi", "type":"message","role":"user"}`
+		assistant    = `{"role":"assistant", "content":[{"text":"Hi","type":"output_text"}],"type":"message"}`
+		arrayContent = `[{"text": "Keep this formatting", "type":"input_text"}]`
+		body         = `{"input":[` + user + `,` +
+			`{"type":"message","role":"system","content":"First rule"},` +
+			`{"type":"message","content":` + arrayContent + `,"role":"system"},` + assistant + `,` +
+			`{"content":"\uD800\u0041","role":"system"}]}`
+	)
+	var reqBody map[string]any
+	require.NoError(t, json.Unmarshal([]byte(body), &reqBody))
+	require.True(t, rewriteCodexSystemMessagesToDeveloper(reqBody))
+	mapBody, err := json.Marshal(reqBody)
+	require.NoError(t, err)
+
+	rawBody, err := rewriteCodexSystemMessagesToDeveloperRaw([]byte(body))
+	require.NoError(t, err)
+	require.JSONEq(t, string(mapBody), string(rawBody))
+
+	items := gjson.GetBytes(rawBody, "input").Array()
+	require.Len(t, items, 5)
+	require.Equal(t, user, items[0].Raw)
+	require.Equal(t, arrayContent, items[2].Get("content").Raw)
+	require.Equal(t, assistant, items[3].Raw)
+}
+
+func TestRewriteCodexSystemMessagesToDeveloperRaw_LeavesObjectInputUnchanged(t *testing.T) {
+	body := []byte(`{"input":{"0":{"type":"message", "role":"system", "content":"Leave this alone"}}}`)
+	rawBody, err := rewriteCodexSystemMessagesToDeveloperRaw(body)
+	require.NoError(t, err)
+	require.Equal(t, string(body), string(rawBody))
 }
 
 func TestCodexOutboundBasePrompt_NativeCNResponses(t *testing.T) {
@@ -182,4 +223,21 @@ func TestAppendCodexDeveloperMessageToInput_PreservesLeadingPrefix(t *testing.T)
 	require.Equal(t, "You are Codex, base prompt.", extractTextFromContent(item1["content"]))
 	require.Contains(t, extractTextFromContent(item2["content"]), codexSparkImageUnsupportedMarker)
 	require.Equal(t, "user", item3["role"])
+}
+
+func TestRewriteCodexInstructionsRaw_PreservesUnescapedHTML(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.6","instructions":"Use <tag> & > safely.","input":[{"type":"message","role":"system","content":"System <rule> & >"},{"type":"message","role":"user","content":"hi"}]}`)
+	rewritten, err := rewriteCodexInstructionsRaw(&Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}, body)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(rewritten, "instructions").Exists())
+	raw := string(rewritten)
+	require.Contains(t, raw, "Use <tag> & > safely.")
+	require.Contains(t, raw, "System <rule> & >")
+	require.NotContains(t, raw, `\u003c`)
+	require.NotContains(t, raw, `\u003e`)
+	require.NotContains(t, raw, `\u0026`)
+	requireCodexDeveloperInstructions(t, rewritten, 0, defaultCodexSynthInstructions("gpt-5.6"))
+	requireCodexDeveloperInstructions(t, rewritten, 1, "Use <tag> & > safely.")
+	require.Equal(t, "developer", gjson.GetBytes(rewritten, "input.2.role").String())
+	require.Equal(t, "System <rule> & >", gjson.GetBytes(rewritten, "input.2.content.0.text").String())
 }

@@ -194,10 +194,11 @@ func TestWSIngress_OAuthStringInputConvertedBeforeUpstream(t *testing.T) {
 	}
 
 	require.Len(t, captureConn.writes, 1)
+	requireCodexDeveloperInstructions(t, []byte(requestToJSONString(captureConn.writes[0])), 0, defaultCodexSynthInstructions("gpt-5.6-terra"))
 	input, ok := captureConn.writes[0]["input"].([]any)
 	require.True(t, ok, "上游收到的 input 必须是列表, got %T", captureConn.writes[0]["input"])
-	require.Len(t, input, 1)
-	msg, ok := input[0].(map[string]any)
+	require.Len(t, input, 2)
+	msg, ok := input[1].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "message", msg["type"])
 	require.Equal(t, "user", msg["role"])
