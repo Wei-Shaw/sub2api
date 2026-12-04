@@ -429,6 +429,11 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	delete(accountExtra, OllamaCloudUsageSnapshotExtraKey)
 	delete(accountExtra, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(accountExtra, OpenCodeGoUsageSnapshotExtraKey)
+	delete(accountExtra, AccountFingerprintProbeStateExtraKey)
+	fingerprintConfig, err := normalizeAccountFingerprintProbeConfig(accountExtra)
+	if err != nil {
+		return nil, err
+	}
 	accountExtra = prepareCodexFingerprintExtraForCreate(input.Platform, input.Type, accountExtra)
 	account := &Account{
 		Name:        input.Name,
@@ -442,6 +447,12 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		Priority:    input.Priority,
 		Status:      StatusActive,
 		Schedulable: true,
+	}
+	if fingerprintConfig != nil {
+		if !supportsAccountFingerprintProbe(account) {
+			return nil, errFingerprintProbeAccount
+		}
+		account.Extra[AccountFingerprintProbeConfigExtraKey] = fingerprintConfig.ExtraValue()
 	}
 	groupSync := input.GroupSyncEnabled != nil && *input.GroupSyncEnabled
 	if groupSync && input.ProbeEnabled != nil && !*input.ProbeEnabled {
@@ -601,6 +612,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, errors.New("typesafe accounts only support apikey credentials")
 	}
 	var normalizedExtra map[string]any
+	var fingerprintConfig *AccountFingerprintProbeConfig
 	if input.Extra != nil {
 		normalizedExtra, err = normalizeOpenAILongContextBillingUpdateExtra(account, input)
 		if err != nil {
@@ -620,6 +632,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 		if err := ValidateUpstreamRequestIDHeaderExtra(normalizedExtra); err != nil {
 			return nil, err
+		}
+		fingerprintConfig, err = normalizeAccountFingerprintProbeConfig(normalizedExtra)
+		if err != nil {
+			return nil, err
+		}
+		if fingerprintConfig != nil && !supportsAccountFingerprintProbe(&Account{Platform: account.Platform, Type: effectiveType, Extra: account.Extra}) {
+			return nil, errFingerprintProbeAccount
 		}
 	}
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
@@ -917,6 +936,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 				ProbeEnabled: requestedProbeEnabledUpdate, RateSyncEnabled: requestedRateSyncEnabledUpdate,
 				GroupSyncEnabled: groupSyncUpdate, RateMultiplier: input.RateMultiplier,
 				SetName: input.Name != "", SetNotes: input.Notes != nil,
+				FingerprintProbeConfig: fingerprintConfig,
 			},
 		); err != nil {
 			return nil, err
@@ -982,6 +1002,8 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
 	delete(updates, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(updates, OpenCodeGoUsageSnapshotExtraKey)
+	delete(updates, AccountFingerprintProbeStateExtraKey)
+	delete(updates, AccountFingerprintProbeConfigExtraKey)
 	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
 		account, err := s.accountRepo.GetByID(ctx, id)
 		if err != nil {
@@ -1012,6 +1034,14 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)
 	delete(input.Extra, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(input.Extra, OpenCodeGoUsageSnapshotExtraKey)
+	delete(input.Extra, AccountFingerprintProbeStateExtraKey)
+	fingerprintConfig, err := normalizeAccountFingerprintProbeConfig(input.Extra)
+	if err != nil {
+		return nil, err
+	}
+	if fingerprintConfig != nil {
+		input.Extra[AccountFingerprintProbeConfigExtraKey] = fingerprintConfig.ExtraValue()
+	}
 
 	if len(input.AccountIDs) == 0 && input.Filters != nil {
 		accountIDs, err := s.resolveBulkUpdateTargetIDs(ctx, input.Filters)
@@ -1047,7 +1077,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查共用，避免多次 DB 查询。
 	var cachedTargets []*Account
-	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil {
+	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || fingerprintConfig != nil {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -1075,6 +1105,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			}
 			if !isUpstreamBillingProbeAccount(account) {
 				return nil, ErrUpstreamBillingProbeAccountInvalid
+			}
+		}
+	}
+	if fingerprintConfig != nil {
+		for _, accountID := range input.AccountIDs {
+			account, ok := targetsByID[accountID]
+			if !ok {
+				return nil, ErrAccountNotFound
+			}
+			if !supportsAccountFingerprintProbe(account) {
+				return nil, errFingerprintProbeAccount
 			}
 		}
 	}

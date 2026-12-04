@@ -633,6 +633,9 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 		return 0, nil, "", nil
 	}
+	if skipOpenAIFingerprintLowPriority(ctx, account) {
+		return 0, nil, "", nil
+	}
 	return accountID, account, responseID, store
 }
 

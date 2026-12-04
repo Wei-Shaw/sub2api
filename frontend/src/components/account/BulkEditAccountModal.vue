@@ -31,6 +31,31 @@
         </p>
       </div>
 
+      <section
+        v-if="canBulkEditFingerprintProbe"
+        class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <label class="flex items-center justify-between gap-4">
+          <span class="input-label mb-0">{{ t('admin.accounts.fingerprintProbe.title') }}</span>
+          <input
+            v-model="applyFingerprintProbe"
+            type="checkbox"
+            :disabled="submitting"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </label>
+        <div
+          :class="!applyFingerprintProbe && 'pointer-events-none opacity-50'"
+        >
+          <OpenAIFingerprintProbeFields
+            v-model="fingerprintProbeForm"
+            :account-ids="accountIds"
+            :show="show && applyFingerprintProbe"
+            :disabled="submitting || !applyFingerprintProbe"
+          />
+        </div>
+      </section>
+
       <!-- OpenAI passthrough -->
       <div
         v-if="allOpenAIPassthroughCapable"
@@ -1592,6 +1617,13 @@ import {
 } from '@/components/account/credentialsBuilder'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import OpenAIFingerprintProbeFields from '@/components/account/OpenAIFingerprintProbeFields.vue'
+import {
+  OPENAI_FINGERPRINT_PROBE_CONFIG_KEY,
+  buildFingerprintProbeConfig,
+  readFingerprintProbeForm,
+  validateFingerprintProbeConfig
+} from '@/components/account/openaiFingerprintProbe'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   OPENAI_IMAGE_SIZE_TIERS_EXTRA_KEY,
@@ -1644,6 +1676,8 @@ const allTargetsGrok = computed(
     targetSelectedPlatforms.value.every((p) => p === 'grok')
 )
 const isMixedPlatform = computed(() => targetSelectedPlatforms.value.length > 1)
+const applyFingerprintProbe = ref(false)
+const fingerprintProbeForm = ref(readFingerprintProbeForm())
 
 const allOpenAIPassthroughCapable = computed(() => {
   return (
@@ -1653,6 +1687,10 @@ const allOpenAIPassthroughCapable = computed(() => {
     targetSelectedTypes.value.every(t => t === 'oauth' || t === 'setup-token' || t === 'apikey')
   )
 })
+const canBulkEditFingerprintProbe = computed(() =>
+  targetMode.value === 'selected' && props.accountIds.length > 0 && allOpenAIPassthroughCapable.value
+)
+const shouldUpdateFingerprintProbe = computed(() => canBulkEditFingerprintProbe.value && applyFingerprintProbe.value)
 
 const allOpenAIOAuth = computed(() => {
   return (
@@ -2228,6 +2266,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.openai_compact_mode = openAICompactMode.value
   }
 
+  if (shouldUpdateFingerprintProbe.value) {
+    ensureExtra()[OPENAI_FINGERPRINT_PROBE_CONFIG_KEY] = buildFingerprintProbeConfig(fingerprintProbeForm.value)
+  }
+
   if (enableOpenAICompactModelMapping.value) {
     credentials.compact_model_mapping = buildOpenAICompactModelMapping() ?? {}
     credentialsChanged = true
@@ -2315,6 +2357,7 @@ const handleSubmit = async () => {
 
   const hasAnyFieldEnabled =
     enableBaseUrl.value ||
+    shouldUpdateFingerprintProbe.value ||
     enableOpenAIPassthrough.value ||
     (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
     enableOpenAIFlattenNamespaces.value ||
@@ -2347,6 +2390,14 @@ const handleSubmit = async () => {
   if (!hasAnyFieldEnabled) {
     appStore.showError(t('admin.accounts.bulkEdit.noFieldsSelected'))
     return
+  }
+
+  if (shouldUpdateFingerprintProbe.value) {
+    const probeError = validateFingerprintProbeConfig(buildFingerprintProbeConfig(fingerprintProbeForm.value))
+    if (probeError) {
+      appStore.showError(t(probeError))
+      return
+    }
   }
 
   // base_url 现在也会作用于 Grok OAuth 订阅账号的转发端点；坏值会让请求期
@@ -2469,6 +2520,8 @@ watch(
   (newShow) => {
     if (!newShow) {
       // Reset all enable flags
+      applyFingerprintProbe.value = false
+      fingerprintProbeForm.value = readFingerprintProbeForm()
       enableBaseUrl.value = false
       enableModelRestriction.value = false
       enableCustomErrorCodes.value = false

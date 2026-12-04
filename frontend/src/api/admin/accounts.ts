@@ -310,6 +310,24 @@ export async function testAccount(id: number): Promise<{
   return data
 }
 
+export interface AccountFingerprintChallenges {
+  prompts: string[]
+  challenge_token: string
+}
+
+export async function getFingerprintChallenges(signal: AbortSignal): Promise<AccountFingerprintChallenges> {
+  const { data } = await apiClient.get<AccountFingerprintChallenges>(
+    '/admin/accounts/test-fingerprint-challenges',
+    { signal }
+  )
+  return data
+}
+
+export async function getFingerprintModels(): Promise<string[]> {
+  const { data } = await apiClient.get<string[]>('/admin/accounts/fingerprint-models')
+  return data
+}
+
 /**
  * Refresh account credentials
  * @param id - Account ID
@@ -603,8 +621,14 @@ export async function setSchedulable(id: number, schedulable: boolean): Promise<
  * @param id - Account ID
  * @returns List of available models for this account
  */
-export async function getAvailableModels(id: number): Promise<ClaudeModel[]> {
-  const { data } = await apiClient.get<ClaudeModel[]>(`/admin/accounts/${id}/models`)
+export async function getAvailableModels(
+  id: number,
+  options?: { upstreamOnly?: boolean; signal?: AbortSignal }
+): Promise<ClaudeModel[]> {
+  const { data } = await apiClient.get<ClaudeModel[]>(`/admin/accounts/${id}/models`, {
+    params: { upstream_only: options?.upstreamOnly },
+    signal: options?.signal
+  })
   return data
 }
 
@@ -1165,6 +1189,8 @@ export const accountsAPI = {
   delete: deleteAccount,
   toggleStatus,
   testAccount,
+  getFingerprintChallenges,
+  getFingerprintModels,
   refreshCredentials,
   applyOAuthCredentials,
   getStats,

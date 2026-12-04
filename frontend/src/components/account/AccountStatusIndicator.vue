@@ -27,9 +27,18 @@
           {{ tempUnschedRecoveryText }}
         </span>
       </div>
-      <span v-else :class="['badge text-xs', statusClass]">
-        {{ statusText }}
-      </span>
+      <div v-else-if="degradedFingerprint" class="flex flex-col items-start gap-1">
+        <span class="badge text-xs badge-warning">{{ t('admin.accounts.fingerprintProbe.degraded') }}</span>
+        <div class="max-w-[190px] whitespace-normal text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+          <time :datetime="degradedFingerprint.tested_at" class="block">
+            {{ t('admin.accounts.fingerprintProbe.lastTestedAt', { time: formatDateTime(degradedFingerprint.tested_at) }) }}
+          </time>
+          <div class="break-words">
+            {{ degradedFingerprint.requested_model }} =&gt; {{ degradedFingerprint.detected_model }}
+          </div>
+        </div>
+      </div>
+      <span v-else :class="['badge text-xs', statusClass]">{{ statusText }}</span>
     </template>
 
     <!-- Error Info Indicator -->
@@ -164,6 +173,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import type { Account } from '@/types'
 import { formatCountdown, formatDateTime, formatDateTimeToMinute, formatCountdownWithSuffix, formatTime } from '@/utils/format'
+import { isAccountFingerprintDegraded } from './openaiFingerprintProbe'
 
 const { t } = useI18n()
 
@@ -294,6 +304,12 @@ const isQuotaExceeded = computed(() => {
     exceeded(props.account.quota_daily_used, props.account.quota_daily_limit) ||
     exceeded(props.account.quota_weekly_used, props.account.quota_weekly_limit)
   )
+})
+
+const degradedFingerprint = computed(() => {
+  const account = props.account
+  if (!isAccountFingerprintDegraded(account) || !account.schedulable || isQuotaExceeded.value) return undefined
+  return account.extra?.openai_fingerprint_probe_state
 })
 
 // Computed: countdown text for rate limit (429)

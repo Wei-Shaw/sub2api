@@ -1276,8 +1276,9 @@ type TestAccountRequest struct {
 	Mode    string `json:"mode"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
-	ImageDataURL string `json:"image_data_url"`
-	AudioDataURL string `json:"audio_data_url"`
+	ImageDataURL              string `json:"image_data_url"`
+	AudioDataURL              string `json:"audio_data_url"`
+	FingerprintChallengeToken string `json:"fingerprint_challenge_token"`
 }
 
 type SyncFromCRSRequest struct {
@@ -1294,6 +1295,27 @@ type PreviewFromCRSRequest struct {
 	Password string `json:"password" binding:"required"`
 }
 
+// GenerateFingerprintChallenges previews the prompts for an account test.
+func (h *AccountHandler) GenerateFingerprintChallenges(c *gin.Context) {
+	challenges, err := h.accountTestService.GenerateFingerprintChallenges()
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, challenges)
+}
+
+// ListFingerprintModels provides the model IDs in the fingerprint reference bank.
+func (h *AccountHandler) ListFingerprintModels(c *gin.Context) {
+	models, err := service.ListAccountFingerprintModels(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, models)
+}
+
 // Test handles testing account connectivity with SSE streaming
 // POST /api/v1/admin/accounts/:id/test
 func (h *AccountHandler) Test(c *gin.Context) {
@@ -1308,8 +1330,9 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	opts := service.AccountTestOptions{
-		ImageDataURL: req.ImageDataURL,
-		AudioDataURL: req.AudioDataURL,
+		ImageDataURL:              req.ImageDataURL,
+		AudioDataURL:              req.AudioDataURL,
+		FingerprintChallengeToken: req.FingerprintChallengeToken,
 	}
 
 	// Use AccountTestService to test the account with SSE streaming
@@ -1318,7 +1341,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if h.rateLimitService != nil {
+	if h.rateLimitService != nil && !strings.EqualFold(strings.TrimSpace(req.Mode), service.AccountTestModeFingerprint) {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}
@@ -1340,7 +1363,8 @@ func (h *AccountHandler) RecoverState(c *gin.Context) {
 	}
 
 	if _, err := h.rateLimitService.RecoverAccountState(c.Request.Context(), accountID, service.AccountRecoveryOptions{
-		InvalidateToken: true,
+		InvalidateToken:       true,
+		ClearFingerprintState: true,
 	}); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2825,13 +2849,22 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service.Account) {
 	// Handle OpenAI accounts
 	if account.IsOpenAI() {
+		upstreamOnly := c.Query("upstream_only") == "true"
 		// Prefer the shared, account-keyed upstream catalog. If discovery fails,
 		// retain the legacy local catalog below so the test dialog remains usable.
 		if h.accountTestService != nil {
-			if models, fetchErr := h.accountTestService.FetchOpenAIAccountModels(c.Request.Context(), account); fetchErr == nil {
+			fetchModels := h.accountTestService.FetchOpenAIAccountModels
+			if upstreamOnly {
+				fetchModels = h.accountTestService.FetchOpenAIUpstreamAccountModels
+			}
+			if models, fetchErr := fetchModels(c.Request.Context(), account); fetchErr == nil {
 				response.Success(c, models)
 				return
 			}
+		}
+		if upstreamOnly {
+			response.Error(c, http.StatusBadGateway, "Could not load the upstream model catalog")
+			return
 		}
 		// OpenAI 自动透传会绕过常规模型改写，测试/模型列表也应回落到默认模型集。
 		if account.IsOpenAIPassthroughEnabled() {

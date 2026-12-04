@@ -57,7 +57,8 @@ type SuccessfulTestRecoveryResult struct {
 
 // AccountRecoveryOptions 控制账号恢复时的附加行为。
 type AccountRecoveryOptions struct {
-	InvalidateToken bool
+	InvalidateToken       bool
+	ClearFingerprintState bool
 }
 
 type geminiUsageCacheEntry struct {
@@ -2322,6 +2323,15 @@ func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID in
 		s.ResetOpenAI403Counter(ctx, accountID)
 		if result.ClearedError && !result.ClearedRateLimit {
 			s.notifyAccountSchedulingBlockCleared(accountID)
+		}
+	}
+	if options.ClearFingerprintState && supportsAccountFingerprintProbe(account) && account.HasDegradedFingerprintProbe() {
+		repo, err := fingerprintProbeRepository(s.accountRepo)
+		if err != nil {
+			return nil, err
+		}
+		if err := repo.ClearAccountFingerprintProbeState(ctx, accountID); err != nil {
+			return nil, err
 		}
 	}
 
