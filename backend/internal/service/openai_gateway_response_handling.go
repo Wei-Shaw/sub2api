@@ -562,7 +562,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if errText := strings.TrimSpace(scanErr.Error()); errText != "" {
 				msg += ": " + errText
 			}
-			return resultWithUsage(), s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, msg), true
+			failoverErr := s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, msg)
+			// 上游 cbde784ed：首字前的连接重置是共享连接事故，不是账号故障；
+			// Forward 据此在同一账号上重放一次，而不是换号。
+			failoverErr.ConnectionResetBeforeOutput = isOpenAIUpstreamConnectionResetError(scanErr)
+			return resultWithUsage(), failoverErr, true
 		}
 		// 客户端已断开时，上游出错仅影响体验，不影响计费；返回已收集 usage
 		if clientDisconnected {

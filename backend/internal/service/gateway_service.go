@@ -706,6 +706,11 @@ type UpstreamFailoverError struct {
 	NextAccountAction        NextAccountAction
 	ClientStatusCode         int
 	ClientMessage            string
+	// ConnectionResetBeforeOutput 标记上游连接建立之后、任何字节到达客户端之前
+	// 发生的连接重置。请求体可重放，Forward 可以在同一账号上换一条新连接重试
+	// 一次；这次重置不是账号故障，不得触发粘性会话逃逸或调度失败记账。
+	// 移植自上游 cbde784ed。
+	ConnectionResetBeforeOutput bool
 }
 
 func (e *UpstreamFailoverError) Error() string {

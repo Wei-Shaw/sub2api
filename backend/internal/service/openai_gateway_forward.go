@@ -1067,6 +1067,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	httpInvalidEncryptedContentRetryTried := false
 	compactModelFallbackRetried := false
 	agentTaskRecoveryTried := false
+	// 上游 cbde784ed：首字前上游连接被重置时，整个请求最多额外重放一次。重放留在
+	// 同一账号上，不经过 failover 记账。重放与原请求共用 startTime 起算的首字超时
+	// 截止时间，不会把等待拉长。
+	connectionResetRetryUsed := false
 	var encryptedRecovery *openAIEncryptedRecovery
 	if account.OpenAIEncryptedRecoveryMode(lineageGroupID) != OpenAIEncryptedRecoveryModeOff {
 		if lineageSessionHash == "" {
@@ -1111,6 +1115,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Send request
 		upstreamStart := time.Now()
+		// 发送前记下客户端可见的已写字节数（不含心跳注释，与首字前换号口径一致），
+		// 下面的重置重放据此证明本次尝试没有写出任何东西。
+		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if headerGuard != nil && headerGuard.stopHeaderWait() {
@@ -1130,6 +1137,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			if headerGuard != nil {
 				headerGuard.close()
+			}
+			// 上游 cbde784ed：已建立的上游连接在首字前被重置/关闭。坏的是共享连接，
+			// 账号本身没问题，换一条新连接在同一账号上重放一次，而不是把这次事故
+			// 变成换号 / 502。
+			if !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
+			) {
+				connectionResetRetryUsed = true
+				appendOpenAIUpstreamResetReplayOps(c, account, err)
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream connection reset before any client output (account: %s): %v", account.Name, err)
+				continue
 			}
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
 			// a failover so the handler switches to a healthy account, and temporarily
@@ -1310,6 +1328,26 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if reqStream {
 			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
 			if err != nil {
+				// 上游 cbde784ed：连接建立后、任何字节到达客户端前，上游流被重置。
+				// 在同一账号上重放一次；这是传输事故不是账号故障，不做 failover/健康记账。
+				var resetFailoverErr *UpstreamFailoverError
+				if !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
+					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
+				) {
+					connectionResetRetryUsed = true
+					if resp.Body != nil {
+						_ = resp.Body.Close()
+					}
+					if !c.Writer.Written() {
+						// 被重置的那次尝试已暂存 SSE 的 Content-Type 但没写出字节；与加密
+						// 语义重试一致，交给重放的实际响应重新决定 JSON 还是 SSE。
+						c.Writer.Header().Del("Content-Type")
+					}
+					// 流读错误的原文已由失败那次尝试记在 kind=failover 事件里，这里只打重放标记。
+					appendOpenAIUpstreamResetReplayOps(c, account, nil)
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream stream connection reset before any client output (account: %s): %v", account.Name, err)
+					continue
+				}
 				if retryBody, retry := consumeOpenAIEncryptedSemanticRetry(c, body, err, account); retry {
 					_ = resp.Body.Close()
 					body = retryBody
