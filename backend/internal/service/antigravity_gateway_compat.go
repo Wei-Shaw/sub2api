@@ -420,10 +420,7 @@ func antigravityCompatProxyURL(account *Account) string {
 
 func (s *AntigravityGatewayService) handleAntigravityCompatTransportError(c *gin.Context, err error) error {
 	if switchErr, ok := IsAntigravityAccountSwitchError(err); ok {
-		return &UpstreamFailoverError{
-			StatusCode:        http.StatusServiceUnavailable,
-			ForceCacheBilling: switchErr.IsStickySession,
-		}
+		return switchErr.failoverError()
 	}
 	if c.Request.Context().Err() != nil {
 		return s.writeAntigravityCompatError(c, antigravityStatusClientClosed, "client_disconnected", "Client disconnected before upstream response")

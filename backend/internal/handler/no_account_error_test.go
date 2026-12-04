@@ -380,3 +380,26 @@ func TestClassifyNoAccountError_ModelNotFoundOmitsRetryAfter(t *testing.T) {
 	require.Empty(t, c.Writer.Header().Get("Retry-After"),
 		"a permanent model configuration error has no recovery time")
 }
+
+// The scheduler now appends a model-cooldown reason breakdown to the legacy
+// summary. The 429 upgrade must keep parsing the aggregate model_rate_limited
+// count, and the breakdown keys must not be mistaken for it.
+func TestClassifySelectionFailureError_NewReasonBreakdownStillUpgrades(t *testing.T) {
+	fallback := noAccountErrorClassification{
+		Status:  http.StatusServiceUnavailable,
+		ErrType: "api_error",
+		Message: "Service temporarily unavailable",
+	}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available accounts supporting model: gpt-5.6-sol "+
+			"(total=37 eligible=0 excluded=0 unschedulable=0 platform_filtered=0 model_unsupported=0 "+
+			"model_rate_limited=36 model_rate_limited_reasons=other:2,upstream_404_model_not_found:34 profit_threshold=0 "+
+			"profit_invalid_account_rate=0)"),
+		fallback,
+	)
+
+	require.Equal(t, http.StatusTooManyRequests, got.Status)
+	require.Equal(t, "rate_limit_error", got.ErrType)
+	require.False(t, got.ModelNotFound)
+}

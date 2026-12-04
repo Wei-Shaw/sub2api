@@ -65,6 +65,94 @@ func (a *Account) GetModelRateLimitRemainingTimeWithContext(ctx context.Context,
 	return remaining
 }
 
+const (
+	// modelRateLimitDiagnosticOtherReason 汇总历史空 reason 与无法识别的状态，
+	// 保证诊断输出基数有界。
+	modelRateLimitDiagnosticOtherReason = "other"
+	// modelRateLimitDiagnosticTempUnschedReason 是模型级临时停调规则写入的结构化
+	// reason；规则匹配到的上游文案不进入诊断。
+	modelRateLimitDiagnosticTempUnschedReason = "temp_unschedulable"
+	// modelRateLimitDiagnosticThresholdReason 是账号调度阈值自动暂停写入的 JSON reason。
+	modelRateLimitDiagnosticThresholdReason = "account_scheduling_threshold"
+)
+
+// modelRateLimitDiagnostic 描述当前生效的模型级冷却来源，仅用于选号失败诊断，
+// 不参与调度判定。
+type modelRateLimitDiagnostic struct {
+	Scope     string
+	Reason    string
+	Remaining time.Duration
+}
+
+// activeModelRateLimitDiagnostic 返回剩余时间最长的生效模型级冷却及其持久化
+// reason。它只读取 model_rate_limits 快照，不改变 IsSchedulableForModelWithContext
+// 的判定结果。
+func (a *Account) activeModelRateLimitDiagnostic(ctx context.Context, requestedModel string) (modelRateLimitDiagnostic, bool) {
+	if a == nil {
+		return modelRateLimitDiagnostic{}, false
+	}
+	best := modelRateLimitDiagnostic{}
+	found := false
+	for _, key := range a.modelRateLimitKeysForRequest(ctx, requestedModel) {
+		remaining := a.getRateLimitRemainingForKey(key)
+		if remaining <= 0 {
+			continue
+		}
+		if !found || remaining > best.Remaining {
+			best = modelRateLimitDiagnostic{
+				Scope:     key,
+				Reason:    normalizeModelRateLimitDiagnosticReason(a.modelRateLimitReason(key)),
+				Remaining: remaining,
+			}
+			found = true
+		}
+	}
+	return best, found
+}
+
+// modelRateLimitDiagnosticReasonPrefixes 列出会写入模型级冷却的既有 reason。
+// 诊断只透传这些受控值（必要时截掉后缀），避免把上游响应文案带进日志。
+var modelRateLimitDiagnosticReasonPrefixes = []string{
+	upstreamModelNotFoundReason,
+	upstreamModelNotFound401Reason,
+	upstreamCodexPlanGatedModelReason,
+	openAICodexSparkRateLimitReason,
+	openAIImageRateLimitReason,
+	openAIImageCapabilityLossReason,
+	openAIImagesBalanceRateLimitReason,
+	anthropicFableWindowReason,
+	anthropicFableCreditsRequiredReason,
+	clinePassLimitReason,
+	clinePassUnavailableReason,
+	clineSpendLimitReason,
+	clineInferenceCapReason,
+	clineFreeModelLimitReason,
+	clineCreditsReason,
+	commandCodeSpendLimitReason,
+	bedrockThrottlingReason,
+}
+
+// normalizeModelRateLimitDiagnosticReason 把持久化 reason 收敛到受控集合：
+// 已知 reason 原样保留，结构化规则原因归类，其余（含历史空值）归为 other。
+func normalizeModelRateLimitDiagnosticReason(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return modelRateLimitDiagnosticOtherReason
+	}
+	for _, known := range modelRateLimitDiagnosticReasonPrefixes {
+		if raw == known || strings.HasPrefix(raw, known+":") || strings.HasPrefix(raw, known+" ") {
+			return known
+		}
+	}
+	if strings.HasPrefix(raw, "{") {
+		if IsAccountSchedulingThresholdReason(raw) {
+			return modelRateLimitDiagnosticThresholdReason
+		}
+		return modelRateLimitDiagnosticTempUnschedReason
+	}
+	return modelRateLimitDiagnosticOtherReason
+}
+
 func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedModel string) []string {
 	if a == nil {
 		return nil
