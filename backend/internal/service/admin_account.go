@@ -559,6 +559,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	}
 	// Never persist ephemeral SSO/password secrets after OAuth conversion.
 	input.Credentials = SanitizeStoredCredentials(input.Platform, input.Credentials)
+	input.Credentials = applyAPIKeyPoolModeDefault(input.Type, input.Credentials)
 
 	account, err := buildAccountForCreate(input, accountExtra)
 	if err != nil {
@@ -1836,4 +1837,20 @@ func normalizeSellRateMultiplierInput(v *float64) (value *float64, clear bool, e
 	}
 	out := *v
 	return &out, false, nil
+}
+
+// applyAPIKeyPoolModeDefault 新建 API Key 账号默认开池模式（12-04 吴宇鹏定）：我们的 API Key 号上游几乎都是中转，
+// 一次 429/5xx 就按号冷却（Gemini 甚至冷却到太平洋午夜）会让单号分组整组不可用。
+// 只在调用方没传 pool_mode 时补 true；显式传 false 照旧关闭，已有账号不受影响。
+func applyAPIKeyPoolModeDefault(accountType string, credentials map[string]any) map[string]any {
+	if accountType != AccountTypeAPIKey {
+		return credentials
+	}
+	if credentials == nil {
+		credentials = map[string]any{}
+	}
+	if _, ok := credentials["pool_mode"]; !ok {
+		credentials["pool_mode"] = true
+	}
+	return credentials
 }

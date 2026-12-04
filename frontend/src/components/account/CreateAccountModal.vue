@@ -1564,6 +1564,7 @@
             </div>
             <button
               type="button"
+              data-testid="pool-mode-toggle"
               @click="poolModeEnabled = !poolModeEnabled"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -4234,7 +4235,8 @@ const upstreamModelsPreviewed = ref(false)
 const DEFAULT_POOL_MODE_RETRY_COUNT = 3
 const MAX_POOL_MODE_RETRY_COUNT = 10
 const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
-const poolModeEnabled = ref(false)
+// 新建 API Key 号默认开池模式（上游多是中转，按号冷却会让单号分组整组不可用）；关掉时显式提交 pool_mode=false
+const poolModeEnabled = ref(true)
 const poolModeRetryCount = ref(DEFAULT_POOL_MODE_RETRY_COUNT)
 const poolModeRetryStatusCodesInput = ref('')
 
@@ -5210,7 +5212,7 @@ const resetForm = () => {
   fetchAntigravityDefaultMappings().then(mappings => {
     antigravityModelMappings.value = [...mappings]
   })
-  poolModeEnabled.value = false
+  poolModeEnabled.value = true
   poolModeRetryCount.value = DEFAULT_POOL_MODE_RETRY_COUNT
   poolModeRetryStatusCodesInput.value = ''
   customErrorCodesEnabled.value = false
@@ -5705,7 +5707,7 @@ const handleSubmit = async () => {
     }
   }
 
-  // Add pool mode if enabled
+  // Pool mode: backend defaults API Key accounts to on, so an explicit false is sent when the switch is off
   if (poolModeEnabled.value) {
     credentials.pool_mode = true
     credentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
@@ -5713,6 +5715,8 @@ const handleSubmit = async () => {
     if (parsedRetryStatusCodes.length > 0) {
       credentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
     }
+  } else {
+    credentials.pool_mode = false
   }
 
   // Add custom error codes if enabled
