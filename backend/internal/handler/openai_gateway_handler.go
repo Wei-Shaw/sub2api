@@ -856,7 +856,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
+			ctx := h.gatewayService.WithOpenAI400FailoverRequest(c.Request.Context(), account, sessionHashBody)
+			return h.gatewayService.Forward(ctx, c, account, attemptBody)
 		}()
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
@@ -3920,7 +3921,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		// check a 413 rule can never match on the native /responses path,
 		// because the body-limit branch returns before the generic rule
 		// lookup further down.
-		if h.applyOpenAIFailoverPassthroughRule(c, failoverErr.StatusCode, failoverErr.ResponseBody, streamStarted) {
+		if h.applyOpenAIFailoverPassthroughRule(c, failoverErr, streamStarted) {
 			return
 		}
 		service.SetOpsUpstreamError(c, http.StatusRequestEntityTooLarge, service.OpenAIRequestBodyTooLargeClientMessage, "")
@@ -3969,6 +3970,13 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
+	if failoverErr.Reason == service.OpenAIUnsupportedContentTypeReason {
+		streamStarted = streamStarted || c.Writer.Written()
+		if !h.applyOpenAIFailoverPassthroughRule(c, failoverErr, streamStarted) {
+			h.writeOpenAICompatibility400(c, failoverErr, statusCode, streamStarted)
+		}
+		return
+	}
 	if statusCode == http.StatusBadRequest && service.IsOpenAICompatibleModelNotFound400(responseBody) && !streamStarted {
 		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody))
 		service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
@@ -3982,7 +3990,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 
 	// 先检查透传规则
-	if h.applyOpenAIFailoverPassthroughRule(c, statusCode, responseBody, streamStarted) {
+	if h.applyOpenAIFailoverPassthroughRule(c, failoverErr, streamStarted) {
 		return
 	}
 
@@ -3995,6 +4003,30 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 
+func (h *OpenAIGatewayHandler) writeOpenAICompatibility400(c *gin.Context, failoverErr *service.UpstreamFailoverError, status int, streamStarted bool) {
+	body := failoverErr.ClientResponseBody
+	message := service.ExtractUpstreamErrorMessage(body)
+	service.SetOpsUpstreamError(c, failoverErr.StatusCode, message, "")
+	if !streamStarted {
+		c.Data(status, "application/json; charset=utf-8", body)
+		return
+	}
+	errType := gjson.GetBytes(body, "error.type").Str
+	service.MarkOpsStreamError(c, errType, message, status)
+	if inboundIsResponses(c) {
+		writeResponsesFailedEvent(c, responsesFailedError{
+			Type: errType, Code: mapResponsesErrorCode(errType, gjson.GetBytes(body, "error.code").Str),
+			Message: message, Param: gjson.GetBytes(body, "error.param").Str,
+		})
+		return
+	}
+	// The sanitized client envelope already has the Chat error event's wire shape.
+	if _, err := fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", body); err != nil {
+		_ = c.Error(err)
+	}
+	c.Writer.Flush()
+}
+
 // applyOpenAIFailoverPassthroughRule applies a configured error passthrough
 // rule to an exhausted OpenAI failover. It reports whether a rule matched and
 // the client response has been written; callers must return when it does.
@@ -4004,10 +4036,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 // body-too-large branch that otherwise returns a fixed 413.
 func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 	c *gin.Context,
-	statusCode int,
-	responseBody []byte,
+	failoverErr *service.UpstreamFailoverError,
 	streamStarted bool,
 ) bool {
+	statusCode, responseBody := failoverErr.StatusCode, failoverErr.ResponseBody
 	if h.errorPassthroughService == nil || statusCode <= 0 || len(responseBody) == 0 {
 		return false
 	}
@@ -4021,15 +4053,18 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 		respCode = *rule.ResponseCode
 	}
 
+	if rule.SkipMonitoring {
+		c.Set(service.OpsSkipPassthroughKey, true)
+	}
+	if rule.PassthroughBody && failoverErr.Reason == service.OpenAIUnsupportedContentTypeReason {
+		h.writeOpenAICompatibility400(c, failoverErr, respCode, streamStarted)
+		return true
+	}
+
 	msg := service.ExtractUpstreamErrorMessage(responseBody)
 	if !rule.PassthroughBody && rule.CustomMessage != nil {
 		msg = *rule.CustomMessage
 	}
-
-	if rule.SkipMonitoring {
-		c.Set(service.OpsSkipPassthroughKey, true)
-	}
-
 	h.handleStreamingAwareError(c, respCode, "upstream_error", msg, streamStarted)
 	return true
 }

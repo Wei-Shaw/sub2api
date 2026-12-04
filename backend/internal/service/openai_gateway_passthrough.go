@@ -387,6 +387,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			probeBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
+			if err := s.failoverOpenAICompatibility400(ctx, c, account, resp, probeBody, true); err != nil {
+				return nil, err
+			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
@@ -951,6 +954,34 @@ func openAIPassthroughClientErrorCode(account *Account, body []byte) string {
 	return inner
 }
 
+// Keep only the sanitized OpenAI error fields that are safe to return to the client.
+func openAIPassthroughErrorFields(account *Account, body []byte, fallbackType, upstreamMsg, fallbackMessage string) map[string]string {
+	errType := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.type"))
+	if errType == "" {
+		errType = fallbackType
+	}
+	if errType == "" {
+		errType = "upstream_error"
+	}
+	errorPayload := map[string]string{"type": errType}
+	code := openAIPassthroughClientErrorCode(account, body)
+	if code != "" {
+		errorPayload["code"] = code
+	}
+	if param := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.param")); param != "" {
+		errorPayload["param"] = param
+	}
+	message := sanitizeOpenAIPassthroughClientErrorText(account, upstreamMsg)
+	if message == "" {
+		message = fallbackMessage
+	}
+	if message == "" {
+		message = "Upstream request failed"
+	}
+	errorPayload["message"] = message
+	return errorPayload
+}
+
 // writeOpenAIPassthroughStructuredErrorEnvelope 在净化后的 OpenAI 错误信封内
 // 仅保留标准的 type/code/param/message 四个字段（不透传任意扩展字段与敏感响应头），
 // 同时兼容 compact SSE 桥接与响应头净化策略。
@@ -967,36 +998,14 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	if c == nil {
 		return
 	}
-	errType := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.type"))
-	if errType == "" {
-		errType = fallbackType
-	}
-	if errType == "" {
-		errType = "upstream_error"
-	}
-	errorPayload := gin.H{"type": errType}
-	code := openAIPassthroughClientErrorCode(account, body)
-	if code != "" {
-		errorPayload["code"] = code
-	}
-	if param := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.param")); param != "" {
-		errorPayload["param"] = param
-	}
-	message := sanitizeOpenAIPassthroughClientErrorText(account, upstreamMsg)
-	if message == "" {
-		message = fallbackMessage
-	}
-	if message == "" {
-		message = "Upstream request failed"
-	}
-	errorPayload["message"] = message
+	errorPayload := openAIPassthroughErrorFields(account, body, fallbackType, upstreamMsg, fallbackMessage)
 
 	// compact 心跳已把响应头提交为 200 时，错误只能以 response.failed 终止事件
 	// 回传。通用桥接会把 code 固定为 upstream_error，这里直接带上结构化 code，
 	// 否则本函数要保留的 error.code 恰好在 compact 流上丢失。
 	if (downstreamStatus < 200 || downstreamStatus >= 300) &&
 		openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
-		writeOpenAICompactSSEFailureWithCode(c, downstreamStatus, code, message)
+		writeOpenAICompactSSEFailureWithCode(c, downstreamStatus, errorPayload["code"], errorPayload["message"])
 		return
 	}
 
