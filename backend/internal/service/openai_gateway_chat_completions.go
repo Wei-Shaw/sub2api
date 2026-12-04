@@ -241,6 +241,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 		}
 		responsesReq.Model = upstreamModel
+		stripOpenAICompatResponsesSamplingParamsForUpstreamModel(responsesReq)
 		if account.UsesOpenAICodexProtocol() {
 			responsesReq.PromptCacheRetention = ""
 		}

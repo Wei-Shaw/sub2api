@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -540,5 +541,72 @@ func TestOpenAIStreamErrorEventShouldFailoverOnRelayUnavailableMessages(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, openAIStreamErrorEventShouldFailover([]byte(tc.payload), tc.message))
 		})
+	}
+}
+
+// 空 text / 空 delta 的内容事件不携带客户端可用内容，之后的 overloaded 仍须能换号。
+// 移植自上游 c591412c4。上游同提交里 TestOpenAIStreamReplayBoundary… 的
+// output_text.delta " " 用例没有带过来：fork 把纯空白 delta 当填充先暂存
+// （openAIStreamTextDeltaIsOnlyFiller），与那条断言的设计相反。
+func TestOpenAIStreamEmptyContentBeforeFailureCanFailOver(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, payload := range []string{
+		`{"type":"response.output_text.delta","delta":""}`,
+		`{"type":"response.reasoning_summary_text.delta","delta":""}`,
+		`{"type":"response.reasoning_text.delta","delta":""}`,
+		`{"type":"response.function_call_arguments.delta","delta":""}`,
+		`{"type":"response.custom_tool_call_input.delta","delta":""}`,
+		`{"type":"response.output_text.done","text":""}`,
+		`{"type":"response.reasoning_summary_text.done","text":""}`,
+		`{"type":"response.reasoning_text.done","text":""}`,
+		`{"type":"response.refusal.delta","delta":""}`,
+		`{"type":"response.refusal.done","refusal":""}`,
+		`{"type":"response.content_part.done","part":{"type":"output_text","text":""}}`,
+		`{"type":"response.reasoning_summary_part.done","part":{"type":"summary_text","text":""}}`,
+	} {
+		for _, passthrough := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/passthrough=%t", payload, passthrough), func(t *testing.T) {
+				svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body: io.NopCloser(strings.NewReader("data: " + payload + "\n\n" +
+						`data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}}` + "\n\n")),
+				}
+				account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+				var err error
+				if passthrough {
+					_, err = svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), "model", "model")
+				} else {
+					_, err = svc.handleStreamingResponse(c.Request.Context(), resp, c, account, time.Now(), "model", "model")
+				}
+				var failoverErr *UpstreamFailoverError
+				require.ErrorAs(t, err, &failoverErr)
+				require.True(t, failoverErr.RequestScopedTransient)
+				require.Empty(t, rec.Body.String())
+			})
+		}
+	}
+}
+
+// 上面 5 类事件改交可见输出判定后，带内容的版本仍须算作已开始输出。
+// refusal.done 的内容在 refusal 字段里，openAIStreamDataStartsVisibleOutput 不认它，
+// 必须单独判，否则非空 refusal 会被误判成没有输出。
+func TestOpenAIStreamNonEmptyContentEventsStartClientOutput(t *testing.T) {
+	for _, tc := range []struct {
+		eventType string
+		payload   string
+	}{
+		{"response.output_text.done", `{"type":"response.output_text.done","text":"hi"}`},
+		{"response.reasoning_summary_text.done", `{"type":"response.reasoning_summary_text.done","text":"plan"}`},
+		{"response.reasoning_text.done", `{"type":"response.reasoning_text.done","text":"think"}`},
+		{"response.refusal.delta", `{"type":"response.refusal.delta","delta":"I can't"}`},
+		{"response.refusal.done", `{"type":"response.refusal.done","refusal":"I can't help with that."}`},
+	} {
+		require.True(t, openAIStreamDataStartsClientOutput(tc.payload, tc.eventType), tc.payload)
+		require.True(t, openAIStreamDataStartsClientOutput(tc.payload, ""), "type from payload: %s", tc.payload)
 	}
 }
