@@ -604,16 +604,21 @@ func TestOpenAIWSHTTPBridgeFullCustomToolHistoryWithoutPreviousResponseIDDoesNot
 
 	require.Len(t, upstream.bodies, 4)
 	orphanInput := gjson.GetBytes(upstream.bodies[1], "input").Array()
-	require.Len(t, orphanInput, 2)
-	require.Equal(t, "run pwd", orphanInput[0].String())
-	require.Equal(t, "user", orphanInput[1].Get("role").String())
+	require.Len(t, orphanInput, 3)
+	require.Equal(t, "developer", orphanInput[0].Get("role").String())
+	require.Equal(t, gjson.GetBytes(upstream.bodies[0], "input.0.content.0.text").String(), orphanInput[0].Get("content.0.text").String())
+	require.True(t, isCodexOfficialBasePrompt(orphanInput[0].Get("content.0.text").String()))
+	require.Equal(t, "run pwd", orphanInput[1].Get("content").String())
+	require.Equal(t, "user", orphanInput[2].Get("role").String())
 	for _, body := range upstream.bodies[2:] {
 		input := gjson.GetBytes(body, "input").Array()
-		require.Len(t, input, 3)
-		require.Equal(t, "custom_tool_call", input[0].Get("type").String())
-		require.Equal(t, "call_1", input[0].Get("call_id").String())
-		require.Equal(t, "custom_tool_call_output", input[1].Get("type").String())
+		require.Len(t, input, 4)
+		require.Equal(t, "developer", input[0].Get("role").String())
+		require.True(t, isCodexOfficialBasePrompt(input[0].Get("content.0.text").String()))
+		require.Equal(t, "custom_tool_call", input[1].Get("type").String())
 		require.Equal(t, "call_1", input[1].Get("call_id").String())
+		require.Equal(t, "custom_tool_call_output", input[2].Get("type").String())
+		require.Equal(t, "call_1", input[2].Get("call_id").String())
 	}
 }
 
@@ -700,11 +705,14 @@ func TestOpenAIWSHTTPBridgeObjectToolOutputWithoutPreviousResponseIDReplaysMatch
 
 	require.Len(t, upstream.bodies, 2)
 	secondInput := gjson.GetBytes(upstream.bodies[1], "input").Array()
-	require.Len(t, secondInput, 3)
-	require.Equal(t, "custom_tool_call", secondInput[1].Get("type").String())
-	require.Equal(t, "call_1", secondInput[1].Get("call_id").String())
-	require.Equal(t, "custom_tool_call_output", secondInput[2].Get("type").String())
+	require.Len(t, secondInput, 4)
+	require.Equal(t, "developer", secondInput[0].Get("role").String())
+	require.Equal(t, gjson.GetBytes(upstream.bodies[0], "input.0.content.0.text").String(), secondInput[0].Get("content.0.text").String())
+	require.True(t, isCodexOfficialBasePrompt(secondInput[0].Get("content.0.text").String()))
+	require.Equal(t, "custom_tool_call", secondInput[2].Get("type").String())
 	require.Equal(t, "call_1", secondInput[2].Get("call_id").String())
+	require.Equal(t, "custom_tool_call_output", secondInput[3].Get("type").String())
+	require.Equal(t, "call_1", secondInput[3].Get("call_id").String())
 }
 
 func TestOpenAIWSHTTPBridgeDecisionKeepsSmallFramesOnWS(t *testing.T) {

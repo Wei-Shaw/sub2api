@@ -53,13 +53,9 @@ func TestForward_OAuthWebSearchHistoryDeclaresTool(t *testing.T) {
 
 			forwarded := s.upstream.lastBody
 			items := gjson.GetBytes(forwarded, "input").Array()
-			webSearchIndex := 1
-			if !tc.passthrough {
-				requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.5"))
-				requireCodexDeveloperInstructions(t, forwarded, 1, "x")
-				webSearchIndex += 2
-			}
-			require.Equal(t, "web_search_call", items[webSearchIndex].Get("type").String())
+			requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.5"))
+			requireCodexDeveloperInstructions(t, forwarded, 1, "x")
+			require.Equal(t, "web_search_call", items[3].Get("type").String())
 			require.Equal(t, "none", gjson.GetBytes(forwarded, "tool_choice").String())
 			require.Equal(t, "compaction_trigger", items[len(items)-1].Get("type").String())
 			if !tc.lite {

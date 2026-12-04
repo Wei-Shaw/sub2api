@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -121,52 +122,54 @@ func TestOpenAIResponsesInstructionsEchoRestoreHelpers(t *testing.T) {
 	require.Equal(t, event, restoreOpenAIResponsesInstructionsEchoInEvent(c, event), "a new attempt clears the previous restore value")
 }
 
-func TestOpenAIGatewayService_OAuthPassthrough_CodexBlankInstructionsForwardedAsIs(t *testing.T) {
-	for _, raw := range []string{`""`, `" "`, `{"text":"x"}`} {
-		t.Run(raw, func(t *testing.T) {
-			upstream := instructionsEchoUpstream(raw)
-			result, rec, err := instructionsEchoForward(t, instructionsEchoOAuthAccount(true), upstream,
-				`{"model":"gpt-5.3-codex","stream":true,"instructions":`+raw+`,"input":[{"type":"message","role":"user","content":"Hi"}]}`)
+func TestOpenAIGatewayService_OAuthPassthrough_CodexInstructionsEcho(t *testing.T) {
+	const model = "gpt-6.1-sol"
+	const user = `{"type":"message","role":"user","content":"Hi"}`
+	const custom = "  Follow project rules.  "
+	for _, tc := range []struct {
+		name          string
+		stream        bool
+		raw           string
+		wantDeveloper string
+	}{
+		{name: "custom restored in SSE", stream: true, raw: `"` + custom + `"`, wantDeveloper: custom},
+		{name: "custom restored in JSON", raw: `"` + custom + `"`, wantDeveloper: custom},
+		{name: "empty removed", stream: true, raw: `""`},
+		{name: "blank removed", stream: true, raw: `" "`},
+		{name: "non-string removed", stream: true, raw: `{"text":"x"}`},
+		{name: "absent stays null in SSE", stream: true},
+		{name: "absent stays null in JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"model":"` + model + `","stream":` + strconv.FormatBool(tc.stream) + `,"input":[` + user + `]`
+			wantEcho := "null"
+			if tc.raw != "" {
+				body += `,"instructions":` + tc.raw
+				wantEcho = tc.raw
+			}
+			upstream := instructionsEchoUpstream("null")
+			result, rec, err := instructionsEchoForward(t, instructionsEchoOAuthAccount(true), upstream, body+"}")
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			require.Equal(t, http.StatusOK, rec.Code)
-			require.JSONEq(t, raw, gjson.GetBytes(upstream.lastBody, "instructions").Raw)
-			require.JSONEq(t, raw, sseResponseInstructions(t, rec.Body.String(), "response.completed").Raw)
+			requireCodexDeveloperInstructions(t, upstream.lastBody, 0, defaultCodexSynthInstructions(model))
+			userIndex := 1
+			if tc.wantDeveloper != "" {
+				requireCodexDeveloperInstructions(t, upstream.lastBody, 1, tc.wantDeveloper)
+				userIndex++
+			}
+			items := gjson.GetBytes(upstream.lastBody, "input").Array()
+			require.Len(t, items, userIndex+1)
+			require.JSONEq(t, user, items[userIndex].Raw)
+			require.Equal(t, tc.stream, result.Stream)
+			if tc.stream {
+				require.JSONEq(t, wantEcho, sseResponseInstructions(t, rec.Body.String(), "response.created").Raw)
+				require.JSONEq(t, wantEcho, sseResponseInstructions(t, rec.Body.String(), "response.completed").Raw)
+			} else {
+				require.JSONEq(t, wantEcho, gjson.Get(rec.Body.String(), "instructions").Raw)
+			}
 		})
 	}
-}
-
-func TestOpenAIGatewayService_OAuthPassthrough_MissingInstructionsForwardedWithoutField(t *testing.T) {
-	upstream := instructionsEchoUpstream("null")
-	result, rec, err := instructionsEchoForward(t, instructionsEchoOAuthAccount(true), upstream,
-		`{"model":"gpt-6.1-sol","stream":true,"input":[{"type":"message","role":"user","content":"Hi"}]}`)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
-	require.Equal(t, gjson.Null, sseResponseInstructions(t, rec.Body.String(), "response.created").Type)
-	require.Equal(t, gjson.Null, sseResponseInstructions(t, rec.Body.String(), "response.completed").Type)
-}
-
-func TestOpenAIGatewayService_OAuthPassthrough_InjectedCodexInstructionsEchoRestored(t *testing.T) {
-	upstream := instructionsEchoUpstream(`"` + instructionsEchoMarker + `"`)
-	result, rec, err := instructionsEchoForward(t, instructionsEchoOAuthAccount(true), upstream,
-		`{"model":"gpt-5.3-codex","stream":true,"input":[{"type":"message","role":"user","content":"Hi"}]}`)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.NotEmpty(t, gjson.GetBytes(upstream.lastBody, "instructions").String())
-	require.NotContains(t, rec.Body.String(), instructionsEchoMarker)
-	require.Equal(t, gjson.Null, sseResponseInstructions(t, rec.Body.String(), "response.created").Type)
-	require.Equal(t, gjson.Null, sseResponseInstructions(t, rec.Body.String(), "response.completed").Type)
-
-	nonStreamUpstream := instructionsEchoUpstream(`"` + instructionsEchoMarker + `"`)
-	result, rec, err = instructionsEchoForward(t, instructionsEchoOAuthAccount(true), nonStreamUpstream,
-		`{"model":"gpt-5.3-codex","stream":false,"input":[{"type":"message","role":"user","content":"Hi"}]}`)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.NotContains(t, rec.Body.String(), instructionsEchoMarker)
-	instructions := gjson.Get(rec.Body.String(), "instructions")
-	require.True(t, instructions.Exists())
-	require.Equal(t, gjson.Null, instructions.Type)
 }
 
 func TestOpenAIGatewayService_NativeCNResponses_DoesNotInjectCodexBasePrompt(t *testing.T) {
@@ -263,6 +266,7 @@ func TestOpenAIGatewayService_OAuthResponses_KeepsClientCodexBasePromptWithoutDe
 		wantEchoRaw     string
 	}{
 		{"normal", false, "", "null"},
+		{"passthrough", true, "", "null"},
 		{"explicit null", false, "null", "null"},
 		{"explicit blank", false, `"   "`, `"   "`},
 	} {

@@ -109,10 +109,12 @@ func TestOpenAIGatewayService_OAuthPassthrough_SanitizesNativeToolItemIDs(t *tes
 			require.NotNil(t, result)
 			require.NotNil(t, upstream.lastReq)
 			require.Equal(t, "https://chatgpt.com/backend-api/codex/responses", upstream.lastReq.URL.String())
-			require.False(t, gjson.GetBytes(upstream.lastBody, "input.0.id").Exists())
-			require.Equal(t, "ctc_valid", gjson.GetBytes(upstream.lastBody, "input.1.id").String())
+			requireCodexDeveloperInstructions(t, upstream.lastBody, 0, defaultCodexSynthInstructions("gpt-5.6-sol"))
+			requireCodexDeveloperInstructions(t, upstream.lastBody, 1, "test")
 			require.False(t, gjson.GetBytes(upstream.lastBody, "input.2.id").Exists())
-			require.Equal(t, "tsc_valid", gjson.GetBytes(upstream.lastBody, "input.3.id").String())
+			require.Equal(t, "ctc_valid", gjson.GetBytes(upstream.lastBody, "input.3.id").String())
+			require.False(t, gjson.GetBytes(upstream.lastBody, "input.4.id").Exists())
+			require.Equal(t, "tsc_valid", gjson.GetBytes(upstream.lastBody, "input.5.id").String())
 		})
 	}
 }
