@@ -311,7 +311,6 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	req.Moderation = strings.TrimSpace(gjson.GetBytes(body, "moderation").String())
 	req.InputFidelity = strings.TrimSpace(gjson.GetBytes(body, "input_fidelity").String())
 	req.Style = strings.TrimSpace(gjson.GetBytes(body, "style").String())
-	req.HasMask = gjson.GetBytes(body, "mask").Exists()
 	if outputCompression := gjson.GetBytes(body, "output_compression"); outputCompression.Exists() {
 		if outputCompression.Type != gjson.Number {
 			return fmt.Errorf("invalid output_compression field type")
@@ -408,7 +407,8 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 		return fmt.Errorf("images[].image_url is required")
 	}
 	req.HasNativeOptions = hasOpenAINativeImageOptions(func(path string) bool {
-		return gjson.GetBytes(body, path).Exists()
+		v := gjson.GetBytes(body, path)
+		return v.Exists() && v.Type != gjson.Null
 	})
 	return nil
 }
@@ -418,7 +418,11 @@ func extractOpenAIImagesJSONInputURL(value gjson.Result, field string) (string, 
 		return "", nil
 	}
 	if value.Type == gjson.String {
-		return strings.TrimSpace(value.String()), nil
+		trimmed := strings.TrimSpace(value.String())
+		if trimmed == "" {
+			return "", fmt.Errorf("%s.image_url is required", field)
+		}
+		return trimmed, nil
 	}
 	if !value.IsObject() {
 		return "", fmt.Errorf("invalid %s field type", field)
@@ -429,7 +433,10 @@ func extractOpenAIImagesJSONInputURL(value gjson.Result, field string) (string, 
 	if imageURL := strings.TrimSpace(value.Get("image_url").String()); imageURL != "" {
 		return imageURL, nil
 	}
-	return strings.TrimSpace(value.Get("url").String()), nil
+	if imageURL := strings.TrimSpace(value.Get("url").String()); imageURL != "" {
+		return imageURL, nil
+	}
+	return "", fmt.Errorf("%s.image_url is required", field)
 }
 
 func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *OpenAIImagesRequest) error {

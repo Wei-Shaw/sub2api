@@ -359,6 +359,10 @@ func TestGPTImage26UnifiedGenerationsWithImageInputs(t *testing.T) {
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[]}`,
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":"bad"}`,
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[{"file_id":"file-1"}]}`,
+		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[{"image_url":"data:image/png;base64,AA=="},{}]}`,
+		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":["data:image/png;base64,AA==",""]}`,
+		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[{"image_url":"data:image/png;base64,AA=="}],"mask":{}}`,
+		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[{"image_url":"data:image/png;base64,AA=="}],"mask":""}`,
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","mask":{"image_url":"data:image/png;base64,AA=="}}`,
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","markup":{"image_url":"data:image/png;base64,AA=="}}`,
 	} {
@@ -368,6 +372,14 @@ func TestGPTImage26UnifiedGenerationsWithImageInputs(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+
+	nullOptionalBody := []byte(`{"prompt":"draw a cat","images":null,"mask":null,"markup":null}`)
+	cNull, _ := newOpenAIImagesTestContext(t, nullOptionalBody)
+	parsedNull, err := newOpenAIImagesTestService(nil).ParseOpenAIImagesRequest(cNull, nullOptionalBody)
+	require.NoError(t, err)
+	require.False(t, parsedNull.HasMask)
+	require.False(t, parsedNull.HasImageInputs())
+	require.Equal(t, OpenAIImagesCapabilityBasic, parsedNull.RequiredCapability)
 }
 
 func TestGPTImage26EditsFallsForwardToUnifiedGenerationsWhenEditsUnavailable(t *testing.T) {
@@ -401,4 +413,25 @@ func TestGPTImage26EditsFallsForwardToUnifiedGenerationsWhenEditsUnavailable(t *
 			require.Equal(t, "data:image/png;base64,bWFya3Vw", gjson.GetBytes(lastPayload, "markup.image_url").String())
 		})
 	}
+
+	t.Run("model_not_found_404_does_not_retry_generations_on_same_account", func(t *testing.T) {
+		var paths []string
+		upstream := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+			paths = append(paths, req.URL.Path)
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"model_not_found","message":"The model 'gpt-image-2.6-flare' does not exist"}}`)),
+			}, nil
+		}}
+		body := []byte(`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[{"image_url":"data:image/png;base64,AA=="}]}`)
+		c, _ := newOpenAIImagesTestContext(t, body)
+		c.Request.URL.Path = openAIImagesEditsEndpoint
+		svc := newOpenAIImagesTestService(upstream)
+		parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+		require.NoError(t, err)
+		_, err = svc.ForwardImages(context.Background(), c, directImagesTestAccount(), body, parsed, "")
+		require.Error(t, err)
+		require.Equal(t, []string{"/backend-api/codex/images/edits"}, paths)
+	})
 }
