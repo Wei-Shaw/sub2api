@@ -1040,9 +1040,14 @@ func TestCodexImageGenerationBridge_PreservesClientImageFunctionTools(t *testing
 			if tt.wantClient {
 				require.NotContains(t, tt.reqBody, "tool_choice")
 				require.Equal(t, "existing instructions", tt.reqBody["instructions"])
+				input, _ := tt.reqBody["input"].([]any)
+				require.False(t, inputContainsText(input, codexImageGenerationBridgeMarker))
 			} else {
 				require.Equal(t, "auto", tt.reqBody["tool_choice"])
-				require.Contains(t, tt.reqBody["instructions"], codexImageGenerationBridgeMarker)
+				require.Equal(t, "existing instructions", tt.reqBody["instructions"])
+				input, ok := tt.reqBody["input"].([]any)
+				require.True(t, ok)
+				require.True(t, inputContainsText(input, codexImageGenerationBridgeMarker))
 			}
 		})
 	}
@@ -1050,8 +1055,11 @@ func TestCodexImageGenerationBridge_PreservesClientImageFunctionTools(t *testing
 
 func TestApplyCodexImageGenerationBridgeInstructions_AppendsBridgeOnce(t *testing.T) {
 	reqBody := map[string]any{
-		"model":        "gpt-5.4",
-		"instructions": "existing instructions",
+		"model": "gpt-5.4",
+		"input": []any{
+			map[string]any{"type": "message", "role": "developer", "content": []any{map[string]any{"type": "input_text", "text": "You are Codex, base prompt."}}},
+			map[string]any{"type": "message", "role": "user", "content": "draw"},
+		},
 		"tools": []any{
 			map[string]any{"type": "image_generation", "output_format": "png"},
 		},
@@ -1059,12 +1067,20 @@ func TestApplyCodexImageGenerationBridgeInstructions_AppendsBridgeOnce(t *testin
 
 	modified := applyCodexImageGenerationBridgeInstructions(reqBody)
 	require.True(t, modified)
+	require.NotContains(t, reqBody, "instructions")
 
-	instructions, ok := reqBody["instructions"].(string)
+	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
-	require.Contains(t, instructions, "existing instructions")
-	require.Contains(t, instructions, codexImageGenerationBridgeMarker)
-	require.Contains(t, instructions, "Responses native `image_generation` tool")
+	require.Len(t, input, 3)
+	first, _ := input[0].(map[string]any)
+	second, _ := input[1].(map[string]any)
+	third, _ := input[2].(map[string]any)
+	require.Equal(t, "You are Codex, base prompt.", extractTextFromContent(first["content"]))
+	require.Equal(t, "developer", second["role"])
+	bridgeText := extractTextFromContent(second["content"])
+	require.Contains(t, bridgeText, codexImageGenerationBridgeMarker)
+	require.Contains(t, bridgeText, "Responses native `image_generation` tool")
+	require.Equal(t, "user", third["role"])
 
 	modified = applyCodexImageGenerationBridgeInstructions(reqBody)
 	require.False(t, modified)
@@ -1160,13 +1176,19 @@ func TestApplyCodexOAuthTransform_AddsSparkImageUnsupportedInstructions(t *testi
 	result := applyCodexOAuthTransform(reqBody, true, false)
 	require.True(t, result.Modified)
 
-	instructions, ok := reqBody["instructions"].(string)
+	require.Equal(t, "existing instructions", reqBody["instructions"])
+	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
-	require.Contains(t, instructions, "existing instructions")
-	require.Contains(t, instructions, codexSparkImageUnsupportedMarker)
-	require.Contains(t, instructions, "does not support image generation")
-	require.Contains(t, instructions, "switch to a non-Spark Codex model")
-	require.NotContains(t, instructions, codexImageGenerationBridgeMarker)
+	require.Len(t, input, 2)
+	first, _ := input[0].(map[string]any)
+	require.Equal(t, "developer", first["role"])
+	sparkText := extractTextFromContent(first["content"])
+	require.Contains(t, sparkText, codexSparkImageUnsupportedMarker)
+	require.Contains(t, sparkText, "does not support image generation")
+	require.Contains(t, sparkText, "switch to a non-Spark Codex model")
+	require.NotContains(t, sparkText, codexImageGenerationBridgeMarker)
+	second, _ := input[1].(map[string]any)
+	require.Equal(t, "user", second["role"])
 }
 
 func TestApplyCodexOAuthTransform_DoesNotAddSparkImageUnsupportedForNonSpark(t *testing.T) {
@@ -1180,6 +1202,8 @@ func TestApplyCodexOAuthTransform_DoesNotAddSparkImageUnsupportedForNonSpark(t *
 	instructions, ok := reqBody["instructions"].(string)
 	require.True(t, ok)
 	require.NotContains(t, instructions, codexSparkImageUnsupportedMarker)
+	input, _ := reqBody["input"].([]any)
+	require.False(t, inputContainsText(input, codexSparkImageUnsupportedMarker))
 }
 
 // gpt-5.3-codex-spark rejects the image_generation tool upstream (HTTP 400
@@ -1535,49 +1559,19 @@ func TestApplyCodexOAuthTransform_CodexCLI_PreservesExistingInstructions(t *test
 	_ = result
 }
 
-func TestApplyCodexOAuthTransform_CodexCLI_SuppliesDefaultWhenEmpty(t *testing.T) {
-	// Codex CLI 场景：无 instructions 时补充默认值
-
-	reqBody := map[string]any{
-		"model": "gpt-5.1",
-		// 没有 instructions 字段
-	}
-
-	result := applyCodexOAuthTransform(reqBody, true, false) // isCodexCLI=true
-
-	instructions, ok := reqBody["instructions"].(string)
-	require.True(t, ok)
-	require.NotEmpty(t, instructions)
-	require.True(t, result.Modified)
-}
-
-func TestApplyCodexOAuthTransform_GPT55SuppliesModelSpecificInstructions(t *testing.T) {
-	reqBody := map[string]any{
-		"model":        "gpt-5.5",
-		"instructions": "   ",
-	}
-
-	result := applyCodexOAuthTransform(reqBody, true, false)
-
-	instructions, ok := reqBody["instructions"].(string)
-	require.True(t, ok)
-	require.Contains(t, instructions, "You are Codex, a coding agent based on GPT-5")
-	require.NotContains(t, instructions, "You are GPT-5.1 running in the Codex CLI")
-	require.True(t, result.Modified)
-}
-
-func TestApplyCodexOAuthTransform_GPT6AstraSuppliesModelSpecificInstructions(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "gpt-6-astra",
-	}
-
-	result := applyCodexOAuthTransform(reqBody, true, false)
-
-	instructions, ok := reqBody["instructions"].(string)
-	require.True(t, ok)
-	require.True(t, strings.HasPrefix(strings.TrimSpace(instructions), "You are Codex, an agent based on GPT-6."))
-	require.NotContains(t, instructions, "You are Codex, a coding agent based on GPT-5.")
-	require.True(t, result.Modified)
+func TestApplyCodexOAuthTransform_DefaultInstructionsOnlyForCompact(t *testing.T) {
+	const model = "gpt-5.5"
+	t.Run("non-compact", func(t *testing.T) {
+		reqBody := map[string]any{"model": model}
+		applyCodexOAuthTransform(reqBody, true, false)
+		require.NotContains(t, reqBody, "instructions")
+	})
+	t.Run("compact", func(t *testing.T) {
+		reqBody := map[string]any{"model": model, "instructions": "   "}
+		result := applyCodexOAuthTransform(reqBody, true, true)
+		require.True(t, result.Modified)
+		require.Equal(t, defaultCodexSynthInstructions(model), reqBody["instructions"])
+	})
 }
 
 func TestApplyCodexOAuthTransform_NonCodexCLI_PreservesExistingInstructions(t *testing.T) {
@@ -1931,12 +1925,13 @@ func TestApplyCodexOAuthTransform_ExtractsSystemMessages(t *testing.T) {
 	require.Len(t, input, 2)
 	system, ok := input[0].(map[string]any)
 	require.True(t, ok)
+	require.Equal(t, "message", system["type"])
 	require.Equal(t, "developer", system["role"])
-	require.Equal(t, "You are a coding assistant.", system["content"])
+	require.Equal(t, "You are a coding assistant.", extractTextFromContent(system["content"]))
 	user, ok := input[1].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "user", user["role"])
-	require.Equal(t, "You are a coding assistant.", reqBody["instructions"])
+	require.NotContains(t, reqBody, "instructions")
 }
 
 func TestApplyCodexOAuthTransform_JsonObjectKeepsJsonInstructionInInput(t *testing.T) {
@@ -1962,16 +1957,15 @@ func TestApplyCodexOAuthTransform_JsonObjectKeepsJsonInstructionInInput(t *testi
 	result := applyCodexOAuthTransform(reqBody, false, false)
 
 	require.True(t, result.Modified)
-	instructions, ok := reqBody["instructions"].(string)
-	require.True(t, ok)
-	require.Contains(t, instructions, "JSON")
+	require.NotContains(t, reqBody, "instructions")
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
 	require.Len(t, input, 2)
 	developer, ok := input[0].(map[string]any)
 	require.True(t, ok)
+	require.Equal(t, "message", developer["type"])
 	require.Equal(t, "developer", developer["role"])
-	require.Contains(t, developer["content"], "JSON")
+	require.Contains(t, extractTextFromContent(developer["content"]), "JSON")
 	user, ok := input[1].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "user", user["role"])

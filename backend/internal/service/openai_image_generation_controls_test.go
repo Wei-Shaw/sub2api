@@ -125,8 +125,12 @@ func TestOpenAIGatewayServiceForward_CodexImageInjectionRespectsGroupCapability(
 				expectedLiteHeader = "true"
 			}
 			require.Equal(t, expectedLiteHeader, upstream.lastReq.Header.Get(responsesLiteHeader))
-			instructions := gjson.GetBytes(upstream.lastBody, "instructions").String()
-			require.Equal(t, tt.wantInjected, strings.Contains(instructions, "image_generation"))
+			require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+			require.Equal(t, tt.wantInjected, strings.Contains(string(upstream.lastBody), codexImageGenerationBridgeMarker))
+			if tt.wantInjected {
+				require.Equal(t, "developer", gjson.GetBytes(upstream.lastBody, "input.0.role").String())
+				require.Contains(t, gjson.GetBytes(upstream.lastBody, "input.0.content.0.text").String(), codexImageGenerationBridgeMarker)
+			}
 			toolChoice := gjson.GetBytes(upstream.lastBody, "tool_choice")
 			require.Equal(t, tt.wantInjected, toolChoice.Exists())
 			if tt.wantInjected {
@@ -311,8 +315,9 @@ func TestOpenAIGatewayServiceForward_ChannelBridgeOverrideEnablesCodexInjection(
 	require.NotNil(t, upstream.lastReq)
 	require.True(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="image_generation")`).Exists())
 	require.Equal(t, "auto", gjson.GetBytes(upstream.lastBody, "tool_choice").String())
-	instructions := gjson.GetBytes(upstream.lastBody, "instructions").String()
-	require.Contains(t, instructions, "image_generation")
+	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+	require.Equal(t, "developer", gjson.GetBytes(upstream.lastBody, "input.0.role").String())
+	require.Contains(t, gjson.GetBytes(upstream.lastBody, "input.0.content.0.text").String(), codexImageGenerationBridgeMarker)
 }
 
 func TestOpenAIGatewayServiceForward_CodexBridgeDoesNotInjectHostedToolAlongsideImageGenNamespace(t *testing.T) {
@@ -396,7 +401,7 @@ func TestOpenAIGatewayServiceForward_CodexBridgePreservesImageGenFunction(t *tes
 			require.True(t, hasCodexImageGenerationFunctionTool(forwarded))
 			require.False(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="image_generation")`).Exists())
 			require.False(t, gjson.GetBytes(upstream.lastBody, "tool_choice").Exists())
-			require.NotContains(t, gjson.GetBytes(upstream.lastBody, "instructions").String(), codexImageGenerationBridgeMarker)
+			require.NotContains(t, string(upstream.lastBody), codexImageGenerationBridgeMarker)
 		})
 	}
 }
@@ -487,7 +492,7 @@ func TestOpenAIGatewayServiceForward_CodexBridgeSkipsNativeCNResponsesAccounts(t
 				require.NotNil(t, upstream.lastReq)
 				require.Falsef(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="image_generation")`).Exists(), "image_generation tool injected into %s upstream body", platform)
 				require.Falsef(t, gjson.GetBytes(upstream.lastBody, "tool_choice").Exists(), "tool_choice injected into %s upstream body", platform)
-				require.NotContains(t, gjson.GetBytes(upstream.lastBody, "instructions").String(), codexImageGenerationBridgeMarker)
+				require.NotContains(t, string(upstream.lastBody), codexImageGenerationBridgeMarker)
 				require.Equal(t, "shell", gjson.GetBytes(upstream.lastBody, "tools.0.name").String())
 			})
 		}
