@@ -806,8 +806,8 @@ func (s *BillingService) initFallbackPricing() {
 	// GLM-4.6 与 GLM-4.5 在 z.ai 国际版上定价一致；GLM-4.5 国内按 ¥0.8/¥2，汇率换算后约 $0.112/$0.28，与国际版 $0.6/$2.2 不同，本分支采用国际版 USD 口径与现有 Claude/GPT 一致。
 	// GLM-5.3 / GLM-5.2 与 GLM-5.1 在 z.ai 上同价。
 	// GLM-5.3-Flash 列表价 $0.15/$0.50（2026-09-09 前五折促销，此处按列表价，与其它模型口径一致）。
-	// GLM-5.4 于 2026-11-23 上线 GLM Coding Plan，按量 API 尚未开放、暂无官方定价，
-	// 此处先按 GLM-5.3 同价兜底（防止被 glm-5 低价抢走），API 开放后需按官方价核对。
+	// GLM-5.4 于 2026-12-03 开放按量 API，官方定价与 GLM-5.3 同价（国内 ¥8/¥28、缓存命中 ¥2），
+	// 按官方价建卡（防止被 glm-5 低价抢走）。
 	s.fallbackPrices["glm-5.4"] = &ModelPricing{
 		InputPricePerToken:     1.4e-6, // $1.40 per MTok
 		OutputPricePerToken:    4.4e-6, // $4.40 per MTok
