@@ -119,7 +119,9 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 			if len(matches) > 0 && matches[0].rule.Scope == TempUnschedScopeModel {
 				stateCtx, cancel := openAIAccountStateContext(ctx)
 				defer cancel()
-				return s.rateLimitService.HandleTempUnschedulable(stateCtx, account, statusCode, ruleBody, model)
+				// 这里在进入 HandleUpstreamError 之前就返回，池模式账号走不到它的
+				// 「显式规则优先」分支，所以用同语义的入口，避免显式规则被静默忽略。
+				return s.rateLimitService.HandleExplicitTempUnschedulable(stateCtx, account, statusCode, ruleBody, model)
 			}
 		}
 		return false

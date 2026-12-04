@@ -2222,6 +2222,28 @@ func (s *RateLimitService) HandleTempUnschedulable(ctx context.Context, account 
 	return s.tryTempUnschedulable(ctx, account, statusCode, responseBody, firstRequestedModel(requestedModel))
 }
 
+// HandleExplicitTempUnschedulable 只执行管理员显式配置的临时不可调度规则，
+// 池模式语义与 HandleUpstreamError / CheckErrorPolicy 一致：池模式默认不标记
+// 本地账号状态，但显式规则优先（401 除外，保留认证错误的升级语义）。
+//
+// HandleTempUnschedulable 对「池模式且未开自定义错误码」直接返回，是因为通用路径
+// 随后会进入 HandleUpstreamError 的池模式分支再执行规则；而 OpenAI 容量降载在进入
+// HandleUpstreamError 之前就返回，池模式账号永远走不到那里，需要用这个入口。
+// 未开 temp_unschedulable_enabled 或没有命中规则时与原行为一致，返回 false。
+func (s *RateLimitService) HandleExplicitTempUnschedulable(ctx context.Context, account *Account, statusCode int, responseBody []byte, requestedModel ...string) bool {
+	if account == nil {
+		return false
+	}
+	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() {
+		if statusCode == http.StatusUnauthorized {
+			return false
+		}
+		ctx = withTempUnschedulableModel(ctx, requestedModel)
+		return s.tryTempUnschedulable(ctx, account, statusCode, responseBody, firstRequestedModel(requestedModel))
+	}
+	return s.HandleTempUnschedulable(ctx, account, statusCode, responseBody, requestedModel...)
+}
+
 func (s *RateLimitService) HandleOpenAIImageRateLimit(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte) bool {
 	if s == nil || account == nil || s.accountRepo == nil {
 		return false

@@ -129,7 +129,6 @@ func TestOpenAICapacityShedModelRule_ProtectionBoundaries(t *testing.T) {
 		{"legacy_scope", func(_ *Account, r map[string]any) { delete(r, "scope") }, "gpt-6.1-sol"},
 		{"keyword_mismatch", func(_ *Account, r map[string]any) { r["keywords"] = []any{"other error"} }, "gpt-6.1-sol"},
 		{"status_mismatch", func(_ *Account, r map[string]any) { r["error_code"] = http.StatusBadGateway }, "gpt-6.1-sol"},
-		{"pool_mode", func(a *Account, _ map[string]any) { a.Credentials["pool_mode"] = true }, "gpt-6.1-sol"},
 		{"excluded_status", func(a *Account, _ map[string]any) {
 			a.Credentials["custom_error_codes_enabled"] = true
 			a.Credentials["custom_error_codes"] = []any{float64(http.StatusTooManyRequests)}
