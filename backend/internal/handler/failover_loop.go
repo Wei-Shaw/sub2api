@@ -55,6 +55,13 @@ const (
 // 语义上等同于「无可用账号」：候选账号都不满足分组的利润约束。
 const profitVetoExhaustedMessage = "No available accounts: all candidates rejected by group profit control"
 
+func appendUpstreamRetryAfterField(fields []zap.Field, failoverErr *service.UpstreamFailoverError) []zap.Field {
+	if failoverErr != nil && failoverErr.UpstreamRetryAfter > 0 {
+		return append(fields, zap.Duration("upstream_retry_after", failoverErr.UpstreamRetryAfter))
+	}
+	return fields
+}
+
 func sameAccountRetryDelayFor(failoverErr *service.UpstreamFailoverError, retryCount int) time.Duration {
 	if failoverErr == nil {
 		return sameAccountRetryDelay
@@ -220,13 +227,14 @@ func (s *FailoverState) HandleFailoverError(
 	if sameAccountRetry {
 		s.SameAccountRetryCount[accountID]++
 		retryDelay := sameAccountRetryDelayFor(failoverErr, s.SameAccountRetryCount[accountID])
-		logger.FromContext(ctx).Warn("gateway.failover_same_account_retry",
+		retryFields := appendUpstreamRetryAfterField([]zap.Field{
 			zap.Int64("account_id", accountID),
 			zap.Int("upstream_status", failoverErr.StatusCode),
 			zap.Int("same_account_retry_count", s.SameAccountRetryCount[accountID]),
 			zap.Int("same_account_retry_max", retryLimit),
 			zap.Duration("retry_delay", retryDelay),
-		)
+		}, failoverErr)
+		logger.FromContext(ctx).Warn("gateway.failover_same_account_retry", retryFields...)
 		if !sleepWithContext(ctx, retryDelay) {
 			return FailoverCanceled
 		}
@@ -248,12 +256,13 @@ func (s *FailoverState) HandleFailoverError(
 
 	// 递增切换计数
 	s.SwitchCount++
-	logger.FromContext(ctx).Warn("gateway.failover_switch_account",
+	switchFields := appendUpstreamRetryAfterField([]zap.Field{
 		zap.Int64("account_id", accountID),
 		zap.Int("upstream_status", failoverErr.StatusCode),
 		zap.Int("switch_count", s.SwitchCount),
 		zap.Int("max_switches", s.MaxSwitches),
-	)
+	}, failoverErr)
+	logger.FromContext(ctx).Warn("gateway.failover_switch_account", switchFields...)
 
 	// Antigravity 平台换号线性递增延时
 	if platform == service.PlatformAntigravity {
