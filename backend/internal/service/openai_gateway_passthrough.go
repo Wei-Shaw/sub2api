@@ -857,12 +857,12 @@ func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, bo
 	if code == "invalid_encrypted_content" {
 		return true
 	}
+	lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
 	if code == "thinking_signature_invalid" {
-		lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
 		return strings.Contains(lowerMsg, "encrypted content") &&
 			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
 	}
-	return false
+	return openAIEncryptedContentHydrationFailedMessage(lowerMsg)
 }
 
 // sanitizeOpenAIPassthroughClientErrorText 脱敏透传错误字段，除常规敏感参数外，
