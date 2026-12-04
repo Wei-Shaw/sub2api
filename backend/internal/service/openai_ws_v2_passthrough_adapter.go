@@ -30,6 +30,9 @@ type openAIWSClientFrameConn struct {
 	// model identifier they supplied for the current turn.
 	restoreResponseModel func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
+	// Upstream reports its own catalog ETag; clients compare it with the ETag
+	// of the manifest the gateway served them.
+	rewriteModelsETag func([]byte) []byte
 }
 
 // openAIWSPolicyEnforcingFrameConn wraps a client-side FrameConn and runs
@@ -645,11 +648,17 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if normalized, changed := normalizeCompletedImageGenerationStatus(payload); changed {
 			payload = normalized
 		}
+		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(payload); ok {
+			payload = stripped
+		}
 		if c.restoreResponseModel != nil {
 			payload = c.restoreResponseModel(payload)
 		}
 		if c.restoreToolNames != nil {
 			payload = c.restoreToolNames(payload)
+		}
+		if c.rewriteModelsETag != nil {
+			payload = c.rewriteModelsETag(payload)
 		}
 	}
 	return c.conn.Write(ctx, msgType, payload)
@@ -880,6 +889,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
 		cancelDial()
 		if err == nil {
+			recordOpenAIWSUpstreamMessageLimit(account.ID, handshakeHeaders)
 			break
 		}
 		var handshakeErr *openAIWSHandshakeError
@@ -969,6 +979,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 		restoreToolNames: func(payload []byte) []byte {
 			return restoreCodexToolNamesFromContext(c, payload)
+		},
+		rewriteModelsETag: func(payload []byte) []byte {
+			return rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), payload)
 		},
 	}
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
@@ -1341,8 +1354,37 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			},
 		},
 	})
+	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
+	turnCount := int(completedTurns.Load())
+	settlePartialTurn := func(turnErr error, notifyEmpty bool) bool {
+		nativeSearchCount := nativeSearch.UnsettledCount()
+		if hooks == nil || hooks.AfterTurn == nil || (nativeSearchCount == 0 && !notifyEmpty) {
+			return false
+		}
+		if hooks.TurnStarted != nil {
+			hooks.TurnStarted(turnCount+1, time.Now().Add(-relayResult.Duration))
+		}
+		var partialResult *OpenAIForwardResult
+		if nativeSearchCount > 0 {
+			partialResult = &OpenAIForwardResult{
+				NativeWebSearchCalls:     nativeSearchCount,
+				Model:                    resultRequestModel,
+				UpstreamModel:            openAIWSDifferentModel(resultRequestModel, resultUpstreamModel),
+				ServiceTier:              usageMeta.serviceTier.Load(),
+				ReasoningEffort:          usageMeta.reasoningEffort.Load(),
+				RequestedReasoningEffort: usageMeta.requestedReasoningEffort.Load(),
+				Stream:                   true,
+				OpenAIWSMode:             true,
+				ResponseHeaders:          cloneHeader(handshakeHeaders),
+				Duration:                 relayResult.Duration,
+			}
+		}
+		hooks.AfterTurn(turnCount+1, partialResult, turnErr)
+		return true
+	}
 	if cause := context.Cause(ctx); cause != nil {
 		if isOpenAIWSSessionPreempted(ctx) {
+			settlePartialTurn(errOpenAIWSSessionPreempted, false)
 			return errOpenAIWSSessionPreempted
 		}
 		status := coderws.StatusGoingAway
@@ -1353,10 +1395,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 		_ = clientConn.Close(status, reason)
 		_ = clientConn.CloseNow()
-		return NewOpenAIWSClientCloseError(status, reason, cause)
+		closeErr := NewOpenAIWSClientCloseError(status, reason, cause)
+		settlePartialTurn(closeErr, false)
+		return closeErr
 	}
 
-	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
 	result := &OpenAIForwardResult{
 		RequestID:            relayResult.RequestID,
 		NativeWebSearchCalls: nativeSearch.UnsettledCount(),
@@ -1384,7 +1427,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		FirstTokenMs:                  relayResult.FirstTokenMs,
 	}
 
-	turnCount := int(completedTurns.Load())
 	if relayExit == nil {
 		logOpenAIWSV2Passthrough(
 			"relay_completed account_id=%d request_id=%s terminal_event=%s duration_ms=%d c2u_frames=%d u2c_frames=%d dropped_frames=%d turns=%d",
@@ -1398,7 +1440,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			turnCount,
 		)
 		// 正常路径按 terminal 事件逐 turn 已回调；仅在零 turn 场景兜底回调一次。
-		if turnCount == 0 && hooks != nil && hooks.AfterTurn != nil {
+		if !settlePartialTurn(nil, false) && turnCount == 0 && hooks != nil && hooks.AfterTurn != nil {
 			if hooks.TurnStarted != nil {
 				hooks.TurnStarted(1, time.Now().Add(-result.Duration))
 			}
@@ -1472,27 +1514,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		relayErr,
 		relayExit.WroteDownstream,
 	)
-	if hooks != nil && hooks.AfterTurn != nil {
-		if hooks.TurnStarted != nil {
-			hooks.TurnStarted(turnCount+1, time.Now().Add(-result.Duration))
-		}
-		var partialResult *OpenAIForwardResult
-		if nativeSearchCount := nativeSearch.UnsettledCount(); nativeSearchCount > 0 {
-			partialResult = &OpenAIForwardResult{
-				NativeWebSearchCalls:     nativeSearchCount,
-				Model:                    resultRequestModel,
-				UpstreamModel:            openAIWSDifferentModel(resultRequestModel, resultUpstreamModel),
-				ServiceTier:              usageMeta.serviceTier.Load(),
-				ReasoningEffort:          usageMeta.reasoningEffort.Load(),
-				RequestedReasoningEffort: usageMeta.requestedReasoningEffort.Load(),
-				Stream:                   true,
-				OpenAIWSMode:             true,
-				ResponseHeaders:          cloneHeader(handshakeHeaders),
-				Duration:                 relayResult.Duration,
-			}
-		}
-		hooks.AfterTurn(turnCount+1, partialResult, turnErr)
-	}
+	settlePartialTurn(turnErr, true)
 	return turnErr
 }
 

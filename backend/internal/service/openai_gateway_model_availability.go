@@ -3,8 +3,7 @@ package service
 import (
 	"context"
 	"strings"
-
-	"github.com/Wei-Shaw/sub2api/internal/config"
+	"time"
 )
 
 // DiagnoseModelAvailabilityForPlatform reports whether the requested model
@@ -37,7 +36,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	queryGroupID := groupID
 	includeGrouped := false
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if s.cfg.UsesSharedSimpleModePool() {
 		queryGroupID = nil
 		includeGrouped = true
 	}
@@ -54,6 +53,11 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	}
 
 	diag := ModelAvailabilityDiagnosis{}
+	var earliestRecovery time.Duration
+	// A supporting account with no persisted cooldown is waiting on a runtime
+	// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
+	// the pool-level hint must be omitted rather than inflated by a cooling peer.
+	hasUncooledCandidate := false
 	for i := range accounts {
 		diag.HasAccountsInPool = true
 		if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
@@ -65,8 +69,18 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		// mapping must match.
 		if accounts[i].IsModelSupported(requestedModel) {
 			diag.HasModelSupport = true
-			return diag
+			if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
+				if earliestRecovery == 0 || remaining < earliestRecovery {
+					earliestRecovery = remaining
+				}
+			} else {
+				hasUncooledCandidate = true
+			}
 		}
 	}
+	if hasUncooledCandidate {
+		earliestRecovery = 0
+	}
+	diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
 	return diag
 }

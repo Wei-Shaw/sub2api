@@ -135,7 +135,7 @@ func TestNativeWebSearchCompatBridges(t *testing.T) {
 					if bridge == "http_ws" {
 						svc.httpUpstream = &httpUpstreamRecorder{resp: resp}
 						payload := []byte(`{"type":"response.create","model":"gpt-5.4","input":"search"}`)
-						result, err = svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), ctx, account, "test", payload, len(payload), "gpt-5.4", "", "", "", "", 1, func([]byte) error { return nil })
+						result, err = svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), ctx, account, "test", payload, len(payload), "gpt-5.4", "", "", "", "", 1, nil, func([]byte) error { return nil })
 					} else if bridge == "chat" && stream {
 						result, err = svc.handleChatStreamingResponse(resp, ctx, account, "gpt-5.4", "gpt-5.4", "gpt-5.4", time.Now(), 0)
 					} else if bridge == "chat" {

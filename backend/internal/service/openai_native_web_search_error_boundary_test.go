@@ -62,7 +62,7 @@ func TestNativeSearchErrorBoundaries(t *testing.T) {
 						result, err = svc.handleAnthropicStreamingResponse(response, ctx, account, "gpt-5.4", "gpt-5.4", "gpt-5.4", time.Now())
 					case "http_bridge":
 						payload := []byte(`{"type":"response.create","model":"gpt-5.4","input":"search"}`)
-						result, err = svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), ctx, account, "test", payload, len(payload), "gpt-5.4", "", "", "", "", 1, func([]byte) error { return nil })
+						result, err = svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), ctx, account, "test", payload, len(payload), "gpt-5.4", "", "", "", "", 1, nil, func([]byte) error { return nil })
 					default:
 						cfg = passthroughLifecycleConfig()
 						cfg.Gateway.OpenAIWS.APIKeyEnabled = true
