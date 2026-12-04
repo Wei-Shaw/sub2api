@@ -993,7 +993,12 @@ func TestOpenAIResponses_RejectsUnownedHTTPContinuation(t *testing.T) {
 	require.Contains(t, w.Body.String(), "previous_response_id is not available for this user")
 }
 
-func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousResponseReuse(t *testing.T) {
+// An unnamed malformed function_call_output is dropped by the strict HTTP
+// sanitizer before validation, so the request is no longer rejected with the
+// call_id guidance; it proceeds to forwarding (which has no upstream in this
+// test, hence 502). The guidance must still never suggest reusing
+// previous_response_id.
+func TestOpenAIResponses_UnnamedFunctionCallOutputDroppedBeforeValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	w := httptest.NewRecorder()
@@ -1017,8 +1022,8 @@ func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousRes
 	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
 	h.Responses(c)
 
-	require.Equal(t, http.StatusBadRequest, w.Code)
-	require.Contains(t, w.Body.String(), "Responses WebSocket v2")
+	require.Equal(t, http.StatusBadGateway, w.Code)
+	require.NotContains(t, w.Body.String(), "function_call_output requires call_id")
 	require.NotContains(t, w.Body.String(), "reuse previous_response_id")
 }
 
