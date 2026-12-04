@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -197,59 +196,19 @@ func isOpenAIRequestScopedCapacityShed(upstreamMsg string, upstreamBody []byte) 
 
 const openAIRequestScopedRetryMaxDelay = 8 * time.Second
 
+func openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter time.Duration) bool {
+	return upstreamRetryAfter <= 0 || upstreamRetryAfter <= openAIRequestScopedRetryMaxDelay
+}
+
 func openAIRequestScopedRetryDelay(responseHeaders http.Header, responseBody []byte) time.Duration {
-	type retryAfterValue struct {
-		raw          string
-		milliseconds bool
+	delay, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+	if !ok || delay <= 0 {
+		return 0
 	}
-	for _, value := range []retryAfterValue{
-		{raw: responseHeaders.Get("Retry-After")},
-		{raw: responseHeaders.Get("Retry-After-Ms"), milliseconds: true},
-		{raw: gjson.GetBytes(responseBody, "error.headers.retry-after").String()},
-		{raw: gjson.GetBytes(responseBody, "response.error.headers.retry-after").String()},
-		{raw: gjson.GetBytes(responseBody, "error.headers.retry-after-ms").String(), milliseconds: true},
-		{raw: gjson.GetBytes(responseBody, "response.error.headers.retry-after-ms").String(), milliseconds: true},
-	} {
-		raw := strings.TrimSpace(value.raw)
-		if raw == "" {
-			continue
-		}
-		var delay time.Duration
-		var ok bool
-		if value.milliseconds {
-			delay, ok = parseOpenAIRequestScopedRetryDelayMilliseconds(raw)
-		} else {
-			delay, ok = parseOpenAIRequestScopedRetryDelay(raw)
-		}
-		if !ok || delay <= 0 {
-			continue
-		}
-		if delay > openAIRequestScopedRetryMaxDelay {
-			return openAIRequestScopedRetryMaxDelay
-		}
-		return delay
+	if delay > openAIRequestScopedRetryMaxDelay {
+		return openAIRequestScopedRetryMaxDelay
 	}
-	return 0
-}
-
-func parseOpenAIRequestScopedRetryDelay(raw string) (time.Duration, bool) {
-	if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
-		return time.Duration(seconds * float64(time.Second)), true
-	}
-	if resetAt, err := http.ParseTime(raw); err == nil {
-		delay := time.Until(resetAt)
-		if delay > 0 {
-			return delay, true
-		}
-	}
-	return 0, false
-}
-
-func parseOpenAIRequestScopedRetryDelayMilliseconds(raw string) (time.Duration, bool) {
-	if millis, err := strconv.ParseFloat(raw, 64); err == nil && millis > 0 {
-		return time.Duration(millis * float64(time.Millisecond)), true
-	}
-	return 0, false
+	return delay
 }
 
 func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
@@ -388,12 +347,18 @@ func newOpenAIUpstreamFailoverError(
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
 	requestScopedCapacity := isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody)
+	var upstreamRetryAfter time.Duration
+	if requestScopedCapacity {
+		upstreamRetryAfter, _ = parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+	}
+	capacitySameAccountRetry := requestScopedCapacity && openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter)
 	failoverErr := &UpstreamFailoverError{
 		StatusCode:             statusCode,
 		ResponseBody:           responseBody,
 		ResponseHeaders:        responseHeaders.Clone(),
-		RetryableOnSameAccount: retryableOnSameAccount || requestScopedCapacity,
+		RetryableOnSameAccount: retryableOnSameAccount || capacitySameAccountRetry,
 		RequestScopedTransient: requestScopedCapacity,
+		UpstreamRetryAfter:     upstreamRetryAfter,
 	}
 	if requestScopedCapacity {
 		failoverErr.SameAccountRetryDelay = openAIRequestScopedRetryDelay(responseHeaders, responseBody)
@@ -448,6 +413,11 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
 	oauth429Retry := s.shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account, statusCode, shouldDisable, classificationHeaders, responseBody)
+	if oauth429Retry && isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody) {
+		if upstreamRetryAfter, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody); ok && !openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
+			oauth429Retry = false
+		}
+	}
 	failoverErr := newOpenAIUpstreamFailoverError(
 		statusCode,
 		responseHeaders,
