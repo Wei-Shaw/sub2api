@@ -182,7 +182,7 @@ func TestOpenAIResponsesInputNeverRequestsPreemptiveTruncation(t *testing.T) {
 }
 
 func TestOpenAIGatewayService_OAuthDropsOrphanAfterDroppingPreviousResponse(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.5","stream":false,"previous_response_id":"resp_missing","input":[{"type":"function_call_output","call_id":"call_missing","output":"keep this result"}]}`)
+	body := []byte(`{"model":"gpt-5.5","stream":false,"previous_response_id":"resp_missing","instructions":"Follow project rules.","input":[{"type":"function_call_output","call_id":"call_missing","output":"keep this result"}]}`)
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
 		newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"id":"resp_ok","output":[],"usage":{"input_tokens":1,"output_tokens":1,"input_tokens_details":{"cached_tokens":0}}}`),
 	}}
@@ -197,8 +197,11 @@ func TestOpenAIGatewayService_OAuthDropsOrphanAfterDroppingPreviousResponse(t *t
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Len(t, upstream.bodies, 1)
-	require.False(t, gjson.GetBytes(upstream.bodies[0], "previous_response_id").Exists())
-	require.Empty(t, gjson.GetBytes(upstream.bodies[0], "input").Array())
+	forwarded := upstream.bodies[0]
+	require.False(t, gjson.GetBytes(forwarded, "previous_response_id").Exists())
+	require.Len(t, gjson.GetBytes(forwarded, "input").Array(), 2)
+	requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.5"))
+	requireCodexDeveloperInstructions(t, forwarded, 1, "Follow project rules.")
 }
 
 func TestOpenAIGatewayService_PreservesOversizedToolOutputForUpstream(t *testing.T) {

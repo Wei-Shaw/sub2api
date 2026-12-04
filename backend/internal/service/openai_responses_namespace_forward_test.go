@@ -58,9 +58,11 @@ func TestOpenAIGatewayService_OAuthPreservesCodexNamespaceTools(t *testing.T) {
 	// 摊平名一旦出现，模型就无法按工具描述里的 to=functions.collaboration.spawn_agent 寻址。
 	require.NotContains(t, string(forwarded), "collaboration__spawn_agent")
 
-	require.Equal(t, "collaboration", gjson.GetBytes(forwarded, "input.0.namespace").String())
-	require.Equal(t, "spawn_agent", gjson.GetBytes(forwarded, "input.0.name").String())
-	require.False(t, gjson.GetBytes(forwarded, "input.1.namespace").Exists())
+	requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.6-terra"))
+	requireCodexDeveloperInstructions(t, forwarded, 1, "test")
+	require.Equal(t, "collaboration", gjson.GetBytes(forwarded, "input.2.namespace").String())
+	require.Equal(t, "spawn_agent", gjson.GetBytes(forwarded, "input.2.name").String())
+	require.False(t, gjson.GetBytes(forwarded, "input.3.namespace").Exists())
 
 	// 未摊平即无需回程还原，不得登记映射。
 	require.Empty(t, openAIResponsesNamespaceNames(c))
@@ -153,6 +155,7 @@ func TestOpenAIGatewayService_OAuthCompactKeepsFlattening(t *testing.T) {
 	require.False(t, gjson.GetBytes(forwarded, "input.1.namespace").Exists())
 	require.False(t, gjson.GetBytes(forwarded, `tools.#(type=="namespace")`).Exists())
 	require.Equal(t, "collaboration__spawn_agent", gjson.GetBytes(forwarded, "input.0.name").String())
+	require.Equal(t, "test", gjson.GetBytes(forwarded, "instructions").String())
 }
 
 // 账号开关为不认识 namespace 的兼容上游保留退路：打开后恢复 0.1.166 的摊平行为。
@@ -178,9 +181,11 @@ func TestOpenAIGatewayService_OAuthFlattenFlagRestoresLegacyBehavior(t *testing.
 	require.True(t, gjson.GetBytes(forwarded, `tools.#(name=="collaboration__spawn_agent")`).Exists())
 	require.True(t, gjson.GetBytes(forwarded, `tools.#(name=="collaboration__wait_agent")`).Exists())
 	// 摊平后调用项已改写成平名，不得再带 namespace。
-	require.Equal(t, "collaboration__spawn_agent", gjson.GetBytes(forwarded, "input.0.name").String())
-	require.False(t, gjson.GetBytes(forwarded, "input.0.namespace").Exists())
-	require.False(t, gjson.GetBytes(forwarded, "input.1.namespace").Exists())
+	requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.6-terra"))
+	requireCodexDeveloperInstructions(t, forwarded, 1, "test")
+	require.Equal(t, "collaboration__spawn_agent", gjson.GetBytes(forwarded, "input.2.name").String())
+	require.False(t, gjson.GetBytes(forwarded, "input.2.namespace").Exists())
+	require.False(t, gjson.GetBytes(forwarded, "input.3.namespace").Exists())
 
 	names := openAIResponsesNamespaceNames(c)
 	require.Equal(t,
@@ -272,13 +277,15 @@ func TestOpenAIGatewayService_OAuthPreservesCodexExternalMessageNamespace(t *tes
 	require.Len(t, upstream.bodies, 1)
 	forwarded := upstream.bodies[0]
 
-	require.Len(t, gjson.GetBytes(forwarded, "input").Array(), 2, "ExternalMessage 不得被孤儿清理静默丢弃")
-	require.Equal(t, "function_call_output", gjson.GetBytes(forwarded, "input.0.type").String())
-	require.Equal(t, "agent", gjson.GetBytes(forwarded, "input.0.namespace").String())
-	require.Equal(t, "browser_tabs", gjson.GetBytes(forwarded, "input.0.name").String())
-	require.False(t, gjson.GetBytes(forwarded, "input.0.call_id").Exists(), "不得把 ExternalMessage 的 id 伪造为 call_id")
-	require.Equal(t, "message", gjson.GetBytes(forwarded, "input.1.type").String())
-	require.False(t, gjson.GetBytes(forwarded, "input.1.namespace").Exists())
+	require.Len(t, gjson.GetBytes(forwarded, "input").Array(), 4, "ExternalMessage 不得被孤儿清理静默丢弃")
+	requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.6-terra"))
+	requireCodexDeveloperInstructions(t, forwarded, 1, "test")
+	require.Equal(t, "function_call_output", gjson.GetBytes(forwarded, "input.2.type").String())
+	require.Equal(t, "agent", gjson.GetBytes(forwarded, "input.2.namespace").String())
+	require.Equal(t, "browser_tabs", gjson.GetBytes(forwarded, "input.2.name").String())
+	require.False(t, gjson.GetBytes(forwarded, "input.2.call_id").Exists(), "不得把 ExternalMessage 的 id 伪造为 call_id")
+	require.Equal(t, "message", gjson.GetBytes(forwarded, "input.3.type").String())
+	require.False(t, gjson.GetBytes(forwarded, "input.3.namespace").Exists())
 }
 
 // compact 与 flatten 模式下仍全量剥离 ExternalMessage 的 namespace，同时保留该项本身（不伪造 call_id、不静默丢弃）。
@@ -311,6 +318,7 @@ func TestOpenAIGatewayService_CompactAndFlattenStillStripExternalMessageNamespac
 		require.Equal(t, "browser_tabs", gjson.GetBytes(forwarded, "input.0.name").String())
 		require.False(t, gjson.GetBytes(forwarded, "input.0.call_id").Exists())
 		require.False(t, gjson.GetBytes(forwarded, "input.0.namespace").Exists())
+		require.Equal(t, "test", gjson.GetBytes(forwarded, "instructions").String())
 	})
 
 	t.Run("oauth_flatten", func(t *testing.T) {
@@ -328,10 +336,12 @@ func TestOpenAIGatewayService_CompactAndFlattenStillStripExternalMessageNamespac
 		require.NotNil(t, result)
 		require.Len(t, upstream.bodies, 1)
 		forwarded := upstream.bodies[0]
-		require.Len(t, gjson.GetBytes(forwarded, "input").Array(), 1)
-		require.Equal(t, "function_call_output", gjson.GetBytes(forwarded, "input.0.type").String())
-		require.Equal(t, "browser_tabs", gjson.GetBytes(forwarded, "input.0.name").String())
-		require.False(t, gjson.GetBytes(forwarded, "input.0.call_id").Exists())
-		require.False(t, gjson.GetBytes(forwarded, "input.0.namespace").Exists())
+		require.Len(t, gjson.GetBytes(forwarded, "input").Array(), 3)
+		requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.6-terra"))
+		requireCodexDeveloperInstructions(t, forwarded, 1, "test")
+		require.Equal(t, "function_call_output", gjson.GetBytes(forwarded, "input.2.type").String())
+		require.Equal(t, "browser_tabs", gjson.GetBytes(forwarded, "input.2.name").String())
+		require.False(t, gjson.GetBytes(forwarded, "input.2.call_id").Exists())
+		require.False(t, gjson.GetBytes(forwarded, "input.2.namespace").Exists())
 	})
 }

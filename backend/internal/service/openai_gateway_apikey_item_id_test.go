@@ -154,8 +154,11 @@ func TestOpenAIGatewayService_SetupTokenLegacy_SanitizesAndTransforms(t *testing
 	require.Equal(t, false, gjson.GetBytes(upstream.lastBody, "store").Bool())
 	require.Equal(t, "max", gjson.GetBytes(upstream.lastBody, "reasoning.effort").String())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "reasoning.mode").Exists())
-	require.False(t, gjson.GetBytes(upstream.lastBody, "input.0.id").Exists())
-	require.Len(t, gjson.GetBytes(upstream.lastBody, "input").Array(), 1)
+	requireCodexDeveloperInstructions(t, upstream.lastBody, 0, defaultCodexSynthInstructions("gpt-5.6-sol"))
+	requireCodexDeveloperInstructions(t, upstream.lastBody, 1, "test")
+	require.Equal(t, "custom_tool_call", gjson.GetBytes(upstream.lastBody, "input.2.type").String())
+	require.False(t, gjson.GetBytes(upstream.lastBody, "input.2.id").Exists())
+	require.Len(t, gjson.GetBytes(upstream.lastBody, "input").Array(), 3)
 }
 
 // TestOpenAIGatewayService_APIKeyPassthrough_StripsInvalidReasoningItemIDs
