@@ -613,7 +613,7 @@ export default {
       today: 'Today',
       total: 'Last 30d',
       sortBy: 'Sort By',
-      sortCurrentPageOnly: 'Sorts current page only',
+      sortAllMatchingUsers: 'Sorts all matching users',
       noSubscription: 'No subscription',
       publicGroupCount: '+{count} public',
       exclusiveLabel: 'exclusive',
