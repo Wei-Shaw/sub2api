@@ -1550,3 +1550,88 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
     wrapper.unmount()
   })
 })
+
+describe('EditAccountModal temp-unschedulable rule scope', () => {
+  beforeEach(() => {
+    authIsSimpleMode.value = true
+    updateAccountMock.mockReset().mockImplementation(async (_id: number, payload: any) => payload)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+  })
+
+  async function addRule(wrapper: ReturnType<typeof mountModal>, errorCode: number, keywords: string) {
+    await wrapper.get('[data-testid="temp-unsched-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="temp-unsched-add-rule"]').trigger('click')
+    await wrapper.get('[data-testid="temp-unsched-error-code"]').setValue(String(errorCode))
+    await wrapper.get('[data-testid="temp-unsched-keywords"]').setValue(keywords)
+  }
+
+  async function submitRules(wrapper: ReturnType<typeof mountModal>) {
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    return updateAccountMock.mock.calls[0]?.[1]?.credentials?.temp_unschedulable_rules
+  }
+
+  it('saves a new 401 rule without scope when the scope radio is left untouched', async () => {
+    const wrapper = mountModal()
+    await addRule(wrapper, 401, 'invalid_api_key')
+    expect(wrapper.get('[data-testid="temp-unsched-scope-auto"]').attributes('aria-checked')).toBe('true')
+
+    const rules = await submitRules(wrapper)
+
+    expect(rules).toEqual([{ error_code: 401, keywords: ['invalid_api_key'], duration_minutes: 30, description: '' }])
+    expect(rules[0]).not.toHaveProperty('scope')
+  })
+
+  it('writes scope=model only when the admin explicitly picks model', async () => {
+    const wrapper = mountModal()
+    await addRule(wrapper, 503, 'overloaded')
+    await wrapper.get('[data-testid="temp-unsched-scope-model"]').trigger('click')
+
+    const rules = await submitRules(wrapper)
+
+    expect(rules).toEqual([{ error_code: 503, keywords: ['overloaded'], duration_minutes: 30, description: '', scope: 'model' }])
+  })
+
+  it('writes scope=account when the admin explicitly picks account', async () => {
+    const wrapper = mountModal()
+    await addRule(wrapper, 401, 'invalid_api_key')
+    await wrapper.get('[data-testid="temp-unsched-scope-account"]').trigger('click')
+
+    const rules = await submitRules(wrapper)
+
+    expect(rules).toEqual([{ error_code: 401, keywords: ['invalid_api_key'], duration_minutes: 30, description: '', scope: 'account' }])
+  })
+
+  it('round-trips stored rules unchanged when reopened and saved', async () => {
+    const storedRules = [
+      { error_code: 401, keywords: ['invalid_api_key'], duration_minutes: 10, description: 'legacy 401' },
+      { error_code: 503, keywords: ['overloaded'], duration_minutes: 2, description: 'legacy 503' },
+      { error_code: 503, keywords: ['server_is_overloaded'], duration_minutes: 1, description: 'explicit model', scope: 'model' },
+      { error_code: 403, keywords: ['forbidden'], duration_minutes: 5, description: 'explicit account', scope: 'account' }
+    ]
+    const account = buildAccount()
+    account.credentials = {
+      ...account.credentials,
+      temp_unschedulable_enabled: true,
+      temp_unschedulable_rules: storedRules.map((rule) => ({ ...rule }))
+    }
+    const wrapper = mountModal(account)
+
+    const checked = wrapper
+      .findAll('[role="radio"][aria-checked="true"]')
+      .map((radio) => radio.attributes('data-testid'))
+    expect(checked).toEqual([
+      'temp-unsched-scope-auto',
+      'temp-unsched-scope-auto',
+      'temp-unsched-scope-model',
+      'temp-unsched-scope-account'
+    ])
+
+    const rules = await submitRules(wrapper)
+
+    expect(rules).toEqual(storedRules)
+    expect(rules[0]).not.toHaveProperty('scope')
+    expect(rules[1]).not.toHaveProperty('scope')
+  })
+})
