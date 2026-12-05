@@ -506,6 +506,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	reqModel := ingressFields.Model
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
+	bridgeScope := responsesWSBridgeScopeFromContext(c)
+	if !bridgeScope.allowsRoute(c, apiKey) {
+		h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", responsesWSBridgePreviousCode, responsesWSBridgePlatformError, streamStarted, false)
+		return
+	}
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
@@ -892,6 +897,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
+		if !bridgeScope.acceptAccount(selection) {
+			h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", responsesWSBridgePreviousCode, responsesWSBridgePlatformError, streamStarted, false)
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// composite 账号池请求的组 effort 策略在账号选定后按账号平台补齐；
@@ -2913,6 +2922,10 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 // ResponsesWebSocket handles OpenAI Responses API WebSocket ingress endpoint
 // GET /openai/v1/responses (Upgrade: websocket)
 func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
+	h.responsesWebSocket(c, nil)
+}
+
+func (h *OpenAIGatewayHandler) responsesWebSocket(c *gin.Context, responsesPOST http.Handler) {
 	if !isOpenAIWSUpgradeRequest(c.Request) {
 		h.errorResponse(c, http.StatusUpgradeRequired, "invalid_request_error", "WebSocket upgrade required (Upgrade: websocket)")
 		return
@@ -3024,58 +3037,130 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
-	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
-	if reqModel == "" {
-		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
-		return
+	isComposite := apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite
+	var bridge *responsesWSHTTPBridge
+	var bridgeHistory *service.ResponsesWSBridgeHistory
+	if responsesPOST != nil && (isComposite || isResponsesWSHTTPBridgePlatform(effectiveAPIKeyPlatform(c, apiKey))) {
+		bridge = &responsesWSHTTPBridge{
+			dispatch:     responsesPOST,
+			request:      c.Request,
+			maxEventSize: service.ResponsesSSEMaxLineSize(h.cfg),
+			keyID:        apiKey.ID,
+			groupID:      apiKey.Group.ID,
+			responseIDs:  make(map[string]struct{}),
+			writeFrame: func(writeCtx context.Context, event []byte) error {
+				writeCtx, cancel := context.WithTimeout(writeCtx, service.ResolveOpenAIWSClientWriteTimeout(h.cfg))
+				defer cancel()
+				return wsConn.Write(writeCtx, coderws.MessageText, event)
+			},
+		}
+		defer bridge.close()
+		bridgeHistory = &bridge.capacity
 	}
-	// 分组级模型白名单：首帧校验客户端模型，不通过则关闭连接并标记运维原因。
-	// 必须在合成路由解析和上游模型映射之前执行。
-	// 与 HTTP 准入一致：帧内重复 model 键/大小写变体可能被上游按末值绑定，
-	// 全部候选值逐一校验，任一未命中即拒绝。
-	firstModelCandidates := requestmodel.FromBodyCandidates("", "application/json", firstMessage)
-	if blocked := blockedModelAllowlistCandidate(apiKey.Group, firstModelCandidates); blocked != "" {
-		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-		middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
-		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked))
-		return
-	}
-	// 帧内重复字段（model、service_tier、reasoning.effort 等，含大小写变体与
-	// 嵌套对象）会让计费/策略读到的首个值与上游实际绑定的值分叉；取值相同也不
-	// 放行，因为网关的 sjson 改写只动首个（GHSA-p3r4-jcm3-2hph）。与 HTTP 入口
-	// （RejectConflictingRequestFields）同一规则，对所有分组生效。放在白名单
-	// 之后，白名单的拒绝原因保持不变。
-	if field, conflict := requestmodel.ConflictingField("application/json", firstMessage); conflict {
-		middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
-		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
-		return
-	}
-	// Keep the client model in the frame for admission, response identity and usage.
-	// Apply the resolved upstream model through MapRequestModel on every turn.
-	wsRouteModel := reqModel
-	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
-		decision, resolveErr := h.compositeResolver.Resolve(c.Request.Context(), apiKey.Group.ID, reqModel, service.CompositeRouteEndpointResponses)
-		if resolveErr != nil {
-			reqLog.Error("openai.websocket_composite_route_failed", zap.Error(resolveErr))
-			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "Failed to resolve composite model route")
+	var reqModel, wsRouteModel, wsPlatform string
+	for {
+		reqModel = strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
+		if reqModel == "" && bridge != nil {
+			reqModel = bridge.lastHTTPModel
+		}
+		if reqModel == "" {
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
 			return
 		}
-		if decision.OAuthAmbiguous() {
+		// 分组级模型白名单：首帧校验客户端模型，不通过则关闭连接并标记运维原因。
+		// 必须在合成路由解析和上游模型映射之前执行。
+		// 与 HTTP 准入一致：帧内重复 model 键/大小写变体可能被上游按末值绑定，
+		// 全部候选值逐一校验，任一未命中即拒绝。
+		firstModelCandidates := requestmodel.FromBodyCandidates("", "application/json", firstMessage)
+		if blocked := blockedModelAllowlistCandidate(apiKey.Group, firstModelCandidates); blocked != "" {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, decision.AmbiguousMessage())
+			middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked))
 			return
 		}
-		if decision.Matched {
-			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
-			wsRouteModel = decision.UpstreamModel
+		// 帧内重复字段（model、service_tier、reasoning.effort 等，含大小写变体与
+		// 嵌套对象）会让计费/策略读到的首个值与上游实际绑定的值分叉；取值相同也不
+		// 放行，因为网关的 sjson 改写只动首个（GHSA-p3r4-jcm3-2hph）。与 HTTP 入口
+		// （RejectConflictingRequestFields）同一规则，对所有分组生效。放在白名单
+		// 之后，白名单的拒绝原因保持不变。
+		if field, conflict := requestmodel.ConflictingField("application/json", firstMessage); conflict {
+			middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
+			return
+		}
+
+		wsPlatform = effectiveAPIKeyPlatform(c, apiKey)
+		wsRouteModel = reqModel
+		var decision service.CompositeRouteDecision
+		if isComposite {
+			var resolveErr error
+			decision, resolveErr = h.compositeResolver.Resolve(ctx, apiKey.Group.ID, reqModel, service.CompositeRouteEndpointResponses)
+			if resolveErr != nil {
+				reqLog.Error("openai.websocket_composite_route_failed", zap.Error(resolveErr))
+				closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "Failed to resolve composite model route")
+				return
+			}
+			if decision.OAuthAmbiguous() {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, decision.AmbiguousMessage())
+				return
+			}
+			wsPlatform = decision.TargetPlatform
+		}
+
+		handled, bridgeErr := bridge.handle(ctx, firstMessage, reqModel, wsPlatform)
+		if bridgeErr != nil {
+			var closeErr *service.OpenAIWSClientCloseError
+			if errors.As(bridgeErr, &closeErr) {
+				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
+			}
+			return
+		}
+		if !handled {
+			if isComposite && !isResponsesWebSocketCompositePlatform(wsPlatform) {
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Responses WebSocket API only supports OpenAI-compatible models for composite groups")
+				return
+			}
+			if decision.Matched {
+				ctx = service.WithCompositeRouteDecision(ctx, decision)
+				c.Request = c.Request.WithContext(ctx)
+				wsRouteModel = decision.UpstreamModel
+			}
+			break
+		}
+
+		_, firstMessage, err = service.ReadOpenAIWSClientMessage(ctx, wsConn,
+			service.ResolveOpenAIWSIngressInterTurnIdleTimeout(h.cfg), coderws.StatusNormalClosure, "websocket idle timeout")
+		if err != nil {
+			return
+		}
+		firstTurnStartedAt = time.Now()
+		if !gjson.ValidBytes(firstMessage) {
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
+			return
 		}
 	}
-	ctx = c.Request.Context()
-	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
-		platform, ok := service.ResolvedTargetPlatformFromContext(ctx)
-		if !ok || !isResponsesWebSocketCompositePlatform(platform) {
-			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Responses WebSocket API only supports OpenAI-compatible models for composite groups")
-			return
+	var handleClientTurn func(context.Context, []byte) (bool, error)
+	if bridge != nil {
+		handleClientTurn = func(turnCtx context.Context, payload []byte) (bool, error) {
+			model := strings.TrimSpace(gjson.GetBytes(payload, "model").String())
+			if model == "" {
+				model = bridge.lastHTTPModel
+			}
+			platform := wsPlatform
+			if isComposite && model != "" && model != reqModel && gjson.ValidBytes(payload) {
+				if _, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
+					// The native ingress already rejects conflicting fields.
+					return false, nil
+				}
+				decision, err := h.compositeResolver.Resolve(turnCtx, apiKey.Group.ID, model, service.CompositeRouteEndpointResponses)
+				if err != nil {
+					return true, bridge.writeFrame(turnCtx, responsesWSBridgeError(http.StatusInternalServerError, "server_error", "",
+						"Failed to resolve composite model route"))
+				}
+				platform = decision.TargetPlatform
+			}
+			return bridge.handle(turnCtx, payload, model, platform)
 		}
 	}
 	previousResponseID := strings.TrimSpace(gjson.GetBytes(firstMessage, "previous_response_id").String())
@@ -3509,6 +3594,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			BridgeHistory:               bridgeHistory,
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
 			InitialTurnStartedAt:        firstTurnStartedAt,
@@ -3563,6 +3649,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				return nil
 			},
+			HandleClientTurn: handleClientTurn,
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
 				model := strings.TrimSpace(originalModel)
 				if model == "" {
