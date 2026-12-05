@@ -656,7 +656,7 @@
             v-model="ollamaMonthlyCreditUsdInput"
             type="number"
             min="0"
-            step="1"
+            step="any"
             class="input"
             :placeholder="t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsdPlaceholder')"
             data-testid="ollama-monthly-credit-usd"
@@ -4631,7 +4631,8 @@ const submitsViaGenericApiKeyPath = computed(
 const supportsCreateSchedulingThresholdOverride = computed(
   () =>
     (SCHEDULING_THRESHOLD_PLATFORMS as readonly string[]).includes(form.platform) &&
-    submitsViaGenericApiKeyPath.value
+    submitsViaGenericApiKeyPath.value &&
+    !(form.platform === 'ollama_cloud' && ollamaAccountMode.value === 'ollama_credits')
 )
 const genericAccountModes = computed(() => providerAccountModes(form.platform))
 // 按模型分流的供应商（OpenCode 等）：adaptive 账号携带 protocol_rules。
@@ -4751,6 +4752,8 @@ function selectOllamaCloudPlatform() {
   ollamaAccountMode.value = 'ollama_legacy'
   apiKeyBaseUrl.value = defaultCNBaseUrl('ollama_cloud', ollamaAccountMode.value, 'adaptive')
   resetAdaptiveBaseUrls('ollama_cloud', ollamaAccountMode.value)
+  modelRestrictionMode.value = 'whitelist'
+  allowedModels.value = [...getModelsByPlatform('ollama_cloud')]
 }
 function selectGenericMultiProtocolPlatform(platform: string) {
   form.platform = platform
@@ -5398,6 +5401,12 @@ watch(
       // Grok 等平台会把模式切到映射；TypeSafe 只用白名单写入 jev-latest。
       modelRestrictionMode.value = 'whitelist'
       allowedModels.value = ['jev-latest']
+    }
+    if (newPlatform === 'ollama_cloud') {
+      // Ollama Cloud 后端保存期门禁拒绝空映射且无白名单的账号（防静默零计费），
+      // 默认预填平台已定价模型白名单，使默认建号路径直接满足保存期门禁。
+      modelRestrictionMode.value = 'whitelist'
+      allowedModels.value = [...getModelsByPlatform('ollama_cloud')]
     }
     // Antigravity: 默认使用映射模式并填充默认映射
     if (newPlatform === 'antigravity') {

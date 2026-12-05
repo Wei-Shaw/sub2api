@@ -104,7 +104,10 @@ const isCredits = computed(() => state.value?.mode === 'ollama_credits')
 const balanceNumber = computed<number | null>(() => {
   const raw = snapshot.value?.data?.balance
   if (!raw) return null
-  const parsed = Number.parseFloat(raw.replace(/[^0-9.]/g, ''))
+  const cleaned = raw.replace(/[^0-9.-]/g, '')
+  const match = cleaned.match(/^-?\d+(?:\.\d+)?/)
+  if (!match) return null
+  const parsed = Number.parseFloat(match[0])
   return Number.isFinite(parsed) ? parsed : null
 })
 

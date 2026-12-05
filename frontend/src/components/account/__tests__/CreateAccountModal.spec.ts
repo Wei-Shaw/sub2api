@@ -1249,6 +1249,9 @@ describe('CreateAccountModal Ollama Cloud protocol and quota mode', () => {
       }
     })
     expect('monthly_credit_usd' in credentials).toBe(false)
+    // 默认预填平台已定价模型白名单，对齐后端 validateOllamaCloudAccountModelPricingGate 门禁
+    expect(credentials?.model_mapping).toBeDefined()
+    expect(Object.keys(credentials?.model_mapping as Record<string, string>).length).toBeGreaterThan(0)
   })
 
   it('prefills the locked anthropic protocol endpoint without the /v1 suffix', async () => {
