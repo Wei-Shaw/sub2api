@@ -129,7 +129,7 @@ func (s *AntigravityOAuthService) ExchangeCode(ctx context.Context, input *Antig
 	s.sessionStore.Delete(input.SessionID)
 
 	// 计算过期时间（减去 5 分钟安全窗口）
-	expiresAt := time.Now().Unix() + tokenResp.ExpiresIn - 300
+	expiresAt := time.Now().Unix() + tokenResp.ExpiresIn - int64(antigravityOAuthExpirySkew/time.Second)
 
 	result := &AntigravityTokenInfo{
 		AccessToken:  tokenResp.AccessToken,
@@ -166,6 +166,8 @@ func (s *AntigravityOAuthService) ExchangeCode(ctx context.Context, input *Antig
 	return result, nil
 }
 
+const antigravityOAuthExpirySkew = 5 * time.Minute
+
 // RefreshToken 刷新 token
 func (s *AntigravityOAuthService) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*AntigravityTokenInfo, error) {
 	var lastErr error
@@ -186,7 +188,7 @@ func (s *AntigravityOAuthService) RefreshToken(ctx context.Context, refreshToken
 		tokenResp, err := client.RefreshToken(ctx, refreshToken)
 		if err == nil {
 			now := time.Now()
-			expiresAt := now.Unix() + tokenResp.ExpiresIn - 300
+			expiresAt := now.Unix() + tokenResp.ExpiresIn - int64(antigravityOAuthExpirySkew/time.Second)
 			fmt.Printf("[AntigravityOAuth] Token refreshed: expires_in=%d, expires_at=%d (%s)\n",
 				tokenResp.ExpiresIn, expiresAt, time.Unix(expiresAt, 0).Format("2006-01-02 15:04:05"))
 			return &AntigravityTokenInfo{

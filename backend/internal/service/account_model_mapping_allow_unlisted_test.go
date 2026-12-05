@@ -62,6 +62,25 @@ func TestAccountModelMappingAllowUnlistedKeepsPlatformFallbackRules(t *testing.T
 	require.False(t, account.IsModelSupported("glm-5.3"), "未命中映射时仍按 OpenAI OAuth 的无映射规则排除外家模型")
 }
 
+func TestAccountModelMappingAllowUnlistedKeepsExplicitPlatformFilters(t *testing.T) {
+	for _, platform := range []string{PlatformOllamaCloud, PlatformOpenAI} {
+		t.Run(platform, func(t *testing.T) {
+			account := Account{ID: 1, Platform: platform, Type: AccountTypeAPIKey, Credentials: map[string]any{
+				"model_mapping":                        map[string]any{"public-alias": "outbound"},
+				ModelMappingAllowUnlistedCredentialKey: true,
+			}}
+			if platform == PlatformOpenAI {
+				account.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true}
+			}
+			require.True(t, account.IsModelSupported("public-alias"))
+			require.False(t, account.IsModelSupported("outbound"))
+			repo := &modelsListAccountRepoStub{all: []Account{account}}
+			svc := &GatewayService{accountRepo: repo}
+			require.Equal(t, []string{"public-alias"}, svc.GetAvailableModels(context.Background(), nil, platform))
+		})
+	}
+}
+
 func TestGetAvailableModels_AllowUnlistedMappingIncludesPlatformDefaults(t *testing.T) {
 	repo := &modelsListAccountRepoStub{all: []Account{{
 		ID:       1,
