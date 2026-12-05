@@ -367,14 +367,21 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if attemptChannelMapping.Mapped {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, attemptChannelMapping.MappedModel)
 		}
-		// 账号池按选中账号应用分组推理强度策略（与 OpenAI handler 同语义，仅 openai 账号）。
+		// 账号池按选中账号应用分组推理强度策略（与单目标同语义，覆盖 openai / anthropic 账号）。
 		if isPoolRequest {
 			cappedBody, changed, policyErr := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody)
 			if policyErr != nil {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
-				respondOpenAIReasoningEffortPolicyError(c, policyErr, h.chatCompletionsErrorResponse)
+				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
+					if streamStarted {
+						h.handleStreamingAwareError(cc, status, code, message, true)
+						return
+					}
+					h.chatCompletionsErrorResponse(cc, status, code, message)
+				}
+				respondOpenAIReasoningEffortPolicyError(c, policyErr, streamAwareWrite)
 				return
 			}
 			if changed {

@@ -130,6 +130,13 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite &&
+		service.IsExplicitImageGenerationIntentValidated("/v1/responses", reqModel, body) &&
+		!service.GroupAllowsImageGeneration(apiKey.Group) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
+		return
+	}
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.responsesSecurityAuditError(c, decision)
@@ -280,8 +287,13 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			poolDenials.deny(account.Platform)
 			fs.FailedAccountIDs[account.ID] = struct{}{}
 			if _, ok := compositePoolSelectionRetryContext(requestCtx, poolDenials); !ok {
-				h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-					"Model is only available on Gemini accounts in this group, which do not support /v1/responses")
+				if streamStarted {
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+						"Model is only available on Gemini accounts in this group, which do not support /v1/responses", true)
+				} else {
+					h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
+						"Model is only available on Gemini accounts in this group, which do not support /v1/responses")
+				}
 				return
 			}
 			continue
@@ -382,14 +394,21 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if attemptChannelMapping.Mapped {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, attemptChannelMapping.MappedModel)
 		}
-		// 账号池按选中账号应用分组推理强度策略（与 OpenAI handler 同语义，仅 openai 账号）。
+		// 账号池按选中账号应用分组推理强度策略（与单目标同语义，覆盖 openai / anthropic 账号）。
 		if isPoolRequest {
 			cappedBody, changed, policyErr := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody)
 			if policyErr != nil {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
-				respondOpenAIReasoningEffortPolicyError(c, policyErr, h.responsesErrorResponse)
+				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
+					if streamStarted {
+						h.handleStreamingAwareError(cc, status, code, message, true)
+						return
+					}
+					h.responsesErrorResponse(cc, status, code, message)
+				}
+				respondOpenAIReasoningEffortPolicyError(c, policyErr, streamAwareWrite)
 				return
 			}
 			if changed {

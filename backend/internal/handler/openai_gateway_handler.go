@@ -852,8 +852,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					"the account that owns previous_response_id is temporarily unavailable; retry later", streamStarted)
 				return
 			}
-			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error",
-				"previous_response_id belongs to a response owned by a different account; continue on the account that owns this response state or start a new response")
+			h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+				"previous_response_id belongs to a response owned by a different account; continue on the account that owns this response state or start a new response", streamStarted)
 			return
 		}
 		// 仅实际 openai 平台账号要求 API-key 才支持 HTTP continuation；
@@ -895,7 +895,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		poolPolicyBody := forwardBody
 		if cappedBody, changed, err := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody); err != nil {
 			releaseCompositePoolSelection(selection)
-			respondOpenAIReasoningEffortPolicyError(c, err, h.errorResponse)
+			respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+				h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+			})
 			return
 		} else if changed {
 			poolPolicyBody = cappedBody

@@ -124,3 +124,52 @@ func TestCompositeCrossFamilyPoolMessagesAppliesReasoningEffortCapToAnthropic(t 
 	require.Len(t, calls, 1)
 	require.Equal(t, "medium", gjson.GetBytes(calls[0].Body, "output_config.effort").String(), "upstream body=%s", calls[0].Body)
 }
+
+// 跨族池在 /v1/responses 与 /v1/chat/completions 选中 anthropic 账号时，同样须补齐
+// 分组推理强度策略（含 deny 拦截）。
+func TestCompositeCrossFamilyPoolTextEndpointsApplyReasoningEffortPolicyToAnthropic(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+	}{
+		{
+			name: "responses",
+			path: "/v1/responses",
+			body: `{"model":"my-model","stream":false,"input":"hello","reasoning":{"effort":"high"}}`,
+		},
+		{
+			name: "chat_completions",
+			path: "/v1/chat/completions",
+			body: `{"model":"my-model","stream":false,"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"high"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCompositePoolMessagesHarness(t, []*service.Account{poolAnthropicAccount(44203, 41011, 0)})
+			h.group.MaxReasoningEffort = "low"
+			h.group.MaxReasoningEffortOverLimit = "deny"
+
+			c, rec := h.newRequest(t, tc.path, tc.body, service.PlatformAnthropic, service.PlatformOpenAI)
+			if tc.path == "/v1/responses" {
+				h.handler.Responses(c)
+			} else {
+				h.handler.ChatCompletions(c)
+			}
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			require.Empty(t, h.gwUpstream.snapshot())
+		})
+	}
+}
+
+// 跨族池 /v1/responses 在分组禁用生图时，须拦截显式生图工具请求，不得经委派绕过。
+func TestCompositeCrossFamilyPoolResponsesEnforcesGroupImageGenerationGate(t *testing.T) {
+	h := newCompositePoolMessagesHarness(t, []*service.Account{poolOpenAIAccount(44204, 41011, 0)})
+	h.group.AllowImageGeneration = false
+
+	c, rec := h.newRequest(t, "/v1/responses",
+		`{"model":"my-model","stream":false,"input":"draw a cat","tools":[{"type":"image_generation"}]}`,
+		service.PlatformAnthropic, service.PlatformOpenAI)
+	h.handler.Responses(c)
+
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), service.ImageGenerationPermissionMessage())
+	require.Empty(t, h.openAIUpstream.snapshot())
+}

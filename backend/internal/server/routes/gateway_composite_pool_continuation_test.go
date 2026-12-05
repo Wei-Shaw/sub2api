@@ -94,3 +94,39 @@ func TestCompositePoolContinuationWithoutOpenAICompatibleCandidateRejected(t *te
 	require.Contains(t, w.Body.String(), "previous_response_id")
 	require.Empty(t, upstream.capturedSnapshot())
 }
+
+// 跨族账号池访问 /v1/responses/compact：候选池收窄到 OpenAI 兼容族交由 OpenAI handler
+// 处理，优先级更高的 Anthropic 账号不会收到 compact 请求；无兼容族候选时入口明确拒绝。
+func TestCompositeCrossFamilyPoolCompactNarrowsToOpenAICompatible(t *testing.T) {
+	upstream := &captureUpstream{}
+	openai := newPoolPolicyAccountWithMapping(4331, service.PlatformOpenAI, 5, map[string]any{"compact-model": "gpt-5.4"})
+	anthropic := newPoolPolicyAccountWithMapping(4332, service.PlatformAnthropic, 0, map[string]any{"compact-model": "claude-sonnet-4-5"})
+	router, _ := newCompositePoolPolicyTestRouter(t, poolPolicyRouterInput{
+		group:    newPoolPolicyGroup(nil),
+		accounts: []service.Account{openai, anthropic},
+		upstream: upstream,
+	})
+
+	w := postPoolPolicyRequest(t, router, "/v1/responses/compact",
+		`{"model":"compact-model","input":"compact this"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	captured := upstream.capturedSnapshot()
+	require.Len(t, captured, 1)
+	require.Equal(t, "openai-pool-fake.test", captured[0].host)
+	require.True(t, strings.HasSuffix(captured[0].path, "/responses/compact"), "path=%q", captured[0].path)
+
+	upstreamNone := &captureUpstream{}
+	routerNone, _ := newCompositePoolPolicyTestRouter(t, poolPolicyRouterInput{
+		group: newPoolPolicyGroup(nil),
+		accounts: []service.Account{
+			newPoolPolicyAccountWithMapping(4333, service.PlatformAnthropic, 0, map[string]any{"np-compact": "claude-sonnet-4-5"}),
+			newPoolPolicyAccountWithMapping(4334, service.PlatformGemini, 1, map[string]any{"np-compact": "gemini-3.1-pro"}),
+		},
+		upstream: upstreamNone,
+	})
+	wNone := postPoolPolicyRequest(t, routerNone, "/v1/responses/compact",
+		`{"model":"np-compact","input":"compact this"}`)
+	require.Equal(t, http.StatusBadRequest, wNone.Code, wNone.Body.String())
+	require.Contains(t, wNone.Body.String(), "/responses/compact")
+	require.Empty(t, upstreamNone.capturedSnapshot())
+}

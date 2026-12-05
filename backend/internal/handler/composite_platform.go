@@ -314,8 +314,12 @@ func applyCompositePoolReasoningEffortPolicyForSelectedAccount(c *gin.Context, a
 	if _, isPool := compositeAccountPoolCandidates(c); !isPool {
 		return body, false, nil
 	}
-	if account.Platform != service.PlatformOpenAI {
+	if account.Platform != service.PlatformOpenAI && account.Platform != service.PlatformAnthropic {
 		return body, false, nil
 	}
-	return service.ApplyOpenAIReasoningEffortPolicy(body, apiKey.Group.MaxReasoningEffort, apiKey.Group.ReasoningEffortMappings, apiKey.Group.MaxReasoningEffortOverLimit)
+	maxEffort, mappings := apiKey.Group.MaxReasoningEffort, apiKey.Group.ReasoningEffortMappings
+	if account.Platform == service.PlatformAnthropic {
+		maxEffort, mappings = anthropicCompatibleReasoningEffortPolicy(maxEffort, mappings)
+	}
+	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, apiKey.Group.MaxReasoningEffortOverLimit)
 }

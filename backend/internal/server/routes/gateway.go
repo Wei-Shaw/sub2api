@@ -711,6 +711,14 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to continue previous_response_id; resend the full conversation without previous_response_id", model))
 					return
 				}
+			} else if isCompositePoolResponsesCompact(c, decision) {
+				// /responses/compact 仅由 OpenAI 网关链支持（含 compact 归一化、渠道限制与心跳）：
+				// 跨族候选池收窄到 OpenAI 兼容族，避免落入通用网关按普通 Responses 误转协议。
+				decision.CandidatePlatforms = openAICompatibleCandidatePlatforms(decision.CandidatePlatforms)
+				if len(decision.CandidatePlatforms) == 0 {
+					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to support /responses/compact", model))
+					return
+				}
 			}
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 			if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
@@ -794,6 +802,17 @@ func isCompositePoolResponsesContinuation(c *gin.Context, decision service.Compo
 		return false
 	}
 	return strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != ""
+}
+
+func isCompositePoolResponsesCompact(c *gin.Context, decision service.CompositeRouteDecision) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return false
+	}
+	if strings.TrimSpace(decision.TargetPlatform) != "" || len(decision.CandidatePlatforms) == 0 {
+		return false
+	}
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	return strings.HasSuffix(path, "/responses/compact")
 }
 
 // openAICompatibleCandidatePlatforms 返回候选平台中经 OpenAI 网关转发的平台（保持顺序）。

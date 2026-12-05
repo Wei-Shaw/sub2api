@@ -165,6 +165,7 @@ func (c *stickyMemoryGatewayCache) GetReasoningContent(context.Context, string) 
 type poolPolicyCapturedRequest struct {
 	accountID int64
 	host      string
+	path      string
 	body      []byte
 }
 
@@ -187,6 +188,7 @@ func (u *captureUpstream) capture(req *http.Request, accountID int64) []byte {
 	u.captured = append(u.captured, poolPolicyCapturedRequest{
 		accountID: accountID,
 		host:      req.URL.Hostname(),
+		path:      req.URL.Path,
 		body:      body,
 	})
 	u.mu.Unlock()
@@ -209,6 +211,9 @@ func (u *captureUpstream) respondFor(req *http.Request) *http.Response {
 			},
 			Body: io.NopCloser(strings.NewReader(`{"error":{"message":"rate limited"}}`)),
 		}
+	}
+	if strings.HasSuffix(req.URL.Path, "/responses/compact") {
+		return compositeDispatchResponse("application/json", `{"id":"resp_compact","object":"response.compaction","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
 	}
 	if strings.Contains(req.URL.Path, "/responses") {
 		sse := "event: response.completed\n" +

@@ -252,7 +252,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		poolPolicyBody := body
 		if cappedBody, changed, err := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, body); err != nil {
 			releaseCompositePoolSelection(selection)
-			respondOpenAIReasoningEffortPolicyError(c, err, h.errorResponse)
+			respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+				h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+			})
 			return
 		} else if changed {
 			poolPolicyBody = cappedBody
