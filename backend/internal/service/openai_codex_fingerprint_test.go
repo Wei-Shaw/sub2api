@@ -54,6 +54,32 @@ func TestDeriveStableUUIDv4_ValidFormat(t *testing.T) {
 	assert.Equal(t, uuid.RFC4122, parsed.Variant(), "应为 RFC4122 变体")
 }
 
+func TestDeriveStableUUIDv7_MatchesCodexOutboundVersion(t *testing.T) {
+	first := deriveStableUUIDv7("session-seed")
+	second := deriveStableUUIDv7("session-seed")
+	other := deriveStableUUIDv7("thread-seed")
+	assert.Equal(t, first, second)
+	assert.NotEqual(t, first, other)
+
+	parsed, err := uuid.Parse(first)
+	require.NoError(t, err)
+	assert.Equal(t, uuid.Version(7), parsed.Version())
+	assert.Equal(t, uuid.RFC4122, parsed.Variant())
+	assert.NotEqual(t, deriveStableUUIDv4("session-seed"), first)
+}
+
+func TestConvergedCodexSessionAndThreadUseUUIDV7(t *testing.T) {
+	sessionID := resolveConvergedSessionID(testCodexFingerprintSeed)
+	threadID := resolveConvergedThreadID(testCodexFingerprintSeed, "client-session")
+	for _, value := range []string{sessionID, threadID} {
+		parsed, err := uuid.Parse(value)
+		require.NoError(t, err, value)
+		assert.Equal(t, uuid.Version(7), parsed.Version(), value)
+		assert.Equal(t, uuid.RFC4122, parsed.Variant(), value)
+	}
+	assert.NotEqual(t, sessionID, threadID)
+}
+
 // --- GetCodexFingerprintMode ---
 
 func TestGetCodexFingerprintMode(t *testing.T) {
