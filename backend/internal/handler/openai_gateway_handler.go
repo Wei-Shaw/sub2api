@@ -4094,6 +4094,12 @@ func (h *OpenAIGatewayHandler) handleForwardRequestBodyMemoryOverload(c *gin.Con
 		streamStarted = true
 	}
 	streamStarted = streamStarted || c.Writer.Written()
+	if errors.Is(err, pkghttputil.ErrRequestBodyExceedsMemoryBudget) {
+		h.handleStreamingAwareErrorWithCode(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large",
+			"Request body is too large for this server to buffer", streamStarted, false)
+		c.Abort()
+		return true
+	}
 	if !c.Writer.Written() {
 		c.Header("Retry-After", "1")
 	}

@@ -57,3 +57,16 @@ func TestOpenAIForwardRequestBodyMemoryOverloadLeavesOtherErrorsUntouched(t *tes
 		require.Empty(t, recorder.Header().Get("Retry-After"))
 	}
 }
+
+func TestOpenAIForwardRequestBodyExceedingWholeBudgetReturns413(t *testing.T) {
+	c, recorder := newGinContextForEndpoint(t, EndpointResponses)
+	h := &OpenAIGatewayHandler{}
+	err := fmt.Errorf("materialize rewritten body: %w", pkghttputil.ErrRequestBodyExceedsMemoryBudget)
+
+	require.True(t, h.handleForwardRequestBodyMemoryOverload(c, err, false))
+	require.True(t, c.IsAborted())
+	require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code)
+	require.Empty(t, recorder.Result().Header.Get("Retry-After"))
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(recorder.Body.Bytes(), "error.type").String())
+	require.Equal(t, "request_too_large", gjson.GetBytes(recorder.Body.Bytes(), "error.code").String())
+}
