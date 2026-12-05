@@ -199,6 +199,7 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	if !ok || apiKey == "" {
 		return service.ErrOllamaCloudUsageAccountInvalid
 	}
+	var syncedMemberIDs []int64
 	apply := func(txCtx context.Context, client *dbent.Client) error {
 		matchesProxy, err := lockAndMatchProbeProxyIdentity(txCtx, client, account)
 		if err != nil {
@@ -274,6 +275,7 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 		if affected != int64(len(members)) {
 			return service.ErrOllamaCloudUsageIdentityChanged
 		}
+		syncedMemberIDs = memberIDs
 		return nil
 	}
 	if dbent.TxFromContext(ctx) != nil {
@@ -281,7 +283,11 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	}
 	tx, err := r.client.Tx(ctx)
 	if errors.Is(err, dbent.ErrTxStarted) {
-		return apply(ctx, r.client)
+		if err := apply(ctx, r.client); err != nil {
+			return err
+		}
+		r.syncSchedulerAccountSnapshots(ctx, syncedMemberIDs)
+		return nil
 	}
 	if err != nil {
 		return err
@@ -291,7 +297,11 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	if err := apply(txCtx, tx.Client()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.syncSchedulerAccountSnapshots(ctx, syncedMemberIDs)
+	return nil
 }
 
 func lockOllamaCloudUsageGroup(

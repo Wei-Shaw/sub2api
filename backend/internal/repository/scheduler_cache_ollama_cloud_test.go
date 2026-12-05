@@ -5,6 +5,7 @@ package repository
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -36,4 +37,72 @@ func TestFilterSchedulerExtra_KeepsOllamaCloudAllowedModels(t *testing.T) {
 	account := service.Account{ID: 1, Platform: service.PlatformOllamaCloud, Extra: decoded}
 	require.True(t, account.IsModelSupported("gpt-oss:120b"))
 	require.False(t, account.IsModelSupported("totally-unpriced-model"))
+}
+
+// ollama_cloud 调度阈值停调（EvaluateAccountSchedulingThreshold）与多协议池资格
+// 均在快照投影账号上执行：必须保留 ollama_cloud_usage_snapshot、account_mode、
+// api_protocol 与 api_base_urls。
+func TestSchedulerMetadataAccount_KeepsOllamaCloudThresholdAndProtocolProjection(t *testing.T) {
+	now := time.Date(2026, time.October, 10, 12, 0, 0, 0, time.UTC)
+	fiveHourReset := now.Add(2 * time.Hour)
+	snapshot := map[string]any{
+		"status": service.OllamaCloudUsageStatusOK,
+		"data": map[string]any{
+			"five_hour": map[string]any{
+				"used_percent": 95.0,
+				"reset_at":     fiveHourReset.Format(time.RFC3339),
+			},
+		},
+	}
+
+	legacyAccount := service.Account{
+		ID:          11,
+		Platform:    service.PlatformOllamaCloud,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"api_key":      "sk-ollama",
+			"base_url":     "https://ollama.com/v1",
+			"account_mode": service.AccountModeOllamaLegacy,
+			"api_protocol": service.APIProtocolAdaptive,
+			"api_base_urls": map[string]any{
+				"chat_completions": "https://ollama.com/v1",
+				"anthropic":        "https://ollama.com",
+				"responses":        "https://ollama.com/v1",
+			},
+			"account_scheduling_threshold": 80,
+		},
+		Extra: map[string]any{
+			service.OllamaCloudAllowedModelsExtraKey: []string{"qwen3.5:397b"},
+			service.OllamaCloudUsageSnapshotExtraKey: snapshot,
+		},
+	}
+
+	_, metaPayload, err := marshalSchedulerCacheAccount(legacyAccount)
+	require.NoError(t, err)
+	var projected service.Account
+	require.NoError(t, json.Unmarshal(metaPayload, &projected))
+
+	require.Equal(t, service.AccountModeOllamaLegacy, projected.GetOllamaCloudAccountMode())
+	require.Equal(t, service.APIProtocolAdaptive, projected.GetAPIProtocol())
+	require.Equal(t, "https://ollama.com", projected.GetAnthropicProtocolBaseURL())
+	decision := service.EvaluateAccountSchedulingThreshold(&projected, nil, now)
+	require.True(t, decision.ShouldPause, "快照投影账号达到 5h 阈值时必须停调")
+
+	// credits 账号在投影后必须保持 ollama_credits 模式，不得退回 legacy 被窗口停调。
+	creditsAccount := legacyAccount
+	creditsAccount.ID = 12
+	creditsAccount.Credentials = map[string]any{
+		"api_key":                      "sk-ollama",
+		"base_url":                     "https://ollama.com/v1",
+		"account_mode":                 service.AccountModeOllamaCredits,
+		"account_scheduling_threshold": 80,
+	}
+	_, creditsMeta, err := marshalSchedulerCacheAccount(creditsAccount)
+	require.NoError(t, err)
+	var projectedCredits service.Account
+	require.NoError(t, json.Unmarshal(creditsMeta, &projectedCredits))
+	require.Equal(t, service.AccountModeOllamaCredits, projectedCredits.GetOllamaCloudAccountMode())
+	require.False(t, service.EvaluateAccountSchedulingThreshold(&projectedCredits, nil, now).ShouldPause)
 }
