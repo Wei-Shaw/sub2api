@@ -37,7 +37,13 @@ func CompositeAccountClaimStrength(account *Account, model string) CompositeClai
 	}
 
 	mapping := account.GetModelMapping()
-	if account.Platform == PlatformAntigravity {
+	if account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled() {
+		// 未开启按模型筛选的 OpenAI 透传账号忽略残留旧 model_mapping（#4936）：
+		// 按空 mapping 进入下方受控 native 规则——对 OpenAI 原生模型（IsModelSupported 通过）
+		// 给强声明，避免同组存在空映射号时被 account_model_not_owned 误踢；对非原生模型或
+		// 自定义别名不声明（CompositeClaimNone），不冒领其它平台或未知别名。
+		mapping = nil
+	} else if account.Platform == PlatformAntigravity {
 		// antigravity 只有管理员在账号上显式配置的映射构成 composite 声明。平台默认映射
 		// （Claude / Gemini 模型）属于混合调度语义：开启混合调度时由 detector 判出的
 		// anthropic / gemini 单目标经混合调度展开服务这些模型（配额、渠道定价与分组模型

@@ -404,6 +404,47 @@ func TestGenericCompositePool_SkipsQuotaAutoPausedOpenAIAccount(t *testing.T) {
 	selected, err = build(95).SelectAccountForModelWithExclusions(ctx, &groupID, "", model, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 44602, selected.ID, "达到自动暂停阈值的 openai 账号不得被池选中")
+
+	// SelectAccountWithLoadAwareness 在内部经 resolvePlatform 解析出候选池时（入参 ctx
+	// 尚未携带 CompositeCandidatePlatforms），同样须注入全局默认配额暂停阈值。
+	loadCfg := &config.Config{}
+	loadCfg.Gateway.Scheduling.LoadBatchEnabled = true
+	openaiGlobalPaused := genericPoolTestAccount(44603, PlatformOpenAI, groupID, 0,
+		map[string]any{"model_mapping": map[string]any{"my-model": "gpt-5.4"}},
+		map[string]any{"codex_5h_used_percent": 95.0})
+	anthropicBackup := genericPoolTestAccount(44604, PlatformAnthropic, groupID, 5,
+		map[string]any{"model_mapping": map[string]any{"my-model": "claude-sonnet-4-5"}}, nil)
+	svcLoadAware, _ := newGenericPoolTestService([]Account{openaiGlobalPaused, anthropicBackup}, group, &compositePoolTestCache{}, loadCfg)
+	svcLoadAware.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{})
+	svcLoadAware.compositeResolver = NewCompositeRouteResolver(nil)
+	svcLoadAware.compositeResolver.SetModelOwnershipResolver(func(_ context.Context, _ int64, _ string) (CompositeModelOwnership, error) {
+		return CompositeModelOwnership{
+			Matched:               true,
+			CandidatePlatforms:    []string{PlatformAnthropic, PlatformOpenAI},
+			RequiredClaimStrength: CompositeClaimExplicit,
+		}, nil
+	})
+	settingSvc := &SettingService{}
+	settingSvc.openAIQuotaAutoPauseSettingsCache.Store(&cachedOpenAIQuotaAutoPauseSettings{
+		settings:  OpsOpenAIAccountQuotaAutoPauseSettings{DefaultThreshold5h: 0.90},
+		expiresAt: time.Now().Add(time.Hour).UnixNano(),
+	})
+	svcLoadAware.settingService = settingSvc
+	res, err := svcLoadAware.SelectAccountWithLoadAwareness(context.Background(), &groupID, "", model, nil, "", 0)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.EqualValues(t, 44604, res.Account.ID, "内部解析候选池时全局 5h 配额暂停阈值同样生效")
+
+	// generic 池模型能力门保留平台特定约束（如 Antigravity thinking 后缀与 OpenAI 退役模型）。
+	poolCtx := genericPoolTestContext([]string{PlatformAntigravity, PlatformOpenAI})
+	agNoThinking := genericPoolTestAccount(44605, PlatformAntigravity, groupID, 0,
+		map[string]any{"model_mapping": map[string]any{"claude-sonnet-4-5": "claude-sonnet-4-5"}}, nil)
+	thinkingCtx := WithThinkingEnabled(poolCtx, true, false)
+	require.False(t, svcLoadAware.gatewaySchedulingModelSupported(thinkingCtx, &agNoThinking, "claude-sonnet-4-5"))
+	oauthRetired := genericPoolTestAccount(44606, PlatformOpenAI, groupID, 0,
+		map[string]any{"model_mapping": map[string]any{"my-model": "gpt-5.5"}}, nil)
+	oauthRetired.Type = AccountTypeOAuth
+	require.False(t, svcLoadAware.gatewaySchedulingModelSupported(poolCtx, &oauthRetired, "my-model"))
 }
 
 // ---- e2. 显式 resolved 平台 pin 优先于池（单平台旧行为保持） ----

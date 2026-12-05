@@ -129,7 +129,6 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	}
 	ctx = s.withGroupContext(ctx, group)
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
-	ctx = s.withCompositePoolQuotaAutoPauseContext(ctx)
 
 	// Claude Code 限制可能已将 groupID 解析为 fallback group，
 	// 渠道限制预检查必须使用解析后的分组。
@@ -227,6 +226,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	if err != nil {
 		return nil, err
 	}
+	ctx = s.withCompositePoolQuotaAutoPauseContext(ctx)
 	preferOAuth := platform == PlatformGemini
 	if s.debugModelRoutingEnabled() && requestedModel != "" && modelRoutingAppliesToTargetPlatform(platform) {
 		logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] load-aware enabled: group_id=%v model=%s session=%s platform=%s", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), platform)
@@ -1166,7 +1166,7 @@ func (s *GatewayService) listSchedulableAccountsForCompositePool(ctx context.Con
 				continue
 			}
 			// 与 sticky / 负载感知路径同一池成员门；legacy 选号循环不逐账号复检池成员资格，在取号时统一过滤。
-			if !genericCompositePoolAllowsAccount(ctx, &bucket[i]) {
+			if !s.gatewayCompositePoolAllowsAccount(ctx, &bucket[i]) {
 				continue
 			}
 			seen[bucket[i].ID] = struct{}{}
@@ -1252,23 +1252,48 @@ func (s *GatewayService) isAccountAllowedForPlatform(account *Account, platform 
 // 账号平台门：composite account_pool 激活时改用候选池成员校验（池 immutable，
 // 防止 sticky 命中池外账号导致池塌缩），单平台请求保持
 // isAccountAllowedForPlatform 原语义（含混合调度展开）。
+func (s *GatewayService) gatewayParentAccountLookup(ctx context.Context) func(int64) *Account {
+	return func(id int64) *Account {
+		if s == nil {
+			return nil
+		}
+		if s.schedulerSnapshot != nil {
+			if a, err := s.schedulerSnapshot.GetAccount(ctx, id); err == nil && a != nil {
+				return a
+			}
+		}
+		if s.accountRepo == nil {
+			return nil
+		}
+		a, _ := s.accountRepo.GetByID(ctx, id)
+		return a
+	}
+}
+
+func (s *GatewayService) gatewayCompositePoolAllowsAccount(ctx context.Context, account *Account) bool {
+	return genericCompositePoolAllowsAccount(ctx, account) &&
+		parentHealthyForShadow(account, s.gatewayParentAccountLookup(ctx))
+}
+
 func (s *GatewayService) gatewaySchedulingPlatformMatchesAccount(ctx context.Context, account *Account, platform string, useMixed bool) bool {
 	if GenericCompositePoolActive(ctx) {
-		return genericCompositePoolAllowsAccount(ctx, account)
+		return s.gatewayCompositePoolAllowsAccount(ctx, account)
 	}
 	return s.isAccountAllowedForPlatform(account, platform, useMixed)
 }
 
 // gatewaySchedulingModelSupported 是 generic 调度选号/sticky 的模型能力门：
-// 池请求使用契约共享谓词 CompositeAccountClaimsModel（与构池一致，任意强度命中
-// 均算，防 IsModelSupported 的 allow-all 语义冒领其他平台模型），单平台请求保持
-// isModelSupportedByAccountWithContext 原语义不变。
+// 池请求先按契约共享谓词（含 OpenAI passthrough 例外）拦截跨平台冒领，再复用
+// isModelSupportedByAccountWithContext 保留 Antigravity thinking 后缀、Bedrock
+// 模型解析与 OpenAI 退役订阅模型等平台能力校验；单平台请求保持原语义不变。
 func (s *GatewayService) gatewaySchedulingModelSupported(ctx context.Context, account *Account, requestedModel string) bool {
 	if account == nil || requestedModel == "" {
 		return true
 	}
 	if GenericCompositePoolActive(ctx) {
-		return CompositeAccountMeetsClaimTier(ctx, account, requestedModel)
+		if !CompositeAccountMeetsClaimTier(ctx, account, requestedModel) && !account.IsOpenAIPassthroughEnabled() {
+			return false
+		}
 	}
 	return s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)
 }

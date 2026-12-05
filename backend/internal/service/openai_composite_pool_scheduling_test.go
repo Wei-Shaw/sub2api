@@ -783,6 +783,33 @@ func TestOpenAICompositePool_PassthroughStaleMappingSelectionException(t *testin
 	_, err = svc3.SelectAccountForModelWithExclusions(onlyPassthroughCtx, &groupID, "", "my-model", nil)
 	require.Error(t, err)
 	require.True(t, errors.Is(err, ErrNoAvailableAccounts))
+
+	// passthrough 选号期例外仍须受 supportsOpenAIRequestModel 约束：
+	// 1) 开启 openai_passthrough_model_filter 时，未命中白名单不得放行；
+	// 2) OAuth passthrough 不得接异族模型（送 codex 必 400）；
+	// 3) OAuth 账号不得接退役订阅模型 gpt-5.5。
+	filteredPassthrough := newPassthroughAccount()
+	filteredPassthrough.Extra["openai_passthrough_model_filter"] = true
+	require.False(t, openAISchedulingModelSupported(poolCtx, &filteredPassthrough, "my-model", false))
+	require.True(t, openAISchedulingModelSupported(poolCtx, &filteredPassthrough, "old-model", false))
+
+	oauthPassthrough := compositePoolTestAccount(37004, PlatformOpenAI, 22013, 0, nil)
+	oauthPassthrough.Type = AccountTypeOAuth
+	oauthPassthrough.Extra = map[string]any{"openai_oauth_passthrough": true}
+	require.False(t, openAISchedulingModelSupported(poolCtx, &oauthPassthrough, "deepseek-chat", false))
+	require.False(t, openAISchedulingModelSupported(poolCtx, &oauthPassthrough, "gpt-5.5", false))
+	require.True(t, openAISchedulingModelSupported(poolCtx, &oauthPassthrough, "gpt-5.4", false))
+
+	// 未开启 model_filter 的 passthrough 账号（带残留旧 mapping）对 OpenAI 原生模型具有
+	// 受控 native 强声明，同组存在空映射号时不会被 account_model_not_owned 误踢；对非原生
+	// 模型仍保持无声明。
+	stalePassthrough := newPassthroughAccount()
+	require.Equal(t, CompositeClaimExplicit, CompositeAccountClaimStrength(&stalePassthrough, "gpt-5.4"))
+	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(&stalePassthrough, "deepseek-flash"))
+
+	// openAICompositePoolAllowsAccount 同步排除 deniedPlatforms。
+	deniedOpenAICtx := WithCompositePoolDeniedPlatforms(poolCtx, []string{PlatformOpenAI})
+	require.False(t, openAICompositePoolAllowsAccount(deniedOpenAICtx, &strictPeer))
 }
 
 // ---- composite account_pool 下 CN/OpenCode 的 previous_response_id 归属 ----

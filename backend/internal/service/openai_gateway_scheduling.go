@@ -334,6 +334,9 @@ func openAICompositePoolAllowsAccount(ctx context.Context, account *Account) boo
 	if account == nil || !account.IsOpenAICompatible() {
 		return false
 	}
+	if compositePoolPlatformDenied(ctx, account.Platform) {
+		return false
+	}
 	for _, platform := range CompositeCandidatePlatformsFromContext(ctx) {
 		if platform == account.Platform {
 			return true
@@ -369,7 +372,9 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 		return true
 	}
 	if openAICompositePoolActive(ctx) {
-		return CompositeAccountMeetsClaimTier(ctx, account, requestedModel) || account.IsOpenAIPassthroughEnabled()
+		if !CompositeAccountMeetsClaimTier(ctx, account, requestedModel) && !account.IsOpenAIPassthroughEnabled() {
+			return false
+		}
 	}
 	return supportsOpenAIRequestModel(account, requestedModel, requireCompact)
 }
