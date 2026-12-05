@@ -45,10 +45,14 @@ type openaiNonStreamingResult struct {
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string) (*openaiStreamingResult, error) {
-	return s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, mappedModel, "")
+	return s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, mappedModel, "", nil)
 }
 
-func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel, reasoningEffort string) (*openaiStreamingResult, error) {
+// handleStreamingResponseWithReasoning consumes an upstream Responses SSE body.
+// requestBody is the exact upstream request payload for the current attempt; it
+// is only consulted on terminal errors to decide whether the existing
+// invalid_encrypted_content recovery can strip anything (nil disables that).
+func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel, reasoningEffort string, requestBody []byte) (*openaiStreamingResult, error) {
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -612,6 +616,20 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						streamEarlyErr = compactErr
 						return
 					}
+				}
+				// invalid_encrypted_content 是确定性的请求失败：失效密文留在会话历史
+				// 里，换号或原样重放都无法恢复。未输出正文时复用 HTTP 400 的恢复
+				// 路径（记录 ops + 剥离 reasoning/compaction 密文），由 Forward 的
+				// 请求循环在同账号上重试一次；已输出正文则不重放，仍按原逻辑把错误
+				// 事件透传给客户端。
+				// Codex OAuth 流的裸 error 可能被随后的 completed 翻盘，只有
+				// response.failed 或非 OAuth 账号的裸 error 才是权威失败。
+				if !outputStarted && !cyberHit && (eventType != "error" || !codexFailureTerminal) &&
+					openAIStreamInvalidEncryptedContentEvent(dataBytes) &&
+					openAIPayloadHasStrippableEncryptedContent(requestBody) {
+					s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_failed", dataBytes, failedMessage)
+					streamEarlyErr = &openAIStreamInvalidEncryptedContentError{message: failedMessage}
+					return
 				}
 				if outputStarted && !cyberHit {
 					if codexFailureTerminal && eventType == "error" {
@@ -2065,6 +2083,44 @@ func extractOpenAISSEErrorMessage(payload []byte) string {
 		}
 	}
 	return sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(payload)))
+}
+
+// openAIStreamInvalidEncryptedContentEvent reports whether an SSE error /
+// response.failed frame is the upstream rejecting replayed encrypted content
+// (invalid_encrypted_content). OpenAI-compatible relays also use the encrypted
+// function output wording, and some drop the structured code entirely, so the
+// message is the fallback classifier.
+func openAIStreamInvalidEncryptedContentEvent(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(firstNonEmptyString(
+		gjson.GetBytes(payload, "error.code").String(),
+		gjson.GetBytes(payload, "response.error.code").String(),
+		extractUpstreamErrorCode(payload),
+	)))
+	if code == "invalid_encrypted_content" {
+		return true
+	}
+	lowerMessage := strings.ToLower(extractOpenAISSEErrorMessage(payload))
+	if lowerMessage == "" {
+		return false
+	}
+	return strings.Contains(lowerMessage, "encrypted function output") &&
+		(strings.Contains(lowerMessage, "could not be decrypted") ||
+			strings.Contains(lowerMessage, "could not be decoded"))
+}
+
+// openAIStreamInvalidEncryptedContentError signals that the stream ended on an
+// invalid_encrypted_content terminal before any client-visible output. Forward
+// uses it to strip the stale ciphertext and retry the same account once, reusing
+// the HTTP 400 recovery; the stream handler itself cannot re-send the request.
+type openAIStreamInvalidEncryptedContentError struct {
+	message string
+}
+
+func (e *openAIStreamInvalidEncryptedContentError) Error() string {
+	return "upstream stream rejected encrypted content: " + e.message
 }
 
 // buildOpenAIResponseFailedSSE synthesizes the response.failed terminal for a

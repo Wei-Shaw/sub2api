@@ -74,6 +74,37 @@ func collectOpenAIEncryptedContentDigestsRaw(payload []byte) []string {
 	return digests
 }
 
+// openAIPayloadHasStrippableEncryptedContent reports whether input carries
+// reasoning/compaction encrypted_content fields that the existing HTTP 400
+// recovery (trimOpenAIEncryptedReasoningItems / lineage stripping) knows how to
+// remove. Stream-level invalid_encrypted_content recovery is scoped to the same
+// item types, so an un-strippable payload must not trigger a replay: the retry
+// would resend identical bytes and loop on the same rejection.
+func openAIPayloadHasStrippableEncryptedContent(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	input := gjson.Get(openAIWSPayloadStringView(payload), "input")
+	if !input.Exists() {
+		return false
+	}
+	checkItem := func(item gjson.Result) bool {
+		if !openAIEncryptedLineageItemType(item.Get("type").String()) {
+			return false
+		}
+		return item.Get("encrypted_content").Exists()
+	}
+	if input.IsArray() {
+		hit := false
+		input.ForEach(func(_, item gjson.Result) bool {
+			hit = checkItem(item)
+			return !hit
+		})
+		return hit
+	}
+	return input.IsObject() && checkItem(input)
+}
+
 // stripOpenAIInvalidEncryptedContentItems 剥离 input 中摘要命中 invalid 的密文
 // 项，剥离语义与 trimOpenAIEncryptedReasoningItems 对齐：reasoning 仅剥
 // encrypted_content（连带 content:null 清理与空骨架删除），compaction/

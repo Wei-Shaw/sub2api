@@ -1296,7 +1296,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		searchCount := 0
 		var imageOutputSizes []string
 		if reqStream {
-			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
+			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue, body)
 			if err != nil {
 				// #8933: the upstream stream was reset after the connection was
 				// established but before any byte reached the client. Replay once on
@@ -1348,6 +1348,42 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						)
 					}
 					return s.handleErrorResponse(ctx, compactResp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
+				}
+
+				var streamEncryptedContentErr *openAIStreamInvalidEncryptedContentError
+				if errors.As(err, &streamEncryptedContentErr) {
+					// 流内 invalid_encrypted_content 与 HTTP 400 同类：在 Forward 的请求
+					// 循环里复用同一套剥离 + lineage 记录，然后同账号重试一次。重试预算
+					// 与 400 路径共享，保证整次请求最多剥离重放一次。
+					if !httpInvalidEncryptedContentRetryTried {
+						decoded, decodeErr := ensureReqBody()
+						if decodeErr != nil {
+							return nil, decodeErr
+						}
+						invalidDigests := collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
+						if trimOpenAIEncryptedReasoningItems(decoded) {
+							body, err = marshalOpenAIUpstreamJSON(decoded)
+							if err != nil {
+								return nil, fmt.Errorf("serialize stream invalid_encrypted_content retry body: %w", err)
+							}
+							requestView = newOpenAIRequestView(body)
+							reqBody = nil
+							if len(invalidDigests) > 0 {
+								if lineageSessionHash == "" {
+									lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+								}
+								s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, invalidDigests)
+							}
+							httpInvalidEncryptedContentRetryTried = true
+							rejectedFieldRetryState.remember(body)
+							// 未读完的上游流必须关闭，避免读取 goroutine 挂到下一轮重试。
+							_ = resp.Body.Close()
+							logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying stream once after invalid_encrypted_content (account: %s)", account.Name)
+							continue
+						}
+						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip stream invalid_encrypted_content retry because no encrypted content items are present (account: %s)", account.Name)
+					}
+					return nil, err
 				}
 				return nil, err
 			}
