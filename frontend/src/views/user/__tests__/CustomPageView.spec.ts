@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -164,5 +166,16 @@ describe('custom page open button', () => {
     expect(wrapper.find('.custom-open-fab').exists()).toBe(false)
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.get('.markdown-page-content h1').text()).toBe('Guide')
+  })
+})
+
+const sourcePath = resolve(process.cwd(), 'src/views/user/CustomPageView.vue')
+
+describe('CustomPageView iframe embedding', () => {
+  it('allows embedded plugin pages to use clipboard, local file, and fullscreen capabilities', () => {
+    const source = readFileSync(sourcePath, 'utf8')
+
+    expect(source).toContain('allow="clipboard-read; clipboard-write; file-system; fullscreen"')
+    expect(source).toContain('allowfullscreen')
   })
 })

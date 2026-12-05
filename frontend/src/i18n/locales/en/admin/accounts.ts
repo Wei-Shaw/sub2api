@@ -96,6 +96,12 @@ export default {
       schedulableEnabled: 'Scheduling enabled',
       schedulableDisabled: 'Scheduling disabled',
       failedToToggleSchedulable: 'Failed to toggle scheduling status',
+      runtimeScheduling: {
+        disableTemp: 'Disable automatic scheduling temporarily',
+        disableTempDesc: 'When enabled, the account will not be automatically restored from a temporary unschedulable state.',
+        disableErrors: 'Disable scheduling on errors',
+        disableErrorsDesc: 'When enabled, the account will not be automatically restored after being paused due to errors.'
+      },
       priorityQuick: {
         raise: 'Raise priority (value -1)',
         lower: 'Lower priority (value +1)',
@@ -655,6 +661,8 @@ export default {
         oauthPassthrough: 'Auto passthrough (auth only)',
         oauthPassthroughDesc:
           'When enabled, this OpenAI account uses automatic passthrough: the gateway forwards request/response as-is and only swaps auth, while keeping billing/concurrency/audit and necessary safety filtering.',
+        requestHeaderPassthrough: 'Passthrough request headers',
+        requestHeaderPassthroughDesc: 'Forward client request headers to the upstream OpenAI request (authentication and internal headers are filtered).',
         passthroughModelFilter: 'Filter passthrough accounts by model',
         passthroughModelFilterDesc:
           'Use the account model whitelist and mapping source names to select this account. Mapping targets do not rename passthrough requests. An empty list allows all models. Disabled by default.',
@@ -1695,7 +1703,7 @@ export default {
       imagePromptDefault: 'Generate a cute orange cat astronaut sticker on a clean pastel background.',
       imageTestHint:
         'Calls standalone /v1/images/generations and shows the returned image below.',
-      imageTestMode: 'Mode: Image generation test',
+      imageTestMode: 'Image generation test',
       videoPromptLabel: 'Video prompt',
       videoPromptPlaceholder: 'Example: A red ball bouncing once on a white floor, short simple motion.',
       videoPromptDefault: 'A red ball bouncing once on a white floor, short simple motion.',

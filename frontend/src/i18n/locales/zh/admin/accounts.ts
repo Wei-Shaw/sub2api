@@ -94,6 +94,12 @@ export default {
       schedulableEnabled: '调度已开启',
       schedulableDisabled: '调度已关闭',
       failedToToggleSchedulable: '切换调度状态失败',
+      runtimeScheduling: {
+        disableTemp: '临时禁用自动调度',
+        disableTempDesc: '启用后，账号在临时不可调度状态下不会自动恢复。',
+        disableErrors: '错误时禁用自动调度',
+        disableErrorsDesc: '启用后，账号因错误被暂时停用时不会自动恢复。'
+      },
       priorityQuick: {
         raise: '提高优先级（数值 -1）',
         lower: '降低优先级（数值 +1）',
@@ -785,6 +791,8 @@ export default {
         oauthPassthrough: '自动透传（仅替换认证）',
         oauthPassthroughDesc:
           '开启后，该 OpenAI 账号将自动透传请求与响应，仅替换认证并保留计费/并发/审计及必要安全过滤；如遇兼容性问题可随时关闭回滚。',
+        requestHeaderPassthrough: '透传请求头',
+        requestHeaderPassthroughDesc: '将客户端请求头透传到上游 OpenAI 请求（会过滤认证和内部头）。',
         passthroughModelFilter: '透传时按账号模型筛选',
         passthroughModelFilterDesc:
           '使用账号模型白名单与映射的来源模型名筛选候选账号，映射目标不会改写透传请求的模型名。列表为空时允许所有模型。默认关闭。',
@@ -1795,7 +1803,7 @@ export default {
       imagePromptDefault: 'Generate a cute orange cat astronaut sticker on a clean pastel background.',
       imageTestHint:
         '调用独立 /v1/images/generations 生图，并在下方预览返回图片。',
-      imageTestMode: '模式：生图测试',
+      imageTestMode: '生图测试',
       videoPromptLabel: '视频提示词',
       videoPromptPlaceholder: '例如：一只红球在白地板上弹跳一次，动作简短。',
       videoPromptDefault: 'A red ball bouncing once on a white floor, short simple motion.',
