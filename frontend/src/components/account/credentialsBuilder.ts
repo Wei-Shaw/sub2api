@@ -385,6 +385,20 @@ export function providerRoutesByModel(platform: string): boolean {
   return getProviderProfile(platform)?.routing === 'by_model'
 }
 
+/** 供应商未显式配置 api_protocol 时的默认协议（与后端 Account.GetAPIProtocol 对齐）。 */
+export function defaultProviderApiProtocol(platform: string): CnApiProtocol {
+  const configured = getProviderProfile(platform)?.default_api_protocol
+  if (
+    configured === 'adaptive' ||
+    configured === 'chat_completions' ||
+    configured === 'anthropic' ||
+    configured === 'responses'
+  ) {
+    return configured
+  }
+  return providerRoutesByModel(platform) ? 'adaptive' : 'chat_completions'
+}
+
 /** 上游模型目录给出每个模型支持的协议；未命中分流规则的模型据此选协议。 */
 export function providerHasModelCatalog(platform: string): boolean {
   return getProviderProfile(platform)?.model_catalog === true

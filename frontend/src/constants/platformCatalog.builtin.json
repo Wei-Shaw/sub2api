@@ -286,6 +286,7 @@
       "cn_provider": false,
       "multi_protocol": {
         "default_mode": "ollama_legacy",
+        "default_api_protocol": "adaptive",
         "routing": "by_inbound",
         "modes": [
           {
