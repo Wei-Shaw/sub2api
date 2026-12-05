@@ -2253,17 +2253,23 @@ describe('EditAccountModal ollama_cloud regressions', () => {
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    const submitted = updateAccountMock.mock.calls[0]?.[1]?.credentials
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    const submitted = payload?.credentials
     expect(submitted).toMatchObject({
       account_mode: 'ollama_legacy',
       api_protocol: 'adaptive',
       base_url: 'https://ollama.com/v1',
+      model_mapping: {
+        'qwen3.5:397b': 'qwen3.5:397b',
+        'gpt-oss:120b': 'gpt-oss:120b'
+      },
       api_base_urls: {
         chat_completions: 'https://ollama.com/v1',
         responses: 'https://ollama.com/v1',
         anthropic: 'https://ollama.com'
       }
     })
+    expect(payload?.extra?.allowed_models).toBeUndefined()
     wrapper.unmount()
   })
 

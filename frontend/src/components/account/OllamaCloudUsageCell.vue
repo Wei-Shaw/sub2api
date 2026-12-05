@@ -104,17 +104,26 @@ const isCredits = computed(() => state.value?.mode === 'ollama_credits')
 const balanceNumber = computed<number | null>(() => {
   const raw = snapshot.value?.data?.balance
   if (!raw) return null
-  const cleaned = raw.replace(/[^0-9.-]/g, '')
-  const match = cleaned.match(/^-?\d+(?:\.\d+)?/)
-  if (!match) return null
-  const parsed = Number.parseFloat(match[0])
+  let s = raw.trim()
+  let sign = 1
+  if (s.startsWith('-')) {
+    sign = -1
+    s = s.slice(1).trim()
+  } else if (s.startsWith('+')) {
+    s = s.slice(1).trim()
+  }
+  s = s.replace(/^USD\s*/i, '').replace(/^\$\s*/, '').replace(/,/g, '').trim()
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return null
+  const parsed = sign * Number.parseFloat(s)
   return Number.isFinite(parsed) ? parsed : null
 })
 
 // credits 模式的月度信用池已用百分比：(pool - balance) / pool，clamp 0-100。
 const creditsPoolUtilization = computed<number | null>(() => {
   const pool = state.value?.monthly_credit_usd
-  if (!isCredits.value || !pool || pool <= 0 || balanceNumber.value === null) return null
+  if (!isCredits.value || typeof pool !== 'number' || !Number.isFinite(pool) || pool <= 0 || balanceNumber.value === null) {
+    return null
+  }
   const used = ((pool - balanceNumber.value) / pool) * 100
   return Math.min(Math.max(used, 0), 100)
 })

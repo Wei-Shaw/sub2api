@@ -156,6 +156,24 @@ describe('OllamaCloudUsageCell', () => {
       .toBe('admin.accounts.ollamaCloud.balance: $12.00')
   })
 
+  it('rejects ambiguous compound balance strings while accepting negative USD balances', () => {
+    const compound = usageState()
+    compound.mode = 'ollama_credits'
+    compound.monthly_credit_usd = 60
+    compound.snapshot!.data!.balance = '$9.50 / $20.00'
+    const compoundWrapper = mount(OllamaCloudUsageCell, { props: { account: account(compound) } })
+    expect(compoundWrapper.findAllComponents(UsageProgressBar)).toHaveLength(0)
+
+    const negative = usageState()
+    negative.mode = 'ollama_credits'
+    negative.monthly_credit_usd = 60
+    negative.snapshot!.data!.balance = '-$1.50'
+    const negWrapper = mount(OllamaCloudUsageCell, { props: { account: account(negative) } })
+    const bars = negWrapper.findAllComponents(UsageProgressBar)
+    expect(bars).toHaveLength(1)
+    expect(bars[0].props('utilization')).toBe(100)
+  })
+
   it('reacts to an account snapshot update', async () => {
     const wrapper = mount(OllamaCloudUsageCell, { props: { account: account() } })
     const next = usageState()
