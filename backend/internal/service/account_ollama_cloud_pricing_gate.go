@@ -59,6 +59,13 @@ func validateOllamaCloudAccountModelPricingGate(lookup accountModelPricingLookup
 
 	unpriced := make([]string, 0)
 	for _, model := range models {
+		// 计费侧对托管模型上游（accountServesHostedModels，含 ollama_cloud）会剔除未在渠道/分组
+		// 显式配价的 claude-* 候选；保存期门禁不接受仅渠道/分组层定价，故含 claude 的出站模型名
+		// 必须一并拦截，避免通过门禁后在记账阶段落入 $0。
+		if strings.Contains(strings.ToLower(model), "claude") {
+			unpriced = append(unpriced, model)
+			continue
+		}
 		if _, err := lookup.GetModelPricing(model); err != nil {
 			unpriced = append(unpriced, model)
 		}

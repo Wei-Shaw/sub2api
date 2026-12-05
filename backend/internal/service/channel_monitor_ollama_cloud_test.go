@@ -241,3 +241,14 @@ func TestQuotaFetcher_OpenCodeGoStillRoutesToCNQuota(t *testing.T) {
 	require.Equal(t, 1, cnQuota.calls)
 	require.Equal(t, 0, usage.getCalls())
 }
+
+func TestParseOllamaCloudBalanceUSD_RejectsNonFiniteValues(t *testing.T) {
+	for _, raw := range []string{"NaN", "Inf", "+Inf", "-Inf", "Infinity", "$NaN", "USD$Inf"} {
+		val, ok := parseOllamaCloudBalanceUSD(raw)
+		require.False(t, ok, "raw=%q", raw)
+		require.Zero(t, val)
+	}
+	val, ok := parseOllamaCloudBalanceUSD("$12.50")
+	require.True(t, ok)
+	require.InDelta(t, 12.50, val, 1e-9)
+}

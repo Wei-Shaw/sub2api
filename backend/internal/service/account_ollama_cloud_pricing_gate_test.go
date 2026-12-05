@@ -646,6 +646,20 @@ func TestAdminSetAccountSchedulableOllamaCloudPricingGate(t *testing.T) {
 		require.Empty(t, repo.schedulableCalls)
 	})
 
+	t.Run("出站含claude模型名_门禁与无渠道价预检一律拒绝防零计费", func(t *testing.T) {
+		repo, svc := newSvc(t)
+		account := seedOllamaGateAccount(t, repo, func(a *Account) {
+			a.Name = "ollama-claude-target"
+			a.Credentials = map[string]any{"api_key": "k", "model_mapping": map[string]any{"alias": "claude-sonnet-4-5"}}
+		})
+		_, err := svc.SetAccountSchedulable(ctx, account.ID, true)
+		requireModelPricingMissing(t, err, "claude-sonnet-4-5")
+
+		resolver := NewModelPricingResolver(nil, svc.billingService)
+		require.True(t, ollamaCloudModelUnpricedForBilling(ctx, resolver, "claude-sonnet-4-5"),
+			"无分组/渠道显式定价时预检必须拦截 claude-*，对齐 RecordUsage 的 dropUnpricedClaudeBillingCandidates")
+	})
+
 	t.Run("启用已定价账号_通过", func(t *testing.T) {
 		repo, svc := newSvc(t)
 		account := seedOllamaGateAccount(t, repo, func(a *Account) {

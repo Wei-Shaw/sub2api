@@ -107,6 +107,12 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 	if resolved == nil {
 		return true
 	}
+	// 与 RecordUsage 的 dropUnpricedClaudeBillingCandidates 对齐：ollama_cloud 上游不按全局
+	// Claude 价卡对 claude-* 出站名计费，仅显式配置分组/渠道定价时放行。
+	if strings.Contains(strings.ToLower(strings.TrimSpace(model)), "claude") &&
+		resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel {
+		return true
+	}
 	// 与 CalculateCostUnified 的模式分发一致：按次/图片/视频模式由
 	// calculatePerRequestCost 计价，缺价只会得到 0 而不会报错；只有 token 模式
 	// 会在 GetIntervalPricing 无价可取时以 ErrModelPricingUnavailable 失败。

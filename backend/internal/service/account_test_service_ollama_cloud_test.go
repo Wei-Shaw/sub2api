@@ -112,6 +112,18 @@ func TestAccountTestService_OllamaCloudPinnedAnthropicProtocol(t *testing.T) {
 	require.Empty(t, req.URL.RawQuery)
 	require.Equal(t, "Bearer sk-ollama-test", req.Header.Get("Authorization"))
 	require.Contains(t, recorder.Body.String(), `"type":"test_complete"`)
+
+	// 带 /v1 后缀的自定义基址与线上 nativeAnthropicMessagesURL 对齐：不报误配，且不拼出 /v1/v1/messages。
+	accountWithV1 := ollamaCloudTestAccount(506, map[string]any{
+		"api_protocol": APIProtocolAnthropic,
+		"base_url":     "https://ollama.com/v1",
+	})
+	svcV1, upstreamV1 := adaptiveCNAccountTestService(accountWithV1, adaptiveCNAnthropicTestResponse())
+	cV1, recorderV1 := newTestContext()
+	require.NoError(t, svcV1.TestAccountConnection(cV1, accountWithV1.ID, "", "", AccountTestModeDefault))
+	require.Len(t, upstreamV1.requests, 1)
+	require.Equal(t, "https://ollama.com/v1/messages", upstreamV1.requests[0].URL.String())
+	require.Contains(t, recorderV1.Body.String(), `"type":"test_complete"`)
 }
 
 // 钉 responses：单端点 /v1/responses + 无状态归一化（store=false）。
