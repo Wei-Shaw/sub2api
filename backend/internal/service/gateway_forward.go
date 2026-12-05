@@ -999,6 +999,11 @@ func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, gro
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
+	if GenericCompositePoolActive(ctx) {
+		return checkCompositePoolChannelPricingRestriction(ctx, func(candCtx context.Context) bool {
+			return s.checkChannelPricingRestriction(candCtx, groupID, requestedModel)
+		})
+	}
 	mapping := s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
 	billingModel := billingModelForRestriction(mapping.BillingModelSource, requestedModel, mapping.MappedModel)
 	if billingModel == "" {
@@ -1029,8 +1034,14 @@ func billingModelForRestriction(source, requestedModel, channelMappedModel strin
 // isUpstreamModelRestrictedByChannel 检查账号映射后的上游模型是否受渠道定价限制。
 // 仅在 BillingModelSource="upstream" 且 RestrictModels=true 时由调度循环调用。
 func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context, groupID int64, account *Account, requestedModel string) bool {
-	if s.channelService == nil {
+	if s.channelService == nil || account == nil {
 		return false
+	}
+	if GenericCompositePoolActive(ctx) && account.Platform != "" {
+		ctx = WithResolvedTargetPlatform(ctx, account.Platform)
+		if mapping := s.channelService.ResolveChannelMapping(ctx, groupID, requestedModel); mapping.Mapped {
+			requestedModel = mapping.MappedModel
+		}
 	}
 	upstreamModel := resolveAccountUpstreamModel(account, requestedModel)
 	if upstreamModel == "" {

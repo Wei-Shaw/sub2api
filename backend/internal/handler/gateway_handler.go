@@ -789,15 +789,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 候选全部被业务限制时按原语义终止，不误报 model unsupported。
 			attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: c.Request.Context(), Mapping: channelMapping}
 			isPoolAttempt := false
-			if isPoolRequest && compositePoolAttemptPolicyApplies(c, apiKey) {
+			if isPoolRequest && compositePoolAttemptPolicyApplies(c, currentAPIKey) {
 				attemptPolicy = evaluateCompositePoolAttemptPolicy(
-					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, apiKey, subscription, account, reqModel, false)
+					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, currentAPIKey, currentSubscription, account, reqModel, false)
 				isPoolAttempt = true
 				if attemptPolicy.Failure.denied() {
 					releaseCompositePoolSelection(selection)
 					// 选号链可能已为该账号注册会话槽：排除前释放，镜像 profit-veto 分支。
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-					poolDenials.deny(account.Platform)
+					if attemptPolicy.Failure.deniesPlatform() {
+						poolDenials.deny(account.Platform)
+					}
 					fs.FailedAccountIDs[account.ID] = struct{}{}
 					// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 					if _, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials); !ok {
@@ -815,7 +817,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				}
-				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(apiKey, account, attemptParsedReq.Body.Bytes())
+				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(currentAPIKey, account, attemptParsedReq.Body.Bytes())
 				if policyErr != nil {
 					releaseCompositePoolSelection(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
@@ -1203,11 +1205,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 							h.handleStreamingAwareError(c, status, code, message, streamStarted)
 							return
 						}
-						// 兜底重试按"直接请求兜底分组"处理：清除强制平台，允许按分组平台调度
-						ctx := context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, "")
+						// 兜底重试按"直接请求兜底分组"处理：清除强制平台与原分组的 composite 路由/池上下文，允许按兜底分组调度
+						ctx := service.WithoutCompositeRouteContext(context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, ""))
 						c.Request = c.Request.WithContext(ctx)
 						currentAPIKey = fallbackAPIKey
 						currentSubscription = nil
+						isPoolRequest = false
+						poolDenials = newCompositePoolPlatformDenials()
 						fallbackUsed = true
 						retryWithFallback = true
 						// 原分组账号已确定性失败（prompt too long），先释放其会话注册再走兜底分组

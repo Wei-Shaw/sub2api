@@ -65,22 +65,60 @@ func compositePoolPlatformDenied(ctx context.Context, platform string) bool {
 	return false
 }
 
+// checkCompositePoolChannelPricingRestriction 在账号池选号前按实际候选平台判断请求是否
+// 被整池渠道限制：仅当全部未被策略 deny 的候选平台都限制该模型时才在调度入口拦截，
+// 避免非池内平台的渠道映射行跨平台误杀池请求。
+func checkCompositePoolChannelPricingRestriction(ctx context.Context, restrictedOn func(context.Context) bool) bool {
+	checked := 0
+	for _, platform := range CompositeCandidatePlatformsFromContext(ctx) {
+		if compositePoolPlatformDenied(ctx, platform) {
+			continue
+		}
+		checked++
+		if !restrictedOn(WithResolvedTargetPlatform(ctx, platform)) {
+			return false
+		}
+	}
+	return checked > 0
+}
+
+// CompositePoolAttemptChannelRestriction 报告选中账号平台作用域下该模型是否被渠道定价限制拒绝，
+// 并区分平台级限制（requested / channel_mapped / response）与逐账号限制（upstream）：
+// 后者仅代表当前账号映射后的上游模型受限，不得将同平台其它合法账号整平台屏蔽。
+func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestriction(ctx context.Context, groupID *int64, account *Account, requestedModel string, requireCompact bool) (platformRestricted bool, accountRestricted bool) {
+	if s == nil || groupID == nil || account == nil || requestedModel == "" {
+		return false, false
+	}
+	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+		return true, false
+	}
+	if s.needsUpstreamChannelRestrictionCheck(ctx, groupID) {
+		effectiveModel := requestedModel
+		if s.channelService != nil {
+			if mapping := s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel); mapping.Mapped {
+				effectiveModel = mapping.MappedModel
+			}
+		}
+		var upstreamModel string
+		if account.Platform == PlatformAntigravity {
+			upstreamModel = mapAntigravityModel(account, effectiveModel)
+		} else {
+			upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, effectiveModel, requireCompact)
+		}
+		if upstreamModel != "" && s.channelService != nil && s.channelService.IsModelRestricted(ctx, *groupID, upstreamModel) {
+			return false, true
+		}
+	}
+	return false, false
+}
+
 // CompositePoolAttemptChannelRestricted 报告选中账号平台作用域下该模型是否被
 // 渠道定价限制拒绝。ctx 必须是带 ResolvedTargetPlatform=account.Platform 的
 // attempt 局部 ctx。语义与调度阶段逐候选检查一致（checkChannelPricingRestriction
 // + upstream 计费基准的逐账号检查），不重复检查用户配额或 RPM。
 func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestricted(ctx context.Context, groupID *int64, account *Account, requestedModel string, requireCompact bool) bool {
-	if s == nil || groupID == nil || account == nil || requestedModel == "" {
-		return false
-	}
-	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
-		return true
-	}
-	if s.needsUpstreamChannelRestrictionCheck(ctx, groupID) &&
-		s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel, requireCompact) {
-		return true
-	}
-	return false
+	platformRestricted, accountRestricted := s.CompositePoolAttemptChannelRestriction(ctx, groupID, account, requestedModel, requireCompact)
+	return platformRestricted || accountRestricted
 }
 
 // CompositePoolAttemptChannelMapping 返回选中账号平台作用域的渠道级模型映射。

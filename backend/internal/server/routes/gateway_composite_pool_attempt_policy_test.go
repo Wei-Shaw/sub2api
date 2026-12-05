@@ -822,3 +822,56 @@ func TestCompositePoolAttemptPolicyDenyWithSiblingAccountsKeepsBinding(t *testin
 			"after a successful take-over the sticky binding is updated normally via Set")
 	}
 }
+
+// ── 8) BillingModelSource=upstream 逐账号限制只排除受限账号，不屏蔽同平台合法兄弟号 ─
+func TestCompositePoolAttemptPolicyUpstreamRestrictionDoesNotMaskSiblingAccount(t *testing.T) {
+	now := time.Now().UTC()
+	quotaCache := &attemptPolicyQuotaCache{entries: map[string]*service.UserPlatformQuotaCacheEntry{
+		service.PlatformDeepseek: allowedAttemptPolicyEntry(now),
+		service.PlatformOpenAI:   allowedAttemptPolicyEntry(now),
+	}}
+	upstream := &attemptPolicyUpstream{}
+	channel := &service.Channel{
+		ID:                 1,
+		Status:             service.StatusActive,
+		GroupIDs:           []int64{attemptPolicyGroupID},
+		RestrictModels:     true,
+		BillingModelSource: service.BillingModelSourceUpstream,
+		ModelMapping: map[string]map[string]string{
+			service.PlatformAnthropic: {"deepseek-flash": "unlisted-claude"},
+			service.PlatformDeepseek:  {"deepseek-flash": "deepseek-mid"},
+		},
+		ModelPricing: []service.ChannelModelPricing{
+			{Platform: service.PlatformDeepseek, Models: []string{"deepseek-allowed"}},
+		},
+	}
+	// 4341（deepseek priority 1）：映射为受限的 deepseek-blocked；
+	// 4342（deepseek priority 2）：经渠道映射 deepseek-mid → deepseek-allowed（合法）；
+	// 4343（openai priority 3）：映射为受限的 gpt-blocked（用于凑成双平台池）。
+	router := newCompositePoolAttemptPolicyRouter(t, attemptPolicyRouterInput{
+		accounts: []service.Account{
+			newAttemptPolicyAccount(4341, service.PlatformDeepseek, 1, map[string]any{
+				"deepseek-flash": "deepseek-blocked",
+				"deepseek-mid":   "deepseek-blocked",
+			}),
+			newAttemptPolicyAccount(4342, service.PlatformDeepseek, 2, map[string]any{
+				"deepseek-flash": "deepseek-allowed",
+				"deepseek-mid":   "deepseek-allowed",
+			}),
+			newAttemptPolicyAccount(4343, service.PlatformOpenAI, 3, map[string]any{
+				"deepseek-flash": "gpt-blocked",
+			}),
+		},
+		quotaCache: quotaCache,
+		upstream:   upstream,
+		channel:    channel,
+	})
+
+	w := postAttemptPolicyRequest(t, router, "/v1/chat/completions",
+		`{"model":"deepseek-flash","messages":[{"role":"user","content":"hi"}],"stream":false}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	captured := upstream.snapshot()
+	require.Len(t, captured, 1)
+	require.Contains(t, captured[0].host, "deepseek-pool-fake.test")
+	require.Equal(t, "deepseek-allowed", gjson.GetBytes(captured[0].body, "model").String())
+}

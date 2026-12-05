@@ -39,12 +39,16 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 	if hasForcePlatform && forcePlatform != "" {
 		platform = forcePlatform
 	} else if groupID != nil {
+		origGroupID := derefGroupID(groupID)
 		group, resolvedGroupID, err := s.resolveGatewayGroup(ctx, groupID)
 		if err != nil {
 			return nil, err
 		}
 		if group == nil {
 			return nil, ErrGroupNotFound
+		}
+		if derefGroupID(resolvedGroupID) != origGroupID {
+			ctx = WithoutCompositeRouteContext(ctx)
 		}
 		groupID = resolvedGroupID
 		ctx = s.withGroupContext(ctx, group)
@@ -123,9 +127,13 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	cfg := s.schedulingConfig()
 
 	// 检查 Claude Code 客户端限制（可能会替换 groupID 为降级分组）
+	origGroupID := derefGroupID(groupID)
 	group, groupID, err := s.checkClaudeCodeRestriction(ctx, groupID)
 	if err != nil {
 		return nil, err
+	}
+	if derefGroupID(groupID) != origGroupID {
+		ctx = WithoutCompositeRouteContext(ctx)
 	}
 	ctx = s.withGroupContext(ctx, group)
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
@@ -1291,7 +1299,8 @@ func (s *GatewayService) gatewaySchedulingModelSupported(ctx context.Context, ac
 		return true
 	}
 	if GenericCompositePoolActive(ctx) {
-		if !CompositeAccountMeetsClaimTier(ctx, account, requestedModel) && !account.IsOpenAIPassthroughEnabled() {
+		passthroughUnfiltered := account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled()
+		if !CompositeAccountMeetsClaimTier(ctx, account, requestedModel) && !passthroughUnfiltered {
 			return false
 		}
 	}

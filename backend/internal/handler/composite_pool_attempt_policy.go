@@ -138,10 +138,17 @@ type compositePoolAttemptPolicyFailure struct {
 	// ChannelRestricted 表示该模型在选中平台作用域下被渠道定价限制拒绝，按调度
 	// 阶段渠道限制同语义终止（账号存在且模型受支持，仅当前平台被限制）。
 	ChannelRestricted bool
+	// AccountChannelRestricted 表示限制仅来自当前账号映射后的 upstream 模型，
+	// 重选时只排除该账号，不整平台屏蔽同平台其它账号。
+	AccountChannelRestricted bool
 }
 
 func (f compositePoolAttemptPolicyFailure) denied() bool {
 	return f.QuotaErr != nil || f.ChannelRestricted
+}
+
+func (f compositePoolAttemptPolicyFailure) deniesPlatform() bool {
+	return f.QuotaErr != nil || (f.ChannelRestricted && !f.AccountChannelRestricted)
 }
 
 // compositePoolAttemptPolicy 汇总一次 attempt 的策略检查结果。
@@ -187,7 +194,9 @@ func evaluateCompositePoolAttemptPolicy(
 	}
 	if gateway != nil && apiKey != nil && apiKey.GroupID != nil {
 		result.Mapping = gateway.CompositePoolAttemptChannelMapping(result.AttemptCtx, apiKey.GroupID, requestedModel)
-		result.Failure.ChannelRestricted = gateway.CompositePoolAttemptChannelRestricted(result.AttemptCtx, apiKey.GroupID, account, requestedModel, requireCompact)
+		platformRestricted, accountRestricted := gateway.CompositePoolAttemptChannelRestriction(result.AttemptCtx, apiKey.GroupID, account, requestedModel, requireCompact)
+		result.Failure.ChannelRestricted = platformRestricted || accountRestricted
+		result.Failure.AccountChannelRestricted = accountRestricted && !platformRestricted
 	}
 	return result
 }

@@ -404,8 +404,8 @@ type inflightEstimateDeps struct {
 type inflightSnapshotLister func(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error)
 
 // inflightAccountMappedModelsFromSnapshot 基于调度器快照在内存中匹配账号级映射（支持通配规则）。
-// resolvePlatform 返回与调度器一致的平台；无分组 API Key 使用调度器的未分组账号池（groupID=nil）。
-func inflightAccountMappedModelsFromSnapshot(list inflightSnapshotLister, resolvePlatform func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool)) func(ctx context.Context, apiKey *APIKey, model string) []string {
+// resolvePlatform 返回可能携带 composite 池决策的 ctx 及目标平台；无分组 API Key 使用调度器的未分组账号池（groupID=nil）。
+func inflightAccountMappedModelsFromSnapshot(list inflightSnapshotLister, resolvePlatform func(ctx context.Context, apiKey *APIKey, model string) (context.Context, string, bool, bool)) func(ctx context.Context, apiKey *APIKey, model string) []string {
 	if list == nil || resolvePlatform == nil {
 		return nil
 	}
@@ -414,11 +414,11 @@ func inflightAccountMappedModelsFromSnapshot(list inflightSnapshotLister, resolv
 		if apiKey == nil || model == "" {
 			return nil
 		}
-		platform, forced, ok := resolvePlatform(ctx, apiKey, model)
+		resolvedCtx, platform, forced, ok := resolvePlatform(ctx, apiKey, model)
 		if !ok || platform == "" {
 			return nil
 		}
-		accounts, err := list(ctx, apiKey.GroupID, platform, forced)
+		accounts, err := list(resolvedCtx, apiKey.GroupID, platform, forced)
 		if err != nil {
 			return nil
 		}
@@ -721,15 +721,15 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 		snap := s.schedulerSnapshot
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
 			func(ctx context.Context, groupID *int64, platform string, forced bool) ([]Account, error) {
+				if GenericCompositePoolActive(ctx) {
+					return s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
+				}
 				accounts, _, err := snap.ListSchedulableAccounts(ctx, groupID, platform, forced)
 				return accounts, err
 			},
-			func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool) {
-				// 本分支 resolvePlatform 返回携带 composite 池决策的 ctx；该快照闭包
-				// 无法透传 ctx（上游接口只收 platform/forced），池决策场景下账号级
-				// 映射估算退化为走兜底路径，行为安全。
-				_, platform, forced, err := s.resolvePlatform(ctx, apiKey.GroupID, apiKey.Group, model)
-				return platform, forced, err == nil
+			func(ctx context.Context, apiKey *APIKey, model string) (context.Context, string, bool, bool) {
+				resolvedCtx, platform, forced, err := s.resolvePlatform(ctx, apiKey.GroupID, apiKey.Group, model)
+				return resolvedCtx, platform, forced, err == nil
 			},
 		)
 	}
@@ -755,15 +755,24 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 		snap := s.schedulerSnapshot
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
 			func(ctx context.Context, groupID *int64, platform string, forced bool) ([]Account, error) {
+				if openAICompositePoolActive(ctx) {
+					return s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
+				}
 				accounts, _, err := snap.ListSchedulableAccounts(ctx, groupID, platform, forced)
 				return accounts, err
 			},
-			func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool) {
+			func(ctx context.Context, apiKey *APIKey, model string) (context.Context, string, bool, bool) {
 				platform := PlatformOpenAI
-				if apiKey.Group != nil && apiKey.Group.Platform != "" && apiKey.Group.Platform != PlatformComposite {
-					platform = apiKey.Group.Platform
+				if apiKey.Group != nil && apiKey.Group.Platform != "" {
+					if apiKey.Group.Platform == PlatformComposite {
+						if resolved, ok := ResolvedTargetPlatformFromContext(ctx); ok {
+							platform = resolved
+						}
+					} else {
+						platform = apiKey.Group.Platform
+					}
 				}
-				return NormalizeOpenAICompatiblePlatform(platform), false, true
+				return ctx, NormalizeOpenAICompatiblePlatform(platform), false, true
 			},
 		)
 	}

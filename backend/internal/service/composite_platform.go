@@ -120,6 +120,22 @@ func withCompositeRequiredClaimStrength(ctx context.Context, strength CompositeC
 	return context.WithValue(ctx, ctxkey.CompositeRequiredClaimStrength, strength)
 }
 
+// WithoutCompositeRouteContext 清除请求切换到兜底/降级分组前残留的原分组 composite
+// 路由与候选池上下文，避免非 composite 兜底分组误继承原分组的候选池或目标平台。
+func WithoutCompositeRouteContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	ctx = context.WithValue(ctx, ctxkey.ResolvedTargetPlatform, "")
+	ctx = context.WithValue(ctx, ctxkey.ResolvedUpstreamModel, "")
+	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, "")
+	ctx = context.WithValue(ctx, ctxkey.CompositeRouteSource, "")
+	ctx = context.WithValue(ctx, ctxkey.CompositeRequiredClaimStrength, CompositeClaimNone)
+	ctx = context.WithValue(ctx, ctxkey.CompositeCandidatePlatforms, ([]string)(nil))
+	ctx = context.WithValue(ctx, compositePoolDeniedPlatformsKey{}, ([]string)(nil))
+	return ctx
+}
+
 // RewriteCompositeRequestModel puts a composite route's upstream model into the
 // request body at modelPath. The client chose its thinking mode for the model
 // it asked for, so a mode the upstream model rejects becomes the nearest mode

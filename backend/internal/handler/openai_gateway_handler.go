@@ -927,7 +927,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					respondCompositePoolAttemptPolicyFailure(c, attemptPolicy.Failure, streamAwareWrite)
 					return
 				}
-				poolDenials.deny(account.Platform)
+				if attemptPolicy.Failure.deniesPlatform() {
+					poolDenials.deny(account.Platform)
+				}
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不会把原 sticky 账号当 platform mismatch
 				// 清掉粘性绑定；其它平台成功后按用户目标正常改绑。
@@ -1591,7 +1593,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			isPoolAttemptMsg = true
 			if attemptPolicyMsg.Failure.denied() {
 				releaseCompositePoolSelection(selection)
-				poolDenials.deny(account.Platform)
+				if attemptPolicyMsg.Failure.deniesPlatform() {
+					poolDenials.deny(account.Platform)
+				}
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不清掉原 sticky 粘性绑定。
 				failedAccountIDs[account.ID] = struct{}{}

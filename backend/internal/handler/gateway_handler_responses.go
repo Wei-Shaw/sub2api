@@ -316,7 +316,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				releaseCompositePoolSelection(selection)
 				// 选号链可能已为该账号注册会话槽：排除前释放（镜像 Messages 池分支）。
 				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
-				poolDenials.deny(account.Platform)
+				if attemptPolicy.Failure.deniesPlatform() {
+					poolDenials.deny(account.Platform)
+				}
 				fs.FailedAccountIDs[account.ID] = struct{}{}
 				// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 				if _, ok := compositePoolSelectionRetryContext(requestCtx, poolDenials); !ok {
