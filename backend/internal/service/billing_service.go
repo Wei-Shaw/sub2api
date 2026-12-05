@@ -1627,6 +1627,26 @@ func (s *BillingService) HasIdentifiedTokenPricing(model string) bool {
 	return ok && pricing != nil
 }
 
+// HasIdentifiedPositiveTokenPricing 判断模型是否在价格表中能被确定性识别且具备正 token 单价。
+// 用于区分「真实标准模型名（如 claude-sonnet-4-5）」与「未识别公开别名（如 haiku-pro）或
+// LiteLLM 中的 $0 实验占位条目（如 gemini-flash-experimental）」。
+func (s *BillingService) HasIdentifiedPositiveTokenPricing(model string) bool {
+	if s == nil {
+		return false
+	}
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return false
+	}
+	if s.pricingService != nil {
+		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && !pricing.TokenPricingAbsent {
+			return pricing.InputCostPerToken > 0 || pricing.OutputCostPerToken > 0
+		}
+	}
+	pricing, ok := s.fallbackPrices[model]
+	return ok && pricing != nil && (pricing.InputPricePerToken > 0 || pricing.OutputPricePerToken > 0)
+}
+
 // GetModelPricing 获取模型价格配置
 func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 	return s.getModelPricingAt(model, timezone.Now())

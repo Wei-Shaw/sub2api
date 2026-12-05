@@ -648,6 +648,37 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}
+	composite := apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite
+	if composite {
+		if _, resolved := ResolvedTargetPlatformFromContext(ctx); !resolved {
+			if candidates := CompositeCandidatePlatformsFromContext(ctx); len(candidates) > 0 {
+				best := 0.0
+				for _, candPlatform := range candidates {
+					if compositePoolPlatformDenied(ctx, candPlatform) {
+						continue
+					}
+					candCtx := WithResolvedTargetPlatform(ctx, candPlatform)
+					if c := d.estimateForContext(candCtx, apiKey, req, textRate, imageRate, true); c > best {
+						best = c
+					}
+				}
+				if best <= 0 {
+					logInflightUnpriced(req.Model, apiKey.GroupID)
+					return 0, false
+				}
+				return best, true
+			}
+		}
+	}
+	best := d.estimateForContext(ctx, apiKey, req, textRate, imageRate, composite)
+	if best <= 0 {
+		logInflightUnpriced(req.Model, apiKey.GroupID)
+		return 0, false
+	}
+	return best, true
+}
+
+func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest, textRate, imageRate float64, composite bool) float64 {
 	primary, fallbacks, upstreamInput := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
 	bestOf := func(models []string) float64 {
 		best := 0.0
@@ -661,7 +692,6 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	best := bestOf(primary)
 	// composite 分组：计费侧除非别名有显式渠道价，否则按实际转发的具体模型计费；
 	// 别名本身可能命中家族模糊价（低估），因此与候选具体模型一起取最高。
-	composite := apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite
 	if best <= 0 || composite {
 		// 与 billableModelWithFallback 同口径：首选模型无价时回退到实际转发模型。
 		if c := bestOf(fallbacks); c > best {
@@ -674,11 +704,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 			}
 		}
 	}
-	if best <= 0 {
-		logInflightUnpriced(req.Model, apiKey.GroupID)
-		return 0, false
-	}
-	return best, true
+	return best
 }
 
 // EstimateInflightReservationCost 仅用基础定价的简化估算（保留给无 resolver 的调用方/测试）。
@@ -723,6 +749,9 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 			func(ctx context.Context, groupID *int64, platform string, forced bool) ([]Account, error) {
 				if GenericCompositePoolActive(ctx) {
 					return s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
+				}
+				if len(CompositeCandidatePlatformsFromContext(ctx)) > 0 {
+					forced = true
 				}
 				accounts, _, err := snap.ListSchedulableAccounts(ctx, groupID, platform, forced)
 				return accounts, err

@@ -210,9 +210,15 @@ func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx con
 	if account == nil || !account.IsOllamaCloud() {
 		return nil
 	}
-	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	if model == "" {
+	modelField := gjson.GetBytes(body, "model")
+	if !modelField.Exists() {
 		return nil
+	}
+	model := strings.TrimSpace(modelField.String())
+	if model == "" {
+		err := &openAIOllamaCloudUnpricedModelError{model: ""}
+		respondOpenAIOllamaCloudUnpricedModelError(c, err)
+		return err
 	}
 	if !s.ollamaCloudModelUnpricedForBilling(ctx, model) {
 		return nil
@@ -229,11 +235,20 @@ func (s *GatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.C
 	if s == nil || account == nil || !account.IsOllamaCloud() {
 		return nil
 	}
-	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	modelField := gjson.GetBytes(body, "model")
+	model := strings.TrimSpace(modelField.String())
 	if model == "" {
 		model = strings.TrimSpace(fallbackModel)
 	}
-	if model == "" || !ollamaCloudModelUnpricedForBilling(ctx, s.resolver, model) {
+	if model == "" {
+		if !modelField.Exists() {
+			return nil
+		}
+		err := &openAIOllamaCloudUnpricedModelError{model: ""}
+		respondOpenAIOllamaCloudUnpricedModelError(c, err)
+		return err
+	}
+	if !ollamaCloudModelUnpricedForBilling(ctx, s.resolver, model) {
 		return nil
 	}
 	err := &openAIOllamaCloudUnpricedModelError{model: model}
