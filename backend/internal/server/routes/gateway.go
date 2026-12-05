@@ -181,8 +181,18 @@ func RegisterGatewayRoutes(
 				})
 				return
 			}
-			if service.IsOpenAIResponsesInputTokensRequestPath(c) && isOpenAIResponsesCompatibleGatewayPlatform(c) {
-				h.OpenAIGateway.ResponsesInputTokens(c)
+			if service.IsOpenAIResponsesInputTokensRequestPath(c) {
+				if isOpenAIResponsesCompatibleGatewayPlatform(c) {
+					h.OpenAIGateway.ResponsesInputTokens(c)
+					return
+				}
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+				c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+					"error": gin.H{
+						"type":    "not_found_error",
+						"message": "Responses input_tokens is not supported for this platform",
+					},
+				})
 				return
 			}
 			next(c)
@@ -711,12 +721,21 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to continue previous_response_id; resend the full conversation without previous_response_id", model))
 					return
 				}
-			} else if isCompositePoolResponsesCompact(c, decision) {
-				// /responses/compact 仅由 OpenAI 网关链支持（含 compact 归一化、渠道限制与心跳）：
-				// 跨族候选池收窄到 OpenAI 兼容族，避免落入通用网关按普通 Responses 误转协议。
+			} else if isCompositePoolResponsesCompact(c, decision, body) {
+				// /responses/compact（含裸 /responses 的 compaction_trigger v1/v2）仅由 OpenAI 网关链
+				// 支持（含 compact 归一化、渠道限制与心跳）：跨族候选池收窄到 OpenAI 兼容族，
+				// 避免落入通用网关按普通 Responses 误转协议。
 				decision.CandidatePlatforms = openAICompatibleCandidatePlatforms(decision.CandidatePlatforms)
 				if len(decision.CandidatePlatforms) == 0 {
 					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to support /responses/compact", model))
+					return
+				}
+			} else if isCompositePoolResponsesInputTokens(c, decision) {
+				// /responses/input_tokens 为免计费 token 预检端点，仅由 OpenAI 网关链支持：
+				// 跨族候选池收窄到 OpenAI 兼容族，防止落入通用网关触发真实推理并扣费。
+				decision.CandidatePlatforms = openAICompatibleCandidatePlatforms(decision.CandidatePlatforms)
+				if len(decision.CandidatePlatforms) == 0 {
+					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to support /responses/input_tokens", model))
 					return
 				}
 			}
@@ -804,7 +823,7 @@ func isCompositePoolResponsesContinuation(c *gin.Context, decision service.Compo
 	return strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != ""
 }
 
-func isCompositePoolResponsesCompact(c *gin.Context, decision service.CompositeRouteDecision) bool {
+func isCompositePoolResponsesCompact(c *gin.Context, decision service.CompositeRouteDecision, body []byte) bool {
 	if c == nil || c.Request == nil || c.Request.URL == nil {
 		return false
 	}
@@ -812,7 +831,23 @@ func isCompositePoolResponsesCompact(c *gin.Context, decision service.CompositeR
 		return false
 	}
 	path := strings.TrimRight(c.Request.URL.Path, "/")
-	return strings.HasSuffix(path, "/responses/compact")
+	if strings.HasSuffix(path, "/responses/compact") {
+		return true
+	}
+	if path == "/v1/responses" || path == "/responses" || path == "/backend-api/codex/responses" {
+		return service.HasCompactionTriggerInInput(body)
+	}
+	return false
+}
+
+func isCompositePoolResponsesInputTokens(c *gin.Context, decision service.CompositeRouteDecision) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return false
+	}
+	if strings.TrimSpace(decision.TargetPlatform) != "" || len(decision.CandidatePlatforms) == 0 {
+		return false
+	}
+	return service.IsOpenAIResponsesInputTokensRequestPath(c)
 }
 
 // openAICompatibleCandidatePlatforms 返回候选平台中经 OpenAI 网关转发的平台（保持顺序）。

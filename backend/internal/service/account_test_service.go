@@ -479,13 +479,14 @@ func (s *AccountTestService) testNativeResponsesConnection(c *gin.Context, accou
 	if authToken == "" {
 		return s.sendErrorAndEnd(c, "No API key available")
 	}
+	mappedModelID := account.GetMappedModel(testModelID)
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
-	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
-	return s.testCNProviderAdaptiveResponsesConnection(c, account, testModelID, authToken)
+	s.sendEvent(c, TestEvent{Type: "test_start", Model: mappedModelID})
+	return s.testCNProviderAdaptiveResponsesConnection(c, account, mappedModelID, authToken)
 }
 
 // testOllamaCloudAccountConnection probes an Ollama Cloud account's native

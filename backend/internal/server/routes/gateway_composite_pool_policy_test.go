@@ -628,3 +628,50 @@ func TestCompositePoolMessagesClaudeAliasUsesAccountMapping(t *testing.T) {
 	require.Equal(t, "deepseek-chat", gjson.GetBytes(captured[0].body, "model").String(),
 		"outbound model must come from the selected account's model_mapping, not the gpt-5.x dispatch default")
 }
+
+// C4：跨族候选池（[anthropic, deepseek]）调用免计费 /v1/responses/input_tokens 时，
+// 必须收窄到 OpenAI 兼容族走 ResponsesInputTokens，绝不能跌落进 GatewayHandler.Responses
+// 执行真实付费生成。
+func TestCompositeCrossFamilyPool_ResponsesInputTokensNeverTriggersGeneration(t *testing.T) {
+	upstream := &captureUpstream{}
+	group := newPoolPolicyGroup(nil)
+	router, _ := newCompositePoolPolicyTestRouter(t, poolPolicyRouterInput{
+		group: group,
+		accounts: []service.Account{
+			newPoolPolicyAccountWithMapping(4301, service.PlatformAnthropic, 0, map[string]any{"shared-count": "claude-sonnet-4-6"}),
+			newPoolPolicyAccountWithMapping(4302, service.PlatformDeepseek, 5, map[string]any{"shared-count": "deepseek-chat"}),
+		},
+		upstream: upstream,
+	})
+
+	w := postPoolPolicyRequest(t, router, "/v1/responses/input_tokens",
+		`{"model":"shared-count","input":"hello world"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "response.input_tokens", gjson.GetBytes(w.Body.Bytes(), "object").String())
+	require.Greater(t, gjson.GetBytes(w.Body.Bytes(), "input_tokens").Int(), int64(0))
+	require.Empty(t, upstream.capturedSnapshot(), "token count must estimate locally on CN relay and never run Anthropic generation")
+}
+
+// H6：裸 /v1/responses 携带 compaction_trigger 时，跨族池必须收窄到 OpenAI 兼容族。
+func TestCompositeCrossFamilyPool_BareResponsesCompactionTriggerNarrowsToOpenAIFamily(t *testing.T) {
+	upstream := &captureUpstream{}
+	group := newPoolPolicyGroup(nil)
+	ds := newPoolPolicyAccountWithMapping(4312, service.PlatformDeepseek, 5, map[string]any{"shared-compact": "deepseek-chat"})
+	ds.Credentials["api_protocol"] = service.APIProtocolResponses
+	router, _ := newCompositePoolPolicyTestRouter(t, poolPolicyRouterInput{
+		group: group,
+		accounts: []service.Account{
+			newPoolPolicyAccountWithMapping(4311, service.PlatformAnthropic, 0, map[string]any{"shared-compact": "claude-sonnet-4-6"}),
+			ds,
+		},
+		upstream: upstream,
+	})
+
+	w := postPoolPolicyRequest(t, router, "/v1/responses",
+		`{"model":"shared-compact","stream":false,"input":[{"type":"compaction_trigger"}]}`)
+	// 收窄到兼容族后绝不会发往 anthropic-pool-fake.test。
+	for _, rec := range upstream.capturedSnapshot() {
+		require.NotEqual(t, "anthropic-pool-fake.test", rec.host,
+			"compaction_trigger on bare /v1/responses must never route to generic Anthropic handler; resp=%s", w.Body.String())
+	}
+}

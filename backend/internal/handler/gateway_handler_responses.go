@@ -224,6 +224,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	schedAPIKey := apiKey
 
 	for {
 		if failoverClientGone(c) {
@@ -238,7 +239,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				selectCtx = maskedCtx
 			}
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, apiKey.GroupID, sessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("gateway.responses.account_select_aborted_client_disconnected", zap.Error(err))
@@ -277,26 +278,34 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.responsesSecurityAuditError) {
 			return
 		}
+		var switchedGroup bool
+		schedAPIKey, requestCtx, channelMapping, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
+			c, apiKey, schedAPIKey, requestCtx, channelMapping, reqModel, isPoolRequest, poolDenials, selection)
+		if switchedGroup && isPoolRequest {
+			service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// Gemini 账号没有 Responses 转换链（generic 链只能发往 Anthropic 协议上游，会把
 		// Google 凭据发错主机）：池请求整平台屏蔽 gemini 后重选，候选只剩 gemini 时终止。
-		if isPoolRequest && account.Platform == service.PlatformGemini {
+		if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && account.Platform == service.PlatformGemini {
 			releaseCompositePoolSelection(selection)
 			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
-			poolDenials.deny(account.Platform)
-			fs.FailedAccountIDs[account.ID] = struct{}{}
-			if _, ok := compositePoolSelectionRetryContext(requestCtx, poolDenials); !ok {
-				if streamStarted {
-					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
-						"Model is only available on Gemini accounts in this group, which do not support /v1/responses", true)
-				} else {
-					h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-						"Model is only available on Gemini accounts in this group, which do not support /v1/responses")
+			if isPoolRequest {
+				poolDenials.deny(account.Platform)
+				fs.FailedAccountIDs[account.ID] = struct{}{}
+				if _, ok := compositePoolSelectionRetryContext(requestCtx, poolDenials); ok {
+					continue
 				}
-				return
 			}
-			continue
+			if streamStarted {
+				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+					"Model is only available on Gemini accounts in this group, which do not support /v1/responses", true)
+			} else {
+				h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
+					"Model is only available on Gemini accounts in this group, which do not support /v1/responses")
+			}
+			return
 		}
 
 		// composite 账号池 per-attempt 平台策略：对实际选中平台补做 user×platform
@@ -308,9 +317,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		// unsupported。
 		attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: requestCtx, Mapping: channelMapping}
 		isPoolAttempt := false
-		if isPoolRequest && compositePoolAttemptPolicyApplies(c, apiKey) {
+		if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
 			attemptPolicy = evaluateCompositePoolAttemptPolicy(
-				requestCtx, h.billingCacheService, h.openAIGatewayService, apiKey, subscription, account, reqModel, false)
+				requestCtx, h.billingCacheService, h.openAIGatewayService, schedAPIKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
 				releaseCompositePoolSelection(selection)
@@ -398,7 +407,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		// 账号池按选中账号应用分组推理强度策略（与单目标同语义，覆盖 openai / anthropic 账号）。
 		if isPoolRequest {
-			cappedBody, changed, policyErr := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody)
+			cappedBody, changed, policyErr := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, schedAPIKey, account, forwardBody)
 			if policyErr != nil {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -439,7 +448,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
-		} else if isPoolRequest && compositePoolAccountDelegatesResponsesToOpenAI(account) {
+		} else if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account) {
 			// 纯 OpenAI 族 / 原生 Responses 账号在池激活时委派 OpenAI 网关 Responses
 			// 链：入站同族优先（零或近零转换），响应写回与 failover 错误信封都由该
 			// 链完成，错误信封已是 OpenAI Responses 风格，不再二次包装。

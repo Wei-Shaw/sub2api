@@ -577,6 +577,10 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		}
 	}
 	account, err := s.getSchedulableAccount(ctx, accountID)
+	if errors.Is(err, ErrAccountNotFound) {
+		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		return 0, nil, "", nil
+	}
 	if err != nil || account == nil {
 		dropTransient()
 		return 0, nil, "", nil

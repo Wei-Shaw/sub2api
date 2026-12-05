@@ -280,7 +280,13 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 		return nil
 	}
 	if dbent.TxFromContext(ctx) != nil {
-		return apply(ctx, clientFromContext(ctx, r.client))
+		if err := apply(ctx, clientFromContext(ctx, r.client)); err != nil {
+			return err
+		}
+		service.AfterAccountCommit(ctx, func(commitCtx context.Context) {
+			r.syncOllamaCloudUsageSchedulerState(commitCtx, syncedMemberIDs)
+		})
+		return nil
 	}
 	tx, err := r.client.Tx(ctx)
 	if errors.Is(err, dbent.ErrTxStarted) {

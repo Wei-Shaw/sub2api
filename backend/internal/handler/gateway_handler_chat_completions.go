@@ -211,6 +211,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
+	schedAPIKey := apiKey
 
 	for {
 		if failoverClientGone(c) {
@@ -225,7 +226,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				selectCtx = maskedCtx
 			}
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, apiKey.GroupID, selectionSessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, selectionSessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("gateway.cc.account_select_aborted_client_disconnected", zap.Error(err))
@@ -264,6 +265,12 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}
+		var switchedGroup bool
+		schedAPIKey, _, channelMapping, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
+			c, apiKey, schedAPIKey, c.Request.Context(), channelMapping, reqModel, isPoolRequest, poolDenials, selection)
+		if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && poolPromptCacheKey == "" && h.openAIGatewayService != nil {
+			poolPromptCacheKey = h.openAIGatewayService.ExtractSessionID(c, body)
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// composite 账号池 per-attempt 平台策略：对实际选中平台补做 user×platform
@@ -274,9 +281,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		// 候选全部被业务限制时按原语义终止，不误报 model unsupported。
 		attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: c.Request.Context(), Mapping: channelMapping}
 		isPoolAttempt := false
-		if isPoolRequest && compositePoolAttemptPolicyApplies(c, apiKey) {
+		if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
 			attemptPolicy = evaluateCompositePoolAttemptPolicy(
-				c.Request.Context(), h.billingCacheService, h.openAIGatewayService, apiKey, subscription, account, reqModel, false)
+				c.Request.Context(), h.billingCacheService, h.openAIGatewayService, schedAPIKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
 				releaseCompositePoolSelection(selection)
@@ -371,7 +378,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		// 账号池按选中账号应用分组推理强度策略（与单目标同语义，覆盖 openai / anthropic 账号）。
 		if isPoolRequest {
-			cappedBody, changed, policyErr := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody)
+			cappedBody, changed, policyErr := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, schedAPIKey, account, forwardBody)
 			if policyErr != nil {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -420,7 +427,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody, parsedReq)
-		} else if isPoolRequest && compositePoolAccountDelegatesChatCompletionsToOpenAI(account) {
+		} else if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesChatCompletionsToOpenAI(account) {
 			// OpenAI 兼容族账号在池激活时委派 OpenAI 网关 CC 链：入站同族优先
 			//（零转换，adaptive 账号由该链直转供应商原生 CC 端点），响应写回与
 			// failover 错误信封都由该链完成，错误信封已是 OpenAI CC 风格，不再二次

@@ -507,6 +507,9 @@ func (f *ChannelMonitorQuotaFetcher) fetchOllamaCloudQuota(account *Account, now
 	if balance, ok := parseOllamaCloudBalanceUSD(snapshot.Data.Balance); ok {
 		out.Balance = &balance
 		out.Currency = "USD"
+		if account.GetOllamaCloudAccountMode() == AccountModeOllamaCredits {
+			out.BalanceLow = balance <= 0 || (f.balanceThreshold > 0 && balance < f.balanceThreshold)
+		}
 	}
 	return out
 }

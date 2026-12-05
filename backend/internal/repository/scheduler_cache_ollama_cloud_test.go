@@ -105,4 +105,10 @@ func TestSchedulerMetadataAccount_KeepsOllamaCloudThresholdAndProtocolProjection
 	require.NoError(t, json.Unmarshal(creditsMeta, &projectedCredits))
 	require.Equal(t, service.AccountModeOllamaCredits, projectedCredits.GetOllamaCloudAccountMode())
 	require.False(t, service.EvaluateAccountSchedulingThreshold(&projectedCredits, nil, now).ShouldPause)
+
+	// H7: Grok OAuth 配额快照（grok_usage_snapshot）必须进入投影，保证跨族池自动暂停生效。
+	grokExtra := filterSchedulerExtra(map[string]any{
+		"grok_usage_snapshot": map[string]any{"remaining_queries": 0},
+	})
+	require.Contains(t, grokExtra, "grok_usage_snapshot")
 }

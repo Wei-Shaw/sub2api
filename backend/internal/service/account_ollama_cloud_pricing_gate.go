@@ -113,6 +113,15 @@ func ollamaCloudSchedulableBySave(a *Account) bool {
 	return a != nil && a.IsActive() && a.Schedulable
 }
 
+// GetOllamaCloudOutboundModels 返回 ollama_cloud 账号配置的可出站模型列表（model_mapping
+// 目标或 extra.allowed_models 白名单），供管理端账号可用模型与连接测试默认选项复用。
+func (a *Account) GetOllamaCloudOutboundModels() []string {
+	if a == nil || !a.IsOllamaCloud() {
+		return nil
+	}
+	return ollamaCloudOutboundModelNames(a)
+}
+
 // ollamaCloudOutboundModelNames 收集 ollama_cloud 账号的可出站模型名集合
 // （去重、去空）。空 mapping 且无有效清单时返回 nil。
 //

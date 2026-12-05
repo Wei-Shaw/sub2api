@@ -697,6 +697,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 		retryWithFallback := false
+		schedAPIKey := currentAPIKey
 
 		for {
 			attemptParsedReq, err := parsedReq.CloneForBody(body)
@@ -721,7 +722,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					selectCtx = maskedCtx
 				}
 			}
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
@@ -769,6 +770,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
 			}
+			var switchedGroup bool
+			schedAPIKey, _, channelMapping, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
+				c, currentAPIKey, schedAPIKey, c.Request.Context(), channelMapping, reqModel, isPoolRequest, poolDenials, selection)
+			if switchedGroup && isPoolRequest {
+				bindOpenAIReasoningEffortPolicyForMessagesRequest(c, schedAPIKey, body)
+				if !schedAPIKey.Group.AllowMessagesDispatch {
+					poolDenials.deny(service.PlatformOpenAI)
+				}
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
 
 			// [DEBUG-STICKY] 打印账号选择结果
@@ -789,10 +799,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 候选全部被业务限制时按原语义终止，不误报 model unsupported。
 			attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: c.Request.Context(), Mapping: channelMapping}
 			isPoolAttempt := false
-			if isPoolRequest && compositePoolAttemptPolicyApplies(c, currentAPIKey) {
+			if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
 				attemptPolicy = evaluateCompositePoolAttemptPolicy(
-					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, currentAPIKey, currentSubscription, account, reqModel, false)
+					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, schedAPIKey, currentSubscription, account, reqModel, false)
 				isPoolAttempt = true
+				if isPoolRequest && !schedAPIKey.Group.AllowMessagesDispatch && account.Platform == service.PlatformOpenAI {
+					attemptPolicy.Failure.ChannelRestricted = true
+				}
 				if attemptPolicy.Failure.denied() {
 					releaseCompositePoolSelection(selection)
 					// 选号链可能已为该账号注册会话槽：排除前释放，镜像 profit-veto 分支。
@@ -817,7 +830,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				}
-				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(currentAPIKey, account, attemptParsedReq.Body.Bytes())
+				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(schedAPIKey, account, attemptParsedReq.Body.Bytes())
 				if policyErr != nil {
 					releaseCompositePoolSelection(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
@@ -1035,11 +1048,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if selection.ProfitGateActive() {
 				attemptedAccountIDs = append(attemptedAccountIDs, account.ID)
 			}
+			canCrossFamilyDispatch := compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey)
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
 			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, attemptBody, hasBoundSession)
-			} else if isPoolRequest && account.Platform == service.PlatformGemini {
+			} else if canCrossFamilyDispatch && account.Platform == service.PlatformGemini {
 				// Gemini 账号经 Gemini 兼容链转换（与非池 gemini 分支同一实现）；generic
 				// Forward 只能发往 Anthropic 协议上游，会把 Google 凭据发错主机。
 				if h.geminiCompatService == nil {
@@ -1047,15 +1061,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				} else {
 					result, err = h.geminiCompatService.Forward(requestCtx, c, account, attemptBody)
 				}
-			} else if isPoolRequest && compositePoolAccountDelegatesToOpenAI(account) {
-				// 纯 OpenAI 族账号（无 Anthropic 协议能力）在池激活时委派 OpenAI 网关的
+			} else if canCrossFamilyDispatch && compositePoolAccountDelegatesToOpenAI(account) {
+				// 纯 OpenAI 族账号（无 Anthropic 协议能力）在池激活或跨组切入 composite 时委派 OpenAI 网关的
 				// /v1/messages 兼容链：Anthropic → Responses/CC 协议转换、响应写回与
 				// failover 错误信封都由该链完成，错误信封已是 Anthropic 风格，不再二次包装。
 				// promptCacheKey 传 ""（内部按 cache_control / metadata 会话种子兜底）；
 				// defaultMappedModel 与 OpenAI handler Messages 路径同源。
 				openAIResult, delegateErr := h.openAIGatewayService.ForwardAsAnthropic(
 					requestCtx, c, account, attemptBody, "",
-					strings.TrimSpace(resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)))
+					strings.TrimSpace(resolveOpenAIMessagesDispatchMappedModel(c, schedAPIKey, reqModel)))
 				delegated = true
 				delegatedResult = openAIResult
 				result = adaptOpenAIForwardResultToForwardResult(openAIResult)
@@ -1212,6 +1226,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						currentSubscription = nil
 						isPoolRequest = false
 						poolDenials = newCompositePoolPlatformDenials()
+						channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), currentAPIKey.GroupID, reqModel)
 						fallbackUsed = true
 						retryWithFallback = true
 						// 原分组账号已确定性失败（prompt too long），先释放其会话注册再走兜底分组

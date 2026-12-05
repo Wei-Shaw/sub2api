@@ -75,6 +75,8 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		}
 		if protocolTargetURL != "" {
 			targetURL = protocolTargetURL
+		} else if account.Platform != PlatformAnthropic {
+			return nil, nil, fmt.Errorf("account %d (%s) has no anthropic base url and cannot default to api.anthropic.com", account.ID, account.Platform)
 		}
 	} else if account.IsCustomBaseURLEnabled() {
 		customURL := account.GetCustomBaseURL()
@@ -1072,6 +1074,9 @@ func (s *GatewayService) anthropicUpstreamTargetURL(account *Account, path strin
 			return "", err
 		}
 		return anthropicProtocolEndpointURL(account, validatedURL, path), nil
+	}
+	if account != nil && account.Platform != PlatformAnthropic && strings.TrimSpace(account.GetCredential("base_url")) == "" {
+		return "", fmt.Errorf("account %d (%s) has no anthropic base url and cannot default to api.anthropic.com", account.ID, account.Platform)
 	}
 	baseURL := account.GetBaseURL()
 	if baseURL == "" {

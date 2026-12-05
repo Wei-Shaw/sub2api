@@ -1099,6 +1099,10 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 		}
 		return true // 无映射 = 允许所有
 	}
+	if a.IsOllamaCloud() {
+		mapped, matched := a.ResolveMappedModel(requestedModel)
+		return matched && strings.TrimSpace(mapped) != ""
+	}
 	if mappingSupportsRequestedModel(mapping, requestedModel) {
 		return true
 	}

@@ -234,6 +234,11 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	if err != nil {
 		return nil, err
 	}
+	if derefGroupID(groupID) != origGroupID {
+		if upstreamModel, ok := ResolvedUpstreamModelFromContext(ctx); ok && upstreamModel != "" {
+			requestedModel = upstreamModel
+		}
+	}
 	ctx = s.withCompositePoolQuotaAutoPauseContext(ctx)
 	preferOAuth := platform == PlatformGemini
 	if s.debugModelRoutingEnabled() && requestedModel != "" && modelRoutingAppliesToTargetPlatform(platform) {
@@ -1015,7 +1020,7 @@ func (s *GatewayService) resolvePlatform(ctx context.Context, groupID *int64, gr
 				// 池决策写回 ctx（immutable 候选池），平台保持 composite 哨兵用于日志。
 				return WithCompositeRouteDecision(ctx, decision), PlatformComposite, false, nil
 			}
-			return ctx, decision.TargetPlatform, false, nil
+			return WithCompositeRouteDecision(ctx, decision), decision.TargetPlatform, false, nil
 		}
 		return ctx, group.Platform, false, nil
 	}
@@ -1036,7 +1041,7 @@ func (s *GatewayService) resolvePlatform(ctx context.Context, groupID *int64, gr
 				// 池决策写回 ctx（immutable 候选池），平台保持 composite 哨兵用于日志。
 				return WithCompositeRouteDecision(ctx, decision), PlatformComposite, false, nil
 			}
-			return ctx, decision.TargetPlatform, false, nil
+			return WithCompositeRouteDecision(ctx, decision), decision.TargetPlatform, false, nil
 		}
 		return ctx, group.Platform, false, nil
 	}
@@ -1720,11 +1725,19 @@ func (s *GatewayService) newSelectionResult(ctx context.Context, groupID *int64,
 		}
 		return nil, err
 	}
+	var effectiveGroup *Group
+	if ctx != nil {
+		if g, ok := ctx.Value(ctxkey.Group).(*Group); ok && g != nil {
+			effectiveGroup = g
+		}
+	}
 	return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-		Account:     hydrated,
-		Acquired:    acquired,
-		ReleaseFunc: release,
-		WaitPlan:    waitPlan,
+		Account:        hydrated,
+		Acquired:       acquired,
+		ReleaseFunc:    release,
+		WaitPlan:       waitPlan,
+		EffectiveGroup: effectiveGroup,
+		SelectionCtx:   ctx,
 	}), nil
 }
 

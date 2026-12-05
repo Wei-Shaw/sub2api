@@ -56,6 +56,52 @@ func compositePoolAttemptContext(base context.Context, account *service.Account)
 	return service.WithResolvedTargetPlatform(base, account.Platform)
 }
 
+// syncSelectionEffectiveGroup 在选号发生 ClaudeCodeOnly 跨分组降级切换时，同步当前
+// 调度分组、请求上下文、渠道映射与池状态（不改写最终计费归属 apiKey）。
+func (h *GatewayHandler) syncSelectionEffectiveGroup(
+	c *gin.Context,
+	baseAPIKey *service.APIKey,
+	schedAPIKey *service.APIKey,
+	baseCtx context.Context,
+	channelMapping service.ChannelMappingResult,
+	reqModel string,
+	isPoolRequest bool,
+	poolDenials *compositePoolPlatformDenials,
+	selection *service.AccountSelectionResult,
+) (*service.APIKey, context.Context, service.ChannelMappingResult, bool, *compositePoolPlatformDenials, bool) {
+	if selection == nil || selection.EffectiveGroup == nil || schedAPIKey == nil ||
+		selection.EffectiveGroup.ID == derefGroupID(schedAPIKey.GroupID) {
+		return schedAPIKey, baseCtx, channelMapping, isPoolRequest, poolDenials, false
+	}
+	nextKey := cloneAPIKeyWithGroup(baseAPIKey, selection.EffectiveGroup)
+	nextCtx := baseCtx
+	if selection.SelectionCtx != nil {
+		nextCtx = selection.SelectionCtx
+	}
+	if c != nil && c.Request != nil {
+		c.Request = c.Request.WithContext(nextCtx)
+	}
+	nextPool := service.GenericCompositePoolActive(nextCtx)
+	nextModel := reqModel
+	if !nextPool {
+		if upstreamModel, ok := service.ResolvedUpstreamModelFromContext(nextCtx); ok && upstreamModel != "" {
+			nextModel = upstreamModel
+		}
+	}
+	nextMapping := service.ChannelMappingResult{MappedModel: nextModel, Mapped: nextModel != reqModel}
+	if !nextPool && h != nil && h.gatewayService != nil {
+		resolvedMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(nextCtx, nextKey.GroupID, nextModel)
+		if resolvedMapping.Mapped {
+			nextMapping = resolvedMapping
+		}
+	}
+	return nextKey, nextCtx, nextMapping, nextPool, newCompositePoolPlatformDenials(), true
+}
+
+func compositeOrPoolDispatchActive(isPoolRequest bool, schedAPIKey *service.APIKey) bool {
+	return isPoolRequest || (schedAPIKey != nil && schedAPIKey.Group != nil && schedAPIKey.Group.Platform == service.PlatformComposite)
+}
+
 // compositePoolPlatformDenials 记录一次请求内被业务限制（配额/渠道限制）的平台，
 // 供 failover 再选时做整平台 mask。每个请求一个实例，仅在 handler 的顺序 failover
 // 循环里读写，无并发访问。
