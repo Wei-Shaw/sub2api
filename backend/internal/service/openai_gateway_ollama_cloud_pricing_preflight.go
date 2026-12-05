@@ -23,9 +23,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
@@ -57,11 +59,86 @@ func respondOpenAIOllamaCloudUnpricedModelError(c *gin.Context, err *openAIOllam
 	if c == nil {
 		return
 	}
-	setOpsUpstreamError(c, http.StatusBadRequest, err.Error(), "")
+	writeServiceLocalInvalidRequestResponse(c, err.Error())
+}
+
+// writeServiceLocalInvalidRequestResponse 写出服务层本地拦截的 400 invalid_request_error：
+// 若并发排队心跳或 compact 保活已将响应头提交为 SSE（200 text/event-stream），改按入站协议
+// 发送合规的 SSE 终止错误帧，避免向已开始的 SSE 流直接拼入裸 JSON；未开始流时保持原 400 JSON。
+func writeServiceLocalInvalidRequestResponse(c *gin.Context, message string) {
+	if c == nil {
+		return
+	}
+	setOpsUpstreamError(c, http.StatusBadRequest, message, "")
+	streamCommitted := StopOpenAICompactSSEKeepaliveCommitted(c)
+	if c.Writer != nil && (streamCommitted || c.Writer.Written()) {
+		MarkOpsStreamError(c, "invalid_request_error", message, http.StatusBadRequest)
+		MarkResponseCommitted(c)
+		path := ""
+		if c.Request != nil && c.Request.URL != nil {
+			path = c.Request.URL.Path
+		}
+		switch {
+		case strings.Contains(path, "/responses"):
+			reqID, _ := c.Get("request_id")
+			respID, _ := reqID.(string)
+			if strings.TrimSpace(respID) == "" {
+				respID = fmt.Sprintf("resp_%d", time.Now().UnixNano())
+			} else if !strings.HasPrefix(respID, "resp_") {
+				respID = "resp_" + respID
+			}
+			model, _ := c.Get("ops_request_model")
+			modelStr, _ := model.(string)
+			eventBody, marshalErr := json.Marshal(map[string]any{
+				"type":            "response.failed",
+				"sequence_number": 0,
+				"response": map[string]any{
+					"id":         respID,
+					"object":     "response",
+					"created_at": time.Now().Unix(),
+					"model":      modelStr,
+					"status":     "failed",
+					"output":     []any{},
+					"error": map[string]any{
+						"code":    "invalid_request_error",
+						"message": message,
+					},
+				},
+			})
+			if marshalErr == nil {
+				_, _ = fmt.Fprintf(c.Writer, "event: response.failed\ndata: %s\n\n", eventBody)
+			}
+		case strings.Contains(path, "/messages"):
+			eventBody, marshalErr := json.Marshal(map[string]any{
+				"type": "error",
+				"error": map[string]any{
+					"type":    "invalid_request_error",
+					"message": message,
+				},
+			})
+			if marshalErr == nil {
+				_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", eventBody)
+			}
+		default:
+			eventBody, marshalErr := json.Marshal(map[string]any{
+				"error": map[string]any{
+					"type":    "invalid_request_error",
+					"message": message,
+				},
+			})
+			if marshalErr == nil {
+				_, _ = fmt.Fprintf(c.Writer, "data: %s\n\ndata: [DONE]\n\n", eventBody)
+			}
+		}
+		if flusher, ok := c.Writer.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		return
+	}
 	MarkResponseCommitted(c)
-	payload := gin.H{"error": gin.H{"type": "invalid_request_error", "message": err.Error()}}
+	payload := gin.H{"error": gin.H{"type": "invalid_request_error", "message": message}}
 	if c.Request != nil && c.Request.URL != nil && strings.Contains(c.Request.URL.Path, "/messages") {
-		payload = gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": err.Error()}}
+		payload = gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": message}}
 	}
 	c.JSON(http.StatusBadRequest, payload)
 }

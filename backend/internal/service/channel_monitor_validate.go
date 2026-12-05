@@ -222,6 +222,11 @@ func monitorAccountQuotaCapability(account *Account) error {
 	switch account.Platform {
 	case PlatformOpenCodeGo:
 		return nil
+	case PlatformOllamaCloud:
+		if ollamaCloudUsageEligibilityReason(account) != "" {
+			return ErrChannelMonitorAccountNotSupportable
+		}
+		return nil
 	case PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax:
 		if account.IsCodingPlan() {
 			if p := account.GetCodingPlanProvider(); p != PlatformKimi && p != PlatformZhipu && p != PlatformMiniMax {

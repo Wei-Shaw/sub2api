@@ -309,12 +309,10 @@ func (e *openAIResponsesStatelessFieldError) Error() string {
 // openAIForwardErrorAlreadyCommunicated 识别的消息前缀里，不置位的话 handler 会因
 // Writer 已写出而向 JSON body 尾部追加 SSE 终止帧，污染响应体。
 func respondOpenAIStatelessFieldError(c *gin.Context, statelessErr *openAIResponsesStatelessFieldError) {
-	setOpsUpstreamError(c, http.StatusBadRequest, statelessErr.Error(), "")
-	MarkResponseCommitted(c)
-	c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
-		"type":    "invalid_request_error",
-		"message": statelessErr.Error(),
-	}})
+	if c == nil {
+		return
+	}
+	writeServiceLocalInvalidRequestResponse(c, statelessErr.Error())
 }
 
 func shouldAliasDeepSeekResponsesInputImages(account *Account) bool {

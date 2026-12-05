@@ -164,7 +164,7 @@ func nativeAnthropicMessagesURL(account *Account, validatedBaseURL string) strin
 // 端点从不附加 ?beta=true：第三方端点不接受该参数，Cloudflare 账号 REST 端点还会直接
 // 拒绝（其 messages 端点的判定见 buildAnthropicMessagesURL，两处语义保持一致）。
 func anthropicProtocolEndpointURL(account *Account, validatedBaseURL, endpoint string) string {
-	if account.routesByModel() || account.IsOllamaCloud() {
+	if account.routesByModel() || account.IsOllamaCloud() || isOllamaCloudOutboundBaseURL(validatedBaseURL) {
 		return buildOpenAIEndpointURL(validatedBaseURL, endpoint)
 	}
 	return strings.TrimRight(validatedBaseURL, "/") + endpoint

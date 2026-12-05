@@ -62,19 +62,30 @@ func ollamaCloudResponsesMaxOutputTokensClamp(account *Account, upstreamModel st
 	if !isOllamaCloudOutboundBaseURL(ollamaCloudResponsesUpstreamBaseURL(account)) {
 		return 0, false, ""
 	}
-	value := gjson.GetBytes(body, "max_output_tokens")
-	sourceField := ""
-	if !value.Exists() {
-		if fallback := gjson.GetBytes(body, "max_tokens"); fallback.Exists() {
-			value = fallback
-			sourceField = "max_tokens"
-		}
-	}
 	cap := ollamaCloudMaxTokensCap(account)
-	if cap <= 0 || !value.Exists() || value.Type != gjson.Number || value.Int() <= cap {
+	if cap <= 0 {
 		return 0, false, ""
 	}
-	return cap, true, sourceField
+	maxOutput := gjson.GetBytes(body, "max_output_tokens")
+	maxTokens := gjson.GetBytes(body, "max_tokens")
+	hasOverCapMaxTokens := maxTokens.Exists() && maxTokens.Type == gjson.Number && maxTokens.Int() > cap
+	if maxOutput.Exists() {
+		if maxOutput.Type == gjson.Number && maxOutput.Int() > cap {
+			sourceField := ""
+			if maxTokens.Exists() {
+				sourceField = "max_tokens"
+			}
+			return cap, true, sourceField
+		}
+		if hasOverCapMaxTokens && maxOutput.Type == gjson.Number {
+			return maxOutput.Int(), true, "max_tokens"
+		}
+		return 0, false, ""
+	}
+	if !hasOverCapMaxTokens {
+		return 0, false, ""
+	}
+	return cap, true, "max_tokens"
 }
 
 // ollamaCloudClampResponsesMaxOutputTokensBody 是原生 /v1/responses 出站 body 的

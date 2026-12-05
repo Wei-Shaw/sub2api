@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -286,7 +287,7 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 		if err := apply(ctx, r.client); err != nil {
 			return err
 		}
-		r.syncSchedulerAccountSnapshots(ctx, syncedMemberIDs)
+		r.syncOllamaCloudUsageSchedulerState(ctx, syncedMemberIDs)
 		return nil
 	}
 	if err != nil {
@@ -300,8 +301,21 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	r.syncSchedulerAccountSnapshots(ctx, syncedMemberIDs)
+	r.syncOllamaCloudUsageSchedulerState(ctx, syncedMemberIDs)
 	return nil
+}
+
+func (r *accountRepository) syncOllamaCloudUsageSchedulerState(ctx context.Context, memberIDs []int64) {
+	if r == nil || len(memberIDs) == 0 {
+		return
+	}
+	for _, memberID := range memberIDs {
+		id := memberID
+		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+			logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue ollama cloud usage sync failed: account=%d err=%v", id, err)
+		}
+	}
+	r.syncSchedulerAccountSnapshots(ctx, memberIDs)
 }
 
 func lockOllamaCloudUsageGroup(

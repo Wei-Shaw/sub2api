@@ -243,7 +243,7 @@ func TestQuotaFetcher_OpenCodeGoStillRoutesToCNQuota(t *testing.T) {
 }
 
 func TestParseOllamaCloudBalanceUSD_RejectsNonFiniteValues(t *testing.T) {
-	for _, raw := range []string{"NaN", "Inf", "+Inf", "-Inf", "Infinity", "$NaN", "USD$Inf"} {
+	for _, raw := range []string{"NaN", "Inf", "+Inf", "-Inf", "Infinity", "$NaN", "USD$Inf", "--$1.50"} {
 		val, ok := parseOllamaCloudBalanceUSD(raw)
 		require.False(t, ok, "raw=%q", raw)
 		require.Zero(t, val)
@@ -251,4 +251,46 @@ func TestParseOllamaCloudBalanceUSD_RejectsNonFiniteValues(t *testing.T) {
 	val, ok := parseOllamaCloudBalanceUSD("$12.50")
 	require.True(t, ok)
 	require.InDelta(t, 12.50, val, 1e-9)
+
+	for _, raw := range []string{"-$1.50", "-USD$1.50", "$-1.50", "-$1,234.50"} {
+		neg, negOK := parseOllamaCloudBalanceUSD(raw)
+		require.True(t, negOK, "raw=%q", raw)
+		if raw == "-$1,234.50" {
+			require.InDelta(t, -1234.50, neg, 1e-9)
+		} else {
+			require.InDelta(t, -1.50, neg, 1e-9)
+		}
+	}
+}
+
+func TestQuotaFetcher_OllamaCloudCreditsModeSuppressesWindowTiers(t *testing.T) {
+	fetcher, _, _, _, accounts := newQuotaFetcherTestSetup(t)
+	account := ollamaCloudQuotaTestAccount(37, ollamaCloudUsageSnapshotExtra(
+		OllamaCloudUsageStatusOK, time.Now().UTC(),
+		&OllamaCloudUsageData{
+			Plan:     "credits",
+			FiveHour: &OllamaCloudUsageWindow{UsedPercent: 98.0},
+			SevenDay: &OllamaCloudUsageWindow{UsedPercent: 95.0},
+			Balance:  "$42.00",
+		},
+		"",
+	))
+	account.Credentials["account_mode"] = AccountModeOllamaCredits
+	accounts.accounts[37] = account
+
+	snapshot := fetcher.Fetch(context.Background(), 37)
+	require.True(t, snapshot.Success)
+	require.Empty(t, snapshot.Tiers, "credits 账号不应透出残留 5h/7d 窗口触发误告警")
+	require.NotNil(t, snapshot.Balance)
+	require.InDelta(t, 42.0, *snapshot.Balance, 1e-9)
+	require.Equal(t, MonitorStatusOperational, deriveQuotaCheckResult(snapshot, "quota", time.Now()).Status)
+}
+
+func TestMonitorAccountQuotaCapability_OllamaCloudEligibility(t *testing.T) {
+	official := ollamaCloudQuotaTestAccount(38, nil)
+	require.NoError(t, monitorAccountQuotaCapability(official))
+
+	relay := ollamaCloudQuotaTestAccount(39, nil)
+	relay.Credentials["base_url"] = "https://relay.example.com/v1"
+	require.ErrorIs(t, monitorAccountQuotaCapability(relay), ErrChannelMonitorAccountNotSupportable)
 }

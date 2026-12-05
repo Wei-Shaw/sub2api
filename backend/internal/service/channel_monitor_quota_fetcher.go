@@ -501,7 +501,9 @@ func (f *ChannelMonitorQuotaFetcher) fetchOllamaCloudQuota(account *Account, now
 		PlanLevel: snapshot.Data.Plan,
 		FetchedAt: fetchedAt,
 	}
-	out.Tiers = ollamaCloudQuotaTiers(snapshot.Data)
+	if account.GetOllamaCloudAccountMode() == AccountModeOllamaLegacy {
+		out.Tiers = ollamaCloudQuotaTiers(snapshot.Data)
+	}
 	if balance, ok := parseOllamaCloudBalanceUSD(snapshot.Data.Balance); ok {
 		out.Balance = &balance
 		out.Currency = "USD"
@@ -539,17 +541,25 @@ func appendOllamaCloudQuotaTier(tiers *[]domain.MonitorQuotaTier, window string,
 // 派生百分比，故 credits 账号只透出余额，不参与 used_percent 告警）。
 func parseOllamaCloudBalanceUSD(raw string) (float64, bool) {
 	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "USD")
-	raw = strings.TrimPrefix(raw, "$")
-	raw = strings.ReplaceAll(strings.TrimSpace(raw), ",", "")
-	if raw == "" {
+	sign := 1.0
+	switch {
+	case strings.HasPrefix(raw, "-"):
+		sign = -1.0
+		raw = strings.TrimSpace(raw[1:])
+	case strings.HasPrefix(raw, "+"):
+		raw = strings.TrimSpace(raw[1:])
+	}
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "USD"))
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "$"))
+	raw = strings.ReplaceAll(raw, ",", "")
+	if raw == "" || (sign < 0 && (strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "+"))) {
 		return 0, false
 	}
 	value, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, false
 	}
-	return value, true
+	return sign * value, true
 }
 
 // ollamaCloudUsageReasonHint 把 EligibleReason 原因码翻译成运维可读的提示
