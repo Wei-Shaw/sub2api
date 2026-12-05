@@ -143,13 +143,16 @@ func writeServiceLocalInvalidRequestResponse(c *gin.Context, message string) {
 	c.JSON(http.StatusBadRequest, payload)
 }
 
-// ollamaCloudBillingGroupFromContext 取认证中间件放入 ctx 的计费分组（与利润门 D
-// 同一口径：计费永远按 apiKey 自身分组），用于分组/渠道定价查找。ctx 无有效分组
-// （内部调用、直接构造 service 的单测）时返回 nil——等价于计费在无分组输入下的
-// 解析行为，不会让预检更严格。
+// ollamaCloudBillingGroupFromContext 取认证时刻的计费分组（与利润门 D 同一口径：
+// 即使 ClaudeCodeOnly 降级切组覆盖了 ctxkey.Group，计费永远按 apiKey 自身分组），
+// 用于分组/渠道定价查找。ctx 无有效分组（内部调用、直接构造 service 的单测）时返回
+// nil——等价于计费在无分组输入下的解析行为，不会让预检更严格。
 func ollamaCloudBillingGroupFromContext(ctx context.Context) *Group {
 	if ctx == nil {
 		return nil
+	}
+	if billingGroup := gatewayTokenRequestBillingGroupFromContext(ctx); billingGroup != nil {
+		return billingGroup
 	}
 	group, _ := ctx.Value(ctxkey.Group).(*Group)
 	if IsGroupContextValid(group) {
@@ -185,9 +188,10 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 		return true
 	}
 	// 与 RecordUsage 的 dropUnpricedClaudeBillingCandidates 对齐：ollama_cloud 上游不按全局
-	// Claude 价卡对 claude-* 出站名计费，仅显式配置分组/渠道定价时放行。
+	// Claude 价卡对 claude-* 出站名计费，仅针对该模型显式配置分组/渠道单价卡时放行
+	// （排除裸 "*" 通配卡与纯倍率卡，保证预检与通用链/OpenAI 链计费口径完全一致）。
 	if strings.Contains(strings.ToLower(strings.TrimSpace(model)), "claude") &&
-		resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel {
+		!compositeAliasHasExplicitChannelPrice(resolved, model) {
 		return true
 	}
 	// 与 CalculateCostUnified 的模式分发一致：按次/图片/视频模式由

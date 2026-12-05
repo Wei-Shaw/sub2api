@@ -1172,6 +1172,7 @@ func channelModelPricingHasExplicitRate(chPricing *ChannelModelPricing) bool {
 
 // compositeAliasHasExplicitChannelPrice 判断公开别名是否具备针对该模型显式配置的渠道/分组定价
 // （排除裸 "*" 全局通配卡片与无单价的纯倍率卡片，避免 "*" 卡片把别名误留作计费模型）。
+// 与 lookupChannelPricingNormalized 对齐：同时支持字面名、Codex 归一化名与剥 ":tag" 名。
 func compositeAliasHasExplicitChannelPrice(resolved *ResolvedPricing, model string) bool {
 	if resolved == nil || (resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel) {
 		return false
@@ -1180,17 +1181,38 @@ func compositeAliasHasExplicitChannelPrice(resolved *ResolvedPricing, model stri
 	if !channelModelPricingHasExplicitRate(chPricing) {
 		return false
 	}
-	target := normalizeChannelPricingModelName(model)
+	targets := make([]string, 0, 3)
+	appendTarget := func(name string) {
+		normalized := normalizeChannelPricingModelName(name)
+		if normalized == "" {
+			return
+		}
+		for _, existing := range targets {
+			if existing == normalized {
+				return
+			}
+		}
+		targets = append(targets, normalized)
+	}
+	appendTarget(model)
+	if codexNorm := normalizeKnownOpenAICodexModel(model); codexNorm != "" {
+		appendTarget(codexNorm)
+	}
+	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
+		appendTarget(stripped)
+	}
 	for _, pattern := range chPricing.Models {
 		p := normalizeChannelPricingModelName(pattern)
 		if p == "" || p == "*" {
 			continue
 		}
-		if p == target {
-			return true
-		}
-		if strings.HasSuffix(p, "*") && strings.HasPrefix(target, strings.TrimSuffix(p, "*")) {
-			return true
+		for _, target := range targets {
+			if p == target {
+				return true
+			}
+			if strings.HasSuffix(p, "*") && strings.HasPrefix(target, strings.TrimSuffix(p, "*")) {
+				return true
+			}
 		}
 	}
 	return false

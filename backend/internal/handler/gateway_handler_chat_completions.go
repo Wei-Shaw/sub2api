@@ -211,6 +211,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
+	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	schedAPIKey := apiKey
 
 	for {
@@ -255,6 +256,17 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			default:
 				if fs.LastFailoverErr != nil {
 					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+				} else if lastPolicyFailure.denied() {
+					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
+						if streamStarted {
+							h.handleStreamingAwareError(cc, status, code, message, true)
+							return
+						}
+						h.chatCompletionsErrorResponse(cc, status, code, message)
+					}
+					respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, streamAwareWrite)
+				} else if streamStarted {
+					h.handleStreamingAwareError(c, http.StatusBadGateway, "server_error", "All available accounts exhausted", true)
 				} else {
 					h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "server_error", "All available accounts exhausted")
 				}
@@ -293,6 +305,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				if attemptPolicy.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
+				lastPolicyFailure = attemptPolicy.Failure
 				fs.FailedAccountIDs[account.ID] = struct{}{}
 				// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 				if _, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials); !ok {

@@ -224,6 +224,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	schedAPIKey := apiKey
 
 	for {
@@ -268,6 +269,17 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			default:
 				if fs.LastFailoverErr != nil {
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+				} else if lastPolicyFailure.denied() {
+					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
+						if streamStarted {
+							h.handleStreamingAwareError(cc, status, code, message, true)
+							return
+						}
+						h.responsesErrorResponse(cc, status, code, message)
+					}
+					respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, streamAwareWrite)
+				} else if streamStarted {
+					h.handleStreamingAwareError(c, http.StatusBadGateway, "server_error", "All available accounts exhausted", true)
 				} else {
 					h.responsesErrorResponse(c, http.StatusBadGateway, "server_error", "All available accounts exhausted")
 				}
@@ -281,7 +293,21 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		var switchedGroup bool
 		schedAPIKey, requestCtx, channelMapping, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
 			c, apiKey, schedAPIKey, requestCtx, channelMapping, reqModel, isPoolRequest, poolDenials, selection)
-		if switchedGroup && isPoolRequest {
+		if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
+			// 跨组降级进入 composite 组（单目标或账号池）前从未做过 previous_response_id 租户校验，
+			// 绝不允许把未校验的 previous_response_id 委派到共享 OpenAI 账号。
+			if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+				if streamStarted {
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", true)
+				} else {
+					h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
+						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id")
+				}
+				return
+			}
 			service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -328,6 +354,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				if attemptPolicy.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
+				lastPolicyFailure = attemptPolicy.Failure
 				fs.FailedAccountIDs[account.ID] = struct{}{}
 				// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 				if _, ok := compositePoolSelectionRetryContext(requestCtx, poolDenials); !ok {

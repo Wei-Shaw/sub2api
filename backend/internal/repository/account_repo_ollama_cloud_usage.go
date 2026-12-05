@@ -8,7 +8,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -276,6 +275,12 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 		if affected != int64(len(members)) {
 			return service.ErrOllamaCloudUsageIdentityChanged
 		}
+		for _, memberID := range memberIDs {
+			id := memberID
+			if err := enqueueSchedulerOutbox(txCtx, client, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+				return err
+			}
+		}
 		syncedMemberIDs = memberIDs
 		return nil
 	}
@@ -284,7 +289,7 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 			return err
 		}
 		service.AfterAccountCommit(ctx, func(commitCtx context.Context) {
-			r.syncOllamaCloudUsageSchedulerState(commitCtx, syncedMemberIDs)
+			r.syncSchedulerAccountSnapshots(commitCtx, syncedMemberIDs)
 		})
 		return nil
 	}
@@ -293,7 +298,8 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 		if err := apply(ctx, r.client); err != nil {
 			return err
 		}
-		r.syncOllamaCloudUsageSchedulerState(ctx, syncedMemberIDs)
+		// 外层事务尚未提交且未把 tx 放进 ctx：outbox 已在事务内落库，
+		// 不能提前把未提交行刷进 Redis 快照，交由 outbox 在外层提交后异步同步。
 		return nil
 	}
 	if err != nil {
@@ -307,21 +313,8 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	r.syncOllamaCloudUsageSchedulerState(ctx, syncedMemberIDs)
+	r.syncSchedulerAccountSnapshots(ctx, syncedMemberIDs)
 	return nil
-}
-
-func (r *accountRepository) syncOllamaCloudUsageSchedulerState(ctx context.Context, memberIDs []int64) {
-	if r == nil || len(memberIDs) == 0 {
-		return
-	}
-	for _, memberID := range memberIDs {
-		id := memberID
-		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
-			logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue ollama cloud usage sync failed: account=%d err=%v", id, err)
-		}
-	}
-	r.syncSchedulerAccountSnapshots(ctx, memberIDs)
 }
 
 func lockOllamaCloudUsageGroup(

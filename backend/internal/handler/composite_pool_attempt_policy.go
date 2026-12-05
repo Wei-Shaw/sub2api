@@ -187,14 +187,17 @@ type compositePoolAttemptPolicyFailure struct {
 	// AccountChannelRestricted 表示限制仅来自当前账号映射后的 upstream 模型，
 	// 重选时只排除该账号，不整平台屏蔽同平台其它账号。
 	AccountChannelRestricted bool
+	// MessagesDispatchForbidden 表示分组关闭了 AllowMessagesDispatch，禁止 openai 账号
+	// 承接 /v1/messages（终止时须返回 403 permission_error，不能误报 503）。
+	MessagesDispatchForbidden bool
 }
 
 func (f compositePoolAttemptPolicyFailure) denied() bool {
-	return f.QuotaErr != nil || f.ChannelRestricted
+	return f.QuotaErr != nil || f.ChannelRestricted || f.MessagesDispatchForbidden
 }
 
 func (f compositePoolAttemptPolicyFailure) deniesPlatform() bool {
-	return f.QuotaErr != nil || (f.ChannelRestricted && !f.AccountChannelRestricted)
+	return f.QuotaErr != nil || f.MessagesDispatchForbidden || (f.ChannelRestricted && !f.AccountChannelRestricted)
 }
 
 // compositePoolAttemptPolicy 汇总一次 attempt 的策略检查结果。
@@ -272,6 +275,10 @@ func respondCompositePoolAttemptPolicyFailure(c *gin.Context, failure compositeP
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
 		write(c, status, code, message)
+		return
+	}
+	if failure.MessagesDispatchForbidden {
+		write(c, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch")
 		return
 	}
 	write(c, http.StatusServiceUnavailable, "api_error", "Service temporarily unavailable")
