@@ -30,6 +30,7 @@ export interface ProviderModeInfo {
 
 export interface ProviderProfileInfo {
   default_mode: string
+  default_api_protocol?: string
   routing: ProviderRouting
   responses_path?: string
   /** 上游 /models 为每个模型给出 supported_endpoints，按模型分流时未命中规则的模型据此选协议。 */
