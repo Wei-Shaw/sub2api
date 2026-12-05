@@ -147,6 +147,9 @@ func TestFinalCNGLMReasoningCeiling(t *testing.T) {
 		{name: "none is not a tier", model: "glm-4.6", effort: "none", ceiling: "low", action: "deny", want: "none"},
 		{name: "minimal is not a tier", model: "glm-4.6", effort: "minimal", ceiling: "low", want: "minimal"},
 		{name: "mapping only none", model: "glm-4.6", effort: "none", want: "none"},
+		{name: "mapping only low", model: "glm-4.6", effort: "low", want: "low"},
+		{name: "mapping only medium", model: "glm-5.2", effort: "medium", want: "medium"},
+		{name: "mapping only xhigh not normalized", model: "glm-5.3", effort: "xhigh", want: "xhigh"},
 		{name: "unknown tier cannot bypass ceiling", model: "glm-4.6", effort: "unknown", ceiling: "medium", denied: true},
 	} {
 		for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {

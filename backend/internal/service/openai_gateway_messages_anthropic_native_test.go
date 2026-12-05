@@ -185,6 +185,47 @@ func TestNativeAnthropicGLM46FinalCeiling(t *testing.T) {
 	}
 }
 
+func TestNativeAnthropicGLMMappingOnlyNoCeiling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, model := range []string{"glm-4.6", "glm-5.2"} {
+		for _, effort := range []string{"low", "medium"} {
+			for _, mappingModel := range []string{"public-glm", "deepseek-chat"} {
+				for _, stream := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/%s/%s/stream=%v", model, effort, mappingModel, stream), func(t *testing.T) {
+						body := []byte(fmt.Sprintf(`{"model":"public-glm","max_tokens":32,"stream":%v,"messages":[{"role":"user","content":"hi"}],"output_config":{"effort":%q}}`, stream, effort))
+						mappedEffort := "low"
+						if effort == "low" {
+							mappedEffort = "medium"
+						}
+						mappings := []ReasoningEffortMapping{{From: effort, To: mappedEffort, MatchType: "exact", Model: mappingModel}}
+						ctx := WithOpenAIReasoningEffortPolicy(context.Background(), "", mappings, ReasoningEffortOverLimitDeny)
+						response := nativeAnthropicBufferedResponse()
+						if stream {
+							response = nativeAnthropicStreamResponse()
+						}
+						upstream := &httpUpstreamRecorder{resp: response}
+						svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+						recorder := httptest.NewRecorder()
+						ginContext, _ := gin.CreateTestContext(recorder)
+						ginContext.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(string(body))).WithContext(ctx)
+						result, err := svc.ForwardAsAnthropic(ctx, ginContext, nativeAnthropicGLMTestAccount(), body, "", model)
+						require.NoError(t, err)
+						require.NotNil(t, result)
+						require.Len(t, upstream.requests, 1)
+						require.Equal(t, http.StatusOK, recorder.Code)
+						require.Equal(t, model, gjson.GetBytes(upstream.lastBody, "model").String())
+						want := effort
+						if mappingModel == "public-glm" {
+							want = mappedEffort
+						}
+						require.Equal(t, want, gjson.GetBytes(upstream.lastBody, "output_config.effort").String())
+					})
+				}
+			}
+		}
+	}
+}
+
 func TestNativeAnthropicGLM53OutboundReasoningEffortPolicy(testContext *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, stream := range []bool{false, true} {
@@ -265,7 +306,17 @@ func TestNativeAnthropicGLM53OutboundReasoningEffortPolicy(testContext *testing.
 				mappings: []ReasoningEffortMapping{{From: "low", To: ReasoningEffortMappingDeny, MatchType: "exact", Model: "public-glm"}},
 			},
 			{name: "disabled thinking unbound", thinking: "disabled", unbound: true, wantEffort: "low"},
-			{name: "disabled thinking incompatible cap", thinking: "disabled", maxEffort: "minimal", denyRequested: "low", denyMax: "minimal"},
+			{name: "enabled thinking omitted effort deny low", thinking: "enabled", maxEffort: "low", overLimit: ReasoningEffortOverLimitDeny, wantEffort: "high"},
+			{name: "enabled thinking omitted effort deny minimal", thinking: "enabled", maxEffort: "minimal", overLimit: ReasoningEffortOverLimitDeny, wantEffort: "high"},
+			{name: "disabled thinking omitted effort deny low", thinking: "disabled", maxEffort: "low", overLimit: ReasoningEffortOverLimitDeny, wantEffort: "low"},
+			{name: "disabled thinking omitted effort deny minimal", thinking: "disabled", maxEffort: "minimal", overLimit: ReasoningEffortOverLimitDeny, wantEffort: "low"},
+			{name: "disabled thinking incompatible cap", thinking: "disabled", maxEffort: "minimal", wantEffort: "low"},
+			{name: "explicit enabled effort still denied", thinking: "enabled", effort: "high", maxEffort: "low", overLimit: ReasoningEffortOverLimitDeny, denyRequested: "high", denyMax: "low"},
+			{name: "explicit disabled effort still denied", thinking: "disabled", effort: "low", maxEffort: "minimal", overLimit: ReasoningEffortOverLimitDeny, denyRequested: "low", denyMax: "minimal"},
+			{
+				name: "explicit none mapped effort still denied", thinking: "disabled", effort: "none", maxEffort: "low", overLimit: ReasoningEffortOverLimitDeny, denyRequested: "none", denyMax: "low",
+				mappings: []ReasoningEffortMapping{{From: "none", To: "high", MatchType: "exact", Model: "public-glm"}},
+			},
 			{name: "explicit medium overrides disabled thinking", thinking: "disabled", effort: "medium", wantEffort: "high"},
 		} {
 			testContext.Run(fmt.Sprintf("%s/stream=%v", test.name, stream), func(testContext *testing.T) {
