@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type geminiCompatHTTPUpstreamStub struct {
@@ -1531,6 +1532,162 @@ func TestGeminiMessagesHandleStreamingResponse_ClosesToolBlockBeforeText(t *test
 	require.True(t, textStarted, "expected a text content block to be emitted after the tool call")
 	require.True(t, toolClosedBeforeText, "tool_use block must be closed before the text block starts")
 	require.Equal(t, -1, open, "stream ended with a content block still open")
+}
+
+func TestGeminiCachedUsageAcrossProtocols(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const native = `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"Read","args":{"file_path":"A"}}},{"functionCall":{"id":"b","name":"Read","args":{"file_path":"B"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":80,"candidatesTokenCount":7}}`
+	for _, protocol := range []string{"messages", "chat", "responses"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", protocol, stream), func(t *testing.T) {
+				body := map[string]any{"model": "gemini-2.5-pro", "stream": stream}
+				if protocol == "responses" {
+					body["input"] = "Read both files"
+				} else {
+					body["messages"] = []any{map[string]any{"role": "user", "content": "Read both files"}}
+					body["max_tokens"] = 100
+				}
+				if protocol == "chat" {
+					body["stream_options"] = map[string]any{"include_usage": true}
+				}
+				requestBody, err := json.Marshal(body)
+				require.NoError(t, err)
+				reply, contentType := native, "application/json"
+				if stream {
+					reply, contentType = "data: "+native+"\n\n", "text/event-stream"
+				}
+				stub := &geminiCompatHTTPUpstreamStub{response: &http.Response{
+					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}},
+					Body: io.NopCloser(strings.NewReader(reply)),
+				}}
+				svc := &GeminiMessagesCompatService{httpUpstream: stub, cfg: &config.Config{}}
+				account := &Account{Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(requestBody))
+				var result *ForwardResult
+				switch protocol {
+				case "messages":
+					result, err = svc.Forward(context.Background(), c, account, requestBody)
+				case "chat":
+					result, err = svc.ForwardAsChatCompletions(context.Background(), c, account, requestBody)
+				case "responses":
+					result, err = svc.ForwardAsResponses(context.Background(), c, account, requestBody)
+				}
+				require.NoError(t, err)
+				require.Equal(t, 20, result.Usage.InputTokens, "billing must exclude cached tokens from the ordinary bucket")
+				require.Equal(t, 80, result.Usage.CacheReadInputTokens)
+				require.Equal(t, 7, result.Usage.OutputTokens)
+				require.Equal(t, 1, stub.calls)
+				action := "generateContent"
+				if stream {
+					action = "streamGenerateContent"
+				}
+				require.Equal(t, "/v1beta/models/gemini-2.5-pro:"+action, stub.lastReq.URL.Path)
+				require.Equal(t, http.StatusOK, rec.Code)
+
+				publicResponse := gjson.Parse(rec.Body.String())
+				publicUsage := publicResponse.Get("usage")
+				if stream {
+					require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
+					for _, line := range strings.Split(rec.Body.String(), "\n") {
+						if !strings.HasPrefix(line, "data: ") {
+							continue
+						}
+						event := gjson.Parse(strings.TrimPrefix(line, "data: "))
+						if event.Get("type").String() == "response.completed" {
+							publicResponse = event.Get("response")
+							publicUsage = publicResponse.Get("usage")
+						} else if event.Get("usage").IsObject() {
+							publicUsage = event.Get("usage")
+						}
+					}
+				} else {
+					require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+				}
+				require.True(t, publicUsage.IsObject(), rec.Body.String())
+				switch protocol {
+				case "messages":
+					require.EqualValues(t, 20, publicUsage.Get("input_tokens").Int())
+					require.EqualValues(t, 80, publicUsage.Get("cache_read_input_tokens").Int())
+					require.EqualValues(t, 7, publicUsage.Get("output_tokens").Int())
+				case "chat":
+					require.EqualValues(t, 100, publicUsage.Get("prompt_tokens").Int())
+					require.EqualValues(t, 80, publicUsage.Get("prompt_tokens_details.cached_tokens").Int())
+					require.EqualValues(t, 107, publicUsage.Get("total_tokens").Int())
+				case "responses":
+					require.EqualValues(t, 100, publicUsage.Get("input_tokens").Int())
+					require.EqualValues(t, 80, publicUsage.Get("input_tokens_details.cached_tokens").Int())
+					require.EqualValues(t, 107, publicUsage.Get("total_tokens").Int())
+					items := publicResponse.Get("output").Array()
+					require.Len(t, items, 2)
+					require.NotEqual(t, items[0].Get("call_id").String(), items[1].Get("call_id").String())
+					for i, path := range []string{"A", "B"} {
+						require.Equal(t, "function_call", items[i].Get("type").String())
+						require.Equal(t, "Read", items[i].Get("name").String())
+						require.JSONEq(t, `{"file_path":"`+path+`"}`, items[i].Get("arguments").String())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestGeminiForwardAsResponsesRestoresCustomTools(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const native = `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"exec","args":{"input":"pwd"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":100,"candidatesTokenCount":7}}`
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gemini-2.5-pro","input":"show directory","stream":%t,"tools":[{"type":"custom","name":"exec"}]}`, stream))
+			reply := native
+			if stream {
+				reply = "data: " + native + "\n\n"
+			}
+			stub := &geminiCompatHTTPUpstreamStub{response: &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(reply)),
+			}}
+			svc := &GeminiMessagesCompatService{httpUpstream: stub, cfg: &config.Config{}}
+			account := &Account{Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			result, err := svc.ForwardAsResponses(context.Background(), c, account, body)
+			require.NoError(t, err)
+			require.Zero(t, result.Usage.InputTokens, "fully cached input must not be charged as ordinary input")
+			require.Equal(t, 100, result.Usage.CacheReadInputTokens)
+			posted, err := io.ReadAll(stub.lastReq.Body)
+			require.NoError(t, err)
+			require.Equal(t, "exec", gjson.GetBytes(posted, "tools.0.functionDeclarations.0.name").String())
+			out := rec.Body.String()
+			require.Contains(t, out, `"type":"custom_tool_call"`)
+			require.Contains(t, out, `"input":"pwd"`)
+			if stream {
+				require.Contains(t, out, `"type":"response.custom_tool_call_input.done"`)
+				require.Contains(t, out, `"type":"response.completed"`)
+			}
+		})
+	}
+}
+
+func TestGeminiForwardAsResponsesPreservesTextFormat(t *testing.T) {
+	body := []byte(`{"model":"gemini-2.5-pro","input":"Return JSON","text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}}`)
+	stub := &geminiCompatHTTPUpstreamStub{response: &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{},
+		Body: io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]},"finishReason":"STOP"}]}`)),
+	}}
+	svc := &GeminiMessagesCompatService{httpUpstream: stub, cfg: &config.Config{}}
+	account := &Account{Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	_, err := svc.ForwardAsResponses(context.Background(), c, account, body)
+	require.NoError(t, err)
+	posted, err := io.ReadAll(stub.lastReq.Body)
+	require.NoError(t, err)
+	require.Equal(t, "application/json", gjson.GetBytes(posted, "generationConfig.responseMimeType").String())
+	require.JSONEq(t, gjson.GetBytes(body, "text.format.schema").Raw, gjson.GetBytes(posted, "generationConfig.responseJsonSchema").Raw)
+	require.JSONEq(t, `{"ok":true}`, gjson.Get(rec.Body.String(), "output.0.content.0.text").String())
 }
 
 type anthropicContentBlockEvent struct {
