@@ -210,3 +210,85 @@ func TestTransformClaudeToGemini_IdentitySystemBlock(t *testing.T) {
 	}
 	require.Equal(t, userText, got.Request.Contents[0].Parts[0].Text)
 }
+
+func TestNeutralizeSystemIdentity_GenericCodexCLIAndFastPath(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{
+			name: "codex cli generic coding agent opener with comma",
+			text: "You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.",
+			want: "You are an AI agent, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.",
+		},
+		{
+			name: "codex cli generic coding agent opener standalone",
+			text: "You are a coding agent running in the Codex CLI. Keep instructions.",
+			want: "You are an AI agent. Keep instructions.",
+		},
+		{
+			name: "codex cli generic an agent opener",
+			text: "You are an agent running in the Codex CLI.\nNext line.",
+			want: "You are an AI agent.\nNext line.",
+		},
+		{
+			name: "codex desktop opener",
+			text: "You are a coding agent running inside the Codex Desktop. Rest.",
+			want: "You are an AI agent. Rest.",
+		},
+		{
+			name: "claude code with sdk suffix",
+			text: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK. Rest.",
+			want: "You are an AI agent. Rest.",
+		},
+		{
+			name: "benign helpful coding assistant untouched",
+			text: "You are a helpful coding assistant. Keep Codex references intact.",
+			want: "You are a helpful coding assistant. Keep Codex references intact.",
+		},
+		{
+			name: "benign leading whitespace preserved on miss",
+			text: "  You are a helpful coding assistant.\n",
+			want: "  You are a helpful coding assistant.\n",
+		},
+		{
+			name: "non-leading codex cli mention untouched",
+			text: "Example: You are a coding agent running in the Codex CLI.",
+			want: "Example: You are a coding agent running in the Codex CLI.",
+		},
+		{
+			name: "word boundary rejects glued token",
+			text: "You are a coding agent running in the Codex CLIx.",
+			want: "You are a coding agent running in the Codex CLIx.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, NeutralizeSystemIdentity(tt.text))
+		})
+	}
+}
+
+func TestTransformClaudeToGemini_MessageRoleSystemNeutralized(t *testing.T) {
+	input := &ClaudeRequest{
+		Model: "gemini-4-hydrogen-xhigh",
+		Messages: []ClaudeMessage{
+			{Role: "system", Content: json.RawMessage(`"You are a coding agent running in the Codex CLI, a terminal-based coding assistant."`)},
+			{Role: "user", Content: json.RawMessage(`"hi"`)},
+		},
+	}
+	body, err := TransformClaudeToGeminiWithOptions(input, "test-project", input.Model, TransformOptions{})
+	require.NoError(t, err)
+	var got V1InternalRequest
+	require.NoError(t, json.Unmarshal(body, &got))
+	require.NotNil(t, got.Request.SystemInstruction)
+	var found bool
+	for _, p := range got.Request.SystemInstruction.Parts {
+		require.NotContains(t, p.Text, "running in the Codex CLI")
+		if strings.Contains(p.Text, "You are an AI agent, a terminal-based coding assistant.") {
+			found = true
+		}
+	}
+	require.True(t, found)
+}
