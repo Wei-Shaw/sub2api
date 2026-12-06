@@ -221,3 +221,18 @@ func TestResponsesToAnthropic_InputFileDataURIBecomesDocument(t *testing.T) {
 	require.Contains(t, string(messages[0].Content), `"media_type":"application/pdf"`)
 	require.Contains(t, string(messages[0].Content), `"data":"JVBERi0="`)
 }
+
+// 非 PDF 的 data URI 文件照旧跳过：Anthropic 的 base64 document 只收 PDF，不能让整个请求失败。
+func TestResponsesToAnthropic_NonPDFInputFileStaysDropped(t *testing.T) {
+	messages := responsesToAnthropicMessages(t, `[
+		{"type":"message","role":"user","content":[
+			{"type":"input_text","text":"read this"},
+			{"type":"input_file","filename":"a.csv","file_data":"data:text/csv;base64,YSxi"}
+		]}
+	]`)
+
+	requireAnthropicMessagesAreSendable(t, messages)
+	require.Len(t, messages, 1)
+	require.NotContains(t, string(messages[0].Content), `"type":"document"`)
+	require.Contains(t, string(messages[0].Content), "read this")
+}
