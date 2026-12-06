@@ -101,7 +101,7 @@ func TestModerationPenaltyGatewaysAndSessions(t *testing.T) {
 	repo := NewContentModerationRepository(integrationDB)
 	mod := service.NewContentModerationService(settings, repo, nil, nil, users, nil, first, nil)
 	usr := service.NewUserService(users, nil, first, nil)
-	adminSvc := service.NewAdminService(cfg, users, nil, nil, nil, keys, nil, nil, nil, nil, nil, nil, first, integrationEntClient, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	adminSvc := service.NewAdminService(cfg, users, nil, nil, nil, keys, nil, nil, nil, nil, nil, nil, first, integrationEntClient, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	router.GET("/api", gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(second, nil, cfg)), ok)
