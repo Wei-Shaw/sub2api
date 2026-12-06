@@ -2622,8 +2622,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			if errText := strings.TrimSpace(err.Error()); errText != "" {
 				msg += ": " + errText
 			}
-			if !isOpenAIUpstreamConnectionResetError(err) {
-				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, firstNonEmpty(mappedModel, originalModel), msg)
+			if !isOpenAIUpstreamConnectionResetError(err) && !clientDisconnected {
+				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, resolveOpenAIErrorSchedulingModel(originalModel, mappedModel), msg)
 			}
 			return resultWithUsage(),
 				s.newOpenAIStreamFailoverError(c, account, true, upstreamRequestID, nil, msg)
@@ -2650,7 +2650,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			zap.String("upstream_request_id", upstreamRequestID),
 		).Info("OpenAI passthrough 上游流在未收到 [DONE] 时结束，疑似断流")
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
-			s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, firstNonEmpty(mappedModel, originalModel), openAIStreamMissingTerminalMessage)
+			s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, resolveOpenAIErrorSchedulingModel(originalModel, mappedModel), openAIStreamMissingTerminalMessage)
 			return resultWithUsage(),
 				s.newOpenAIStreamFailoverError(c, account, true, upstreamRequestID, nil, openAIStreamMissingTerminalMessage)
 		}

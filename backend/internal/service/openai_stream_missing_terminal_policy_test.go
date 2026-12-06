@@ -56,13 +56,39 @@ func TestApplyOpenAIStreamMissingTerminalPolicy_UnlistedCustomErrorCodeLeavesAcc
 		Credentials: map[string]any{
 			"custom_error_codes_enabled": true,
 			"custom_error_codes":         []any{float64(http.StatusTooManyRequests)},
+			"temp_unschedulable_enabled": true,
+			"temp_unschedulable_rules": []any{map[string]any{
+				"error_code":       float64(http.StatusBadGateway),
+				"keywords":         []any{"terminal event"},
+				"duration_minutes": float64(10),
+			}},
 		},
 	}
 
 	svc.applyOpenAIStreamMissingTerminalPolicy(context.Background(), account, "gpt-5.4", openAIStreamMissingTerminalMessage)
 
 	require.Zero(t, repo.setErrCalls)
-	require.Zero(t, repo.tempCalls)
+	require.Zero(t, repo.tempCalls, "the custom error code gate runs before temp rules")
+}
+
+func TestApplyOpenAIStreamMissingTerminalPolicy_CanceledContextLeavesAccountSchedulable(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{accountRepo: repo}}
+	account := &Account{
+		ID:       16,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	svc.applyOpenAIStreamMissingTerminalPolicy(ctx, account, "gpt-5.4", openAIStreamMissingTerminalMessage)
+
+	require.Zero(t, repo.setErrCalls)
 }
 
 func TestApplyOpenAIStreamMissingTerminalPolicy_ModelScopedTempRuleCoolsRequestedModel(t *testing.T) {
@@ -250,6 +276,34 @@ func TestHandleStreamingResponse_MissingTerminalAppliesPolicy(t *testing.T) {
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, 1, repo.setErrCalls)
 	require.Contains(t, repo.lastErrorMsg, openAIStreamMissingTerminalMessage)
+}
+
+func TestHandleStreamingResponse_ReadErrorAppliesPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newNormalStreamTestService(repo)
+	c := newPassthroughStreamTestContext(t)
+	account := &Account{
+		ID:       17,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"X-Request-Id": []string{"rid-normal-read-error"}},
+		Body:       &readErrorBody{data: []byte(newNormalStreamPreambleBody()), err: errors.New("upstream read failed")},
+	}
+
+	_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "gpt-5.4")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.False(t, failoverErr.ConnectionResetBeforeOutput)
+	require.Equal(t, 1, repo.setErrCalls)
+	require.Contains(t, repo.lastErrorMsg, "upstream read failed")
 }
 
 func TestHandleStreamingResponse_ConnectionResetSkipsPolicy(t *testing.T) {

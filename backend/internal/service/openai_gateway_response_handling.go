@@ -404,7 +404,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		if !sawTerminalEvent && !openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush {
 			if !clientDisconnected {
-				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, firstNonEmpty(mappedModel, originalModel), openAIStreamMissingTerminalMessage)
+				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, resolveOpenAIErrorSchedulingModel(originalModel, mappedModel), openAIStreamMissingTerminalMessage)
 			}
 			return resultWithUsage(), s.newOpenAIStreamFailoverError(
 				c,
@@ -412,7 +412,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				false,
 				upstreamRequestID,
 				nil,
-				"OpenAI stream ended before a terminal event",
+				openAIStreamMissingTerminalMessage,
 			)
 		}
 		flushPending("Client disconnected during final flush, returning collected usage")
@@ -490,7 +490,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// on the same account instead of switching accounts.
 			connectionReset := isOpenAIUpstreamConnectionResetError(scanErr)
 			if !connectionReset && !clientDisconnected {
-				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, firstNonEmpty(mappedModel, originalModel), msg)
+				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, resolveOpenAIErrorSchedulingModel(originalModel, mappedModel), msg)
 			}
 			failoverErr := s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, msg)
 			failoverErr.ConnectionResetBeforeOutput = connectionReset
