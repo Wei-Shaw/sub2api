@@ -244,6 +244,14 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 		if err := s.bufferGeminiErrorBody(ctx, c, account, resp, watchdog); err != nil {
 			return nil, err
 		}
+		// 上游内容审核拦截：请求层结论，不重试、不换号、不冷却，直接按客户端协议回内容拦截。
+		contentBlockedFormat := geminiContentBlockedChatCompletions
+		if client.responses {
+			contentBlockedFormat = geminiContentBlockedResponses
+		}
+		if err := s.handleGeminiUpstreamContentBlock(c, account, resp, requestIDHeader, contentBlockedFormat); err != nil {
+			return nil, err
+		}
 
 		// 上游拉不到 fileData 里的图片链接：由我们下载成 base64 重试一次。
 		if resp.StatusCode == http.StatusBadRequest && imageURLFallbackPending {
