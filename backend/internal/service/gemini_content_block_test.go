@@ -34,7 +34,9 @@ func TestIsGeminiUpstreamContentBlocked(t *testing.T) {
 		want   bool
 	}{
 		{"451 dealon", 451, dealonContentErrorBody, true},
-		{"451 empty body", 451, ``, true},
+		// 不带审核话术的 451（地区 / 法律限制、账号被封）不算内容拦截。
+		{"451 empty body", 451, ``, false},
+		{"451 legal block", 451, `{"error":{"message":"Unavailable For Legal Reasons: not available in your region"}}`, false},
 		{"400 content error text", 400, `{"error":{"message":"[CONTENT ERROR] image or prompt unsafe"}}`, true},
 		{"500 content error text", 500, `{"error":{"message":"[content error] Image or Prompt Unsafe"}}`, true},
 		{"plain text body", 422, `image or prompt unsafe`, true},
@@ -189,4 +191,23 @@ func TestIsUpstreamContentBlocked_Wrapped(t *testing.T) {
 	require.False(t, IsUpstreamContentBlocked(errors.New("upstream error: 451")))
 	require.False(t, IsUpstreamContentBlocked(nil))
 	require.True(t, strings.Contains(err.Error(), "content blocked"))
+}
+
+// 不带审核话术的 451 照旧走原有错误处理：错误策略（临时不可调度规则）会生效，回包不是内容拦截。
+func TestGeminiContentBlock_Bare451NotIntercepted(t *testing.T) {
+	acc := geminiNonPoolAPIKeyAccount()
+	acc.Credentials["temp_unschedulable_enabled"] = true
+	acc.Credentials["temp_unschedulable_rules"] = []any{map[string]any{
+		"error_code":       float64(451),
+		"keywords":         []any{"region"},
+		"duration_minutes": float64(10),
+	}}
+	svc, _ := newGeminiSkippedWriteService(http.StatusUnavailableForLegalReasons, `{"error":{"message":"not available in your region"}}`)
+	c, rec := newGeminiEmptyTestContext("/v1/chat/completions")
+	_, err := svc.ForwardAsChatCompletions(context.Background(), c, acc, []byte(fmt.Sprintf(geminiChatTestBody, "false")))
+	require.Error(t, err)
+	require.False(t, IsUpstreamContentBlocked(err))
+	require.NotEqual(t, "content_policy_violation", gjson.Get(rec.Body.String(), "error.code").String())
+	repo := svc.rateLimitService.accountRepo.(*errorPolicyRepoStub)
+	require.NotEmpty(t, repo.modelRateLimitCalls, "the account's own 451 rule still cools it down")
 }
