@@ -103,6 +103,9 @@ func RegisterGatewayRoutes(
 			h.OpenAIGateway.Images(c)
 		case service.PlatformGrok:
 			h.OpenAIGateway.GrokImages(c)
+		case service.PlatformGemini:
+			// Gemini 生图模型（gemini-3-pro-image 等）：Images 请求转成 Gemini generateContent。
+			h.Gateway.GeminiImages(c)
 		default:
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 			c.JSON(http.StatusNotFound, gin.H{
