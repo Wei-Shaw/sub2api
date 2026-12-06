@@ -32,7 +32,9 @@ import type {
   GrokMediaEligibilityState,
   GrokModelDiagnostics,
   OpenCodeGoUsageSettings,
-  OpenCodeGoUsageState
+  OpenCodeGoUsageState,
+  OpenAIModelFingerprintProbeOptions,
+  OpenAIModelFingerprintResult
 } from '@/types'
 
 /**
@@ -1151,6 +1153,42 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
   return data
 }
 
+export async function getModelFingerprint(id: number): Promise<OpenAIModelFingerprintResult> {
+  const { data } = await apiClient.get<OpenAIModelFingerprintResult>(`/admin/accounts/${id}/model-fingerprint`)
+  return data
+}
+
+export async function probeModelFingerprint(
+  id: number,
+  options?: OpenAIModelFingerprintProbeOptions
+): Promise<OpenAIModelFingerprintResult> {
+  const { data } = await apiClient.post<OpenAIModelFingerprintResult>(
+    `/admin/accounts/${id}/model-fingerprint/probe`,
+    options ?? {},
+    { timeout: 60_000 }
+  )
+  return data
+}
+
+export async function probeModelFingerprintBatch(
+  accountIds: number[],
+  options?: OpenAIModelFingerprintProbeOptions
+): Promise<OpenAIModelFingerprintResult[]> {
+  const { data } = await apiClient.post<{ results: OpenAIModelFingerprintResult[] }>(
+    '/admin/accounts/model-fingerprint/batch',
+    { account_ids: accountIds, ...(options ?? {}) },
+    { timeout: 120_000 }
+  )
+  return data.results
+}
+
+export async function clearModelFingerprintIsolation(id: number): Promise<OpenAIModelFingerprintResult> {
+  const { data } = await apiClient.delete<OpenAIModelFingerprintResult>(
+    `/admin/accounts/${id}/model-fingerprint/isolation`
+  )
+  return data
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,
@@ -1220,7 +1258,11 @@ export const accountsAPI = {
   updateOpenCodeGoUsageSettings,
   getOpenCodeGoUsage,
   setOpenCodeGoUsageAutoRefresh,
-  refreshOpenCodeGoUsage
+  refreshOpenCodeGoUsage,
+  getModelFingerprint,
+  probeModelFingerprint,
+  probeModelFingerprintBatch,
+  clearModelFingerprintIsolation
 }
 
 export default accountsAPI

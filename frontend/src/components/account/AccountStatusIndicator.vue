@@ -92,9 +92,21 @@
       ]"
     >
       <div v-for="item in activeModelStatuses" :key="`${item.kind}-${item.model}`" class="group relative mb-1 break-inside-avoid">
+        <!-- 高阶模型静默降智隔离（可点击打开指纹检测弹窗） -->
+        <button
+          v-if="item.kind === 'model_downgrade'"
+          type="button"
+          class="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/35 dark:text-amber-300 dark:hover:bg-amber-900/55"
+          data-testid="model-downgrade-badge"
+          @click.stop="emit('show-model-fingerprint', account)"
+        >
+          <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
+          {{ t('admin.accounts.modelFingerprint.badgeDowngraded', { model: item.model }) }}
+          <span class="text-[10px] opacity-75">{{ formatCountdown(item.reset_at) }}</span>
+        </button>
         <!-- 积分已用尽 -->
         <span
-          v-if="item.kind === 'credits_exhausted'"
+          v-else-if="item.kind === 'credits_exhausted'"
           class="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/30 dark:text-red-400"
         >
           <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
@@ -124,7 +136,9 @@
           class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[320px] -translate-x-1/2 whitespace-nowrap rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
         >
           {{
-            item.kind === 'credits_exhausted'
+            item.kind === 'model_downgrade'
+              ? t('admin.accounts.modelFingerprint.badgeTooltip', { model: item.model, time: formatDateTimeToMinute(item.reset_at) })
+              : item.kind === 'credits_exhausted'
               ? t('admin.accounts.status.creditsExhaustedUntil', { time: formatDateTimeToMinute(item.reset_at) })
               : item.kind === 'credits_active'
                 ? t('admin.accounts.status.modelCreditOveragesUntil', { model: formatScopeName(item.model), time: formatDateTimeToMinute(item.reset_at) })
@@ -173,6 +187,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'show-temp-unsched', account: Account): void
+  (e: 'show-model-fingerprint', account: Account): void
 }>()
 
 // Computed: is rate limited (429)
@@ -182,10 +197,12 @@ const isRateLimited = computed(() => {
 })
 
 type AccountModelStatusItem = {
-  kind: 'rate_limit' | 'credits_exhausted' | 'credits_active'
+  kind: 'rate_limit' | 'credits_exhausted' | 'credits_active' | 'model_downgrade'
   model: string
   reset_at: string
 }
+
+const MODEL_DOWNGRADE_SCOPE_PREFIX = 'openai:downgrade_above:'
 
 // Computed: active model statuses (普通模型限流 + 积分耗尽 + 走积分中)
 const activeModelStatuses = computed<AccountModelStatusItem[]>(() => {
@@ -206,7 +223,10 @@ const activeModelStatuses = computed<AccountModelStatusItem[]>(() => {
   for (const [model, info] of Object.entries(modelLimits)) {
     if (new Date(info.rate_limit_reset_at) <= now) continue
 
-    if (model === 'AICredits') {
+    if (model.startsWith(MODEL_DOWNGRADE_SCOPE_PREFIX)) {
+      const ceiling = model.slice(MODEL_DOWNGRADE_SCOPE_PREFIX.length).trim() || 'gpt-5.6-luna'
+      items.push({ kind: 'model_downgrade', model: ceiling, reset_at: info.rate_limit_reset_at })
+    } else if (model === 'AICredits') {
       // AICredits key → 积分已用尽
       items.push({ kind: 'credits_exhausted', model, reset_at: info.rate_limit_reset_at })
     } else if (allowOverages && !hasActiveAICredits) {

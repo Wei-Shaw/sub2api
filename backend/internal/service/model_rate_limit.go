@@ -16,6 +16,11 @@ const (
 	antigravityArgonModelRateLimitKey  = "antigravity:gemini:argon"
 	openAIImageGenerationRateLimitKey  = "openai:image_generation"
 	openAICodexSparkRateLimitReason    = "openai_codex_spark_rate_limit"
+	// openAIModelDowngradeScopePrefix 是 OpenAI 高阶模型静默降智隔离的 scope 前缀，
+	// 完整 key 形如 "openai:downgrade_above:gpt-5.6-luna"：只暂停高于该基线模型的请求，
+	// 基线模型及更低阶模型继续正常调度。
+	openAIModelDowngradeScopePrefix = "openai:downgrade_above:"
+	openAIModelDowngradeReason      = "openai_model_downgrade_detected"
 	// anthropicFableRateLimitKey 是 Anthropic 7d_oi（Fable 专属 7d 窗口）限流的
 	// 家族级 scope：命中后所有 Fable 变体（含 [1m] 等后缀）都不再调度到该账号。
 	anthropicFableRateLimitKey = "claude-fable-5"
@@ -174,6 +179,13 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 	case PlatformOpenAI:
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) && modelKey != openAIImageGenerationRateLimitKey {
 			keys = append(keys, openAIImageGenerationRateLimitKey)
+		}
+		if !openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) {
+			for _, scope := range a.activeOpenAIModelDowngradeScopesForRequest(requestedModel, modelKey) {
+				if scope != modelKey {
+					keys = append(keys, scope)
+				}
+			}
 		}
 	case PlatformAnthropic:
 		if isAnthropicFableModel(modelKey) && modelKey != anthropicFableRateLimitKey {

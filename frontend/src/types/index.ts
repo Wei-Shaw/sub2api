@@ -1138,6 +1138,55 @@ export interface UpstreamBillingProbeResult {
   error?: string
 }
 
+export type OpenAIModelFingerprintStatus =
+  | 'healthy'
+  | 'downgraded'
+  | 'inconclusive'
+  | 'unsupported_model'
+
+export interface OpenAIModelFingerprintSample {
+  probe: string
+  answer?: string
+  matched_models?: string[]
+  duration_ms?: number
+  error?: string
+}
+
+export interface OpenAIModelFingerprintSnapshot {
+  status: OpenAIModelFingerprintStatus
+  target_model: string
+  detected_model?: string
+  confidence: number
+  downgraded: boolean
+  isolated_above_model?: string
+  isolated_until?: string
+  detection_method?: string
+  protocol_effort_none_accepted?: boolean
+  protocol_status_code?: number
+  checked_at: string
+  next_recheck_at?: string
+  duration_ms: number
+  error?: string
+  model_scores?: Record<string, number>
+  samples?: OpenAIModelFingerprintSample[]
+}
+
+export interface OpenAIModelFingerprintProbeOptions {
+  model_id?: string
+  recheck_interval_minutes?: number
+  skip_isolation?: boolean
+  client_version?: string
+}
+
+export interface OpenAIModelFingerprintResult {
+  account_id: number
+  snapshot?: OpenAIModelFingerprintSnapshot | null
+  isolation_active: boolean
+  isolated_above_model?: string
+  isolation_remaining_seconds?: number
+  error?: string
+}
+
 export interface UpstreamBillingRateSnapshotItem {
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot | null
