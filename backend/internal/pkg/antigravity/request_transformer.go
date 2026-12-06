@@ -490,15 +490,16 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			}
 			parts = append(parts, part)
 
-		case "image":
-			if block.Source != nil && block.Source.Type == "base64" {
+		case "image", "document":
+			// document（PDF 等 base64 文件）和图片一样转 inlineData（移植上游 ca2746f3b）。
+			if block.Source != nil && block.Source.Type == "base64" && strings.TrimSpace(block.Source.Data) != "" {
 				parts = append(parts, GeminiPart{
 					InlineData: &GeminiInlineData{
 						MimeType: block.Source.MediaType,
 						Data:     block.Source.Data,
 					},
 				})
-			} else if block.Source != nil && block.Source.Type == "url" {
+			} else if block.Type == "image" && block.Source != nil && block.Source.Type == "url" {
 				// 调用方应先把 url 图片下载成 base64；走到这里说明漏了，报错而不是悄悄丢图。
 				return nil, false, fmt.Errorf("image url source must be inlined before conversion")
 			}

@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // ForwardAsChatCompletions serves OpenAI Chat Completions clients through
@@ -159,6 +160,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 		}
 	}
 	geminiReq = applyGeminiThinkingConfig(ensureGeminiFunctionCallThoughtSignatures(geminiReq), thinkingConfig)
+	geminiReq = applyGeminiCompatResponseFormat(geminiReq, originalChatBody, client.responses, mappedModel)
 	// 已知要求显式开启「内置工具 + 函数调用」的号，搜索和函数同时出现时直接带上开关，省一次 400 重试。
 	mixedToolsMode := geminiMixedToolsModeFor(account)
 	if adjusted, changed := applyGeminiMixedToolsMode(geminiReq, mixedToolsMode); changed {
@@ -262,6 +264,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 					logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream could not fetch image url, retrying with inlined images", account.ID)
 					claudeBody = inlinedBody
 					geminiReq = applyGeminiThinkingConfig(ensureGeminiFunctionCallThoughtSignatures(retryGeminiReq), thinkingConfig)
+					geminiReq = applyGeminiCompatResponseFormat(geminiReq, originalChatBody, client.responses, mappedModel)
 					buildReq, requestIDHeader = s.buildGeminiChatCompletionsUpstreamRequestFunc(
 						account,
 						mappedModel,
@@ -591,15 +594,22 @@ func (s *GeminiMessagesCompatService) buildGeminiChatCompletionsUpstreamRequestF
 					fullURL += "?alt=sse"
 				}
 
-				var inner any
-				if err := json.Unmarshal(geminiReq, &inner); err != nil {
-					return nil, "", fmt.Errorf("failed to parse gemini request: %w", err)
+				// request 按原字节嵌入：Unmarshal→Marshal 会重排 responseJsonSchema 等 schema 的属性顺序、
+				// 截断大整数（移植上游 5846bfbbf）。
+				if !json.Valid(geminiReq) {
+					return nil, "", errors.New("failed to parse gemini request: invalid JSON")
 				}
-				wrappedBytes, _ := json.Marshal(map[string]any{
+				wrapperBytes, err := json.Marshal(map[string]any{
 					"model":   mappedModel,
 					"project": projectID,
-					"request": inner,
 				})
+				if err != nil {
+					return nil, "", err
+				}
+				wrappedBytes, err := sjson.SetRawBytes(wrapperBytes, "request", geminiReq)
+				if err != nil {
+					return nil, "", err
+				}
 
 				upstreamReq, err := newGeminiUpstreamRequest(ctx, http.MethodPost, fullURL, wrappedBytes)
 				if err != nil {

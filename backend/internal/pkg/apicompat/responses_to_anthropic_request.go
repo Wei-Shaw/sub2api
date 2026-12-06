@@ -531,6 +531,15 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 					Source: src,
 				})
 			}
+		case "input_file":
+			// data URI 形式的文件（PDF 等）转成 document，Gemini 侧再转 inlineData；
+			// 只有 file_id 的没法转，照旧丢掉（移植上游 ca2746f3b）。
+			if src := dataURIToAnthropicFileSource(p.FileData); src != nil {
+				blocks = append(blocks, AnthropicContentBlock{
+					Type:   "document",
+					Source: src,
+				})
+			}
 		}
 	}
 
@@ -538,6 +547,12 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 		return json.Marshal("")
 	}
 	return json.Marshal(blocks)
+}
+
+// dataURIToAnthropicFileSource parses a data URI into a document source.
+// file_id-only parts are not convertible here and stay dropped.
+func dataURIToAnthropicFileSource(fileData string) *AnthropicImageSource {
+	return dataURIToAnthropicImageSource(fileData)
 }
 
 // convertResponsesAssistantToAnthropicContent converts a Responses assistant
