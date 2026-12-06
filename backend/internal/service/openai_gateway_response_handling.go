@@ -403,6 +403,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			s.clearOpenAIProxyStreamDisconnect(account)
 		}
 		if !sawTerminalEvent && !openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush {
+			if !clientDisconnected {
+				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, firstNonEmpty(mappedModel, originalModel), openAIStreamMissingTerminalMessage)
+			}
 			return resultWithUsage(), s.newOpenAIStreamFailoverError(
 				c,
 				account,
@@ -482,11 +485,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if errText := strings.TrimSpace(scanErr.Error()); errText != "" {
 				msg += ": " + errText
 			}
-			failoverErr := s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, msg)
 			// A reset/EOF before the first client byte is the shared-connection
 			// incident from #8933, not an account failure: Forward replays it once
 			// on the same account instead of switching accounts.
-			failoverErr.ConnectionResetBeforeOutput = isOpenAIUpstreamConnectionResetError(scanErr)
+			connectionReset := isOpenAIUpstreamConnectionResetError(scanErr)
+			if !connectionReset && !clientDisconnected {
+				s.applyOpenAIStreamMissingTerminalPolicy(ctx, account, firstNonEmpty(mappedModel, originalModel), msg)
+			}
+			failoverErr := s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, msg)
+			failoverErr.ConnectionResetBeforeOutput = connectionReset
 			return resultWithUsage(), failoverErr, true
 		}
 		// 客户端已断开时，上游出错仅影响体验，不影响计费；返回已收集 usage

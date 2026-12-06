@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -202,4 +203,78 @@ func TestHandleStreamingResponsePassthrough_ConnectionResetSkipsPolicy(t *testin
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Zero(t, repo.setErrCalls, "connection resets are transport incidents, not account faults")
+}
+
+func newNormalStreamTestService(repo *errorPolicyRepoStub) *OpenAIGatewayService {
+	return &OpenAIGatewayService{
+		cfg: &config.Config{Gateway: config.GatewayConfig{
+			MaxLineSize: defaultMaxLineSize,
+		}},
+		rateLimitService: &RateLimitService{accountRepo: repo},
+	}
+}
+
+func newNormalStreamPreambleBody() string {
+	return strings.Join([]string{
+		"event: response.created",
+		`data: {"type":"response.created","response":{"id":"resp_1"}}`,
+		"",
+		"event: response.in_progress",
+		`data: {"type":"response.in_progress","response":{"id":"resp_1"}}`,
+		"",
+	}, "\n")
+}
+
+func TestHandleStreamingResponse_MissingTerminalAppliesPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newNormalStreamTestService(repo)
+	c := newPassthroughStreamTestContext(t)
+	account := &Account{
+		ID:       14,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"X-Request-Id": []string{"rid-normal-missing-terminal"}},
+		Body:       io.NopCloser(strings.NewReader(newNormalStreamPreambleBody())),
+	}
+
+	_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "gpt-5.4")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, 1, repo.setErrCalls)
+	require.Contains(t, repo.lastErrorMsg, openAIStreamMissingTerminalMessage)
+}
+
+func TestHandleStreamingResponse_ConnectionResetSkipsPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newNormalStreamTestService(repo)
+	c := newPassthroughStreamTestContext(t)
+	account := &Account{
+		ID:       15,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"X-Request-Id": []string{"rid-normal-reset"}},
+		Body:       &readErrorBody{data: []byte(newNormalStreamPreambleBody()), err: io.ErrUnexpectedEOF},
+	}
+
+	_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "gpt-5.4")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.ConnectionResetBeforeOutput)
+	require.Zero(t, repo.setErrCalls)
 }
