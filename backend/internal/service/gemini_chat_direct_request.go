@@ -16,7 +16,8 @@ import (
 //   - Claude 只有一个 system，对话中途的 system/developer 消息被抽到最前面，系统提示每轮都变；
 //   - Responses 没有 stop，chat 的 stop 被丢；Claude 必须带 max_tokens，没传时被填成 8192。
 //
-// 直转按 chat 的结构一一对应：每条消息一个 content；只有开头连续的 system/developer 放进
+// 直转按 chat 的结构一一对应：每条消息一个 content（唯一例外：带工具调用的 assistant 和紧挨在它前面的
+// assistant 合成一个 model turn，否则带 functionCall 的 turn 跟在 model turn 后面会被 400）；只有开头连续的 system/developer 放进
 // systemInstruction，中途的留在原位当 user 文本；stop、max_tokens 只照客户端写的传。
 // 行为上刻意和旧链路保持一致的地方（避免灰度时出现别的差异）：工具 schema 清理和 web_search→googleSearch
 // 复用 convertClaudeToolsToGeminiTools；tool_choice 不映射（hoyo 等上游拒收强制调用）；functionCall
@@ -140,6 +141,16 @@ func chatMessagesToGeminiContents(msgs []apicompat.ChatMessage) ([]any, error) {
 			if len(parts) == 0 {
 				continue
 			}
+			// Gemini 要求带 functionCall 的 turn 紧跟在 user 或 functionResponse 后面，跟在 model turn 后面会被 400
+			// （hoyo 实测「function call turn must immediately follow a user turn or function response turn」）。
+			// 有的客户端把一次回复拆成几条 assistant（先正文、再 tool_calls），所以只在这条带调用时，把紧挨在
+			// 前面的 model turn 并进来（它们一定没有调用：有调用的 turn 后面已经跟了 functionResponse）。
+			// 不带调用的连续 assistant 照原样分开，Gemini 接受。
+			if len(answered) > 0 {
+				var prevParts []any
+				out, prevParts = popTrailingGeminiModelContents(out)
+				parts = append(prevParts, parts...)
+			}
 			out = append(out, map[string]any{"role": "model", "parts": parts})
 			if len(answered) > 0 {
 				out = append(out, map[string]any{"role": "user", "parts": chatToolResultsToGeminiParts(answered, results)})
@@ -156,6 +167,28 @@ func chatMessagesToGeminiContents(msgs []apicompat.ChatMessage) ([]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// popTrailingGeminiModelContents 去掉 out 末尾连续的 model turn，按原顺序返回它们的 parts。
+func popTrailingGeminiModelContents(out []any) ([]any, []any) {
+	start := len(out)
+	for start > 0 {
+		c, ok := out[start-1].(map[string]any)
+		if !ok || c["role"] != "model" {
+			break
+		}
+		if _, ok := c["parts"].([]any); !ok {
+			break
+		}
+		start--
+	}
+	var parts []any
+	for _, item := range out[start:] {
+		c, _ := item.(map[string]any)
+		p, _ := c["parts"].([]any)
+		parts = append(parts, p...)
+	}
+	return out[:start], parts
 }
 
 func chatAssistantToolCalls(m apicompat.ChatMessage) []chatToolCallRef {
