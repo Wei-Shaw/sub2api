@@ -18,13 +18,13 @@ func TestDBPoolMaxConnectionsWarning(t *testing.T) {
 			name:      "default pool of 256 exceeds the stock limit",
 			cfg:       &config.Config{Database: config.DatabaseConfig{MaxOpenConns: 256}},
 			wantWarn:  true,
-			wantParts: []string{"max_open_conns=256", "max_connections=100", "POSTGRES_MAX_CONNECTIONS"},
+			wantParts: []string{"max_open_conns=256", "max_connections=100"},
 		},
 		{
 			name:      "one above the stock limit warns",
 			cfg:       &config.Config{Database: config.DatabaseConfig{MaxOpenConns: 101}},
 			wantWarn:  true,
-			wantParts: []string{"max_open_conns=101", "max_connections=100", "POSTGRES_MAX_CONNECTIONS"},
+			wantParts: []string{"max_open_conns=101", "max_connections=100"},
 		},
 		{
 			name:     "exactly the stock limit does not warn",

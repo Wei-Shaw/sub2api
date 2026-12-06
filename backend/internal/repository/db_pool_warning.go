@@ -16,7 +16,7 @@ func dbPoolMaxConnectionsWarning(cfg *config.Config) (string, bool) {
 	if cfg == nil || cfg.Database.MaxOpenConns <= postgresDefaultMaxConnections {
 		return "", false
 	}
-	return fmt.Sprintf("database.max_open_conns=%d exceeds PostgreSQL's stock max_connections=%d; raise the server limit (for the shipped compose: POSTGRES_MAX_CONNECTIONS) or lower database.max_open_conns (static per-process check; excludes psql/pg_dump and reserved superuser slots)", cfg.Database.MaxOpenConns, postgresDefaultMaxConnections), true
+	return fmt.Sprintf("database.max_open_conns=%d exceeds PostgreSQL's stock max_connections=%d; if this server uses the stock limit, raise max_connections (for compose deployments, check POSTGRES_MAX_CONNECTIONS) or lower database.max_open_conns (static per-process check; excludes psql/pg_dump and reserved superuser slots)", cfg.Database.MaxOpenConns, postgresDefaultMaxConnections), true
 }
 
 func warnDBPoolMaxConnections(cfg *config.Config) {

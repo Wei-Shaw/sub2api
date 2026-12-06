@@ -927,13 +927,13 @@ database:
   sslmode: "prefer"
   # Max open connections (高并发场景建议 256+，需配合 PostgreSQL max_connections 调整)
   # 最大打开连接数
-  # Note: the shipped compose defaults PostgreSQL to max_connections=100 via
-  # POSTGRES_MAX_CONNECTIONS. When this value exceeds 100, raise that server
-  # limit too (leaving headroom) to align the two; otherwise a startup warning
-  # is logged.
-  # 注意：随附的 docker-compose 通过 POSTGRES_MAX_CONNECTIONS 将 PostgreSQL 默认
-  # max_connections 设为 100；若本值大于 100，需同步调高该 PostgreSQL 参数（并预留余量），
-  # 否则启动时会输出告警
+  # PostgreSQL's stock max_connections is 100. If this pool exceeds your
+  # server's actual limit, raise max_connections or lower this value. Some
+  # bundled compose variants set POSTGRES_MAX_CONNECTIONS; verify the
+  # effective server value before relying on this pool ceiling.
+  # PostgreSQL 默认 max_connections 为 100。若本值超过服务器的实际上限，需调高
+  # max_connections 或降低本值。随附的 compose 变体可能通过 POSTGRES_MAX_CONNECTIONS
+  # 覆盖该参数，使用前请确认服务器的实际取值。
   max_open_conns: 256
   # Max idle connections (建议为 max_open_conns 的 50%，减少频繁建连开销)
   # 最大空闲连接数
