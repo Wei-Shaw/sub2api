@@ -156,12 +156,13 @@ func requireFunctionCallTurnsFollowUser(t *testing.T, g gjson.Result) {
 	}
 }
 
-// 有的客户端把一次回复拆成两条 assistant：先正文、再 tool_calls。分成两个 model turn 会被 Gemini 400，
-// 要合成一个 model turn（和旧链路一致）。
-func TestGeminiDirect_ConsecutiveAssistantMessagesMerge(t *testing.T) {
+// 有的客户端把一次回复拆成几条 assistant：先正文、再 tool_calls。带调用的 turn 跟在 model turn 后面会被
+// Gemini 400，所以只在这条带调用时把紧挨在前面的 model turn 并进来；不带调用的连续 assistant 照原样分开。
+func TestGeminiDirect_ConsecutiveAssistantMergeOnlyForToolCalls(t *testing.T) {
 	g := directConvert(t, `{"model":"m","messages":[
 		{"role":"system","content":"sys"},
 		{"role":"user","content":"go"},
+		{"role":"assistant","content":"thinking"},
 		{"role":"assistant","content":"let me check"},
 		{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"one","arguments":"{}"}}]},
 		{"role":"tool","tool_call_id":"a","content":"r1"},
@@ -169,21 +170,35 @@ func TestGeminiDirect_ConsecutiveAssistantMessagesMerge(t *testing.T) {
 		{"role":"assistant","content":"calling again","tool_calls":[{"id":"b","type":"function","function":{"name":"two","arguments":"{}"}}]},
 		{"role":"tool","tool_call_id":"b","content":"r2"},
 		{"role":"assistant","content":"done"},
+		{"role":"assistant","content":"anything else?"},
 		{"role":"user","content":"next"},
 		{"role":"user","content":"and more"}]}`)
-	require.Equal(t, []string{"user", "model", "user", "model", "user", "model", "user", "user"}, roles(g))
+	require.Equal(t, []string{"user", "model", "user", "model", "user", "model", "model", "user", "user"}, roles(g))
 	first := g.Get("contents.1.parts").Array()
-	require.Len(t, first, 2)
-	require.Equal(t, "let me check", first[0].Get("text").String())
-	require.Equal(t, "one", first[1].Get("functionCall.name").String())
+	require.Len(t, first, 3, "调用前面两条纯文字一起并进来")
+	require.Equal(t, "thinking", first[0].Get("text").String())
+	require.Equal(t, "let me check", first[1].Get("text").String())
+	require.Equal(t, "one", first[2].Get("functionCall.name").String())
 	second := g.Get("contents.3.parts").Array()
-	require.Len(t, second, 3, "正文 + 带正文的调用消息合并")
+	require.Len(t, second, 3)
 	require.Equal(t, "found it", second[0].Get("text").String())
 	require.Equal(t, "calling again", second[1].Get("text").String())
 	require.Equal(t, "two", second[2].Get("functionCall.name").String())
-	require.Equal(t, "done", g.Get("contents.5.parts.0.text").String(), "有调用的 model turn 后面跟了结果，不再并进去")
-	require.Equal(t, "and more", g.Get("contents.7.parts.0.text").String(), "连续 user 仍然分开")
+	require.Equal(t, "done", g.Get("contents.5.parts.0.text").String(), "不带调用的连续 assistant 不合并")
+	require.Equal(t, "anything else?", g.Get("contents.6.parts.0.text").String())
+	require.Equal(t, "and more", g.Get("contents.8.parts.0.text").String(), "连续 user 仍然分开")
 	requireFunctionCallTurnsFollowUser(t, g)
+}
+
+// 调用没有结果时不输出 functionCall，也就不需要合并。
+func TestGeminiDirect_UnansweredCallDoesNotMerge(t *testing.T) {
+	g := directConvert(t, `{"model":"m","messages":[
+		{"role":"user","content":"go"},
+		{"role":"assistant","content":"a"},
+		{"role":"assistant","content":"b","tool_calls":[{"id":"x","type":"function","function":{"name":"one","arguments":"{}"}}]},
+		{"role":"user","content":"stop"}]}`)
+	require.Equal(t, []string{"user", "model", "model", "user"}, roles(g))
+	require.NotContains(t, g.Raw, "functionCall")
 }
 
 func TestGeminiDirect_GenerationConfig(t *testing.T) {
