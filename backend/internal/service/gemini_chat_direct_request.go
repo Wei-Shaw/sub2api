@@ -16,7 +16,8 @@ import (
 //   - Claude 只有一个 system，对话中途的 system/developer 消息被抽到最前面，系统提示每轮都变；
 //   - Responses 没有 stop，chat 的 stop 被丢；Claude 必须带 max_tokens，没传时被填成 8192。
 //
-// 直转按 chat 的结构一一对应：每条消息一个 content；只有开头连续的 system/developer 放进
+// 直转按 chat 的结构一一对应：每条消息一个 content（连续的 assistant 例外：合成一个 model turn，
+// 否则带 functionCall 的 turn 跟在 model turn 后面会被 400）；只有开头连续的 system/developer 放进
 // systemInstruction，中途的留在原位当 user 文本；stop、max_tokens 只照客户端写的传。
 // 行为上刻意和旧链路保持一致的地方（避免灰度时出现别的差异）：工具 schema 清理和 web_search→googleSearch
 // 复用 convertClaudeToolsToGeminiTools；tool_choice 不映射（hoyo 等上游拒收强制调用）；functionCall
@@ -140,7 +141,15 @@ func chatMessagesToGeminiContents(msgs []apicompat.ChatMessage) ([]any, error) {
 			if len(parts) == 0 {
 				continue
 			}
-			out = append(out, map[string]any{"role": "model", "parts": parts})
+			// 连续的 assistant 消息（常见：先一条正文、再一条 tool_calls）合成一个 model turn：Gemini 要求
+			// 带 functionCall 的 turn 紧跟在 user 或 functionResponse 后面，分成两个 model turn 会被 400
+			// （hoyo 实测「function call turn must immediately follow a user turn or function response turn」）。
+			// 上一个 model turn 如果有调用，后面已经跟了 functionResponse，所以这里只会并到没有调用的 model turn 上。
+			if prev, prevParts := lastGeminiModelContent(out); prev != nil {
+				prev["parts"] = append(prevParts, parts...)
+			} else {
+				out = append(out, map[string]any{"role": "model", "parts": parts})
+			}
 			if len(answered) > 0 {
 				out = append(out, map[string]any{"role": "user", "parts": chatToolResultsToGeminiParts(answered, results)})
 			}
@@ -156,6 +165,22 @@ func chatMessagesToGeminiContents(msgs []apicompat.ChatMessage) ([]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// lastGeminiModelContent 在最后一个已输出的 content 是 model turn 时返回它和它的 parts，否则返回 nil。
+func lastGeminiModelContent(out []any) (map[string]any, []any) {
+	if len(out) == 0 {
+		return nil, nil
+	}
+	last, ok := out[len(out)-1].(map[string]any)
+	if !ok || last["role"] != "model" {
+		return nil, nil
+	}
+	parts, ok := last["parts"].([]any)
+	if !ok {
+		return nil, nil
+	}
+	return last, parts
 }
 
 func chatAssistantToolCalls(m apicompat.ChatMessage) []chatToolCallRef {

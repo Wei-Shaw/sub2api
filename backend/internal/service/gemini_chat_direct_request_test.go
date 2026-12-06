@@ -142,6 +142,50 @@ func TestGeminiDirect_ToolPairing(t *testing.T) {
 	require.NotContains(t, g.Raw, "lost")
 }
 
+// requireFunctionCallTurnsFollowUser 是 Gemini 的约束：带 functionCall 的 model turn 必须紧跟 user
+// （含 functionResponse）turn，否则上游 400。
+func requireFunctionCallTurnsFollowUser(t *testing.T, g gjson.Result) {
+	t.Helper()
+	contents := g.Get("contents").Array()
+	for i, c := range contents {
+		if c.Get("role").String() != "model" || !strings.Contains(c.Get("parts").Raw, `"functionCall"`) {
+			continue
+		}
+		require.Greater(t, i, 0, "functionCall turn 不能在最前面")
+		require.Equal(t, "user", contents[i-1].Get("role").String(), "contents[%d] 的 functionCall turn 前面不是 user", i)
+	}
+}
+
+// 有的客户端把一次回复拆成两条 assistant：先正文、再 tool_calls。分成两个 model turn 会被 Gemini 400，
+// 要合成一个 model turn（和旧链路一致）。
+func TestGeminiDirect_ConsecutiveAssistantMessagesMerge(t *testing.T) {
+	g := directConvert(t, `{"model":"m","messages":[
+		{"role":"system","content":"sys"},
+		{"role":"user","content":"go"},
+		{"role":"assistant","content":"let me check"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"one","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"a","content":"r1"},
+		{"role":"assistant","content":"found it"},
+		{"role":"assistant","content":"calling again","tool_calls":[{"id":"b","type":"function","function":{"name":"two","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"b","content":"r2"},
+		{"role":"assistant","content":"done"},
+		{"role":"user","content":"next"},
+		{"role":"user","content":"and more"}]}`)
+	require.Equal(t, []string{"user", "model", "user", "model", "user", "model", "user", "user"}, roles(g))
+	first := g.Get("contents.1.parts").Array()
+	require.Len(t, first, 2)
+	require.Equal(t, "let me check", first[0].Get("text").String())
+	require.Equal(t, "one", first[1].Get("functionCall.name").String())
+	second := g.Get("contents.3.parts").Array()
+	require.Len(t, second, 3, "正文 + 带正文的调用消息合并")
+	require.Equal(t, "found it", second[0].Get("text").String())
+	require.Equal(t, "calling again", second[1].Get("text").String())
+	require.Equal(t, "two", second[2].Get("functionCall.name").String())
+	require.Equal(t, "done", g.Get("contents.5.parts.0.text").String(), "有调用的 model turn 后面跟了结果，不再并进去")
+	require.Equal(t, "and more", g.Get("contents.7.parts.0.text").String(), "连续 user 仍然分开")
+	requireFunctionCallTurnsFollowUser(t, g)
+}
+
 func TestGeminiDirect_GenerationConfig(t *testing.T) {
 	g := directConvert(t, `{"model":"m","messages":[{"role":"user","content":"x"}]}`)
 	require.False(t, g.Get("generationConfig").Exists(), "没给的参数一个都不写，不再默认 8192")
