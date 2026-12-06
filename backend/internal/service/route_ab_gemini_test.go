@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -229,4 +230,33 @@ func TestGatewayRouteAttemptLifecycle(t *testing.T) {
 	require.Nil(t, openAIRouteTicketFromGin(c3))
 	svc.FinishRouteAttempt(c3, true, true)
 	require.Nil(t, RouteDecisionJSON(c3))
+}
+
+// 上游内容拦截是请求层结论：不计入号的错误率，也不当首字样本；别的错误照旧记失败。
+func TestGatewayRouteAttemptContentBlockedNotCountedAsAccountError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &GatewayService{}
+	setOpenAIRouteABConfigForTest(t, `{"groups":{"82":{"mode":"shadow"}}}`)
+	shape := openAIRouteShape("gemini-3-pro-image", "-", "s") + routeShapeNonStreamSuffix
+	attempt := func(accountID int64, err error) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		svc.StartRouteAttempt(c, &AccountSelectionResult{Account: &Account{ID: accountID}, RouteDecision: &OpenAIRouteDecision{
+			Arm: OpenAIRouteArmShadow, Layer: openAIRouteLayerLoad, model: "gemini-3-pro-image", shape: shape,
+		}}, false)
+		svc.FinishRouteAttemptWithError(c, false, err)
+	}
+	attempt(1169, &UpstreamContentBlockedError{UpstreamStatusCode: 451, Message: "[CONTENT ERROR] image or prompt unsafe"})
+	attempt(1170, errors.New("upstream error: 502"))
+
+	st := svc.routeStats()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	blockedErr, _ := st.errs[1169].value(time.Now(), 180)
+	otherErr, _ := st.errs[1170].value(time.Now(), 180)
+	_, blockedSample := st.cells["gemini-3-pro-image"][openAIRouteCellKey{accountID: 1169, shape: shape}]
+	require.Equal(t, 0.0, blockedErr)
+	require.Equal(t, 1.0, otherErr)
+	require.False(t, blockedSample, "content block is not a first-token sample")
+	require.Empty(t, st.inflight[1169], "ticket is released")
 }

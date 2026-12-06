@@ -356,6 +356,18 @@ func (s *GatewayService) FinishRouteAttempt(c *gin.Context, stream, success bool
 	t.finish(success, now)
 }
 
+// FinishRouteAttemptWithError 按 Forward 的返回值结束本次尝试。上游内容审核拦截是对请求的结论，
+// 号本身是好的：不计入该号的错误率，也不当首字样本。
+func (s *GatewayService) FinishRouteAttemptWithError(c *gin.Context, stream bool, err error) {
+	if IsUpstreamContentBlocked(err) {
+		if t := openAIRouteTicketFromGin(c); t != nil {
+			t.finish(true, time.Now())
+		}
+		return
+	}
+	s.FinishRouteAttempt(c, stream, err == nil)
+}
+
 // RouteDecisionJSON 返回最近一次尝试的决策 JSON（写 usage_logs.route_decision）。
 func RouteDecisionJSON(c *gin.Context) []byte {
 	return OpenAIRouteDecisionJSON(c)

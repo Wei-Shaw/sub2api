@@ -334,7 +334,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			accountReleaseFunc()
 		}
 		if isGeminiGroup {
-			h.gatewayService.FinishRouteAttempt(c, reqStream, err == nil)
+			h.gatewayService.FinishRouteAttemptWithError(c, reqStream, err)
 		}
 
 		if err != nil {

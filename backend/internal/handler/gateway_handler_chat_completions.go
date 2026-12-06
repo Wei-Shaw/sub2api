@@ -312,7 +312,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
-		h.gatewayService.FinishRouteAttempt(c, reqStream, err == nil)
+		h.gatewayService.FinishRouteAttemptWithError(c, reqStream, err)
 
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError

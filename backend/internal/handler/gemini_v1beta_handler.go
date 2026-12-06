@@ -567,7 +567,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
-		h.gatewayService.FinishRouteAttempt(c, stream, err == nil)
+		h.gatewayService.FinishRouteAttemptWithError(c, stream, err)
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {

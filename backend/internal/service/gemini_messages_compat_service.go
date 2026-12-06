@@ -850,6 +850,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		if err := s.bufferGeminiErrorBody(ctx, c, account, resp, watchdog); err != nil {
 			return nil, err
 		}
+		// 上游内容审核拦截：请求层结论，不重试、不换号、不冷却，直接按客户端协议回内容拦截。
+		if err := s.handleGeminiUpstreamContentBlock(c, account, resp, requestIDHeader, geminiContentBlockedClaude); err != nil {
+			return nil, err
+		}
 
 		// 上游拉不到 fileData 里的图片链接：由我们下载成 base64 重试一次。
 		if resp.StatusCode == http.StatusBadRequest && imageURLFallbackPending {
@@ -1484,6 +1488,10 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		resp.Body = watchdog.wrapBody(resp.Body)
 		// 非 2xx：先把错误体完整读出来，读失败（超时、断连）按传输层失败换号，再做分类和冷却。
 		if err := s.bufferGeminiErrorBody(ctx, c, account, resp, watchdog); err != nil {
+			return nil, err
+		}
+		// 上游内容审核拦截：请求层结论，不重试、不换号、不冷却，直接按客户端协议回内容拦截。
+		if err := s.handleGeminiUpstreamContentBlock(c, account, resp, requestIDHeader, geminiContentBlockedGeminiNative); err != nil {
 			return nil, err
 		}
 
