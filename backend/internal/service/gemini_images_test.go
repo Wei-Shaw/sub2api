@@ -261,6 +261,30 @@ func TestGeminiForwardAsImages_PartialFailureReturnsImagesSoFar(t *testing.T) {
 	require.Equal(t, 1292, res.Usage.OutputTokens)
 }
 
+// 后面一张回包解析失败（不是换号错误也一样）：回已出的图，不写 502。
+func TestGeminiForwardAsImages_PartialOnUnparseableLaterResponse(t *testing.T) {
+	svc, stub := newGeminiImagesService(http.StatusOK, geminiImageOKBody, `not json`)
+	req := parseGeminiImagesJSON(t, `{"model":"gemini-3-pro-image","prompt":"x","n":2}`)
+	c, rec := newGeminiImagesContext("/v1/images/generations", "application/json", nil)
+	res, err := svc.ForwardAsImages(context.Background(), c, geminiPoolModeAPIKeyAccount(), req, "gemini-3-pro-image")
+	require.NoError(t, err)
+	require.Equal(t, 2, stub.calls)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, int64(1), gjson.Get(rec.Body.String(), "data.#").Int())
+	require.Equal(t, 1, res.ImageCount)
+}
+
+// 第一张回包就解析失败：换号，不直接写 502。
+func TestGeminiForwardAsImages_UnparseableFirstResponseFailsOver(t *testing.T) {
+	svc, _ := newGeminiImagesService(http.StatusOK, `not json`)
+	req := parseGeminiImagesJSON(t, `{"model":"gemini-3-pro-image","prompt":"x"}`)
+	c, rec := newGeminiImagesContext("/v1/images/generations", "application/json", nil)
+	_, err := svc.ForwardAsImages(context.Background(), c, geminiPoolModeAPIKeyAccount(), req, "gemini-3-pro-image")
+	var failoverErr *UpstreamFailoverError
+	require.True(t, errors.As(err, &failoverErr), "err=%v", err)
+	require.Empty(t, rec.Body.String())
+}
+
 // 后面一张因内容安全不出图：已写 403，不回部分结果。
 func TestGeminiForwardAsImages_LaterSafetyBlockStillBlocks(t *testing.T) {
 	svc, _ := newGeminiImagesService(http.StatusOK, geminiImageOKBody, `{"candidates":[{"content":{"parts":[]},"finishReason":"IMAGE_SAFETY"}]}`)

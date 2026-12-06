@@ -373,7 +373,24 @@ func (s *GeminiMessagesCompatService) readGeminiImagesResponse(c *gin.Context, a
 	}
 	var geminiResp map[string]any
 	if err := json.Unmarshal(respBody, &geminiResp); err != nil {
-		return nil, s.writeOpenAICompatError(c, client, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
+		// 200 但回包不是 JSON：按上游故障换号（n>1 时由 ForwardAsImages 回已出的图），不直接写 502。
+		msg := "failed to parse upstream image response"
+		if account != nil {
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account),
+				Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
+				UpstreamStatusCode: http.StatusOK, Kind: "failover",
+				Stage: string(GatewayFailureStageInference), Scope: string(GatewayFailureScopeAccount),
+				Reason: string(GeminiImagesNoImageReason), Message: msg,
+			})
+		}
+		return nil, &UpstreamFailoverError{
+			StatusCode:   http.StatusBadGateway,
+			ResponseBody: []byte(`{"error":{"type":"upstream_error","message":"Failed to parse upstream response"}}`),
+			Stage:        GatewayFailureStageInference,
+			Scope:        GatewayFailureScopeAccount,
+			Reason:       GeminiImagesNoImageReason,
+		}
 	}
 	return s.collectGeminiImagesResponse(c, account, geminiResp, respBody, nil, client.images)
 }
@@ -410,17 +427,21 @@ func (s *GeminiMessagesCompatService) ForwardAsImages(
 		collector.lastUsage = ClaudeUsage{}
 		res, err := s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, src, model, false, startTime, client)
 		if err != nil {
-			// 已经出了图、后面某张失败（只回文字、传输失败等，客户端还没收到任何东西）：把已出的图交给客户，
-			// 按实际张数计费，不换号重出——重出会让已花的上游成本漏记，客户也要再等一轮。
-			// 内容拦截（已写 403）和客户端断开照常结束。
-			var failoverErr *UpstreamFailoverError
-			if len(collector.data) > 0 && last != nil && errors.As(err, &failoverErr) && !c.Writer.Written() {
+			// 已经出了图、后面某张失败（只回文字、回包解析失败、传输失败等，客户端还没收到任何东西）：
+			// 把已出的图交给客户，按实际张数计费，不换号重出——重出会让已花的上游成本漏记，客户也要再等一轮。
+			// 只有内容拦截（已写 403）、客户端断开、已经写出回包这几种照常结束。
+			if len(collector.data) > 0 && last != nil && !c.Writer.Written() && ctx.Err() == nil && !IsUpstreamContentBlocked(err) {
 				collector.addUsage(collector.lastUsage)
+				reason := err.Error()
+				var failoverErr *UpstreamFailoverError
+				if errors.As(err, &failoverErr) {
+					reason = string(failoverErr.Reason)
+				}
 				logger.L().Warn("gemini.images.partial",
 					zap.Int64("account_id", account.ID),
 					zap.Int("requested", n),
 					zap.Int("returned", len(collector.data)),
-					zap.String("reason", string(failoverErr.Reason)),
+					zap.String("reason", reason),
 				)
 				break
 			}
