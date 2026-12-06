@@ -2760,7 +2760,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// writeOpenAIPassthroughResponseHeaders copied from the upstream.
 	if isEventStreamResponse(resp.Header) {
 		contentType = "application/json"
-		c.Header("Content-Type", contentType)
+		c.Writer.Header().Set("Content-Type", contentType)
 	}
 	if originalModel != "" && mappedModel != "" && originalModel != mappedModel {
 		body = s.replaceModelInResponseBody(body, mappedModel, originalModel)

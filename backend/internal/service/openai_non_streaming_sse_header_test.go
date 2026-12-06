@@ -84,3 +84,41 @@ func TestHandleNonStreamingResponse_SSEContentTypeWithoutJSONUsageStillUsesSSEBr
 	require.Zero(t, result.OutputTokens)
 	require.Contains(t, rec.Body.String(), "resp_no_usage")
 }
+
+func TestHandleNonStreamingResponsePassthrough_SSEContentTypeWithoutJSONUsageStillUsesSSEBridge(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	body := `{"id":"resp_no_usage_passthrough","object":"response","model":"gpt-5.4","status":"completed","output":[]}`
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	resp := newJSONBodyWithSSEContentTypeResponse(body)
+
+	result, err := svc.handleNonStreamingResponsePassthrough(context.Background(), resp, c, &Account{ID: 1, Type: AccountTypeAPIKey}, "gpt-5.4", "gpt-5.4")
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Zero(t, result.InputTokens)
+	require.Zero(t, result.OutputTokens)
+	require.Contains(t, rec.Body.String(), "resp_no_usage_passthrough")
+}
+
+func TestHandleNonStreamingResponse_SSEBodyWithSSEContentTypeUsesSSEBridge(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	body := "event: response.completed\n" +
+		`data: {"type":"response.completed","response":{"id":"resp_sse","usage":{"input_tokens":3,"output_tokens":4}}}` + "\n\n"
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	resp := newJSONBodyWithSSEContentTypeResponse(body)
+
+	result, err := svc.handleNonStreamingResponse(context.Background(), resp, c, &Account{ID: 1, Type: AccountTypeAPIKey}, "gpt-5.4", "gpt-5.4")
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 3, result.InputTokens)
+	require.Equal(t, 4, result.OutputTokens)
+	require.Equal(t, "application/json; charset=utf-8", rec.Header().Get("Content-Type"))
+	require.Equal(t, "resp_sse", gjson.Get(rec.Body.String(), "id").String())
+}
