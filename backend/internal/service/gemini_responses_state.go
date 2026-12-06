@@ -19,7 +19,9 @@ import (
 
 const (
 	geminiResponsesStateDefaultTTL      = 24 * time.Hour
+	geminiResponsesStateWriteTimeout    = 5 * time.Second
 	geminiResponsesStateMaxPayloadBytes = 4 * 1024 * 1024 // 4 MiB
+	geminiResponsesStateMaxIDBytes      = 256
 	geminiResponsesLocalCacheMaxEntries = 256
 )
 
@@ -139,7 +141,7 @@ func (s *GeminiMessagesCompatService) loadGeminiResponsesState(
 	responseID string,
 ) (*geminiResponsesStoredState, error) {
 	responseID = strings.TrimSpace(responseID)
-	if responseID == "" {
+	if responseID == "" || len(responseID) > geminiResponsesStateMaxIDBytes {
 		return nil, ErrGeminiResponsesStateNotFound
 	}
 
@@ -189,7 +191,7 @@ func (s *GeminiMessagesCompatService) saveGeminiResponsesState(
 	outputs []apicompat.ResponsesOutput,
 ) {
 	responseID = strings.TrimSpace(responseID)
-	if responseID == "" {
+	if responseID == "" || len(responseID) > geminiResponsesStateMaxIDBytes {
 		return
 	}
 
@@ -219,7 +221,15 @@ func (s *GeminiMessagesCompatService) saveGeminiResponsesState(
 	}
 
 	if stateCache, ok := s.cache.(GeminiResponsesStateCache); ok && stateCache != nil {
-		if err := stateCache.SetGeminiResponsesState(ctx, responseID, payload, geminiResponsesStateDefaultTTL); err != nil {
+		// Detach from request cancellation so clients closing the connection right
+		// after receiving response.completed do not abort Redis persistence.
+		writeBaseCtx := context.Background()
+		if ctx != nil {
+			writeBaseCtx = context.WithoutCancel(ctx)
+		}
+		writeCtx, cancel := context.WithTimeout(writeBaseCtx, geminiResponsesStateWriteTimeout)
+		defer cancel()
+		if err := stateCache.SetGeminiResponsesState(writeCtx, responseID, payload, geminiResponsesStateDefaultTTL); err != nil {
 			logger.L().Warn("gemini_responses: failed to write state cache",
 				zap.String("response_id", responseID),
 				zap.Error(err),
@@ -356,13 +366,17 @@ func responsesOutputToInputItems(outputs []apicompat.ResponsesOutput) []json.Raw
 				items = append(items, raw)
 			}
 		case "function_call":
-			raw, err := json.Marshal(map[string]any{
+			item := map[string]any{
 				"type":      "function_call",
 				"id":        out.ID,
 				"call_id":   out.CallID,
 				"name":      out.Name,
 				"arguments": out.Arguments,
-			})
+			}
+			if out.Namespace != "" {
+				item["namespace"] = out.Namespace
+			}
+			raw, err := json.Marshal(item)
 			if err == nil {
 				items = append(items, raw)
 			}
@@ -373,6 +387,25 @@ func responsesOutputToInputItems(outputs []apicompat.ResponsesOutput) []json.Raw
 				"call_id": out.CallID,
 				"name":    out.Name,
 				"input":   out.Input,
+			})
+			if err == nil {
+				items = append(items, raw)
+			}
+		case "tool_search_call":
+			var args any = json.RawMessage("{}")
+			if trimmed := strings.TrimSpace(out.Arguments); trimmed != "" {
+				if gjson.Valid(trimmed) {
+					args = json.RawMessage(trimmed)
+				} else {
+					args = trimmed
+				}
+			}
+			raw, err := json.Marshal(map[string]any{
+				"type":      "tool_search_call",
+				"id":        out.ID,
+				"call_id":   out.CallID,
+				"execution": "client",
+				"arguments": args,
 			})
 			if err == nil {
 				items = append(items, raw)

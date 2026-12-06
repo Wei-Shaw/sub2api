@@ -41,8 +41,11 @@ func (u *gemini5MDFixUpstreamStub) DoWithTLS(req *http.Request, proxyURL string,
 }
 
 type geminiResponsesStateMemoryCache struct {
-	mu      sync.Mutex
-	entries map[string][]byte
+	mu         sync.Mutex
+	entries    map[string][]byte
+	setCalls   int
+	getCalls   int
+	setCtxErrs []error
 }
 
 func (c *geminiResponsesStateMemoryCache) GetSessionAccountID(context.Context, int64, string) (int64, error) {
@@ -75,9 +78,11 @@ func (c *geminiResponsesStateMemoryCache) SetReasoningContent(context.Context, s
 func (c *geminiResponsesStateMemoryCache) GetReasoningContent(context.Context, string) (string, error) {
 	return "", ErrReasoningContentNotFound
 }
-func (c *geminiResponsesStateMemoryCache) SetGeminiResponsesState(_ context.Context, responseID string, payload []byte, _ time.Duration) error {
+func (c *geminiResponsesStateMemoryCache) SetGeminiResponsesState(ctx context.Context, responseID string, payload []byte, _ time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.setCalls++
+	c.setCtxErrs = append(c.setCtxErrs, ctx.Err())
 	if c.entries == nil {
 		c.entries = make(map[string][]byte)
 	}
@@ -87,6 +92,7 @@ func (c *geminiResponsesStateMemoryCache) SetGeminiResponsesState(_ context.Cont
 func (c *geminiResponsesStateMemoryCache) GetGeminiResponsesState(_ context.Context, responseID string) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.getCalls++
 	v, ok := c.entries[responseID]
 	if !ok {
 		return nil, ErrGeminiResponsesStateNotFound
@@ -724,6 +730,244 @@ func TestCollectGeminiSSE_PreservesGroundingMetadataOnFinalMetadataOnlyChunk(t *
 	require.Equal(t, []string{"hello"}, info.Queries)
 	require.Len(t, info.Sources, 1)
 	require.Equal(t, "https://example.com", info.Sources[0].URL)
+}
+
+type geminiEOFTriggerReader struct {
+	r         io.Reader
+	onEOF     func()
+	triggered bool
+}
+
+func (r *geminiEOFTriggerReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err == io.EOF && !r.triggered {
+		r.triggered = true
+		if r.onEOF != nil {
+			r.onEOF()
+		}
+	}
+	return n, err
+}
+
+type geminiTerminalWriteObserverRecorder struct {
+	*httptest.ResponseRecorder
+	onTerminalWrite func(chunk string)
+}
+
+func (w *geminiTerminalWriteObserverRecorder) Write(p []byte) (int, error) {
+	chunk := string(p)
+	if strings.Contains(chunk, "event: response.completed") && w.onTerminalWrite != nil {
+		w.onTerminalWrite(chunk)
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestGeminiForwardAsResponses_StreamPersistsStateBeforeTerminalWriteAndDetachesCancel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &geminiResponsesStateMemoryCache{}
+	reqCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sse := "data: " + `{"candidates":[{"content":{"role":"model","parts":[{"text":"Saved before flush."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4}}` + "\n\n"
+	upstream := &gemini5MDFixUpstreamStub{
+		respond: func(_ int, _ *http.Request, _ []byte) *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body: io.NopCloser(&geminiEOFTriggerReader{
+					r: strings.NewReader(sse),
+					onEOF: func() {
+						// Simulate the client canceling the request context right as the
+						// stream reaches completion.
+						cancel()
+					},
+				}),
+			}
+		},
+	}
+
+	svc := newGemini5MDTestService(upstream, cache)
+	account := newGemini5MDTestAccount()
+
+	var statePresentBeforeTerminalWrite bool
+	var capturedRespID string
+	baseRec := httptest.NewRecorder()
+	obsRec := &geminiTerminalWriteObserverRecorder{
+		ResponseRecorder: baseRec,
+		onTerminalWrite: func(chunk string) {
+			for _, line := range strings.Split(chunk, "\n") {
+				if strings.HasPrefix(line, "data: ") {
+					id := gjson.Get(strings.TrimPrefix(line, "data: "), "response.id").String()
+					if id != "" {
+						capturedRespID = id
+						cache.mu.Lock()
+						_, statePresentBeforeTerminalWrite = cache.entries[id]
+						cache.mu.Unlock()
+					}
+				}
+			}
+		},
+	}
+
+	c, _ := gin.CreateTestContext(obsRec)
+	body := `{"model":"gemini-4-hydrogen","input":"hello","stream":true,"store":true}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)).WithContext(reqCtx)
+	SetOpenAIHTTPResponseOwner(c, 501, 601)
+
+	_, err := svc.ForwardAsResponses(reqCtx, c, account, []byte(body))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, baseRec.Code)
+	require.NotEmpty(t, capturedRespID)
+	require.True(t, statePresentBeforeTerminalWrite, "previous_response_id state must be persisted before response.completed is written to client")
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	require.Equal(t, 1, cache.setCalls, "state must be persisted exactly once")
+	require.Len(t, cache.setCtxErrs, 1)
+	require.NoError(t, cache.setCtxErrs[0], "cache write context must detach from canceled request context")
+}
+
+func TestGeminiForwardAsResponses_PreviousResponseID_PreservesNamespaceAndToolSearchCall(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("namespace_tool_roundtrip", func(t *testing.T) {
+		cache := &geminiResponsesStateMemoryCache{}
+		var flattenedName string
+		upstream := &gemini5MDFixUpstreamStub{
+			respond: func(callIdx int, _ *http.Request, body []byte) *http.Response {
+				if callIdx == 0 {
+					flattenedName = gjson.GetBytes(body, "tools.0.functionDeclarations.0.name").String()
+					reply := `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":` + geminiTestMustJSON(t, flattenedName) + `,"args":{"host":"db.local"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":6}}`
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(reply)),
+					}
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[{"text":"Host db.local is healthy."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":7}}`)),
+				}
+			},
+		}
+
+		svc := newGemini5MDTestService(upstream, cache)
+		account := newGemini5MDTestAccount()
+		toolsJSON := `[{"type":"namespace","name":"mcp_ops","description":"ops","tools":[{"type":"function","name":"ping","description":"ping host","parameters":{"type":"object","properties":{"host":{"type":"string"}}}}]}]`
+
+		req1 := `{"model":"gemini-4-hydrogen","input":"Ping db.local","tools":` + toolsJSON + `,"store":true}`
+		rec1 := httptest.NewRecorder()
+		c1, _ := gin.CreateTestContext(rec1)
+		c1.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(req1))
+		SetOpenAIHTTPResponseOwner(c1, 70, 700)
+		_, err := svc.ForwardAsResponses(context.Background(), c1, account, []byte(req1))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec1.Code)
+		require.NotEmpty(t, flattenedName)
+
+		resp1ID := gjson.Get(rec1.Body.String(), "id").String()
+		callID := gjson.Get(rec1.Body.String(), "output.0.call_id").String()
+		require.Equal(t, "mcp_ops", gjson.Get(rec1.Body.String(), "output.0.namespace").String())
+		require.Equal(t, "ping", gjson.Get(rec1.Body.String(), "output.0.name").String())
+
+		req2 := `{"model":"gemini-4-hydrogen","previous_response_id":` + geminiTestMustJSON(t, resp1ID) + `,"tools":` + toolsJSON + `,"input":[{"type":"function_call_output","call_id":` + geminiTestMustJSON(t, callID) + `,"output":"{\"ok\":true}"}]}`
+		rec2 := httptest.NewRecorder()
+		c2, _ := gin.CreateTestContext(rec2)
+		c2.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(req2))
+		SetOpenAIHTTPResponseOwner(c2, 70, 700)
+		_, err = svc.ForwardAsResponses(context.Background(), c2, account, []byte(req2))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec2.Code)
+
+		require.Len(t, upstream.capturedBody, 2)
+		turn2Contents := gjson.GetBytes(upstream.capturedBody[1], "contents").Array()
+		require.Len(t, turn2Contents, 3)
+		require.Equal(t, flattenedName, turn2Contents[1].Get("parts.0.functionCall.name").String(), "replayed namespaced function_call must be flattened to match tool declaration")
+		require.Equal(t, flattenedName, turn2Contents[2].Get("parts.0.functionResponse.name").String())
+	})
+
+	t.Run("tool_search_call_roundtrip", func(t *testing.T) {
+		cache := &geminiResponsesStateMemoryCache{}
+		var proxyToolName string
+		upstream := &gemini5MDFixUpstreamStub{
+			respond: func(callIdx int, _ *http.Request, body []byte) *http.Response {
+				if callIdx == 0 {
+					proxyToolName = gjson.GetBytes(body, "tools.0.functionDeclarations.0.name").String()
+					reply := `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":` + geminiTestMustJSON(t, proxyToolName) + `,"args":{"query":"weather"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":6}}`
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(reply)),
+					}
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[{"text":"Loaded weather tool."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5}}`)),
+				}
+			},
+		}
+
+		svc := newGemini5MDTestService(upstream, cache)
+		account := newGemini5MDTestAccount()
+		toolsJSON := `[{"type":"tool_search"}]`
+
+		req1 := `{"model":"gemini-4-hydrogen","input":"Find weather tools","tools":` + toolsJSON + `,"store":true}`
+		rec1 := httptest.NewRecorder()
+		c1, _ := gin.CreateTestContext(rec1)
+		c1.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(req1))
+		SetOpenAIHTTPResponseOwner(c1, 71, 701)
+		_, err := svc.ForwardAsResponses(context.Background(), c1, account, []byte(req1))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec1.Code)
+		require.NotEmpty(t, proxyToolName)
+
+		resp1ID := gjson.Get(rec1.Body.String(), "id").String()
+		callID := gjson.Get(rec1.Body.String(), "output.0.call_id").String()
+		require.Equal(t, "tool_search_call", gjson.Get(rec1.Body.String(), "output.0.type").String())
+		require.NotEmpty(t, callID)
+
+		req2 := `{"model":"gemini-4-hydrogen","previous_response_id":` + geminiTestMustJSON(t, resp1ID) + `,"tools":` + toolsJSON + `,"input":[{"type":"tool_search_output","call_id":` + geminiTestMustJSON(t, callID) + `,"status":"completed","tools":[]}]}`
+		rec2 := httptest.NewRecorder()
+		c2, _ := gin.CreateTestContext(rec2)
+		c2.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(req2))
+		SetOpenAIHTTPResponseOwner(c2, 71, 701)
+		_, err = svc.ForwardAsResponses(context.Background(), c2, account, []byte(req2))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec2.Code)
+
+		require.Len(t, upstream.capturedBody, 2)
+		turn2Contents := gjson.GetBytes(upstream.capturedBody[1], "contents").Array()
+		require.Len(t, turn2Contents, 3)
+		require.Equal(t, proxyToolName, turn2Contents[1].Get("parts.0.functionCall.name").String(), "replayed tool_search_call must be preserved and lowered to proxy functionCall")
+		require.Equal(t, proxyToolName, turn2Contents[2].Get("parts.0.functionResponse.name").String())
+	})
+}
+
+func TestGeminiForwardAsResponses_OversizedPreviousResponseIDRejectedWithoutCacheLookup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &geminiResponsesStateMemoryCache{}
+	svc := newGemini5MDTestService(&gemini5MDFixUpstreamStub{}, cache)
+	account := newGemini5MDTestAccount()
+
+	oversizedID := strings.Repeat("a", geminiResponsesStateMaxIDBytes+1)
+	req := `{"model":"gemini-4-hydrogen","previous_response_id":` + geminiTestMustJSON(t, oversizedID) + `,"input":"hi"}`
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(req))
+	SetOpenAIHTTPResponseOwner(c, 80, 800)
+
+	_, err := svc.ForwardAsResponses(context.Background(), c, account, []byte(req))
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "previous_response_not_found", gjson.Get(rec.Body.String(), "error.code").String())
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	require.Equal(t, 0, cache.getCalls, "oversized previous_response_id must not query backing cache")
 }
 
 func geminiTestMustJSON(t *testing.T, v any) string {

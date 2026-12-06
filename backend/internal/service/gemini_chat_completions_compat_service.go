@@ -595,6 +595,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	finishReason := ""
 	clientDisconnect := false
 	var finalResponse *apicompat.ResponsesResponse
+	stateSaved := false
 	streamResult := func() *geminiStreamResult {
 		return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finishReason != ""}
 	}
@@ -630,6 +631,12 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 							if json.Unmarshal([]byte(respRaw.Raw), &parsed) == nil {
 								finalResponse = &parsed
 							}
+						}
+						// Persist previous_response_id state before flushing the terminal event
+						// so immediate follow-up turns never race ahead of the cache write.
+						if opts.storeResponseState && !stateSaved && finalResponse != nil {
+							s.saveGeminiResponsesState(ctx, c, finalResponse.ID, opts.resolvedInputItems, finalResponse.Output)
+							stateSaved = true
 						}
 					}
 					if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
@@ -935,7 +942,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		}
 		_, _ = io.WriteString(c.Writer, "data: [DONE]\n\n")
 		flusher.Flush()
-	} else if opts.storeResponseState && !clientDisconnect && finalResponse != nil {
+	} else if opts.storeResponseState && !stateSaved && !clientDisconnect && finalResponse != nil {
 		s.saveGeminiResponsesState(ctx, c, finalResponse.ID, opts.resolvedInputItems, finalResponse.Output)
 	}
 

@@ -227,8 +227,9 @@ type AnthropicEventToResponsesState struct {
 	// Content of the currently open item, folded into Outputs when it closes.
 	CurrentContent             []ResponsesContentPart // message
 	CurrentAnnotations         []ResponsesAnnotation  // current open output_text part
-	CurrentArgs                string                 // function_call
-	CurrentSummary             string                 // reasoning
+	textPartOpen               bool
+	CurrentArgs                string // function_call
+	CurrentSummary             string // reasoning
 	CurrentThinking            AnthropicContentBlock
 	PreserveThinkingSignatures bool
 	textAccumBuffer            *strings.Builder
@@ -326,7 +327,7 @@ func (state *AnthropicEventToResponsesState) AppendTextAnnotations(annotations [
 	}
 
 	var events []ResponsesStreamEvent
-	if state.CurrentItemType == "message" {
+	if state.CurrentItemType == "message" && state.textPartOpen {
 		baseIdx := len(state.CurrentAnnotations)
 		for i, ann := range annotations {
 			annCopy := ann
@@ -340,6 +341,27 @@ func (state *AnthropicEventToResponsesState) AppendTextAnnotations(annotations [
 			}))
 		}
 		return events
+	}
+
+	if state.CurrentItemType == "message" {
+		for j := len(state.CurrentContent) - 1; j >= 0; j-- {
+			if state.CurrentContent[j].Type != "output_text" {
+				continue
+			}
+			baseIdx := len(state.CurrentContent[j].Annotations)
+			state.CurrentContent[j].Annotations = append(state.CurrentContent[j].Annotations, annotations...)
+			for i, ann := range annotations {
+				annCopy := ann
+				events = append(events, makeResponsesEvent(state, "response.output_text.annotation.added", &ResponsesStreamEvent{
+					OutputIndex:     state.OutputIndex,
+					ContentIndex:    j,
+					ItemID:          state.CurrentItemID,
+					AnnotationIndex: baseIdx + i,
+					Annotation:      &annCopy,
+				}))
+			}
+			return events
+		}
 	}
 
 	// Message item was already closed (e.g. a function_call followed text): attach
@@ -564,6 +586,7 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 		state.TextAccum = ""
 		state.textAccumBuffer = nil
 		state.CurrentAnnotations = nil
+		state.textPartOpen = true
 
 	case "tool_use":
 		// Close previous item if any
@@ -709,6 +732,7 @@ func anthToResHandleContentBlockStop(evt *AnthropicStreamEvent, state *Anthropic
 		state.textAccumBuffer = nil
 		annotations := state.CurrentAnnotations
 		state.CurrentAnnotations = nil
+		state.textPartOpen = false
 		contentIndex := state.ContentIndex
 		part := ResponsesContentPart{
 			Type:        "output_text",
@@ -843,6 +867,8 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 	state.CurrentCallID = ""
 	state.CurrentName = ""
 	state.CurrentContent = nil
+	state.CurrentAnnotations = nil
+	state.textPartOpen = false
 	state.CurrentArgs = ""
 	state.currentArgsBuffer = nil
 	state.PendingToolInput = ""
