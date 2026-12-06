@@ -13,9 +13,9 @@ const openAIStreamMissingTerminalMessage = "OpenAI stream ended before a termina
 // without a terminal event to the standard OpenAI upstream error path. The
 // upstream already returned HTTP 200 for this attempt, so the policy sees a
 // synthetic 502: custom_error_codes and temp_unschedulable_rules can match this
-// transport failure the same way they match a real upstream error, and the
-// existing 5xx transient-failure bookkeeping applies. Post-output disconnects
-// keep using the proxy stream circuit.
+// transport failure the same way they match a real upstream error, and OpenAI
+// API-key accounts also enter the existing 5xx transient-failure bookkeeping.
+// Post-output disconnects keep using the proxy stream circuit.
 func (s *OpenAIGatewayService) applyOpenAIStreamMissingTerminalPolicy(ctx context.Context, account *Account, model, message string) {
 	if s == nil || s.rateLimitService == nil || account == nil {
 		return
@@ -23,7 +23,7 @@ func (s *OpenAIGatewayService) applyOpenAIStreamMissingTerminalPolicy(ctx contex
 	if ctx != nil && ctx.Err() != nil {
 		return
 	}
-	message = strings.TrimSpace(message)
+	message = sanitizeUpstreamErrorMessage(strings.TrimSpace(message))
 	if message == "" {
 		message = openAIStreamMissingTerminalMessage
 	}

@@ -61,6 +61,7 @@ func TestApplyOpenAIStreamMissingTerminalPolicy_UnlistedCustomErrorCodeLeavesAcc
 				"error_code":       float64(http.StatusBadGateway),
 				"keywords":         []any{"terminal event"},
 				"duration_minutes": float64(10),
+				"scope":            TempUnschedScopeAccount,
 			}},
 		},
 	}
@@ -69,6 +70,7 @@ func TestApplyOpenAIStreamMissingTerminalPolicy_UnlistedCustomErrorCodeLeavesAcc
 
 	require.Zero(t, repo.setErrCalls)
 	require.Zero(t, repo.tempCalls, "the custom error code gate runs before temp rules")
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestApplyOpenAIStreamMissingTerminalPolicy_CanceledContextLeavesAccountSchedulable(t *testing.T) {
@@ -304,6 +306,69 @@ func TestHandleStreamingResponse_ReadErrorAppliesPolicy(t *testing.T) {
 	require.False(t, failoverErr.ConnectionResetBeforeOutput)
 	require.Equal(t, 1, repo.setErrCalls)
 	require.Contains(t, repo.lastErrorMsg, "upstream read failed")
+}
+
+func TestHandleStreamingResponse_MissingTerminalUsesMappedModelForPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newNormalStreamTestService(repo)
+	c := newPassthroughStreamTestContext(t)
+	account := &Account{
+		ID:       18,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"temp_unschedulable_enabled": true,
+			"temp_unschedulable_rules": []any{map[string]any{
+				"error_code":       float64(http.StatusBadGateway),
+				"keywords":         []any{"terminal event"},
+				"duration_minutes": float64(10),
+				"scope":            TempUnschedScopeModel,
+			}},
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"X-Request-Id": []string{"rid-mapped-model"}},
+		Body:       io.NopCloser(strings.NewReader(newNormalStreamPreambleBody())),
+	}
+
+	_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "client-model", "upstream-model")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Equal(t, "upstream-model", repo.modelRateLimitCalls[0].scope)
+}
+
+func TestHandleStreamingResponse_ClientDisconnectSkipsPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newNormalStreamTestService(repo)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	c.Writer = &failingGinWriter{ResponseWriter: c.Writer, failAfter: 0}
+	account := &Account{
+		ID:       19,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	body := "event: response.output_text.delta\n" +
+		`data: {"type":"response.output_text.delta","delta":"hi"}` + "\n\n"
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"X-Request-Id": []string{"rid-client-disconnect"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+
+	_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "gpt-5.4")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Zero(t, repo.setErrCalls, "a failed downstream write is not an account fault")
 }
 
 func TestHandleStreamingResponse_ConnectionResetSkipsPolicy(t *testing.T) {
