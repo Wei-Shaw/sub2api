@@ -531,6 +531,15 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 					Source: src,
 				})
 			}
+		case "input_file":
+			// data URI 形式的文件（PDF 等）转成 document，Gemini 侧再转 inlineData；
+			// 只有 file_id 的没法转，照旧丢掉（移植上游 ca2746f3b）。
+			if src := dataURIToAnthropicFileSource(p.FileData); src != nil {
+				blocks = append(blocks, AnthropicContentBlock{
+					Type:   "document",
+					Source: src,
+				})
+			}
 		}
 	}
 
@@ -538,6 +547,17 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 		return json.Marshal("")
 	}
 	return json.Marshal(blocks)
+}
+
+// dataURIToAnthropicFileSource parses a data URI into a document source.
+// Anthropic 的 base64 document 只收 application/pdf：其它类型（png、csv、office 文档等）
+// 照旧跳过，不能让整个请求被 Anthropic 拒掉。file_id-only parts stay dropped too.
+func dataURIToAnthropicFileSource(fileData string) *AnthropicImageSource {
+	src := dataURIToAnthropicImageSource(fileData)
+	if src == nil || !strings.EqualFold(strings.TrimSpace(src.MediaType), "application/pdf") {
+		return nil
+	}
+	return src
 }
 
 // convertResponsesAssistantToAnthropicContent converts a Responses assistant

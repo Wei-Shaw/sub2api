@@ -118,9 +118,10 @@ func AnthropicToResponsesResponseWithOptions(resp *AnthropicResponse, opts Anthr
 	out.Output = outputs
 
 	// Map stop_reason → status
-	out.Status = anthropicStopReasonToResponsesStatus(AnthropicStopReasonString(resp.StopReason), resp.Content)
+	stopReason := AnthropicStopReasonString(resp.StopReason)
+	out.Status = anthropicStopReasonToResponsesStatus(stopReason, resp.Content)
 	if out.Status == "incomplete" {
-		out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+		out.IncompleteDetails = anthropicStopReasonIncompleteDetails(stopReason)
 	}
 
 	// Usage
@@ -148,13 +149,22 @@ func AnthropicToResponsesResponseWithOptions(resp *AnthropicResponse, opts Anthr
 // anthropicStopReasonToResponsesStatus maps Anthropic stop_reason to Responses status.
 func anthropicStopReasonToResponsesStatus(stopReason string, blocks []AnthropicContentBlock) string {
 	switch stopReason {
-	case "max_tokens":
+	case "max_tokens", "refusal":
 		return "incomplete"
 	case "end_turn", "tool_use", "stop_sequence":
 		return "completed"
 	default:
 		return "completed"
 	}
+}
+
+// anthropicStopReasonIncompleteDetails 给 incomplete 的响应标原因：refusal（内容被过滤）→ content_filter，
+// Chat 客户端据此拿到 finish_reason=content_filter，而不是看起来正常结束的 stop。
+func anthropicStopReasonIncompleteDetails(stopReason string) *ResponsesIncompleteDetails {
+	if stopReason == "refusal" {
+		return &ResponsesIncompleteDetails{Reason: "content_filter"}
+	}
+	return &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
 }
 
 // ---------------------------------------------------------------------------
@@ -555,8 +565,8 @@ func anthToResHandleMessageStop(state *AnthropicEventToResponsesState) []Respons
 // --- helper functions ---
 
 func anthropicResponsesStreamTerminalState(stopReason string) (string, *ResponsesIncompleteDetails) {
-	if stopReason == "max_tokens" {
-		return "incomplete", &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+	if stopReason == "max_tokens" || stopReason == "refusal" {
+		return "incomplete", anthropicStopReasonIncompleteDetails(stopReason)
 	}
 	return "completed", nil
 }

@@ -621,3 +621,26 @@ func TestGeminiToolConfig_IncludeServerSideToolInvocations(t *testing.T) {
 		require.NotContains(t, raw, "includeServerSideToolInvocations")
 	})
 }
+
+// document（PDF）和图片一样转 inlineData（移植上游 ca2746f3b）。
+func TestBuildParts_DocumentBecomesInlineData(t *testing.T) {
+	content := `[
+		{"type":"text","text":"read this"},
+		{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="}}
+	]`
+	parts, stripped, err := buildParts(json.RawMessage(content), map[string]string{}, true)
+	require.NoError(t, err)
+	require.False(t, stripped)
+	require.Len(t, parts, 2)
+	require.NotNil(t, parts[1].InlineData)
+	require.Equal(t, "application/pdf", parts[1].InlineData.MimeType)
+	require.Equal(t, "JVBERi0=", parts[1].InlineData.Data)
+}
+
+// url 来源的 document 不报错（以前就是忽略），只有 url 图片要求先下载。
+func TestBuildParts_DocumentURLSourceIsNotAnError(t *testing.T) {
+	content := `[{"type":"text","text":"x"},{"type":"document","source":{"type":"url","url":"https://example.com/a.pdf"}}]`
+	parts, _, err := buildParts(json.RawMessage(content), map[string]string{}, true)
+	require.NoError(t, err)
+	require.Len(t, parts, 1)
+}

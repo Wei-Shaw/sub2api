@@ -3598,12 +3598,24 @@ func computeGeminiSnapshotDelta(seen, incoming string) (delta, newSeen string) {
 	return incoming, seen + incoming
 }
 
+// geminiRefusalFinishReasons 是内容被过滤的结束原因，对应 Claude 的 refusal（映射表取自上游 0f64666b6）。
+// 以前一律当 end_turn，OpenAI 兼容客户端看到的是 finish_reason=stop，常常还是空内容。
+var geminiRefusalFinishReasons = map[string]bool{
+	"SAFETY":             true,
+	"PROHIBITED_CONTENT": true,
+	"SPII":               true,
+	"BLOCKLIST":          true,
+	"IMAGE_SAFETY":       true,
+	"RECITATION":         true,
+}
+
 func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {
-	switch strings.ToUpper(strings.TrimSpace(finishReason)) {
-	case "MAX_TOKENS":
+	reason := strings.ToUpper(strings.TrimSpace(finishReason))
+	switch {
+	case reason == "MAX_TOKENS":
 		return "max_tokens"
-	case "STOP":
-		return "end_turn"
+	case geminiRefusalFinishReasons[reason]:
+		return "refusal"
 	default:
 		return "end_turn"
 	}
