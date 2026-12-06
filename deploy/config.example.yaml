@@ -237,10 +237,14 @@ gateway:
   # Chat Completions 或 Anthropic 请求转换为 Responses 时的最小 max_output_tokens（最小 16，默认 128）
   min_output_tokens: 128
   # Timeout for waiting upstream response headers (seconds)
-  # 等待上游响应头超时时间（秒）
+  # Not inherited by the OpenAI/Codex profile; set openai_response_header_timeout instead.
+  # 等待上游响应头超时时间（秒）。OpenAI/Codex 链路不继承此值，请改用 openai_response_header_timeout。
   response_header_timeout: 600
   # OpenAI/Codex upstream response header timeout (seconds, 0=disabled)
-  # OpenAI/Codex 等待上游响应头超时时间（秒，0=禁用本地响应头超时）
+  # OpenAI-specific replacement for response_header_timeout above.
+  # openai_first_output_timeout_seconds only covers native streaming Responses, not passthrough, WebSocket, or non-streaming requests.
+  # OpenAI/Codex 等待上游响应头超时时间（秒，0=禁用本地响应头超时），即上方的 OpenAI 专用开关。
+  # openai_first_output_timeout_seconds 仅覆盖原生流式 Responses，不覆盖 passthrough、WebSocket 或非流式请求。
   openai_response_header_timeout: 0
   # Opt out of OpenAI gateway transport cooldowns (30 seconds for network reachability, 10 minutes for rejected proxy credentials).
   # Env: GATEWAY_DISABLE_OPENAI_TRANSPORT_ERROR_COOLDOWN=true; default false retains protection.
