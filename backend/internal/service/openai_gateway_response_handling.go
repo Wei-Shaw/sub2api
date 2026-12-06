@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,11 @@ import (
 	"github.com/tidwall/sjson"
 	"go.uber.org/zap"
 )
+
+// errOpenAISSEPanic is delivered through the existing scan-error path when the
+// async SSE reader goroutine panics. It is a plain error: it must not book an
+// upstream account failure or fail over to another account.
+var errOpenAISSEPanic = errors.New("openai SSE reader panicked")
 
 // openaiStreamingResult streaming response result
 type openaiStreamingResult struct {
@@ -428,6 +434,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	handleScanErr := func(scanErr error) (*openaiStreamingResult, error, bool) {
 		if scanErr == nil {
 			return nil, nil, false
+		}
+		if errors.Is(scanErr, errOpenAISSEPanic) {
+			return resultWithUsage(), errOpenAISSEPanic, true
 		}
 		if errors.Is(scanErr, errOpenAIFirstOutputScannerLimit) && !firstOutputProgressObserved {
 			logger.LegacyPrintf("service.openai_gateway", "SSE token exceeded guarded first-output limit: account=%d limit=%d error=%v", account.ID, openAIFirstOutputStageMaxBytes+openAIFirstOutputScannerFramingAllowance, scanErr)
@@ -945,6 +954,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	go func(scanBuf *sseScannerBuf64K) {
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			recovered := recover()
+			if recovered == nil {
+				return
+			}
+			logger.LegacyPrintf("service.openai_gateway", "OpenAI SSE reader panic: %v\n%s", recovered, debug.Stack())
+			_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+		}()
 		for documentScanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: documentScanner.Text()}) {
