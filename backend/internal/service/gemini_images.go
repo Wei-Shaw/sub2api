@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"mime"
@@ -12,9 +13,11 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"go.uber.org/zap"
 )
 
 // OpenAI Images API（/v1/images/generations、/v1/images/edits）经 Gemini 号出图。
@@ -24,8 +27,8 @@ import (
 // size 映射成 imageConfig），复用 chat → Gemini 的整条转发链路（选号、重试、换号、内容拦截、
 // 空回复换号），回包里的图片转成 OpenAI 的 {"created","data":[{"b64_json"}],"usage"}。
 //
-// Gemini 一次只出一张图：n>1 时同一个号顺序调 n 次，合并成一个回包；任何一次失败整单失败
-// （换号时从头再出 n 张），已出的图不计费。
+// Gemini 一次只出一张图：n>1 时同一个号顺序调 n 次，合并成一个回包。第一张就失败时整单换号；
+// 已经出了图、后面某张失败时，回已出的图（少于 n 张），按实际张数计费。
 
 // geminiImagesMaxN 是一次请求最多出几张图（每张一次上游调用，顺序执行）。
 const geminiImagesMaxN = 4
@@ -276,6 +279,7 @@ func (s *GeminiMessagesCompatService) collectGeminiImagesResponse(
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
+	collector.lastUsage = *usage
 
 	images := 0
 	for _, part := range extractGeminiParts(geminiResp) {
@@ -305,7 +309,6 @@ func (s *GeminiMessagesCompatService) collectGeminiImagesResponse(
 		images++
 	}
 	if images > 0 {
-		collector.lastUsage = *usage
 		return usage, nil
 	}
 
@@ -404,14 +407,26 @@ func (s *GeminiMessagesCompatService) ForwardAsImages(
 		n = 1
 	}
 	for i := 0; i < n; i++ {
+		collector.lastUsage = ClaudeUsage{}
 		res, err := s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, src, model, false, startTime, client)
 		if err != nil {
+			// 已经出了图、后面某张失败（只回文字、传输失败等，客户端还没收到任何东西）：把已出的图交给客户，
+			// 按实际张数计费，不换号重出——重出会让已花的上游成本漏记，客户也要再等一轮。
+			// 内容拦截（已写 403）和客户端断开照常结束。
+			var failoverErr *UpstreamFailoverError
+			if len(collector.data) > 0 && last != nil && errors.As(err, &failoverErr) && !c.Writer.Written() {
+				collector.addUsage(collector.lastUsage)
+				logger.L().Warn("gemini.images.partial",
+					zap.Int64("account_id", account.ID),
+					zap.Int("requested", n),
+					zap.Int("returned", len(collector.data)),
+					zap.String("reason", string(failoverErr.Reason)),
+				)
+				break
+			}
 			return nil, err
 		}
-		collector.totalUsage.InputTokens += collector.lastUsage.InputTokens
-		collector.totalUsage.OutputTokens += collector.lastUsage.OutputTokens
-		collector.totalUsage.CacheReadInputTokens += collector.lastUsage.CacheReadInputTokens
-		collector.totalUsage.ImageOutputTokens += collector.lastUsage.ImageOutputTokens
+		collector.addUsage(collector.lastUsage)
 		last = res
 	}
 
@@ -442,6 +457,13 @@ func (s *GeminiMessagesCompatService) ForwardAsImages(
 		ImageSize:       billingSize,
 		ImageInputSize:  billingSize,
 	}, nil
+}
+
+func (col *geminiImagesCollector) addUsage(u ClaudeUsage) {
+	col.totalUsage.InputTokens += u.InputTokens
+	col.totalUsage.OutputTokens += u.OutputTokens
+	col.totalUsage.CacheReadInputTokens += u.CacheReadInputTokens
+	col.totalUsage.ImageOutputTokens += u.ImageOutputTokens
 }
 
 func geminiImagesOutputFormat(mimeType string) string {

@@ -246,16 +246,30 @@ func TestGeminiForwardAsImages_TextOnlyFailsOver(t *testing.T) {
 	require.Empty(t, rec.Body.String())
 }
 
-// n>1 时中途一次没出图：整单换号，不把已出的图写给客户端。
-func TestGeminiForwardAsImages_PartialFailureFailsOverWholeRequest(t *testing.T) {
-	svc, stub := newGeminiImagesService(http.StatusOK, geminiImageOKBody, `{"candidates":[{"content":{"parts":[{"text":"no"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`)
+// n>1 时第一张出了、后面一张没出图：回已出的图，按实际张数计费，用量含两次调用，不换号重出。
+func TestGeminiForwardAsImages_PartialFailureReturnsImagesSoFar(t *testing.T) {
+	svc, stub := newGeminiImagesService(http.StatusOK, geminiImageOKBody, `{"candidates":[{"content":{"parts":[{"text":"no"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2}}`)
+	req := parseGeminiImagesJSON(t, `{"model":"gemini-3-pro-image","prompt":"x","n":3}`)
+	c, rec := newGeminiImagesContext("/v1/images/generations", "application/json", nil)
+	res, err := svc.ForwardAsImages(context.Background(), c, geminiPoolModeAPIKeyAccount(), req, "gemini-3-pro-image")
+	require.NoError(t, err)
+	require.Equal(t, 2, stub.calls, "stops at the first failure")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, int64(1), gjson.Get(rec.Body.String(), "data.#").Int())
+	require.Equal(t, 1, res.ImageCount)
+	require.Equal(t, 13, res.Usage.InputTokens, "both upstream calls are accounted")
+	require.Equal(t, 1292, res.Usage.OutputTokens)
+}
+
+// 后面一张因内容安全不出图：已写 403，不回部分结果。
+func TestGeminiForwardAsImages_LaterSafetyBlockStillBlocks(t *testing.T) {
+	svc, _ := newGeminiImagesService(http.StatusOK, geminiImageOKBody, `{"candidates":[{"content":{"parts":[]},"finishReason":"IMAGE_SAFETY"}]}`)
 	req := parseGeminiImagesJSON(t, `{"model":"gemini-3-pro-image","prompt":"x","n":2}`)
 	c, rec := newGeminiImagesContext("/v1/images/generations", "application/json", nil)
 	_, err := svc.ForwardAsImages(context.Background(), c, geminiPoolModeAPIKeyAccount(), req, "gemini-3-pro-image")
-	var failoverErr *UpstreamFailoverError
-	require.True(t, errors.As(err, &failoverErr))
-	require.Equal(t, 2, stub.calls)
-	require.Empty(t, rec.Body.String())
+	require.True(t, IsUpstreamContentBlocked(err))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.False(t, gjson.Get(rec.Body.String(), "data").Exists())
 }
 
 // dealon 的审核拒绝在 Images 入口同样回 403 内容拦截（OpenAI 错误格式）。
