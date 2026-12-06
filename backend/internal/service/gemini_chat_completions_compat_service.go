@@ -88,11 +88,17 @@ type geminiOpenAICompatClient struct {
 	// signToolCall 把 Gemini 回给某个工具调用的 thoughtSignature 编进 reasoning.encrypted_content，
 	// 只在 Responses 客户端时非空（见 gemini_responses_compat_service.go）。
 	signToolCall func(toolID, thoughtSignature string) string
+	// images 非空表示客户端走 OpenAI Images API（见 gemini_images.go）：只出非流式，
+	// 回包里的图片收进 images，由 ForwardAsImages 统一写给客户端。
+	images *geminiImagesCollector
 }
 
 func (cl *geminiOpenAICompatClient) label() string {
 	if cl != nil && cl.responses {
 		return "responses"
+	}
+	if cl != nil && cl.images != nil {
+		return "images"
 	}
 	return "chat_completions"
 }
@@ -487,12 +493,26 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 			return nil, geminiCollectReadFailure(ctx, c, account, watchdog, err)
 		}
 		collectedBytes, _ := json.Marshal(collected)
-		clientResp, usageObj2, err := geminiResponseToOpenAICompat(collected, originalModel, collectedBytes, usageObj, client)
-		if err != nil {
-			return nil, writeErr(http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
+		if client.images != nil {
+			imagesUsage, err := s.collectGeminiImagesResponse(c, account, collected, collectedBytes, usageObj, client.images)
+			if err != nil {
+				return nil, err
+			}
+			usage = imagesUsage
+		} else {
+			clientResp, usageObj2, err := geminiResponseToOpenAICompat(collected, originalModel, collectedBytes, usageObj, client)
+			if err != nil {
+				return nil, writeErr(http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
+			}
+			writeGeminiOpenAICompatJSON(c, clientResp, client)
+			usage = usageObj2
 		}
-		writeGeminiOpenAICompatJSON(c, clientResp, client)
-		usage = usageObj2
+	} else if client.images != nil {
+		imagesUsage, err := s.readGeminiImagesResponse(c, account, resp, client)
+		if err != nil {
+			return nil, err
+		}
+		usage = imagesUsage
 	} else {
 		usageResp, err := s.handleOpenAICompatNonStreamingResponseFromGemini(c, resp, originalModel, account.Type == AccountTypeOAuth, client)
 		if err != nil {

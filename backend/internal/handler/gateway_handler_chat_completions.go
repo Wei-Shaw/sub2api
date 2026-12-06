@@ -294,7 +294,16 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				}
 				return
 			}
-			result, err = h.geminiCompatService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody)
+			if imagesReq := service.GeminiImagesRequestFromContext(c.Request.Context()); imagesReq != nil {
+				// OpenAI Images API 入口（见 GeminiImages）：按渠道映射后的模型出图，回 Images 格式。
+				imagesModel := imagesReq.Model
+				if channelMapping.Mapped {
+					imagesModel = channelMapping.MappedModel
+				}
+				result, err = h.geminiCompatService.ForwardAsImages(c.Request.Context(), c, account, imagesReq, imagesModel)
+			} else {
+				result, err = h.geminiCompatService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody)
+			}
 		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
 				h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
