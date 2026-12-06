@@ -333,7 +333,7 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 	if signer != nil {
 		client.signToolCall = signer.encode
 	}
-	return s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, claudeBody, head.Model, head.Stream, startTime, client)
+	return s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, &claudeGeminiCompatSource{body: claudeBody}, head.Model, head.Stream, startTime, client)
 }
 
 // geminiRequestForEstimateFromResponses 走和 ForwardAsResponses 相同的转换链得到 generateContent

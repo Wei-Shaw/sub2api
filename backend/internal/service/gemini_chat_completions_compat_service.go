@@ -47,6 +47,12 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	// 历史里的思考回放不能变成正文里的 <thinking> 喂给 Gemini（见 gemini_chat_reasoning_replay.go）。
 	stripChatReasoningReplayForGemini(&ccReq)
 
+	client := &geminiOpenAICompatClient{originalBody: body, includeUsage: includeUsage}
+	// 按号灰度：开了直转的号，chat 请求一步转成 Gemini，不再借道 Responses、Claude（见 gemini_chat_direct_request.go）。
+	if geminiDirectChatConversionEnabled(account) {
+		return s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, &chatGeminiCompatSource{req: &ccReq}, originalModel, clientStream, startTime, client)
+	}
+
 	responsesReq, err := apicompat.ChatCompletionsToResponses(&ccReq)
 	if err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -63,8 +69,7 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 		return nil, fmt.Errorf("marshal chat completions compat request: %w", err)
 	}
 
-	client := &geminiOpenAICompatClient{originalBody: body, includeUsage: includeUsage}
-	return s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, claudeBody, originalModel, clientStream, startTime, client)
+	return s.forwardClaudeBodyAsOpenAICompat(ctx, c, account, &claudeGeminiCompatSource{body: claudeBody}, originalModel, clientStream, startTime, client)
 }
 
 // geminiOpenAICompatClient 描述 OpenAI 兼容客户端（Chat Completions 或 Responses）。
@@ -104,7 +109,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 	ctx context.Context,
 	c *gin.Context,
 	account *Account,
-	claudeBody []byte,
+	src geminiCompatRequestSource,
 	originalModel string,
 	clientStream bool,
 	startTime time.Time,
@@ -114,32 +119,23 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 	writeErr := func(status int, errType, message string) error {
 		return s.writeOpenAICompatError(c, client, status, errType, message)
 	}
-	var req struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
-	}
-	if err := json.Unmarshal(claudeBody, &req); err != nil {
-		return nil, writeErr(http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
-	}
-	if strings.TrimSpace(req.Model) == "" {
+	if strings.TrimSpace(originalModel) == "" {
 		return nil, writeErr(http.StatusBadRequest, "invalid_request_error", "model is required")
 	}
 
-	mappedModel := req.Model
+	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
-		mappedModel = account.GetMappedModel(req.Model)
+		mappedModel = account.GetMappedModel(originalModel)
 	}
 
 	// 有的上游收下 fileData 链接却不去拉（返回 200、模型看不到图），这类账号先下载成 base64。
-	if accountRequiresInlineImageURLs(account) && claudeBodyHasImageURL(claudeBody) {
-		inlinedBody, inlineErr := inlineClaudeImageURLs(ctx, c, claudeBody)
-		if inlineErr != nil {
+	if accountRequiresInlineImageURLs(account) && src.hasImageURL() {
+		if inlineErr := src.inlineImageURLs(ctx, c); inlineErr != nil {
 			return nil, writeErr(http.StatusBadRequest, "invalid_request_error", inlineErr.Error())
 		}
-		claudeBody = inlinedBody
 	}
 
-	geminiReq, err := convertClaudeMessagesToGeminiGenerateContent(claudeBody)
+	geminiReq, err := src.toGemini()
 	if err != nil {
 		return nil, writeErr(http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -186,10 +182,10 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 		GeminiRequestSessionID(c),
 	)
 
-	imageURLFallbackPending := claudeBodyHasImageURL(claudeBody)
-	// 流式响应期间不再引用 claudeBody / geminiReq（见 ForwardNative 的说明）：图片尺寸先读好，
+	imageURLFallbackPending := src.hasImageURL()
+	// 流式响应期间不再引用请求来源 / geminiReq（见 ForwardNative 的说明）：图片尺寸先读好，
 	// 缺用量时的估算从 handler 持有的原始 Chat Completions 请求体重新转换。
-	imageInputSize := s.extractImageInputSize(claudeBody)
+	imageInputSize := src.imageInputSize(s)
 
 	var resp *http.Response
 	var watchdog *geminiUpstreamWatchdog
@@ -256,13 +252,11 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAICompat(
 			resp = &http.Response{StatusCode: resp.StatusCode, Header: resp.Header.Clone(), Body: io.NopCloser(bytes.NewReader(respBody))}
 			if isGeminiImageURLFetchError(respBody) {
 				imageURLFallbackPending = false
-				inlinedBody, inlineErr := inlineClaudeImageURLs(ctx, c, claudeBody)
-				if inlineErr != nil {
+				if inlineErr := src.inlineImageURLs(ctx, c); inlineErr != nil {
 					return nil, writeErr(http.StatusBadRequest, "invalid_request_error", inlineErr.Error())
 				}
-				if retryGeminiReq, txErr := convertClaudeMessagesToGeminiGenerateContent(inlinedBody); txErr == nil {
+				if retryGeminiReq, txErr := src.toGemini(); txErr == nil {
 					logger.LegacyPrintf("service.gemini_chat_completions", "Gemini account %d: upstream could not fetch image url, retrying with inlined images", account.ID)
-					claudeBody = inlinedBody
 					geminiReq = applyGeminiThinkingConfig(ensureGeminiFunctionCallThoughtSignatures(retryGeminiReq), thinkingConfig)
 					geminiReq = applyGeminiCompatResponseFormat(geminiReq, originalChatBody, client.responses, mappedModel)
 					buildReq, requestIDHeader = s.buildGeminiChatCompletionsUpstreamRequestFunc(
