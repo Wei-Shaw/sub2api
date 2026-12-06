@@ -244,7 +244,8 @@ func (s *AntigravityGatewayService) checkErrorPolicy(ctx context.Context, accoun
 // ErrorPolicySkipped 时 outStatus 为 500（前端约定：未命中的错误返回 500）。
 func (s *AntigravityGatewayService) applyErrorPolicy(p antigravityRetryLoopParams, statusCode int, headers http.Header, respBody []byte) (handled bool, outStatus int, retErr error) {
 	if shouldIgnoreTempUnschedulableError(p.account, statusCode, respBody) {
-		return true, statusCode, nil
+		// 零时长规则只豁免冷却，保留后续重试与换号流程。
+		return false, statusCode, nil
 	}
 	modelKey := resolveFinalAntigravityModelKey(p.ctx, p.account, p.requestedModel)
 	switch s.checkErrorPolicy(p.ctx, p.account, statusCode, respBody, modelKey) {

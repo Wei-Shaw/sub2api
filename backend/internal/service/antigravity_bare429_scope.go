@@ -84,6 +84,9 @@ func (s *AntigravityGatewayService) handleUpstreamErrorAfterRetryLoop(
 	requestedModel string,
 	groupID int64, sessionHash string, isStickySession bool,
 ) *handleModelRateLimitResult {
+	if shouldIgnoreTempUnschedulableError(account, statusCode, body) {
+		return nil
+	}
 	if isBareAntigravity429(statusCode, headers, body) && !claimBare429Cooldown(c, account.ID) {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d bare_429_cooldown_skipped account=%d (after retry loop)", prefix, statusCode, account.ID)
 		return nil

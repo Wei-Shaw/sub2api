@@ -136,18 +136,6 @@ func TestTempUnschedulableZeroDuration_GrokSkipsBodyCooldown(t *testing.T) {
 	require.False(t, gateway.isOpenAIAccountRuntimeBlocked(account))
 }
 
-func TestTempUnschedulableZeroDuration_AntigravitySkipsDefaultPolicy(t *testing.T) {
-	account := zeroDurationAccount(503, "quota")
-	account.Platform = PlatformAntigravity
-	gateway := &AntigravityGatewayService{}
-	handled, code, err := gateway.applyErrorPolicy(antigravityRetryLoopParams{
-		ctx: context.Background(), account: account,
-	}, 503, nil, []byte(`{"error":{"message":"quota exhausted"}}`))
-	require.True(t, handled)
-	require.Equal(t, 503, code)
-	require.NoError(t, err)
-}
-
 func TestTempUnschedulableZeroDuration_SkipsPoolHealthBreaker(t *testing.T) {
 	account := zeroDurationAccount(503, "unavailable")
 	account.Credentials["pool_mode"] = true
