@@ -288,10 +288,11 @@ func TestOpenAIModelFingerprintService_ProbeIsolatesAndRecovers(t *testing.T) {
 		return &openAIFingerprintCallResult{StatusCode: http.StatusOK, Text: answers[prompt], DurationMs: 350}, nil
 	}
 
-	// Step 1: Probe detects silent downgrade -> isolates models above gpt-5.6-luna.
+	// Step 1: Explicit isolation mode (SkipIsolation=false) isolates models above gpt-5.6-luna.
 	res1, err := svc.ProbeAccount(context.Background(), 68, OpenAIModelFingerprintProbeOptions{
 		TargetModel:           "gpt-6.2-astra",
 		RecheckIntervalMinute: 60,
+		SkipIsolation:         boolPtr(false),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, res1.Snapshot)
@@ -328,6 +329,53 @@ func TestOpenAIModelFingerprintService_ProbeIsolatesAndRecovers(t *testing.T) {
 	require.False(t, storedAfter.isModelRateLimitedWithContext(context.Background(), "gpt-5.6-sol"))
 	// Unrelated spark rate limit must still be intact.
 	require.True(t, storedAfter.isModelRateLimitedWithContext(context.Background(), "gpt-5.3-codex-spark"))
+}
+
+func TestOpenAIModelFingerprintService_ScheduledPatrolObserveOnlyNeverIsolates(t *testing.T) {
+	baseNow := time.Now().UTC()
+	acct := &Account{
+		ID:          191,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra:       map[string]any{},
+	}
+	repo := newFingerprintTestAccountRepo(acct)
+	svc := NewOpenAIModelFingerprintService(repo, nil)
+	svc.now = func() time.Time { return baseNow }
+	svc.transportFn = func(_ context.Context, _ *Account, _ string, prompt, effort, _ string) (*openAIFingerprintCallResult, error) {
+		if effort == "none" {
+			return &openAIFingerprintCallResult{StatusCode: http.StatusOK, Text: "OK", ReasoningTokens: 0, DurationMs: 300}, nil
+		}
+		answers := map[string]string{
+			openAIFingerprintProbes[0].Prompt: "583",
+			openAIFingerprintProbes[1].Prompt: "Baobab",
+			openAIFingerprintProbes[2].Prompt: "Mountain",
+			openAIFingerprintProbes[3].Prompt: "Bhutan",
+			openAIFingerprintProbes[4].Prompt: "1947",
+			openAIFingerprintProbes[5].Prompt: "Oboe",
+		}
+		return &openAIFingerprintCallResult{StatusCode: http.StatusOK, Text: answers[prompt], DurationMs: 250}, nil
+	}
+
+	// Scheduled patrol picks up never-checked active OpenAI OAuth account in observe-only mode.
+	require.NoError(t, svc.RunDueRechecks(context.Background()))
+
+	res, err := svc.GetResult(context.Background(), 191)
+	require.NoError(t, err)
+	require.NotNil(t, res.Snapshot)
+	require.Equal(t, openAIModelFingerprintStatusDowngraded, res.Snapshot.Status)
+	require.True(t, res.Snapshot.Downgraded)
+	require.Equal(t, "gpt-5.6-luna", res.Snapshot.DetectedModel)
+	require.NotNil(t, res.Snapshot.NextRecheckAt)
+	// Must NOT isolate or pause scheduling!
+	require.False(t, res.IsolationActive)
+
+	stored, err := repo.GetByID(context.Background(), 191)
+	require.NoError(t, err)
+	require.False(t, stored.isModelRateLimitedWithContext(context.Background(), "gpt-6.2-astra"))
+	require.False(t, stored.isModelRateLimitedWithContext(context.Background(), "gpt-5.6-sol"))
 }
 
 func TestOpenAIModelFingerprintService_ClearIsolationAndRejectNonOAuth(t *testing.T) {

@@ -737,9 +737,11 @@ export default {
         title: 'GPT 模型真实指纹检测',
         subtitle: '通过协议能力探针与先验分布采样检测 OpenAI 上游是否将高阶 GPT 请求静默降级至低阶模型（如 gpt-5.6-luna）。',
         downgradeBanner: '检测到 OpenAI 上游将该账号的高阶 GPT 请求静默降级至 {model}。高于 {model} 的高阶 GPT 模型已临时暂停调度，低阶模型不受影响。',
+        downgradeObserveBanner: '检测到 OpenAI 上游将该账号的高阶 GPT 请求静默降级至 {model}。当前为仅监控模式，账号继续正常调度工作，系统将定时自动复测。',
         healthyBanner: '指纹校验通过：该账号的高阶模型返回真实 {model} 特征，未发现静默降智。',
         currentStatus: '当前状态',
         statusDowngraded: '降智隔离中（高阶模型已暂停）',
+        statusDowngradedObserve: '已降智（仅监控，正常接客）',
         statusHealthy: '正常（未降智）',
         statusInconclusive: '本次采样未决（未隔离）',
         statusUnsupportedModel: '目标模型不受支持',
@@ -769,7 +771,9 @@ export default {
         clearSuccess: '已解除该账号的高阶模型降智隔离',
         clearFailed: '解除高阶隔离失败',
         badgeDowngraded: '降智隔离 >{model}',
-        badgeTooltip: '检测到高阶模型静默降级至 {model}，高阶模型隔离至 {time}（点击查看详情/复测）'
+        badgeTooltip: '检测到高阶模型静默降级至 {model}，高阶模型隔离至 {time}（点击查看详情/复测）',
+        badgeDowngradedObserve: '已降智 · {model}',
+        badgeObserveTooltip: '检测到高阶模型静默降级至 {model}（仅监控，未暂停调度）· 检测于 {time}（点击查看详情/复测）'
       },
       duplicateAccount: '复制账号',
       duplicateSuccess: '账号已复制为「{name}」，已暂停调度，请确认凭据后再启用',

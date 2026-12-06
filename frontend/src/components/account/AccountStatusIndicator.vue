@@ -151,6 +151,32 @@
       </div>
     </div>
 
+    <!-- Observe-only Model Downgrade Indicator (不停止工作，仅列表可见提醒) -->
+    <div v-if="observeOnlyDowngrade" class="group relative">
+      <button
+        type="button"
+        class="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/35 dark:text-amber-300 dark:hover:bg-amber-900/55"
+        data-testid="model-downgrade-observe-badge"
+        @click.stop="emit('show-model-fingerprint', account)"
+      >
+        <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
+        {{ t('admin.accounts.modelFingerprint.badgeDowngradedObserve', { model: observeOnlyDowngrade.model }) }}
+      </button>
+      <div
+        class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[320px] -translate-x-1/2 whitespace-nowrap rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
+      >
+        {{
+          t('admin.accounts.modelFingerprint.badgeObserveTooltip', {
+            model: observeOnlyDowngrade.model,
+            time: observeOnlyDowngrade.checked_at ? formatDateTimeToMinute(observeOnlyDowngrade.checked_at) : '-'
+          })
+        }}
+        <div
+          class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
+        ></div>
+      </div>
+    </div>
+
     <!-- Overload Indicator (529) -->
     <div v-if="isOverloaded" class="group relative">
       <span
@@ -239,6 +265,26 @@ const activeModelStatuses = computed<AccountModelStatusItem[]>(() => {
   }
 
   return items
+})
+
+// Computed: observe-only silent downgrade badge from extra.openai_model_fingerprint
+// Shown whenever an account is detected as downgraded without an active isolation badge.
+const observeOnlyDowngrade = computed<{ model: string; checked_at?: string } | null>(() => {
+  if (activeModelStatuses.value.some(item => item.kind === 'model_downgrade')) {
+    return null
+  }
+  const extra = props.account.extra as Record<string, unknown> | undefined
+  const fp = extra?.openai_model_fingerprint as
+    | { status?: string; downgraded?: boolean; detected_model?: string; checked_at?: string }
+    | undefined
+  if (!fp) return null
+  if (fp.downgraded === true || fp.status === 'downgraded') {
+    return {
+      model: fp.detected_model || 'gpt-5.6-luna',
+      checked_at: fp.checked_at
+    }
+  }
+  return null
 })
 
 const formatScopeName = (scope: string): string => {

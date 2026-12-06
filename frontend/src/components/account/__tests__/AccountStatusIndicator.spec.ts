@@ -276,4 +276,29 @@ describe('AccountStatusIndicator', () => {
     await badge.trigger('click')
     expect(wrapper.emitted('show-model-fingerprint')).toEqual([[account]])
   })
+
+  it('仅监控降智（无 model_rate_limits 隔离）时显示可点击的已降智徽标', async () => {
+    const account = makeAccount({
+      id: 191,
+      name: 'f1713903942@gmail.com',
+      platform: 'openai',
+      extra: {
+        openai_model_fingerprint: {
+          status: 'downgraded',
+          downgraded: true,
+          detected_model: 'gpt-5.6-luna',
+          checked_at: '2026-12-06T18:00:00Z'
+        }
+      }
+    })
+    const wrapper = mount(AccountStatusIndicator, {
+      props: { account },
+      global: { stubs: { Icon: true } }
+    })
+
+    const badge = wrapper.get('[data-testid="model-downgrade-observe-badge"]')
+    expect(badge.text()).toContain('admin.accounts.modelFingerprint.badgeDowngradedObserve')
+    await badge.trigger('click')
+    expect(wrapper.emitted('show-model-fingerprint')).toEqual([[account]])
+  })
 })

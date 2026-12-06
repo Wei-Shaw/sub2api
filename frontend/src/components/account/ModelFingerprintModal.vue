@@ -287,8 +287,11 @@ const isDowngraded = computed(() => Boolean(snapshot.value?.downgraded || result
 const isHealthy = computed(() => snapshot.value?.status === 'healthy' && !result.value?.isolation_active)
 
 const statusLabel = computed(() => {
-  if (result.value?.isolation_active || snapshot.value?.status === 'downgraded') {
+  if (result.value?.isolation_active) {
     return t('admin.accounts.modelFingerprint.statusDowngraded')
+  }
+  if (snapshot.value?.downgraded || snapshot.value?.status === 'downgraded') {
+    return t('admin.accounts.modelFingerprint.statusDowngradedObserve')
   }
   switch (snapshot.value?.status) {
     case 'healthy':
@@ -319,9 +322,13 @@ const detectedDisplay = computed(() => {
 })
 
 const bannerText = computed(() => {
-  if (isDowngraded.value) {
+  if (result.value?.isolation_active) {
     const model = result.value?.isolated_above_model || snapshot.value?.detected_model || 'gpt-5.6-luna'
     return t('admin.accounts.modelFingerprint.downgradeBanner', { model })
+  }
+  if (isDowngraded.value) {
+    const model = snapshot.value?.detected_model || 'gpt-5.6-luna'
+    return t('admin.accounts.modelFingerprint.downgradeObserveBanner', { model })
   }
   if (isHealthy.value) {
     const model = snapshot.value?.detected_model || selectedModel.value
@@ -362,7 +369,8 @@ const handleProbe = async () => {
   probing.value = true
   try {
     const res = await adminAPI.accounts.probeModelFingerprint(props.account.id, {
-      model_id: selectedModel.value
+      model_id: selectedModel.value,
+      skip_isolation: true
     })
     result.value = res
     appStore.showSuccess(t('admin.accounts.modelFingerprint.probeSuccess'))

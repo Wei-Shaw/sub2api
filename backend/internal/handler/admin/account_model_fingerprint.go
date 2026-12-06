@@ -13,7 +13,7 @@ import (
 type modelFingerprintProbeRequest struct {
 	ModelID                string `json:"model_id"`
 	RecheckIntervalMinutes int    `json:"recheck_interval_minutes"`
-	SkipIsolation          bool   `json:"skip_isolation"`
+	SkipIsolation          *bool  `json:"skip_isolation"`
 	ClientVersion          string `json:"client_version"`
 }
 
@@ -21,7 +21,7 @@ type modelFingerprintBatchRequest struct {
 	AccountIDs             []int64 `json:"account_ids" binding:"required"`
 	ModelID                string  `json:"model_id"`
 	RecheckIntervalMinutes int     `json:"recheck_interval_minutes"`
-	SkipIsolation          bool    `json:"skip_isolation"`
+	SkipIsolation          *bool   `json:"skip_isolation"`
 	ClientVersion          string  `json:"client_version"`
 }
 

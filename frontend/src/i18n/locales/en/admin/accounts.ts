@@ -606,9 +606,11 @@ export default {
         title: 'GPT True Model Fingerprint Check',
         subtitle: 'Detects whether OpenAI upstream silently downgrades high-tier GPT requests on this account to a lower-tier model (e.g. gpt-5.6-luna) using protocol & prior-bias probes.',
         downgradeBanner: 'Silent downgrade detected to {model}. Models ranked higher than {model} are temporarily isolated on this account while lower-tier models remain unaffected.',
+        downgradeObserveBanner: 'Silent downgrade detected to {model}. Observe-only mode is active: this account continues serving traffic normally and will be rechecked automatically.',
         healthyBanner: 'Fingerprint verified: high-tier requests on this account match true {model} behavior with no silent downgrade.',
         currentStatus: 'Current Status',
         statusDowngraded: 'Downgrade Isolated (High-Tier Paused)',
+        statusDowngradedObserve: 'Downgraded (Observe Only · Active)',
         statusHealthy: 'Healthy (No Downgrade)',
         statusInconclusive: 'Inconclusive (Not Isolated)',
         statusUnsupportedModel: 'Target Model Unsupported',
@@ -638,7 +640,9 @@ export default {
         clearSuccess: 'High-tier downgrade isolation lifted',
         clearFailed: 'Failed to lift isolation',
         badgeDowngraded: 'Downgraded >{model}',
-        badgeTooltip: 'High-tier models silently downgraded to {model}; isolated until {time} (click to inspect/re-probe)'
+        badgeTooltip: 'High-tier models silently downgraded to {model}; isolated until {time} (click to inspect/re-probe)',
+        badgeDowngradedObserve: 'Downgraded · {model}',
+        badgeObserveTooltip: 'Silent downgrade to {model} detected (observe-only, still serving) · checked {time} (click to inspect/re-probe)'
       },
       duplicateAccount: 'Duplicate Account',
       duplicateSuccess: 'Account duplicated as "{name}" and paused. Review its credentials before enabling it.',

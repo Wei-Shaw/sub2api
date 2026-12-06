@@ -168,7 +168,7 @@ describe('ModelFingerprintModal', () => {
     await wrapper.get('[data-testid="model-fingerprint-probe-btn"]').trigger('click')
     await flushPromises()
 
-    expect(probeModelFingerprint).toHaveBeenCalledWith(68, { model_id: 'gpt-6.2-sol' })
+    expect(probeModelFingerprint).toHaveBeenCalledWith(68, { model_id: 'gpt-6.2-sol', skip_isolation: true })
     expect(wrapper.get('[data-testid="model-fingerprint-detected"]').text()).toBe('gpt-6.2-sol (100%)')
     expect(wrapper.emitted('updated')).toHaveLength(1)
   })

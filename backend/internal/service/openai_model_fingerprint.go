@@ -49,8 +49,10 @@ const (
 	openAIModelDowngradeRecoveredReason = "openai_model_downgrade_recovered"
 	openAIModelDowngradeClearedReason   = "openai_model_downgrade_cleared_manual"
 
-	openAIModelFingerprintCycleInterval   = 5 * time.Minute
-	openAIModelFingerprintLeaderLockKey   = "openai:model:fingerprint:leader"
+	openAIModelFingerprintCycleInterval       = 5 * time.Minute
+	openAIModelFingerprintStartupDelay        = 30 * time.Second
+	openAIModelFingerprintScheduledBatchLimit = 6
+	openAIModelFingerprintLeaderLockKey       = "openai:model:fingerprint:leader"
 	openAIModelFingerprintLeaderLockTTL   = 3 * time.Minute
 	openAIModelFingerprintRequestTimeout  = 20 * time.Second
 	openAIModelFingerprintMaxBodyBytes    = 256 * 1024
@@ -68,8 +70,18 @@ var (
 type OpenAIModelFingerprintProbeOptions struct {
 	TargetModel           string `json:"model_id,omitempty"`
 	RecheckIntervalMinute int    `json:"recheck_interval_minutes,omitempty"`
-	SkipIsolation         bool   `json:"skip_isolation,omitempty"`
-	ClientVersion         string `json:"client_version,omitempty"`
+	// SkipIsolation defaults to true (observe-only: record & display downgrade
+	// state without pausing/isolating the account). Pass false explicitly to
+	// isolate high-tier models via model_rate_limits.
+	SkipIsolation *bool  `json:"skip_isolation,omitempty"`
+	ClientVersion string `json:"client_version,omitempty"`
+}
+
+func (o OpenAIModelFingerprintProbeOptions) shouldSkipIsolation() bool {
+	if o.SkipIsolation == nil {
+		return true
+	}
+	return *o.SkipIsolation
 }
 
 // OpenAIModelFingerprintSample captures a single behavioral prior-bias probe output.
@@ -767,12 +779,18 @@ func (s *OpenAIModelFingerprintService) currentTime() time.Time {
 
 func (s *OpenAIModelFingerprintService) runLoop() {
 	defer s.wg.Done()
+	startupTimer := time.NewTimer(openAIModelFingerprintStartupDelay)
+	defer startupTimer.Stop()
 	ticker := time.NewTicker(openAIModelFingerprintCycleInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-s.parentCtx.Done():
 			return
+		case <-startupTimer.C:
+			if err := s.RunDueRechecks(s.parentCtx); err != nil {
+				logger.LegacyPrintf("service.openai_model_fingerprint", "startup_patrol_failed: err=%v", err)
+			}
 		case <-ticker.C:
 			if err := s.RunDueRechecks(s.parentCtx); err != nil {
 				logger.LegacyPrintf("service.openai_model_fingerprint", "run_due_rechecks_failed: err=%v", err)
@@ -804,8 +822,9 @@ func (s *OpenAIModelFingerprintService) tryAcquireLeaderLock(ctx context.Context
 	return func() {}, true, nil
 }
 
-// RunDueRechecks re-probes downgraded OpenAI OAuth accounts whose next_recheck_at
-// has elapsed, automatically lifting high-tier isolation upon recovery.
+// RunDueRechecks periodically patrols active OpenAI OAuth accounts in
+// observe-only mode (SkipIsolation=true): it records which accounts are
+// downgraded without pausing or isolating them from serving traffic.
 func (s *OpenAIModelFingerprintService) RunDueRechecks(ctx context.Context) error {
 	if s == nil || s.accountRepo == nil {
 		return nil
@@ -826,41 +845,68 @@ func (s *OpenAIModelFingerprintService) RunDueRechecks(ctx context.Context) erro
 		return err
 	}
 
-	due := make([]Account, 0)
+	type dueEntry struct {
+		acct      Account
+		snap      *OpenAIModelFingerprintSnapshot
+		checkedAt time.Time
+	}
+	due := make([]dueEntry, 0)
+	defaultWindow := time.Duration(OpenAIModelFingerprintDefaultRecheckMinutes) * time.Minute
 	for i := range accounts {
 		acct := accounts[i]
 		if !isOpenAIModelFingerprintAccount(&acct) || acct.Status != StatusActive {
 			continue
 		}
 		snap := parseOpenAIModelFingerprintSnapshot(acct.Extra)
-		if snap == nil || !snap.Downgraded || snap.NextRecheckAt == nil {
-			continue
-		}
-		if !snap.NextRecheckAt.After(now) {
-			due = append(due, acct)
-			if len(due) >= OpenAIModelFingerprintMaxBatchSize {
-				break
+		isDue := false
+		var checkedAt time.Time
+		if snap == nil {
+			isDue = true
+		} else {
+			checkedAt = snap.CheckedAt
+			if snap.NextRecheckAt != nil {
+				isDue = !snap.NextRecheckAt.After(now)
+			} else if snap.CheckedAt.IsZero() || !snap.CheckedAt.Add(defaultWindow).After(now) {
+				isDue = true
 			}
+		}
+		if isDue {
+			due = append(due, dueEntry{acct: acct, snap: snap, checkedAt: checkedAt})
 		}
 	}
 	if len(due) == 0 {
 		return nil
 	}
 
+	// Prioritize never-checked accounts first, then oldest-checked accounts.
+	sort.Slice(due, func(i, j int) bool {
+		if due[i].checkedAt.IsZero() != due[j].checkedAt.IsZero() {
+			return due[i].checkedAt.IsZero()
+		}
+		if !due[i].checkedAt.Equal(due[j].checkedAt) {
+			return due[i].checkedAt.Before(due[j].checkedAt)
+		}
+		return due[i].acct.ID < due[j].acct.ID
+	})
+	if len(due) > openAIModelFingerprintScheduledBatchLimit {
+		due = due[:openAIModelFingerprintScheduledBatchLimit]
+	}
+
 	for i := range due {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		acct := due[i]
-		snap := parseOpenAIModelFingerprintSnapshot(acct.Extra)
+		entry := due[i]
 		targetModel := OpenAIModelFingerprintDefaultTargetModel
-		if snap != nil && strings.TrimSpace(snap.TargetModel) != "" {
-			targetModel = snap.TargetModel
+		if entry.snap != nil && strings.TrimSpace(entry.snap.TargetModel) != "" {
+			targetModel = entry.snap.TargetModel
 		}
-		if _, err := s.ProbeAccount(ctx, acct.ID, OpenAIModelFingerprintProbeOptions{
-			TargetModel: targetModel,
+		// Scheduled patrol is strictly observe-only so downgraded accounts keep working.
+		if _, err := s.ProbeAccount(ctx, entry.acct.ID, OpenAIModelFingerprintProbeOptions{
+			TargetModel:   targetModel,
+			SkipIsolation: boolPtr(true),
 		}); err != nil {
-			logger.LegacyPrintf("service.openai_model_fingerprint", "recheck_failed: account=%d err=%v", acct.ID, err)
+			logger.LegacyPrintf("service.openai_model_fingerprint", "patrol_failed: account=%d err=%v", entry.acct.ID, err)
 		}
 	}
 	return nil
@@ -1066,6 +1112,11 @@ func (s *OpenAIModelFingerprintService) probeAccountLocked(
 		effortNoneAcceptedPtr = &v
 	}
 
+	nextRecheck := finished.Add(time.Duration(recheckMinutes) * time.Minute)
+	if verdict.Status == openAIModelFingerprintStatusUnsupportedModel {
+		nextRecheck = finished.Add(time.Duration(recheckMinutes*6) * time.Minute)
+	}
+
 	snap := &OpenAIModelFingerprintSnapshot{
 		Status:                     verdict.Status,
 		TargetModel:                targetModel,
@@ -1076,20 +1127,21 @@ func (s *OpenAIModelFingerprintService) probeAccountLocked(
 		ProtocolEffortNoneAccepted: effortNoneAcceptedPtr,
 		ProtocolStatusCode:         protocolOutcome.StatusCode,
 		CheckedAt:                  finished,
+		NextRecheckAt:              &nextRecheck,
 		DurationMs:                 clampPositiveDurationMs(finished.Sub(started)),
 		Error:                      verdict.Error,
 		ModelScores:                verdict.ModelScores,
 		Samples:                    verdict.Samples,
 	}
 
-	if !opts.SkipIsolation {
+	if !opts.shouldSkipIsolation() {
 		switch verdict.Status {
 		case openAIModelFingerprintStatusDowngraded:
 			ceiling := verdict.DetectedModel
 			if ceiling == "" {
 				ceiling = "gpt-5.6-luna"
 			}
-			resetAt := finished.Add(time.Duration(recheckMinutes) * time.Minute)
+			resetAt := nextRecheck
 			// Clear any stale scopes for other ceilings first so only one ceiling is active.
 			if err := s.clearAccountDowngradeScopesExcept(ctx, account, finished, openAIModelDowngradeAboveScope(ceiling), openAIModelDowngradeRecoveredReason); err != nil {
 				logger.LegacyPrintf("service.openai_model_fingerprint", "clear_stale_scopes_failed: account=%d err=%v", account.ID, err)
@@ -1102,12 +1154,16 @@ func (s *OpenAIModelFingerprintService) probeAccountLocked(
 				setAccountModelRateLimitSnapshot(account, scope, resetAt, openAIModelDowngradeReason, finished)
 				snap.IsolatedAboveModel = ceiling
 				snap.IsolatedUntil = &resetAt
-				snap.NextRecheckAt = &resetAt
 			}
 		case openAIModelFingerprintStatusHealthy:
 			if err := s.clearAccountDowngradeScopes(ctx, account, finished, openAIModelDowngradeRecoveredReason); err != nil {
 				logger.LegacyPrintf("service.openai_model_fingerprint", "clear_recovered_scopes_failed: account=%d err=%v", account.ID, err)
 			}
+		}
+	} else if verdict.Status == openAIModelFingerprintStatusHealthy {
+		// Even in observe-only mode, clear any lingering historical downgrade isolation on recovery.
+		if err := s.clearAccountDowngradeScopes(ctx, account, finished, openAIModelDowngradeRecoveredReason); err != nil {
+			logger.LegacyPrintf("service.openai_model_fingerprint", "clear_recovered_scopes_failed: account=%d err=%v", account.ID, err)
 		}
 	}
 
