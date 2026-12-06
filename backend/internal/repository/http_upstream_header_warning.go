@@ -15,7 +15,7 @@ func openAIHeaderTimeoutWarning(cfg *config.Config) (string, bool) {
 	if cfg == nil || cfg.Gateway.ResponseHeaderTimeout <= 0 || cfg.Gateway.OpenAIResponseHeaderTimeout > 0 {
 		return "", false
 	}
-	return "openai profile ignores gateway.response_header_timeout; set gateway.openai_response_header_timeout to bound response-header waits for all OpenAI requests (gateway.openai_first_output_timeout_seconds only covers native streaming Responses)", true
+	return "gateway.response_header_timeout is not inherited by the OpenAI profile (stock defaults: generic 600, OpenAI 0); set gateway.openai_response_header_timeout to bound response-header waits on the OpenAI HTTP transport (gateway.openai_first_output_timeout_seconds covers native streaming Responses and WS passthrough first output, but not the WebSocket handshake or non-streaming/HTTP-passthrough header waits)", true
 }
 
 func warnOpenAIHeaderTimeout(cfg *config.Config) {
