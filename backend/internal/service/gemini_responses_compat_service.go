@@ -145,7 +145,7 @@ func geminiResponseToResponses(
 			}
 			for _, part := range item.Content {
 				if part.Type == "output_text" && !strings.HasPrefix(part.Text, "![image](data:") {
-					fullText.WriteString(part.Text)
+					_, _ = fullText.WriteString(part.Text)
 				}
 			}
 		}

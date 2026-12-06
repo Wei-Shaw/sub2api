@@ -3941,11 +3941,12 @@ func extractClaudeContentText(v any) string {
 			if !ok {
 				continue
 			}
-			if pm["type"] == "text" {
+			switch pm["type"] {
+			case "text":
 				if text, ok := pm["text"].(string); ok {
 					_, _ = sb.WriteString(text)
 				}
-			} else if pm["type"] == "document" {
+			case "document":
 				if source, ok := pm["source"].(map[string]any); ok {
 					if sourceType, _ := source["type"].(string); sourceType == "text" {
 						if data, ok := source["data"].(string); ok && data != "" {
