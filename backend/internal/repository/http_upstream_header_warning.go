@@ -9,8 +9,8 @@ import (
 // openAIHeaderTimeoutWarning reports a configured generic response-header
 // timeout that the OpenAI profile silently discards. It intentionally does not
 // treat gateway.openai_first_output_timeout_seconds as a full substitute: that
-// deadline only covers native streaming Responses, not passthrough, WebSocket,
-// or non-streaming requests.
+// deadline covers native streaming Responses and WS passthrough first output,
+// but not the WebSocket handshake or non-streaming/HTTP-passthrough header waits.
 func openAIHeaderTimeoutWarning(cfg *config.Config) (string, bool) {
 	if cfg == nil || cfg.Gateway.ResponseHeaderTimeout <= 0 || cfg.Gateway.OpenAIResponseHeaderTimeout > 0 {
 		return "", false
