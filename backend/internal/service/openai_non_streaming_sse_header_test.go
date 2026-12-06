@@ -39,6 +39,7 @@ func TestHandleNonStreamingResponse_JSONBodyWithSSEContentTypeKeepsUsage(t *test
 	require.NotNil(t, result)
 	require.Equal(t, 11, result.InputTokens)
 	require.Equal(t, 22, result.OutputTokens)
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	require.Equal(t, "resp_json_sse", gjson.Get(rec.Body.String(), "id").String())
 	require.Equal(t, "hello", gjson.Get(rec.Body.String(), "output.0.content.0.text").String())
 }
@@ -60,6 +61,7 @@ func TestHandleNonStreamingResponsePassthrough_JSONBodyWithSSEContentTypeKeepsUs
 	require.NotNil(t, result)
 	require.Equal(t, 7, result.InputTokens)
 	require.Equal(t, 9, result.OutputTokens)
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	require.Equal(t, "resp_json_sse_passthrough", gjson.Get(rec.Body.String(), "id").String())
 	require.Equal(t, "hello", gjson.Get(rec.Body.String(), "output.0.content.0.text").String())
 }
