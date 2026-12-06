@@ -35,14 +35,26 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 	var refusalText string
 	var reasoningText string
 	var toolCalls []ChatToolCall
+	var annotations []ChatAnnotation
+	textRuneOffset := 0
 
 	for _, item := range resp.Output {
 		switch item.Type {
 		case "message":
 			for _, part := range item.Content {
 				switch {
-				case part.Type == "output_text" && part.Text != "":
-					contentText += part.Text
+				case part.Type == "output_text":
+					if len(part.Annotations) > 0 {
+						for _, ann := range part.Annotations {
+							if chatAnn, ok := responsesAnnotationToChat(ann, textRuneOffset); ok {
+								annotations = append(annotations, chatAnn)
+							}
+						}
+					}
+					if part.Text != "" {
+						contentText += part.Text
+						textRuneOffset += len([]rune(part.Text))
+					}
 				case part.Type == "refusal" && part.Refusal != "":
 					refusalText += part.Refusal
 				}
@@ -78,6 +90,9 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 	msg := ChatMessage{Role: "assistant", Refusal: refusalText}
 	if len(toolCalls) > 0 {
 		msg.ToolCalls = toolCalls
+	}
+	if len(annotations) > 0 {
+		msg.Annotations = annotations
 	}
 	if contentText != "" {
 		raw, _ := json.Marshal(contentText)
@@ -168,6 +183,8 @@ func ResponsesEventToChatChunks(evt *ResponsesStreamEvent, state *ResponsesEvent
 		return resToChatHandleCreated(evt, state)
 	case "response.output_text.delta":
 		return resToChatHandleTextDelta(evt, state)
+	case "response.output_text.annotation.added":
+		return resToChatHandleTextAnnotationAdded(evt, state)
 	case "response.refusal.delta":
 		return resToChatHandleRefusalDelta(evt, state)
 	case "response.output_item.added":
@@ -267,6 +284,40 @@ func resToChatHandleTextDelta(evt *ResponsesStreamEvent, state *ResponsesEventTo
 	state.SawText = true
 	content := evt.Delta
 	return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{Content: &content})}
+}
+
+func resToChatHandleTextAnnotationAdded(evt *ResponsesStreamEvent, state *ResponsesEventToChatState) []ChatCompletionsChunk {
+	if evt == nil || evt.Annotation == nil {
+		return nil
+	}
+	chatAnn, ok := responsesAnnotationToChat(*evt.Annotation, 0)
+	if !ok {
+		return nil
+	}
+	return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{
+		Annotations: []ChatAnnotation{chatAnn},
+	})}
+}
+
+func responsesAnnotationToChat(ann ResponsesAnnotation, runeOffset int) (ChatAnnotation, bool) {
+	if ann.Type != "url_citation" || strings.TrimSpace(ann.URL) == "" {
+		return ChatAnnotation{}, false
+	}
+	startIdx := ann.StartIndex
+	endIdx := ann.EndIndex
+	if runeOffset > 0 && (startIdx > 0 || endIdx > 0) {
+		startIdx += runeOffset
+		endIdx += runeOffset
+	}
+	return ChatAnnotation{
+		Type: "url_citation",
+		URLCitation: &ChatURLCitation{
+			URL:        ann.URL,
+			Title:      ann.Title,
+			StartIndex: startIdx,
+			EndIndex:   endIdx,
+		},
+	}, true
 }
 
 func resToChatHandleRefusalDelta(evt *ResponsesStreamEvent, state *ResponsesEventToChatState) []ChatCompletionsChunk {
