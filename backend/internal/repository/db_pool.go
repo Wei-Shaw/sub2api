@@ -57,6 +57,8 @@ func applyDBPoolSettings(db *sql.DB, cfg *config.Config) {
 	db.SetConnMaxLifetime(settings.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(settings.ConnMaxIdleTime)
 
+	warnDBPoolMaxConnections(cfg)
+
 	slog.Info("database connection pool configured",
 		slog.Group("effective",
 			slog.Int("max_open", settings.MaxOpenConns),
