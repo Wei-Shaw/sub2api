@@ -20,6 +20,9 @@ func (s *OpenAIGatewayService) applyOpenAIStreamMissingTerminalPolicy(ctx contex
 	if s == nil || s.rateLimitService == nil || account == nil {
 		return
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
 	message = strings.TrimSpace(message)
 	if message == "" {
 		message = openAIStreamMissingTerminalMessage
@@ -33,5 +36,7 @@ func (s *OpenAIGatewayService) applyOpenAIStreamMissingTerminalPolicy(ctx contex
 	if err != nil {
 		return
 	}
-	s.rateLimitService.HandleUpstreamError(ctx, account, http.StatusBadGateway, nil, body, model)
+	stateCtx, cancel := openAIAccountStateContext(ctx)
+	defer cancel()
+	s.rateLimitService.HandleUpstreamError(stateCtx, account, http.StatusBadGateway, nil, body, model)
 }

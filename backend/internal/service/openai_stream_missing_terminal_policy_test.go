@@ -4,8 +4,15 @@ package service
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,4 +43,163 @@ func TestApplyOpenAIStreamMissingTerminalPolicy_NoPolicyLeavesAccountSchedulable
 	svc.applyOpenAIStreamMissingTerminalPolicy(context.Background(), account, "gpt-5.4", openAIStreamMissingTerminalMessage)
 
 	require.Zero(t, repo.setErrCalls)
+}
+
+func TestApplyOpenAIStreamMissingTerminalPolicy_UnlistedCustomErrorCodeLeavesAccountSchedulable(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{accountRepo: repo}}
+	account := &Account{
+		ID:       9,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusTooManyRequests)},
+		},
+	}
+
+	svc.applyOpenAIStreamMissingTerminalPolicy(context.Background(), account, "gpt-5.4", openAIStreamMissingTerminalMessage)
+
+	require.Zero(t, repo.setErrCalls)
+	require.Zero(t, repo.tempCalls)
+}
+
+func TestApplyOpenAIStreamMissingTerminalPolicy_ModelScopedTempRuleCoolsRequestedModel(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{accountRepo: repo}}
+	account := &Account{
+		ID:       10,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"temp_unschedulable_enabled": true,
+			"temp_unschedulable_rules": []any{map[string]any{
+				"error_code":       float64(http.StatusBadGateway),
+				"keywords":         []any{"terminal event"},
+				"duration_minutes": float64(10),
+				"scope":            TempUnschedScopeModel,
+			}},
+		},
+	}
+
+	svc.applyOpenAIStreamMissingTerminalPolicy(context.Background(), account, "gpt-5.4", openAIStreamMissingTerminalMessage)
+
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope)
+	require.Zero(t, repo.tempCalls, "model-scoped rule must not pause the whole account")
+	require.Zero(t, repo.setErrCalls)
+}
+
+type readErrorBody struct {
+	data []byte
+	err  error
+	sent bool
+}
+
+func (r *readErrorBody) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, r.data), nil
+	}
+	return 0, r.err
+}
+
+func (r *readErrorBody) Close() error { return nil }
+
+func newPassthroughStreamTestContext(t *testing.T) *gin.Context {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	return c
+}
+
+func newPassthroughStreamTestService(repo *errorPolicyRepoStub) *OpenAIGatewayService {
+	return &OpenAIGatewayService{
+		rateLimitService: &RateLimitService{accountRepo: repo},
+	}
+}
+
+func TestHandleStreamingResponsePassthrough_MissingTerminalAppliesPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newPassthroughStreamTestService(repo)
+	c := newPassthroughStreamTestContext(t)
+	account := &Account{
+		ID:       11,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	body := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n"
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+
+	_, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, 1, repo.setErrCalls)
+	require.Contains(t, repo.lastErrorMsg, openAIStreamMissingTerminalMessage)
+}
+
+func TestHandleStreamingResponsePassthrough_ReadErrorAppliesPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newPassthroughStreamTestService(repo)
+	c := newPassthroughStreamTestContext(t)
+	account := &Account{
+		ID:       12,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	body := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\"}}\n\n"
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       &readErrorBody{data: []byte(body), err: errors.New("upstream read failed")},
+	}
+
+	_, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, 1, repo.setErrCalls)
+	require.Contains(t, repo.lastErrorMsg, "upstream read failed")
+}
+
+func TestHandleStreamingResponsePassthrough_ConnectionResetSkipsPolicy(t *testing.T) {
+	repo := &errorPolicyRepoStub{}
+	svc := newPassthroughStreamTestService(repo)
+	c := newPassthroughStreamTestContext(t)
+	account := &Account{
+		ID:       13,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(http.StatusBadGateway)},
+		},
+	}
+	body := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_3\"}}\n\n"
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       &readErrorBody{data: []byte(body), err: io.ErrUnexpectedEOF},
+	}
+
+	_, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "")
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Zero(t, repo.setErrCalls, "connection resets are transport incidents, not account faults")
 }
