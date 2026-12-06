@@ -246,6 +246,31 @@ func TestGeminiForwardAsImages_TextOnlyFailsOver(t *testing.T) {
 	require.Empty(t, rec.Body.String())
 }
 
+// 拿文字模型调 Images API：直接 400，不换号、不记账号故障。别名里带 image / banana 的照常换号。
+func TestGeminiForwardAsImages_TextModelIsRequestError(t *testing.T) {
+	textOnly := `{"candidates":[{"content":{"role":"model","parts":[{"text":"I am a text model."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":7}}`
+	svc, stub := newGeminiImagesService(http.StatusOK, textOnly)
+	req := parseGeminiImagesJSON(t, `{"model":"gemini-2.5-pro","prompt":"x"}`)
+	c, rec := newGeminiImagesContext("/v1/images/generations", "application/json", nil)
+	_, err := svc.ForwardAsImages(context.Background(), c, geminiPoolModeAPIKeyAccount(), req, "gemini-2.5-pro")
+	require.Error(t, err)
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr), "no account walk for a text model")
+	require.Equal(t, 1, stub.calls)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "does not generate images")
+	_, recorded := c.Get(OpsUpstreamErrorsKey)
+	require.False(t, recorded, "not attributed to the account")
+
+	for _, alias := range []string{"nano-banana-pro", "my-image-model"} {
+		svc, _ := newGeminiImagesService(http.StatusOK, textOnly)
+		req := parseGeminiImagesJSON(t, `{"model":"`+alias+`","prompt":"x"}`)
+		c, _ := newGeminiImagesContext("/v1/images/generations", "application/json", nil)
+		_, err := svc.ForwardAsImages(context.Background(), c, geminiPoolModeAPIKeyAccount(), req, alias)
+		require.True(t, errors.As(err, &failoverErr), alias)
+	}
+}
+
 // n>1 时第一张出了、后面一张没出图：回已出的图，按实际张数计费，用量含两次调用，不换号重出。
 func TestGeminiForwardAsImages_PartialFailureReturnsImagesSoFar(t *testing.T) {
 	svc, stub := newGeminiImagesService(http.StatusOK, geminiImageOKBody, `{"candidates":[{"content":{"parts":[{"text":"no"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2}}`)

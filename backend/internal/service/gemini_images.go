@@ -254,6 +254,8 @@ func (src *geminiImagesCompatSource) imageInputSize(*GeminiMessagesCompatService
 
 // geminiImagesCollector 收集一次 Images 请求里每次上游调用出的图（不直接写给客户端）。
 type geminiImagesCollector struct {
+	// models 是客户端请求的模型名和渠道映射后的模型名，判断「这是不是生图模型」用。
+	models     []string
 	data       []map[string]any
 	mimeType   string
 	wantURL    bool
@@ -337,6 +339,18 @@ func (s *GeminiMessagesCompatService) collectGeminiImagesResponse(
 		return nil, &UpstreamContentBlockedError{UpstreamStatusCode: http.StatusOK, Message: msg}
 	}
 
+	// 请求的不是生图模型（例如拿 gemini-2.5-pro 调 Images API）：只会回文字，换号也一样，
+	// 直接回 400 告诉客户换模型，不逐个账号试、也不记成账号故障。
+	if !collector.anyImageModel() {
+		model := ""
+		if len(collector.models) > 0 {
+			model = collector.models[0]
+		}
+		message := fmt.Sprintf("model %q does not generate images; use an image model such as gemini-3-pro-image with the Images API", model)
+		_ = s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", message)
+		return nil, fmt.Errorf("%s", message)
+	}
+
 	text := strings.TrimSpace(gjson.GetBytes(rawData, "candidates.0.content.parts.#(text!=\"\").text").String())
 	msg := "upstream returned no image"
 	if text != "" {
@@ -415,7 +429,7 @@ func (s *GeminiMessagesCompatService) ForwardAsImages(
 	ccReq := geminiImagesChatRequest(req, model)
 	chatBody, _ := json.Marshal(ccReq)
 	src := &geminiImagesCompatSource{chat: &chatGeminiCompatSource{req: ccReq}, imageConfig: imageConfig, billingSize: billingSize}
-	collector := &geminiImagesCollector{wantURL: req.ResponseFormat == "url"}
+	collector := &geminiImagesCollector{wantURL: req.ResponseFormat == "url", models: []string{req.Model, model}}
 	client := &geminiOpenAICompatClient{originalBody: chatBody, images: collector}
 
 	var last *ForwardResult
@@ -478,6 +492,21 @@ func (s *GeminiMessagesCompatService) ForwardAsImages(
 		ImageSize:       billingSize,
 		ImageInputSize:  billingSize,
 	}, nil
+}
+
+// anyImageModel：请求名或映射名里有一个像生图模型（已知型号，或名字带 image / banana / imagen）。
+// 认名字而不是只认白名单，站长给生图模型起的别名（如 nano-banana-pro）照样能走换号。
+func (col *geminiImagesCollector) anyImageModel() bool {
+	if len(col.models) == 0 {
+		return true
+	}
+	for _, m := range col.models {
+		lower := strings.ToLower(strings.TrimSpace(m))
+		if isImageGenerationModel(lower) || strings.Contains(lower, "image") || strings.Contains(lower, "banana") {
+			return true
+		}
+	}
+	return false
 }
 
 func (col *geminiImagesCollector) addUsage(u ClaudeUsage) {
