@@ -13,6 +13,9 @@ import (
 
 // 上游内容审核拦截（例：生图中转回 451 "[CONTENT ERROR] image or prompt unsafe"）。
 //
+// 只认错误信息里的审核话术，不认状态码本身：451 也可能是地区 / 法律限制、账号或代理被封，
+// 那些要照常走错误策略、冷却和换号，不能当成内容拦截回给客户。
+//
 // 这是对「这次请求的提示词 / 图片」的判定，不是账号或上游故障：换号、同号重试拿到的还是
 // 同一家审核的同一个结论，冷却账号更会误伤正常请求。所以命中后不重试、不换号、不走错误策略、
 // 不冷却，直接按入站协议回 403 内容拦截，和本地内容审核（content_policy_violation, 403）一致，
@@ -63,13 +66,11 @@ func IsUpstreamContentBlocked(err error) bool {
 	return errors.As(err, &blocked)
 }
 
-// isGeminiUpstreamContentBlocked：上游回 451，或错误信息带审核话术。
+// isGeminiUpstreamContentBlocked：上游错误（任意 4xx/5xx，含 451）的错误信息带审核话术。
+// 不带话术的 451 不算，交给原有的错误处理。
 func isGeminiUpstreamContentBlocked(statusCode int, body []byte) bool {
 	if statusCode < 400 {
 		return false
-	}
-	if statusCode == http.StatusUnavailableForLegalReasons {
-		return true
 	}
 	text := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	if text == "" && !gjson.ValidBytes(body) {
