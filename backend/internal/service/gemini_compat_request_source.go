@@ -58,6 +58,9 @@ func (src *chatGeminiCompatSource) toGemini() ([]byte, error) {
 	return convertChatCompletionsToGeminiGenerateContent(src.req)
 }
 
+// imageInputSize 恒为空，和旧链路实际效果相同：旧链路读的是 Claude 请求体里的
+// generationConfig.imageConfig，而 apicompat.AnthropicRequest 没有这个字段，序列化出来的 Claude
+// 请求体永远读不到，所以 chat 入口的出图尺寸一直是空（直转没有改变计费）。
 func (src *chatGeminiCompatSource) imageInputSize(*GeminiMessagesCompatService) string { return "" }
 
 // chatImageURLRef 指向某条消息 content 数组里的一个 http(s) image_url 片段。

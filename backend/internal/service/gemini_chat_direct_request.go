@@ -299,11 +299,26 @@ func chatMediaPartToGemini(p apicompat.ChatContentPart) map[string]any {
 		if p.File == nil {
 			return nil
 		}
-		if mime, data, ok := parseBase64DataURI(strings.TrimSpace(p.File.FileData)); ok {
+		if mime, data, ok := parseBase64DataURI(strings.TrimSpace(p.File.FileData)); ok && geminiInlineFileMIMEAllowed(mime) {
 			return map[string]any{"inlineData": map[string]any{"mimeType": mime, "data": data}}
 		}
 	}
 	return nil
+}
+
+// geminiInlineFileMIMEAllowed：Gemini inlineData 支持的文件类型（PDF、文本、图片、音视频）。
+// 其它类型（office 文档、压缩包等）旧链路到不了上游，这里同样跳过，不让整个请求 400。
+func geminiInlineFileMIMEAllowed(mime string) bool {
+	m := strings.ToLower(strings.TrimSpace(mime))
+	if m == "application/pdf" {
+		return true
+	}
+	for _, prefix := range []string{"text/", "image/", "audio/", "video/"} {
+		if strings.HasPrefix(m, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseBase64DataURI 解析 data:<mime>;base64,<data>。

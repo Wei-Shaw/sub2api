@@ -166,7 +166,8 @@ func TestGeminiDirect_ToolsAndMedia(t *testing.T) {
 			{"type":"text","text":"see"},{"type":"text","text":"  "},
 			{"type":"image_url","image_url":{"url":"https://example.com/a.jpg"}},
 			{"type":"file","file":{"filename":"x.pdf","file_data":"data:application/pdf;base64,JVBERi0="}},
-			{"type":"file","file":{"file_id":"file_1"}}]}]}`)
+			{"type":"file","file":{"file_id":"file_1"}},
+			{"type":"file","file":{"filename":"x.docx","file_data":"data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,UEsD"}}]}]}`)
 	decls := g.Get("tools.0.functionDeclarations").Array()
 	require.Len(t, decls, 3)
 	require.Equal(t, "web_search", decls[0].Get("name").String(), "叫 web_search 的函数仍是客户端函数")
@@ -174,7 +175,7 @@ func TestGeminiDirect_ToolsAndMedia(t *testing.T) {
 	require.Equal(t, "legacy", decls[2].Get("name").String())
 	require.True(t, g.Get("tools.1.googleSearch").Exists())
 	parts := g.Get("contents.0.parts").Array()
-	require.Len(t, parts, 3, "纯空白文本和只有 file_id 的文件被跳过")
+	require.Len(t, parts, 3, "纯空白文本、只有 file_id 的文件、Gemini 不支持的 docx 都被跳过")
 	require.Equal(t, "https://example.com/a.jpg", parts[1].Get("fileData.fileUri").String())
 	require.Equal(t, "application/pdf", parts[2].Get("inlineData.mimeType").String())
 }
@@ -245,4 +246,21 @@ func TestGeminiForwardAsChatCompletions_DirectConversionGate(t *testing.T) {
 	off := run(false)
 	require.Len(t, off.Get("contents").Array(), 1, "没开开关的号仍走旧链路")
 	require.Equal(t, int64(8192), off.Get("generationConfig.maxOutputTokens").Int())
+}
+
+// 旧链路读出图尺寸的来源（Claude 请求体里的 generationConfig.imageConfig）根本不存在，chat 入口一直是空；
+// 直转保持一样，避免计费口径变化。
+func TestGeminiCompatSources_ImageInputSizeEmptyForChat(t *testing.T) {
+	body := `{"model":"gemini-3-pro-image-preview","messages":[{"role":"user","content":"draw"}],"extra_body":{"google":{"image_config":{"image_size":"2K"}}}}`
+	var req apicompat.ChatCompletionsRequest
+	require.NoError(t, json.Unmarshal([]byte(body), &req))
+	rr, err := apicompat.ChatCompletionsToResponses(&req)
+	require.NoError(t, err)
+	ar, err := apicompat.ResponsesToAnthropicRequest(rr)
+	require.NoError(t, err)
+	cb, err := json.Marshal(ar)
+	require.NoError(t, err)
+	svc := &GeminiMessagesCompatService{}
+	require.Equal(t, "", (&claudeGeminiCompatSource{body: cb}).imageInputSize(svc))
+	require.Equal(t, "", (&chatGeminiCompatSource{req: &req}).imageInputSize(svc))
 }
