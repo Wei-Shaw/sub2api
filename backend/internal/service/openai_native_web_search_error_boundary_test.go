@@ -169,3 +169,57 @@ func TestNativeSearchFailedJSONRetainsUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeSearchFailedSSEMarksCyberPolicy(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		for _, terminalType := range []string{"response.failed", "error"} {
+			for _, code := range []string{"cyber_policy", "server_error"} {
+				t.Run(fmt.Sprintf("passthrough=%v/terminal=%s/code=%s", passthrough, terminalType, code), func(t *testing.T) {
+					failure := fmt.Sprintf(`{"code":%q,"message":"upstream rejected"}`, code)
+					terminal := fmt.Sprintf(`{"type":"error","error":%s}`, failure)
+					usage := OpenAIUsage{}
+					if terminalType == "response.failed" {
+						response := strings.Replace(nativeSearchResponse(1), `"status":"completed"`, `"status":"failed"`, 1)
+						response = strings.TrimSuffix(response, "}") + `,"error":` + failure + "}"
+						terminal = `{"type":"response.failed","response":` + response + "}"
+						usage.InputTokens, usage.OutputTokens = 1000, 500
+					}
+					wire := bufferedItemsSSE(
+						`{"type":"response.web_search_call.completed","item_id":"ws_0","output_index":1}`,
+						`{"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call","id":"ws_0","status":"completed"}}`,
+						terminal,
+					)
+					upstream := &httpUpstreamRecorder{resp: nativeSearchHTTPResponse(wire, "text/event-stream")}
+					svc := &OpenAIGatewayService{cfg: passthroughArgsTestConfig(), httpUpstream: upstream}
+					account := passthroughArgsFallbackAccount()
+					account.Extra = map[string]any{"openai_passthrough": passthrough}
+					ctx := nativeSearchGinContext()
+					result, err := svc.Forward(context.Background(), ctx, account, []byte(`{"model":"gpt-5.4","input":"search","stream":false}`))
+					require.Error(t, err)
+					require.NotNil(t, result)
+					require.Equal(t, 1, result.NativeWebSearchCalls)
+					require.Equal(t, usage, result.Usage)
+					require.Len(t, upstream.bodies, 1)
+					if terminalType == "response.failed" && code == "server_error" {
+						var failoverErr *UpstreamFailoverError
+						require.ErrorAs(t, err, &failoverErr)
+						require.False(t, ctx.Writer.Written())
+					} else {
+						require.GreaterOrEqual(t, ctx.Writer.Status(), http.StatusBadRequest)
+					}
+					mark := GetOpsCyberPolicy(ctx)
+					if code == "cyber_policy" {
+						require.NotNil(t, mark)
+						require.Equal(t, code, mark.Code)
+						require.Equal(t, "upstream rejected", mark.Message)
+						require.Equal(t, http.StatusOK, mark.UpstreamStatus)
+						require.Equal(t, usage.InputTokens, mark.UpstreamInTok)
+						require.Equal(t, usage.OutputTokens, mark.UpstreamOutTok)
+					} else {
+						require.Nil(t, mark)
+					}
+				})
+			}
+		}
+	}
+}
