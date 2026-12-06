@@ -550,9 +550,14 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 }
 
 // dataURIToAnthropicFileSource parses a data URI into a document source.
-// file_id-only parts are not convertible here and stay dropped.
+// Anthropic 的 base64 document 只收 application/pdf：其它类型（png、csv、office 文档等）
+// 照旧跳过，不能让整个请求被 Anthropic 拒掉。file_id-only parts stay dropped too.
 func dataURIToAnthropicFileSource(fileData string) *AnthropicImageSource {
-	return dataURIToAnthropicImageSource(fileData)
+	src := dataURIToAnthropicImageSource(fileData)
+	if src == nil || !strings.EqualFold(strings.TrimSpace(src.MediaType), "application/pdf") {
+		return nil
+	}
+	return src
 }
 
 // convertResponsesAssistantToAnthropicContent converts a Responses assistant
