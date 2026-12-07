@@ -824,6 +824,31 @@ func gjsonArrayHasElements(value gjson.Result) bool {
 // Keep the reasoning item and its portable fields (summary, encrypted_content,
 // ids, and opaque extensions). Callers scope this normalization to OpenAI
 // destinations; compatible providers may still consume their own content.
+// shouldNormalizeOpenAIResponsesReasoningContentReplay reports whether account
+// targets an official OpenAI Responses endpoint (api.openai.com or ChatGPT
+// OAuth). Custom/self-hosted OpenAI-compatible base URLs keep reasoning.content
+// intact; if a custom relay forwards to official OpenAI and rejects it with
+// array_above_max_length, reactive retry still strips the rejected field.
+func shouldNormalizeOpenAIResponsesReasoningContentReplay(account *Account) bool {
+	if account == nil || !account.IsOpenAI() {
+		return false
+	}
+	if account.IsOpenAIOAuthLike() {
+		return true
+	}
+	if !account.IsOpenAIApiKey() {
+		return false
+	}
+	if account.IsMultiProtocolAPIKey() || (account.UsesNativeCNResponses() && account.IsAdaptiveAPIProtocol()) {
+		return false
+	}
+	baseURL := strings.TrimSpace(account.GetOpenAIBaseURL())
+	if baseURL == "" {
+		return true
+	}
+	return isOfficialOpenAIModelsBaseURL(baseURL)
+}
+
 func normalizeOpenAIResponsesReasoningContentReplay(body []byte) ([]byte, bool, error) {
 	input := parseRawJSONView(body).Get("input")
 	if !input.IsArray() {
@@ -1939,11 +1964,13 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 			changed = true
 		}
 	}
-	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
-		return body, false, err
-	} else if normalizedReasoningContent {
-		normalized = next
-		changed = true
+	if shouldNormalizeOpenAIResponsesReasoningContentReplay(account) {
+		if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
+			return body, false, err
+		} else if normalizedReasoningContent {
+			normalized = next
+			changed = true
+		}
 	}
 	if account.IsOpenAIApiKey() {
 		if next, normalizedParallel, err := normalizeOpenAIParallelToolCallsWithoutTools(normalized, responsesLite); err != nil {

@@ -419,11 +419,33 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBodyStripsReasoningConten
 		require.Equal(t, "keep", gjson.GetBytes(normalized, "input.0.summary.0.text").String())
 	}
 
-	normalized, changed, err := normalizeOpenAIResponsesWebSocketCompatibilityBody(body, &Account{
-		Platform: PlatformZhipu,
-		Type:     AccountTypeAPIKey,
-	}, false)
-	require.NoError(t, err)
-	require.False(t, changed)
-	require.JSONEq(t, string(body), string(normalized))
+	for _, account := range []*Account{
+		{
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"base_url": "https://api.openai.com/v1"},
+		},
+	} {
+		normalized, changed, err := normalizeOpenAIResponsesWebSocketCompatibilityBody(body, account, false)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(normalized, "input.0.content").Exists())
+	}
+
+	for _, account := range []*Account{
+		{
+			Platform: PlatformZhipu,
+			Type:     AccountTypeAPIKey,
+		},
+		{
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"base_url": "https://vllm.example.com/v1"},
+		},
+	} {
+		normalized, changed, err := normalizeOpenAIResponsesWebSocketCompatibilityBody(body, account, false)
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.JSONEq(t, string(body), string(normalized))
+	}
 }
