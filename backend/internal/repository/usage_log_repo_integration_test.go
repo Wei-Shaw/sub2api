@@ -289,7 +289,7 @@ func TestUsageLogRepositoryCreateBestEffort_BatchPathDuplicateRequestID(t *testi
 }
 
 func TestUsageLogRepositoryCreateBestEffort_QueueFullBlocksUntilCtxDeadline(t *testing.T) {
-	// 队列满时不再立即丢弃：阻塞等待入队，直到调用方 ctx 到期才标记 dropped（issue #3656）。
+	// 队列满时不再立即丢弃：阻塞等待入队，直到调用方 ctx 到期，再用新的短期限直接写一次（issue #3656）。
 	client := testEntClient(t)
 	repo := newUsageLogRepositoryWithSQL(client, integrationDB)
 	repo.bestEffortBatchCh = make(chan usageLogBestEffortRequest, 1)
@@ -298,23 +298,14 @@ func TestUsageLogRepositoryCreateBestEffort_QueueFullBlocksUntilCtxDeadline(t *t
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
+	log := usageLogWriteRetryFixture(t, "queue-full")
 	start := time.Now()
-	err := repo.CreateBestEffort(ctx, &service.UsageLog{
-		UserID:       1,
-		APIKeyID:     2,
-		AccountID:    3,
-		RequestID:    uuid.NewString(),
-		Model:        "claude-3",
-		InputTokens:  10,
-		OutputTokens: 20,
-		TotalCost:    0.5,
-		ActualCost:   0.5,
-		CreatedAt:    time.Now().UTC(),
-	})
+	err := repo.CreateBestEffort(ctx, log)
 
-	require.Error(t, err)
-	require.True(t, service.IsUsageLogCreateDropped(err))
+	require.NoError(t, err)
 	require.GreaterOrEqual(t, time.Since(start), 150*time.Millisecond)
+	require.Equal(t, 1, usageLogRowCount(t, log))
+	require.Zero(t, repo.bestEffortLost.Load())
 }
 
 func TestUsageLogRepositoryCreateBestEffort_QueueFullWaitsForDrain(t *testing.T) {

@@ -47,3 +47,14 @@ func TestChannelMonitorV2AggregatorAdaptiveChunk(t *testing.T) {
 	require.Greater(t, s.backfillChunk, 30*time.Minute)
 	require.LessOrEqual(t, s.backfillChunk, channelMonitorV2MaxChunkForDepth(now, cursor.Add(-30*time.Minute)))
 }
+
+// A usage_logs row can land up to ~625 s after created_at (15 s billing timeout, 600 s retry budget of the
+// best-effort writer and one 10 s attempt). The recompute that picks it up runs at the next tick, which
+// is up to max(300 s refresh interval, failure backoff cap) later, and is truncated to the minute.
+func TestChannelMonitorV2RecentOverlapCoversLateRowsAcrossBackoff(t *testing.T) {
+	longestTick := 300 * time.Second
+	if channelMonitorV2MaxBackoff > longestTick {
+		longestTick = channelMonitorV2MaxBackoff
+	}
+	require.GreaterOrEqual(t, channelMonitorV2RecentOverlap, 625*time.Second+longestTick+time.Minute)
+}
