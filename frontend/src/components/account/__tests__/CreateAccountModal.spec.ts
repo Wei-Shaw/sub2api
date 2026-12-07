@@ -1370,3 +1370,31 @@ describe('CreateAccountModal Ollama Cloud protocol and quota mode', () => {
     expect('api_base_urls' in credentials).toBe(false)
   })
 })
+
+describe('CreateAccountModal concurrency input', () => {
+  beforeEach(() => {
+    authIsSimpleMode.value = true
+    createAccountMock.mockReset().mockResolvedValue({ id: 42, platform: 'openai', type: 'apikey' })
+  })
+
+  it('keeps the default of 10 and lets the user replace it after clearing', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    const input = wrapper.get<HTMLInputElement>('[data-testid="account-concurrency-input"]')
+
+    expect(input.element.value).toBe('10')
+    await input.setValue('')
+    expect(input.element.value).toBe('')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('local')
+    await wrapper.get('form input[type="password"]').setValue('synthetic-key')
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    expect(createAccountMock).not.toHaveBeenCalled()
+
+    await input.setValue('50')
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]?.concurrency).toBe(50)
+    wrapper.unmount()
+  })
+})

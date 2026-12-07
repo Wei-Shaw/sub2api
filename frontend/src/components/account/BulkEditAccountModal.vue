@@ -796,15 +796,17 @@
             />
           </div>
           <input
+            ref="concurrencyInputEl"
             v-model.number="concurrency"
             id="bulk-edit-concurrency"
+            data-testid="account-concurrency-input"
             type="number"
             min="1"
+            :required="enableConcurrency"
             :disabled="!enableConcurrency"
             class="input"
             :class="!enableConcurrency && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-concurrency-label"
-            @input="concurrency = Math.max(1, concurrency || 1)"
           />
         </div>
         <div>
@@ -1558,6 +1560,7 @@
 
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
+import { ensureSubmittableAccountConcurrency } from '@/components/account/accountConcurrency'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
@@ -1786,6 +1789,7 @@ const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 const proxyId = ref<number | null>(null)
 const concurrency = ref(1)
+const concurrencyInputEl = ref<HTMLInputElement | null>(null)
 const loadFactor = ref<number | null>(null)
 const priority = ref(1)
 const rateMultiplier = ref(1)
@@ -2384,6 +2388,13 @@ const handleSubmit = async () => {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
       return
     }
+  }
+
+  if (
+    enableConcurrency.value &&
+    !ensureSubmittableAccountConcurrency(concurrency.value, concurrencyInputEl.value)
+  ) {
+    return
   }
 
   const built = buildUpdatePayload()
