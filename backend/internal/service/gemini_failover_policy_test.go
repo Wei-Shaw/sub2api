@@ -33,6 +33,10 @@ func TestClassifyGeminiUpstreamError(t *testing.T) {
 		{"400 thinking budget", 400, `{"error":{"code":400,"message":"Thinking budget is not supported for this model. Use thinking level instead."}}`, geminiErrorCapabilityMiss},
 		{"400 propertyNames escaped", 400, `{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"propertyNames\" at 'tools[0]': Cannot find field."}}`, geminiErrorCapabilityMiss},
 		{"400 const", 400, `{"error":{"message":"Invalid JSON payload received. Unknown name \"const\" at 'tools[0].function_declarations[1]'"}}`, geminiErrorCapabilityMiss},
+		{"400 hoyo tool_choice required", 400, `{"error":{"code":400,"message":"tool_choice required is not supported for model \"gemini-4-hydrogen-medium\" (family \"gemini\"): the upstream accepts request.toolConfig but ignores its functionCallingConfig mode (measured 2026-11-06: mode ANY returned a text answer identical to AUTO)","status":"INVALID_ARGUMENT"}}`, geminiErrorCapabilityMiss},
+		{"400 hoyo tool_choice function", 400, `{"error":{"code":400,"message":"tool_choice function \"record_dump\" is not supported for model \"gemini-4-neon-low\" (family \"gemini\"): the upstream accepts request.toolConfig but ignores its functionCallingConfig mode (measured 2026-11-06)"}}`, geminiErrorCapabilityMiss},
+		{"400 hoyo VALIDATED", 400, `{"error":{"code":400,"message":"toolConfig.functionCallingConfig.mode 'VALIDATED' is not supported (ref: req_cdb1083aec8b)","status":"INVALID_ARGUMENT"}}`, geminiErrorCapabilityMiss},
+		{"400 google bad mode enum", 400, `{"error":{"code":400,"message":"Invalid value at 'tool_config.function_calling_config.mode' (type.googleapis.com/google.cloud.aiplatform.v1.FunctionCallingConfig.Mode), \"FOO\"","status":"INVALID_ARGUMENT"}}`, geminiErrorDefault},
 		{"400 plain request error", 400, `{"error":{"code":400,"message":"Invalid value at 'generation_config.temperature'","status":"INVALID_ARGUMENT"}}`, geminiErrorDefault},
 		{"400 safety", 400, `{"error":{"message":"The prompt was rejected by the upstream safety policy"}}`, geminiErrorDefault},
 		{"503 relay no accounts", 503, `{"error":{"message":"No available Gemini accounts: no available accounts","type":"upstream_error"}}`, geminiErrorNoCapacity},
@@ -110,6 +114,20 @@ func TestGeminiForwardNative_NonPool400CapabilityMissFailsOver(t *testing.T) {
 	c, _ := newGeminiNativeTestContext(t)
 	_, err := svc.ForwardNative(context.Background(), c, geminiNonPoolAPIKeyAccount(), "gemini-4-carbon", "generateContent", false, []byte(geminiUsageTestRequest))
 	_ = requireGeminiImmediateFailover(t, c, err, http.StatusBadRequest, GeminiCapabilityMissReason)
+}
+
+func TestGeminiForwardNative_HoyoForcedToolCall400FailsOver(t *testing.T) {
+	// hoyorouter 不支持强制调工具（12-05 工单 #438），换同组别的号；号池模式开着（1142 就是）也一样。
+	for _, body := range []string{
+		`{"error":{"code":400,"message":"toolConfig.functionCallingConfig.mode 'VALIDATED' is not supported (ref: req_cdb1083aec8b)","status":"INVALID_ARGUMENT"}}`,
+		`{"error":{"code":400,"message":"tool_choice function \"record_dump\" is not supported for model \"gemini-4-neon-low\" (family \"gemini\"): the upstream accepts request.toolConfig but ignores its functionCallingConfig mode (measured 2026-11-06)"}}`,
+	} {
+		svc, stub := newGeminiSkippedWriteService(http.StatusBadRequest, body)
+		c, _ := newGeminiNativeTestContext(t)
+		_, err := svc.ForwardNative(context.Background(), c, geminiPoolModeAPIKeyAccount(), "gemini-4-neon", "generateContent", false, []byte(geminiUsageTestRequest))
+		_ = requireGeminiImmediateFailover(t, c, err, http.StatusBadRequest, GeminiCapabilityMissReason)
+		require.Equal(t, 1, stub.calls, "no same-account retry")
+	}
 }
 
 func TestGeminiForwardNative_Plain400StillPassesThrough(t *testing.T) {

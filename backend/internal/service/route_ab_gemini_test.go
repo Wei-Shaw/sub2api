@@ -260,3 +260,67 @@ func TestGatewayRouteAttemptContentBlockedNotCountedAsAccountError(t *testing.T)
 	require.False(t, blockedSample, "content block is not a first-token sample")
 	require.Empty(t, st.inflight[1169], "ticket is released")
 }
+
+func TestParseRouteRequestForcedToolCall(t *testing.T) {
+	for _, body := range []string{
+		`{"contents":[],"toolConfig":{"functionCallingConfig":{"mode":"ANY"}}}`,
+		`{"contents":[],"toolConfig":{"functionCallingConfig":{"mode":"any","allowedFunctionNames":["record_dump"]}}}`,
+		`{"contents":[],"toolConfig":{"functionCallingConfig":{"mode":"VALIDATED"}}}`,
+		`{"contents":[],"tool_config":{"function_calling_config":{"mode":"ANY"}}}`,
+		`{"contents":[],"toolConfig":{"functionCallingConfig":{"allowedFunctionNames":["record_dump"]}}}`,
+	} {
+		require.Equal(t, []string{RouteCapForcedToolCall}, ParseGeminiNativeRouteRequest([]byte(body), false).Needs, body)
+	}
+	for _, body := range []string{
+		`{"contents":[],"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}}}`,
+		`{"contents":[],"toolConfig":{"functionCallingConfig":{"mode":"NONE","allowedFunctionNames":["x"]}}}`,
+		`{"contents":[],"toolConfig":{"functionCallingConfig":{}}}`,
+		`{"contents":[],"toolConfig":{"retrievalConfig":{}}}`,
+		`{"contents":[],"tools":[{"functionDeclarations":[{"name":"f"}]}]}`,
+	} {
+		require.Empty(t, ParseGeminiNativeRouteRequest([]byte(body), false).Needs, body)
+	}
+
+	for _, body := range []string{
+		`{"model":"gemini-4-neon","tool_choice":"required"}`,
+		`{"model":"gemini-4-neon","tool_choice":{"type":"function","function":{"name":"record_dump"}}}`,
+	} {
+		require.Equal(t, []string{RouteCapForcedToolCall}, ParseChatCompletionsRouteRequest([]byte(body), true).Needs, body)
+	}
+	for _, body := range []string{
+		`{"model":"gemini-4-neon","tool_choice":"auto"}`,
+		`{"model":"gemini-4-neon","tool_choice":"none"}`,
+		`{"model":"gemini-4-neon","tool_choice":null}`,
+		`{"model":"gemini-4-neon"}`,
+	} {
+		require.Empty(t, ParseChatCompletionsRouteRequest([]byte(body), true).Needs, body)
+	}
+
+	for _, body := range []string{
+		`{"model":"gemini-4-hydrogen","tool_choice":"required"}`,
+		`{"model":"gemini-4-hydrogen","tool_choice":{"type":"function","name":"submit_story_output"}}`,
+		`{"model":"gemini-4-hydrogen","tool_choice":{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"f"}]}}`,
+	} {
+		require.Equal(t, []string{RouteCapForcedToolCall}, ParseResponsesRouteRequest([]byte(body), false).Needs, body)
+	}
+	for _, body := range []string{
+		`{"model":"gemini-4-hydrogen","tool_choice":"auto"}`,
+		`{"model":"gemini-4-hydrogen","tool_choice":{"type":"allowed_tools","mode":"auto","tools":[]}}`,
+		`{"model":"gemini-4-hydrogen","tool_choice":{"type":"web_search"}}`,
+	} {
+		require.Empty(t, ParseResponsesRouteRequest([]byte(body), false).Needs, body)
+	}
+}
+
+func TestForcedToolCallPrefersCapableAccounts(t *testing.T) {
+	hoyo := &Account{ID: 1142, Extra: map[string]any{AccountRouteMissingCapsExtraKey: []any{RouteCapForcedToolCall}}}
+	vertex := &Account{ID: 1164}
+	req := ParseGeminiNativeRouteRequest([]byte(`{"toolConfig":{"functionCallingConfig":{"mode":"VALIDATED"}}}`), false)
+	ctx := WithGeminiRouteRequest(context.Background(), req)
+	require.Equal(t, []*Account{vertex}, preferRouteFittingAccounts(ctx, []*Account{hoyo, vertex}))
+	// 组里只有 hoyo 时照旧发给它（它回 400 原文给客户），不至于无号可用。
+	require.Equal(t, []*Account{hoyo}, preferRouteFittingAccounts(ctx, []*Account{hoyo}))
+	// 不强制调工具的请求照常可以走 hoyo。
+	plainCtx := WithGeminiRouteRequest(context.Background(), ParseGeminiNativeRouteRequest([]byte(`{"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}}}`), false))
+	require.Equal(t, []*Account{hoyo, vertex}, preferRouteFittingAccounts(plainCtx, []*Account{hoyo, vertex}))
+}
