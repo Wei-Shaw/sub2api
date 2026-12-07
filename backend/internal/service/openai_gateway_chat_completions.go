@@ -1276,6 +1276,13 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	}
 	go func() {
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logSSEReaderPanic("service.openai_gateway", "OpenAI chat completions", recovered)
+				_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+			}
+		}()
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: scanner.Text()}) {
@@ -1318,6 +1325,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				return missingTerminalErr()
 			}
 			if ev.err != nil {
+				if errors.Is(ev.err, errOpenAISSEPanic) {
+					return resultWithUsage(), errOpenAISSEPanic
+				}
 				handleScanErr(ev.err)
 				if clientDisconnected || errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
 					return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", ev.err)

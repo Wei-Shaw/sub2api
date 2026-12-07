@@ -918,6 +918,16 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	queueBudget := newSSEQueueBudget(s.cfg)
 	go func() {
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logSSEReaderPanic("service.openai_gateway", "OpenAI compat buffered", recovered)
+				select {
+				case events <- scanEvent{err: errOpenAISSEPanic}:
+				case <-done:
+				}
+			}
+		}()
 		for scanner.Scan() {
 			if !queueBudget.acquire(len(scanner.Bytes()), done) {
 				return
@@ -974,6 +984,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			}
 			resetTimeout()
 			if ev.err != nil {
+				if errors.Is(ev.err, errOpenAISSEPanic) {
+					return nil, usage, acc, prior, errOpenAISSEPanic
+				}
 				if !errors.Is(ev.err, context.Canceled) && !errors.Is(ev.err, context.DeadlineExceeded) {
 					logger.L().Warn(logPrefix+": read error",
 						zap.Error(ev.err),
@@ -1391,6 +1404,13 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	}
 	go func() {
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logSSEReaderPanic("service.openai_gateway", "OpenAI Anthropic stream", recovered)
+				_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+			}
+		}()
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: scanner.Text()}) {
@@ -1434,6 +1454,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				return missingTerminalErr()
 			}
 			if ev.err != nil {
+				if errors.Is(ev.err, errOpenAISSEPanic) {
+					releaseHeld()
+					return resultWithUsage(), errOpenAISSEPanic
+				}
 				handleScanErr(ev.err)
 				releaseHeld()
 				return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", ev.err)
