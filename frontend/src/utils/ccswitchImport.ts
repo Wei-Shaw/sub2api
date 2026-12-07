@@ -4,7 +4,7 @@ import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.2-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
-export type CcSwitchClientType = 'claude' | 'gemini'
+export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
 
 export interface CcSwitchImportConfig {
   app: string
@@ -116,6 +116,9 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     // CC Switch's embedded-config import preserves provider auth and headers.
     // It deliberately leaves global [features] settings to the user.
     // Keep the provider display name aligned with the configured site branding.
+    const transport = input.clientType === 'codex-http' || input.clientType === 'codex-websocket'
+      ? `supports_websockets = ${input.clientType === 'codex-websocket'}\n`
+      : ''
     const codexConfig = `model_provider = "sub2api"
 model = ${JSON.stringify(config.model)}
 model_reasoning_effort = "medium"
@@ -125,7 +128,7 @@ web_search = "live"
 name = ${JSON.stringify(input.providerName)}
 base_url = ${JSON.stringify(config.endpoint)}
 wire_api = "responses"
-${buildCodexApiKeyAuthConfig(input.apiKey)}
+${transport}${buildCodexApiKeyAuthConfig(input.apiKey)}
 `
     const payload = JSON.stringify({ config: codexConfig })
     const bytes = new TextEncoder().encode(payload)
