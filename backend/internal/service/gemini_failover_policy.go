@@ -58,6 +58,12 @@ var geminiCapabilityMissPatterns = []string{
 	`unknown name "parallel_tool_calls"`,
 	`unknown name \"parallel_tool_calls\"`,
 	"must include at least one parts field",
+	// hoyorouter（antigravity 逆向接口）不支持强制调工具，同组 Vertex / AI Studio / 其它反代号能接：
+	// tool_choice required / 指定函数：「…the upstream accepts request.toolConfig but ignores its
+	// functionCallingConfig mode (measured 2026-11-06…」；VALIDATED：「toolConfig.functionCallingConfig.mode
+	// 'VALIDATED' is not supported (ref: req_…)」。
+	"ignores its functioncallingconfig mode",
+	"functioncallingconfig.mode 'validated' is not supported",
 }
 
 // AccountContentRejectFailoverExtraKey：accounts.extra 里为 true 的号，上游回「内容被本中转的策略拦截」

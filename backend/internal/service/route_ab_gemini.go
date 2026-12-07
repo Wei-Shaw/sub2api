@@ -13,6 +13,9 @@ package service
 //     中转、回 200 却不带 groundingMetadata 的中转）。声明可以只对某个模型生效：
 //     "google_search@gemini-3.8-flash"。没有号满足时不排除，宁可降级也不让请求无号可用。
 //     这层过滤不依赖实验开关。
+//   - 强制调工具（toolConfig.functionCallingConfig.mode=ANY/VALIDATED、tool_choice=required
+//     或指定函数）也是一项能力：hoyorouter 这类逆向接口不支持，0.2 秒回 400，同组 Vertex /
+//     AI Studio / 其它反代号能接。
 //   - 挂点：GatewayService.SelectAccountWithLoadAwareness 的粘性层记 layer=sticky，
 //     负载层按评分（B 组）或老顺序（影子 / A 组）选号；首字取第一个非 thought 的回答片段。
 
@@ -34,6 +37,9 @@ const (
 	// RouteCapGoogleSearch：带 googleSearch 工具时真的去搜，并返回 groundingMetadata。
 	// 有的中转是混池，同一个号有的模型能搜、有的不能，所以常配成 "google_search@<模型>"。
 	RouteCapGoogleSearch = "google_search"
+	// RouteCapForcedToolCall：照 functionCallingConfig.mode=ANY / VALIDATED（含 allowedFunctionNames）
+	// 强制调工具。OpenAI 协议的 tool_choice=required / 指定函数会被转成 mode=ANY，也算。
+	RouteCapForcedToolCall = "forced_tool_call"
 
 	// AccountRouteMissingCapsExtraKey：accounts.extra 里声明该号缺的能力（字符串数组或逗号分隔）。
 	// 每项是 "<能力>"（所有模型都缺）或 "<能力>@<模型>"（只有这个模型缺；模型按请求模型名
@@ -78,6 +84,9 @@ func ParseGeminiNativeRouteRequest(body []byte, stream bool) GeminiRouteRequest 
 	req := GeminiRouteRequest{Stream: stream, BodyBytes: len(body)}
 	if geminiNativeToolsUseGoogleSearch(body) {
 		req.Needs = append(req.Needs, RouteCapGoogleSearch)
+	}
+	if geminiNativeForcesToolCall(body) {
+		req.Needs = append(req.Needs, RouteCapForcedToolCall)
 	}
 	gc := gjson.GetBytes(body, "generationConfig")
 	if !gc.Exists() {
@@ -132,6 +141,9 @@ func ParseChatCompletionsRouteRequest(body []byte, stream bool) GeminiRouteReque
 			break
 		}
 	}
+	if openAIToolChoiceForcesCall(gjson.GetBytes(body, "tool_choice")) {
+		req.Needs = append(req.Needs, RouteCapForcedToolCall)
+	}
 	return req
 }
 
@@ -154,7 +166,48 @@ func ParseResponsesRouteRequest(body []byte, stream bool) GeminiRouteRequest {
 			break
 		}
 	}
+	if openAIToolChoiceForcesCall(gjson.GetBytes(body, "tool_choice")) {
+		req.Needs = append(req.Needs, RouteCapForcedToolCall)
+	}
 	return req
+}
+
+// geminiNativeForcesToolCall 判断原生请求是不是强制调工具：functionCallingConfig.mode 为 ANY /
+// VALIDATED，或者给了 allowedFunctionNames（只有 ANY / VALIDATED 下才有意义）。AUTO / NONE 不算。
+func geminiNativeForcesToolCall(body []byte) bool {
+	tc := gjson.GetBytes(body, "toolConfig")
+	if !tc.Exists() {
+		tc = gjson.GetBytes(body, "tool_config")
+	}
+	fcc := firstExisting(tc, "functionCallingConfig", "function_calling_config")
+	if !fcc.IsObject() {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(firstExisting(fcc, "mode").String())) {
+	case "ANY", "VALIDATED":
+		return true
+	case "AUTO", "NONE":
+		return false
+	}
+	return len(firstExisting(fcc, "allowedFunctionNames", "allowed_function_names").Array()) > 0
+}
+
+// openAIToolChoiceForcesCall 判断 OpenAI 协议（Chat Completions / Responses）的 tool_choice 是不是
+// 强制调函数："required"，或指定某个函数（{"type":"function",...}）。"auto" / "none" 和
+// 指定内置工具（web_search 等）不算。
+func openAIToolChoiceForcesCall(choice gjson.Result) bool {
+	switch {
+	case choice.Type == gjson.String:
+		return strings.EqualFold(strings.TrimSpace(choice.String()), "required")
+	case choice.IsObject():
+		switch strings.ToLower(strings.TrimSpace(choice.Get("type").String())) {
+		case "function":
+			return true
+		case "allowed_tools":
+			return strings.EqualFold(strings.TrimSpace(choice.Get("mode").String()), "required")
+		}
+	}
+	return false
 }
 
 // geminiNativeToolsUseGoogleSearch 判断原生请求的 tools 里有没有谷歌搜索类内置工具。
