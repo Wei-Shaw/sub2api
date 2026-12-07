@@ -1,5 +1,5 @@
 <template>
-  <div v-if="eligible" class="flex h-6 min-w-[7rem] items-center gap-1">
+  <div v-if="eligible" class="flex min-h-6 flex-wrap items-center justify-end gap-1 lg:h-6 lg:min-w-[7rem] lg:flex-nowrap lg:justify-start">
     <HelpTooltip class="-ml-1" width-class="w-max max-w-[calc(100vw-2rem)]" data-testid="upstream-billing-details">
       <template #trigger>
         <span
@@ -65,7 +65,7 @@
         </p>
       </div>
     </HelpTooltip>
-    <span v-if="hasEffectiveRate && statusLabel" :class="statusClass" class="whitespace-nowrap text-[10px] font-medium">
+    <span v-if="hasEffectiveRate && statusLabel" :class="statusClass" class="text-[10px] font-medium lg:whitespace-nowrap">
       {{ statusLabel }}
     </span>
     <button
