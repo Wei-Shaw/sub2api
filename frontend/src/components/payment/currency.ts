@@ -1,3 +1,6 @@
+import { getLocale } from '@/i18n'
+import { getDisplayLocale } from '@/utils/format'
+
 export const DEFAULT_PAYMENT_CURRENCY = 'CNY'
 
 const PAYMENT_CURRENCY_SYMBOLS: Record<string, string> = {
@@ -45,8 +48,9 @@ function paymentCurrencyFractionDigits(currency: string): number {
 export function formatPaymentAmount(amount: number, currency?: string | null, locale?: string): string {
   const normalized = normalizePaymentCurrency(currency)
   const fractionDigits = paymentCurrencyFractionDigits(normalized)
+  const displayLocale = locale ? getDisplayLocale(locale) : getLocale() === 'ru' ? 'ru-RU' : undefined
   try {
-    return new Intl.NumberFormat(locale || undefined, {
+    return new Intl.NumberFormat(displayLocale, {
       style: 'currency',
       currency: normalized,
       currencyDisplay: 'narrowSymbol',

@@ -666,6 +666,7 @@ export default {
         applyHint: 'Picking a template copies its headers and body to this monitor (snapshot). Later template edits are not auto-synced.'
       },
       template: {
+        disabledBadge: "Disabled",
         manageButton: 'Templates',
         managerTitle: 'Request template manager',
         createButton: 'New template',

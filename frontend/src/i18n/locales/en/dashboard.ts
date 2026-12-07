@@ -1,5 +1,6 @@
 export default {
   dashboard: {
+    requestTokenCount: "{count} tokens",
     title: 'Dashboard',
     welcomeMessage: "Welcome back! Here's an overview of your account.",
     balance: 'Balance',
@@ -1038,6 +1039,31 @@ export default {
 
   // Errors
   errors: {
+    api: {
+      INVALID_CREDENTIALS: "Incorrect email or password.",
+      EMAIL_EXISTS: "This email address is already registered.",
+      EMAIL_RESERVED: "This email address is reserved. Use a different address.",
+      INVALID_VERIFY_CODE: "The verification code is invalid or has expired.",
+      VERIFY_CODE_TOO_FREQUENT: "Wait a moment before requesting another code.",
+      VERIFY_CODE_MAX_ATTEMPTS: "Too many failed attempts. Request a new code.",
+      INVALID_RESET_TOKEN: "The password reset link is invalid or has expired.",
+      TOTP_INVALID_CODE: "The code from the authenticator app is incorrect.",
+      TOTP_SETUP_EXPIRED: "The setup session has expired. Start setting up two-factor authentication again.",
+      TOTP_TOO_MANY_ATTEMPTS: "Too many verification attempts. Try again later.",
+      PASSWORD_INCORRECT: "The current password is incorrect.",
+      IDENTITY_UNBIND_LAST_METHOD: "You cannot remove your only sign-in method.",
+      API_KEY_EXISTS: "This API key already exists.",
+      API_KEY_NOT_FOUND: "API key not found.",
+      API_KEY_TOO_SHORT: "An API key must be at least 16 characters long.",
+      API_KEY_INVALID_CHARS: "An API key can contain only letters, digits, underscores, and hyphens.",
+      API_KEY_CREATE_RATE_LIMITED: "Too many API keys were created in a short time. Try again later.",
+      API_KEY_COUNT_EXCEEDED: "The API key limit has been reached. Delete unused keys first.",
+      INVALID_IP_PATTERN: "Enter a valid IP address or CIDR range.",
+      REDEEM_CODE_NOT_FOUND: "Redemption code not found.",
+      REDEEM_CODE_USED: "This redemption code has already been used.",
+      REDEEM_CODE_EXPIRED: "This redemption code has expired.",
+      SERVICE_UNAVAILABLE: "The service is temporarily unavailable. Try again later."
+    },
     somethingWentWrong: 'Something went wrong',
     pageNotFound: 'Page not found',
     unauthorized: 'Unauthorized',

@@ -19,10 +19,12 @@ const messages: Record<string, string> = {
   'dates.selectDateRange': 'Select date range'
 }
 
+const localeState = ref('en')
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => messages[key] ?? key,
-    locale: ref('en')
+    locale: localeState
   })
 }))
 
@@ -92,5 +94,33 @@ describe('DateRangePicker', () => {
         preset: 'last24Hours'
       }
     ])
+  })
+
+  it('localizes the display of a custom range and emits ISO calendar dates', async () => {
+    const wrapper = mount(DateRangePicker, {
+      props: { startDate: '2020-05-08', endDate: '2020-05-09' },
+      global: { stubs: { Icon: true } }
+    })
+
+    try {
+      await wrapper.get('.date-picker-trigger').trigger('click')
+      const [start, end] = wrapper.findAll<HTMLInputElement>('input[type="date"]')
+      await start.setValue('2020-05-10')
+      await end.setValue('2020-05-12')
+      expect(wrapper.get('.date-picker-value').text()).toBe('May 10 - May 12')
+
+      localeState.value = 'ru'
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.date-picker-value').text()).toBe('10 мая – 12 мая')
+      expect([start.element.value, end.element.value]).toEqual(['2020-05-10', '2020-05-12'])
+
+      await wrapper.get('.date-picker-apply').trigger('click')
+      expect(wrapper.emitted('change')).toEqual([[{
+        startDate: '2020-05-10', endDate: '2020-05-12', preset: null
+      }]])
+    } finally {
+      localeState.value = 'en'
+      wrapper.unmount()
+    }
   })
 })

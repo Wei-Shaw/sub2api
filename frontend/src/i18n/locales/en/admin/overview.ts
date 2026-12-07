@@ -1,6 +1,8 @@
 export default {
     // Dashboard
     dashboard: {
+      actualCost: "Actual",
+      standardCost: "Standard",
       title: 'Admin Dashboard',
       description: 'System overview and real-time statistics',
       apiKeys: 'API Keys',

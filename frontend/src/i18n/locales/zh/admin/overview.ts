@@ -1,6 +1,8 @@
 export default {
     // Dashboard
     dashboard: {
+      actualCost: "实际扣费",
+      standardCost: "按基础费率",
       title: '管理控制台',
       description: '系统概览与统计数据',
       apiKeys: 'API 密钥',

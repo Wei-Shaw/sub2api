@@ -3,6 +3,7 @@ import { setActivePinia, createPinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
 import { getPublicSettings } from '@/api/auth'
 import type { PublicSettings } from '@/types'
+import { i18n, loadLocaleMessages } from '@/i18n'
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -303,6 +304,30 @@ describe('useAppStore', () => {
       expect(store.loading).toBe(false)
       expect(store.toasts).toHaveLength(1)
       expect(store.toasts[0].type).toBe('error')
+    })
+
+    it('shows one localized toast per failure and preserves explicit messages', async () => {
+      const previousLocale = i18n.global.locale.value
+      const store = useAppStore()
+      const fail = async () => {
+        throw { status: 0, code: 'ERR_NETWORK', message: 'Network error.' }
+      }
+
+      try {
+        await loadLocaleMessages('ru')
+        i18n.global.locale.value = 'ru'
+        await expect(store.withLoadingAndError(fail)).resolves.toBeNull()
+        expect(store.loading).toBe(false)
+        expect(store.toasts.map(toast => toast.message)).toEqual([i18n.global.t('errors.networkError')])
+
+        await store.withLoadingAndError(fail, 'Подпись формы')
+        expect(store.toasts.map(toast => toast.message)).toEqual([
+          i18n.global.t('errors.networkError'),
+          'Подпись формы',
+        ])
+      } finally {
+        i18n.global.locale.value = previousLocale
+      }
     })
   })
 

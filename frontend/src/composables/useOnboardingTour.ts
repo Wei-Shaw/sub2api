@@ -113,6 +113,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
     // 创建新的 driver 实例并存储到 store
     driverInstance = driver({
       showProgress: true,
+      progressText: t('onboarding.progressText', { current: '{{current}}', total: '{{total}}' }),
       steps,
       animate: true,
       allowClose: false, // 禁止点击遮罩关闭
@@ -172,6 +173,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
 
         try {
           const { title: titleEl, footer: footerEl, nextButton, previousButton } = popover
+          popover.closeButton.setAttribute('aria-label', t('common.close'))
 
           // Defensive check: ensure popover elements exist
           if (!titleEl || !footerEl) {

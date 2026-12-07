@@ -3,6 +3,9 @@
     class="flex min-h-screen items-center justify-center bg-gradient-to-br from-gray-50 to-gray-100 p-4 dark:from-dark-900 dark:to-dark-800"
   >
     <div class="w-full max-w-2xl">
+      <div class="mb-2 flex justify-end">
+        <LocaleSwitcher />
+      </div>
       <!-- Logo & Title -->
       <div class="mb-8 text-center">
         <div
@@ -505,6 +508,7 @@ import { testDatabase, testRedis, install, type InstallRequest } from '@/api/set
 import { buildGatewayUrl } from '@/api/client'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
@@ -595,7 +599,7 @@ async function testDatabaseConnection() {
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
-      err.response?.data?.detail || err.response?.data?.message || err.message || 'Connection failed'
+      err.response?.data?.detail || err.response?.data?.message || err.message || t('setup.status.connectionFailed')
   } finally {
     testingDb.value = false
   }
@@ -612,7 +616,7 @@ async function testRedisConnection() {
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
-      err.response?.data?.detail || err.response?.data?.message || err.message || 'Connection failed'
+      err.response?.data?.detail || err.response?.data?.message || err.message || t('setup.status.connectionFailed')
   } finally {
     testingRedis.value = false
   }
@@ -637,7 +641,7 @@ async function performInstall() {
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
-      err.response?.data?.detail || err.response?.data?.message || err.message || 'Installation failed'
+      err.response?.data?.detail || err.response?.data?.message || err.message || t('setup.status.installFailed')
   } finally {
     installing.value = false
   }

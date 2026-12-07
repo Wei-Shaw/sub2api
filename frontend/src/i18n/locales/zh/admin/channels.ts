@@ -666,6 +666,7 @@ export default {
         applyHint: '选中模板后，会把模板的请求头和请求体拷贝到此监控（快照）。后续模板变动不自动同步。'
       },
       template: {
+        disabledBadge: "停用",
         manageButton: '模板管理',
         managerTitle: '请求模板管理',
         createButton: '新建模板',

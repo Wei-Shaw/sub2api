@@ -5,6 +5,8 @@
  * This utility extracts the user-facing message from any error shape.
  */
 
+import { getLocale, i18n } from '@/i18n'
+
 interface ApiErrorLike {
   status?: number
   code?: number | string
@@ -17,6 +19,7 @@ interface ApiErrorLike {
       detail?: string
       message?: string
       code?: number | string
+      reason?: string
     }
   }
 }
@@ -43,6 +46,47 @@ export function extractApiErrorMetadata(err: unknown): Record<string, unknown> |
   if (!err || typeof err !== 'object') return undefined
   const e = err as ApiErrorLike
   return e.metadata
+}
+
+const existingErrorKeys: Record<string, string> = {
+  USER_NOT_ACTIVE: 'auth.errors.USER_NOT_ACTIVE',
+  EMAIL_BLOCKED: 'auth.errors.EMAIL_BLOCKED',
+  INVALID_EMAIL: 'auth.invalidEmail',
+  PASSWORD_REQUIRED: 'auth.passwordRequired',
+  PASSWORD_TOO_SHORT: 'auth.passwordMinLength',
+  REGISTRATION_DISABLED: 'auth.registrationDisabled',
+  EMAIL_VERIFY_REQUIRED: 'auth.verifyYourEmail',
+  VERIFY_CODE_REQUIRED: 'auth.codeRequired',
+  INVITATION_CODE_REQUIRED: 'auth.invitationCodeRequired',
+  INVITATION_CODE_INVALID: 'auth.invitationCodeInvalid',
+  TOKEN_EXPIRED: 'auth.reloginRequired',
+  ACCESS_TOKEN_EXPIRED: 'auth.reloginRequired',
+  TOKEN_REVOKED: 'auth.reloginRequired',
+  REFRESH_TOKEN_EXPIRED: 'auth.reloginRequired',
+}
+
+/** Localize a known error for display without changing the original error. */
+export function extractLocalizedApiErrorMessage(err: unknown): string | undefined {
+  if (getLocale() !== 'ru' || !err || typeof err !== 'object') return undefined
+
+  const error = err as ApiErrorLike
+  const reason = error.reason ?? error.response?.data?.reason
+  let key: string
+  if (typeof reason === 'string' && reason) {
+    key = Object.prototype.hasOwnProperty.call(existingErrorKeys, reason)
+      ? existingErrorKeys[reason]
+      : `errors.api.${reason}`
+  } else if (error.status === 401 && error.code === 'TOKEN_REFRESH_FAILED') {
+    key = 'auth.reloginRequired'
+  } else if (error.status === 0 && (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')) {
+    key = 'errors.timeout'
+  } else if (error.status === 0 && (error.code === 'ERR_NETWORK' || error.code === 'TOKEN_REFRESH_UNAVAILABLE')) {
+    key = 'errors.networkError'
+  } else {
+    return undefined
+  }
+
+  return i18n.global.te(key, 'ru') ? i18n.global.t(key) : undefined
 }
 
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string
@@ -132,6 +176,9 @@ export function extractApiErrorMessage(
     const code = extractApiErrorCode(err)
     if (code && i18nMap[code]) return i18nMap[code]
   }
+
+  const localized = extractLocalizedApiErrorMessage(err)
+  if (localized) return localized
 
   // Plain object from API client interceptor (most common case)
   if (typeof err === 'object' && err !== null) {

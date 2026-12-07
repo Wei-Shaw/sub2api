@@ -198,6 +198,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { extractLocalizedApiErrorMessage } from '@/utils/apiError'
 import { useRoute } from 'vue-router'
 import {
   hasExplicitWeChatOAuthCapabilities,
@@ -584,7 +585,7 @@ async function handleUnbind(provider: BindableProvider, providerLabel: string): 
     applyUpdatedUser(user)
     appStore.showSuccess(t('profile.authBindings.unbindSuccess', { providerName: providerLabel }))
   } catch (error) {
-    appStore.showError((error as { message?: string }).message || t('common.tryAgain'))
+    appStore.showError(extractLocalizedApiErrorMessage(error) || (error as { message?: string }).message || t('common.tryAgain'))
   } finally {
     unbindingProvider.value = null
   }
@@ -632,7 +633,7 @@ async function sendEmailCode(): Promise<void> {
     await sendEmailBindingCode(emailBindingForm.email)
     appStore.showSuccess(t('profile.authBindings.codeSentTo', { email: emailBindingForm.email }))
   } catch (error) {
-    appStore.showError((error as { message?: string }).message || t('auth.sendCodeFailed'))
+    appStore.showError(extractLocalizedApiErrorMessage(error) || (error as { message?: string }).message || t('auth.sendCodeFailed'))
   } finally {
     isSendingEmailCode.value = false
   }
@@ -663,7 +664,7 @@ async function bindEmail(): Promise<void> {
         : t('profile.authBindings.bindSuccess')
     )
   } catch (error) {
-    appStore.showError((error as { message?: string }).message || t('common.tryAgain'))
+    appStore.showError(extractLocalizedApiErrorMessage(error) || (error as { message?: string }).message || t('common.tryAgain'))
   } finally {
     isBindingEmail.value = false
   }

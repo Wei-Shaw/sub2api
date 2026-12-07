@@ -142,6 +142,7 @@ export default {
 
   // Onboarding Tour
   onboarding: {
+    progressText: "{current} of {total}",
     restartTour: 'Restart Onboarding Tour',
     dontShowAgain: "Don't show again",
     dontShowAgainTitle: 'Permanently close onboarding guide',

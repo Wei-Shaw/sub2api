@@ -1,5 +1,8 @@
 import { sanitizeUrl } from '@/utils/url'
 
+// Built-in fallback supplied by the public settings API.
+export const DEFAULT_SITE_SUBTITLE = 'Subscription to API Conversion Platform'
+
 export function updateFavicon(logoUrl: string): void {
   const sanitizedLogoUrl = sanitizeUrl(logoUrl, {
     allowRelative: true,

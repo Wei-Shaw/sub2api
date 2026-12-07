@@ -1,5 +1,55 @@
 export default {
     settings: {
+      emailOAuth: {
+        title: "邮箱快捷登录",
+        description: "开启 GitHub 或 Google 邮箱授权登录后，系统会读取已验证邮箱，存在则直接登录，不存在则自动注册。",
+        githubHint: "GitHub OAuth App 需要 read:user user:email 权限，回调地址填写下方后端地址。",
+        secretConfigured: "密钥已配置，留空以保留当前值。",
+        backendCallback: "后端回调地址",
+        generateAndCopy: "生成并复制",
+        frontendCallback: "前端回跳地址",
+        googleHint: "Google OAuth 客户端需要 openid email profile 范围，并在凭据里登记后端回调地址。",
+        googleGuide: "开通引导：Google Cloud Console → APIs & Services → OAuth consent screen 完成同意屏幕；Credentials → Create Credentials → OAuth client ID，类型选择 Web application，并把下面地址加入 Authorized redirect URIs。",
+        githubDefaultsHint: "通过 GitHub 已验证邮箱首次注册或首次绑定时应用。",
+        googleDefaultsHint: "通过 Google 已验证邮箱首次注册或首次绑定时应用。",
+        callbackCopied: "回调地址已写入并复制。",
+        githubGuide: "开通引导：GitHub Settings → Developer settings → {oauthApps} → New OAuth App；Homepage URL 填站点域名，Authorization callback URL 填下面的后端回调地址。"
+      },
+      dingTalkFieldDefaults: {
+        displayName: "钉钉姓名",
+        email: "钉钉企业邮箱",
+        department: "钉钉部门",
+        defaultsHint: "通过钉钉首次注册或首次绑定时应用。"
+      },
+      loginAgreement: {
+        title: "登录条款确认",
+        description: "控制登录页是否要求用户先阅读并同意服务条款、隐私政策或其他 Markdown 文档。",
+        enabled: "已启用",
+        disabled: "未启用",
+        displayMode: "展示形式",
+        modal: "弹窗",
+        checkbox: "复选框",
+        checkboxHint: "复选框会显示在登录按钮下方，未勾选前所有登录入口禁用。",
+        modalHint: "弹窗会在登录页打开，用户拒绝后所有登录入口保持禁用。",
+        updatedDate: "条款更新日期",
+        updatedDateHint: "日期或文档内容变化后，用户需要重新同意。",
+        documents: "协议文档",
+        documentsHint: "文档名称可自定义，内容按 Markdown 保存。可参考：服务条款、使用政策、支持的国家和地区、服务特定条款。",
+        addDocument: "添加文档",
+        untitledDocument: "未命名文档",
+        documentTitle: "文档名称",
+        documentTitlePlaceholder: "例如：服务条款",
+        routeSlug: "路由标识",
+        markdownContent: "Markdown 内容",
+        markdownPlaceholder: "在这里填写正式 Markdown 内容。",
+        termsOfService: "服务条款",
+        usagePolicy: "使用政策",
+        supportedRegions: "支持的国家和地区",
+        serviceTerms: "服务特定条款",
+        documentRequired: "启用登录条款确认时，至少需要保留一份文档。",
+        titleRequired: "登录条款文档名称不能为空。",
+        duplicateRoute: "登录条款文档路由不能重复：/legal/{id}"
+      },
       title: '系统设置',
       description: '管理注册、邮箱验证、默认值和 SMTP 设置',
       tabs: {
@@ -1022,6 +1072,93 @@ export default {
         enterRecipientHint: '请输入收件人邮箱地址'
       },
       emailTemplates: {
+        optional: "可退订通知",
+        transactional: "事务邮件",
+        category: {
+          notification: "通知",
+          auth: "认证安全",
+          subscription: "订阅",
+          billing: "计费",
+          admin: "管理告警",
+          risk_control: "风控",
+          ops: "运维"
+        },
+        events: {
+          auth: {
+            verify_code: {
+              label: "邮箱验证码",
+              timing: "注册、绑定邮箱、OAuth 补全邮箱或 TOTP 邮箱校验时发送。",
+              categoryLabel: "认证安全"
+            },
+            password_reset: {
+              label: "密码重置",
+              timing: "用户请求密码重置链接时发送。",
+              categoryLabel: "认证安全"
+            }
+          },
+          notification_email: {
+            verify_code: {
+              label: "通知邮箱验证码",
+              timing: "用户添加并验证额外通知邮箱时发送。",
+              categoryLabel: "认证安全"
+            }
+          },
+          subscription: {
+            purchase_success: {
+              label: "订阅开通成功",
+              timing: "订阅订单完成支付并成功开通或续期后发送。",
+              categoryLabel: "订阅"
+            },
+            expiry_reminder: {
+              label: "订阅到期提醒",
+              timing: "后台任务在订阅仍有效且距离到期剩余 7 天、3 天、1 天时各发送一次，可通过邮件设置中的开关关闭。",
+              categoryLabel: "订阅"
+            }
+          },
+          balance: {
+            low: {
+              label: "余额不足提醒",
+              timing: "用户余额低于全局或个人配置的提醒阈值时发送。",
+              categoryLabel: "计费"
+            },
+            recharge_success: {
+              label: "余额充值成功",
+              timing: "余额充值订单支付完成并入账后发送。",
+              categoryLabel: "计费"
+            }
+          },
+          account: {
+            quota_alert: {
+              label: "账号限额告警",
+              timing: "上游账号的用量达到配置的额度告警阈值时发送给管理员通知邮箱。",
+              categoryLabel: "管理告警"
+            }
+          },
+          content_moderation: {
+            violation_notice: {
+              label: "内容审计违规提醒",
+              timing: "用户请求命中内容审计或风控规则、但尚未被禁用时发送。",
+              categoryLabel: "风控"
+            },
+            account_disabled: {
+              label: "内容审计禁用账号",
+              timing: "内容审计违规次数达到封禁阈值并自动禁用用户账号时发送。",
+              categoryLabel: "风控"
+            }
+          },
+          ops: {
+            alert: {
+              label: "运维告警",
+              timing: "运维监控规则触发告警并满足邮件通知配置时发送给运维收件人。",
+              categoryLabel: "运维"
+            },
+            scheduled_report: {
+              label: "运维定时报表",
+              timing: "运维日报、周报、错误摘要或账号健康报表到达配置的发送时间时发送；日报和周报的完整指标均可在模板中编辑。",
+              categoryLabel: "运维"
+            }
+          }
+        },
         title: '邮件模板',
         description: '按事件和语言自定义通知邮件主题与 HTML 内容。',
         event: '事件',
@@ -1232,6 +1369,24 @@ export default {
         }
       },
       wechatConnect: {
+        openLabel: "PC 应用",
+        openDescription: "桌面浏览器通过微信开放平台扫码登录。可与公众号或移动应用同时存在。",
+        openAppId: "PC AppID",
+        openAppIdPlaceholder: "微信开放平台 PC 应用 AppID",
+        openAppSecret: "PC AppSecret",
+        openAppSecretPlaceholder: "微信开放平台 PC 应用 AppSecret",
+        mpLabel: "公众号",
+        mpDescription: "仅在微信内浏览器可用；非微信环境下会显示不可用。",
+        mpAppId: "公众号 AppID",
+        mpAppSecret: "公众号 AppSecret",
+        mobileLabel: "移动应用",
+        mobileDescription: "原生移动端通过微信 SDK 唤起授权，网页端不会直接发起该流程。",
+        mobileAppId: "移动应用 AppID",
+        mobileAppSecret: "移动应用 AppSecret",
+        unionIdHint: "如果同时启用 PC 应用和公众号/移动应用，这些应用需要挂在同一个微信开放平台主体下，否则 UnionID 无法稳定归并账号。",
+        browserRedirect: "浏览器回调地址",
+        browserRedirectHint: "用于 PC 应用和公众号的网页回调。移动应用走原生 SDK 时不直接使用这个浏览器回调。",
+        conflictingModes: "公众号和移动应用不能同时启用。",
         title: '微信登录',
         description: '用于微信开放平台或公众号/小程序的第三方登录配置。',
         enabledLabel: '启用微信登录',

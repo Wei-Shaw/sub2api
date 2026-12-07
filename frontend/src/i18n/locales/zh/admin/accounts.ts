@@ -1,5 +1,6 @@
 export default {
     accounts: {
+      passthroughPreset: "{model}透传",
       title: '账号管理',
       description: '管理 AI 平台账号和 Cookie',
       createAccount: '添加账号',

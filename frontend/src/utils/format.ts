@@ -5,6 +5,10 @@
 
 import { i18n, getLocale } from '@/i18n'
 
+export function getDisplayLocale(locale: string = getLocale()): string {
+  return locale === 'ru' ? 'ru-RU' : locale
+}
+
 /**
  * 格式化相对时间
  * @param date 日期字符串或 Date 对象
@@ -39,7 +43,7 @@ export function formatRelativeTime(date: string | Date | null | undefined): stri
 export function formatNumber(num: number | null | undefined): string {
   if (num === null || num === undefined) return '0'
 
-  const locale = getLocale()
+  const locale = getDisplayLocale()
   const absNum = Math.abs(num)
 
   // Use Intl.NumberFormat for compact notation if supported and needed
@@ -58,20 +62,24 @@ export function formatNumber(num: number | null | undefined): string {
  * @param currency 货币代码，默认 USD
  * @returns 格式化后的字符串，如 "$1.25"
  */
-export function formatCurrency(amount: number | null | undefined, currency: string = 'USD'): string {
-  if (amount === null || amount === undefined) return '$0.00'
-
-  const locale = getLocale()
+export function formatCurrency(
+  amount: number | null | undefined,
+  currency: string = 'USD',
+  options?: { fractionDigits?: number; locale?: string }
+): string {
+  const locale = getDisplayLocale(options?.locale)
+  if (amount == null && locale !== 'ru-RU') return '$0.00'
+  const value = amount ?? 0
 
   // For very small amounts, show more decimals
-  const fractionDigits = amount > 0 && amount < 0.01 ? 6 : 2
+  const fractionDigits = options?.fractionDigits ?? (value > 0 && value < 0.01 ? 6 : 2)
 
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency: currency,
     minimumFractionDigits: fractionDigits,
     maximumFractionDigits: fractionDigits
-  }).format(amount)
+  }).format(value)
 }
 
 /**
@@ -81,15 +89,18 @@ export function formatCurrency(amount: number | null | undefined, currency: stri
  * @returns 格式化后的字符串，如 "1.5 MB"
  */
 export function formatBytes(bytes: number, decimals: number = 2): string {
-  if (bytes === 0) return '0 Bytes'
-
+  const isRussian = getLocale() === 'ru'
+  if (bytes === 0) return isRussian ? '0 Б' : '0 Bytes'
   const k = 1024
   const dm = decimals < 0 ? 0 : decimals
-  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
+  const sizes = isRussian
+    ? ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ', 'ЭБ', 'ЗБ', 'ЙБ']
+    : ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
 
   const i = Math.max(0, Math.floor(Math.log(bytes) / Math.log(k)))
 
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
+  const size = parseFloat((bytes / Math.pow(k, i)).toFixed(dm))
+  return `${isRussian ? String(size).replace('.', ',') : size} ${sizes[i]}`
 }
 
 /**
@@ -117,7 +128,7 @@ export function formatDate(
   const d = new Date(date)
   if (isNaN(d.getTime())) return ''
 
-  const locale = localeOverride ?? getLocale()
+  const locale = getDisplayLocale(localeOverride)
   return new Intl.DateTimeFormat(locale, options).format(d)
 }
 
@@ -339,8 +350,8 @@ export function formatTime(date: string | Date | null | undefined): string {
  * @param num 数字
  * @returns 格式化后的字符串，如 "12,345"
  */
-export function formatNumberLocaleString(num: number): string {
-  return num.toLocaleString()
+export function formatNumberLocaleString(num: number, locale: string = getLocale()): string {
+  return num.toLocaleString(getDisplayLocale(locale) === 'ru-RU' ? 'ru-RU' : undefined)
 }
 
 /**
@@ -350,7 +361,11 @@ export function formatNumberLocaleString(num: number): string {
  * @returns 格式化后的字符串，如 "1.2345"
  */
 export function formatCostFixed(amount: number, fractionDigits: number = 4): string {
-  return amount.toFixed(fractionDigits)
+  if (getLocale() !== 'ru') return amount.toFixed(fractionDigits)
+  return amount.toLocaleString('ru-RU', {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits
+  })
 }
 
 /**
@@ -359,9 +374,8 @@ export function formatCostFixed(amount: number, fractionDigits: number = 4): str
  * @returns 格式化后的字符串，如 "950", "1.2K", "3.5M"
  */
 export function formatTokensK(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`
-  return tokens.toString()
+  if (tokens >= 1000) return formatCompactNumber(tokens, { allowBillions: false })
+  return getLocale() === 'ru' ? tokens.toLocaleString('ru-RU') : tokens.toString()
 }
 
 /**
@@ -371,17 +385,36 @@ export function formatTokensK(tokens: number): string {
  */
 export function formatCompactNumber(
   num: number | null | undefined,
-  options?: { allowBillions?: boolean }
+  options?: { allowBillions?: boolean; fractionDigits?: number; locale?: string }
 ): string {
   if (num === null || num === undefined) return '0'
 
   const abs = Math.abs(num)
   const allowBillions = options?.allowBillions !== false
 
-  if (allowBillions && abs >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(1)}B`
-  if (abs >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`
-  if (abs >= 1_000) return `${(num / 1_000).toFixed(1)}K`
-  return num.toString()
+  const isRussian = getDisplayLocale(options?.locale) === 'ru-RU'
+  const fractionDigits = options?.fractionDigits ?? 1
+  let divisor: number
+  let unit: string
+  if (allowBillions && abs >= 1_000_000_000) {
+    divisor = 1_000_000_000
+    unit = isRussian ? '\u00a0млрд' : 'B'
+  } else if (abs >= 1_000_000) {
+    divisor = 1_000_000
+    unit = isRussian ? '\u00a0млн' : 'M'
+  } else if (abs >= 1_000) {
+    divisor = 1_000
+    unit = isRussian ? '\u00a0тыс.' : 'K'
+  } else {
+    return isRussian ? num.toLocaleString('ru-RU') : num.toString()
+  }
+
+  const scaled = num / divisor
+  const value = isRussian ? scaled.toLocaleString('ru-RU', {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits
+  }) : scaled.toFixed(fractionDigits)
+  return value + unit
 }
 
 /**

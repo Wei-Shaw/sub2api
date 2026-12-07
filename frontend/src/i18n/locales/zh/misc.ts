@@ -139,6 +139,7 @@ export default {
 
   // Onboarding Tour
   onboarding: {
+    progressText: "第 {current} 步，共 {total} 步",
     restartTour: '重新查看新手引导',
     dontShowAgain: '不再提示',
     dontShowAgainTitle: '永久关闭新手引导',

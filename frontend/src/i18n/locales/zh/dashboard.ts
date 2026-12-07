@@ -1,5 +1,6 @@
 export default {
   dashboard: {
+    requestTokenCount: "{count} 个 Token",
     title: '仪表盘',
     welcomeMessage: '欢迎回来！这是您账户的概览。',
     balance: '余额',
@@ -1042,6 +1043,31 @@ export default {
 
   // Errors
   errors: {
+    api: {
+      INVALID_CREDENTIALS: "邮箱地址或密码不正确。",
+      EMAIL_EXISTS: "此邮箱地址已注册。",
+      EMAIL_RESERVED: "此邮箱地址已保留。请使用其他地址。",
+      INVALID_VERIFY_CODE: "验证码无效或已过期。",
+      VERIFY_CODE_TOO_FREQUENT: "请稍后再申请新的验证码。",
+      VERIFY_CODE_MAX_ATTEMPTS: "失败次数过多。请申请新的验证码。",
+      INVALID_RESET_TOKEN: "密码重置链接无效或已过期。",
+      TOTP_INVALID_CODE: "身份验证器应用中的验证码不正确。",
+      TOTP_SETUP_EXPIRED: "设置会话已过期。请重新设置双重验证。",
+      TOTP_TOO_MANY_ATTEMPTS: "验证次数过多。请稍后重试。",
+      PASSWORD_INCORRECT: "当前密码不正确。",
+      IDENTITY_UNBIND_LAST_METHOD: "不能解除绑定唯一的登录方式。",
+      API_KEY_EXISTS: "此 API 密钥已存在。",
+      API_KEY_NOT_FOUND: "未找到 API 密钥。",
+      API_KEY_TOO_SHORT: "API 密钥至少需要 16 个字符。",
+      API_KEY_INVALID_CHARS: "API 密钥只能包含字母、数字、下划线和连字符。",
+      API_KEY_CREATE_RATE_LIMITED: "短时间内创建的 API 密钥过多。请稍后重试。",
+      API_KEY_COUNT_EXCEEDED: "API 密钥数量已达上限。请先删除不用的密钥。",
+      INVALID_IP_PATTERN: "请输入有效的 IP 地址或 CIDR 网段。",
+      REDEEM_CODE_NOT_FOUND: "未找到兑换码。",
+      REDEEM_CODE_USED: "此兑换码已使用。",
+      REDEEM_CODE_EXPIRED: "此兑换码已过期。",
+      SERVICE_UNAVAILABLE: "服务暂时不可用。请稍后重试。"
+    },
     somethingWentWrong: '出错了',
     pageNotFound: '页面未找到',
     unauthorized: '未授权',

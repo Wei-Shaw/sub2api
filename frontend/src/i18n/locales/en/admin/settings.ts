@@ -1,5 +1,55 @@
 export default {
     settings: {
+      emailOAuth: {
+        title: "Email OAuth Sign-in",
+        description: "After GitHub or Google email OAuth is enabled, the system reads a verified email, signs in matching users, and auto-registers missing users.",
+        githubHint: "GitHub OAuth App needs read:user user:email scopes. Use the backend callback URL below.",
+        secretConfigured: "Secret configured. Leave empty to keep the current value.",
+        backendCallback: "Backend Callback URL",
+        generateAndCopy: "Generate and copy",
+        frontendCallback: "Frontend Callback URL",
+        googleHint: "Google OAuth client needs openid email profile scopes and the backend callback URL registered in credentials.",
+        googleGuide: "Setup guide: Google Cloud Console → APIs & Services → OAuth consent screen, then Credentials → Create Credentials → OAuth client ID, choose Web application, and add the URL below to Authorized redirect URIs.",
+        githubDefaultsHint: "Applied on first signup or first bind through a verified GitHub email.",
+        googleDefaultsHint: "Applied on first signup or first bind through a verified Google email.",
+        callbackCopied: "Callback URL set and copied.",
+        githubGuide: "Setup guide: GitHub Settings → Developer settings → {oauthApps} → New OAuth App. Use your site origin as Homepage URL and the backend callback URL below as Authorization callback URL."
+      },
+      dingTalkFieldDefaults: {
+        displayName: "DingTalk Name",
+        email: "DingTalk Corporate Email",
+        department: "DingTalk Department",
+        defaultsHint: "Applied on first signup or first bind through DingTalk."
+      },
+      loginAgreement: {
+        title: "Login agreement",
+        description: "Control whether the login page requires users to accept Markdown policy documents first.",
+        enabled: "Enabled",
+        disabled: "Disabled",
+        displayMode: "Display mode",
+        modal: "Modal",
+        checkbox: "Checkbox",
+        checkboxHint: "The checkbox appears below the login button and gates all login actions.",
+        modalHint: "The modal opens on the login page and gates all login actions until accepted.",
+        updatedDate: "Updated date",
+        updatedDateHint: "Changing the date or content requires fresh consent.",
+        documents: "Agreement documents",
+        documentsHint: "Document titles are customizable and content is saved as Markdown.",
+        addDocument: "Add document",
+        untitledDocument: "Untitled document",
+        documentTitle: "Document title",
+        documentTitlePlaceholder: "Example: Terms of Service",
+        routeSlug: "Route slug",
+        markdownContent: "Markdown content",
+        markdownPlaceholder: "Write the final Markdown content here.",
+        termsOfService: "Terms of Service",
+        usagePolicy: "Usage Policy",
+        supportedRegions: "Supported Countries and Regions",
+        serviceTerms: "Service-Specific Terms",
+        documentRequired: "At least one document is required when login agreement is enabled.",
+        titleRequired: "Login agreement document title cannot be empty.",
+        duplicateRoute: "Login agreement document routes cannot be duplicated: /legal/{id}"
+      },
       title: 'System Settings',
       description: 'Manage registration, email verification, default values, and SMTP settings',
       tabs: {
@@ -1027,6 +1077,93 @@ export default {
         enterRecipientHint: 'Please enter a recipient email address'
       },
       emailTemplates: {
+        optional: "Optional",
+        transactional: "Transactional",
+        category: {
+          notification: "Notification",
+          auth: "Auth",
+          subscription: "Subscription",
+          billing: "Billing",
+          admin: "Admin",
+          risk_control: "Risk Control",
+          ops: "Ops"
+        },
+        events: {
+          auth: {
+            verify_code: {
+              label: "Email Verification Code",
+              timing: "Sent for registration, email binding, OAuth pending email completion, or TOTP email verification.",
+              categoryLabel: "Auth"
+            },
+            password_reset: {
+              label: "Password Reset",
+              timing: "Sent when a user requests a password reset link.",
+              categoryLabel: "Auth"
+            }
+          },
+          notification_email: {
+            verify_code: {
+              label: "Notification Email Verification",
+              timing: "Sent when a user adds and verifies an extra notification email address.",
+              categoryLabel: "Auth"
+            }
+          },
+          subscription: {
+            purchase_success: {
+              label: "Subscription Activated",
+              timing: "Sent after a subscription order is paid and the subscription is activated or extended.",
+              categoryLabel: "Subscription"
+            },
+            expiry_reminder: {
+              label: "Subscription Expiry Reminder",
+              timing: "Sent by the background job when an active subscription has 7, 3, or 1 day remaining. It can be disabled in Email settings.",
+              categoryLabel: "Subscription"
+            }
+          },
+          balance: {
+            low: {
+              label: "Low Balance Alert",
+              timing: "Sent when a user's balance drops below the global or personal reminder threshold.",
+              categoryLabel: "Billing"
+            },
+            recharge_success: {
+              label: "Balance Recharge Success",
+              timing: "Sent after a balance recharge order is paid and credited.",
+              categoryLabel: "Billing"
+            }
+          },
+          account: {
+            quota_alert: {
+              label: "Account Quota Alert",
+              timing: "Sent to admin notification emails when an upstream account reaches the configured quota alert threshold.",
+              categoryLabel: "Admin"
+            }
+          },
+          content_moderation: {
+            violation_notice: {
+              label: "Risk Control Violation Notice",
+              timing: "Sent when a user request triggers content moderation or risk-control rules but the account is not disabled yet.",
+              categoryLabel: "Risk Control"
+            },
+            account_disabled: {
+              label: "Risk Control Account Disabled",
+              timing: "Sent when content moderation reaches the ban threshold and automatically disables the user account.",
+              categoryLabel: "Risk Control"
+            }
+          },
+          ops: {
+            alert: {
+              label: "Ops Alert",
+              timing: "Sent to ops recipients when an ops monitoring rule fires and email notification settings allow it.",
+              categoryLabel: "Ops"
+            },
+            scheduled_report: {
+              label: "Ops Scheduled Report",
+              timing: "Sent when a configured daily, weekly, error digest, or account health report reaches its scheduled send time. Every daily and weekly summary metric is editable in this template.",
+              categoryLabel: "Ops"
+            }
+          }
+        },
         title: 'Email Templates',
         description: 'Customize notification email subjects and HTML content for each event and locale.',
         event: 'Event',
@@ -1238,6 +1375,24 @@ export default {
         }
       },
       wechatConnect: {
+        openLabel: "PC App",
+        openDescription: "Desktop browsers sign in through WeChat Open Platform QR login. This can coexist with Official Account or Mobile App.",
+        openAppId: "PC App ID",
+        openAppIdPlaceholder: "WeChat Open Platform PC App ID",
+        openAppSecret: "PC App Secret",
+        openAppSecretPlaceholder: "WeChat Open Platform PC App Secret",
+        mpLabel: "Official Account",
+        mpDescription: "Only available inside the WeChat browser. It is shown as unavailable outside WeChat.",
+        mpAppId: "Official Account App ID",
+        mpAppSecret: "Official Account App Secret",
+        mobileLabel: "Mobile App",
+        mobileDescription: "Native mobile clients start authorization through the WeChat SDK. The web UI does not launch this flow directly.",
+        mobileAppId: "Mobile App ID",
+        mobileAppSecret: "Mobile App Secret",
+        unionIdHint: "When PC App is enabled together with Official Account or Mobile App, they should belong to the same WeChat Open Platform account so UnionID can merge identities reliably.",
+        browserRedirect: "Browser Redirect URL",
+        browserRedirectHint: "Used by PC App and Official Account browser callbacks. Native mobile SDK flows do not start from this browser callback directly.",
+        conflictingModes: "Official Account and Mobile App cannot be enabled at the same time.",
         title: 'WeChat Connect',
         description: 'Third-party login configuration for WeChat Open Platform or Official Account / Mini Program.',
         enabledLabel: 'Enable WeChat Connect',

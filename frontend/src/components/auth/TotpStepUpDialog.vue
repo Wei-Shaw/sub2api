@@ -69,6 +69,7 @@
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { extractLocalizedApiErrorMessage } from '@/utils/apiError'
 import { useAppStore } from '@/stores'
 import { totpAPI } from '@/api'
 import type { StepUpController } from '@/composables/useStepUp'
@@ -115,7 +116,7 @@ async function submit(otp: string) {
     props.controller.onVerified()
   } catch (err: any) {
     verifying.value = false
-    appStore.showError(err?.message || t('stepUp.verifyFailed'))
+    appStore.showError(extractLocalizedApiErrorMessage(err) || err?.message || t('stepUp.verifyFailed'))
     resetInputs()
     nextTick(() => inputRefs.value[0]?.focus())
   }

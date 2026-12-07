@@ -363,6 +363,7 @@ export default {
       completeRegistrationFailed: '注册失败，请检查邀请码后重试。'
     },
     oauthFlow: {
+      wechatNativeAppOnly: "当前仅配置微信移动应用登录，需要在原生 App 中通过微信 SDK 发起授权。",
       profileDetailsTitle: '使用 {providerName} 资料',
       profileDetailsDescription: '选择是否将 {providerName} 的昵称或头像应用到当前账户。',
       useDisplayName: '使用昵称',
