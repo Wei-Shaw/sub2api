@@ -217,7 +217,10 @@ func TestAntigravityMessagesForward_GeminiReplaysCapturedHistory(t *testing.T) {
 	require.Equal(t, geminiDummyThoughtSignature, call(3, 1).Get("thoughtSignature").String())
 	require.Equal(t, geminiDummyThoughtSignature, call(3, 2).Get("thoughtSignature").String())
 	require.Contains(t, call(4, 0).Get("functionResponse.response.content").String(), "PROBE_FILE_B")
-	require.Equal(t, "application/pdf", call(4, 1).Get("functionResponse.parts.0.inlineData.mimeType").String())
+	pdfTurn := contents[4].Get("parts").Array()
+	require.Len(t, pdfTurn, 3)
+	require.False(t, pdfTurn[1].Get("functionResponse.parts").Exists(), "application/pdf is not placed inside functionResponse.parts")
+	require.Equal(t, "application/pdf", pdfTurn[2].Get("inlineData.mimeType").String(), "the PDF travels as a sibling inlineData part")
 
 	require.Equal(t, "/tmp/sub2api-gemini-eval/work/probe.png", call(5, 0).Get("functionCall.args.file_path").String())
 	require.Equal(t, "/tmp/sub2api-gemini-eval/work/missing.txt", call(5, 1).Get("functionCall.args.file_path").String())
