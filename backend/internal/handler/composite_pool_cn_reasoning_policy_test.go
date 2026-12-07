@@ -500,3 +500,61 @@ func TestCompositePoolCNSameAccountRetryKeepsCanonicalPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestCompositePoolResponsesCNFailoverToNativeGeminiKeepsPolicyLocal(t *testing.T) {
+	cnAccount := cnPoolPolicyAccount(service.PlatformKimi, service.APIProtocolChatCompletions)
+	geminiAccount := poolKimiAccount(45002, 41011, 5)
+	geminiAccount.Platform = service.PlatformGemini
+	geminiAccount.Credentials = map[string]any{
+		"api_key":       "google-key",
+		"base_url":      "https://generativelanguage.googleapis.com",
+		"model_mapping": map[string]any{"my-model": "gemini-4-hydrogen"},
+	}
+	h := newCompositePoolMessagesHarness(t, []*service.Account{cnAccount, geminiAccount})
+	h.group.MaxReasoningEffort, h.group.MaxReasoningEffortOverLimit = "high", "deny"
+	h.group.ReasoningEffortMappings = []service.ReasoningEffortMapping{
+		{From: "low", To: "high", MatchType: "exact", Model: "my-model"},
+		{From: "high", To: "deny"},
+	}
+	h.openAIUpstream.respond = func(call compositePoolUpstreamCall, _ int) *http.Response {
+		require.Equal(t, cnAccount.ID, call.AccountID)
+		require.Equal(t, "high", cnPoolOutboundEffort(call.Body), string(call.Body))
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"retry elsewhere"}}`)),
+		}
+	}
+	geminiUpstream := &geminiResponsesHandlerUpstreamStub{
+		respond: func(_ int, req *http.Request, _ []byte) *http.Response {
+			probe := []byte(`{"model":"my-model","reasoning_effort":"max"}`)
+			unchanged, changed, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(req.Context(), probe)
+			require.NoError(t, err)
+			require.False(t, changed)
+			require.Equal(t, probe, unchanged)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[{"text":"Gemini fallback"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":5}}`)),
+			}
+		},
+	}
+	h.handler.geminiCompatService = service.NewGeminiMessagesCompatService(nil, nil, nil, nil, nil, nil, geminiUpstream, nil, h.handler.cfg)
+	c, rec := h.newRequest(t, "/v1/responses", cnPoolPolicyBody("responses", "low", ""), service.PlatformKimi, service.PlatformGemini)
+	h.handler.Responses(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "Gemini fallback", gjson.GetBytes(rec.Body.Bytes(), "output.0.content.0.text").String())
+	require.Len(t, h.openAIUpstream.snapshot(), 1)
+	require.Empty(t, h.gwUpstream.snapshot())
+	require.Len(t, geminiUpstream.urls, 1)
+	require.Contains(t, geminiUpstream.urls[0], "/v1beta/models/gemini-4-hydrogen:generateContent")
+	require.Equal(t, "low", gjson.GetBytes(geminiUpstream.bodies[0], "generationConfig.thinkingConfig.thinkingLevel").String())
+	_, resolved := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+	require.False(t, resolved)
+	logs := h.usageRepo.snapshot()
+	require.Len(t, logs, 1)
+	require.Equal(t, geminiAccount.ID, logs[0].AccountID)
+	require.Equal(t, "my-model", logs[0].Model)
+	require.NotNil(t, logs[0].RequestedReasoningEffort)
+	require.Equal(t, "low", *logs[0].RequestedReasoningEffort)
+}
