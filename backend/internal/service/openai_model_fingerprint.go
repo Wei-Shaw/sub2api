@@ -53,12 +53,12 @@ const (
 	openAIModelFingerprintStartupDelay        = 30 * time.Second
 	openAIModelFingerprintScheduledBatchLimit = 6
 	openAIModelFingerprintLeaderLockKey       = "openai:model:fingerprint:leader"
-	openAIModelFingerprintLeaderLockTTL   = 3 * time.Minute
-	openAIModelFingerprintRequestTimeout  = 20 * time.Second
-	openAIModelFingerprintMaxBodyBytes    = 256 * 1024
-	openAIModelFingerprintProbeWorkers    = 3
-	openAIModelFingerprintBatchWorkers    = 3
-	openAIModelFingerprintMinPriorSamples = 3
+	openAIModelFingerprintLeaderLockTTL       = 3 * time.Minute
+	openAIModelFingerprintRequestTimeout      = 20 * time.Second
+	openAIModelFingerprintMaxBodyBytes        = 256 * 1024
+	openAIModelFingerprintProbeWorkers        = 3
+	openAIModelFingerprintBatchWorkers        = 3
+	openAIModelFingerprintMinPriorSamples     = 3
 )
 
 var (
@@ -115,12 +115,12 @@ type OpenAIModelFingerprintSnapshot struct {
 
 // OpenAIModelFingerprintResult wraps the snapshot with live isolation state.
 type OpenAIModelFingerprintResult struct {
-	AccountID                  int64                           `json:"account_id"`
-	Snapshot                   *OpenAIModelFingerprintSnapshot `json:"snapshot,omitempty"`
-	IsolationActive            bool                            `json:"isolation_active"`
-	IsolatedAboveModel         string                          `json:"isolated_above_model,omitempty"`
-	IsolationRemainingSeconds  int64                           `json:"isolation_remaining_seconds,omitempty"`
-	Error                      string                          `json:"error,omitempty"`
+	AccountID                 int64                           `json:"account_id"`
+	Snapshot                  *OpenAIModelFingerprintSnapshot `json:"snapshot,omitempty"`
+	IsolationActive           bool                            `json:"isolation_active"`
+	IsolatedAboveModel        string                          `json:"isolated_above_model,omitempty"`
+	IsolationRemainingSeconds int64                           `json:"isolation_remaining_seconds,omitempty"`
+	Error                     string                          `json:"error,omitempty"`
 }
 
 // openAIModelDowngradeTierRank maps canonical OpenAI/Codex models to a monotonic
@@ -944,7 +944,11 @@ func (s *OpenAIModelFingerprintService) ProbeAccount(
 	if err != nil {
 		return nil, err
 	}
-	return val.(*OpenAIModelFingerprintResult), nil
+	result, ok := val.(*OpenAIModelFingerprintResult)
+	if !ok {
+		return nil, ErrOpenAIModelFingerprintUnavailable
+	}
+	return result, nil
 }
 
 // ProbeAccounts runs bounded concurrent fingerprint probes on up to 20 accounts.
