@@ -103,8 +103,84 @@ func TestParseKimiUsageTiers_LimitZero(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"limits":[{"detail":{"limit":0,"remaining":0,"resetTime":"2026-08-14T15:00:00Z"}}]}`)
 	tiers := parseKimiUsageTiers(body)
+	// limit=0 无法计算利用率：不能产出「已用 0%」的伪窗口（那会把额度耗尽
+	// 显示成完全没用），该条目应被跳过。
+	require.Len(t, tiers, 0)
+}
+
+// TestParseKimiUsageTiers_MonthlyPlan 新套餐形态（5h + 月度限额）：不再有顶层
+// usage，改由 usages.limit_5h / limit_month_total / limit_month_code 以
+// used_ratio（0-1）+ reset_time 上报。monthly 取两条月度键的较大用量 + 较早重置。
+func TestParseKimiUsageTiers_MonthlyPlan(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{
+		"limits": [{
+			"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+			"detail": {"limit": "100", "used": "10", "remaining": "90", "resetTime": "2026-11-13T16:10:29.523075Z"}
+		}],
+		"usages": {
+			"limit_5h": {"used_ratio": 0.0982, "reset_time": "2026-11-13T16:10:28Z"},
+			"limit_month_total": {"used_ratio": 0.6564, "reset_time": "2026-11-26T00:00:00Z"},
+			"limit_month_code": {"used_ratio": 0.6252, "reset_time": "2026-11-26T00:00:00Z"}
+		}
+	}`)
+	tiers := parseKimiUsageTiers(body)
+	require.Len(t, tiers, 2, "新套餐应为 5h + monthly，且不得产出已废弃的 weekly")
+
+	require.Equal(t, "5h", tiers[0].Window)
+	require.InDelta(t, 10.0, tiers[0].UsedPercent, 1e-9, "5h 用 limits[].detail 的绝对计数")
+	require.Equal(t, "2026-11-13T16:10:29Z", tiers[0].ResetAt)
+
+	require.Equal(t, "monthly", tiers[1].Window)
+	require.InDelta(t, 65.64, tiers[1].UsedPercent, 1e-9, "used_ratio 0-1 换算为百分比")
+	require.Equal(t, "2026-11-26T00:00:00Z", tiers[1].ResetAt)
+}
+
+// TestParseKimiUsageTiers_MonthlyPicksMaxUsage total/code 任一耗尽都会限流：
+// monthly 取较大用量；重置时间取较早者（先恢复额度，避免过度停调）。
+func TestParseKimiUsageTiers_MonthlyPicksMaxUsage(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{"usages":{
+		"limit_month_total":{"used_ratio":0.4,"reset_time":"2026-11-26T00:00:00Z"},
+		"limit_month_code":{"used_ratio":0.9,"reset_time":"2026-11-20T00:00:00Z"}}}`)
+	tiers := parseKimiUsageTiers(body)
 	require.Len(t, tiers, 1)
-	require.InDelta(t, 0.0, tiers[0].UsedPercent, 1e-9)
+	require.Equal(t, "monthly", tiers[0].Window)
+	require.InDelta(t, 90.0, tiers[0].UsedPercent, 1e-9)
+	// total 与 code 是两个独立限流窗口：reset 必须取较晚者，否则 code 先到期的
+	// 11-20 会让仍处于 40% 的 total 窗口提前放行。
+	require.Equal(t, "2026-11-26T00:00:00Z", tiers[0].ResetAt)
+
+	// 两窗口同为 100% 时也不得取更早的 reset。
+	bothFull := parseKimiUsageTiers([]byte(`{"usages":{
+		"limit_month_total":{"used_ratio":1,"reset_time":"2026-11-26T00:00:00Z"},
+		"limit_month_code":{"used_ratio":1,"reset_time":"2026-11-20T00:00:00Z"}}}`))
+	require.Len(t, bothFull, 1)
+	require.Equal(t, "2026-11-26T00:00:00Z", bothFull[0].ResetAt)
+
+	onlyCode := parseKimiUsageTiers([]byte(`{"usages":{"limit_month_code":{"used_ratio":0.5,"reset_time":"2026-11-20T00:00:00Z"}}}`))
+	require.Len(t, onlyCode, 1)
+	require.Equal(t, "monthly", onlyCode[0].Window)
+	require.InDelta(t, 50.0, onlyCode[0].UsedPercent, 1e-9)
+}
+
+// TestParseKimiUsageTiers_LegacyWithUsedRatio 老套餐（顶层 usage）同时携带
+// usages.limit_7d 时，weekly 以 used_ratio 为准、不重复产出 weekly 档。
+func TestParseKimiUsageTiers_LegacyWithUsedRatio(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{
+		"usage": {"limit": "100", "remaining": "80", "resetTime": "2026-10-07T05:04:39.713183Z"},
+		"usages": {
+			"limit_5h": {"used_ratio": 0, "reset_time": "2026-10-04T11:04:38Z"},
+			"limit_7d": {"used_ratio": 0.203912, "reset_time": "2026-10-07T05:04:38Z"}
+		}
+	}`)
+	tiers := parseKimiUsageTiers(body)
+	require.Len(t, tiers, 2)
+	require.Equal(t, "5h", tiers[0].Window)
+	require.Equal(t, "weekly", tiers[1].Window)
+	require.InDelta(t, 20.3912, tiers[1].UsedPercent, 1e-9)
+	require.Equal(t, "2026-10-07T05:04:38Z", tiers[1].ResetAt)
 }
 
 // TestParseZhipuTokenTiers_UnitClassification 显式 unit（3=5h / 6=weekly）优先分类，
@@ -229,6 +305,107 @@ func TestCNQuotaExtraUpdates(t *testing.T) {
 	require.Equal(t, 60.0, updates["kimi_weekly_used_percent"])
 	require.Equal(t, "2026-08-18T00:00:00Z", updates["kimi_weekly_reset_at"])
 	require.Equal(t, now.Format(time.RFC3339), updates["kimi_usage_updated_at"])
+}
+
+// 缺席窗口必须显式写 nil：extra 走 JSONB 合并（`extra || $1`），只"不写"会保留
+// 旧值。Kimi 老套餐 → 新套餐（月度）切换后 weekly 不再上报，不清理就会把切换前
+// 的用量永久冻结在快照里（生产实测冻结 13 天）。
+func TestCNQuotaExtraUpdatesClearsAbsentWindows(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
+	tiers := []CNQuotaTier{
+		{Window: "5h", UsedPercent: 10, ResetAt: "2026-11-13T16:10:29Z"},
+		{Window: "monthly", UsedPercent: 65.64, ResetAt: "2026-11-26T00:00:00Z"},
+	}
+	updates := cnQuotaExtraUpdates(PlatformKimi, tiers, now)
+	clearAbsentCNQuotaWindows(PlatformKimi, tiers, updates)
+
+	value, present := updates["kimi_weekly_used_percent"]
+	require.True(t, present, "缺席的 weekly 必须显式出现在更新里")
+	require.Nil(t, value)
+	_, resetPresent := updates["kimi_weekly_reset_at"]
+	require.True(t, resetPresent)
+
+	require.Equal(t, 10.0, updates["kimi_5h_used_percent"])
+	require.Equal(t, 65.64, updates["kimi_monthly_used_percent"])
+	require.Equal(t, "2026-11-26T00:00:00Z", updates["kimi_monthly_reset_at"])
+}
+
+// TestParseKimiUsageTiers_RejectsMalformedWindows 受损/改版结构不得产出伪窗口。
+// 这类窗口一旦被当成有效快照落库，缺席清理会把其他窗口写成 nil，
+// 调度层看到「没有窗口」就会解除预停调。
+func TestParseKimiUsageTiers_RejectsMalformedWindows(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		body []byte
+	}{
+		"empty object":          {[]byte(`{}`)},
+		"empty detail":          {[]byte(`{"limits":[{"detail":{}}]}`)},
+		"limit zero":            {[]byte(`{"limits":[{"detail":{"limit":0,"remaining":0}}]}`)},
+		"remaining exceeds":     {[]byte(`{"limits":[{"detail":{"limit":100,"remaining":200}}]}`)},
+		"limit not a number":    {[]byte(`{"limits":[{"detail":{"limit":"abc","remaining":"1"}}]}`)},
+		"empty usage":           {[]byte(`{"usage":{}}`)},
+		"ratio out of range":    {[]byte(`{"usages":{"limit_5h":{"used_ratio":65}}}`)},
+		"ratio NaN":             {[]byte(`{"usages":{"limit_5h":{"used_ratio":"NaN"}}}`)},
+		"ratio negative":        {[]byte(`{"usages":{"limit_5h":{"used_ratio":-0.2}}}`)},
+		"renamed top level key": {[]byte(`{"limits_v2":[{"detail":{"limit":100,"remaining":50}}]}`)},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tiers := parseKimiUsageTiers(tc.body)
+			require.Empty(t, tiers, "受损结构不得产出窗口：%s", string(tc.body))
+		})
+	}
+}
+
+// TestParseKimiUsageTiers_KeepsLegalEdgeValues 合法边界（0%、满额、单窗口、整数）不得被误伤。
+func TestParseKimiUsageTiers_KeepsLegalEdgeValues(t *testing.T) {
+	t.Parallel()
+	// remaining == limit → 合法的 0%。
+	tiers := parseKimiUsageTiers([]byte(`{"limits":[{"detail":{"limit":100,"remaining":100}}]}`))
+	require.Len(t, tiers, 1)
+	require.InDelta(t, 0.0, tiers[0].UsedPercent, 1e-9)
+
+	// remaining == 0 → 100%。
+	tiers = parseKimiUsageTiers([]byte(`{"limits":[{"detail":{"limit":100,"remaining":0}}]}`))
+	require.Len(t, tiers, 1)
+	require.InDelta(t, 100.0, tiers[0].UsedPercent, 1e-9)
+
+	// used_ratio == 0 / 1 同样合法。
+	tiers = parseKimiUsageTiers([]byte(`{"usages":{"limit_5h":{"used_ratio":0}}}`))
+	require.Len(t, tiers, 1)
+	require.InDelta(t, 0.0, tiers[0].UsedPercent, 1e-9)
+
+	tiers = parseKimiUsageTiers([]byte(`{"usages":{"limit_5h":{"used_ratio":1}}}`))
+	require.Len(t, tiers, 1)
+	require.InDelta(t, 100.0, tiers[0].UsedPercent, 1e-9)
+
+	// 首个 detail 坏、后续合法 → 采用首个有效条目。
+	tiers = parseKimiUsageTiers([]byte(`{"limits":[{"detail":{}},{"detail":{"limit":100,"remaining":60}}]}`))
+	require.Len(t, tiers, 1)
+	require.InDelta(t, 40.0, tiers[0].UsedPercent, 1e-9)
+}
+
+// TestParseZhipuTokenTiers_SkipsMissingPercentage percentage 缺失/非法不得伪造 0% 窗口。
+func TestParseZhipuTokenTiers_SkipsMissingPercentage(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		body      string
+		wantTiers int
+	}{
+		"missing percentage": {`{"limits":[{"type":"TOKENS_LIMIT","unit":3}]}`, 0},
+		"non numeric":        {`{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":"abc"}]}`, 0},
+		"negative":           {`{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":-5}]}`, 0},
+		"over 100":           {`{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":120}]}`, 0},
+		"legal zero":         {`{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":0}]}`, 1},
+		"legal five hour":    {`{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":42}]}`, 1},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tiers := parseZhipuTokenTiers(gjson.Parse(tc.body))
+			require.Len(t, tiers, tc.wantTiers, "输入：%s", tc.body)
+		})
+	}
 }
 
 func TestParseOpenCodeGoUsageTiers(t *testing.T) {
@@ -585,6 +762,9 @@ func TestNormalizeOpenAICompatiblePlatform_SchedulerExactMatch(t *testing.T) {
 	require.Equal(t, PlatformZhipu, NormalizeOpenAICompatiblePlatform(PlatformZhipu))
 	require.Equal(t, PlatformDeepseek, NormalizeOpenAICompatiblePlatform(PlatformDeepseek))
 	require.Equal(t, PlatformOpenCodeGo, NormalizeOpenAICompatiblePlatform(PlatformOpenCodeGo))
+	// ollama_cloud 同样保留原值：归一为 openai 会让 ollama_cloud 分组查 openai
+	// 候选桶 → 静默空池（调度不到账号）。
+	require.Equal(t, PlatformOllamaCloud, NormalizeOpenAICompatiblePlatform(PlatformOllamaCloud))
 	// 其他平台（含空、anthropic、未知）一律归一为 openai。
 	require.Equal(t, PlatformOpenAI, NormalizeOpenAICompatiblePlatform(""))
 	require.Equal(t, PlatformOpenAI, NormalizeOpenAICompatiblePlatform(PlatformAnthropic))
@@ -696,6 +876,8 @@ func TestGetAPIProtocol(t *testing.T) {
 	require.Equal(t, APIProtocolChatCompletions, (&Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}).GetAPIProtocol(), "非 CN 供应商恒为默认")
 	require.Equal(t, APIProtocolAdaptive, mk(PlatformOpenCodeGo, "").GetAPIProtocol(), "opencode go 默认 adaptive")
 	require.Equal(t, APIProtocolResponses, mk(PlatformOpenCodeGo, APIProtocolResponses).GetAPIProtocol())
+	require.Equal(t, APIProtocolAdaptive, mk(PlatformOllamaCloud, "").GetAPIProtocol(), "ollama cloud 默认 adaptive")
+	require.Equal(t, APIProtocolResponses, mk(PlatformOllamaCloud, APIProtocolResponses).GetAPIProtocol(), "ollama cloud 原生 Responses 端点，显式 responses 不被吞成 adaptive")
 }
 
 func TestSupportsNativeCNResponses(t *testing.T) {
@@ -705,6 +887,7 @@ func TestSupportsNativeCNResponses(t *testing.T) {
 	require.True(t, (&Account{Platform: PlatformKimi, Credentials: map[string]any{"account_mode": AccountModeCoding}}).SupportsNativeCNResponses())
 	require.True(t, (&Account{Platform: PlatformMiniMax}).SupportsNativeCNResponses())
 	require.True(t, (&Account{Platform: PlatformOpenCodeGo}).SupportsNativeCNResponses())
+	require.True(t, (&Account{Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey}).SupportsNativeCNResponses(), "ollama cloud 有原生 /v1/responses 端点")
 	require.False(t, (&Account{Platform: PlatformZhipu}).SupportsNativeCNResponses())
 	require.False(t, (&Account{Platform: PlatformOpenAI}).SupportsNativeCNResponses())
 }
@@ -867,7 +1050,8 @@ func TestBuildOpenAIResponsesURLForPlatform(t *testing.T) {
 }
 
 // TestNormalizeDeepSeekResponsesRequestBody 无状态适配：强制 store=false、
-// 清除 previous_response_id；非原生 CN Responses 协议原样返回。
+// 清除 previous_response_id；携带 conversation 显式报错且不改写 body；
+// 非原生 CN Responses 协议原样返回（conversation 也不拦）。
 func TestNormalizeDeepSeekResponsesRequestBody(t *testing.T) {
 	t.Parallel()
 
@@ -876,7 +1060,8 @@ func TestNormalizeDeepSeekResponsesRequestBody(t *testing.T) {
 		Credentials: map[string]any{"api_protocol": APIProtocolResponses},
 	}
 	body := []byte(`{"model":"deepseek-v4-pro","store":true,"previous_response_id":"resp_123","input":"hi"}`)
-	normalized := normalizeDeepSeekResponsesRequestBody(deepseekResponses, body)
+	normalized, err := normalizeDeepSeekResponsesRequestBody(deepseekResponses, body)
+	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(normalized, "store").Bool())
 	require.False(t, gjson.GetBytes(normalized, "previous_response_id").Exists())
 	require.Equal(t, "deepseek-v4-pro", gjson.GetBytes(normalized, "model").String())
@@ -885,12 +1070,14 @@ func TestNormalizeDeepSeekResponsesRequestBody(t *testing.T) {
 		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_protocol": APIProtocolAdaptive},
 	}
-	adaptiveNormalized := normalizeDeepSeekResponsesRequestBody(deepseekAdaptive, body)
+	adaptiveNormalized, err := normalizeDeepSeekResponsesRequestBody(deepseekAdaptive, body)
+	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(adaptiveNormalized, "store").Bool())
 	require.False(t, gjson.GetBytes(adaptiveNormalized, "previous_response_id").Exists())
 
 	mediaBody := []byte(`{"model":"deepseek-v4.1-flash","store":true,"input":[{"type":"function_call","call_id":"call_image","name":"view_image","arguments":"{}"},{"type":"function_call_output","call_id":"call_image","output":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`)
-	mediaNormalized := normalizeDeepSeekResponsesRequestBody(deepseekResponses, mediaBody)
+	mediaNormalized, err := normalizeDeepSeekResponsesRequestBody(deepseekResponses, mediaBody)
+	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(mediaNormalized, "store").Bool())
 	require.Equal(t, gjson.String, gjson.GetBytes(mediaNormalized, "input.1.output").Type)
 	require.NotContains(t, gjson.GetBytes(mediaNormalized, "input.1.output").String(), "data:image/png")
@@ -901,13 +1088,16 @@ func TestNormalizeDeepSeekResponsesRequestBody(t *testing.T) {
 
 	// 非 responses 协议（deepseek CC 账号）原样返回
 	deepseekCC := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
-	require.Equal(t, string(body), string(normalizeDeepSeekResponsesRequestBody(deepseekCC, body)))
+	untouched, err := normalizeDeepSeekResponsesRequestBody(deepseekCC, body)
+	require.NoError(t, err)
+	require.Equal(t, string(body), string(untouched))
 
 	kimiResponses := &Account{
 		Platform: PlatformKimi, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_protocol": APIProtocolResponses},
 	}
-	kimiNormalized := normalizeDeepSeekResponsesRequestBody(kimiResponses, body)
+	kimiNormalized, err := normalizeDeepSeekResponsesRequestBody(kimiResponses, body)
+	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(kimiNormalized, "store").Bool())
 	require.False(t, gjson.GetBytes(kimiNormalized, "previous_response_id").Exists())
 
@@ -915,13 +1105,55 @@ func TestNormalizeDeepSeekResponsesRequestBody(t *testing.T) {
 		Platform: PlatformKimi, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_protocol": APIProtocolAdaptive, "account_mode": AccountModeCoding},
 	}
-	kimiCodingNormalized := normalizeDeepSeekResponsesRequestBody(kimiCodingAdaptive, body)
+	kimiCodingNormalized, err := normalizeDeepSeekResponsesRequestBody(kimiCodingAdaptive, body)
+	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(kimiCodingNormalized, "store").Bool())
 	require.False(t, gjson.GetBytes(kimiCodingNormalized, "previous_response_id").Exists())
 
 	// openai 账号原样返回
 	openai := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
-	require.Equal(t, string(body), string(normalizeDeepSeekResponsesRequestBody(openai, body)))
+	untouched, err = normalizeDeepSeekResponsesRequestBody(openai, body)
+	require.NoError(t, err)
+	require.Equal(t, string(body), string(untouched))
+
+	// ollama cloud adaptive（原生 non-stateful /v1/responses）：
+	// store=false + 剥离 previous_response_id。
+	ollamaAdaptive := &Account{
+		Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_protocol": APIProtocolAdaptive},
+	}
+	ollamaNormalized, err := normalizeDeepSeekResponsesRequestBody(ollamaAdaptive, body)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(ollamaNormalized, "store").Bool())
+	require.False(t, gjson.GetBytes(ollamaNormalized, "previous_response_id").Exists())
+
+	// ollama cloud + conversation：显式报错（无状态端点不支持服务端状态字段），
+	// body 必须保持原样——不是静默剥离。
+	conversationBody := []byte(`{"model":"gpt-oss:120b-cloud","conversation":"conv_x","input":"hi"}`)
+	rejected, err := normalizeDeepSeekResponsesRequestBody(ollamaAdaptive, conversationBody)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "conversation")
+	require.Equal(t, string(conversationBody), string(rejected), "conversation 字段不得被剥离")
+
+	// conversation 与 previous_response_id 并存时同样报错，不做部分清洗。
+	mixed := []byte(`{"model":"deepseek-v4-pro","store":true,"previous_response_id":"resp_1","conversation":"conv_x","input":"hi"}`)
+	rejected, err = normalizeDeepSeekResponsesRequestBody(deepseekResponses, mixed)
+	require.Error(t, err)
+	require.Equal(t, string(mixed), string(rejected))
+
+	// 无 conversation 时 err 恒为 nil（存量剥离语义不受签名变化影响）。
+	_, err = normalizeDeepSeekResponsesRequestBody(deepseekAdaptive, body)
+	require.NoError(t, err)
+
+	// 门禁只对原生 Responses 账号生效：zhipu（无 Responses 端点）带
+	// conversation 原样返回、无错误。
+	zhipu := &Account{
+		Platform: PlatformZhipu, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_protocol": APIProtocolAdaptive},
+	}
+	untouched, err = normalizeDeepSeekResponsesRequestBody(zhipu, conversationBody)
+	require.NoError(t, err)
+	require.Equal(t, string(conversationBody), string(untouched))
 }
 
 // TestGetAnthropicAPIKeyAuthScheme_CNProvider CN 账号可经 extra 覆写鉴权方案，
