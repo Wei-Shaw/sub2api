@@ -57,21 +57,23 @@ func compositePoolAttemptContext(base context.Context, account *service.Account)
 }
 
 // syncSelectionEffectiveGroup 在选号发生 ClaudeCodeOnly 跨分组降级切换时，同步当前
-// 调度分组、请求上下文、渠道映射与池状态（不改写最终计费归属 apiKey）。
+// 调度分组、请求上下文、调度侧渠道映射、调度请求模型与池状态（不改写最终计费归属
+// baseAPIKey 及其计费侧 channelMapping）。
 func (h *GatewayHandler) syncSelectionEffectiveGroup(
 	c *gin.Context,
 	baseAPIKey *service.APIKey,
 	schedAPIKey *service.APIKey,
 	baseCtx context.Context,
-	channelMapping service.ChannelMappingResult,
+	schedChannelMapping service.ChannelMappingResult,
 	reqModel string,
+	schedReqModel string,
 	isPoolRequest bool,
 	poolDenials *compositePoolPlatformDenials,
 	selection *service.AccountSelectionResult,
-) (*service.APIKey, context.Context, service.ChannelMappingResult, bool, *compositePoolPlatformDenials, bool) {
+) (*service.APIKey, context.Context, service.ChannelMappingResult, string, bool, *compositePoolPlatformDenials, bool) {
 	if selection == nil || selection.EffectiveGroup == nil || schedAPIKey == nil ||
 		selection.EffectiveGroup.ID == derefGroupID(schedAPIKey.GroupID) {
-		return schedAPIKey, baseCtx, channelMapping, isPoolRequest, poolDenials, false
+		return schedAPIKey, baseCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, false
 	}
 	nextKey := cloneAPIKeyWithGroup(baseAPIKey, selection.EffectiveGroup)
 	nextCtx := baseCtx
@@ -95,7 +97,24 @@ func (h *GatewayHandler) syncSelectionEffectiveGroup(
 			nextMapping = resolvedMapping
 		}
 	}
-	return nextKey, nextCtx, nextMapping, nextPool, newCompositePoolPlatformDenials(), true
+	return nextKey, nextCtx, nextMapping, nextModel, nextPool, newCompositePoolPlatformDenials(), true
+}
+
+// resolveBillingChannelMappingForAttempt 返回入账归因使用的渠道映射：
+// 同分组请求沿用本次 attempt 的映射（含池平台作用域映射）；ClaudeCodeOnly 跨组降级请求
+// 计费始终归属 billingAPIKey（原认证分组），保持原分组的 ChannelID 与 BillingModelSource，
+// 避免降级分组无渠道或绑定其它渠道时抹掉/污染计费分组的渠道归因。
+func resolveBillingChannelMappingForAttempt(
+	billingAPIKey *service.APIKey,
+	schedAPIKey *service.APIKey,
+	billingMapping service.ChannelMappingResult,
+	attemptMapping service.ChannelMappingResult,
+) service.ChannelMappingResult {
+	if billingAPIKey != nil && schedAPIKey != nil &&
+		derefGroupID(billingAPIKey.GroupID) != derefGroupID(schedAPIKey.GroupID) {
+		return billingMapping
+	}
+	return attemptMapping
 }
 
 func compositeOrPoolDispatchActive(isPoolRequest bool, schedAPIKey *service.APIKey) bool {
@@ -228,22 +247,41 @@ func evaluateCompositePoolAttemptPolicy(
 	requestedModel string,
 	requireCompact bool,
 ) compositePoolAttemptPolicy {
+	return evaluateCompositePoolAttemptPolicyForBillingGroup(
+		baseCtx, billing, gateway, apiKey, apiKey, subscription, account, requestedModel, requireCompact,
+	)
+}
+
+func evaluateCompositePoolAttemptPolicyForBillingGroup(
+	baseCtx context.Context,
+	billing *service.BillingCacheService,
+	gateway *service.OpenAIGatewayService,
+	billingAPIKey *service.APIKey,
+	schedAPIKey *service.APIKey,
+	subscription *service.UserSubscription,
+	account *service.Account,
+	requestedModel string,
+	requireCompact bool,
+) compositePoolAttemptPolicy {
+	if schedAPIKey == nil {
+		schedAPIKey = billingAPIKey
+	}
 	result := compositePoolAttemptPolicy{AttemptCtx: baseCtx}
 	if baseCtx == nil || account == nil || account.Platform == "" {
 		return result
 	}
 	result.AttemptCtx = compositePoolAttemptContext(baseCtx, account)
-	result.Failure.QuotaErr = compositePoolAttemptQuotaError(billing, result.AttemptCtx, apiKey, subscription, account.Platform)
+	result.Failure.QuotaErr = compositePoolAttemptQuotaError(billing, result.AttemptCtx, billingAPIKey, subscription, account.Platform)
 	if result.Failure.QuotaErr != nil {
 		// 平台配额已耗尽：渠道映射仍按平台作用域解析，但请求不再外发。
-		if gateway != nil && apiKey != nil && apiKey.GroupID != nil {
-			result.Mapping = gateway.CompositePoolAttemptChannelMapping(result.AttemptCtx, apiKey.GroupID, requestedModel)
+		if gateway != nil && schedAPIKey != nil && schedAPIKey.GroupID != nil {
+			result.Mapping = gateway.CompositePoolAttemptChannelMapping(result.AttemptCtx, schedAPIKey.GroupID, requestedModel)
 		}
 		return result
 	}
-	if gateway != nil && apiKey != nil && apiKey.GroupID != nil {
-		result.Mapping = gateway.CompositePoolAttemptChannelMapping(result.AttemptCtx, apiKey.GroupID, requestedModel)
-		platformRestricted, accountRestricted := gateway.CompositePoolAttemptChannelRestriction(result.AttemptCtx, apiKey.GroupID, account, requestedModel, requireCompact)
+	if gateway != nil && schedAPIKey != nil && schedAPIKey.GroupID != nil {
+		result.Mapping = gateway.CompositePoolAttemptChannelMapping(result.AttemptCtx, schedAPIKey.GroupID, requestedModel)
+		platformRestricted, accountRestricted := gateway.CompositePoolAttemptChannelRestriction(result.AttemptCtx, schedAPIKey.GroupID, account, requestedModel, requireCompact)
 		result.Failure.ChannelRestricted = platformRestricted || accountRestricted
 		result.Failure.AccountChannelRestricted = accountRestricted && !platformRestricted
 	}

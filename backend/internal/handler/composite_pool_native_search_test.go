@@ -164,3 +164,53 @@ func TestCompositePoolDelegatedNativeSearchOverflowBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestCompositePoolDelegatedNativeSearchCyberFallbackBilling(t *testing.T) {
+	for _, endpoint := range []string{"responses", "messages", "chat/completions"} {
+		t.Run(endpoint, func(t *testing.T) {
+			account := poolOpenAIAccount(41904, 41011, 0)
+			h := newCompositePoolMessagesHarness(t, []*service.Account{account})
+			searchPrice := .025
+			h.group.WebSearchPricePerCall = &searchPrice
+			h.group.RateMultiplier = 2
+			apiKey := &service.APIKey{
+				ID: 41012, User: &service.User{ID: 41013}, Group: h.group, GroupID: &h.group.ID,
+			}
+			fallbackGroupID := int64(41021)
+			schedAPIKey := &service.APIKey{GroupID: &fallbackGroupID}
+			billingMapping := service.ChannelMappingResult{
+				ChannelID: 991, Mapped: true, MappedModel: "gpt-5.4",
+				BillingModelSource: service.BillingModelSourceRequested,
+			}
+			attemptMapping := service.ChannelMappingResult{
+				ChannelID: 992, Mapped: true, MappedModel: "gpt-5.4-mini",
+				BillingModelSource: service.BillingModelSourceUpstream,
+			}
+			mapping := resolveBillingChannelMappingForAttempt(apiKey, schedAPIKey, billingMapping, attemptMapping)
+			require.Equal(t, billingMapping, mapping)
+			body := []byte(poolResponsesBody())
+			c, _ := h.newRequest(t, "/v1/"+endpoint, string(body), service.PlatformOpenAI)
+			service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{Message: "blocked", UpstreamStatus: http.StatusOK})
+			result := &service.OpenAIForwardResult{Model: "gpt-5.4", NativeWebSearchCalls: 1}
+			fields := clientRequestedUsageFields(c, mapping, result.Model, "")
+			h.handler.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, nil, result.Model, true, body, fields, result)
+			h.handler.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
+				Result: result, ForwardErrored: true, APIKey: apiKey, Account: account,
+				QuotaPlatform: service.PlatformOpenAI, ChannelUsageFields: fields,
+			})
+			h.handler.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, nil, result.Model, true, body, fields, result)
+			require.Eventually(t, func() bool { return len(h.usageRepo.snapshot()) > 0 }, time.Second, time.Millisecond)
+			logs := h.usageRepo.snapshot()
+			require.Len(t, logs, 1)
+			require.NotNil(t, logs[0].ChannelID)
+			require.EqualValues(t, billingMapping.ChannelID, *logs[0].ChannelID)
+			require.Equal(t, result.Model, logs[0].Model)
+			require.Equal(t, service.RequestTypeCyberBlocked, logs[0].RequestType)
+			require.Zero(t, logs[0].InputTokens)
+			require.Zero(t, logs[0].OutputTokens)
+			require.InDelta(t, searchPrice, logs[0].TotalCost, 1e-12)
+			require.InDelta(t, searchPrice*2, logs[0].ActualCost, 1e-12)
+			require.Never(t, func() bool { return len(h.usageRepo.snapshot()) != 1 }, 20*time.Millisecond, time.Millisecond)
+		})
+	}
+}

@@ -767,7 +767,9 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 					return
 				}
 				if decision.Matched {
-					c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
+					if narrowed, ok := narrowCompositeDecisionForGeminiEndpoint(decision); ok {
+						c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), narrowed))
+					}
 				}
 			}
 			if _, resolved := service.ResolvedTargetPlatformFromContext(c.Request.Context()); !resolved {
@@ -776,6 +778,45 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 		}
 		c.Next()
 	}
+}
+
+// narrowCompositeDecisionForGeminiEndpoint 约束 /v1beta/* 上的非显式路由归属决策：
+// 显式路由与内置 detector 原样保留；账号映射/账号池仅保留可承接 Gemini v1beta 的平台
+// （gemini / antigravity），避免外平台 "*" 通配把 /v1beta 钉死到不兼容平台报 400，
+// 也使 ["antigravity", "openai"] 池收窄到 antigravity 单目标继续服务。
+func narrowCompositeDecisionForGeminiEndpoint(decision service.CompositeRouteDecision) (service.CompositeRouteDecision, bool) {
+	if decision.Source != service.CompositeRouteSourceAccount && decision.Source != service.CompositeRouteSourceAccountPool {
+		return decision, true
+	}
+	isGeminiCapable := func(platform string) bool {
+		return platform == service.PlatformGemini || platform == service.PlatformAntigravity
+	}
+	if target := strings.TrimSpace(decision.TargetPlatform); target != "" {
+		if !isGeminiCapable(target) {
+			return service.CompositeRouteDecision{}, false
+		}
+		return decision, true
+	}
+	narrowed := make([]string, 0, len(decision.CandidatePlatforms))
+	for _, p := range decision.CandidatePlatforms {
+		if isGeminiCapable(p) {
+			narrowed = append(narrowed, p)
+		}
+	}
+	if len(narrowed) == 0 {
+		return service.CompositeRouteDecision{}, false
+	}
+	decision.Source = service.CompositeRouteSourceAccount
+	if len(narrowed) == 1 {
+		decision.TargetPlatform = narrowed[0]
+	} else {
+		decision.TargetPlatform = service.PlatformGemini
+	}
+	decision.CandidatePlatforms = nil
+	if strings.TrimSpace(decision.UpstreamModel) == "" {
+		decision.UpstreamModel = decision.PublicModel
+	}
+	return decision, true
 }
 
 // grokCustomVoiceEndpoint derives the upstream Voice endpoint for the
