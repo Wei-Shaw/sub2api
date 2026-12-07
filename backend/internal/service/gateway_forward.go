@@ -221,6 +221,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	reqModel := parsed.Model
 	reqStream := parsed.Stream
 	originalModel := reqModel
+	clientMetadataUserID := parsed.MetadataUserID
 
 	// === DEBUG: 打印客户端原始请求（headers + body 摘要）===
 	if c != nil {
@@ -428,6 +429,22 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 	}
 
+	// A previous request in this session recovered from this exact rejected
+	// block. Keep the rewrite local until the upstream accepts the wire body.
+	signatureCache, _ := s.cache.(ClaudeSignatureSessionCache)
+	signatureSession := ""
+	if signatureCache != nil && bytes.Contains(body, []byte(`"signature"`)) {
+		key := claudeSignatureSessionKey(c, clientMetadataUserID, parsed.SessionContext, account, reqModel)
+		if key != "" && s.thinkingSessionEnabled(ctx, account) {
+			signatureSession = key
+			known, err := signatureCache.GetRejectedThinkingBlock(ctx, key)
+			if err == nil && known != "" && historyContainsRejectedThinking(body, known) {
+				body = FilterThinkingBlocksForRetry(body, reqModel)
+				slog.Info("claude_signature_session_pre_rectified", "account_id", account.ID, "model", reqModel)
+			}
+		}
+	}
+
 	// 重试循环
 	var resp *http.Response
 	lastWireBody := body
@@ -521,6 +538,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 						retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
 						if retryErr == nil {
 							if retryResp.StatusCode < 400 {
+								if signatureSession != "" && retryResp.StatusCode >= 200 && retryResp.StatusCode < 300 {
+									rememberRejectedThinking(ctx, signatureCache, signatureSession, wireBody, respBody)
+								}
 								// 重试请求被上游接受后同步 ParsedRequest，保证 usage/日志看到真实请求体。
 								lastWireBody = retryWireBody
 								if err := replaceBody(retryWireBody); err != nil {
@@ -858,7 +878,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 	// 处理正常响应
 
-	if !bytes.Equal(lastWireBody, body) {
+	if !bytes.Equal(lastWireBody, parsed.Body.Bytes()) {
 		// 成功后再同步最终 wire body，避免失败重试从已签名 CCH 的 body 继续派生。
 		if err := replaceBody(lastWireBody); err != nil {
 			return nil, err

@@ -1136,6 +1136,8 @@ export default {
         enabled: '启用请求整流器',
         enabledHint: '总开关，关闭后所有整流功能均不生效',
         thinkingSignature: 'Thinking 签名整流',
+        thinkingSession: 'Claude 会话签名预整流（实验性功能）',
+        thinkingSessionHint: '默认关闭。需同时开启对应账号类型的签名整流。签名整流重试成功后，网关会记住被拒绝的 thinking 块 1 小时。同一会话再次提交该块时，网关会在转发前整流，避免重复触发上游 400。',
         thinkingSignatureHint: '当上游返回 thinking block 签名校验错误时，自动去除签名并重试',
         thinkingBudget: 'Thinking Budget 整流',
         thinkingBudgetHint: '当上游返回 budget_tokens 约束错误（≥1024）时，自动将 budget 设为 32000 并重试',
