@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	coderws "github.com/coder/websocket"
@@ -42,10 +43,17 @@ func openAIWSRejectedFieldRetryHTTPStatus(message []byte) int {
 }
 
 func (s *OpenAIGatewayService) openAIWSIngressInterTurnIdleTimeout() time.Duration {
-	if s == nil || s.cfg == nil || s.cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds <= 0 {
+	if s == nil {
 		return 0
 	}
-	return time.Duration(s.cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds) * time.Second
+	return ResolveOpenAIWSIngressInterTurnIdleTimeout(s.cfg)
+}
+
+func ResolveOpenAIWSIngressInterTurnIdleTimeout(cfg *config.Config) time.Duration {
+	if cfg == nil || cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds) * time.Second
 }
 
 // newOpenAIWSDownstreamWriteContext binds writes directly to the client
@@ -527,28 +535,39 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 	readClientMessage := func() ([]byte, error) {
 		idleTimeout := s.openAIWSIngressInterTurnIdleTimeout()
-		msgType, payload, readErr := ReadOpenAIWSClientMessage(
-			ctx,
-			clientConn,
-			idleTimeout,
-			coderws.StatusNormalClosure,
-			"websocket idle timeout",
-		)
-		if readErr != nil {
-			var closeErr *OpenAIWSClientCloseError
-			if errors.As(readErr, &closeErr) && closeErr.StatusCode() == coderws.StatusNormalClosure {
-				logOpenAIWSModeInfo("ingress_ws_inter_turn_idle_timeout account_id=%d timeout_seconds=%d", account.ID, int(idleTimeout.Seconds()))
-			}
-			return nil, readErr
-		}
-		if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
-			return nil, NewOpenAIWSClientCloseError(
-				coderws.StatusPolicyViolation,
-				fmt.Sprintf("unsupported websocket client message type: %s", msgType.String()),
-				nil,
+		for {
+			msgType, payload, readErr := ReadOpenAIWSClientMessage(
+				ctx,
+				clientConn,
+				idleTimeout,
+				coderws.StatusNormalClosure,
+				"websocket idle timeout",
 			)
+			if readErr != nil {
+				var closeErr *OpenAIWSClientCloseError
+				if errors.As(readErr, &closeErr) && closeErr.StatusCode() == coderws.StatusNormalClosure {
+					logOpenAIWSModeInfo("ingress_ws_inter_turn_idle_timeout account_id=%d timeout_seconds=%d", account.ID, int(idleTimeout.Seconds()))
+				}
+				return nil, readErr
+			}
+			if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
+				return nil, NewOpenAIWSClientCloseError(
+					coderws.StatusPolicyViolation,
+					fmt.Sprintf("unsupported websocket client message type: %s", msgType.String()),
+					nil,
+				)
+			}
+			if hooks != nil && hooks.HandleClientTurn != nil {
+				handled, err := hooks.HandleClientTurn(ctx, payload)
+				if err != nil {
+					return nil, err
+				}
+				if handled {
+					continue
+				}
+			}
+			return payload, nil
 		}
-		return payload, nil
 	}
 
 	firstPayload, err := parseClientPayload(1, firstClientMessage)
@@ -809,7 +828,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			collector := &openAIWSToolCallReplayCollector{
-				all:      openAIWSReplayOutput{reserve: history.reserve},
+				all:      ResponsesWSReplayOutput{reserve: history.reserve},
 				reserve:  history.reserve,
 				disabled: !cacheTurn,
 			}
