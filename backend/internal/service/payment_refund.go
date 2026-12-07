@@ -291,6 +291,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 			return nil, nil, err
 		}
 		p.pendingAuditID = detail.auditID
+		p.remainingRequestID = newRemainingRefundRequestID(o)
 		p.DeductionType = payment.DeductionTypeBalance
 		p.BalanceToDeduct = amt
 	} else if deduct && !unassignedRenewal {
@@ -515,7 +516,11 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		if pendingDetail.RefundID == "" {
 			return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "refund has no provider refund ID; verify it with the merchant before taking further action")
 		}
+		if pendingDetail.RequestID == "" {
+			return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "refund has no request ID; verify it with the merchant before taking further action")
+		}
 		plan.previousRefundAmount = pendingDetail.PreviousRefundAmount
+		plan.remainingRequestID = pendingDetail.RequestID
 		plan.pendingAuditID = pendingDetail.auditID
 		plan.RefundAmount = pendingDetail.RefundAmount
 		plan.GatewayAmount = pendingDetail.GatewayAmount
@@ -723,7 +728,7 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 		}
 	}
 	if rollbackErr != nil {
-		if err := createPaymentAuditLogTx(txCtx, tx.Client(), p.OrderID, "REFUND_ROLLBACK_FAILED", map[string]any{
+		if err := createPaymentAuditLogTx(txCtx, tx.Client(), p.OrderID, refundAuditAction(p, "REFUND_ROLLBACK_FAILED", remainingRefundRollbackFailedAction), map[string]any{
 			"gatewayError":    psErrMsg(gErr),
 			"rollbackError":   psErrMsg(rollbackErr),
 			"balanceDeducted": p.BalanceToDeduct,
@@ -732,7 +737,7 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 			return nil, err
 		}
 	}
-	if err := createPaymentAuditLogTx(txCtx, tx.Client(), p.OrderID, "REFUND_FAILED", map[string]any{"detail": psErrMsg(gErr)}); err != nil {
+	if err := createPaymentAuditLogTx(txCtx, tx.Client(), p.OrderID, refundAuditAction(p, "REFUND_FAILED", remainingRefundFailedAction), map[string]any{"detail": psErrMsg(gErr)}); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -784,6 +789,7 @@ func createPaymentAuditLogTx(ctx context.Context, client *dbent.Client, oid int6
 // 进入 pending 时扣减被保留；旧记录没有该字段，扣减已在 pending 时归还（DeductionRollbackOK）。
 type refundPendingAuditDetail struct {
 	PreviousRefundAmount float64 `json:"previousRefundAmount,omitempty"`
+	RequestID            string  `json:"requestID,omitempty"`
 	GatewayAmount        float64 `json:"gatewayAmount,omitempty"`
 	RefundID             string  `json:"refundID"`
 	RefundAmount         float64 `json:"refundAmount"`
@@ -816,7 +822,8 @@ func (d refundPendingAuditDetail) applyTo(p *RefundPlan) {
 func (s *PaymentService) latestRefundPendingDetail(ctx context.Context, oid int64) (refundPendingAuditDetail, error) {
 	detail := refundPendingAuditDetail{DeductionRollbackOK: true}
 	logEntry, err := s.entClient.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)), paymentauditlog.Or(
+			paymentauditlog.ActionEQ("REFUND_PENDING"), paymentauditlog.ActionHasPrefix(remainingRefundPendingAction))).
 		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
 		First(ctx)
 	if err != nil {
@@ -893,7 +900,7 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	}
 	if _, err := client.PaymentAuditLog.Create().
 		SetOrderID(strconv.FormatInt(p.OrderID, 10)).
-		SetAction("REFUND_SUCCESS").
+		SetAction(refundAuditAction(p, "REFUND_SUCCESS", remainingRefundSuccessAction)).
 		SetDetail(string(detail)).
 		SetOperator("admin").
 		Save(ctx); err != nil {
@@ -908,6 +915,7 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 func pendingRefundAuditJSON(p *RefundPlan, resp *payment.RefundResponse) ([]byte, error) {
 	return json.Marshal(refundPendingAuditDetail{
 		PreviousRefundAmount: p.previousRefundAmount,
+		RequestID:            remainingRefundRequestID(p),
 		GatewayAmount:        p.GatewayAmount,
 		RefundID:             refundResponseID(resp),
 		RefundAmount:         p.RefundAmount,
@@ -953,6 +961,17 @@ func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, r
 	}
 	if err := verifyRemainingRefundAttempt(ctx, tx.Client(), p); err != nil {
 		return nil, err
+	}
+	if p.previousRefundAmount > 0 {
+		// The attempt's pending row was written when it was claimed; record the
+		// provider refund id on that row (one row per action and order).
+		if err = tx.PaymentAuditLog.UpdateOneID(p.pendingAuditID).SetDetail(string(detail)).Exec(ctx); err != nil {
+			return nil, fmt.Errorf("write refund pending audit: %w", err)
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit mark refund pending: %w", err)
+		}
+		return &RefundResult{Success: false, Warning: "gateway refund is pending confirmation"}, nil
 	}
 	audit, err := tx.PaymentAuditLog.Create().
 		SetOrderID(strconv.FormatInt(p.OrderID, 10)).

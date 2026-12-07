@@ -124,6 +124,7 @@ type OrderListParams struct {
 type RefundPlan struct {
 	previousRefundAmount float64
 	pendingAuditID       int64
+	remainingRequestID   string
 	ScheduledRenewal     bool
 	OrderID              int64
 	Order                *dbent.PaymentOrder

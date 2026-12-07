@@ -311,6 +311,19 @@ func createCompletedRefundableOrderForTest(t *testing.T, ctx context.Context, cl
 	return order
 }
 
+// seedLegacyPartialRefundForTest mirrors production: migration 131 makes
+// (order_id, action) unique, and a WeChat first refund leaves both a
+// REFUND_PENDING and a REFUND_SUCCESS row.
+func seedLegacyPartialRefundForTest(t *testing.T, ctx context.Context, client *dbent.Client, orderID int64) {
+	t.Helper()
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+	require.NoError(t, createPaymentAuditLogTx(ctx, client, orderID, "REFUND_PENDING", map[string]any{
+		"refundID": "first", "refundAmount": 80, "deductionHeld": true, "deductionType": "balance", "balanceDeducted": 80,
+	}))
+	require.NoError(t, createPaymentAuditLogTx(ctx, client, orderID, "REFUND_SUCCESS", map[string]any{"refundAmount": 80}))
+}
+
 type remainderRefundProvider struct {
 	refundProviderTestDouble
 	requests    []payment.RefundRequest
@@ -339,7 +352,7 @@ func TestRefundBalanceRemainderAfterLegacyPartialRefund(t *testing.T) {
 				SetStatus(OrderStatusPartiallyRefunded).SetRefundAmount(80).SetRefundReason("first refund").Save(ctx)
 			require.NoError(t, err)
 
-			require.NoError(t, createPaymentAuditLogTx(ctx, client, order.ID, "REFUND_SUCCESS", map[string]any{"refundAmount": 80}))
+			seedLegacyPartialRefundForTest(t, ctx, client, order.ID)
 			require.NoError(t, client.User.UpdateOneID(order.UserID).SetBalance(20).SetTotalRecharged(100).Exec(ctx))
 			wallet := &mockUserRepo{deductAvailableBalanceFn: func(ctx context.Context, userID int64, amount float64) (float64, error) {
 				return amount, dbent.TxFromContext(ctx).User.UpdateOneID(userID).AddBalance(-amount).Exec(ctx)
@@ -408,7 +421,7 @@ func TestRefundBalanceRemainderGatewayRejectionReturnsBalance(t *testing.T) {
 	order, err := order.Update().SetProviderKey(payment.TypeStripe).SetPayAmount(80).
 		SetStatus(OrderStatusPartiallyRefunded).SetRefundAmount(80).SetRefundReason("first refund").Save(ctx)
 	require.NoError(t, err)
-	require.NoError(t, createPaymentAuditLogTx(ctx, client, order.ID, "REFUND_SUCCESS", map[string]any{"refundAmount": 80}))
+	seedLegacyPartialRefundForTest(t, ctx, client, order.ID)
 	require.NoError(t, client.User.UpdateOneID(order.UserID).SetBalance(20).Exec(ctx))
 	wallet := &mockUserRepo{deductAvailableBalanceFn: func(ctx context.Context, userID int64, amount float64) (float64, error) {
 		return amount, dbent.TxFromContext(ctx).User.UpdateOneID(userID).AddBalance(-amount).Exec(ctx)

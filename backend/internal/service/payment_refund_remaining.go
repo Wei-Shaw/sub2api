@@ -74,11 +74,34 @@ func refundQueryAmount(order *dbent.PaymentOrder, plan *RefundPlan) float64 {
 	return order.RefundAmount
 }
 
+// payment_audit_logs has a unique (order_id, action) index, and the first refund
+// already owns REFUND_PENDING/REFUND_SUCCESS/REFUND_FAILED. Each remainder attempt
+// therefore records its rows under actions suffixed with its request id.
+const (
+	remainingRefundPendingAction        = "REMAINING_REFUND_PENDING:"
+	remainingRefundSuccessAction        = "REMAINING_REFUND_SUCCESS:"
+	remainingRefundFailedAction         = "REMAINING_REFUND_FAILED:"
+	remainingRefundRollbackFailedAction = "REMAINING_REFUND_ROLLBACK_FAILED:"
+)
+
+func newRemainingRefundRequestID(order *dbent.PaymentOrder) string {
+	return "r" + strconv.FormatInt(order.UpdatedAt.UnixNano(), 36)
+}
+
 func remainingRefundRequestID(plan *RefundPlan) string {
 	if plan.previousRefundAmount <= 0 {
 		return ""
 	}
-	return "r" + strconv.FormatInt(plan.Order.UpdatedAt.UnixNano(), 36)
+	return plan.remainingRequestID
+}
+
+// refundAuditAction keeps the first-refund action names and namespaces the
+// remainder attempt's actions.
+func refundAuditAction(plan *RefundPlan, firstRefundAction, remainingPrefix string) string {
+	if plan.previousRefundAmount <= 0 {
+		return firstRefundAction
+	}
+	return remainingPrefix + plan.remainingRequestID
 }
 
 func (s *PaymentService) executeRemainingBalanceRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
@@ -134,18 +157,12 @@ func (s *PaymentService) claimRemainingBalanceRefund(ctx context.Context, p *Ref
 		return infraerrors.BadRequest("INSUFFICIENT_BALANCE", "available balance no longer covers the remaining refund")
 	}
 	p.BalanceToDeduct = deducted
-	if err := createPaymentAuditLogTx(txCtx, tx.Client(), p.OrderID, "REMAINING_REFUND_STARTED", map[string]any{
-		"requestID": remainingRefundRequestID(p), "refundAmount": p.RefundAmount,
-		"gatewayAmount": formatGatewayRefundAmount(p.GatewayAmount, p.Order), "balanceDeducted": deducted,
-	}); err != nil {
-		return err
-	}
 	detail, err := pendingRefundAuditJSON(p, nil)
 	if err != nil {
 		return err
 	}
 	audit, err := tx.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(p.OrderID, 10)).
-		SetAction("REFUND_PENDING").SetOperator("admin").SetDetail(string(detail)).Save(txCtx)
+		SetAction(remainingRefundPendingAction + p.remainingRequestID).SetOperator("admin").SetDetail(string(detail)).Save(txCtx)
 	if err != nil {
 		return err
 	}
