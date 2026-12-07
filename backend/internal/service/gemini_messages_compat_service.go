@@ -1565,16 +1565,22 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var firstTokenMs *int
 	clientDisconnect := false
 	streamFinished := false
+	partialOnError := false
+	// streamErr 非空表示流式上游中断；result 同时非空时仍要记账，故先记录错误、
+	// 走完共用收尾再返回（对齐 Anthropic/OpenAI 链的 partialStreamUsageResult）。
+	var streamErr error
 
 	if stream {
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID)
-		if err != nil {
+		if streamRes == nil {
 			return nil, err
 		}
+		streamErr = err
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
 		streamFinished = streamRes.finished
+		partialOnError = streamRes.partialOnError
 	} else {
 		if useUpstreamStream {
 			var best geminiResponseSignal
@@ -1609,8 +1615,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	imageInputSize := s.extractImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	// 客户端在收到结束分片前断开时只计已送达的图片。
-	if clientDisconnect && !streamFinished {
+	// 客户端在收到结束分片前断开、或上游读流中断时，只计已送达的图片。
+	if (clientDisconnect || partialOnError) && !streamFinished {
 		imageCount = observedGeminiImageOutputs(c)
 	}
 
@@ -1632,7 +1638,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
 		UpstreamPriceMultiplier:       VertexUpstreamPriceMultiplier(account, mappedModel, cachedContentLocation),
-	}, nil
+	}, streamErr
 }
 
 // checkErrorPolicyInLoop 在重试循环内对上游错误响应检查错误策略，resp 已重建可直接使用。
@@ -2847,6 +2853,7 @@ type geminiNativeStreamResult struct {
 	firstTokenMs     *int
 	clientDisconnect bool // 客户端在流式传输中途断开，结果为断开前已收集的部分
 	finished         bool // 断开前已收到上游 finishReason
+	partialOnError   bool // 上游读流中断（客户端仍在），已下发的正文与用量需照常记账
 }
 
 func isGeminiInsufficientScope(headers http.Header, body []byte) bool {
@@ -3094,6 +3101,17 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		}
 		if err != nil {
 			if !geminiStreamAbortedWithBillableOutput(c, err, usage) {
+				if geminiStreamErrorBillable(c, usage, sawDataEvent) {
+					// 上游读流中断但正文与累计 usageMetadata 已下发给客户端：错误照旧返回，
+					// 同时带回已观测结果，由 handler 记账（对齐 Anthropic/OpenAI 链 #5148）。
+					logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] Upstream stream ended early (account=%d), returning observed usage with the error: %v", account.ID, err)
+					return &geminiNativeStreamResult{
+						usage:          usage,
+						firstTokenMs:   firstTokenMs,
+						finished:       finished,
+						partialOnError: true,
+					}, err
+				}
 				return nil, err
 			}
 			clientDisconnect = true

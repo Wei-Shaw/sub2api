@@ -797,18 +797,24 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					return
 				}
 			}
+			// result == nil：没有可记账的产出，维持原行为直接收尾。
 			// 转发层已写出错误响应；客户端断开时转发层不写，响应未提交则标记 499。
-			failoverClientGone(c)
-			reqLog.Error("gemini.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-			return
+			if result == nil {
+				failoverClientGone(c)
+				reqLog.Error("gemini.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				return
+			}
+			// 上游已下发正文与累计 usage 后读流中断：继续走下面的用量记录，避免
+			// 「客户端拿到内容、上游计费、我方无记录」（对齐 Anthropic/OpenAI 链 #5148）。
+			reqLog.Warn("gemini.stream_partial_usage_recorded", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
 
 		// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 		userAgent := c.GetHeader("User-Agent")
 		clientIP := ip.GetClientIP(c)
 
-		// 保存 Gemini 内容摘要会话（用于 Fallback 匹配）
-		if useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" {
+		// 保存 Gemini 内容摘要会话（用于 Fallback 匹配）；中断流不保存，避免绑定到残缺响应。
+		if err == nil && useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" {
 			if err := h.gatewayService.SaveGeminiSession(
 				c.Request.Context(),
 				derefGroupID(apiKey.GroupID),
@@ -865,6 +871,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", fs.SwitchCount),
 		)
+		if err != nil {
+			failoverClientGone(c)
+			reqLog.Error("gemini.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		}
 		return
 	}
 }
