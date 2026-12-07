@@ -70,6 +70,11 @@ var geminiCapabilityMissPatterns = []string{
 // 这类 400 时按 capability_miss 换号。只给拦得比同组其它号严的中转打开
 // （例如 hoyorouter：同人 / 角色扮演请求被它拦，其它 Gemini 号能接；geminimodel：同样的 3.8 请求
 // 回 400 PROHIBITED_CONTENT，同组 hoyo 照常放行）。默认关，其它号的内容拦截照旧透传。
+//
+// 打开的号回审核话术（「[CONTENT ERROR] image or prompt unsafe」，见 gemini_content_block.go）时，
+// 也不再当成请求层内容拦截回 403，而是同样按 capability_miss 换号；组里号都试过仍被拦，就把上游原始
+// 错误交给 TeamoRouter，由它换到别的渠道（例如 dealonhorizon：只回文字、没出图的普通请求也报这句，
+// 官方渠道照常返回）。
 const AccountContentRejectFailoverExtraKey = "content_reject_failover"
 
 // geminiContentRejectPatterns 是中转内容拦截的拒绝文案（小写匹配），只在号打开
@@ -133,11 +138,17 @@ func classifyGeminiUpstreamError(statusCode int, body []byte) geminiErrorClass {
 }
 
 // classifyGeminiAccountUpstreamError 在 classifyGeminiUpstreamError 之上加按号开关的规则：
-// 打开 content_reject_failover 的号，400 内容拦截按 capability_miss 换号（不冷却、不在同号重试）。
+// 打开 content_reject_failover 的号，400 内容拦截和审核话术（任意 4xx/5xx）都按 capability_miss
+// 换号（不冷却、不在同号重试）。
 func classifyGeminiAccountUpstreamError(account *Account, statusCode int, body []byte) geminiErrorClass {
 	class := classifyGeminiUpstreamError(statusCode, body)
-	if class == geminiErrorDefault && statusCode == http.StatusBadRequest && account.geminiContentRejectFailover() &&
-		containsAny(strings.ToLower(string(body)), geminiContentRejectPatterns...) {
+	if class != geminiErrorDefault || !account.geminiContentRejectFailover() {
+		return class
+	}
+	if statusCode == http.StatusBadRequest && containsAny(strings.ToLower(string(body)), geminiContentRejectPatterns...) {
+		return geminiErrorCapabilityMiss
+	}
+	if isGeminiUpstreamContentBlocked(statusCode, body) {
 		return geminiErrorCapabilityMiss
 	}
 	return class

@@ -20,6 +20,9 @@ import (
 // 同一家审核的同一个结论，冷却账号更会误伤正常请求。所以命中后不重试、不换号、不走错误策略、
 // 不冷却，直接按入站协议回 403 内容拦截，和本地内容审核（content_policy_violation, 403）一致，
 // TeamoRouter 按 content-safety 识别成 policy_rejection，不再跨渠道兜底或让客户反复重试。
+//
+// 例外：号打开了 content_reject_failover（这家审核比官方严，见 gemini_failover_policy.go），
+// 命中后按 capability_miss 换号，组里都被拦就把上游原始错误交给 TeamoRouter 换渠道。
 
 // GeminiContentBlockedReason 记在 ops 上游错误事件里，便于按原因筛选。
 const GeminiContentBlockedReason = GatewayFailureReason("upstream_content_blocked")
@@ -121,6 +124,13 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamContentBlock(
 		upstreamMsg = sanitizeUpstreamErrorMessage(strings.TrimSpace(truncateString(string(body), 512)))
 	}
 	upstreamRequestID := geminiOpsUpstreamRequestID(account, resp.Header, requestIDHeader)
+	// 打开 content_reject_failover 的号（审核比别家严的中转）：不当成请求层结论，按 capability_miss
+	// 换号；组里都被拦时上游原始错误交给 TeamoRouter，由它换渠道兜底。
+	if account.geminiContentRejectFailover() {
+		if failoverErr := s.geminiImmediateFailover(c, account, resp.StatusCode, body, upstreamRequestID); failoverErr != nil {
+			return failoverErr
+		}
+	}
 	if requestID := strings.TrimSpace(resp.Header.Get(requestIDHeader)); requestIDHeader != "" && requestID != "" {
 		c.Header("x-request-id", requestID)
 	}
