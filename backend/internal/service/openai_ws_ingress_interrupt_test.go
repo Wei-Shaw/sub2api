@@ -53,7 +53,7 @@ func TestOpenAIWSIngressInterruptKeepsNativeLease(t *testing.T) {
 			})
 			defer server.Close()
 			client := dialPassthroughLifecycleClient(t, server)
-			defer client.CloseNow()
+			defer func() { _ = client.CloseNow() }()
 			send := func(payload string) {
 				t.Helper()
 				writeCtx, stop := context.WithTimeout(ctx, time.Second)
@@ -150,7 +150,7 @@ func TestOpenAIWSIngressHTTPBridgeDeclinesInterruptAndKeepsSession(t *testing.T)
 	account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeHTTPBridge
 	svc := newPassthroughLifecycleService(passthroughLifecycleConfig(), newStagedPassthroughConn())
 	first, emit := io.Pipe()
-	defer emit.Close()
+	defer func() { _ = emit.Close() }()
 	httpUpstream := &httpUpstreamRecorder{responses: []*http.Response{
 		{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: first},
 		{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(
@@ -161,7 +161,7 @@ func TestOpenAIWSIngressHTTPBridgeDeclinesInterruptAndKeepsSession(t *testing.T)
 	server, serverErr := startPassthroughLifecycleServer(t, ctx, svc, account)
 	defer server.Close()
 	client := dialPassthroughLifecycleClientWithPayload(t, server, `{"type":"response.create","model":"gpt-5.1","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"First"}]}]}`)
-	defer client.CloseNow()
+	defer func() { _ = client.CloseNow() }()
 	receive := func(kind string) []byte {
 		t.Helper()
 		payload, err := readPassthroughLifecycleFrame(t, client, time.Second)
