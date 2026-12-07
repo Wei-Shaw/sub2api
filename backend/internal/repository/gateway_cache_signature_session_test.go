@@ -15,7 +15,9 @@ func TestRejectedThinkingSharedUntilExpiry(t *testing.T) {
 	cache := func() service.ClaudeSignatureSessionCache {
 		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
-		return NewGatewayCache(client).(service.ClaudeSignatureSessionCache)
+		cache, ok := NewGatewayCache(client).(service.ClaudeSignatureSessionCache)
+		require.True(t, ok, "gateway cache must support Claude signature sessions")
+		return cache
 	}
 	writer, reader := cache(), cache()
 	ctx := t.Context()
