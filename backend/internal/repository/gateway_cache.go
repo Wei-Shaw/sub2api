@@ -15,6 +15,7 @@ import (
 )
 
 const stickySessionPrefix = "sticky_session:"
+const rejectedThinkingPrefix = "claude:rejected_thinking:"
 const openAIResponsesSessionWindowPrefix = "openai_responses_session_window:"
 const liveCallPrefix = "live:call:"
 
@@ -24,6 +25,20 @@ type gatewayCache struct {
 
 func NewGatewayCache(rdb *redis.Client) service.GatewayCache {
 	return &gatewayCache{rdb: rdb}
+}
+
+var _ service.ClaudeSignatureSessionCache = (*gatewayCache)(nil)
+
+func (c *gatewayCache) GetRejectedThinkingBlock(ctx context.Context, key string) (string, error) {
+	value, err := c.rdb.Get(ctx, rejectedThinkingPrefix+key).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return value, err
+}
+
+func (c *gatewayCache) SetRejectedThinkingBlock(ctx context.Context, key, fingerprint string, ttl time.Duration) error {
+	return c.rdb.Set(ctx, rejectedThinkingPrefix+key, fingerprint, ttl).Err()
 }
 
 // buildSessionKey 构建 session key，包含 groupID 实现分组隔离

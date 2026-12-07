@@ -296,6 +296,7 @@ func (h *SettingHandler) GetRectifierSettings(c *gin.Context) {
 	}
 	response.Success(c, dto.RectifierSettings{
 		Enabled:                  settings.Enabled,
+		ThinkingSessionEnabled:   settings.ThinkingSessionEnabled,
 		ThinkingSignatureEnabled: settings.ThinkingSignatureEnabled,
 		ThinkingBudgetEnabled:    settings.ThinkingBudgetEnabled,
 		APIKeySignatureEnabled:   settings.APIKeySignatureEnabled,
@@ -306,6 +307,7 @@ func (h *SettingHandler) GetRectifierSettings(c *gin.Context) {
 // UpdateRectifierSettingsRequest 更新整流器配置请求
 type UpdateRectifierSettingsRequest struct {
 	Enabled                  bool     `json:"enabled"`
+	ThinkingSessionEnabled   bool     `json:"thinking_session_enabled"`
 	ThinkingSignatureEnabled bool     `json:"thinking_signature_enabled"`
 	ThinkingBudgetEnabled    bool     `json:"thinking_budget_enabled"`
 	APIKeySignatureEnabled   bool     `json:"apikey_signature_enabled"`
@@ -343,6 +345,7 @@ func (h *SettingHandler) UpdateRectifierSettings(c *gin.Context) {
 
 	settings := &service.RectifierSettings{
 		Enabled:                  req.Enabled,
+		ThinkingSessionEnabled:   req.ThinkingSessionEnabled,
 		ThinkingSignatureEnabled: req.ThinkingSignatureEnabled,
 		ThinkingBudgetEnabled:    req.ThinkingBudgetEnabled,
 		APIKeySignatureEnabled:   req.APIKeySignatureEnabled,
@@ -367,6 +370,7 @@ func (h *SettingHandler) UpdateRectifierSettings(c *gin.Context) {
 	}
 	response.Success(c, dto.RectifierSettings{
 		Enabled:                  updatedSettings.Enabled,
+		ThinkingSessionEnabled:   updatedSettings.ThinkingSessionEnabled,
 		ThinkingSignatureEnabled: updatedSettings.ThinkingSignatureEnabled,
 		ThinkingBudgetEnabled:    updatedSettings.ThinkingBudgetEnabled,
 		APIKeySignatureEnabled:   updatedSettings.APIKeySignatureEnabled,

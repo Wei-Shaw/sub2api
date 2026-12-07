@@ -1142,6 +1142,8 @@ export default {
         enabled: 'Enable Request Rectifier',
         enabledHint: 'Master switch - disabling turns off all rectification features',
         thinkingSignature: 'Thinking Signature Rectifier',
+        thinkingSession: 'Claude session signature rectification (experimental)',
+        thinkingSessionHint: 'Off by default. Requires signature rectification for the account type. After a successful retry, the gateway remembers the rejected thinking block for one hour. If the same session sends it again, the gateway rectifies the request before forwarding to avoid another upstream 400.',
         thinkingSignatureHint: 'Automatically strip signatures and retry when upstream returns thinking block signature validation errors',
         thinkingBudget: 'Thinking Budget Rectifier',
         thinkingBudgetHint: 'Automatically set budget to 32000 and retry when upstream returns budget_tokens constraint error (≥1024)',
