@@ -53,6 +53,7 @@
           <input
             id="deduct-balance"
             v-model="form.deduct_balance"
+            :disabled="refundRemainder"
             type="checkbox"
             class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
           />
@@ -102,6 +103,7 @@
             step="0.01"
             min="0.01"
             :max="maxRefundable"
+            :readonly="refundRemainder"
             class="input pl-7"
             required
           />
@@ -109,7 +111,14 @@
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
           {{ t('payment.admin.maxRefundable') }}: {{ creditedAmountSymbol }}{{ maxRefundable.toFixed(2) }}
         </p>
+        <p class="mt-1 text-sm font-medium text-gray-900 dark:text-white" data-testid="estimated-gateway-refund">
+          {{ t('payment.admin.estimatedGatewayRefund') }}: {{ paymentAmountSymbol }}{{ estimatedGatewayRefund.toFixed(2) }}
+        </p>
       </div>
+
+      <p v-if="refundRemainder" class="text-sm text-gray-600 dark:text-gray-300">
+        {{ t('payment.admin.refundRemainderHint') }}
+      </p>
 
       <!-- Reason -->
       <div>
@@ -207,9 +216,25 @@ const actuallyRefunded = computed(() => {
   return 0
 })
 
+const refundRemainder = computed(() => props.order?.can_refund_remainder === true)
+
 const maxRefundable = computed(() => {
   if (!props.order) return 0
-  return props.order.amount - actuallyRefunded.value
+  return Number((props.order.amount - actuallyRefunded.value).toFixed(2))
+})
+
+// Mirrors the backend pro-rata rule: refunds are entered in credited balance and
+// the original payment is returned in proportion to the amount actually paid.
+const estimatedGatewayRefund = computed(() => {
+  const o = props.order
+  if (!o || !(o.amount > 0) || !(o.pay_amount > 0)) return 0
+  const portion = (credited: number) => {
+    if (!(credited > 0)) return 0
+    if (Math.abs(credited - o.amount) < 0.005) return o.pay_amount
+    return Math.round((o.pay_amount * credited) / o.amount * 100) / 100
+  }
+  if (refundRemainder.value) return Math.round((o.pay_amount - portion(actuallyRefunded.value)) * 100) / 100
+  return portion(form.amount)
 })
 
 const balanceInsufficient = computed(() => {

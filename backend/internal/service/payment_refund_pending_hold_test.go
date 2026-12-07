@@ -310,3 +310,127 @@ func createCompletedRefundableOrderForTest(t *testing.T, ctx context.Context, cl
 	require.NoError(t, err)
 	return order
 }
+
+type remainderRefundProvider struct {
+	refundProviderTestDouble
+	requests    []payment.RefundRequest
+	queryStatus string
+}
+
+func (p *remainderRefundProvider) Refund(_ context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
+	p.requests = append(p.requests, req)
+	return &payment.RefundResponse{RefundID: "rf_remainder", Status: payment.ProviderStatusPending}, nil
+}
+
+func (p *remainderRefundProvider) QueryRefund(_ context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {
+	if req.RefundID != "rf_remainder" || req.Amount != "16.00" {
+		return nil, errors.New("query must address the remainder rather than the already settled refund")
+	}
+	return &payment.RefundResponse{RefundID: req.RefundID, Status: p.queryStatus}, nil
+}
+
+func TestRefundBalanceRemainderAfterLegacyPartialRefund(t *testing.T) {
+	for _, status := range []string{payment.ProviderStatusSuccess, payment.ProviderStatusFailed} {
+		t.Run(status, func(t *testing.T) {
+			ctx := context.Background()
+			client := newPaymentConfigServiceTestClient(t)
+			order := createCompletedRefundableOrderForTest(t, ctx, client, "remainder")
+			order, err := order.Update().SetProviderKey(payment.TypeStripe).SetPayAmount(80).
+				SetStatus(OrderStatusPartiallyRefunded).SetRefundAmount(80).SetRefundReason("first refund").Save(ctx)
+			require.NoError(t, err)
+
+			require.NoError(t, createPaymentAuditLogTx(ctx, client, order.ID, "REFUND_SUCCESS", map[string]any{"refundAmount": 80}))
+			require.NoError(t, client.User.UpdateOneID(order.UserID).SetBalance(20).SetTotalRecharged(100).Exec(ctx))
+			wallet := &mockUserRepo{deductAvailableBalanceFn: func(ctx context.Context, userID int64, amount float64) (float64, error) {
+				return amount, dbent.TxFromContext(ctx).User.UpdateOneID(userID).AddBalance(-amount).Exec(ctx)
+			}}
+			balance := func() float64 {
+				user, err := client.User.Get(ctx, order.UserID)
+				require.NoError(t, err)
+				require.Equal(t, 100.0, user.TotalRecharged)
+				return user.Balance
+			}
+			prov := &remainderRefundProvider{queryStatus: status}
+			defer replacePaymentProviderFactoryForTest(t, prov)()
+			svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet}
+
+			_, _, err = svc.PrepareRefund(ctx, order.ID, 100, "", false, true)
+			require.Equal(t, "INVALID_AMOUNT", infraerrors.Reason(err))
+			_, _, err = svc.PrepareRefund(ctx, order.ID, 20, "", true, true)
+			require.Equal(t, "INVALID_AMOUNT", infraerrors.Reason(err))
+			plan, _, err := svc.PrepareRefund(ctx, order.ID, 20, "finish refund", false, true)
+			require.NoError(t, err)
+			result, err := svc.ExecuteRefund(ctx, plan)
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Zero(t, balance())
+			require.Len(t, prov.requests, 1)
+			require.Equal(t, "16.00", prov.requests[0].Amount)
+			require.NotEmpty(t, prov.requests[0].RequestID)
+			_, err = svc.ExecuteRefund(ctx, plan)
+			require.Equal(t, "CONFLICT", infraerrors.Reason(err))
+			require.Len(t, prov.requests, 1)
+
+			result, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+			require.NoError(t, err)
+			reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+			require.NoError(t, err)
+			if status == payment.ProviderStatusSuccess {
+				require.True(t, result.Success)
+				require.Equal(t, OrderStatusRefunded, reloaded.Status)
+				require.Equal(t, 100.0, reloaded.RefundAmount)
+				require.Zero(t, balance())
+			} else {
+				require.False(t, result.Success)
+				require.Equal(t, OrderStatusPartiallyRefunded, reloaded.Status)
+				require.Equal(t, 80.0, reloaded.RefundAmount)
+				require.Equal(t, "first refund", *reloaded.RefundReason)
+				require.Equal(t, 20.0, balance())
+			}
+		})
+	}
+}
+
+type rejectedRemainderRefundProvider struct {
+	refundProviderTestDouble
+	calls int
+}
+
+func (p *rejectedRemainderRefundProvider) Refund(_ context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
+	p.calls++
+	return &payment.RefundResponse{RefundID: "rf_rejected", Status: payment.ProviderStatusFailed}, errors.New("NOT_ENOUGH")
+}
+
+func TestRefundBalanceRemainderGatewayRejectionReturnsBalance(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "remainder-rejected")
+	order, err := order.Update().SetProviderKey(payment.TypeStripe).SetPayAmount(80).
+		SetStatus(OrderStatusPartiallyRefunded).SetRefundAmount(80).SetRefundReason("first refund").Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, createPaymentAuditLogTx(ctx, client, order.ID, "REFUND_SUCCESS", map[string]any{"refundAmount": 80}))
+	require.NoError(t, client.User.UpdateOneID(order.UserID).SetBalance(20).Exec(ctx))
+	wallet := &mockUserRepo{deductAvailableBalanceFn: func(ctx context.Context, userID int64, amount float64) (float64, error) {
+		return amount, dbent.TxFromContext(ctx).User.UpdateOneID(userID).AddBalance(-amount).Exec(ctx)
+	}}
+	prov := &rejectedRemainderRefundProvider{}
+	defer replacePaymentProviderFactoryForTest(t, prov)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		plan, _, err := svc.PrepareRefund(ctx, order.ID, 20, "finish refund", false, true)
+		require.NoError(t, err)
+		result, err := svc.ExecuteRefund(ctx, plan)
+		require.NoError(t, err)
+		require.False(t, result.Success)
+		require.Equal(t, attempt, prov.calls)
+
+		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusPartiallyRefunded, reloaded.Status)
+		require.Equal(t, 80.0, reloaded.RefundAmount)
+		user, err := client.User.Get(ctx, order.UserID)
+		require.NoError(t, err)
+		require.Equal(t, 20.0, user.Balance)
+	}
+}

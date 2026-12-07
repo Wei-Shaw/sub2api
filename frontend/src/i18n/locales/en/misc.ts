@@ -527,6 +527,8 @@ export default {
       refundOrder: 'Refund Order',
       refundAmount: 'Refund Amount',
       maxRefundable: 'Max Refundable',
+      refundRemainderHint: 'This removes the remaining balance credited by the order and refunds the remaining payment to the original payment method.',
+      estimatedGatewayRefund: 'Estimated refund to original payment (pro rata to amount paid)',
       refundReason: 'Refund Reason',
       refundReasonPlaceholder: 'Please enter refund reason',
       confirmRefund: 'Confirm Refund',

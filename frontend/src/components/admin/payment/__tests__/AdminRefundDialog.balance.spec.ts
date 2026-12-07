@@ -51,3 +51,28 @@ describe('refund balance warning', () => {
     expect(wrapper.text()).not.toContain(warning)
   })
 })
+
+describe('estimated gateway refund', () => {
+  const estimate = (wrapper: Awaited<ReturnType<typeof openRefund>>) =>
+    wrapper.get('[data-testid="estimated-gateway-refund"]').text()
+
+  it('returns the full paid amount for a full refund of a discounted recharge', async () => {
+    const wrapper = await openRefund({ amount: 100, pay_amount: 80, currency: 'CNY' })
+    expect(estimate(wrapper)).toContain('80.00')
+  })
+
+  it('scales a partial refund by the paid ratio', async () => {
+    const wrapper = await openRefund({ amount: 100, pay_amount: 80, currency: 'CNY' })
+    await wrapper.get('input[type="number"]').setValue('80')
+    expect(estimate(wrapper)).toContain('64.00')
+  })
+
+  it('shows the remaining payment when refunding the remainder', async () => {
+    const wrapper = await openRefund({
+      amount: 100, pay_amount: 80, currency: 'CNY', status: 'PARTIALLY_REFUNDED',
+      refund_amount: 80, can_refund_remainder: true
+    })
+    expect((wrapper.get('input[type="number"]').element as HTMLInputElement).value).toBe('20')
+    expect(estimate(wrapper)).toContain('16.00')
+  })
+})

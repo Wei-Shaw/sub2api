@@ -349,6 +349,9 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 	}
 
 	outRequestNo := fmt.Sprintf("%s%s%s", req.OrderID, alipayRefundRequestSep, alipayRefundRequestNoSuffix(req.Amount))
+	if req.RequestID != "" {
+		outRequestNo = req.OrderID + alipayRefundRequestSep + req.RequestID
+	}
 	result, err := alipayTradeRefund(ctx, client, alipay.TradeRefund{
 		OutTradeNo:   req.OrderID,
 		RefundAmount: req.Amount,
@@ -356,6 +359,9 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		OutRequestNo: outRequestNo,
 	})
 	if err != nil {
+		if req.RequestID != "" {
+			return &payment.RefundResponse{RefundID: outRequestNo, Status: payment.ProviderStatusPending}, err
+		}
 		return nil, fmt.Errorf("alipay TradeRefund: %w", err)
 	}
 	if result == nil {

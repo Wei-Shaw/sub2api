@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -68,6 +69,12 @@ var (
 	}
 	wxpayJSAPIPrepayWithRequestPayment = func(ctx context.Context, svc jsapi.JsapiApiService, req jsapi.PrepayRequest) (*jsapi.PrepayWithRequestPaymentResponse, *core.APIResult, error) {
 		return svc.PrepayWithRequestPayment(ctx, req)
+	}
+	wxpayQueryOrderByOutTradeNo = func(ctx context.Context, svc native.NativeApiService, req native.QueryOrderByOutTradeNoRequest) (*payments.Transaction, *core.APIResult, error) {
+		return svc.QueryOrderByOutTradeNo(ctx, req)
+	}
+	wxpayRefundCreate = func(ctx context.Context, svc refunddomestic.RefundsApiService, req refunddomestic.CreateRequest) (*refunddomestic.Refund, *core.APIResult, error) {
+		return svc.Create(ctx, req)
 	}
 )
 
@@ -456,28 +463,48 @@ func (w *Wxpay) VerifyNotification(ctx context.Context, rawBody string, headers 
 }
 
 func (w *Wxpay) Refund(ctx context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
+	outRefundNo := wxpayRefundID(req.OrderID, req.Amount)
+	if req.RequestID != "" {
+		outRefundNo = req.OrderID + "-refund-" + req.RequestID
+	}
+	// Fork-local (D163): a remainder refund treats unknown outcomes as pending, so
+	// failures known to precede refund creation must be reported as failed.
+	notCreated := func(err error) (*payment.RefundResponse, error) {
+		if req.RequestID != "" {
+			return &payment.RefundResponse{RefundID: outRefundNo, Status: payment.ProviderStatusFailed}, err
+		}
+		return nil, err
+	}
 	c, err := w.ensureClient()
 	if err != nil {
-		return nil, err
+		return notCreated(err)
 	}
 	rf, err := payment.YuanToFen(req.Amount)
 	if err != nil {
-		return nil, fmt.Errorf("wxpay refund amount: %w", err)
+		return notCreated(fmt.Errorf("wxpay refund amount: %w", err))
 	}
 	tf, err := w.queryOrderTotalFen(ctx, c, req.OrderID)
 	if err != nil {
-		return nil, err
+		return notCreated(err)
 	}
 	rs := refunddomestic.RefundsApiService{Client: c}
 	cur := wxpayCurrency
-	outRefundNo := wxpayRefundID(req.OrderID, req.Amount)
-	res, _, err := rs.Create(ctx, refunddomestic.CreateRequest{
+	res, _, err := wxpayRefundCreate(ctx, rs, refunddomestic.CreateRequest{
 		OutTradeNo:  core.String(req.OrderID),
 		OutRefundNo: core.String(outRefundNo),
 		Reason:      core.String(req.Reason),
 		Amount:      &refunddomestic.AmountReq{Refund: core.Int64(rf), Total: core.Int64(tf), Currency: &cur},
 	})
 	if err != nil {
+		if req.RequestID != "" {
+			// WeChat creates no refund for a 4xx business rejection; transport
+			// errors and 5xx stay pending and are settled by querying outRefundNo.
+			var apiErr *core.APIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+				return notCreated(err)
+			}
+			return &payment.RefundResponse{RefundID: outRefundNo, Status: payment.ProviderStatusPending}, err
+		}
 		return nil, fmt.Errorf("wxpay refund: %w", err)
 	}
 	st := payment.ProviderStatusPending
@@ -534,7 +561,7 @@ func wxpayRefundID(orderID, amount string) string {
 
 func (w *Wxpay) queryOrderTotalFen(ctx context.Context, c *core.Client, orderID string) (int64, error) {
 	svc := native.NativeApiService{Client: c}
-	tx, _, err := svc.QueryOrderByOutTradeNo(ctx, native.QueryOrderByOutTradeNoRequest{
+	tx, _, err := wxpayQueryOrderByOutTradeNo(ctx, svc, native.QueryOrderByOutTradeNoRequest{
 		OutTradeNo: core.String(orderID), Mchid: core.String(w.config["mchId"]),
 	})
 	if err != nil {

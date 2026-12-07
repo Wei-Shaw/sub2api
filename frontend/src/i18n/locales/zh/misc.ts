@@ -551,6 +551,8 @@ export default {
       refundOrder: '退款订单',
       refundAmount: '退款金额',
       maxRefundable: '最大可退金额',
+      refundRemainderHint: '本次将扣回该订单剩余的充值余额，并按原支付渠道退回剩余实付款。',
+      estimatedGatewayRefund: '预计原路退回（按实付比例）',
       refundReason: '退款原因',
       refundReasonPlaceholder: '请输入退款原因',
       confirmRefund: '确认退款',
