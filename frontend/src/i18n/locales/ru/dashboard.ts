@@ -100,7 +100,7 @@ export default {
     "id": "ID",
     "apiKey": "API-ключ",
     "group": "Группа",
-    "currentConcurrency": "Текущая конкурентность",
+    "currentConcurrency": "Активные запросы",
     "noGroup": "Без группы",
     "searchGroup": "Поиск групп...",
     "noGroupFound": "Группы не найдены",
@@ -145,9 +145,9 @@ export default {
     "groupChangedSuccess": "Группа успешно изменена",
     "failedToChangeGroup": "Не удалось изменить группу",
     "groupRequired": "Пожалуйста, выберите группу",
-    "usage": "Использование",
+    "usage": "Расход",
     "today": "Сегодня",
-    "total": "Последние 30 дней",
+    "total": "За 30 дней",
     "quota": "Квота",
     "lastUsedAt": "Последнее использование",
     "lastUsedIP": "IP последнего использования",
@@ -316,6 +316,18 @@ export default {
     }
   },
   "usage": {
+    "metricBadge": {
+      "requests": "{count} запр.",
+      "accountCost": "Аккаунт {cost}",
+      "userCost": "Пользователь {cost}"
+    },
+    "reasoningEffortValues": {
+      "low": "Низкая",
+      "medium": "Средняя",
+      "high": "Высокая",
+      "xhigh": "Очень высокая",
+      "max": "Максимальная"
+    },
     "responseModel": "Модель ответа",
     "title": "Записи об использовании",
     "description": "Просматривайте и анализируйте историю использования API",
@@ -332,7 +344,7 @@ export default {
     "cacheCreationTokensLabel": "Создание кэша",
     "cacheReadTokensLabel": "Чтение кэша",
     "totalCost": "Общая стоимость",
-    "standardCost": "Стандартная",
+    "standardCost": "По тарифу",
     "actualCost": "Фактическая",
     "accountCost": "Стоимость",
     "userBilled": "Списано с пользователя",
@@ -994,9 +1006,8 @@ export default {
     "collapseActions": "Свернуть действия"
   },
   "pagination": {
-    "showing": "Показано",
-    "to": "по",
-    "of": "из",
+    label: "Страницы",
+    rangeSummary: "Показано {start}–{end} из {total}",
     "results": "результатов",
     "page": "Страница",
     "pageOf": "Страница {page} из {total}",

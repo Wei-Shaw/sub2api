@@ -1140,6 +1140,11 @@ export default {
             }
           },
           content_moderation: {
+            cyber_policy_notice: {
+              label: "Cyber policy notice",
+              timing: "Sent to users when an upstream request is blocked by cyber-security policy (cyber_policy).",
+              categoryLabel: "Risk Control"
+            },
             violation_notice: {
               label: "Risk Control Violation Notice",
               timing: "Sent when a user request triggers content moderation or risk-control rules but the account is not disabled yet.",

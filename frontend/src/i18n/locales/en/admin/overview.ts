@@ -1,6 +1,11 @@
 export default {
     // Dashboard
     dashboard: {
+      topUsersTrend: "Usage trend for top {count} users",
+      activeCount: "Active: {count}",
+      activeUserCount: "{count} active user | {count} active users",
+      durationMilliseconds: "{count} ms",
+      durationSeconds: "{count} s",
       actualCost: "Actual",
       standardCost: "Standard",
       title: 'Admin Dashboard',

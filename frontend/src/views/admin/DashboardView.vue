@@ -23,7 +23,7 @@
                   {{ stats.total_api_keys }}
                 </p>
                 <p class="text-xs text-green-600 dark:text-green-400">
-                  {{ stats.active_api_keys }} {{ t('common.active') }}
+                  {{ t('admin.dashboard.activeCount', { count: formatNumber(stats.active_api_keys) }) }}
                 </p>
               </div>
             </div>
@@ -44,7 +44,7 @@
                 </p>
                 <p class="text-xs">
                   <span class="text-green-600 dark:text-green-400"
-                    >{{ stats.normal_accounts }} {{ t('common.active') }}</span
+                    >{{ t('admin.dashboard.activeCount', { count: formatNumber(stats.normal_accounts) }) }}</span
                   >
                   <span v-if="stats.error_accounts > 0" class="ml-1 text-red-500"
                     >{{ stats.error_accounts }} {{ t('common.error') }}</span
@@ -114,19 +114,19 @@
                   <span
                     class="text-green-600 dark:text-green-400"
                     :title="t('admin.dashboard.actual')"
-                    >${{ formatCost(stats.today_actual_cost) }}</span
+                    >{{ formatCost(stats.today_actual_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-orange-500 dark:text-orange-400"
                     :title="t('admin.dashboard.accountCost')"
-                    >${{ formatCost(stats.today_account_cost) }}</span
+                    >{{ formatCost(stats.today_account_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-gray-400 dark:text-gray-500"
                     :title="t('admin.dashboard.standard')"
-                    >${{ formatCost(stats.today_cost) }}</span
+                    >{{ formatCost(stats.today_cost) }}</span
                   >
                 </p>
               </div>
@@ -150,19 +150,19 @@
                   <span
                     class="text-green-600 dark:text-green-400"
                     :title="t('admin.dashboard.actual')"
-                    >${{ formatCost(stats.total_actual_cost) }}</span
+                    >{{ formatCost(stats.total_actual_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-orange-500 dark:text-orange-400"
                     :title="t('admin.dashboard.accountCost')"
-                    >${{ formatCost(stats.total_account_cost) }}</span
+                    >{{ formatCost(stats.total_account_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-gray-400 dark:text-gray-500"
                     :title="t('admin.dashboard.standard')"
-                    >${{ formatCost(stats.total_cost) }}</span
+                    >{{ formatCost(stats.total_cost) }}</span
                   >
                 </p>
               </div>
@@ -209,7 +209,7 @@
                   {{ formatDuration(stats.average_duration_ms) }}
                 </p>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ stats.active_users }} {{ t('admin.dashboard.activeUsers') }}
+                  {{ t('admin.dashboard.activeUserCount', { count: formatNumber(stats.active_users) }, stats.active_users) }}
                 </p>
               </div>
             </div>
@@ -319,8 +319,8 @@
           <!-- User Usage Trend (Full Width) -->
           <div class="card p-4">
             <div class="mb-4 flex items-center justify-between gap-3">
-              <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.dashboard.recentUsage') }} (Top 12)</h3>
-              <div class="flex gap-1" role="group" :aria-label="t('admin.dashboard.recentUsage')">
+              <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.dashboard.topUsersTrend', { count: userTrendLimit }) }}</h3>
+              <div class="flex gap-1" role="group" :aria-label="t('admin.dashboard.topUsersTrend', { count: userTrendLimit })">
                 <button v-for="metric in (['tokens', 'actual_cost'] as const)" :key="metric" type="button"
                   class="rounded px-2 py-1 text-xs" :class="userTrendMetric === metric ? 'bg-blue-600 text-white' : 'text-gray-600 dark:text-gray-300'"
                   :aria-pressed="userTrendMetric === metric" @click="setUserTrendMetric(metric)">
@@ -352,8 +352,10 @@ import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
+import { formatCompactNumber, formatCurrency, formatNumberLocaleString } from '@/utils/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const userTrendLimit = 12
 import { adminAPI } from '@/api/admin'
 import type {
   DashboardStats,
@@ -580,10 +582,11 @@ const userTrendChartData = computed(() => {
 
 // Format helpers
 const formatUserTrendValue = (value: number): string =>
-  userTrendMetric.value === 'tokens' ? formatTokens(value) : `$${formatCost(value)}`
+  userTrendMetric.value === 'tokens' ? formatTokens(value) : formatCost(value)
 
 const formatTokens = (value: number | undefined): string => {
   if (value === undefined || value === null) return '0'
+  if (locale.value === 'ru') return formatCompactNumber(value, { fractionDigits: 2, locale: locale.value })
   if (value >= 1_000_000_000) {
     return `${(value / 1_000_000_000).toFixed(2)}B`
   } else if (value >= 1_000_000) {
@@ -600,22 +603,31 @@ const toFiniteNumber = (value: unknown): number => {
 }
 
 const formatNumber = (value: number | null | undefined): string => {
-  return toFiniteNumber(value).toLocaleString()
+  return formatNumberLocaleString(toFiniteNumber(value), locale.value)
 }
 
 const formatCost = (value: number | null | undefined): string => {
   const safeValue = toFiniteNumber(value)
-  if (safeValue >= 1000) {
-    return (safeValue / 1000).toFixed(2) + 'K'
-  } else if (safeValue >= 1) {
-    return safeValue.toFixed(2)
-  } else if (safeValue >= 0.01) {
-    return safeValue.toFixed(3)
+  if (locale.value === 'ru') {
+    const fractionDigits = safeValue >= 1 ? 2 : safeValue >= 0.01 ? 3 : 4
+    return formatCurrency(safeValue, 'USD', { fractionDigits, locale: locale.value })
   }
-  return safeValue.toFixed(4)
+  if (safeValue >= 1000) {
+    return `$${(safeValue / 1000).toFixed(2) + 'K'}`
+  } else if (safeValue >= 1) {
+    return `$${safeValue.toFixed(2)}`
+  } else if (safeValue >= 0.01) {
+    return `$${safeValue.toFixed(3)}`
+  }
+  return `$${safeValue.toFixed(4)}`
 }
 
 const formatDuration = (ms: number): string => {
+  if (locale.value === 'ru') {
+    if (ms < 1000) return t('admin.dashboard.durationMilliseconds', { count: formatNumber(Math.round(ms)) })
+    const count = (ms / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 2 })
+    return t('admin.dashboard.durationSeconds', { count })
+  }
   if (ms >= 1000) {
     return `${(ms / 1000).toFixed(2)}s`
   }
@@ -705,7 +717,7 @@ const loadUsersTrend = async () => {
       start_date: startDate.value,
       end_date: endDate.value,
       granularity: granularity.value,
-      limit: 12,
+      limit: userTrendLimit,
       metric: userTrendMetric.value
     })
     if (currentSeq !== usersTrendLoadSeq) return

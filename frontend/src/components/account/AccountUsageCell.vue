@@ -223,9 +223,9 @@
     <!-- Antigravity OAuth accounts: fetch usage from API -->
     <template v-else-if="account.platform === 'antigravity' && account.type === 'oauth'">
       <div v-if="todayStats" class="mb-1 text-[10px] text-gray-500 dark:text-gray-400">
-        {{ formatKeyRequests }} req · {{ formatKeyTokens }} ·
-        <span :title="t('usage.accountBilled')">A ${{ formatKeyCost }}</span>
-        <span v-if="todayStats.user_cost != null" :title="t('usage.userBilled')"> · U ${{ formatKeyUserCost }}</span>
+        {{ t('usage.metricBadge.requests', { count: formatKeyRequests }) }} · {{ formatKeyTokens }} ·
+        <span :title="t('usage.accountBilled')">{{ t('usage.metricBadge.accountCost', { cost: formatKeyCost }) }}</span>
+        <span v-if="todayStats.user_cost != null" :title="t('usage.userBilled')"> · {{ t('usage.metricBadge.userCost', { cost: formatKeyUserCost }) }}</span>
       </div>
       <!-- 账户类型徽章 -->
       <div v-if="antigravityTierLabel" class="mb-1 flex items-center gap-1">
@@ -605,22 +605,22 @@
           v-if="showGeminiTodayStats && todayStats"
           class="mb-0.5 flex items-center"
         >
-          <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+          <div class="flex flex-wrap items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
             <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-              {{ formatKeyRequests }} req
+              {{ t('usage.metricBadge.requests', { count: formatKeyRequests }) }}
             </span>
             <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
               {{ formatKeyTokens }}
             </span>
             <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-              A ${{ formatKeyCost }}
+              {{ t('usage.metricBadge.accountCost', { cost: formatKeyCost }) }}
             </span>
             <span
               v-if="todayStats.user_cost != null"
               class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
               :title="t('usage.userBilled')"
             >
-              U ${{ formatKeyUserCost }}
+              {{ t('usage.metricBadge.userCost', { cost: formatKeyUserCost }) }}
             </span>
           </div>
         </div>
@@ -719,22 +719,22 @@
         v-if="todayStats"
         class="mb-0.5 flex items-center"
       >
-        <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+        <div class="flex flex-wrap items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
           <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-            {{ formatKeyRequests }} req
+            {{ t('usage.metricBadge.requests', { count: formatKeyRequests }) }}
           </span>
           <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
             {{ formatKeyTokens }}
           </span>
           <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-            A ${{ formatKeyCost }}
+            {{ t('usage.metricBadge.accountCost', { cost: formatKeyCost }) }}
           </span>
           <span
             v-if="todayStats.user_cost != null"
             class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
             :title="t('usage.userBilled')"
           >
-            U ${{ formatKeyUserCost }}
+            {{ t('usage.metricBadge.userCost', { cost: formatKeyUserCost }) }}
           </span>
         </div>
       </div>
@@ -786,7 +786,8 @@ import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
 import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
-import { formatCompactNumber, formatDateTime } from '@/utils/format'
+import { formatCompactNumber, formatCurrency, formatDateTime } from '@/utils/format'
+import { getLocale } from '@/i18n'
 import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import UsageProgressBar from './UsageProgressBar.vue'
@@ -1792,15 +1793,12 @@ const formatKeyTokens = computed(() => {
   return formatCompactNumber(props.todayStats.tokens)
 })
 
-const formatKeyCost = computed(() => {
-  if (!props.todayStats) return '0.00'
-  return props.todayStats.cost.toFixed(2)
-})
+const formatBadgeCost = (amount: number) => getLocale() === 'ru'
+  ? formatCurrency(amount, 'USD', { fractionDigits: 2 })
+  : `$${amount.toFixed(2)}`
 
-const formatKeyUserCost = computed(() => {
-  if (!props.todayStats || props.todayStats.user_cost == null) return '0.00'
-  return props.todayStats.user_cost.toFixed(2)
-})
+const formatKeyCost = computed(() => formatBadgeCost(props.todayStats?.cost ?? 0))
+const formatKeyUserCost = computed(() => formatBadgeCost(props.todayStats?.user_cost ?? 0))
 
 onMounted(() => {
   if (typeof window !== 'undefined') {

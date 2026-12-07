@@ -6326,12 +6326,14 @@
                 </div>
                 <div>
                   <label
+                    for="site-subtitle"
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                   >
                     {{ t("admin.settings.site.siteSubtitle") }}
                   </label>
                   <input
-                    v-model="form.site_subtitle"
+                    id="site-subtitle"
+                    v-model="siteSubtitleInput"
                     type="text"
                     class="input"
                     :placeholder="
@@ -8930,6 +8932,7 @@ import {
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
 import { useClipboard } from "@/composables/useClipboard";
+import { DEFAULT_SITE_SUBTITLE } from "@/utils/branding";
 import {
   useStepUp,
   isStepUpCancelled,
@@ -9693,7 +9696,7 @@ const form = reactive<SettingsForm>({
   default_user_rpm_limit: 0,
   site_name: "Sub2API",
   site_logo: "",
-  site_subtitle: "Subscription to API Conversion Platform",
+  site_subtitle: DEFAULT_SITE_SUBTITLE,
   api_base_url: "",
   contact_info: "",
   doc_url: "",
@@ -9959,6 +9962,15 @@ const form = reactive<SettingsForm>({
 // 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
 // enabled 键（与上游一致），由下面的映射保证同一时间至多一家启用。
 type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun";
+
+const siteSubtitleInput = computed({
+  get: () => locale.value === "ru" && form.site_subtitle === DEFAULT_SITE_SUBTITLE
+    ? ""
+    : form.site_subtitle,
+  set: (value: string) => {
+    form.site_subtitle = value;
+  },
+});
 
 const captchaProviderSelection = ref<CaptchaProviderSelection>("turnstile");
 
@@ -13206,11 +13218,11 @@ watch(
 
 @media (min-width: 768px) {
   .settings-tabs {
-    @apply min-w-full;
+    @apply min-w-0 flex-wrap;
   }
 
   .settings-tab {
-    @apply min-w-0 flex-1 basis-0 overflow-hidden px-2 text-[13px];
+    @apply flex-1 basis-auto px-2 text-[13px];
   }
 
   .settings-tab-icon {
@@ -13269,7 +13281,7 @@ watch(
 }
 
 .settings-tab-label {
-  @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap leading-none;
+  @apply leading-tight;
 }
 
 /* ============ 系统设置 保存浮标 ============ */

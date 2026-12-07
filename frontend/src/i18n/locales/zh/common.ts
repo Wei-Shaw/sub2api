@@ -1,5 +1,10 @@
 export default {
   common: {
+    closeDialog: "关闭对话框",
+    closeNotification: "关闭通知",
+    loadingPage: "正在加载页面",
+    clearSelection: "清除选择",
+    pageLoadFailed: "页面加载失败",
     loading: '加载中...',
     submitting: '提交中...',
     justNow: '刚刚',

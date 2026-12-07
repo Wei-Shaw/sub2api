@@ -7,6 +7,8 @@ import enCommon from "@/i18n/locales/en/common";
 import enSettings from "@/i18n/locales/en/admin/settings";
 import zhCommon from "@/i18n/locales/zh/common";
 import zhSettings from "@/i18n/locales/zh/admin/settings";
+import ruSettings from "@/i18n/locales/ru/admin/settings";
+import { DEFAULT_SITE_SUBTITLE } from "@/utils/branding";
 import SettingsView from "../SettingsView.vue";
 
 const {
@@ -256,8 +258,12 @@ vi.mock("vue-i18n", async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: Record<string, string>) =>
-        (translations[key] ?? key).replace(/\{(\w+)\}/g, (_, token) => params?.[token] ?? `{${token}}`),
+      t: (key: string, params?: Record<string, string>) => {
+        if (key === "admin.settings.site.siteSubtitlePlaceholder" && localeRef.value === "ru") {
+          return ruSettings.settings.site.siteSubtitlePlaceholder;
+        }
+        return (translations[key] ?? key).replace(/\{(\w+)\}/g, (_, token) => params?.[token] ?? `{${token}}`);
+      },
       locale: localeRef,
     }),
   };
@@ -730,6 +736,29 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     fetchPublicSettings.mockResolvedValue(undefined);
     adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it("localizes the default subtitle in Russian and preserves the saved value", async () => {
+    localeRef.value = "ru";
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, site_subtitle: DEFAULT_SITE_SUBTITLE });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      const input = wrapper.get<HTMLInputElement>("#site-subtitle");
+      expect(input.element.value).toBe("");
+      expect(input.attributes("placeholder")).toBe("Доступ к подпискам через API");
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ site_subtitle: DEFAULT_SITE_SUBTITLE }));
+
+      await input.setValue("Custom provider label");
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(input.element.value).toBe("Custom provider label");
+      expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ site_subtitle: "Custom provider label" }));
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("loads and saves the open button visibility for each custom menu", async () => {

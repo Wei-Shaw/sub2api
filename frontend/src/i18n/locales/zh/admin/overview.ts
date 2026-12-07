@@ -1,6 +1,11 @@
 export default {
     // Dashboard
     dashboard: {
+      topUsersTrend: "用量排名前 {count} 的用户趋势",
+      activeCount: "活跃：{count}",
+      activeUserCount: "{count} 位活跃用户",
+      durationMilliseconds: "{count} 毫秒",
+      durationSeconds: "{count} 秒",
       actualCost: "实际扣费",
       standardCost: "按基础费率",
       title: '管理控制台',

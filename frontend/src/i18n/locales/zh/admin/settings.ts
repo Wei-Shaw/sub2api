@@ -1135,6 +1135,11 @@ export default {
             }
           },
           content_moderation: {
+            cyber_policy_notice: {
+              label: "网络安全策略拦截通知",
+              timing: "上游请求被网络安全策略（cyber_policy）拦截时发送给用户。",
+              categoryLabel: "风控"
+            },
             violation_notice: {
               label: "内容审计违规提醒",
               timing: "用户请求命中内容审计或风控规则、但尚未被禁用时发送。",

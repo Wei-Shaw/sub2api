@@ -42,6 +42,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
+      locale: { value: 'en' },
+
       t: (key: string) => key
     })
   }

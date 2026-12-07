@@ -1,5 +1,10 @@
 export default {
   "common": {
+    "closeDialog": "Закрыть окно",
+    "closeNotification": "Закрыть уведомление",
+    "loadingPage": "Загрузка страницы",
+    "clearSelection": "Сбросить выбор",
+    "pageLoadFailed": "Не удалось загрузить страницу",
     "loading": "Загрузка...",
     "submitting": "Отправка...",
     "justNow": "только что",

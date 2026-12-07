@@ -337,6 +337,18 @@ export default {
 
   // Usage
   usage: {
+    metricBadge: {
+      requests: "{count} req",
+      accountCost: "A {cost}",
+      userCost: "U {cost}"
+    },
+    reasoningEffortValues: {
+      low: "Low",
+      medium: "Medium",
+      high: "High",
+      xhigh: "XHigh",
+      max: "Max"
+    },
     title: 'Usage Records',
     description: 'View and analyze your API usage history',
     costDetails: 'Cost Breakdown',
@@ -1022,9 +1034,8 @@ export default {
 
   // Pagination
   pagination: {
-    showing: 'Showing',
-    to: 'to',
-    of: 'of',
+    label: "Pagination",
+    rangeSummary: "Showing {start} to {end} of {total} results",
     results: 'results',
     page: 'Page',
     pageOf: 'Page {page} of {total}',

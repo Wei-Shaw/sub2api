@@ -213,7 +213,7 @@ export default {
       "username": "Имя пользователя (необязательно)",
       "password": "Пароль (необязательно)",
       "database": "База данных",
-      "usernamePlaceholder": "Оставьте пустым для пользователя по умолчанию",
+      "usernamePlaceholder": "Пользователь по умолчанию",
       "passwordPlaceholder": "Пароль",
       "enableTls": "Включить TLS",
       "enableTlsHint": "Использовать TLS при подключении к Redis (публичные сертификаты CA)"

@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { createI18n } from 'vue-i18n'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import ru from '@/i18n/locales/ru/common'
+
+const i18n = createI18n({ legacy: false, locale: 'ru', messages: { ru } })
 
 enableAutoUnmount(afterEach)
 
@@ -22,6 +26,7 @@ describe('HelpTooltip', () => {
 
   it('keeps the existing hover interaction by default', async () => {
     const wrapper = mount(HelpTooltip, {
+      global: { plugins: [i18n] },
       attachTo: document.body,
       props: {
         content: 'hover details',
@@ -44,6 +49,7 @@ describe('HelpTooltip', () => {
 
   it('keeps a hover tooltip open while the pointer moves between the trigger and the tooltip', async () => {
     const wrapper = mount(HelpTooltip, {
+      global: { plugins: [i18n] },
       attachTo: document.body,
       props: {
         content: 'copyable details',
@@ -72,6 +78,7 @@ describe('HelpTooltip', () => {
 
   it('supports click-to-toggle details and closes on outside click', async () => {
     const wrapper = mount(HelpTooltip, {
+      global: { plugins: [i18n] },
       attachTo: document.body,
       props: {
         content: 'click details',
@@ -89,7 +96,7 @@ describe('HelpTooltip', () => {
     expect(tooltip.style.display).not.toBe('none')
     expect(tooltip.textContent).toContain('click details')
 
-    const closeButton = tooltip.querySelector('button[aria-label="Close"]')
+    const closeButton = tooltip.querySelector('button[aria-label="Закрыть"]')
     if (!(closeButton instanceof HTMLButtonElement)) {
       throw new Error('close button not found')
     }
@@ -114,6 +121,7 @@ describe('HelpTooltip', () => {
     vi.stubGlobal('scrollX', scrollX)
     vi.stubGlobal('scrollY', scrollY)
     const wrapper = mount(HelpTooltip, {
+      global: { plugins: [i18n] },
       attachTo: document.body,
       props: { content: 'positioned details' },
     })
@@ -133,6 +141,7 @@ describe('HelpTooltip', () => {
   it('keeps the tooltip inside a narrow mobile viewport', async () => {
     vi.stubGlobal('innerWidth', 375)
     const wrapper = mount(HelpTooltip, {
+      global: { plugins: [i18n] },
       attachTo: document.body,
       props: { content: 'edge details' },
     })
@@ -155,6 +164,7 @@ describe('HelpTooltip', () => {
       const container = document.createElement('div')
       document.body.appendChild(container)
       const wrapper = mount(HelpTooltip, {
+        global: { plugins: [i18n] },
         attachTo: container,
         props: { content: 'moving details', trigger: 'click' },
       })

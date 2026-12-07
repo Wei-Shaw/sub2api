@@ -1,5 +1,11 @@
 export default {
     accounts: {
+      privacyFilter: {
+        private: "隐私保护",
+        trainingOff: "已关闭训练",
+        blocked: "Cloudflare 拦截",
+        failed: "设置失败"
+      },
       passthroughPreset: "{model}透传",
       title: '账号管理',
       description: '管理 AI 平台账号和 Cookie',

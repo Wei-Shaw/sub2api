@@ -1,5 +1,11 @@
 export default {
     accounts: {
+      privacyFilter: {
+        private: "Private",
+        trainingOff: "Training off",
+        blocked: "Cloudflare block",
+        failed: "Setting failed"
+      },
       passthroughPreset: "{model} passthrough",
       title: 'Account Management',
       description: 'Manage AI platform accounts and credentials',

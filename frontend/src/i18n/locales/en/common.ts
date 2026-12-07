@@ -1,5 +1,10 @@
 export default {
   common: {
+    closeDialog: "Close modal",
+    closeNotification: "Close notification",
+    loadingPage: "Loading",
+    clearSelection: "Clear selection",
+    pageLoadFailed: "Failed to load page",
     loading: 'Loading...',
     submitting: 'Submitting...',
     justNow: 'just now',

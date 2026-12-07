@@ -342,6 +342,18 @@ export default {
 
   // Usage
   usage: {
+    metricBadge: {
+      requests: "{count} 次请求",
+      accountCost: "账号 {cost}",
+      userCost: "用户 {cost}"
+    },
+    reasoningEffortValues: {
+      low: "低",
+      medium: "中",
+      high: "高",
+      xhigh: "极高",
+      max: "最大"
+    },
     title: '使用记录',
     description: '查看和分析您的 API 使用历史',
     costDetails: '费用明细',
@@ -1026,9 +1038,8 @@ export default {
 
   // Pagination
   pagination: {
-    showing: '显示',
-    to: '至',
-    of: '共',
+    label: "分页",
+    rangeSummary: "显示第 {start} 至 {end} 项，共 {total} 项",
     results: '条结果',
     page: '页',
     pageOf: '第 {page} / {total} 页',
