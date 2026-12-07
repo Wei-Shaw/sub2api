@@ -420,16 +420,13 @@ func (p *StreamingProcessor) processFunctionCall(fc *GeminiFunctionCall, signatu
 	if toolID == "" {
 		toolID = fmt.Sprintf("%s-%s", fc.Name, generateRandomID())
 	}
+	toolID = EncodeToolUseIDWithSignature(toolID, signature)
 
 	toolUse := map[string]any{
 		"type":  "tool_use",
 		"id":    toolID,
 		"name":  fc.Name,
 		"input": map[string]any{},
-	}
-
-	if signature != "" {
-		toolUse["signature"] = signature
 	}
 
 	_, _ = result.Write(p.startBlock(BlockTypeFunction, toolUse))
