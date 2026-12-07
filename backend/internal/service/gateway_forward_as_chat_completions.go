@@ -46,12 +46,6 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	originalModel := ccReq.Model
 	clientStream := ccReq.Stream
 
-	// 2. Convert CC → Responses → Anthropic (chained conversion)
-	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
-	if err != nil {
-		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
-	}
-
 	// Resolve the final upstream model before model-specific conversion.
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
@@ -68,6 +62,16 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			mappedModel = normalized
 		}
 	}
+
+	// 2. Convert CC → Responses → Anthropic (chained conversion)
+	responsesReq, err := apicompat.ChatCompletionsToResponsesWithOptions(&ccReq, apicompat.ChatCompletionsToResponsesOptions{
+		MinOutputTokens:         configuredMinOutputTokens(s.cfg),
+		ReplayAnthropicThinking: chatReplaysAnthropicThinking(mappedModel),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
+	}
+
 	if err := validateClaude55Request(body, mappedModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
@@ -105,6 +109,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		anthropicBody = withChatCompletionsMetadataUserID(body, anthropicBody)
 	}
 
+	// Drop replayed thinking blocks the upstream would reject, as /v1/messages does.
+	anthropicBody = FilterThinkingBlocks(anthropicBody, mappedModel)
+
 	// 6. Apply Claude Code mimicry for OAuth accounts.
 	// Chat Completions 协议进来的请求永远不是 Claude Code 客户端，所以对 OAuth 账号
 	// 必须完整执行 /v1/messages 主路径上的伪装链路（system 重写 + normalize + metadata 注入），
@@ -136,7 +143,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	var upstreamReq *http.Request
 	var forwardedBody []byte
 	var resp *http.Response
-	for retriedRotatedToken := false; ; {
+	for retriedRotatedToken, retriedSignature := false, false; ; {
 		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
 		upstreamReq, forwardedBody, err = s.buildUpstreamRequest(upstreamCtx, c, account, anthropicBody, token, tokenType, mappedModel, reqStream, shouldMimicClaudeCode)
 		releaseUpstreamCtx()
@@ -157,6 +164,20 @@ func (s *GatewayService) ForwardAsChatCompletions(
 				_ = resp.Body.Close()
 				token = rotatedToken
 				retriedRotatedToken = true
+				continue
+			}
+		}
+		if resp.StatusCode == http.StatusBadRequest && !retriedSignature {
+			// A replayed signature the upstream rejects: retry once without thinking blocks.
+			// This does not read the rectifier switches (Enabled, ThinkingSignatureEnabled,
+			// APIKeySignatureEnabled): main never sent these blocks on this path, so an API key
+			// account on default settings would otherwise get a 400 that main did not produce.
+			respBody, _ := s.readUpstreamErrorBody(resp)
+			_ = resp.Body.Close()
+			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			if retryBody, ok := s.chatReplayRetryBody(ctx, account, anthropicBody, respBody, mappedModel); ok {
+				anthropicBody = retryBody
+				retriedSignature = true
 				continue
 			}
 		}
@@ -278,6 +299,56 @@ func extractCCReasoningEffortFromBody(body []byte, modelCandidates ...string) *s
 	return &normalized
 }
 
+// chatReplaysAnthropicThinking reports whether Chat carries signed thinking blocks for the
+// upstream model: one that signs them, and one the thinking pre-filter and the signature
+// retry recognize. A prefixed spelling such as anthropic/claude-opus-5-5 passes the first
+// test only, so its blocks would be replayed with neither of those protections.
+func chatReplaysAnthropicThinking(mappedModel string) bool {
+	return isClaude55SignedThinkingModel(mappedModel) && ShouldPreFilterThinkingBlocks(mappedModel)
+}
+
+// chatReplayRetryBody returns the request body without its replayed thinking blocks when
+// the upstream 400 blames a signature and the request carried such blocks. It reads no
+// rectifier switch; settingService only supplies the custom API key keywords and may be nil.
+func (s *GatewayService) chatReplayRetryBody(ctx context.Context, account *Account, body, respBody []byte, mappedModel string) ([]byte, bool) {
+	if !anthropicBodyHasThinkingBlocks(body) {
+		return nil, false
+	}
+	var signatureError bool
+	if s.settingService == nil {
+		signatureError = s.isThinkingBlockSignatureError(respBody)
+	} else {
+		signatureError = s.isSignatureErrorPattern(ctx, account, respBody)
+	}
+	if !signatureError {
+		return nil, false
+	}
+	retryBody := FilterThinkingBlocksForRetry(body, mappedModel)
+	if bytes.Equal(retryBody, body) {
+		return nil, false
+	}
+	return retryBody, true
+}
+
+// anthropicBodyHasThinkingBlocks reports whether any message carries a thinking or redacted_thinking block.
+func anthropicBodyHasThinkingBlocks(body []byte) bool {
+	found := false
+	gjson.GetBytes(body, "messages").ForEach(func(_, msg gjson.Result) bool {
+		content := msg.Get("content")
+		if !content.IsArray() {
+			return true
+		}
+		content.ForEach(func(_, block gjson.Result) bool {
+			if t := block.Get("type").String(); t == "thinking" || t == "redacted_thinking" {
+				found = true
+			}
+			return !found
+		})
+		return !found
+	})
+	return found
+}
+
 // handleCCBufferedFromAnthropic reads Anthropic SSE events, assembles the full
 // response, then converts Anthropic → Responses → Chat Completions.
 func (s *GatewayService) handleCCBufferedFromAnthropic(
@@ -356,6 +427,8 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 					finalResp.Content[idx].Text += event.Delta.Text
 				case "thinking_delta":
 					finalResp.Content[idx].Thinking += event.Delta.Thinking
+				case "signature_delta":
+					finalResp.Content[idx].Signature += event.Delta.Signature
 				case "input_json_delta":
 					finalResp.Content[idx].Input = appendRawJSON(finalResp.Content[idx].Input, event.Delta.PartialJSON)
 				}
@@ -395,8 +468,13 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
 
 	// Chain: Anthropic → Responses → Chat Completions
+	if chatReplaysAnthropicThinking(mappedModel) {
+		finalResp.Model = mappedModel
+	}
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
-	ccResp := apicompat.ResponsesToChatCompletions(responsesResp, originalModel)
+	ccResp := apicompat.ResponsesToChatCompletionsWithOptions(responsesResp, originalModel, apicompat.ResponsesToChatCompletionsOptions{
+		AnthropicReasoningDetails: chatReplaysAnthropicThinking(mappedModel),
+	})
 
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -456,8 +534,10 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	// Use Anthropic→Responses state machine, then convert Responses→CC
 	anthState := apicompat.NewAnthropicEventToResponsesState()
 	anthState.Model = originalModel
+	anthState.PreserveThinkingSignatures = chatReplaysAnthropicThinking(mappedModel)
 	ccState := apicompat.NewResponsesEventToChatState()
 	ccState.Model = originalModel
+	ccState.AnthropicReasoningDetails = chatReplaysAnthropicThinking(mappedModel)
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 
 	var usage ClaudeUsage
