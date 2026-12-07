@@ -1071,6 +1071,7 @@ export default {
       API_KEY_NOT_FOUND: "未找到 API 密钥。",
       API_KEY_TOO_SHORT: "API 密钥至少需要 16 个字符。",
       API_KEY_INVALID_CHARS: "API 密钥只能包含字母、数字、下划线和连字符。",
+      API_KEY_UNAVAILABLE: "无法使用此 API 密钥。请换一个值，或自动生成密钥。",
       API_KEY_CREATE_RATE_LIMITED: "短时间内创建的 API 密钥过多。请稍后重试。",
       API_KEY_COUNT_EXCEEDED: "API 密钥数量已达上限。请先删除不用的密钥。",
       INVALID_IP_PATTERN: "请输入有效的 IP 地址或 CIDR 网段。",

@@ -1067,6 +1067,7 @@ export default {
       API_KEY_NOT_FOUND: "API key not found.",
       API_KEY_TOO_SHORT: "An API key must be at least 16 characters long.",
       API_KEY_INVALID_CHARS: "An API key can contain only letters, digits, underscores, and hyphens.",
+      API_KEY_UNAVAILABLE: "This API key value cannot be used. Choose a different value or generate a key automatically.",
       API_KEY_CREATE_RATE_LIMITED: "Too many API keys were created in a short time. Try again later.",
       API_KEY_COUNT_EXCEEDED: "The API key limit has been reached. Delete unused keys first.",
       INVALID_IP_PATTERN: "Enter a valid IP address or CIDR range.",

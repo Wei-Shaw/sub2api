@@ -76,7 +76,7 @@ export default {
     "dataExportFailed": "Не удалось экспортировать данные",
     "copyProxyUrl": "Копировать URL прокси",
     "urlCopied": "URL прокси скопирован",
-    "searchProxies": "Поиск прокси...",
+    "searchProxies": "Поиск прокси по имени или IP…",
     "allProtocols": "Все протоколы",
     "allStatus": "Все статусы",
     "protocols": {

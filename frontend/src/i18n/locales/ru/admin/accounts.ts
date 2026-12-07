@@ -121,7 +121,8 @@ export default {
       "deepseek": "DeepSeek",
       "minimax": "MiniMax",
       "opencode_go": "OpenCode",
-      "typesafe": "TypeSafe / Jev"
+      "typesafe": "TypeSafe / Jev",
+      "ollama_cloud": "Ollama Cloud"
     },
     "cnProviders": {
       "accountMode": {
@@ -160,6 +161,7 @@ export default {
           "example": "Пример: …/organization/org-0610bE2D…/projects/proj_0798F20…/api_keys → org-0610bE2D… в поле «ID организации», proj_0798F20… в поле «ID проекта»"
         }
       },
+      "schedulingThresholdCreateHint": "Можно задать свой порог автопаузы для этого аккаунта в процентах от квоты провайдера за период. Если не ставить флажок, действует системный порог.",
       "balance": "Баланс --",
       "window5h": "5 ч",
       "windowWeekly": "7 д",
@@ -245,18 +247,18 @@ export default {
       "limited": "Ограничен",
       "rateLimited": "Ограничение частоты",
       "overloaded": "Перегружен",
-      "tempUnschedulable": "Временно недоступен для планирования",
+      "tempUnschedulable": "Временно не принимает запросы",
       "quotaExceeded": "Квота превышена",
-      "unschedulable": "Недоступен для планирования",
-      "rateLimitedUntil": "Ограничение частоты, исключён из планирования. Автовозобновление в {time}",
-      "rateLimitedAutoResume": "Автовозобновление через {time}",
-      "modelRateLimitedUntil": "{model}: ограничение частоты до {time}",
+      "unschedulable": "Не принимает запросы",
+      "rateLimitedUntil": "Достигнут лимит частоты. Аккаунт снова сможет принимать запросы после {time}.",
+      "rateLimitedAutoResume": "Снова доступен через {time}",
+      "modelRateLimitedUntil": "{model}: лимит частоты до {time}",
       "modelCreditOveragesUntil": "{model} использует AI Credits до {time}",
       "creditsExhausted": "Кредиты исчерпаны",
       "creditsExhaustedUntil": "AI Credits исчерпаны, ожидаемое восстановление в {time}",
       "overloadedUntil": "Перегружен до {time}",
-      "viewTempUnschedDetails": "Просмотреть детали временной недоступности",
-      "tempUnschedulableUntil": "Возобновление {time}"
+      "viewTempUnschedDetails": "Почему аккаунт не принимает запросы",
+      "tempUnschedulableUntil": "Снова доступен {time}"
     },
     "columns": {
       "name": "Имя",
@@ -291,6 +293,16 @@ export default {
     "usageWindowsHint": "«5h / 7d» — официальные скользящие окна использования вышестоящего аккаунта (например, OpenAI ChatGPT, Claude). Они задаются вышестоящим провайдером для самого аккаунта — не настраиваются в sub2api и не связаны с моделями, которые вы сопоставляете. Использование сбрасывается автоматически после каждого окна, и лимит нельзя снять из sub2api.",
     "ollamaCloud": {
       "title": "Использование Ollama Cloud",
+      "accountMode": {
+        "title": "Режим аккаунта",
+        "legacy": "Прежний режим (скользящие периоды)",
+        "legacyDesc": "Расход учитывается и отслеживается за официальные скользящие периоды: 5 ч и 7 д.",
+        "credits": "Кредиты (на месяц)",
+        "creditsDesc": "Расход учитывается и отслеживается по месячному запасу кредитов в USD.",
+        "monthlyCreditUsd": "Кредиты на месяц (USD)",
+        "monthlyCreditUsdPlaceholder": "Например, 60",
+        "monthlyCreditUsdInvalid": "Сумма кредитов на месяц должна быть больше нуля."
+      },
       "sessionSecurityHint": "Сессия браузера шифруется при хранении и отправляется только на фиксированный официальный URL настроек.",
       "configured": "Настроено",
       "notConfigured": "Не настроено",
@@ -310,6 +322,7 @@ export default {
       "sevenDay": "7 дней",
       "sevenDayShort": "7 д",
       "balance": "Баланс",
+      "monthlyPoolShort": "Кредиты",
       "models": "Модели",
       "status": "Статус",
       "updatedAt": "Обновлено",
@@ -317,6 +330,11 @@ export default {
       "unauthorized": "Сессия истекла",
       "failed": "Не удалось обновить",
       "windowWithReset": "Использовано {percent}, сброс {reset}",
+      "eligibleReason": {
+        "platform_not_eligible": "Платформы нет в списке разрешённых для запроса статистики Ollama Cloud.",
+        "wrong_account_type": "Статистику расхода можно запросить только для аккаунтов с ключом API.",
+        "unsupported_base_url": "Статистика расхода недоступна: в base_url указан хост, отличный от официального ollama.com."
+      },
       "loadFailed": "Не удалось загрузить настройки использования Ollama Cloud",
       "sessionSaved": "Сессия браузера Ollama сохранена",
       "sessionSaveFailed": "Не удалось сохранить сессию браузера Ollama",
@@ -705,6 +723,8 @@ export default {
       "codexCLIOnlyDesc": "Применяется только к OpenAI OAuth. Если включено, разрешены только семейства официальных клиентов Codex; если отключено, шлюз обходит это ограничение и сохраняет текущее поведение.",
       "codexCLIOnlyAppServer": "Разрешить клиенты Codex app-server",
       "codexCLIOnlyAppServerDesc": "Действует только при включённом переключателе выше. Если включено, этот аккаунт также разрешает сторонние клиенты, встраивающие движок Codex через протокол app-server (например, плагин codex для Claude Code); они по-прежнему проходят глобальную проверку отпечатка движка. Объединяется по ИЛИ с глобальным переключателем app-server.",
+      "codexRequestCompression": "Сжимать запросы Codex (zstd)",
+      "codexRequestCompressionDesc": "Сжимает тело HTTP-запросов к API Responses в ChatGPT Codex с помощью zstd. Так же работает официальный клиент Codex при входе через ChatGPT. В длинных диалогах это заметно уменьшает исходящий трафик. Запросы WebSocket и /compact передаются без изменений.",
       "codexFingerprintMode": "Сведение отпечатков Codex",
       "codexFingerprintModeDesc": "Когда несколько пользователей используют один и тот же OAuth-аккаунт, идентификаторы устройств/сессий сводятся к стабильным значениям уровня аккаунта, чтобы уменьшить видимое вышестоящему сервису количество устройств и сессий. По умолчанию выключено (идентификаторы клиента передаются как есть); включайте явно при необходимости. Некоторые аккаунты сообщали о сокращении квоты после включения сведения, поэтому выбирайте на основе собственных измерений.",
       "codexFingerprintOff": "Выкл. (проброс, по умолчанию)",
@@ -1783,6 +1803,8 @@ export default {
     "copyLink": "Копировать ссылку",
     "linkCopied": "Ссылка скопирована",
     "needsReauth": "Требуется повторная авторизация",
+    "accessTokenExpired": "Срок действия токена доступа истёк",
+    "usageAuthenticationFailed": "Не удалось подтвердить доступ к данным о квоте",
     "rateLimited": "Ограничение частоты запросов",
     "usageError": "Ошибка получения данных"
   }
