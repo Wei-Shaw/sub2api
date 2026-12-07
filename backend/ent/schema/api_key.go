@@ -115,6 +115,14 @@ func (APIKey) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Comment("Start time of the current 7d rate limit window"),
+
+		// ========== Concurrency limit ==========
+		// Maximum number of in-flight requests for this API key (0 = unlimited).
+		// Mirrors users.concurrency / accounts.concurrency: the same Redis slot
+		// mechanism that gates users and accounts also gates individual keys.
+		field.Int("concurrency").
+			Default(0).
+			Comment("API key level concurrency limit (0 = unlimited)"),
 	}
 }
 

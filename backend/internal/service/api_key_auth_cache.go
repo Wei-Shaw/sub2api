@@ -26,6 +26,10 @@ type APIKeyAuthSnapshot struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+
+	// Concurrency 是 API Key 级并发上限（0 = 不限制）。认证热路径读这里，
+	// 与 users.concurrency 同源同缓存（TTL 200s）。
+	Concurrency int `json:"concurrency"`
 }
 
 // APIKeyAuthUserSnapshot 用户快照

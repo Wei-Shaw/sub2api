@@ -14,7 +14,7 @@ func TestAcquireUserSlotForAPIKeyWithWait_ImmediateAcquireSkipsWaitQueue(t *test
 	cache := &helperConcurrencyCacheStub{userSeq: []bool{true}}
 	helper := NewConcurrencyHelper(service.NewConcurrencyService(cache), SSEPingFormatNone, time.Second)
 
-	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, time.Second)
+	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, 0, time.Second)
 	require.NoError(t, err)
 	require.NotNil(t, release)
 	release()
@@ -34,7 +34,7 @@ func TestAcquireUserSlotForAPIKeyWithWait_WaitsForFreedSlot(t *testing.T) {
 	}
 	helper := NewConcurrencyHelper(service.NewConcurrencyService(cache), SSEPingFormatNone, time.Second)
 
-	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, 2*time.Second)
+	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, 0, 2*time.Second)
 	require.NoError(t, err)
 	require.NotNil(t, release)
 
@@ -54,7 +54,7 @@ func TestAcquireUserSlotForAPIKeyWithWait_TimesOut(t *testing.T) {
 	helper := NewConcurrencyHelper(service.NewConcurrencyService(cache), SSEPingFormatNone, time.Second)
 
 	start := time.Now()
-	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, 250*time.Millisecond)
+	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, 0, 250*time.Millisecond)
 	require.Nil(t, release)
 	var concurrencyErr *ConcurrencyError
 	require.ErrorAs(t, err, &concurrencyErr)
@@ -72,7 +72,7 @@ func TestAcquireUserSlotForAPIKeyWithWait_QueueFull(t *testing.T) {
 	cache := &helperConcurrencyCacheStub{waitAllowed: false}
 	helper := NewConcurrencyHelper(service.NewConcurrencyService(cache), SSEPingFormatNone, time.Second)
 
-	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, time.Second)
+	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 7, 3, 42, 0, time.Second)
 	require.Nil(t, release)
 	var queueFullErr *WaitQueueFullError
 	require.ErrorAs(t, err, &queueFullErr)
@@ -91,7 +91,7 @@ func TestAcquireUserSlotForAPIKeyWithWait_StopsWhenContextEnds(t *testing.T) {
 	time.AfterFunc(150*time.Millisecond, cancel)
 
 	start := time.Now()
-	release, err := helper.AcquireUserSlotForAPIKeyWithWait(ctx, 7, 3, 42, 10*time.Second)
+	release, err := helper.AcquireUserSlotForAPIKeyWithWait(ctx, 7, 3, 42, 0, 10*time.Second)
 	require.Nil(t, release)
 	require.True(t, errors.Is(err, context.Canceled), "got %v", err)
 	require.Less(t, time.Since(start), 2*time.Second)

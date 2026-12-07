@@ -36,6 +36,7 @@ func ToolCatalog() []ToolSpec {
 		"rate_limit_5h":   catalogNumber("Rolling 5-hour spending limit in USD; 0 means unlimited", 0),
 		"rate_limit_1d":   catalogNumber("Rolling 1-day spending limit in USD; 0 means unlimited", 0),
 		"rate_limit_7d":   catalogNumber("Rolling 7-day spending limit in USD; 0 means unlimited", 0),
+		"concurrency":     catalogInteger("Maximum in-flight requests for this key; 0 means unlimited", 0, 1000000),
 	}, "name")
 	keyUpdate := catalogObject(map[string]any{
 		"name":          catalogNonemptyText("New API key name", 100),
@@ -48,6 +49,7 @@ func ToolCatalog() []ToolSpec {
 		"rate_limit_5h": catalogNumber("Rolling 5-hour spending limit in USD; 0 means unlimited", 0),
 		"rate_limit_1d": catalogNumber("Rolling 1-day spending limit in USD; 0 means unlimited", 0),
 		"rate_limit_7d": catalogNumber("Rolling 7-day spending limit in USD; 0 means unlimited", 0),
+		"concurrency":   catalogInteger("Maximum in-flight requests for this key; 0 means unlimited", 0, 1000000),
 	})
 	keyUpdate["minProperties"] = 1
 

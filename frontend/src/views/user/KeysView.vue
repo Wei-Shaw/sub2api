@@ -208,6 +208,25 @@
             </span>
           </template>
 
+          <template #cell-concurrency="{ row }">
+            <div class="flex items-baseline gap-1 text-sm tabular-nums">
+              <span
+                :class="[
+                  'font-semibold',
+                  row.concurrency > 0 && (row.current_concurrency ?? 0) >= row.concurrency
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-gray-900 dark:text-white'
+                ]"
+              >
+                {{ row.current_concurrency ?? 0 }}
+              </span>
+              <span class="text-gray-400">/</span>
+              <span class="text-gray-500 dark:text-gray-400">
+                {{ row.concurrency > 0 ? row.concurrency : t('keys.concurrencyUnlimited') }}
+              </span>
+            </div>
+          </template>
+
           <template #cell-usage="{ row }">
             <div class="text-sm">
               <div class="flex items-center gap-1.5">
@@ -919,6 +938,24 @@
           </div>
         </div>
 
+        <!-- Concurrency Limit Section (edit mode only) -->
+        <div v-if="showEditModal" class="space-y-3">
+          <label class="input-label" for="key-form-concurrency">{{ t('keys.concurrency') }}</label>
+          <div>
+            <input
+              id="key-form-concurrency"
+              v-model.number="formData.concurrency"
+              type="number"
+              min="0"
+              step="1"
+              class="input"
+              :placeholder="t('keys.concurrencyPlaceholder')"
+              data-test="key-form-concurrency"
+            />
+            <p class="input-hint">{{ t('keys.concurrencyHint') }}</p>
+          </div>
+        </div>
+
         <!-- Expiration Section -->
         <div class="space-y-3">
           <div class="flex items-center justify-between">
@@ -1270,6 +1307,7 @@ const allColumns = computed<Column[]>(() => [
   { key: 'key', label: t('keys.apiKey'), sortable: false },
   { key: 'group', label: t('keys.group'), sortable: true },
   { key: 'current_concurrency', label: t('keys.currentConcurrency'), sortable: true },
+  { key: 'concurrency', label: t('keys.concurrency'), sortable: false },
   { key: 'usage', label: t('keys.usage'), sortable: false },
   { key: 'rate_limit', label: t('keys.rateLimitColumn'), sortable: false },
   { key: 'expires_at', label: t('keys.expiresAt'), sortable: true },
@@ -1458,6 +1496,8 @@ const formData = ref({
   rate_limit_5h: null as number | null,
   rate_limit_1d: null as number | null,
   rate_limit_7d: null as number | null,
+  // Concurrency limit (null = unlimited)
+  concurrency: null as number | null,
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
   expiration_date: ''
@@ -1734,6 +1774,7 @@ const editKey = (key: ApiKey) => {
     rate_limit_5h: key.rate_limit_5h || null,
     rate_limit_1d: key.rate_limit_1d || null,
     rate_limit_7d: key.rate_limit_7d || null,
+    concurrency: key.concurrency && key.concurrency > 0 ? key.concurrency : null,
     enable_expiration: hasExpiration,
     expiration_preset: 'custom',
     expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
@@ -1873,6 +1914,11 @@ const handleSubmit = async () => {
     rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
   } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
 
+  // Concurrency limit (0 = unlimited)
+  const concurrency = formData.value.concurrency && formData.value.concurrency > 0
+    ? Math.floor(formData.value.concurrency)
+    : 0
+
   submitting.value = true
   try {
     if (showEditModal.value && selectedKey.value) {
@@ -1886,6 +1932,7 @@ const handleSubmit = async () => {
         rate_limit_5h: rateLimitData.rate_limit_5h,
         rate_limit_1d: rateLimitData.rate_limit_1d,
         rate_limit_7d: rateLimitData.rate_limit_7d,
+        concurrency,
       }
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
@@ -1960,6 +2007,7 @@ const closeModals = () => {
     rate_limit_5h: null,
     rate_limit_1d: null,
     rate_limit_7d: null,
+    concurrency: null,
     enable_expiration: false,
     expiration_preset: '30',
     expiration_date: ''

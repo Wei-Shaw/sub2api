@@ -47,6 +47,8 @@ const messages: Record<string, string> = {
   'keys.group': 'Group',
   'keys.id': 'ID',
   'keys.currentConcurrency': 'Current Concurrency',
+  'keys.concurrency': 'Concurrency Limit',
+  'keys.concurrencyUnlimited': 'Unlimited',
   'keys.lastUsedAt': 'Last Used',
   'keys.lastUsedIP': 'Last Used IP',
   'keys.rateLimitColumn': 'Rate Limit',
@@ -124,6 +126,7 @@ const createApiKey = (): ApiKey => ({
   expires_at: null,
   created_at: '2026-06-27T00:00:00Z',
   updated_at: '2026-06-27T00:00:00Z',
+  concurrency: 5,
   current_concurrency: 3,
   rate_limit_5h: 0,
   rate_limit_1d: 0,
@@ -176,6 +179,9 @@ const DataTableStub = {
         <slot name="cell-actions" :row="row" />
         <div data-test="current-concurrency">
           <slot name="cell-current_concurrency" :value="row.current_concurrency" :row="row" />
+        </div>
+        <div data-test="concurrency">
+          <slot name="cell-concurrency" :row="row" />
         </div>
         <div data-test="usage">
           <slot name="cell-usage" :row="row" />
@@ -392,6 +398,7 @@ describe('user KeysView column settings', () => {
       'key',
       'group',
       'current_concurrency',
+      'concurrency',
       'usage',
       'expires_at',
       'status',
@@ -518,6 +525,7 @@ describe('user KeysView column settings', () => {
       'name',
       'key',
       'current_concurrency',
+      'concurrency',
       'usage',
       'rate_limit',
       'expires_at',
@@ -560,6 +568,42 @@ describe('user KeysView column settings', () => {
       (column) => column.key === 'current_concurrency'
     )
     expect(currentConcurrencyColumn?.sortable).toBe(true)
+  })
+
+  it.each([
+    { concurrency: 8, expected: '3/8' },
+    { concurrency: 0, expected: '3/Unlimited' },
+  ])('renders the concurrency limit $concurrency against current usage', async ({ concurrency, expected }) => {
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), concurrency }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+
+    const text = wrapper.get('[data-test="concurrency"]').text().replace(/\s+/g, ' ').trim()
+    expect(text).toBe(expected)
+    wrapper.unmount()
+  })
+
+  it('prefills and submits the concurrency limit when editing a key', async () => {
+    const key: ApiKey = { ...createApiKey(), group_id: 1, concurrency: 8 }
+    listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+    updateKey.mockResolvedValue({ ...key, concurrency: 12 })
+    const wrapper = await mountView()
+
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    const concurrencyInput = wrapper.get('[data-test="key-form-concurrency"]')
+    expect((concurrencyInput.element as HTMLInputElement).value).toBe('8')
+
+    await concurrencyInput.setValue('12')
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateKey).toHaveBeenCalledWith(key.id, expect.objectContaining({ concurrency: 12 }))
+    wrapper.unmount()
   })
 
   it.each([

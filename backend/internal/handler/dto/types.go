@@ -71,6 +71,8 @@ type APIKey struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 	// CurrentConcurrency is the real-time active request count for this API key.
 	CurrentConcurrency int `json:"current_concurrency"`
+	// Concurrency is the configured per-key in-flight request cap (0 = unlimited).
+	Concurrency int `json:"concurrency"`
 
 	// Rate limit fields
 	RateLimit5h   float64    `json:"rate_limit_5h"`

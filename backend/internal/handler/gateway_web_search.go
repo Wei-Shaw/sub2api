@@ -27,6 +27,9 @@ const (
 	maxGrokWebSearchResults     = 20
 )
 
+// WebSearch 是 Grok 独立搜索入口。它只占账号槽、不占用户/API Key 槽（既有行为），
+// 因此 api_keys.concurrency 的 AK 级闸在这里不生效；如需覆盖，应先给该入口补
+// AcquireUserSlotWithWait（组合闸会随之生效）。
 func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	isXSearch := c.GetBool("grok_x_search_endpoint")
 	var req grokStandaloneSearchRequest
