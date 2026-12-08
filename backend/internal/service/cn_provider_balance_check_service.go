@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -29,10 +30,16 @@ const cnQuotaProbeConcurrency = 4
 // 额度探测覆盖 kimi / zhipu 的 coding plan 账号（deepseek 无 coding 套餐）。
 // Command Code 账号一次探测同时刷新窗口快照与积分余额，积分低于阈值时同样临时停调。
 // Cline 账号同样一次探测刷新 ClinePass 窗口与积分，只冷却用完的一边（见 cline_usage.go）。
+// ollamaUsageProber abstracts periodic Ollama official API key usage probing.
+type ollamaUsageProber interface {
+	ProbeRefresh(ctx context.Context, account *Account) error
+}
+
 type CNProviderBalanceCheckService struct {
 	accountRepo    AccountRepository
 	balanceService *CNProviderBalanceService
 	quotaService   cnQuotaProber
+	ollamaUsage    ollamaUsageProber
 	cfg            *config.Config
 	interval       time.Duration
 	stopCh         chan struct{}
@@ -57,6 +64,14 @@ func NewCNProviderBalanceCheckService(
 		interval:       interval,
 		stopCh:         make(chan struct{}),
 	}
+}
+
+// SetOllamaUsageProber attaches the optional cookie-free Ollama API usage prober.
+func (s *CNProviderBalanceCheckService) SetOllamaUsageProber(prober ollamaUsageProber) {
+	if s == nil {
+		return
+	}
+	s.ollamaUsage = prober
 }
 
 func (s *CNProviderBalanceCheckService) Start() {
@@ -235,30 +250,44 @@ type accountProbeTarget struct {
 //   - Command Code：手动可调度的账号再按积分余额停调 / 恢复（窗口快照供阈值停调读取）；
 //   - Cline：探测中按结果设置或解除两个钱包的冷却，不停整个账号。
 func (s *CNProviderBalanceCheckService) collectAccountProbeTargets() []accountProbeTarget {
-	if s.quotaService == nil {
+	if s.quotaService == nil && s.ollamaUsage == nil {
 		return nil
 	}
 	var targets []accountProbeTarget
-	for _, p := range []struct {
-		platform  string
-		supported func(*Account) bool
-		check     accountProbeCheck
-	}{
-		{PlatformCommandCode, (*Account).commandCodeUsageSupported, s.checkCommandCode},
-		{PlatformCline, (*Account).clineAccountAPISupported, s.checkCline},
-	} {
-		accounts, err := s.accountRepo.ListByPlatform(context.Background(), p.platform)
+	appendTargets := func(platform string, supported func(*Account) bool, check accountProbeCheck) {
+		accounts, err := s.accountRepo.ListByPlatform(context.Background(), platform)
 		if err != nil {
-			log.Printf("[CNBalance] list %s accounts failed: %v", p.platform, err)
-			continue
+			log.Printf("[CNBalance] list %s accounts failed: %v", platform, err)
+			return
 		}
 		for i := range accounts {
-			if account := &accounts[i]; account.IsActive() && p.supported(account) {
-				targets = append(targets, accountProbeTarget{account: account, check: p.check})
+			if account := &accounts[i]; account.IsActive() && supported(account) {
+				targets = append(targets, accountProbeTarget{account: account, check: check})
 			}
 		}
 	}
+	if s.quotaService != nil {
+		appendTargets(PlatformCommandCode, (*Account).commandCodeUsageSupported, s.checkCommandCode)
+		appendTargets(PlatformCline, (*Account).clineAccountAPISupported, s.checkCline)
+	}
+	if s.ollamaUsage != nil {
+		// Cookie-configured accounts continue using OllamaCloudUsageService.RunDue;
+		// cookie-less ollama_cloud accounts are probed via official API key endpoints.
+		appendTargets(PlatformOllamaCloud, func(account *Account) bool {
+			return IsOllamaCloudUsageAccount(account) && !ollamaCloudUsageConfigured(account)
+		}, s.checkOllamaUsage)
+	}
 	return targets
+}
+
+func (s *CNProviderBalanceCheckService) checkOllamaUsage(ctx context.Context, account *Account, _ float64) cnBalanceCheckOutcome {
+	if s.ollamaUsage == nil {
+		return cnBalanceNoChange
+	}
+	if err := s.ollamaUsage.ProbeRefresh(ctx, account); err != nil && !errors.Is(err, errOllamaUsageNoPlan) {
+		log.Printf("[CNBalance] ollama usage account %d probe failed: %v", account.ID, err)
+	}
+	return cnBalanceNoChange
 }
 
 // checkCommandCode 探测 Command Code 窗口与积分；手动可调度的账号再按积分余额停调 / 恢复。
