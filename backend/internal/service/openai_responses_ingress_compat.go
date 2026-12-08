@@ -1,18 +1,61 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/tidwall/gjson"
+)
+
+var (
+	openAILegacyMessagesFieldBytes = []byte(`"messages"`)
+	openAILegacyPromptFieldBytes   = []byte(`"prompt"`)
+	openAILegacyCommandsFieldBytes = []byte(`"commands"`)
 )
 
 // normalizeOpenAIResponsesLegacyIngress accepts the Chat Completions-shaped
 // payloads that a few Responses clients still emit. Native Responses input is
 // always authoritative because this path has no separate full-replay attempt.
 func normalizeOpenAIResponsesLegacyIngress(body []byte) ([]byte, bool, error) {
+	return normalizeOpenAIResponsesLegacyIngressWithConfig(nil, body)
+}
+
+func normalizeOpenAIResponsesLegacyIngressValidated(cfg *config.Config, body []byte, validated bool) ([]byte, bool, error) {
+	if len(body) == 0 {
+		return body, false, nil
+	}
+	if validated {
+		trimmed := bytes.TrimLeft(body, " \t\r\n")
+		if len(trimmed) > 0 && trimmed[0] == '{' &&
+			!bytes.Contains(body, openAILegacyMessagesFieldBytes) &&
+			!bytes.Contains(body, openAILegacyPromptFieldBytes) &&
+			!bytes.Contains(body, openAILegacyCommandsFieldBytes) &&
+			!JSONMayEscapePlainASCII(body) {
+			return body, false, nil
+		}
+		view := parseRawJSONView(body)
+		if view.IsObject() {
+			hasLegacyField := false
+			view.ForEach(func(key, _ gjson.Result) bool {
+				switch key.Str {
+				case "messages", "prompt", "commands":
+					hasLegacyField = true
+				}
+				return !hasLegacyField
+			})
+			if !hasLegacyField {
+				return body, false, nil
+			}
+		}
+	}
+	return normalizeOpenAIResponsesLegacyIngressWithConfig(cfg, body)
+}
+
+func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []byte) ([]byte, bool, error) {
 	if len(body) == 0 {
 		return body, false, nil
 	}
@@ -43,7 +86,7 @@ func normalizeOpenAIResponsesLegacyIngress(body []byte) ([]byte, bool, error) {
 	if hasMessages {
 		messages, messagesAreArray := messagesValue.([]any)
 		if messagesAreArray && len(messages) > 0 {
-			legacy, err := convertLegacyResponsesMessages(body)
+			legacy, err := convertLegacyResponsesMessages(cfg, body)
 			if err != nil {
 				return body, false, err
 			}
@@ -105,13 +148,13 @@ type convertedLegacyResponsesMessages struct {
 	hasReasoningEffort bool
 }
 
-func convertLegacyResponsesMessages(body []byte) (convertedLegacyResponsesMessages, error) {
+func convertLegacyResponsesMessages(cfg *config.Config, body []byte) (convertedLegacyResponsesMessages, error) {
 	var converted convertedLegacyResponsesMessages
 	var chatRequest apicompat.ChatCompletionsRequest
 	if err := json.Unmarshal(body, &chatRequest); err != nil {
 		return converted, fmt.Errorf("normalize legacy Responses messages: %w", err)
 	}
-	responsesRequest, err := apicompat.ChatCompletionsToResponses(&chatRequest)
+	responsesRequest, err := chatCompletionsToResponses(cfg, &chatRequest)
 	if err != nil {
 		return converted, fmt.Errorf("normalize legacy Responses messages: %w", err)
 	}

@@ -47,6 +47,11 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 	}
 	got, err := h.service.Submit(c.Request.Context(), owner, req, c.GetHeader("Idempotency-Key"))
 	if err != nil {
+		var modBlocked *accountModerationBlockedError
+		if errors.As(err, &modBlocked) && h.openAI != nil {
+			h.openAI.openAISecurityAuditError(c, modBlocked.decision)
+			return
+		}
 		batchImageError(c, err)
 		return
 	}
@@ -88,6 +93,12 @@ func (h *BatchImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, req *
 		h.openAI.openAISecurityAuditError(c, decision)
 		return false
 	}
+	c.Request = c.Request.WithContext(service.WithAccountModerationHook(c.Request.Context(), func(accountID int64) error {
+		if dec := checkSelectedAccountModeration(c, accountID); dec != nil && !dec.AllowNextStage {
+			return &accountModerationBlockedError{decision: dec}
+		}
+		return nil
+	}))
 	return true
 }
 

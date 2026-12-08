@@ -58,8 +58,10 @@ func EvaluateAccountSchedulingThreshold(account *Account, thresholds map[string]
 		winner = pickLatestResetSchedulingCandidate(anthropicThresholdCandidates(account), threshold, now)
 	case PlatformGrok:
 		winner = pickLatestResetSchedulingCandidate(grokThresholdCandidates(account), threshold, now)
-	case PlatformKimi, PlatformZhipu, PlatformMiniMax, PlatformOpenCodeGo:
+	case PlatformKimi, PlatformZhipu, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode:
 		winner = pickLatestResetSchedulingCandidate(cnProviderThresholdCandidates(account, decision.Platform), threshold, now)
+	case PlatformOllamaCloud:
+		winner = pickLatestResetSchedulingCandidate(ollamaCloudThresholdCandidates(account), threshold, now)
 	default:
 		return decision
 	}
@@ -353,23 +355,37 @@ func grokThresholdCandidates(account *Account) []*accountSchedulingThresholdCand
 	}
 }
 
-// cnProviderThresholdCandidates 读取国产供应商 Coding Plan 账号的 5h / weekly 滚动窗口
-// 用量快照（由 CNProviderQuotaService 写入 account.Extra，键形如
-// <provider>_5h_used_percent / <provider>_weekly_reset_at）。payg 账号无此快照，
+// cnProviderThresholdCandidates 读取国产供应商 Coding Plan、OpenCode Go 与 Command Code
+// 账号的 5h / weekly（及月度）窗口用量快照（由 CNProviderQuotaService 写入 account.Extra，
+// 键形如 <provider>_5h_used_percent / <provider>_weekly_reset_at）。payg 账号无此快照，
 // 候选为空 → 不触发阈值停调（余额型走余额检测）。与 openai 的快照驱动停调一致：
 // 仅当用量超阈值且窗口尚未重置时才停调。
 func cnProviderThresholdCandidates(account *Account, provider string) []*accountSchedulingThresholdCandidate {
 	if account == nil || len(account.Extra) == 0 {
 		return nil
 	}
+	if provider == PlatformCommandCode && !commandCodeWindowsBinding(account.Extra) {
+		return nil
+	}
 	candidates := []*accountSchedulingThresholdCandidate{
 		cnThresholdCandidate(account.Extra, provider, "5h"),
 		cnThresholdCandidate(account.Extra, provider, "weekly"),
 	}
-	if provider == PlatformOpenCodeGo {
+	if cnQuotaHasMonthlyWindow(provider) {
 		candidates = append(candidates, cnThresholdCandidate(account.Extra, provider, "monthly"))
 	}
 	return candidates
+}
+
+// cnQuotaHasMonthlyWindow 报告供应商的额度快照是否含月度窗口（OpenCode Go、
+// Command Code 与 Kimi 新套餐）。
+func cnQuotaHasMonthlyWindow(provider string) bool {
+	switch provider {
+	case PlatformOpenCodeGo, PlatformCommandCode, PlatformKimi:
+		return true
+	default:
+		return false
+	}
 }
 
 func cnThresholdCandidate(extra map[string]any, provider, window string) *accountSchedulingThresholdCandidate {
@@ -396,6 +412,40 @@ func cnThresholdCandidate(extra map[string]any, provider, window string) *accoun
 		scope:       provider,
 		usedPercent: schedulingPercentValue(usedPercent),
 		until:       parseSchedulingResetAt(extra[resetKey]),
+	}
+}
+
+// ollamaCloudThresholdCandidates 读取 ollama_cloud 账号 5h / 7d 滚动窗口的用量快照
+// （由 OllamaCloudUsageService 写入 account.Extra，经 decodeOllamaCloudUsageSnapshot
+// 解出嵌套 struct —— 与 CN 的扁平 extra 键不同构，不复用 cnThresholdCandidate）。
+//
+// 仅 legacy 账号有滚动窗口；credits 型是月度美元信用池、没有窗口 reset 可等，
+// 候选恒空（credits 赗欠告警走余额告警通道，不写 TempUnschedulableUntil）。
+// 快照缺失 / status != ok / 无窗口数据时同样返回 nil —— 宁可不停调也不基于
+// 坏快照误停。窗口语义与 openai/anthropic/kimi 同类：取最晚 reset。
+func ollamaCloudThresholdCandidates(account *Account) []*accountSchedulingThresholdCandidate {
+	if account == nil || account.GetOllamaCloudAccountMode() != AccountModeOllamaLegacy {
+		return nil
+	}
+	snapshot := decodeOllamaCloudUsageSnapshot(account.Extra)
+	if snapshot == nil || snapshot.Status != OllamaCloudUsageStatusOK || snapshot.Data == nil {
+		return nil
+	}
+	return []*accountSchedulingThresholdCandidate{
+		ollamaCloudThresholdCandidate(snapshot.Data.FiveHour, "5h"),
+		ollamaCloudThresholdCandidate(snapshot.Data.SevenDay, "weekly"),
+	}
+}
+
+func ollamaCloudThresholdCandidate(window *OllamaCloudUsageWindow, label string) *accountSchedulingThresholdCandidate {
+	if window == nil {
+		return nil
+	}
+	return &accountSchedulingThresholdCandidate{
+		window:      label,
+		scope:       PlatformOllamaCloud,
+		usedPercent: window.UsedPercent,
+		until:       cloneTimePtr(window.ResetAt),
 	}
 }
 
