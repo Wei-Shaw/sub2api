@@ -38,7 +38,7 @@
       <span v-if="matrix" class="relative min-w-[3.25rem] overflow-hidden rounded bg-gray-100 px-1 text-center text-[10px] font-medium dark:bg-gray-700">
         <span v-if="remaining !== null" class="absolute inset-y-0 left-0 opacity-30" :class="barClass"
           :style="{ width: remaining + '%' }" />
-        <span class="relative" :class="remaining === null ? 'text-gray-400' : textClass">{{ remaining === null ? '—' : remaining + '%' }}</span>
+        <span class="relative" :class="remaining === null ? 'text-gray-400' : textClass">{{ displayPercent }}</span>
       </span>
       <template v-else>
         <!-- Label badge: minimum width for compact labels, or capped/truncated auto mode. -->
@@ -192,6 +192,12 @@ const barWidth = computed(() => {
 
 // Display percentage (cap at 999% for readability)
 const displayPercent = computed(() => {
+  if (props.matrix) {
+    if (remaining.value === null) return '—'
+    if (remaining.value === 0 && props.utilization < 100) return '<0.1%'
+    if (remaining.value === 100 && props.utilization > 0) return '>99.9%'
+    return `${remaining.value}%`
+  }
   if (props.utilizationUnknown) return '—'
   if (props.precisePercent && props.utilization > 0 && props.utilization < 100) {
     return props.utilization < 0.01 ? '<0.01%' : `${props.utilization.toFixed(2)}%`

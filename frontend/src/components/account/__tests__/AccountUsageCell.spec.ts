@@ -734,6 +734,11 @@ describe('AccountUsageCell', () => {
       },
       antigravity_quota_groups: [
         {
+          key: 'gemini-argon-wtu',
+          name: 'Gemini 4 Argon',
+          windows: [{ window: 'weekly', utilization: 20, resets_at: '2026-11-11T17:11:15Z' }]
+        },
+        {
           key: 'gemini',
           name: 'Gemini Models',
           windows: [
@@ -748,11 +753,6 @@ describe('AccountUsageCell', () => {
             { window: '5h', utilization: 0, resets_at: null },
             { window: 'weekly', utilization: 10, resets_at: '2026-11-11T15:52:48Z' }
           ]
-        },
-        {
-          key: 'gemini-argon-wtu',
-          name: 'Gemini 4 Argon',
-          windows: [{ window: 'weekly', utilization: 20, resets_at: '2026-11-11T17:11:15Z' }]
         }
       ]
     })
@@ -775,13 +775,13 @@ describe('AccountUsageCell', () => {
     await flushPromises()
 
     const table = wrapper.get('table')
-    expect(table.findAll('thead th').slice(1).map(th => th.text())).toEqual(['Gemini', 'Claude / GPT', 'Gemini 4 Argon'])
+    expect(table.findAll('thead th').slice(1).map(th => th.text())).toEqual(['Gemini 4 Argon', 'Gemini', 'Claude / GPT'])
     const rows = table.findAll('tbody tr')
     expect(rows[0].findAll('td').map(td => td.text())).toEqual([
-      '5h|60|2026-11-04T20:52:48Z', '5h|0|', '—'
+      '—', '5h|60|2026-11-04T20:52:48Z', '5h|0|'
     ])
     expect(rows[1].findAll('td').map(td => td.text())).toEqual([
-      '7d|25|2026-11-11T15:52:48Z', '7d|10|2026-11-11T15:52:48Z', '7d|20|2026-11-11T17:11:15Z'
+      '7d|20|2026-11-11T17:11:15Z', '7d|25|2026-11-11T15:52:48Z', '7d|10|2026-11-11T15:52:48Z'
     ])
     // The per-model figure (one tighter window per model) is not shown next to the real windows.
     expect(wrapper.text()).not.toContain('gemini3Flash')

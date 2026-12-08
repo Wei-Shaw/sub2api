@@ -51,10 +51,11 @@ const groups = computed(() => {
   return Array.from({ length: Math.ceil(columns.length / 2) }, (_, i) => columns.slice(i * 2, i * 2 + 2))
 })
 function rows(columns: QuotaColumn[]) {
-  const periods = new Set(columns.flatMap(col => Object.keys(col.windows).filter(key => col.windows[key])))
-  return [...periods].map(period => ({
-    period, cells: columns.map(col => ({ key: col.key, usage: col.windows[period] }))
-  }))
+  // Keep shorter windows first even when the first model only reports a weekly quota.
+  const periods = new Set(['1m', '5h', '1d', '7d', ...columns.flatMap(col => Object.keys(col.windows))])
+  return [...periods]
+    .filter(period => columns.some(col => col.windows[period]))
+    .map(period => ({ period, cells: columns.map(col => ({ key: col.key, usage: col.windows[period] })) }))
 }
 </script>
 
