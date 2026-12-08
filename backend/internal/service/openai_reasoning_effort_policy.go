@@ -533,7 +533,7 @@ func applyFinalOpenAIReasoningEffortCeiling(ctx context.Context, account *Accoun
 		return applyReasoningEffortPolicyForModel(body, policy.maxEffort, nil, policy.overLimit, upstreamModel, requested)
 	}
 	tiers := []string{"high", "max"}
-	if isGLM53Model(upstreamModel) {
+	if isGLMThreeTierForcedThinkingModel(upstreamModel) {
 		tiers = []string{"low", "high", "max"}
 	}
 	result, changed := body, false
