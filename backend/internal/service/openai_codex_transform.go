@@ -720,6 +720,22 @@ func hasCodexImageGenerationFunctionTool(reqBody map[string]any) bool {
 		codexToolsContainFunctionName(reqBody["tools"], codexImageGenerationFunctionToolName)
 }
 
+// requestCarriesClientImageTool reports whether the request declares a client-side image tool
+// (Codex namespace image_gen or function image_gen.imagegen) and no hosted image_generation tool.
+// Such a request generates images on the client, so the hosted tool must not be added.
+func requestCarriesClientImageTool(reqBody map[string]any) bool {
+	if len(reqBody) == 0 {
+		return false
+	}
+	tools, _ := reqBody["tools"].([]any)
+	for _, rawTool := range tools {
+		if tool, ok := rawTool.(map[string]any); ok && isOpenAIImageGenerationType(firstNonEmptyString(tool["type"])) {
+			return false
+		}
+	}
+	return hasCodexImageGenerationFunctionTool(reqBody) || hasOpenAIImageGenerationTool(reqBody)
+}
+
 func toolsContainImageGeneration(rawTools any) bool {
 	if rawTools == nil {
 		return false
@@ -1191,7 +1207,11 @@ func normalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any) bool {
 			break
 		}
 	}
-	if imageToolIndex < 0 {
+	// The client may bring its own image tool (Codex namespace image_gen / function
+	// image_gen.imagegen). Adding the hosted tool next to it makes the upstream reject the
+	// request ("conflicts with a hosted tool"), so tools and tool_choice are left untouched.
+	clientImageTool := imageToolIndex < 0 && requestCarriesClientImageTool(reqBody)
+	if imageToolIndex < 0 && !clientImageTool {
 		tools = append(tools, map[string]any{
 			"type":  "image_generation",
 			"model": imageModel,
@@ -1201,7 +1221,11 @@ func normalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any) bool {
 		modified = true
 	}
 
-	if toolMap, ok := tools[imageToolIndex].(map[string]any); ok {
+	var toolMap map[string]any
+	if imageToolIndex >= 0 {
+		toolMap, _ = tools[imageToolIndex].(map[string]any)
+	}
+	if toolMap != nil {
 		if strings.TrimSpace(firstNonEmptyString(toolMap["model"])) == "" {
 			toolMap["model"] = imageModel
 			modified = true
@@ -1234,7 +1258,7 @@ func normalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any) bool {
 		modified = true
 	}
 
-	if _, ok := reqBody["tool_choice"]; !ok {
+	if _, ok := reqBody["tool_choice"]; !ok && !clientImageTool {
 		reqBody["tool_choice"] = map[string]any{"type": "image_generation"}
 		modified = true
 	}

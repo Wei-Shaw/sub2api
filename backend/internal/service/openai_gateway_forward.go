@@ -495,7 +495,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if model, ok := decoded["model"].(string); ok {
 				upstreamModel = strings.TrimSpace(model)
 			}
-			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Normalized /responses image-only model request inbound_model=%s image_model=%s upstream_model=%s", requestView.Model, billingModel, upstreamModel)
+			if requestCarriesClientImageTool(decoded) {
+				// 客户端自带图片工具：本请求没有 hosted 出图，按实际上游的主模型计费。
+				billingModel = upstreamModel
+				reqModel = upstreamModel
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Normalized /responses image-only model request with client image tool inbound_model=%s upstream_model=%s", requestView.Model, upstreamModel)
+			} else {
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Normalized /responses image-only model request inbound_model=%s image_model=%s upstream_model=%s", requestView.Model, billingModel, upstreamModel)
+			}
 		}
 		if err := validateOpenAIResponsesImageModel(decoded, upstreamModel); err != nil {
 			setOpsUpstreamError(c, http.StatusBadRequest, err.Error(), "")

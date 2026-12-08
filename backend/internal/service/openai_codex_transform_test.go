@@ -1403,6 +1403,66 @@ func TestNormalizeOpenAIResponsesImageOnlyModel_PreservesExistingImageTool(t *te
 	require.Equal(t, "gpt-image-1.5", tool["model"])
 }
 
+func TestNormalizeOpenAIResponsesImageOnlyModel_KeepsClientImageGenNamespace(t *testing.T) {
+	imageGen := map[string]any{
+		"type": "namespace",
+		"name": "image_gen",
+		"tools": []any{
+			map[string]any{"type": "function", "name": "imagegen"},
+		},
+	}
+	reqBody := map[string]any{
+		"model": "gpt-image-2",
+		"input": "draw a cat",
+		"tools": []any{
+			map[string]any{"type": "function", "name": "exec_command"},
+			imageGen,
+		},
+		"tool_choice": "auto",
+	}
+
+	modified := normalizeOpenAIResponsesImageOnlyModel(reqBody)
+	require.True(t, modified)
+	require.Equal(t, openAIImagesResponsesMainModel, reqBody["model"])
+	require.Equal(t, "auto", reqBody["tool_choice"])
+	require.True(t, requestCarriesClientImageTool(reqBody))
+
+	tools, ok := reqBody["tools"].([]any)
+	require.True(t, ok)
+	require.Len(t, tools, 2)
+	require.Equal(t, imageGen, tools[1])
+}
+
+func TestNormalizeOpenAIResponsesImageOnlyModel_KeepsClientImageGenFunction(t *testing.T) {
+	reqBody := map[string]any{
+		"model": "gpt-image-2",
+		"input": "draw a cat",
+		"tools": []any{
+			map[string]any{"type": "function", "name": "image_gen.imagegen"},
+		},
+	}
+
+	modified := normalizeOpenAIResponsesImageOnlyModel(reqBody)
+	require.True(t, modified)
+	require.Equal(t, openAIImagesResponsesMainModel, reqBody["model"])
+	_, hasToolChoice := reqBody["tool_choice"]
+	require.False(t, hasToolChoice)
+	tools, ok := reqBody["tools"].([]any)
+	require.True(t, ok)
+	require.Len(t, tools, 1)
+}
+
+func TestRequestCarriesClientImageTool(t *testing.T) {
+	namespace := map[string]any{"type": "namespace", "name": "image_gen"}
+	hosted := map[string]any{"type": "image_generation"}
+
+	require.False(t, requestCarriesClientImageTool(nil))
+	require.False(t, requestCarriesClientImageTool(map[string]any{"tools": []any{map[string]any{"type": "function", "name": "exec_command"}}}))
+	require.True(t, requestCarriesClientImageTool(map[string]any{"tools": []any{namespace}}))
+	require.True(t, requestCarriesClientImageTool(map[string]any{"tools": []any{map[string]any{"type": "function", "name": "image_gen.imagegen"}}}))
+	require.False(t, requestCarriesClientImageTool(map[string]any{"tools": []any{namespace, hosted}}))
+}
+
 func TestValidateOpenAIResponsesImageModel_RejectsImageOnlyModel(t *testing.T) {
 	err := validateOpenAIResponsesImageModel(map[string]any{
 		"tools": []any{
