@@ -686,6 +686,27 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	hooks *OpenAIWSIngressHooks,
 	wsDecision OpenAIWSProtocolDecision,
 ) error {
+	coverage := AnalyzeToolCallOutputContextCoverageBytes(firstClientMessage)
+	canRetry := openAIWSPayloadStringFromRaw(firstClientMessage, "previous_response_id") == "" &&
+		(!coverage.HasFunctionCallOutput || coverage.ContextCoversAllCallIDs)
+	err := s.proxyResponsesWebSocketV2PassthroughAttempt(ctx, c, clientConn, account, token, firstClientMessage, hooks, wsDecision, canRetry)
+	if canRetry && IsOpenAIWSUpstreamNormalClose(err) && isOpenAIWSIngressTurnRetryable(err) && ctx.Err() == nil {
+		return s.proxyResponsesWebSocketV2PassthroughAttempt(ctx, c, clientConn, account, token, firstClientMessage, hooks, wsDecision, false)
+	}
+	return err
+}
+
+func (s *OpenAIGatewayService) proxyResponsesWebSocketV2PassthroughAttempt(
+	ctx context.Context,
+	c *gin.Context,
+	clientConn *coderws.Conn,
+	account *Account,
+	token string,
+	firstClientMessage []byte,
+	hooks *OpenAIWSIngressHooks,
+	wsDecision OpenAIWSProtocolDecision,
+	retryAvailable bool,
+) error {
 	// The same request context survives scheduler failover attempts. Clear any
 	// reverse mapping installed by the prior account before processing frames.
 	setCodexToolNameReverse(c, nil)
@@ -1190,10 +1211,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		firstTurnStartedAt = hooks.InitialTurnStartedAt
 	}
 	failureAccountSideEffectsApplied := false
+	stagedUpstream := &openAIWSPassthroughPreludeConn{FrameConn: relayUpstreamFrameConn}
+	canRetryClose := func(exit openaiwsv2.RelayExit) bool {
+		return retryAvailable && exit.Stage == "read_upstream" && IsOpenAIWSUpstreamNormalClose(exit.Err) &&
+			!exit.WroteDownstream && !stagedUpstream.prelude.committed && completedTurns.Load() == 0 && ctx.Err() == nil
+	}
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
 		Ctx:                ctx,
 		ClientConn:         policyClientConn,
-		UpstreamConn:       relayUpstreamFrameConn,
+		UpstreamConn:       stagedUpstream,
 		FirstClientMessage: firstClientMessage,
 		Options: openaiwsv2.RelayOptions{
 			WriteTimeout:       s.openAIWSWriteTimeout(),
@@ -1285,7 +1311,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			},
 			BeforeRelayCancel: func(exit openaiwsv2.RelayExit) {
-				if context.Cause(ctx) != nil {
+				if context.Cause(ctx) != nil || canRetryClose(exit) {
 					return
 				}
 				status, reason, ok := openAIWSPassthroughRelayClientClose(exit, int(completedTurns.Load()))
@@ -1366,6 +1392,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		_ = clientConn.Close(status, reason)
 		_ = clientConn.CloseNow()
 		return NewOpenAIWSClientCloseError(status, reason, cause)
+	}
+
+	if relayExit != nil && canRetryClose(*relayExit) {
+		logOpenAIWSV2Passthrough("relay_retry_before_response account_id=%d reason=upstream_normal_close", account.ID)
+		return wrapOpenAIWSIngressTurnError("read_upstream", relayExit.Err, false)
 	}
 
 	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
