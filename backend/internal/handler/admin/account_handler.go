@@ -1228,7 +1228,8 @@ func (h *AccountHandler) Update(c *gin.Context) {
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
 //
-// 仅对 platform=openai && type=apikey 账号生效；其他账号无操作。
+// 仅对 platform=openai / 国产供应商 / ollama_cloud && type=apikey 账号生效；其他账号
+// 无操作（国产与 ollama_cloud 在探针内按协议直接落标，不发网络请求）。
 // 探测本身在 goroutine 中执行（会发一次 HTTP 请求到上游），不会阻塞
 // 当前请求。探测错误仅记录日志，不向上下文传播：探测失败时标记保持缺失，
 // 网关会按"现状即证据"默认走 Responses。
@@ -2972,6 +2973,19 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 	// TypeSafe accounts serve only the native System One model.
 	if account.IsTypeSafe() {
 		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
+		return
+	}
+
+	if account.IsOllamaCloud() && len(account.GetModelMapping()) == 0 {
+		allowed := account.GetOllamaCloudOutboundModels()
+		if len(allowed) == 0 {
+			allowed = service.DefaultOllamaCloudModelIDs()
+		}
+		models := make([]claude.Model, 0, len(allowed))
+		for _, id := range allowed {
+			models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id})
+		}
+		response.Success(c, models)
 		return
 	}
 

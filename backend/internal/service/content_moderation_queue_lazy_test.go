@@ -47,8 +47,7 @@ func TestContentModerationQueueStartsSmallAndGrowsToQueueSize(t *testing.T) {
 // newConcurrentQueueTestService returns a constructor-built service with no
 // setting repository, so it has the lazy queue but starts no worker goroutines.
 // The queue tests drive dequeueAsyncTask directly, which is the exact call the
-// worker loop makes. A real worker() cannot be used inside synctest because it
-// has no stop handle; TestContentModerationWorkerConsumesConcurrentQueue covers
+// worker loop makes; TestContentModerationWorkerConsumesConcurrentQueue covers
 // the real worker loop separately.
 func newConcurrentQueueTestService() *ContentModerationService {
 	return NewContentModerationService(nil, nil, nil, nil, nil, nil, nil, nil)
