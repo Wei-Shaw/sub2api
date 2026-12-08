@@ -25,4 +25,6 @@ var ProviderSet = wire.NewSet(
 	NewAPIKeyAuthMiddleware,
 	NewAuditLogMiddleware,
 	NewStepUpAuthMiddleware,
+	NewPanelRateLimiter,
+	ProvideUsageExportAccess,
 )

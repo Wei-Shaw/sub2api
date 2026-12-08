@@ -84,6 +84,9 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 func provideCleanup(
 	entClient *ent.Client,
 	rdb *redis.Client,
+	panelRateLimiter *middleware.PanelRateLimiter,
+	usageExportDB *repository.UsageExportDB,
+	usageExportAuthDB *repository.UsageExportAuthDB,
 	opsMetricsCollector *service.OpsMetricsCollector,
 	opsAggregation *service.OpsAggregationService,
 	opsAlertEvaluator *service.OpsAlertEvaluatorService,
@@ -421,6 +424,9 @@ func provideCleanup(
 		}
 
 		infraSteps := []cleanupStep{
+			{"UsageExportRedis", panelRateLimiter.Close},
+			{"UsageExportDB", usageExportDB.Close},
+			{"UsageExportAuthPostgres", usageExportAuthDB.Close},
 			{"Redis", func() error {
 				if rdb == nil {
 					return nil
