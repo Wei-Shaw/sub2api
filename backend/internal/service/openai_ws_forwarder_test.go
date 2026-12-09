@@ -187,8 +187,9 @@ func TestOpenAIWSDial5xxRecordsModelTransient(t *testing.T) {
 }
 
 // TestIsOpenAIWSTokenEvent_DisjointWithTerminal 守护「token 事件集合与终止事件集合互斥」的不变量。
-// firstTokenMs 的计算依赖于 isTokenEvent && !isTerminalEvent；
-// 若两者再次出现交集，则 issue #2651 描述的 latency 误报会重现。
+// tokenEventCount 与 v2 的首 token 前缓冲门槛依赖 isTokenEvent && !isTerminalEvent；
+// 若两者再次出现交集，则 issue #2651 描述的 latency 误报会重现（首 token 计时口径
+// 现已独立为 openAIWSStreamDataStartsTTFT，见 issue #9306）。
 func TestIsOpenAIWSTokenEvent_DisjointWithTerminal(t *testing.T) {
 	terminalEvents := []string{
 		"response.completed",

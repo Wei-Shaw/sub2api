@@ -30,6 +30,12 @@ func TestOpenAIStreamingPassthroughRepairsConcatenatedJSONDocumentsInSingleDataL
 
 func TestOpenAIWSv2StreamingRepairsConcatenatedJSONDocumentsInSingleMessage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	// WebSocket first-token timing now follows openai_ttft_mode, matching SSE:
+	// pin semantic so the expectation below does not depend on test order.
+	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{openAITTFTMode: OpenAITTFTModeSemantic, expiresAt: time.Now().Add(time.Minute).UnixNano()})
+	t.Cleanup(func() {
+		gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{openAITTFTMode: OpenAITTFTModeSemantic, expiresAt: time.Now().Add(time.Minute).UnixNano()})
+	})
 
 	largeInProgress, outputItemAdded, completed := openAIConcatenatedJSONTestEvents(t)
 	captureConn := &openAIWSCaptureConn{events: [][]byte{
@@ -82,7 +88,9 @@ func TestOpenAIWSv2StreamingRepairsConcatenatedJSONDocumentsInSingleMessage(t *t
 	require.NotNil(t, result)
 	require.Equal(t, 7, result.Usage.InputTokens)
 	require.Equal(t, 9, result.Usage.OutputTokens)
-	require.Nil(t, result.FirstTokenMs)
+	// Semantic mode counts the first semantic event, matching the SSE path; the
+	// item announcement itself is still buffered until a token event arrives.
+	require.NotNil(t, result.FirstTokenMs)
 	assertOpenAISSEFrames(t, recorder.Body.String(), []string{
 		"response.in_progress",
 		"response.output_item.added",

@@ -385,9 +385,25 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 		return true
 	}
 	// 终止事件（response.completed/done/failed/...）由 isOpenAIWSTerminalEvent 单独处理。
-	// 不能把它们当作 token event，否则当上游没有可识别的 delta 时，
-	// firstTokenMs 会被填到终止时刻，等于把"总耗时"误报为"首 token 延迟"。
+	// 这个 token 事件集合现在只用于 tokenEventCount 与 v2 的首 token 前缓冲门槛；
+	// first_token_ms 的计时口径见 openAIWSStreamDataStartsTTFT（issue #9306）。
 	return false
+}
+
+// openAIWSStreamDataStartsTTFT applies the Responses first-token rule
+// (openai_ttft_mode) to a WebSocket Responses frame, matching the WSv2
+// passthrough relay (issue #9306). Terminal frames, bare error frames, and
+// frames without an event type never count: a turn that only terminates has no
+// incremental output to measure (#5340/#5342), a bare error frame is not model
+// output, and an untyped frame cannot be classified. codex.* frames are
+// WebSocket-only out-of-band events. Unlike SSE, this rule never counts an error
+// frame; the relay already made the same choice.
+func openAIWSStreamDataStartsTTFT(eventType string, message []byte, mode string) bool {
+	eventType = strings.TrimSpace(eventType)
+	if eventType == "" || isOpenAIWSTerminalEvent(eventType) || eventType == "error" {
+		return false
+	}
+	return openAIWSFirstTokenEventFunc(mode)(eventType, message)
 }
 
 func replaceOpenAIWSMessageModel(message []byte, fromModel, toModel string) []byte {

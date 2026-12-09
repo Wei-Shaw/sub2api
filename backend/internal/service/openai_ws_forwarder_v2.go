@@ -520,6 +520,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	// Keep per-read timeouts unchanged for connected clients. Once a client
 	// disconnects, use the same timeout as a bounded total drain budget.
 	var pendingJSONDocuments [][]byte
+	ttftMode := s.openAITTFTMode(ctx)
 
 readLoop:
 	for {
@@ -635,7 +636,7 @@ readLoop:
 		if isTerminalEvent {
 			terminalEventCount++
 		}
-		if firstTokenMs == nil && isTokenEvent {
+		if firstTokenMs == nil && openAIWSStreamDataStartsTTFT(eventType, message, ttftMode) {
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
 		}
@@ -743,9 +744,11 @@ readLoop:
 		}
 
 		if reqStream {
-			// 在首个 token 前先缓冲事件（如 response.created），
-			// 以便上游早期断连时仍可安全回退到 HTTP，不给下游发送半截流。
-			shouldBuffer := firstTokenMs == nil && !isTokenEvent && !isTerminalEvent
+			// 在首个 token 事件前先缓冲事件（如 response.created），以便上游早期断连时
+			// 仍可安全回退到 HTTP，不给下游发送半截流。缓冲条件只看 token 事件计数
+			// （本帧若是 token 事件，计数已在上面自增），与 TTFT 口径
+			// （openai_ttft_mode）解耦。
+			shouldBuffer := tokenEventCount == 0 && !isTerminalEvent
 			if shouldBuffer {
 				buffered := make([]byte, len(message))
 				copy(buffered, message)
