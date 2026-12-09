@@ -1,6 +1,10 @@
 package service
 
-import "github.com/Wei-Shaw/sub2api/internal/config"
+import (
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+)
 
 // OpenAIUpstreamTransport 表示 OpenAI 上游传输协议。
 type OpenAIUpstreamTransport string
@@ -39,7 +43,8 @@ func (r *defaultOpenAIWSProtocolResolver) Resolve(account *Account) OpenAIWSProt
 	if account == nil {
 		return openAIWSHTTPDecision("account_missing")
 	}
-	if !account.IsOpenAI() {
+	isOpenCodeGo := account.Platform == PlatformOpenCodeGo && account.Type == AccountTypeAPIKey
+	if !account.IsOpenAI() && !isOpenCodeGo {
 		return openAIWSHTTPDecision("platform_not_openai")
 	}
 	if account.IsOpenAIWSForceHTTPEnabled() {
@@ -55,6 +60,29 @@ func (r *defaultOpenAIWSProtocolResolver) Resolve(account *Account) OpenAIWSProt
 	}
 	if !wsCfg.Enabled {
 		return openAIWSHTTPDecision("global_disabled")
+	}
+	// OpenCode Go 仅支持 API Key + Go 订阅模式，且只有官方新基址（/inference/go/openai/v1）
+	// 提供 Responses WebSocket。其它模式（Zen）与未配置 responses 基址的账号继续走 HTTP。
+	if isOpenCodeGo {
+		if !wsCfg.OpenCodeEnabled {
+			return openAIWSHTTPDecision("opencode_disabled")
+		}
+		if !account.IsOpenCodeGoPlan() {
+			return openAIWSHTTPDecision("opencode_mode_not_go")
+		}
+		if !wsCfg.ResponsesWebsocketsV2 {
+			return openAIWSHTTPDecision("opencode_ws_v2_disabled")
+		}
+		if account.Concurrency <= 0 {
+			return openAIWSHTTPDecision("opencode_concurrency_invalid")
+		}
+		if strings.TrimSpace(account.GetOpenAIBaseURL()) == "" {
+			return openAIWSHTTPDecision("opencode_responses_base_missing")
+		}
+		return OpenAIWSProtocolDecision{
+			Transport: OpenAIUpstreamTransportResponsesWebsocketV2,
+			Reason:    "opencode_ws_v2_enabled",
+		}
 	}
 	if account.IsOpenAIOAuthLike() {
 		if !wsCfg.OAuthEnabled {

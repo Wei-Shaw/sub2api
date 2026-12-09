@@ -3850,6 +3850,26 @@ func TestDefaultOpenAIAccountScheduler_IsAccountTransportCompatible_Branches(t *
 
 	account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeOff
 	require.False(t, scheduler.isAccountTransportCompatible(account, OpenAIUpstreamTransportResponsesWebsocketV2Ingress))
+
+	// OpenCode Go：准入只由 resolver 决定，mode_router_v2 不应改变结果。
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = false
+	opencodeAccount := &Account{
+		ID:          8802,
+		Platform:    PlatformOpenCodeGo,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"account_mode": AccountModeGo,
+			"base_url":     "https://opencode.ai/inference/go/openai/v1",
+		},
+	}
+	require.False(t, scheduler.isAccountTransportCompatible(opencodeAccount, OpenAIUpstreamTransportResponsesWebsocketV2Ingress))
+	cfg.Gateway.OpenAIWS.OpenCodeEnabled = true
+	require.True(t, scheduler.isAccountTransportCompatible(opencodeAccount, OpenAIUpstreamTransportResponsesWebsocketV2Ingress))
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	require.True(t, scheduler.isAccountTransportCompatible(opencodeAccount, OpenAIUpstreamTransportResponsesWebsocketV2Ingress))
 }
 
 func int64PtrForTest(v int64) *int64 {

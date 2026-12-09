@@ -171,6 +171,81 @@ func TestOpenAIWSProtocolResolver_Resolve(t *testing.T) {
 	})
 }
 
+func TestOpenAIWSProtocolResolver_Resolve_OpenCodeGo(t *testing.T) {
+	baseCfg := &config.Config{}
+	baseCfg.Gateway.OpenAIWS.Enabled = true
+	baseCfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	baseCfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	baseCfg.Gateway.OpenAIWS.OpenCodeEnabled = true
+
+	newAccount := func() *Account {
+		return &Account{
+			Platform:    PlatformOpenCodeGo,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 4,
+			Credentials: map[string]any{
+				"account_mode": AccountModeGo,
+				"base_url":     "https://opencode.ai/inference/go/openai/v1",
+				"api_protocol": APIProtocolAdaptive,
+			},
+		}
+	}
+
+	t.Run("开启后进入WSv2", func(t *testing.T) {
+		decision := NewOpenAIWSProtocolResolver(baseCfg).Resolve(newAccount())
+		require.Equal(t, OpenAIUpstreamTransportResponsesWebsocketV2, decision.Transport)
+		require.Equal(t, "opencode_ws_v2_enabled", decision.Reason)
+	})
+
+	t.Run("开关关闭回退HTTP", func(t *testing.T) {
+		cfg := *baseCfg
+		cfg.Gateway.OpenAIWS.OpenCodeEnabled = false
+		decision := NewOpenAIWSProtocolResolver(&cfg).Resolve(newAccount())
+		require.Equal(t, OpenAIUpstreamTransportHTTPSSE, decision.Transport)
+		require.Equal(t, "opencode_disabled", decision.Reason)
+	})
+
+	t.Run("仅Go订阅模式", func(t *testing.T) {
+		account := newAccount()
+		account.Credentials["account_mode"] = AccountModeZen
+		decision := NewOpenAIWSProtocolResolver(baseCfg).Resolve(account)
+		require.Equal(t, OpenAIUpstreamTransportHTTPSSE, decision.Transport)
+		require.Equal(t, "opencode_mode_not_go", decision.Reason)
+	})
+
+	t.Run("v2关闭回退HTTP", func(t *testing.T) {
+		cfg := *baseCfg
+		cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = false
+		decision := NewOpenAIWSProtocolResolver(&cfg).Resolve(newAccount())
+		require.Equal(t, OpenAIUpstreamTransportHTTPSSE, decision.Transport)
+		require.Equal(t, "opencode_ws_v2_disabled", decision.Reason)
+	})
+
+	t.Run("全局强制HTTP", func(t *testing.T) {
+		cfg := *baseCfg
+		cfg.Gateway.OpenAIWS.ForceHTTP = true
+		decision := NewOpenAIWSProtocolResolver(&cfg).Resolve(newAccount())
+		require.Equal(t, OpenAIUpstreamTransportHTTPSSE, decision.Transport)
+		require.Equal(t, "global_force_http", decision.Reason)
+	})
+
+	t.Run("并发数非正数拒绝", func(t *testing.T) {
+		account := newAccount()
+		account.Concurrency = 0
+		decision := NewOpenAIWSProtocolResolver(baseCfg).Resolve(account)
+		require.Equal(t, OpenAIUpstreamTransportHTTPSSE, decision.Transport)
+		require.Equal(t, "opencode_concurrency_invalid", decision.Reason)
+	})
+
+	t.Run("非APIKey类型不进入OpenCode WS", func(t *testing.T) {
+		account := newAccount()
+		account.Type = AccountTypeOAuth
+		decision := NewOpenAIWSProtocolResolver(baseCfg).Resolve(account)
+		require.Equal(t, OpenAIUpstreamTransportHTTPSSE, decision.Transport)
+		require.Equal(t, "platform_not_openai", decision.Reason)
+	})
+}
+
 func TestOpenAIWSProtocolResolver_Resolve_ModeRouterV2(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Gateway.OpenAIWS.Enabled = true

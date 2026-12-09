@@ -133,6 +133,44 @@ func shouldSendOpenCodeSessionHeader(account *Account, targetURL string) bool {
 	return isOfficialOpenCodeHost(targetURL)
 }
 
+// applyOpenCodeWSHandshakeHeaders 为 OpenCode Go 的 Responses WebSocket 握手补齐
+// 官方客户端身份头。与 HTTP 出站不同，WS 握手每个连接只发生一次，因此这里在
+// 建连时解析会话标识并写入；同一连接的所有 turn 复用该值。
+//
+// 上游实测：缺少 x-opencode-session 时 WS 直接 400
+// {"type":"invalid_request_error","message":"The Responses WebSocket requires a session."}。
+// UA 侧 opencode.ai 前置 Cloudflare 会按客户端 UA 拦截，必须收敛为 opencode/<version>。
+func applyOpenCodeWSHandshakeHeaders(c *gin.Context, account *Account, targetURL string, headers http.Header, body []byte) {
+	if account == nil || headers == nil {
+		return
+	}
+	if account.Platform != PlatformOpenCodeGo || account.Type != AccountTypeAPIKey {
+		return
+	}
+	if !shouldSendOpenCodeSessionHeader(account, targetURL) {
+		return
+	}
+
+	payloads := make([][]byte, 0, 2)
+	payloads = append(payloads, openCodeInboundBodies(c)...)
+	if len(body) > 0 {
+		payloads = append(payloads, body)
+	}
+	if sessionID := resolveOpenCodeSessionID(c, headers, shouldGenerateOpenCodeSession(account, targetURL), payloads...); sessionID != "" {
+		for key := range headers {
+			if strings.EqualFold(key, openCodeSessionHeader) {
+				delete(headers, key)
+			}
+		}
+		headers.Set(openCodeSessionHeader, sessionID)
+	}
+	// 账号 header_overrides 若显式配置了 opencode 身份则保留；否则收敛为规范 UA，
+	// 避免客户端自报 UA 命中上游 WAF。
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(headers.Get("user-agent"))), "opencode/") {
+		headers.Set("user-agent", openCodeUpstreamUserAgent)
+	}
+}
+
 func shouldGenerateOpenCodeSession(account *Account, targetURL string) bool {
 	if account != nil && account.IsOpenCodeGoPlan() {
 		return true

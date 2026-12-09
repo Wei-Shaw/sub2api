@@ -2610,6 +2610,11 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 		return false
 	}
 	if requiredTransport == OpenAIUpstreamTransportResponsesWebsocketV2Ingress {
+		// OpenCode Go 的 WS 准入只由协议决策器决定：它需要 opt-in 开关 + Go 订阅
+		// 模式 + v2 能力同时成立，不能被 mode_router_v2 的账号级 mode 绕过。
+		if account.Platform == PlatformOpenCodeGo {
+			return s.getOpenAIWSProtocolResolver().Resolve(account).Transport == OpenAIUpstreamTransportResponsesWebsocketV2
+		}
 		if account.Platform == PlatformGrok {
 			return true
 		}

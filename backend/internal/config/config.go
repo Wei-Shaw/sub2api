@@ -1385,6 +1385,10 @@ type GatewayOpenAIWSConfig struct {
 	OAuthEnabled bool `mapstructure:"oauth_enabled"`
 	// APIKeyEnabled: 是否允许 OpenAI API Key 账号使用 WS
 	APIKeyEnabled bool `mapstructure:"apikey_enabled"`
+	// OpenCodeEnabled: 是否允许 OpenCode Go API Key 账号使用 Responses WebSocket
+	// （默认 false；仅放开 account_mode=go 的 opencode_go 账号，走 passthrough 中继）。
+	// 环境变量：GATEWAY_OPENAI_WS_OPENCODE_ENABLED。
+	OpenCodeEnabled bool `mapstructure:"opencode_enabled"`
 	// ForceHTTP: 全局强制 HTTP（用于紧急回滚）
 	ForceHTTP bool `mapstructure:"force_http"`
 	// AllowStoreRecovery: 允许在 WSv2 下按策略恢复 store=true（默认 false）
@@ -2584,6 +2588,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_ws.max_ingress_connections_per_api_key", 64)
 	viper.SetDefault("gateway.openai_ws.oauth_enabled", true)
 	viper.SetDefault("gateway.openai_ws.apikey_enabled", true)
+	viper.SetDefault("gateway.openai_ws.opencode_enabled", false)
 	viper.SetDefault("gateway.openai_ws.force_http", false)
 	viper.SetDefault("gateway.openai_ws.allow_store_recovery", false)
 	viper.SetDefault("gateway.openai_ws.ingress_previous_response_recovery_enabled", true)

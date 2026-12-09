@@ -116,6 +116,24 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	wsDecision := s.getOpenAIWSProtocolResolver().Resolve(account)
+	// OpenCode Go：增量语义由客户端 previous_response_id 驱动，固定走 passthrough
+	// 中继；ctx_pool 是为 Codex/OAuth 准备的上下文托管分支，http_bridge 会丢掉增量
+	// 收益，都不适用。
+	if account.Platform == PlatformOpenCodeGo {
+		if wsDecision.Transport != OpenAIUpstreamTransportResponsesWebsocketV2 {
+			return fmt.Errorf("websocket ingress requires ws_v2 transport for opencode platform, got=%s", wsDecision.Transport)
+		}
+		return s.proxyResponsesWebSocketV2Passthrough(
+			ctx,
+			c,
+			clientConn,
+			account,
+			token,
+			firstClientMessage,
+			hooks,
+			wsDecision,
+		)
+	}
 	forceHTTPBridge := account.Platform == PlatformGrok ||
 		(s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account))
 	modeRouterV2Enabled := s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled

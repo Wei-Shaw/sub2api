@@ -869,6 +869,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if buildHdrErr != nil {
 		return fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
+	// OpenCode Go：WebSocket 握手需要 x-opencode-session 与规范 UA；
+	// HTTP 出站由 applyOpenCodeSessionHeader 处理，WS 在每连接建连时补齐一次。
+	applyOpenCodeWSHandshakeHeaders(c, account, wsURL, headers, firstClientMessage)
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()

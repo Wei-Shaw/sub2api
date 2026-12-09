@@ -62,6 +62,9 @@ func (s *OpenAIGatewayService) buildOpenAIResponsesWSURL(account *Account) (stri
 	if err != nil {
 		return "", fmt.Errorf("invalid target url: %w", err)
 	}
+	if account.Platform == PlatformOpenCodeGo {
+		parsed.Path = normalizeOpenCodeWSResponsesPath(parsed.Path)
+	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "https":
 		parsed.Scheme = "wss"
@@ -73,6 +76,24 @@ func (s *OpenAIGatewayService) buildOpenAIResponsesWSURL(account *Account) (stri
 		return "", fmt.Errorf("unsupported scheme for ws: %s", parsed.Scheme)
 	}
 	return parsed.String(), nil
+}
+
+// normalizeOpenCodeWSResponsesPath 将 OpenCode 旧版 HTTP 基址映射到提供
+// Responses WebSocket 的官方新基址。HTTP 出站维持旧基址（线上已验证），
+// 仅 WS 出站做前缀替换；已是 /inference/* 的地址原样返回。
+func normalizeOpenCodeWSResponsesPath(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/zen/go/v1/"):
+		return "/inference/go/openai/v1/" + strings.TrimPrefix(path, "/zen/go/v1/")
+	case path == "/zen/go/v1":
+		return "/inference/go/openai/v1"
+	case strings.HasPrefix(path, "/zen/v1/"):
+		return "/inference/openai/v1/" + strings.TrimPrefix(path, "/zen/v1/")
+	case path == "/zen/v1":
+		return "/inference/openai/v1"
+	default:
+		return path
+	}
 }
 
 func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
