@@ -25,6 +25,9 @@ func requireCacheTTLOrderAccepted(t *testing.T, body []byte) {
 	paths = append(paths, toolPaths...)
 	paths = append(paths, systemPaths...)
 	paths = append(paths, messagePaths...)
+	if gjson.GetBytes(body, "cache_control").IsObject() {
+		paths = append(paths, "cache_control")
+	}
 	shortTTLPath := ""
 	for _, path := range paths {
 		if gjson.GetBytes(body, path+".ttl").String() == cacheTTLTarget1h {
@@ -153,4 +156,65 @@ func TestForwardCountTokens_MimicPathKeepsClient1hBreakpointValid(t *testing.T) 
 	require.True(t, gjson.GetBytes(upstream.lastBody, "tools.0.cache_control").Exists(),
 		"the mimic tools breakpoint should still be present")
 	requireCacheTTLOrderAccepted(t, upstream.lastBody)
+}
+
+func TestEnforceCacheControlLimit_CountsTopLevelBreakpoint(t *testing.T) {
+	t.Run("top-level plus four block breakpoints trims to four total", func(t *testing.T) {
+		body := []byte(`{"cache_control":{"type":"ephemeral"},` +
+			`"tools":[{"name":"a","cache_control":{"type":"ephemeral"}}],` +
+			`"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],` +
+			`"messages":[{"role":"user","content":[` +
+			`{"type":"text","text":"one","cache_control":{"type":"ephemeral"}},` +
+			`{"type":"text","text":"two","cache_control":{"type":"ephemeral"}}]}]}`)
+
+		out := enforceCacheControlLimit(body)
+
+		require.True(t, gjson.GetBytes(out, "cache_control").Exists(), "top-level cache_control must be preserved")
+		require.False(t, gjson.GetBytes(out, "tools.0.cache_control").Exists(), "tools breakpoint is trimmed first")
+		_, msgPaths, toolPaths, sysPaths := collectCacheControlPaths(out)
+		require.Equal(t, maxCacheControlBlocks-1, len(msgPaths)+len(toolPaths)+len(sysPaths))
+	})
+
+	t.Run("top-level plus three block breakpoints stays unchanged", func(t *testing.T) {
+		body := []byte(`{"cache_control":{"type":"ephemeral"},` +
+			`"tools":[{"name":"a","cache_control":{"type":"ephemeral"}}],` +
+			`"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],` +
+			`"messages":[{"role":"user","content":[{"type":"text","text":"one","cache_control":{"type":"ephemeral"}}]}]}`)
+
+		out := enforceCacheControlLimit(body)
+		require.Equal(t, string(body), string(out))
+	})
+
+	t.Run("non-object top-level cache_control does not count toward block limit", func(t *testing.T) {
+		for _, rawTop := range []string{"null", "false", `"bad"`} {
+			t.Run(rawTop, func(t *testing.T) {
+				body := []byte(`{"cache_control":` + rawTop + `,` +
+					`"tools":[{"name":"a","cache_control":{"type":"ephemeral"}}],` +
+					`"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],` +
+					`"messages":[{"role":"user","content":[` +
+					`{"type":"text","text":"one","cache_control":{"type":"ephemeral"}},` +
+					`{"type":"text","text":"two","cache_control":{"type":"ephemeral"}}]}]}`)
+
+				out := enforceCacheControlLimit(body)
+				_, msgPaths, toolPaths, sysPaths := collectCacheControlPaths(out)
+				require.Equal(t, maxCacheControlBlocks, len(msgPaths)+len(toolPaths)+len(sysPaths))
+			})
+		}
+	})
+
+	t.Run("top-level 1h with four block breakpoints trims and raises remaining ttl", func(t *testing.T) {
+		body := []byte(`{"cache_control":{"type":"ephemeral","ttl":"1h"},` +
+			`"tools":[{"name":"a","cache_control":{"type":"ephemeral","ttl":"5m"}}],` +
+			`"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"5m"}}],` +
+			`"messages":[{"role":"user","content":[` +
+			`{"type":"text","text":"one","cache_control":{"type":"ephemeral","ttl":"5m"}},` +
+			`{"type":"text","text":"two","cache_control":{"type":"ephemeral","ttl":"5m"}}]}]}`)
+
+		out := enforceCacheControlLimit(body)
+		require.False(t, gjson.GetBytes(out, "tools.0.cache_control").Exists())
+		require.Equal(t, "1h", gjson.GetBytes(out, "system.0.cache_control.ttl").String())
+		require.Equal(t, "1h", gjson.GetBytes(out, "messages.0.content.0.cache_control.ttl").String())
+		require.Equal(t, "1h", gjson.GetBytes(out, "messages.0.content.1.cache_control.ttl").String())
+		requireCacheTTLOrderAccepted(t, out)
+	})
 }

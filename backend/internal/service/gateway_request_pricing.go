@@ -43,6 +43,17 @@ func GatewayTokenRequestPricingAtFromContext(ctx context.Context) time.Time {
 	return pricingAt
 }
 
+// RequestPricingAtFromContext returns the frozen request pricing timestamp from
+// either the OpenAI gateway or shared gateway request context.
+func RequestPricingAtFromContext(ctx context.Context) time.Time {
+	if ctx != nil {
+		if pricingAt, ok := ctx.Value(openAIPricingAtCtxKey{}).(time.Time); ok && !pricingAt.IsZero() {
+			return pricingAt
+		}
+	}
+	return GatewayTokenRequestPricingAtFromContext(ctx)
+}
+
 func gatewayTokenRequestBillingGroupFromContext(ctx context.Context) *Group {
 	if ctx == nil {
 		return nil
