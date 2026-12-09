@@ -1,7 +1,40 @@
 // Package usagestats provides types for usage statistics and reporting.
 package usagestats
 
-import "time"
+import (
+	"strings"
+	"time"
+)
+
+// 使用记录「账号类型」的筛选值（/admin/usage 的 account_type 参数）。
+//
+// 为什么要把这三类分开：管理员账户与内部检测探针（智力检测、渠道监控直连探针）
+// 的用量**不对任何人收费**，属于「不计入账单」的用量；看经营数字时必须先把它们摘掉。
+// 三档互不重叠，并起来刚好等于全部记录（检测行本来就挂在管理员名下，
+// 所以「管理员」那一档把检测行排除掉，见 repository 的 appendUsageLogAccountTypeCondition）。
+const (
+	AccountTypeAll       = ""
+	AccountTypeReal      = "real"
+	AccountTypeDetection = "detection"
+	AccountTypeAdmin     = "admin"
+)
+
+// NormalizeAccountType 校验 account_type 参数：空串表示不筛。
+// 第二个返回值为 false 表示传了无法识别的值（调用方应回 400，而不是当成不筛）。
+func NormalizeAccountType(raw string) (string, bool) {
+	switch strings.TrimSpace(raw) {
+	case "":
+		return AccountTypeAll, true
+	case AccountTypeReal:
+		return AccountTypeReal, true
+	case AccountTypeDetection:
+		return AccountTypeDetection, true
+	case AccountTypeAdmin:
+		return AccountTypeAdmin, true
+	default:
+		return AccountTypeAll, false
+	}
+}
 
 const (
 	ModelSourceRequested = "requested"
@@ -317,6 +350,29 @@ type UsageLogFilters struct {
 	//
 	// 放在结构体末尾是为了不破坏任何按位置初始化的既有字面量。
 	ProfitExcludedUserIDs []int64
+
+	// AccountType 按「账号类型」筛选**明细列表**：real / detection / admin，空 = 不筛。
+	//
+	// 识别依据（2026-11-19 查证，勿凭印象改）：
+	//   - admin     —— users.role = 'admin'（backend/internal/domain/constants.go）；
+	//   - detection —— inbound_endpoint 以 "internal://" 开头的行，即内部探针记账
+	//                  （智力检测 "internal://intelligence-check"、渠道监控
+	//                  "internal://channel-monitor"；这类行没有真实用户，
+	//                  统一挂在第一个管理员名下，见 service/internal_usage_attribution.go）；
+	//   - real      —— 既不是 admin 也不是 detection 的真实客户。
+	//
+	// 只作用于明细列表。统计口径见 ExcludeNonBillingAccounts：不管这里选什么，
+	// 合计都必须排除不进入账单的那两类。
+	AccountType string
+	// ExcludeNonBillingAccounts 为 true 时把「不计入账单」的用量整行摘掉：
+	// 管理员账户（users.role = 'admin'）与内部检测探针（inbound_endpoint 'internal://%'）。
+	//
+	// 与 ProfitExcludedUserIDs 的区别：那个只摘**收入**、成本照算（内部人员花的是
+	// 真金白银的上游额度）；这一条是整行不计——这类用量本站一分钱都没收，
+	// 收入与成本都不该出现在账单合计里。
+	//
+	// 同样放在结构体末尾，不破坏任何按位置初始化的既有字面量。
+	ExcludeNonBillingAccounts bool
 }
 
 // UsageStats represents usage statistics

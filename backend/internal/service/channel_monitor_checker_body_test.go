@@ -473,6 +473,56 @@ func TestRunCheckForModel_ReplaceMode_EmptyResponseIsFailed(t *testing.T) {
 	}
 }
 
+// ---- reply 模式（2026-11-26 主人要求「只要求回复就判定渠道健康」）----
+
+func TestRunCheckForModel_ReplyMode_SkipsChallengeButKeepsRealModel(t *testing.T) {
+	// reply 模式：请求体仍是 adapter 默认的（模型名是真的），只是 prompt 换成
+	// 「回个 OK 就行」；上游回一句 OK 就算 operational。
+	h := &captureHandler{respondText: "OK"}
+	endpoint := setupFakeAnthropic(t, h)
+
+	opts := &CheckOptions{
+		BodyOverrideMode: MonitorBodyOverrideModeReply,
+		// 故意塞一份 body_override：reply 模式**不该**用它（换 body 是 replace 的事）
+		BodyOverride: map[string]any{"model": "hacked-model"},
+	}
+	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x", opts)
+
+	if res.Status != MonitorStatusOperational {
+		t.Fatalf("reply mode with 2xx + non-empty text should be operational, got status=%s message=%q", res.Status, res.Message)
+	}
+	if h.lastBody["model"] != "claude-x" {
+		t.Errorf("reply mode must keep the real model name, got %v", h.lastBody["model"])
+	}
+	msgs, _ := h.lastBody["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("reply mode should send exactly one user message, got %+v", h.lastBody["messages"])
+	}
+	first, _ := msgs[0].(map[string]any)
+	content, _ := first["content"].(string)
+	if content != monitorReplyOnlyPrompt {
+		t.Errorf("reply mode prompt should be %q, got %q", monitorReplyOnlyPrompt, content)
+	}
+	if strings.Contains(content, "Calculate") {
+		t.Error("reply mode must not send the arithmetic challenge")
+	}
+}
+
+func TestRunCheckForModel_ReplyMode_EmptyResponseIsFailed(t *testing.T) {
+	h := &captureHandler{respondText: ""} // 上游 200 但抽取出来的文本为空
+	endpoint := setupFakeAnthropic(t, h)
+
+	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x",
+		&CheckOptions{BodyOverrideMode: MonitorBodyOverrideModeReply})
+
+	if res.Status != MonitorStatusFailed {
+		t.Errorf("reply mode with empty text should be failed, got status=%s", res.Status)
+	}
+	if !strings.Contains(res.Message, "reply-mode") {
+		t.Errorf("failure message should hint reply-mode, got %q", res.Message)
+	}
+}
+
 func TestExtractAnthropicMonitorText(t *testing.T) {
 	tests := []struct {
 		name string

@@ -639,8 +639,9 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}
-	// Grok chat bridge: bill native search tools found in the terminal Responses body.
-	if account != nil && account.IsGrok() && finalResponse != nil {
+	// chat bridge：统计终态 Responses body 里的原生 search 工具调用并计费。
+	// 2026-11-19 主人要求「计费按管理员设置去收」：不再限定 Grok 账号。
+	if account != nil && finalResponse != nil {
 		if body, err := json.Marshal(finalResponse); err == nil {
 			if n := countGrokNativeSearchCallsFromJSONBytes(body); n > 0 {
 				result.SearchCount = n
@@ -722,10 +723,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	var streamFailoverErr *UpstreamFailoverError
 	var streamNonFailoverErr error
 	terminalEventType := ""
-	// Grok chat bridge reuses Responses SSE; count native search tools for surcharge.
+	// chat bridge 复用 Responses SSE；统计原生 search 工具调用用于叠加计费。
+	// 2026-11-19：不再限定 Grok 账号——否则非 Grok 渠道（如 A6 的 OpenAI）搜索费漏收。
 	searchCount := 0
 	streamSearchSeen := make(map[string]struct{})
-	countSearch := account != nil && account.IsGrok()
+	countSearch := account != nil
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)

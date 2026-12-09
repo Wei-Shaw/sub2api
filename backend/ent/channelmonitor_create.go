@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitor"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitordailyrollup"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitorhistory"
+	"github.com/Wei-Shaw/sub2api/ent/channelmonitormodelprobe"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitorrequesttemplate"
 )
 
@@ -62,6 +63,20 @@ func (_c *ChannelMonitorCreate) SetName(v string) *ChannelMonitorCreate {
 // SetProvider sets the "provider" field.
 func (_c *ChannelMonitorCreate) SetProvider(v channelmonitor.Provider) *ChannelMonitorCreate {
 	_c.mutation.SetProvider(v)
+	return _c
+}
+
+// SetPlatform sets the "platform" field.
+func (_c *ChannelMonitorCreate) SetPlatform(v string) *ChannelMonitorCreate {
+	_c.mutation.SetPlatform(v)
+	return _c
+}
+
+// SetNillablePlatform sets the "platform" field if the given value is not nil.
+func (_c *ChannelMonitorCreate) SetNillablePlatform(v *string) *ChannelMonitorCreate {
+	if v != nil {
+		_c.SetPlatform(*v)
+	}
 	return _c
 }
 
@@ -297,6 +312,21 @@ func (_c *ChannelMonitorCreate) AddDailyRollups(v ...*ChannelMonitorDailyRollup)
 	return _c.AddDailyRollupIDs(ids...)
 }
 
+// AddModelProbeIDs adds the "model_probes" edge to the ChannelMonitorModelProbe entity by IDs.
+func (_c *ChannelMonitorCreate) AddModelProbeIDs(ids ...int64) *ChannelMonitorCreate {
+	_c.mutation.AddModelProbeIDs(ids...)
+	return _c
+}
+
+// AddModelProbes adds the "model_probes" edges to the ChannelMonitorModelProbe entity.
+func (_c *ChannelMonitorCreate) AddModelProbes(v ...*ChannelMonitorModelProbe) *ChannelMonitorCreate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddModelProbeIDs(ids...)
+}
+
 // SetRequestTemplateID sets the "request_template" edge to the ChannelMonitorRequestTemplate entity by ID.
 func (_c *ChannelMonitorCreate) SetRequestTemplateID(id int64) *ChannelMonitorCreate {
 	_c.mutation.SetRequestTemplateID(id)
@@ -359,6 +389,10 @@ func (_c *ChannelMonitorCreate) defaults() {
 		v := channelmonitor.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
 	}
+	if _, ok := _c.mutation.Platform(); !ok {
+		v := channelmonitor.DefaultPlatform
+		_c.mutation.SetPlatform(v)
+	}
 	if _, ok := _c.mutation.CheckMode(); !ok {
 		v := channelmonitor.DefaultCheckMode
 		_c.mutation.SetCheckMode(v)
@@ -419,6 +453,14 @@ func (_c *ChannelMonitorCreate) check() error {
 	if v, ok := _c.mutation.Provider(); ok {
 		if err := channelmonitor.ProviderValidator(v); err != nil {
 			return &ValidationError{Name: "provider", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitor.provider": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.Platform(); !ok {
+		return &ValidationError{Name: "platform", err: errors.New(`ent: missing required field "ChannelMonitor.platform"`)}
+	}
+	if v, ok := _c.mutation.Platform(); ok {
+		if err := channelmonitor.PlatformValidator(v); err != nil {
+			return &ValidationError{Name: "platform", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitor.platform": %w`, err)}
 		}
 	}
 	if _, ok := _c.mutation.CheckMode(); !ok {
@@ -548,6 +590,10 @@ func (_c *ChannelMonitorCreate) createSpec() (*ChannelMonitor, *sqlgraph.CreateS
 		_spec.SetField(channelmonitor.FieldProvider, field.TypeEnum, value)
 		_node.Provider = value
 	}
+	if value, ok := _c.mutation.Platform(); ok {
+		_spec.SetField(channelmonitor.FieldPlatform, field.TypeString, value)
+		_node.Platform = value
+	}
 	if value, ok := _c.mutation.CheckMode(); ok {
 		_spec.SetField(channelmonitor.FieldCheckMode, field.TypeString, value)
 		_node.CheckMode = value
@@ -645,6 +691,22 @@ func (_c *ChannelMonitorCreate) createSpec() (*ChannelMonitor, *sqlgraph.CreateS
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(channelmonitordailyrollup.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.ModelProbesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   channelmonitor.ModelProbesTable,
+			Columns: []string{channelmonitor.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(channelmonitormodelprobe.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {
@@ -754,6 +816,18 @@ func (u *ChannelMonitorUpsert) SetProvider(v channelmonitor.Provider) *ChannelMo
 // UpdateProvider sets the "provider" field to the value that was provided on create.
 func (u *ChannelMonitorUpsert) UpdateProvider() *ChannelMonitorUpsert {
 	u.SetExcluded(channelmonitor.FieldProvider)
+	return u
+}
+
+// SetPlatform sets the "platform" field.
+func (u *ChannelMonitorUpsert) SetPlatform(v string) *ChannelMonitorUpsert {
+	u.Set(channelmonitor.FieldPlatform, v)
+	return u
+}
+
+// UpdatePlatform sets the "platform" field to the value that was provided on create.
+func (u *ChannelMonitorUpsert) UpdatePlatform() *ChannelMonitorUpsert {
+	u.SetExcluded(channelmonitor.FieldPlatform)
 	return u
 }
 
@@ -1141,6 +1215,20 @@ func (u *ChannelMonitorUpsertOne) SetProvider(v channelmonitor.Provider) *Channe
 func (u *ChannelMonitorUpsertOne) UpdateProvider() *ChannelMonitorUpsertOne {
 	return u.Update(func(s *ChannelMonitorUpsert) {
 		s.UpdateProvider()
+	})
+}
+
+// SetPlatform sets the "platform" field.
+func (u *ChannelMonitorUpsertOne) SetPlatform(v string) *ChannelMonitorUpsertOne {
+	return u.Update(func(s *ChannelMonitorUpsert) {
+		s.SetPlatform(v)
+	})
+}
+
+// UpdatePlatform sets the "platform" field to the value that was provided on create.
+func (u *ChannelMonitorUpsertOne) UpdatePlatform() *ChannelMonitorUpsertOne {
+	return u.Update(func(s *ChannelMonitorUpsert) {
+		s.UpdatePlatform()
 	})
 }
 
@@ -1744,6 +1832,20 @@ func (u *ChannelMonitorUpsertBulk) SetProvider(v channelmonitor.Provider) *Chann
 func (u *ChannelMonitorUpsertBulk) UpdateProvider() *ChannelMonitorUpsertBulk {
 	return u.Update(func(s *ChannelMonitorUpsert) {
 		s.UpdateProvider()
+	})
+}
+
+// SetPlatform sets the "platform" field.
+func (u *ChannelMonitorUpsertBulk) SetPlatform(v string) *ChannelMonitorUpsertBulk {
+	return u.Update(func(s *ChannelMonitorUpsert) {
+		s.SetPlatform(v)
+	})
+}
+
+// UpdatePlatform sets the "platform" field to the value that was provided on create.
+func (u *ChannelMonitorUpsertBulk) UpdatePlatform() *ChannelMonitorUpsertBulk {
+	return u.Update(func(s *ChannelMonitorUpsert) {
+		s.UpdatePlatform()
 	})
 }
 

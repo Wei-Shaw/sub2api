@@ -144,7 +144,31 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
+	// 「全部分组」是 composite 路由器：先解析出这次图片请求**实际由哪个成员分组服务**，
+	// 再拿成员分组去选账号。不解析的话，请求会在"全部分组自己没有图片渠道"上直接失败
+	// （2026-11-16：主人把「允许生图」打开了，但路由层仍按 composite 报 404/没有可用账号）。
+	imageGroupID := apiKey.GroupID
 	requestCtx := service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context()))
+	if apiKey.Group != nil && apiKey.Group.IsSystemDefault {
+		options := service.SystemDefaultRoutingOptionsFromContext(requestCtx)
+		route, routeErr := h.gatewayService.ResolveSystemDefaultRoute(requestCtx, apiKey.Group, options, routingModel)
+		if routeErr != nil {
+			reqLog.Warn("openai.images.system_default_no_member", zap.Error(routeErr), zap.String("model", routingModel))
+			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error",
+				"没有可用账号：该模型在「全部分组」的成员分组里没有渠道提供（"+routeErr.Error()+"）", streamStarted)
+			return
+		}
+		if route != nil && len(route.Members) > 0 {
+			member := route.Members[0]
+			memberID := member.ID
+			imageGroupID = &memberID
+			requestCtx = service.WithSystemDefaultMemberContext(requestCtx, apiKey.Group, &member)
+			reqLog.Info("openai.images.system_default_member_selected",
+				zap.Int64("umbrella_group_id", apiKey.Group.ID),
+				zap.Int64("member_group_id", member.ID),
+				zap.String("strategy", route.Strategy))
+		}
+	}
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
@@ -161,7 +185,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		reqLog.Debug("openai.images.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForImages(
 			requestCtx,
-			apiKey.GroupID,
+			imageGroupID,
 			sessionHash,
 			routingModel,
 			failedAccountIDs,

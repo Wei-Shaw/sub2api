@@ -51,25 +51,34 @@
       </p>
     </header>
 
-    <!-- 模型价格表:整行(含 hover 底色/分区底色)顶到卡片边缘,左右留白由表格首列/末列的 padding 提供 -->
-    <div>
-      <PlazaModelPricingTable
-        v-if="group.models.length > 0"
-        :models="group.models"
-        :platform="group.platform"
-        :rate-multiplier="group.rate_multiplier"
-        :user-rate-multiplier="group.user_rate_multiplier ?? null"
-        :image-rate-independent="group.image_rate_independent"
-        :image-rate-multiplier="group.image_rate_multiplier"
-        :video-rate-independent="group.video_rate_independent"
-        :video-rate-multiplier="group.video_rate_multiplier"
-        :peak-window="peakWindow"
-        :peak-rate-multiplier="group.peak_rate_multiplier"
+    <!--
+      模型卡片流：一个模型一张卡（列表页的定位是「比价」，卡片比一行表格更好扫）。
+      分组标题照旧留在上面的 header 里：分组名 / 倍率 / 描述一个都没少。
+      列数跟预览页对齐：手机 1 列 → 中屏 2 列 → 宽屏 4 列。
+    -->
+    <div v-if="cards.length > 0" class="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-4">
+      <ModelPriceCard
+        v-for="card in cards"
+        :key="card.key"
+        :model="card.model"
+        :platform="card.platform"
+        :group-name="card.groupName"
+        :ratio="card.ratio"
+        :ours="card.ours"
+        :official="card.official"
+        :tier-count="card.tierCount"
+        :tier-tooltip="card.tierTooltip"
+        :show-health="card.healthAttrs.showHealth"
+        :health="card.healthAttrs.health"
+        :success-rate="card.healthAttrs.successRate"
+        :probes="card.healthAttrs.probes"
+        :health-window-label="card.healthAttrs.healthWindowLabel"
+        :health-tooltip="card.healthAttrs.healthTooltip"
       />
-      <p v-else class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
-        {{ t('modelPlaza.detail.noModels') }}
-      </p>
     </div>
+    <p v-else class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
+      {{ t('modelPlaza.detail.noModels') }}
+    </p>
   </section>
 </template>
 
@@ -78,19 +87,80 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
-import PlazaModelPricingTable from './PlazaModelPricingTable.vue'
-import type { ModelPlazaGroup } from '@/api/modelPlaza'
+import ModelPriceCard from './ModelPriceCard.vue'
+import type { ModelPlazaGroup, PlazaModel } from '@/api/modelPlaza'
 import type { GroupPlatform, SubscriptionType } from '@/types'
-import { platformBorderStrongClass } from '@/utils/platformColors'
+import type { PriceTier } from './types'
+import { platformBorderStrongClass, platformLabel } from '@/utils/platformColors'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
+import { cardHealthAttrs, isChannelHealthEnabled, type CardHealthAttrs } from './channelHealth'
+import { isTokenBilling, sortPlazaModels, tierSummary, toOfficialPriceTier, toPriceTier } from './priceTier'
 import { useAppStore } from '@/stores/app'
 
+/**
+ * 一个分组 = 一段标题 + 该分组下每个模型一张价格卡。
+ *
+ * 为什么从「一张价格表」改成「卡片流」（2026-11-24 主人定）：
+ * 价格表一行塞 8 列数字，扫价要左右找；卡片把「本站 vs 官方」两个框上下摆在一起，
+ * 一眼就能比。PlazaModelPricingTable 没删，别的页面（如专业版明细）还在用它。
+ */
 const props = defineProps<{
   group: ModelPlazaGroup
 }>()
 
 const { t } = useI18n()
 const appStore = useAppStore()
+
+/**
+ * 渠道健康总开关（公开设置 model_plaza_channel_health_enabled，线上默认 false）。
+ * 关着时后端连 channel_health 都不返回，卡片整行不画 —— 见 channelHealth.ts。
+ */
+const healthEnabled = computed(() => isChannelHealthEnabled(appStore.cachedPublicSettings))
+
+/**
+ * 本条模型的生效倍率：模型级 > 用户专属 > 分组统一。
+ * 和 PlazaModelPricingTable 的 modelRate 同款，保证两个页面算出来的实付价一模一样。
+ */
+function modelRate(m: PlazaModel): number {
+  const value = m.rate_multiplier
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return props.group.user_rate_multiplier ?? props.group.rate_multiplier
+}
+
+/** 一张卡要的全部入参：价格、档位说明、健康条。一次算好，模板里不再重复算。 */
+interface PlazaCard {
+  key: string
+  model: string
+  platform: string
+  groupName: string
+  ratio: number
+  ours: PriceTier
+  official: PriceTier
+  tierCount: number
+  tierTooltip: string
+  healthAttrs: CardHealthAttrs
+}
+
+const cards = computed<PlazaCard[]>(() =>
+  sortPlazaModels(props.group.models).map((m) => {
+    const rate = modelRate(m)
+    // 只有 token 计费才有「按上下文长度分档」这回事；按次/按图模型的 intervals 是分辨率档，
+    // 挂上「共 N 档 · 按上下文长度」会说错话。
+    const summary = isTokenBilling(m) ? tierSummary(m.pricing, rate) : null
+    return {
+      key: `${m.platform}:${m.name}`,
+      model: m.name,
+      platform: platformLabel(m.platform),
+      groupName: props.group.name,
+      ratio: rate,
+      ours: toPriceTier(m.pricing, rate),
+      official: toOfficialPriceTier(m.official_pricing),
+      tierCount: summary?.count ?? 0,
+      tierTooltip: summary?.hint ?? '',
+      healthAttrs: cardHealthAttrs(m.channel_health, healthEnabled.value)
+    }
+  })
+)
 
 /** 高峰窗口描述(含倍率与服务器时区标注);分组未启用高峰为空串。 */
 const peakWindow = computed(() => {

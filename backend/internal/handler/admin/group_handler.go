@@ -193,6 +193,8 @@ type CreateGroupRequest struct {
 	MonthlyLimitUSD           optionalLimitField            `json:"monthly_limit_usd"`
 	LongContextPricingEnabled bool                          `json:"long_context_pricing_enabled"`
 	ModelPricing              []service.ChannelModelPricing `json:"model_pricing"`
+	// 逐模型倍率：{"模型名": 倍率}，命中即覆盖 rate_multiplier
+	ModelRateMultipliers map[string]float64 `json:"model_rate_multipliers"`
 	// 图片生成计费配置（antigravity 和 gemini 平台使用，负数表示清除配置）
 	AllowImageGeneration            bool                          `json:"allow_image_generation"`
 	AllowBatchImageGeneration       bool                          `json:"allow_batch_image_generation"`
@@ -268,6 +270,8 @@ type UpdateGroupRequest struct {
 	MonthlyLimitUSD           optionalLimitField             `json:"monthly_limit_usd"`
 	LongContextPricingEnabled *bool                          `json:"long_context_pricing_enabled"`
 	ModelPricing              *[]service.ChannelModelPricing `json:"model_pricing"`
+	// 逐模型倍率：nil 表示不修改；空对象表示清空（全部回到统一倍率）
+	ModelRateMultipliers *map[string]float64 `json:"model_rate_multipliers"`
 	// 图片生成计费配置（antigravity 和 gemini 平台使用，负数表示清除配置）
 	AllowImageGeneration            *bool                         `json:"allow_image_generation"`
 	AllowBatchImageGeneration       *bool                         `json:"allow_batch_image_generation"`
@@ -540,6 +544,70 @@ func parsePositiveIDParam(c *gin.Context, name string) (int64, bool) {
 // API Key group filter, which needs to surface groups that still have API keys
 // bound to them even after the group is disabled).
 // GET /api/v1/admin/groups/all
+// GetMemberRoutingPreview 预览「全部分组」对某个模型的路由顺序（只读）。
+//
+//	GET /api/v1/admin/groups/:id/member-routing-preview?model=<模型名>&strategy=lowest_rate|highest_rate
+//
+// 为什么要有这个接口：分组成员是**实时**算出来的（新建分组、改计费类型、改可见性都会影响它），
+// 管理员需要一个地方确认"这个模型现在会依次落到哪些分组、各自按多少倍率收费"，
+// 而不是等客户报错才发现顺序不对。它也让我能在不碰最热调度路径的前提下，
+// 先把排序口径跑通、验收清楚。
+func (h *GroupHandler) GetMemberRoutingPreview(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupGetAll) {
+		return
+	}
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	model := strings.TrimSpace(c.Query("model"))
+	if model == "" {
+		response.BadRequest(c, "model is required")
+		return
+	}
+	strategy := service.NormalizeGroupStrategy(c.Query("strategy"))
+
+	groups, err := h.adminService.GetAllGroupsIncludingInactive(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	var umbrella *service.Group
+	for i := range groups {
+		if groups[i].ID == id {
+			umbrella = &groups[i]
+			break
+		}
+	}
+	if umbrella == nil {
+		response.NotFound(c, "group not found")
+		return
+	}
+	if !umbrella.IsSystemDefault {
+		response.BadRequest(c, "group is not the system default group")
+		return
+	}
+
+	members := service.SystemDefaultGroupMembers(groups, id)
+	// 与真实路由用同一套收窄：按模型所属平台收窄，避免预览和实际挑的分组不一致
+	members = service.NarrowSystemDefaultMembersByPlatform(members, model)
+	candidates := service.SystemDefaultRoutingCandidates(members, model)
+	ordered := service.OrderSystemDefaultRoutingCandidates(candidates, strategy)
+
+	response.Success(c, gin.H{
+		"group_id":     id,
+		"group_name":   umbrella.Name,
+		"model":        model,
+		"strategy":     strategy,
+		"member_count": len(members),
+		// candidates 含"不支持该模型"的成员，后台据此解释"为什么不选它"
+		"candidates": candidates,
+		// order 是真正会依次尝试的顺序（只含支持该模型的分组）
+		"order": ordered,
+	})
+}
+
 func (h *GroupHandler) GetAll(c *gin.Context) {
 	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupGetAll) {
 		return
@@ -673,6 +741,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		MonthlyLimitUSD:                 req.MonthlyLimitUSD.ToServiceInput(),
 		LongContextPricingEnabled:       req.LongContextPricingEnabled,
 		ModelPricing:                    req.ModelPricing,
+		ModelRateMultipliers:            req.ModelRateMultipliers,
 		AllowImageGeneration:            req.AllowImageGeneration,
 		AllowBatchImageGeneration:       req.AllowBatchImageGeneration,
 		ImageRateIndependent:            req.ImageRateIndependent,
@@ -819,6 +888,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		MonthlyLimitUSD:                 req.MonthlyLimitUSD.ToServiceInput(),
 		LongContextPricingEnabled:       req.LongContextPricingEnabled,
 		ModelPricing:                    req.ModelPricing,
+		ModelRateMultipliers:            req.ModelRateMultipliers,
 		AllowImageGeneration:            req.AllowImageGeneration,
 		AllowBatchImageGeneration:       req.AllowBatchImageGeneration,
 		ImageRateIndependent:            req.ImageRateIndependent,

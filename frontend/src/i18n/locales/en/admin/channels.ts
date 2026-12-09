@@ -45,6 +45,52 @@ export default {
 
     // Channel Management
     channels: {
+      // Channels by platform (/admin/channels/by-platform). Kept under
+      // `channels` because it is the same parent menu as channel management.
+      byPlatform: {
+        title: 'Channel Health Overview',
+        description: 'Browse channels grouped by platform; open a channel to see per-model success rate, latency and probe source',
+        allPlatforms: 'All platforms',
+        unclassified: 'Unclassified',
+        loading: 'Loading channels…',
+        loadError: 'Failed to load channel monitors',
+        empty: 'No channels match this filter',
+        emptyHint: 'Try another platform filter, or create a monitor in Channel Monitor first',
+        refresh: 'Refresh',
+        demoOn: 'Demo data: on',
+        demoOff: 'Demo data: off',
+        demoToggleHint: 'Show built-in sample data without sending any request',
+        sectionSummary: '{channels} channels · {models} models',
+        modelCount: '{count} models',
+        lastChecked: 'Last success {time}',
+        never: 'never',
+        justNow: 'just now',
+        minutesAgo: '{count} min ago',
+        hoursAgo: '{count} h ago',
+        daysAgo: '{count} d ago',
+        windowLabel: 'last 24 hours',
+        noSample: 'No samples',
+        noModels: 'No models configured for this channel',
+        customProbeHint: 'Own probe: {host}',
+        configureProbe: 'Probe settings',
+        probePending: 'The probe settings dialog is still being built',
+        probeDisabledInDemo: 'Probe settings cannot be changed in demo mode',
+        health: {
+          healthy: 'Healthy',
+          warning: 'Warning',
+          critical: 'Critical',
+          unknown: 'No data'
+        },
+        columns: {
+          model: 'Model',
+          health: 'Health',
+          successRate: 'Success rate',
+          latency: 'Latency',
+          sellPrice: 'Our price (in / out)',
+          officialPrice: 'Official price (in / out)',
+          probe: 'Probe'
+        }
+      },
       title: 'Channel Management',
       description: 'Manage channels and custom model pricing',
       searchChannels: 'Search channels...',
@@ -640,9 +686,12 @@ export default {
         bodyModeOff: 'Default',
         bodyModeMerge: 'Merge',
         bodyModeReplace: 'Replace',
+        bodyModeReply: 'Reply only',
         bodyModeHintOff: 'Use the adapter default body (includes challenge validation).',
         bodyModeHintMerge: 'Shallow-merge with the default body; user fields win but model / messages / contents are protected (use Replace to change those).',
         bodyModeHintReplace: 'Use the JSON below as the complete body. Challenge validation is skipped; HTTP 2xx + non-empty response text is treated as operational.',
+        bodyModeHintReply:
+          'Reply only: the request body stays the adapter default (a real model name), but the model is no longer asked to solve arithmetic — any 2xx with non-empty text counts as healthy. Use it when you only care whether the channel is reachable.',
         bodyJson: 'Body JSON',
         bodyJsonFormat: 'Format',
         bodyJsonHint: 'Parsed on blur. Empty means no override.',

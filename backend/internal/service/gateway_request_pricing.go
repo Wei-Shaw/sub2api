@@ -43,6 +43,17 @@ func GatewayTokenRequestPricingAtFromContext(ctx context.Context) time.Time {
 	return pricingAt
 }
 
+// withGatewayTokenRequestBillingGroup 把"这次请求按哪个分组的倍率收费"重新钉一下。
+//
+// 用途：绑「全部分组」的密钥，调度阶段解析出成员分组后要把计费归属改成成员分组
+// （否则利润门会拿全部分组自己的倍率 1 去算门槛，等于不设门槛）。
+func withGatewayTokenRequestBillingGroup(ctx context.Context, group *Group) context.Context {
+	if ctx == nil || !IsGroupContextValid(group) {
+		return ctx
+	}
+	return context.WithValue(ctx, gatewayTokenRequestBillingGroupCtxKey{}, group)
+}
+
 func gatewayTokenRequestBillingGroupFromContext(ctx context.Context) *Group {
 	if ctx == nil {
 		return nil

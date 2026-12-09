@@ -233,6 +233,22 @@ func isClaudeFable51Model(model string) bool {
 	return false
 }
 
+// isClaudeFable52Model 与 isClaudeFable51Model 同风格：marker 后紧跟数字不算命中，
+// 避免 fable-5-20 之类的型号被当成 5.2。marker 集合不含任何 5.1 形态，
+// 因此 "claude-fable-5-1" 不会落进 5.2 分支（两条判断互斥）。
+func isClaudeFable52Model(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	for _, marker := range []string{"fable-5-2", "fable-5.2", "fable5.2", "fable52"} {
+		if at := strings.Index(model, marker); at >= 0 {
+			after := at + len(marker)
+			if after == len(model) || model[after] < '0' || model[after] > '9' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func reasoningEffortBillingMultiplier(effort string, multipliers map[string]float64) float64 {
 	effort = strings.ToLower(strings.TrimSpace(effort))
 	if effort != "none" {
@@ -449,6 +465,17 @@ func (s *BillingService) initFallbackPricing() {
 		CacheCreation5mPrice:       12.5e-6,
 		CacheCreation1hPrice:       20e-6,
 		CacheReadPricePerToken:     0.25e-6,
+		SupportsCacheBreakdown:     true,
+	}
+	// Fable 5.2 官方价：$8/$40 per MTok，cache write 5m $10、1h $16，cache read $0.20。
+	// Source: https://platform.claude.com/docs/en/models/fable-5-2/overview
+	s.fallbackPrices["claude-fable-5-2"] = &ModelPricing{
+		InputPricePerToken:         8e-6,
+		OutputPricePerToken:        40e-6,
+		CacheCreationPricePerToken: 10e-6,
+		CacheCreation5mPrice:       10e-6,
+		CacheCreation1hPrice:       16e-6,
+		CacheReadPricePerToken:     0.2e-6,
 		SupportsCacheBreakdown:     true,
 	}
 
@@ -971,6 +998,12 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// 按模型系列匹配
 	if isClaudeFable51Model(modelLower) {
 		return s.fallbackPrices["claude-fable-5-1"]
+	}
+	// 5.2 必须排在通用 "fable-5" 兜底之前，否则会掉到 5.0 价卡（$10/$50）。
+	// 放在 5.1 之后是安全的：两个 helper 的 marker 集合不相交，
+	// isClaudeFable51Model 不会命中 5.2，isClaudeFable52Model 也不会命中 5.1。
+	if isClaudeFable52Model(modelLower) {
+		return s.fallbackPrices["claude-fable-5-2"]
 	}
 	if strings.Contains(modelLower, "fable-5") || strings.Contains(modelLower, "fable5") {
 		return s.fallbackPrices["claude-fable-5"]
@@ -2023,8 +2056,11 @@ const (
 	// Codex alpha/search 网页搜索单次默认价：OpenAI 官方 web search 定价 $10/1000 次。
 	defaultWebSearchPricePerCall = 0.01
 
-	// xAI server-side web/X search and code execution are $5/1000 calls.
-	defaultSearchPricePer1k = 5.0
+	// 网页/工具搜索的默认价：**平台统一 $10/1000 次 = 0.01/次**（2026-11-20 主人定）。
+	// 依据：实测 A6 三条不同渠道（7005 OpenAI / 3050 Google / 6993 OpenAI）都是 $0.01/次；
+	// OpenAI 官方 web search 也是 $10/1000 次。搜索费按次收、**不乘分组倍率**（见 gateway_usage_billing.go），
+	// 所以这里配 10 就等于「客户每次搜索扣 0.01」。
+	defaultSearchPricePer1k = 10.0
 
 	// Generic realtime defaults to think-fast-1.0; think-fast-2.0 can be
 	// configured independently through per-model group/channel pricing.

@@ -124,10 +124,19 @@
           default-sort-order="asc"
           @sort="handleSort"
         >
-          <template #cell-name="{ value }">
+          <template #cell-name="{ row, value }">
             <span class="font-medium text-gray-900 dark:text-white">{{
               value
             }}</span>
+            <!-- 系统托管的「全部分组」：全库只有一条，删不掉（后端也会拒绝） -->
+            <span
+              v-if="row.is_system_default"
+              class="ml-2 inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+              :title="t('admin.groups.systemDefaultHint')"
+            >
+              <Icon name="shield" size="sm" />
+              {{ t("admin.groups.systemDefaultBadge") }}
+            </span>
           </template>
 
           <template #cell-id="{ value }">
@@ -442,7 +451,18 @@
                   t("admin.groups.rpmOverrides")
                 }}</span>
               </button>
+              <!-- 「全部分组」删不掉：后端会拒绝，所以这里干脆不给按钮，
+                   换成一把锁 + 悬停说明 —— 免得管理员点了报错，还以为平台坏了。 -->
+              <span
+                v-if="row.is_system_default"
+                class="flex cursor-not-allowed flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-300 dark:text-dark-500"
+                :title="t('admin.groups.systemDefaultUndeletable')"
+              >
+                <Icon name="lock" size="sm" />
+                <span class="text-xs">{{ t("admin.groups.systemDefaultBadge") }}</span>
+              </span>
               <button
+                v-else
                 @click="handleDelete(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400"
               >
@@ -1492,6 +1512,37 @@
           </label>
           <div class="mt-3 space-y-2">
             <PricingEntryCard v-for="(entry, index) in createForm.model_pricing" :key="index" :entry="entry" :platform="createForm.platform" hide-token-intervals @update="createForm.model_pricing[index] = $event" @remove="createForm.model_pricing.splice(index, 1)" />
+          </div>
+        </div>
+
+        <!-- 逐模型倍率：命中模型覆盖统一倍率，未配置的继续用统一倍率 -->
+        <div class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelRateMultipliers.title") }}</h4>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.modelRateMultipliers.description") }}</p>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.modelRateMultipliers.unifiedHint", { multiplier: createForm.rate_multiplier }) }}</p>
+            </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <button type="button" class="btn btn-secondary shrink-0 whitespace-nowrap" data-testid="create-add-model-rate-multiplier" @click="addModelRateMultiplierRow(createForm.model_rate_multipliers)">
+                <Icon name="plus" size="sm" class="mr-1" />{{ t("admin.groups.modelRateMultipliers.add") }}
+              </button>
+            </div>
+          </div>
+          <div class="mt-3 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+            <span class="flex-1">{{ t("admin.groups.modelRateMultipliers.modelColumn") }}</span>
+            <span class="w-40">{{ t("admin.groups.modelRateMultipliers.multiplierColumn") }}</span>
+            <span class="w-9"></span>
+          </div>
+          <div class="mt-2 max-h-64 space-y-2 overflow-y-auto pr-1" data-testid="create-model-rate-multipliers">
+            <div v-if="createForm.model_rate_multipliers.length === 0" class="text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.modelRateMultipliers.empty") }}</div>
+            <div v-for="(row, index) in createForm.model_rate_multipliers" :key="index" class="flex items-center gap-2">
+              <input v-model="row.model" type="text" class="input flex-1" :placeholder="t('admin.groups.modelRateMultipliers.modelPlaceholder')" :data-testid="'create-model-rate-multiplier-model-' + index" />
+              <input v-model.number="row.multiplier" type="number" min="0" step="0.01" class="input w-40" :placeholder="t('admin.groups.modelRateMultipliers.multiplierPlaceholder')" :data-testid="'create-model-rate-multiplier-value-' + index" />
+              <button type="button" class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 dark:hover:text-red-400" :title="t('admin.groups.modelRateMultipliers.remove')" :data-testid="'create-remove-model-rate-multiplier-' + index" @click="removeModelRateMultiplierRow(createForm.model_rate_multipliers, index)">
+                <Icon name="trash" size="sm" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -3145,6 +3196,189 @@
           </div>
         </div>
 
+        <!-- 全部分组：成员（渠道）一览 + 就地改倍率
+             2026-11-14 主人反馈："这里面没有包含所有的渠道，且不能让管理员随时调整倍率"。
+             口径由主人当场确认：月卡（订阅计费）和专属分组**不参与**，只收「余额计费 + 公开 + 启用」。 -->
+        <div
+          v-if="editingGroup?.is_system_default"
+          class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400"
+          data-testid="umbrella-members"
+        >
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                {{ t("admin.groups.umbrella.title") }}
+              </h4>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t("admin.groups.umbrella.description") }}
+              </p>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400" data-testid="umbrella-summary">
+                {{ t("admin.groups.umbrella.summary", { count: umbrellaMembers.length }) }}
+                <span v-if="umbrellaExcluded.subscription + umbrellaExcluded.exclusive > 0">
+                  {{ t("admin.groups.umbrella.excludedHint", {
+                    subscription: umbrellaExcluded.subscription,
+                    exclusive: umbrellaExcluded.exclusive,
+                  }) }}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary shrink-0 whitespace-nowrap"
+              :disabled="umbrellaSaving || umbrellaMembersLoading"
+              data-testid="umbrella-save-rates"
+              @click="saveUmbrellaMemberRates"
+            >
+              <Icon name="check" size="sm" class="mr-1" />{{ t("admin.groups.umbrella.save") }}
+            </button>
+          </div>
+
+          <p v-if="umbrellaMembersLoading" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+            {{ t("admin.groups.umbrella.loading") }}
+          </p>
+
+          <div v-else class="mt-3 max-h-72 overflow-y-auto pr-1">
+            <div class="flex items-center gap-2 border-b border-gray-100 pb-1 text-xs text-gray-500 dark:border-dark-700 dark:text-gray-400">
+              <span class="flex-1">{{ t("admin.groups.umbrella.nameColumn") }}</span>
+              <span class="w-24">{{ t("admin.groups.umbrella.platformColumn") }}</span>
+              <span class="w-32 text-right">{{ t("admin.groups.umbrella.rateColumn") }}</span>
+            </div>
+            <div
+              v-for="row in umbrellaMembers"
+              :key="row.id"
+              class="flex items-center gap-2 border-b border-gray-50 py-1.5 text-xs last:border-0 dark:border-dark-800"
+              data-testid="umbrella-member-row"
+            >
+              <span class="min-w-0 flex-1 truncate text-gray-900 dark:text-white" :title="row.name">
+                <span class="mr-1 font-mono text-gray-400">#{{ row.id }}</span>{{ row.name }}
+              </span>
+              <span class="w-24 truncate text-gray-500 dark:text-gray-400">{{ row.platform }}</span>
+              <span class="flex w-32 justify-end">
+                <input
+                  v-model.number="row.rate"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  class="input h-8 w-24 text-right"
+                  :disabled="umbrellaSaving"
+                  :data-testid="'umbrella-rate-' + row.id"
+                />
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 逐模型倍率：命中模型覆盖统一倍率，未配置的继续用统一倍率 -->
+        <div class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelRateMultipliers.title") }}</h4>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.modelRateMultipliers.description") }}</p>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.modelRateMultipliers.unifiedHint", { multiplier: editForm.rate_multiplier }) }}</p>
+            </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <button type="button" class="btn btn-secondary whitespace-nowrap" :disabled="detectingGroupModels" data-testid="edit-detect-models" @click="detectEditGroupModels">
+                <Icon name="sparkles" size="sm" class="mr-1" />{{ detectingGroupModels ? t("admin.groups.modelRateMultipliers.detecting") : t("admin.groups.modelRateMultipliers.detect") }}
+              </button>
+              <button type="button" class="btn btn-secondary whitespace-nowrap" data-testid="edit-add-model-rate-multiplier" @click="addModelRateMultiplierRow(editForm.model_rate_multipliers)">
+                <Icon name="plus" size="sm" class="mr-1" />{{ t("admin.groups.modelRateMultipliers.add") }}
+              </button>
+            </div>
+          </div>
+          <p v-if="editModelDetectionMessage" class="mt-2 text-xs text-gray-600 dark:text-gray-300" data-testid="edit-model-detection-message">{{ editModelDetectionMessage }}</p>
+          <div class="mt-3 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+            <span class="flex-1">{{ t("admin.groups.modelRateMultipliers.modelColumn") }}</span>
+            <span class="w-40">{{ t("admin.groups.modelRateMultipliers.multiplierColumn") }}</span>
+            <span class="w-9"></span>
+          </div>
+          <div class="mt-2 max-h-64 space-y-2 overflow-y-auto pr-1" data-testid="edit-model-rate-multipliers">
+            <div v-if="editForm.model_rate_multipliers.length === 0" class="text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.modelRateMultipliers.empty") }}</div>
+            <div v-for="(row, index) in editForm.model_rate_multipliers" :key="index" class="flex items-center gap-2">
+              <input v-model="row.model" type="text" class="input flex-1" :placeholder="t('admin.groups.modelRateMultipliers.modelPlaceholder')" :data-testid="'edit-model-rate-multiplier-model-' + index" />
+              <input v-model.number="row.multiplier" type="number" min="0" step="0.01" class="input w-40" :placeholder="t('admin.groups.modelRateMultipliers.multiplierPlaceholder')" :data-testid="'edit-model-rate-multiplier-value-' + index" />
+              <button type="button" class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 dark:hover:text-red-400" :title="t('admin.groups.modelRateMultipliers.remove')" :data-testid="'edit-remove-model-rate-multiplier-' + index" @click="removeModelRateMultiplierRow(editForm.model_rate_multipliers, index)">
+                <Icon name="trash" size="sm" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 路由预览：只有「全部分组」才有成员可路由。
+             2026-11-13 主人要求：给全部分组做"低倍率优先 / 高倍率优先"。在把这套排序
+             接进请求链路之前，先用这个只读预览让人看得见"这个模型会依次落到哪些分组、
+             各自按多少倍率收费、哪些因为不支持被跳过"。 -->
+        <div
+          v-if="editingGroup?.is_system_default"
+          class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400"
+          data-testid="edit-member-routing-preview"
+        >
+          <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">
+            {{ t("admin.groups.memberRouting.title") }}
+          </h4>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t("admin.groups.memberRouting.description") }}
+          </p>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              v-model="memberRoutingModel"
+              type="text"
+              class="input w-64"
+              :placeholder="t('admin.groups.memberRouting.modelPlaceholder')"
+              data-testid="member-routing-model"
+              @keyup.enter="loadMemberRoutingPreview"
+            />
+            <select v-model="memberRoutingStrategy" class="input w-40" data-testid="member-routing-strategy">
+              <option value="lowest_rate">{{ t("admin.groups.memberRouting.strategyLowest") }}</option>
+              <option value="highest_rate">{{ t("admin.groups.memberRouting.strategyHighest") }}</option>
+            </select>
+            <button
+              type="button"
+              class="btn btn-secondary whitespace-nowrap"
+              :disabled="memberRoutingLoading || !memberRoutingModel.trim()"
+              data-testid="member-routing-preview-button"
+              @click="loadMemberRoutingPreview"
+            >
+              <Icon name="search" size="sm" class="mr-1" />{{ t("admin.groups.memberRouting.preview") }}
+            </button>
+          </div>
+
+          <p
+            v-if="memberRoutingError"
+            class="mt-2 text-xs text-red-600 dark:text-red-400"
+            data-testid="member-routing-error"
+          >
+            {{ memberRoutingError }}
+          </p>
+
+          <template v-if="memberRoutingPreview">
+            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400" data-testid="member-routing-summary">
+              {{ t("admin.groups.memberRouting.summary", {
+                count: memberRoutingPreview.member_count,
+                matched: memberRoutingPreview.order.length,
+              }) }}
+            </p>
+            <div v-if="memberRoutingPreview.order.length === 0" class="mt-2 text-xs text-amber-600 dark:text-amber-400">
+              {{ t("admin.groups.memberRouting.noCandidates") }}
+            </div>
+            <div class="mt-2 max-h-56 overflow-y-auto pr-1">
+              <div
+                v-for="(candidate, index) in memberRoutingPreview.order"
+                :key="candidate.GroupID"
+                class="flex items-center gap-2 border-b border-gray-100 py-1.5 text-xs last:border-0 dark:border-dark-700"
+                data-testid="member-routing-row"
+              >
+                <span class="w-6 text-gray-400">{{ index + 1 }}</span>
+                <span class="flex-1 truncate text-gray-900 dark:text-white">{{ candidate.GroupName }}</span>
+                <span class="text-gray-500 dark:text-gray-400">{{ candidate.Platform }}</span>
+                <span class="w-24 text-right tabular-nums text-gray-900 dark:text-white">{{ candidate.RateMultiplier }}x</span>
+                <span class="w-20 text-right text-gray-400">
+                  {{ candidate.ModelRateOverride ? t("admin.groups.memberRouting.perModel") : t("admin.groups.memberRouting.unified") }}
+                </span>
+              </div>
+            </div>
+          </template>
+        </div>
+
         <!-- Grok Voice 显式定价（仅 grok 平台） -->
         <div
           v-if="editForm.platform === 'grok'"
@@ -4315,7 +4549,15 @@ import {
   toNullableNumber,
   validateReasoningEffortMultipliers,
 } from "@/components/admin/channel/types";
-import type { ChannelModelPricing } from "@/api/admin/channels";
+import type { Channel, ChannelModelPricing } from "@/api/admin/channels";
+import type { MemberRoutingPreview } from "@/api/admin/groups";
+import {
+  buildUmbrellaMemberRows,
+  pickChangedUmbrellaRows,
+  summarizeExcludedUmbrellaGroups,
+  type UmbrellaMemberRow,
+  type UmbrellaMemberSource,
+} from "@/views/admin/groupsUmbrellaMembers";
 import { VueDraggable } from "vue-draggable-plus";
 import { createStableObjectKeyResolver } from "@/utils/stableObjectKey";
 import { extractApiErrorMessage } from "@/utils/apiError";
@@ -4376,6 +4618,15 @@ import {
   serializeVideoModelPrices,
   videoModelPriceFamilyRows,
 } from "./groupsVideoModelPricing";
+import {
+  collectGroupModelsFromChannels,
+  createModelRateMultiplierRows,
+  findNegativeModelRateMultiplier,
+  mergeDetectedModelRows,
+  serializeModelRateMultipliers,
+  type GroupModelDetection,
+  type ModelRateMultiplierRow,
+} from "./groupsModelRateMultipliers";
 
 const supportsLivePlatform = (platform: string): boolean =>
   platform === "openai" || platform === "composite";
@@ -4951,6 +5202,8 @@ const createForm = reactive({
   force_openai_fast: false,
   free_openai_fast: false,
   model_pricing: [] as PricingFormEntry[],
+  // 分组逐模型倍率（一行一个模型；倍率留空 = 用统一倍率 rate_multiplier）
+  model_rate_multipliers: [] as ModelRateMultiplierRow[],
   // 图片生成计费配置
   allow_image_generation: false,
   allow_batch_image_generation: false,
@@ -5316,6 +5569,8 @@ const editForm = reactive({
   force_openai_fast: false,
   free_openai_fast: false,
   model_pricing: [] as PricingFormEntry[],
+  // 分组逐模型倍率（一行一个模型；倍率留空 = 用统一倍率 rate_multiplier）
+  model_rate_multipliers: [] as ModelRateMultiplierRow[],
   // 图片生成计费配置
   allow_image_generation: false,
   allow_batch_image_generation: false,
@@ -5793,6 +6048,7 @@ const closeCreateModal = () => {
   createForm.force_openai_fast = false;
   createForm.free_openai_fast = false;
   createForm.model_pricing = [];
+  createForm.model_rate_multipliers = [];
   createForm.web_search_price_per_call = null;
   createForm.search_price_per_1k = null;
   createForm.audio_realtime_price_per_min = null;
@@ -5853,6 +6109,215 @@ const normalizeRateMultiplier = (
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 1;
 };
 
+// ------------------------------------------- 全部分组：成员（渠道）一览 + 就地改倍率
+// 2026-11-14 主人反馈："这里面没有包含所有的渠道，且不能让管理员随时调整倍率"。
+// 所以这里把**所有分组**都列出来（含不参与的，标注原因），参与的那些每行可直接改倍率并保存。
+const umbrellaMembers = ref<UmbrellaMemberRow[]>([]);
+// 原始分组列表留着，只用来算"被排除掉几个"的那句说明
+const umbrellaAllGroups = ref<UmbrellaMemberSource[]>([]);
+const umbrellaMembersLoading = ref(false);
+const umbrellaSaving = ref(false);
+
+const umbrellaExcluded = computed(() => summarizeExcludedUmbrellaGroups(umbrellaAllGroups.value));
+
+const loadUmbrellaMembers = async () => {
+  umbrellaMembersLoading.value = true;
+  try {
+    const all = await adminAPI.groups.getAllIncludingInactive();
+    umbrellaAllGroups.value = all;
+    // 只列参与的：订阅计费（月卡）与专属分组不出现（主人 2026-11-14 明确要求）
+    umbrellaMembers.value = buildUmbrellaMemberRows(all);
+  } catch (error: any) {
+    umbrellaAllGroups.value = [];
+    umbrellaMembers.value = [];
+    appStore.showError(
+      extractApiErrorMessage(error, t("admin.groups.umbrella.loadFailed")),
+    );
+  } finally {
+    umbrellaMembersLoading.value = false;
+  }
+};
+
+const saveUmbrellaMemberRates = async () => {
+  const changed = pickChangedUmbrellaRows(umbrellaMembers.value);
+  if (changed.length === 0) {
+    appStore.showSuccess(t("admin.groups.umbrella.noChanges"));
+    return;
+  }
+  umbrellaSaving.value = true;
+  try {
+    for (const row of changed) {
+      // 只提交倍率一个字段：分组编辑接口是部分更新，别的配置不会被覆盖。
+      await adminAPI.groups.update(row.id, { rate_multiplier: row.rate });
+      const target = umbrellaMembers.value.find((item) => item.id === row.id);
+      if (target) target.originalRate = row.rate;
+    }
+    appStore.showSuccess(
+      t("admin.groups.umbrella.saved", { count: changed.length }),
+    );
+  } catch (error: any) {
+    appStore.showError(
+      extractApiErrorMessage(error, t("admin.groups.umbrella.saveFailed")),
+    );
+  } finally {
+    umbrellaSaving.value = false;
+  }
+};
+
+// 清空时也把原始列表清掉，避免说明行用上一次的数据
+const clearUmbrellaMembers = () => {
+  umbrellaMembers.value = [];
+  umbrellaAllGroups.value = [];
+};
+
+// ---------------------------------------------------------------- 逐模型倍率
+const detectingGroupModels = ref(false);
+const editModelDetectionMessage = ref("");
+
+// ------------------------------------------------- 全部分组：路由预览（只读）
+// 成员是实时算出来的，所以不做缓存；每次点按钮都重新问后端。
+const memberRoutingModel = ref("");
+const memberRoutingStrategy = ref("lowest_rate");
+const memberRoutingLoading = ref(false);
+const memberRoutingError = ref("");
+const memberRoutingPreview = ref<MemberRoutingPreview | null>(null);
+
+const resetMemberRoutingPreview = () => {
+  memberRoutingError.value = "";
+  memberRoutingPreview.value = null;
+};
+
+const loadMemberRoutingPreview = async () => {
+  const group = editingGroup.value;
+  const model = memberRoutingModel.value.trim();
+  if (!group || !model) return;
+  memberRoutingLoading.value = true;
+  memberRoutingError.value = "";
+  try {
+    memberRoutingPreview.value = await adminAPI.groups.getMemberRoutingPreview(
+      group.id,
+      model,
+      memberRoutingStrategy.value,
+    );
+  } catch (error: any) {
+    memberRoutingPreview.value = null;
+    memberRoutingError.value =
+      extractApiErrorMessage(error, t("admin.groups.memberRouting.failed"));
+  } finally {
+    memberRoutingLoading.value = false;
+  }
+};
+
+const addModelRateMultiplierRow = (rows: ModelRateMultiplierRow[]) => {
+  rows.push({ model: "", multiplier: null });
+};
+
+const removeModelRateMultiplierRow = (
+  rows: ModelRateMultiplierRow[],
+  index: number,
+) => {
+  if (index >= 0 && index < rows.length) {
+    rows.splice(index, 1);
+  }
+};
+
+const validateModelRateMultipliers = (
+  rows: ModelRateMultiplierRow[],
+): boolean => {
+  const negativeModel = findNegativeModelRateMultiplier(rows);
+  if (negativeModel) {
+    appStore.showError(
+      t("admin.groups.modelRateMultipliers.negativeError", {
+        model: negativeModel,
+      }),
+    );
+    return false;
+  }
+  return true;
+};
+
+// 渠道列表接口是分页的：按页取满，避免只看第一页就漏掉渠道。
+const CHANNEL_DETECTION_PAGE_SIZE = 100;
+const CHANNEL_DETECTION_MAX_PAGES = 20;
+
+const fetchChannelsForModelDetection = async (): Promise<Channel[]> => {
+  const channels: Channel[] = [];
+  for (let page = 1; page <= CHANNEL_DETECTION_MAX_PAGES; page += 1) {
+    const response = await adminAPI.channels.list(
+      page,
+      CHANNEL_DETECTION_PAGE_SIZE,
+    );
+    const items = response?.items ?? [];
+    channels.push(...items);
+    const total = typeof response?.total === "number" ? response.total : null;
+    if (items.length < CHANNEL_DETECTION_PAGE_SIZE) break;
+    if (total !== null && channels.length >= total) break;
+  }
+  return channels;
+};
+
+const buildModelDetectionMessage = (
+  detection: GroupModelDetection,
+  added: number,
+): string => {
+  if (detection.channelCount === 0) {
+    return t("admin.groups.modelRateMultipliers.detectNoChannels");
+  }
+  if (detection.models.length === 0) {
+    return t("admin.groups.modelRateMultipliers.detectNoModels", {
+      count: detection.channelCount,
+    });
+  }
+
+  const summary =
+    added > 0
+      ? t("admin.groups.modelRateMultipliers.detectAdded", {
+          count: detection.models.length,
+          added,
+        })
+      : t("admin.groups.modelRateMultipliers.detectNoNew", {
+          count: detection.models.length,
+        });
+  // 「模型限制」开启时渠道只服务定价里的模型；没开时渠道还能回退到内置目录，
+  // 所以两种情况都说明「只识别到已配置定价的模型」，避免管理员以为漏识别了。
+  const hint =
+    detection.restrictedChannelCount > 0
+      ? t("admin.groups.modelRateMultipliers.detectHintRestricted", {
+          count: detection.restrictedChannelCount,
+        })
+      : t("admin.groups.modelRateMultipliers.detectHintPriced");
+  return summary + " " + hint;
+};
+
+// 自动识别：按当前分组 id 找关联渠道，把渠道定价里的模型补成新行；
+// 已存在的行（含管理员填过的倍率）一律不动。
+const detectEditGroupModels = async () => {
+  const group = editingGroup.value;
+  if (!group || detectingGroupModels.value) return;
+
+  detectingGroupModels.value = true;
+  try {
+    const channels = await fetchChannelsForModelDetection();
+    const detection = collectGroupModelsFromChannels(channels, group.id);
+    const merged = mergeDetectedModelRows(
+      editForm.model_rate_multipliers,
+      detection.models,
+    );
+    editForm.model_rate_multipliers = merged.rows;
+    editModelDetectionMessage.value = buildModelDetectionMessage(
+      detection,
+      merged.added,
+    );
+  } catch (error) {
+    console.error("Error detecting group models:", error);
+    editModelDetectionMessage.value = t(
+      "admin.groups.modelRateMultipliers.detectFailed",
+    );
+  } finally {
+    detectingGroupModels.value = false;
+  }
+};
+
 // 利润控制表单辅助（换算与校验逻辑见 groupsProfitControl.ts，便于单测）。
 const percentToDecimal = profitPercentToDecimal;
 const decimalToPercent = profitDecimalToPercent;
@@ -5893,6 +6358,7 @@ const handleCreateGroup = async () => {
     return;
   }
   if (!validateGroupReasoningMultipliers(createForm.model_pricing)) return;
+  if (!validateModelRateMultipliers(createForm.model_rate_multipliers)) return;
   // 模型白名单：开启且没有任何条目时阻止提交，与后端 400 对齐。
   if (
     createModelAllowlistState.enabled &&
@@ -5924,6 +6390,10 @@ const handleCreateGroup = async () => {
       model_pricing: groupPricingToAPI(
         createForm.model_pricing,
         createForm.platform,
+      ),
+      // 空对象 = 没有逐模型倍率；命中模型名时覆盖统一倍率
+      model_rate_multipliers: serializeModelRateMultipliers(
+        createForm.model_rate_multipliers,
       ),
       daily_limit_usd: normalizeOptionalLimit(
         createForm.daily_limit_usd as number | string | null,
@@ -6046,6 +6516,11 @@ const handleCreateGroup = async () => {
 
 const handleEdit = async (group: AdminGroup) => {
   editingGroup.value = group;
+  // 「全部分组」才需要成员一览；其它分组清空，避免把上一个分组的列表留在屏幕上
+  clearUmbrellaMembers();
+  if (group.is_system_default) {
+    void loadUmbrellaMembers();
+  }
   editForm.name = group.name;
   editForm.description = group.description || "";
   editForm.platform = group.platform;
@@ -6061,6 +6536,14 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.force_openai_fast = group.force_openai_fast ?? false;
   editForm.free_openai_fast = group.free_openai_fast ?? false;
   editForm.model_pricing = groupPricingFromAPI(group.model_pricing);
+  editForm.model_rate_multipliers = createModelRateMultiplierRows(
+    group.model_rate_multipliers,
+  );
+  editModelDetectionMessage.value = "";
+  // 路由预览属于"上一次查过的模型"，换分组必须清掉，否则会把别的分组的结果留在屏幕上
+  memberRoutingModel.value = "";
+  memberRoutingStrategy.value = "lowest_rate";
+  resetMemberRoutingPreview();
   editForm.allow_image_generation = group.allow_image_generation ?? false;
   editForm.allow_batch_image_generation =
     group.allow_batch_image_generation ?? false;
@@ -6195,6 +6678,8 @@ const closeEditModal = () => {
   editForm.force_openai_fast = false;
   editForm.free_openai_fast = false;
   editForm.model_pricing = [];
+  editForm.model_rate_multipliers = [];
+  editModelDetectionMessage.value = "";
   editForm.web_search_price_per_call = null;
   editForm.search_price_per_1k = null;
   editForm.audio_realtime_price_per_min = null;
@@ -6225,6 +6710,7 @@ const handleUpdateGroup = async () => {
     return;
   }
   if (!validateGroupReasoningMultipliers(editForm.model_pricing)) return;
+  if (!validateModelRateMultipliers(editForm.model_rate_multipliers)) return;
   // 模型白名单：开启且没有任何条目时阻止提交，与后端 400 对齐。
   if (
     editModelAllowlistState.enabled &&
@@ -6260,6 +6746,10 @@ const handleUpdateGroup = async () => {
       model_pricing: groupPricingToAPI(
         editForm.model_pricing,
         editForm.platform,
+      ),
+      // 提交当前界面内容：空对象 = 清空逐模型倍率（不传才表示不修改）
+      model_rate_multipliers: serializeModelRateMultipliers(
+        editForm.model_rate_multipliers,
       ),
       daily_limit_usd: normalizeOptionalLimit(
         editForm.daily_limit_usd as number | string | null,

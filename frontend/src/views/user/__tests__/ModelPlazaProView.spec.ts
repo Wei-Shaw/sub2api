@@ -1,33 +1,35 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AutoRefreshButton from '@/components/common/AutoRefreshButton.vue'
+import { PLAZA_VENDOR_ORDER } from '@/components/modelPlaza/vendorTabs'
+
+/**
+ * ⚠️ 这个文件是本页的**契约**：Pro 页现在的形态是「顶部厂商按钮 + 点哪个厂商就铺哪个厂商的模型卡片」。
+ *
+ * 本轮改动（2026-11-24 主人定）删掉了整个「渠道监控卡」形态（脉冲矩阵、分组成功率、展开定价、
+ * 时间档位选择器、平台/分组下拉），所以原来钉那些东西的用例随之删除 —— 那是**功能没了**，
+ * 不是把断言改弱。**数据 / 价格 / 健康条 / 计费方式 / 分时价 / 开关与错误态**这几类断言一条没弱，
+ * 逐条说明见交接报告。
+ */
 
 const { getModelPlaza, getModelPlazaProMatrix, showError, publicSettings } = vi.hoisted(() => ({
   getModelPlaza: vi.fn(),
   getModelPlazaProMatrix: vi.fn(),
   showError: vi.fn(),
-  // 可变的公开设置：用例可在 mount 前改它来模拟「Pro 开关关闭」或切换监控模式。
+  // 可变的公开设置：用例可在 mount 前改它来模拟「Pro 开关关闭」或健康总开关。
   publicSettings: {
     model_plaza_pro_enabled: true,
-    channel_monitor_mode: 'v2',
   } as Record<string, unknown>,
 }))
 
-// 只桩掉两个取数函数：令牌表 / 卡片组装 / 桶构造等纯逻辑保持真实实现。
-//
-// 视图实际调用的是「按 `channel_monitor_mode` 分发」的 `getModelPlazaProMonitorMatrix`；
-// 这里刻意把它与 `getModelPlazaProMatrix` 指向**同一个 spy**：
-//   · 既有断言（`getModelPlazaProMatrix.mock.calls[0][0]` 的 range）完全不用改
-//   · 数据源则通过同一个 spy 的第二个实参断言 —— `calls[0][1] === 'v1' | 'v2'`
-vi.mock('@/api/modelPlazaPro', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/api/modelPlazaPro')>()
-  return {
-    ...actual,
-    getModelPlaza,
-    getModelPlazaProMatrix,
-    getModelPlazaProMonitorMatrix: getModelPlazaProMatrix,
-  }
-})
+// 视图现在只打广场接口（监控矩阵整块删了）。
+vi.mock('@/api/modelPlaza', () => ({ getModelPlaza }))
+
+// 监控矩阵的两个取数函数留着挂 spy：钉死「本页不再请求矩阵」这条契约。
+vi.mock('@/api/modelPlazaPro', () => ({
+  getModelPlazaProMatrix,
+  getModelPlazaProMonitorMatrix: getModelPlazaProMatrix,
+}))
 
 // `cachedPublicSettings` 决定 `isFeatureFlagEnabled(FeatureFlags.modelPlazaPro)`：
 // 该开关是 opt-in（缺失即为 false），所以必须显式给 true，否则整页会渲染成「未启用」空态。
@@ -39,57 +41,28 @@ vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   const map: Record<string, string> = {
     'modelPlazaPro.title': '模型广场 Pro',
-    'modelPlazaPro.description': '三合一融合页',
-    'modelPlazaPro.refresh': '刷新',
-    'modelPlazaPro.availability': '可用率',
-    'modelPlazaPro.availabilityHint': '区间内真实用户请求的成功率',
-    'modelPlazaPro.availabilityProbe': '探测成功率',
-    'modelPlazaPro.availabilityProbeHint': '区间内主动探测的成功率（分母 = 探测次数）',
-    'modelPlazaPro.availabilityProbeRangeHint': '档位只作用于探测成功率',
-    'modelPlazaPro.noData': '暂无数据',
-    'modelPlazaPro.noMonitor': '无监控数据',
+    'modelPlazaPro.description': '按厂商分档看模型定价',
     'modelPlazaPro.loadFailed': '加载失败',
-    'modelPlazaPro.monitorLoadFailed': '渠道监控数据加载失败',
-    'modelPlazaPro.plazaLoadFailed': '模型广场数据加载失败',
+    'modelPlazaPro.plazaLoadFailed': '模型广场接口加载失败',
     'modelPlazaPro.retry': '重试',
     'modelPlazaPro.disabledTitle': '模型广场 Pro 未启用',
     'modelPlazaPro.disabled': '管理员尚未开启',
     'modelPlazaPro.plazaGateTitle': '依赖的「模型广场」开关未开启',
     'modelPlazaPro.plazaGate': '来自官方模型广场接口，该接口在模型广场开关关闭时不可用',
-    'modelPlazaPro.empty': '暂无可展示的渠道监控',
-    'modelPlazaPro.emptyFiltered': '当前筛选条件下没有匹配',
-    'modelPlazaPro.pricing.show': '查看模型定价',
-    'modelPlazaPro.pricing.hide': '收起模型定价',
-    // 图例只剩三色：第四项「样本不足」（legend.unknown）已随「一次探测一个点」的语义变更删除。
-    'modelPlazaPro.legend.aria': '可用率图例',
-    'modelPlazaPro.legend.healthy': '健康',
-    'modelPlazaPro.legend.warning': '波动',
-    'modelPlazaPro.legend.critical': '异常',
+    'modelPlazaPro.empty': '暂无可展示的模型',
+    'modelPlazaPro.emptyFiltered': '当前条件下没有匹配的模型',
+    'modelPlazaPro.vendors.aria': '按厂商查看模型',
+    'modelPlazaPro.vendors.other': '其他',
   }
   return {
     ...actual,
     useI18n: () => ({
       t: (key: string, params?: Record<string, unknown>) => {
-        if (key === 'modelPlazaPro.group.models') return `${params?.count} 个模型`
-        if (key === 'modelPlazaPro.pulse.groupAria') return `${params?.group} 的健康脉冲`
-        if (key === 'modelPlazaPro.pulse.aria') return `${params?.model} 的健康脉冲`
-        // 新语义：一个点 = 一次探测，脉冲 tooltip 是「{时间} 探测 · {状态}」；
-        // 旧 key `pulse.successRate` / `pulse.noSample` 已删除。
-        if (key === 'modelPlazaPro.pulse.checkedAt') return `${params?.time} 探测`
-        if (key === 'modelPlazaPro.pulse.pointCount') return `近 ${params?.count} 次探测`
-        if (key === 'modelPlazaPro.pricing.showAll') return `查看全部 ${params?.count} 个模型的定价`
-        // 时间档位标签：真实 i18n 里是 `modelPlazaPro.ranges.<token>`，这里按 zh 文案复刻，
-        // 好让「成功率旁边的档位小灰字」能被逐字断言。
-        if (key.startsWith('modelPlazaPro.ranges.')) {
-          const rangeLabels: Record<string, string> = {
-            '30m-1m': '近 30 分钟',
-            '1h-1m': '近 1 小时',
-            '12h-5m': '近 12 小时',
-            '24h-5m': '近 24 小时',
-            '7d-1h': '近 7 天',
-            '30d-12h': '近 30 天',
-          }
-          return rangeLabels[key.slice('modelPlazaPro.ranges.'.length)] ?? key
+        if (key === 'modelPlazaPro.pricing.timePricingChip') return `分时价 · ${params?.count} 段`
+        if (key === 'modelPlaza.table.perImage') return '按图片计费'
+        if (key === 'modelPlaza.table.perRequest') return '按次计费'
+        if (key === 'modelPlaza.table.timePricingRowHintPeak') {
+          return `；未含高峰倍率（高峰 ${params?.window} ×${params?.multiplier}）`
         }
         // 自动刷新控件来自官方 `AutoRefreshButton`，它用的是 `common.autoRefresh.*` 四个 key。
         if (key === 'common.autoRefresh.title') return '自动刷新'
@@ -104,93 +77,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 import ModelPlazaProView from '../ModelPlazaProView.vue'
-import PlazaModelPricingTable from '@/components/modelPlaza/PlazaModelPricingTable.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse, PlazaModel } from '@/api/modelPlaza'
-import type { PlazaProMatrixResult, PlazaProMonitorSource } from '@/api/modelPlazaPro'
-import type {
-  MonitorHealth,
-  MonitorMatrixResponse,
-  MonitorMatrixRow,
-  MonitorMetric,
-} from '@/api/channelMonitorV2'
-
-function metrics(requestCount: number, errorRate: number, rpm = 3): MonitorMetric {
-  return {
-    success_requests: requestCount - Math.round(requestCount * errorRate),
-    error_requests: Math.round(requestCount * errorRate),
-    request_count: requestCount,
-    token_count: requestCount * 100,
-    rpm,
-    tpm: rpm * 100,
-    error_rate: errorRate,
-    cache_rate: 0.4,
-    cache_rate_numerator: 4,
-    cache_rate_denominator: 10,
-    ttft: { sample_count: requestCount, p50_ms: 200, p95_ms: 600, avg_ms: 300 },
-    duration: { sample_count: requestCount, p50_ms: 900, p95_ms: 1500, avg_ms: 1000 },
-  }
-}
-
-function health(score: number): MonitorHealth {
-  return {
-    overall: 'healthy',
-    error_rate: 'healthy',
-    ttft: 'healthy',
-    score,
-    error_rate_score: score,
-    ttft_score: score,
-    minimum_sample: 20,
-  }
-}
-
-/**
- * `platform_group` 汇总行：**一个渠道监控一行，没有 `model` 字段**。
- * 它才是卡片的单元 —— 这正是本轮要锁死的契约。
- */
-function groupRow(groupId: number, buckets = 3, groupName = '默认分组'): MonitorMatrixRow {
-  return {
-    platform: 'openai',
-    group_id: groupId,
-    group_name: groupName,
-    metrics: metrics(1000, 0.01),
-    health: health(90),
-    buckets: Array.from({ length: buckets }, (_, i) => ({
-      bucket_start: new Date(Date.UTC(2026, 8, 29, 0, i * 5)).toISOString(),
-      metrics: metrics(50, 0.01),
-      health: health(90),
-    })),
-  } as MonitorMatrixRow
-}
-
-function matrixResponse(items: MonitorMatrixRow[]): MonitorMatrixResponse {
-  return {
-    coverage: {
-      requested_start: '2026-09-29T00:00:00Z',
-      coverage_start: '2026-09-29T00:00:00Z',
-      data_through: '2026-09-29T01:00:00Z',
-      computed_at: '2026-09-29T01:00:05Z',
-      aggregation_lag_seconds: 5,
-      coverage_complete: true,
-      bucket_seconds: 300,
-    },
-    group_by: 'platform_group',
-    items,
-  }
-}
-
-/**
- * 自愈取数层 `getModelPlazaProMonitorMatrix` 的返回形状。
- *
- * `source` 是**实际生效**的数据源（取数层会回报它）。默认跟随设置值，
- * 于是「标签跟随实际数据源」这条契约在正常路径下与「跟随设置」等价；
- * 要验证换源后的行为，就显式传一个与设置不一致的 `source`。
- */
-function matrixResult(
-  items: MonitorMatrixRow[],
-  source: PlazaProMonitorSource = publicSettings.channel_monitor_mode === 'v2' ? 'v2' : 'v1',
-): PlazaProMatrixResult {
-  return { response: matrixResponse(items), source }
-}
 
 function plazaModel(name: string): PlazaModel {
   return {
@@ -216,14 +103,14 @@ function plazaModel(name: string): PlazaModel {
   }
 }
 
-function plazaGroup(id: number, name: string, modelNames: string[]): ModelPlazaGroup {
+function plazaGroup(id: number, name: string, modelNames: string[], rate = 1.5): ModelPlazaGroup {
   return {
     id,
     name,
     description: '高速稳定',
     platform: 'openai',
     subscription_type: 'standard',
-    rate_multiplier: 1.5,
+    rate_multiplier: rate,
     peak_rate_enabled: false,
     peak_start: '',
     peak_end: '',
@@ -238,13 +125,35 @@ function plazaGroup(id: number, name: string, modelNames: string[]): ModelPlazaG
   }
 }
 
-/** 广场：分组 7（2 个模型）、分组 20（生图，无渠道监控）。 */
+/**
+ * 默认夹具：**7 个厂商各一组 + 一组认不出的模型**。
+ * 注意所有分组的 `platform` 都是 `openai` —— 正是「不能按 platform 分厂商」的真实情况。
+ */
 function plazaResponse(): ModelPlazaResponse {
   return {
     description: '',
     groups: [
-      plazaGroup(7, '默认分组', ['gpt-5', 'gpt-5-mini']),
-      plazaGroup(20, '生图-0.03/张', ['gpt-image-1', 'gpt-image-2']),
+      plazaGroup(7, 'codex-官方0.5折', ['gpt-5', 'gpt-5-mini']),
+      plazaGroup(8, 'Claude-官方', ['claude-opus-4-1', 'claude-sonnet-4-5']),
+      plazaGroup(9, 'DeepSeek-官方', ['deepseek-chat']),
+      plazaGroup(10, 'GLM-官方', ['glm-4.6']),
+      plazaGroup(11, 'Gemini-官方', ['gemini-2.5-pro']),
+      plazaGroup(12, 'Grok-官方', ['grok-4']),
+      plazaGroup(13, 'Qwen-官方', ['qwen3-max']),
+      plazaGroup(14, '其它-官方', ['o3-mini']),
+    ],
+  }
+}
+
+/** codex 的真实情况：14 个模型在 0.1 / 0.3 / 0.5 折三个分组里各有一份。 */
+function codexTriple(): ModelPlazaResponse {
+  const names = Array.from({ length: 14 }, (_, i) => `gpt-5.${i}-codex`)
+  return {
+    description: '',
+    groups: [
+      plazaGroup(1, 'codex-官方0.3折', names, 0.3),
+      plazaGroup(2, 'codex-官方0.1折', names, 0.1),
+      plazaGroup(3, 'codex-官方0.5折', names, 0.5),
     ],
   }
 }
@@ -254,11 +163,6 @@ function mountView() {
     global: {
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
-        GroupBadge: true,
-        PlatformIcon: true,
-        FilterMultiSelect: true,
-        PlazaModelPricingTable: true,
-        Icon: true,
         EmptyState: {
           props: ['title', 'description'],
           template: '<div class="empty-state-stub">{{ title }}|{{ description }}</div>',
@@ -268,14 +172,27 @@ function mountView() {
   })
 }
 
+function vendorButtons(wrapper: ReturnType<typeof mountView>): string[] {
+  return wrapper.findAll('[data-vendor]').map((button) => button.attributes('data-vendor') ?? '')
+}
+
+function cardModels(wrapper: ReturnType<typeof mountView>): string[] {
+  return wrapper
+    .findAll('[data-testid="model-price-card"]')
+    .map((card) => card.attributes('data-model') ?? '')
+}
+
+function activeVendor(wrapper: ReturnType<typeof mountView>): string | undefined {
+  return wrapper.get('[data-testid="pro-model-grid"]').attributes('data-active-vendor')
+}
+
 let wrapper: ReturnType<typeof mountView> | undefined
 
 beforeEach(() => {
   publicSettings.model_plaza_pro_enabled = true
-  // 默认按被动聚合（v2）；需要验证主动探测的用例自己改成 'v1'。
-  publicSettings.channel_monitor_mode = 'v2'
+  delete publicSettings.model_plaza_channel_health_enabled
   getModelPlaza.mockReset().mockResolvedValue(plazaResponse())
-  getModelPlazaProMatrix.mockReset().mockResolvedValue(matrixResult([groupRow(7)]))
+  getModelPlazaProMatrix.mockReset()
   showError.mockReset()
 })
 
@@ -284,131 +201,247 @@ afterEach(() => {
   wrapper = undefined
 })
 
-describe('ModelPlazaProView 融合页 —— 一个渠道监控 = 一张卡', () => {
-  it('卡片数量等于渠道监控数量，绝不因为分组有多个模型就裂成多张卡', async () => {
-    // 两个被监控分组 + 广场里那个没有监控的「生图」分组。
-    getModelPlazaProMatrix.mockResolvedValue(
-      matrixResult([groupRow(7, 3, 'codex-官方0.5折'), groupRow(10, 2, 'codex-官方0.1折')]),
-    )
+describe('ModelPlazaProView —— 顶部厂商按钮 + 点哪个出哪个厂商的模型卡片', () => {
+  it('按钮只列有数据的厂商，顺序固定，默认选中第一个有数据的', async () => {
     wrapper = mountView()
     await flushPromises()
 
-    // 只有 2 个渠道监控 → 只有 2 张卡（分组 7 有 2 个模型、10 有 1 个模型，都不影响）。
-    const cards = wrapper.findAll('[data-group-id]')
-    expect(cards).toHaveLength(2)
-    expect(cards.map((c) => c.attributes('data-group-id')).sort()).toEqual(['10', '7'])
+    // 主人给的顺序：codex → Claude → DeepSeek → GLM → Gemini → Grok → Qwen，认不出的排最后。
+    expect(vendorButtons(wrapper)).toEqual([
+      'codex',
+      'Claude',
+      'DeepSeek',
+      'GLM',
+      'Gemini',
+      'Grok',
+      'Qwen',
+      'other',
+    ])
+    expect(wrapper.get('[data-vendor="other"]').text()).toBe('其他')
 
-    // 没有渠道监控的「生图」分组不产生卡片 —— 那正是「没有数据的空卡」的来源。
-    expect(wrapper.find('[data-group-id="20"]').exists()).toBe(false)
-
-    // 每张卡只有「一条」分组汇总脉冲：3 根 + 2 根，而不是 3×模型数。
-    const card7 = wrapper.get('[data-group-id="7"]')
-    expect(card7.findAll('.pulse-bar')).toHaveLength(3)
-    expect(wrapper.get('[data-group-id="10"]').findAll('.pulse-bar')).toHaveLength(2)
-
-    // 可用率来自该分组的区间汇总（99%），而不是某个模型。
-    expect(card7.text()).toContain('99.0%')
-
-    // 首次加载使用契约里的默认令牌（近 1 小时）。
-    expect(getModelPlazaProMatrix).toHaveBeenCalledTimes(1)
-    expect(getModelPlazaProMatrix.mock.calls[0][0]).toMatchObject({ range: '1h-1m' })
-    // 公开设置是 v2 → 必须走被动聚合端点。
-    expect(getModelPlazaProMatrix.mock.calls[0][1]).toBe('v2')
+    // 默认选中第一个有数据的（codex），并且用的是站内既有的 .tab-active 选中态。
+    expect(activeVendor(wrapper)).toBe('codex')
+    expect(wrapper.get('[data-vendor="codex"]').classes()).toContain('tab-active')
+    expect(wrapper.get('[data-vendor="codex"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('[data-vendor="Claude"]').attributes('aria-selected')).toBe('false')
   })
 
-  it('卡片脉冲的 tooltip 是「{时间} 探测 · {状态}」单行文案，不再是「可用率 X%」', async () => {
+  it('没有模型的厂商不出现（不造「点了什么都没有」的空按钮）', async () => {
+    getModelPlaza.mockResolvedValue({
+      description: '',
+      groups: [plazaGroup(7, 'codex-官方0.5折', ['gpt-5'])],
+    })
     wrapper = mountView()
     await flushPromises()
 
-    // 整条链路（矩阵 → buildPulseBuckets → PlazaPulseTrack）都按「一次探测一个点」出新文案。
-    const title = wrapper.get('[data-group-id="7"] .pulse-bar').attributes('title') ?? ''
-    expect(title).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2} 探测 · 健康$/)
-    expect(title).not.toContain('可用率')
-    expect(title).not.toContain('样本不足')
+    expect(vendorButtons(wrapper)).toEqual(['codex'])
+    expect(wrapper.find('[data-vendor="Claude"]').exists()).toBe(false)
+    expect(wrapper.find('[data-vendor="other"]').exists()).toBe(false)
   })
 
-  it('窗口内没有探测时卡片显示「暂无数据」，不再出现已删除的「样本不足」', async () => {
-    // health.score 缺失且 overall=unknown → 该行没有有效样本。
-    // （用户端绝对计数被服务端脱敏成 0，所以判空只能看 health，不能看计数。）
-    getModelPlazaProMatrix.mockResolvedValue(
-      matrixResult([
-        {
-          ...groupRow(7, 0),
-          health: { ...health(0), overall: 'unknown', score: null },
-          buckets: [],
-        } as MonitorMatrixRow,
-      ]),
-    )
+  it('点某个厂商按钮 → 只出现该厂商的卡片、数量正确、选中态跟着换', async () => {
     wrapper = mountView()
     await flushPromises()
 
-    // 卡片右上角可用率块（卡内唯一的 .font-mono）落到 `noData` 文案，
-    // 而不是已删除的 `pulse.noSample` —— 否则会出现「曲线一个灰格都没有、卡片却说样本不足」的自相矛盾。
-    const card = wrapper.get('[data-group-id="7"]')
-    expect(card.get('.font-mono').text()).toBe('暂无数据')
-    expect(wrapper.text()).not.toContain('样本不足')
-    expect(wrapper.text()).not.toContain('modelPlazaPro.pulse.noSample')
+    expect(cardModels(wrapper).sort()).toEqual(['gpt-5', 'gpt-5-mini'])
+
+    await wrapper.get('[data-vendor="Claude"]').trigger('click')
+    expect(activeVendor(wrapper)).toBe('Claude')
+    expect(cardModels(wrapper).sort()).toEqual(['claude-opus-4-1', 'claude-sonnet-4-5'])
+    expect(wrapper.get('[data-vendor="Claude"]').classes()).toContain('tab-active')
+    expect(wrapper.get('[data-vendor="codex"]').classes()).not.toContain('tab-active')
+
+    await wrapper.get('[data-vendor="Gemini"]').trigger('click')
+    expect(activeVendor(wrapper)).toBe('Gemini')
+    expect(cardModels(wrapper)).toEqual(['gemini-2.5-pro'])
+
+    await wrapper.get('[data-vendor="Qwen"]').trigger('click')
+    expect(cardModels(wrapper)).toEqual(['qwen3-max'])
   })
 
-  it('监控模式为 v1 时改走主动探测数据源，且可用率标签换成「探测成功率」', async () => {
-    publicSettings.channel_monitor_mode = 'v1'
-    getModelPlazaProMatrix.mockResolvedValue(matrixResult([groupRow(7)]))
+  it('认不出前缀的模型落「其他」，不硬塞进某个厂商', async () => {
     wrapper = mountView()
     await flushPromises()
 
-    // 数据源判定来自公开设置的 channel_monitor_mode，两个端点响应同形、下游无需分支。
-    expect(getModelPlazaProMatrix.mock.calls[0][1]).toBe('v1')
+    // 打开「其他」之前，各厂商页里都不该出现 o3-mini。
+    expect(cardModels(wrapper)).not.toContain('o3-mini')
 
-    // V1 的可用率分母是「探测次数」而非「用户请求数」，标签必须跟着换，
-    // 否则会把探测成功率误读成用户体验。
-    expect(wrapper.text()).toContain('探测成功率')
+    await wrapper.get('[data-vendor="other"]').trigger('click')
+    expect(cardModels(wrapper)).toEqual(['o3-mini'])
   })
 
-  it('取数层自愈换源后，标签跟随实际生效的数据源而不是设置值', async () => {
-    // 设置说 v2（`__APP_CONFIG__` 可能已过期），但取数层换源后数据实际来自 v1。
-    publicSettings.channel_monitor_mode = 'v2'
-    getModelPlazaProMatrix.mockResolvedValue(matrixResult([groupRow(7)], 'v1'))
+  it('codex 的同一模型在 3 个分组里各有一份 → 只出 14 张卡（不是 42 张）', async () => {
+    getModelPlaza.mockResolvedValue(codexTriple())
     wrapper = mountView()
     await flushPromises()
 
-    // 仍按设置值去请求（v2），但文案必须跟着真实数据源走。
-    expect(getModelPlazaProMatrix.mock.calls[0][1]).toBe('v2')
-    expect(wrapper.text()).toContain('探测成功率')
+    const cards = wrapper.findAll('[data-testid="model-price-card"]')
+    expect(cards).toHaveLength(14)
+    expect(new Set(cardModels(wrapper)).size).toBe(14)
+
+    // 取折扣最大的分组（0.1 折）：卡片上的分组名与实付价都来自它。
+    // 实付 = 5e-6 × 0.1 × 1_000_000 = $0.5；官方仍是 $5。
+    const card = cards[0]
+    expect(card.text()).toContain('codex-官方0.1折')
+    expect(card.get('[data-testid="price-ours-input"]').text()).toBe('$0.5')
+    expect(card.get('[data-testid="price-official-input"]').text()).toBe('$5')
   })
 
-  it('公开设置缺失 channel_monitor_mode 时按 v1 兜底（与后端默认值一致）', async () => {
-    delete publicSettings.channel_monitor_mode
-    getModelPlazaProMatrix.mockResolvedValue(matrixResult([groupRow(7)], 'v1'))
+  /*
+    价格口径护栏（这条最容易出错，必须钉死）：
+    接口给的是 **per token**（输入 5e-6 / 输出 3e-5），分组倍率 1.5。
+    卡片必须和官方价格表一个口径：实付 = 单价 × 倍率 × 1_000_000 → 输入 $7.5 / 输出 $45；
+    官方 = 单价 × 1_000_000 → 输入 $5 / 输出 $30。
+    谁哪天在 Pro 页「顺手再写一套换算」，这里会先红。
+  */
+  it('卡片价格与官方价格表同口径：per token → per 1M，实付再乘本条倍率', async () => {
     wrapper = mountView()
     await flushPromises()
 
-    expect(getModelPlazaProMatrix.mock.calls[0][1]).toBe('v1')
-    expect(wrapper.text()).toContain('探测成功率')
+    const card = wrapper.get('[data-testid="model-price-card"][data-model="gpt-5"]')
+    expect(card.get('[data-testid="price-ours-input"]').text()).toBe('$7.5')
+    expect(card.get('[data-testid="price-ours-output"]').text()).toBe('$45')
+    expect(card.get('[data-testid="price-official-input"]').text()).toBe('$5')
+    expect(card.get('[data-testid="price-official-output"]').text()).toBe('$30')
+    // 倍率由卡片按「本站输入 ÷ 官方输入」自己算：7.5 ÷ 5 = 1.5x
+    expect(card.get('[data-testid="model-ratio"]').text()).toBe('1.5x')
   })
 
-  it('每次重新进入页面都回到「近 1 小时」，绝不记住上次选的范围', async () => {
+  /*
+    健康条护栏：卡片必须带「渠道健康条」，数据直接来自广场接口的 channel_health（线上开关已打开）。
+    ⚠️ 总开关 model_plaza_channel_health_enabled 关着时后端连字段都不返回，卡片整行不画
+    （不画灰条、也不写「未采集」）—— 这条负向断言同样要守住。
+  */
+  it('卡片带渠道健康条（数据取自广场接口的 channel_health），总开关关着就整行不画', async () => {
+    publicSettings.model_plaza_channel_health_enabled = true
+    const group = plazaGroup(7, 'codex-官方0.5折', ['gpt-5'])
+    group.models[0].channel_health = {
+      state: 'healthy',
+      success_rate: 99.2,
+      sample_count: 96,
+      checked_at: '2026-11-24T02:00:00Z',
+      channel_name: 'openai-主力',
+      upstream: 'api.openai.com',
+    }
+    getModelPlaza.mockResolvedValue({ description: '', groups: [group] })
+
     wrapper = mountView()
     await flushPromises()
-    expect(getModelPlazaProMatrix.mock.calls[0][0]).toMatchObject({ range: '1h-1m' })
 
-    // 用户手动切到「近 30 分钟」
-    await wrapper.get('[data-range="30m-1m"]').trigger('click')
+    const bar = wrapper.get('[data-testid="model-health-bar"]')
+    expect(bar.attributes('data-health')).toBe('healthy')
+    expect(wrapper.get('[data-testid="model-health-rate"]').text()).toBe('99.2%')
+    // 广场健康窗口是近 7 天，卡片默认文案「近 24 小时」必须被覆盖
+    expect(wrapper.text()).toContain('近 7 天')
+
+    // 负向：总开关关着 → 后端不返回 channel_health → 这一整行不画。
+    publicSettings.model_plaza_channel_health_enabled = false
+    wrapper.unmount()
+    wrapper = mountView()
     await flushPromises()
-    expect(getModelPlazaProMatrix.mock.calls.at(-1)?.[0]).toMatchObject({ range: '30m-1m' })
+    expect(wrapper.find('[data-testid="model-health-bar"]').exists()).toBe(false)
+  })
+
+  /*
+    价格表里「按次 / 按图计费」和「分时倍率」原来各占一行，换成卡片后必须补回来，
+    否则用户会以为「价格丢了」或「分时价没了」。这两条钉的就是卡片真的把它们说出来了。
+
+    ⚠️ 2026-11-24 起生图模型（gpt-image-* / 按图片计费）在 Pro 页先不出卡，
+    所以这条用例的夹具从「按图片计费」改成「按次计费」：钉的还是同一件事 ——
+    非 token 计费的模型必须挂一枚说明计费方式的胶囊、且不挂「按上下文长度分档」胶囊，
+    只是换成另一种在 Pro 页还能出现的计费方式。生图出不出卡另有下面那条用例钉。
+  */
+  it('按次计费的模型在卡片上标出计费方式（五个价目格全是「—」也不像丢价）', async () => {
+    const group = plazaGroup(7, 'codex-官方0.5折', ['gpt-5'])
+    group.models[0].pricing = {
+      ...group.models[0].pricing!,
+      billing_mode: 'per_request',
+      per_request_price: 0.03,
+    }
+    getModelPlaza.mockResolvedValue({ description: '', groups: [group] })
+
+    wrapper = mountView()
+    await flushPromises()
+
+    const card = wrapper.get('[data-testid="model-price-card"]')
+    // 文案与官方价格表逐字相同（那边 i18n key 也是 modelPlaza.table.perRequest），不另造词
+    expect(card.get('[data-testid="billing-mode-chip"]').text()).toBe('按次计费')
+    // 非 token 计费不挂「按上下文长度分档」胶囊（那是分辨率档，说成上下文档会说错话）
+    expect(card.find('[data-testid="tier-count-chip"]').exists()).toBe(false)
+  })
+
+  /*
+    生图先不出卡（主人 2026-11-24：「生图的先不展示」）。
+    线上 codex 组是 19 个模型：14 个文字 + 5 个 gpt-image-*；Pro 页只该铺 14 张卡。
+  */
+  it('生图模型（gpt-image-*）在 Pro 页不出卡：codex 从 19 张变 14 张', async () => {
+    const text = Array.from({ length: 14 }, (_, i) => `gpt-5.${i}-codex`)
+    const images = [
+      'gpt-image-2',
+      'gpt-image-2.5-flare',
+      'gpt-image-2.5-sunburst',
+      'gpt-image-2.6-flare',
+      'gpt-image-2.6-sunburst',
+    ]
+    getModelPlaza.mockResolvedValue({
+      description: '',
+      groups: [plazaGroup(7, 'codex-官方0.5折', [...text, ...images])],
+    })
+
+    wrapper = mountView()
+    await flushPromises()
+
+    const models = cardModels(wrapper)
+    expect(models).toHaveLength(14)
+    expect(models.some((name) => name.startsWith('gpt-image-'))).toBe(false)
+    expect([...models].sort()).toEqual([...text].sort())
+  })
+
+  it('配置了分时倍率的模型在卡片上挂「分时价」胶囊，悬停给出时段与倍率', async () => {
+    const group = plazaGroup(7, 'codex-官方0.5折', ['gpt-5'])
+    group.models[0].time_pricing = {
+      timezone: 'Asia/Shanghai',
+      periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 }],
+    }
+    getModelPlaza.mockResolvedValue({ description: '', groups: [group] })
+
+    wrapper = mountView()
+    await flushPromises()
+
+    const chip = wrapper.get('[data-testid="time-pricing-chip"]')
+    expect(chip.text()).toBe('分时价 · 1 段')
+    // 明细口径与价格表 formatTimeWindow 一致：整分钟省略秒、倍率带 ×
+    expect(chip.attributes('title')).toContain('00:30–08:30 ×0.5')
+  })
+
+  it('只请求广场接口，不再请求监控矩阵（少一次网络请求）', async () => {
+    wrapper = mountView()
+    await flushPromises()
+
+    expect(getModelPlaza).toHaveBeenCalledTimes(1)
+    expect(getModelPlazaProMatrix).not.toHaveBeenCalled()
+  })
+
+  it('每次重新进入页面都回到第一个有数据的厂商，绝不记住上次选的', async () => {
+    wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-vendor="Grok"]').trigger('click')
+    expect(activeVendor(wrapper)).toBe('Grok')
 
     // 切到别的页面再切回来 = 组件销毁重建（本项目没有 keep-alive，已全仓确认）
     wrapper.unmount()
     wrapper = undefined
-    getModelPlazaProMatrix.mockClear()
+    getModelPlaza.mockClear()
 
     wrapper = mountView()
     await flushPromises()
 
-    // 必须回到「近 1 小时」，而不是用户上次选的「近 30 分钟」。
-    // 这条断言同时是护栏：任何人给本视图加 keep-alive、或把 range 持久化到
+    // 必须回到第一个厂商，而不是用户上次点的 Grok。
+    // 这条断言同时是护栏：任何人给本视图加 keep-alive、或把选中厂商持久化到
     // localStorage / sessionStorage / pinia / URL query，这里都会立刻变红。
-    expect(getModelPlazaProMatrix).toHaveBeenCalledTimes(1)
-    expect(getModelPlazaProMatrix.mock.calls[0][0]).toMatchObject({ range: '1h-1m' })
+    expect(getModelPlaza).toHaveBeenCalledTimes(1)
+    expect(activeVendor(wrapper)).toBe('codex')
   })
 
   it('工具栏不悬浮：滚动时随页面一起往上走，不挡着卡片', async () => {
@@ -425,137 +458,17 @@ describe('ModelPlazaProView 融合页 —— 一个渠道监控 = 一张卡', ()
     expect(section.attributes('style') ?? '').not.toContain('sticky')
   })
 
-  it('图例只剩三色（健康 / 波动 / 异常），不再有「样本不足」这一项', async () => {
+  it('空态：一个模型都拿不到时只有空态文案，没有按钮也没有网格', async () => {
+    getModelPlaza.mockResolvedValue({ description: '', groups: [] })
     wrapper = mountView()
     await flushPromises()
 
-    // 语义变更：曲线上每个点都是一次真实探测，窗口内没有探测就不产生点，
-    // 灰色第四态已从本页取消 → 图例必须同步收敛成三项（`legend.unknown` 已从 i18n 删除）。
-    const legend = wrapper.get('[aria-label="可用率图例"]')
-    const items = legend.findAll('span')
-    expect(items).toHaveLength(3)
-    expect(items.map((item) => item.text())).toEqual(['健康', '波动', '异常'])
-    expect(legend.find('.legend-unknown').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('样本不足')
+    expect(wrapper.text()).toContain('暂无可展示的模型')
+    expect(vendorButtons(wrapper)).toEqual([])
+    expect(wrapper.find('[data-testid="pro-model-grid"]').exists()).toBe(false)
   })
 
-  it('分组名优先用广场名，卡内模型数来自广场的模型清单', async () => {
-    getModelPlazaProMatrix.mockResolvedValue(matrixResult([groupRow(7, 3, '矩阵里的名字')]))
-    wrapper = mountView()
-    await flushPromises()
-
-    const card = wrapper.get('[data-group-id="7"]')
-    expect(card.attributes('data-group-name')).toBe('默认分组')
-    expect(card.text()).toContain('2 个模型')
-  })
-
-  it('「查看定价」按整个分组展开，官方表格一次拿到该分组的全部模型', async () => {
-    wrapper = mountView()
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="pricing-panel-7"]').exists()).toBe(false)
-
-    const toggle = wrapper.get('[data-testid="toggle-pricing-7"]')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(toggle.text()).toContain('查看全部 2 个模型的定价')
-
-    await toggle.trigger('click')
-
-    const panel = wrapper.get('[data-testid="pricing-panel-7"]')
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-    expect(toggle.text()).toContain('收起模型定价')
-    expect(toggle.attributes('aria-controls')).toBe(panel.attributes('id'))
-
-    // 关键差异：以前每张卡只塞 1 个模型，现在一个分组一张表、表里是该分组全部模型。
-    const table = wrapper.getComponent(PlazaModelPricingTable)
-    expect(table.props('models')).toHaveLength(2)
-    expect(table.props('models').map((m: PlazaModel) => m.name)).toEqual(['gpt-5', 'gpt-5-mini'])
-    expect(table.props('rateMultiplier')).toBe(1.5)
-    expect(table.props('peakWindow')).toBe('')
-    expect(table.props('imageRateIndependent')).toBe(false)
-
-    await toggle.trigger('click')
-    expect(wrapper.find('[data-testid="pricing-panel-7"]').exists()).toBe(false)
-  })
-
-  /*
-    ⚠️ V1 的「柱子和成功率是两个时间口径」，这是主人明确要求的语义：
-       · 柱子 = 最近 300 次探测（后端固定取数，与档位无关）
-       · 成功率 = 所选窗口内的统计
-    页面必须把这件事讲出来，否则用户看到「近 1 小时」却还有几百根柱子会以为页面坏了。
-  */
-  it('V1 模式下「探测成功率」旁标出当前档位（行内极小灰字），并随档位实时更新', async () => {
-    publicSettings.channel_monitor_mode = 'v1'
-    // 取数层要**回报** v1：标签与小灰字都跟 `effectiveMonitorSource` 走，而不是跟设置值走。
-    getModelPlazaProMatrix.mockResolvedValue(matrixResult([groupRow(7)], 'v1'))
-    wrapper = mountView()
-    await flushPromises()
-
-    // 默认档位 = 近 1 小时，小灰字必须与工具栏选中的档位一致。
-    const chip = wrapper.get('[data-testid="availability-range-7"]')
-    expect(chip.text()).toBe('近 1 小时')
-    // 悬浮提示说明「档位只管成功率、柱子恒为最近 300 次探测」。
-    expect(chip.attributes('title')).toBe('档位只作用于探测成功率')
-    // 必须是行内极小灰字：不是新的数字（卡片右上角唯一的 `.font-mono` 仍是成功率本身），
-    // 也不能带任何会撑高卡片/换行的块级定位类。
-    expect(chip.classes()).toContain('text-[9px]')
-    expect(chip.classes()).not.toContain('font-mono')
-    expect(chip.classes()).not.toContain('block')
-    expect(wrapper.get('[data-group-id="7"] .font-mono').text()).toBe('99.0%')
-
-    // 结构护栏：小灰字必须和「探测成功率 + 数字」挤在同一个行内块里，
-    // 而这个行内块又和渠道名 h2 同属卡片第一行 —— 也就是**没有新增任何一行**。
-    const holder = chip.element.parentElement as HTMLElement
-    expect(holder.textContent).toContain('探测成功率')
-    expect(holder.textContent).toContain('99.0%')
-    expect(holder.querySelector('.pulse-bar')).toBeNull()
-    expect(holder.parentElement?.querySelector('h2')?.textContent).toContain('默认分组')
-    expect(holder.parentElement?.querySelector('.pulse-track')).toBeNull()
-
-    // 切档位后小灰字跟着变（柱子那边不动 —— 它由后端返回的 buckets 决定）。
-    await wrapper.get('[data-range="30m-1m"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="availability-range-7"]').text()).toBe('近 30 分钟')
-    expect(wrapper.get('[data-group-id="7"]').findAll('.pulse-bar')).toHaveLength(3)
-  })
-
-  it('V2 被动聚合模式不显示档位小灰字（buckets 本身就是窗口内的桶，不存在两个口径）', async () => {
-    // 默认就是 v2。
-    wrapper = mountView()
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="availability-range-7"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('可用率')
-  })
-
-  it('切换时间范围令牌只重新拉取矩阵，不重取分组与定价', async () => {
-    wrapper = mountView()
-    await flushPromises()
-
-    await wrapper.get('[data-range="7d-1h"]').trigger('click')
-    await flushPromises()
-
-    expect(getModelPlaza).toHaveBeenCalledTimes(1)
-    expect(getModelPlazaProMatrix).toHaveBeenCalledTimes(2)
-    expect(getModelPlazaProMatrix.mock.calls[1][0]).toMatchObject({ range: '7d-1h' })
-  })
-
-  it('矩阵失败时退回广场分组卡并标记「无监控数据」，定价浏览不受影响', async () => {
-    getModelPlazaProMatrix.mockRejectedValue({ status: 500, message: 'matrix down' })
-    wrapper = mountView()
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('渠道监控数据加载失败')
-    expect(showError).toHaveBeenCalledWith('matrix down')
-
-    // 降级形态：退回「一个广场分组一张卡」，但明确标注没有监控数据。
-    const card = wrapper.get('[data-group-id="7"]')
-    expect(card.find('[data-testid="no-data-7"]').text()).toContain('无监控数据')
-    expect(wrapper.get('[data-testid="toggle-pricing-7"]').exists()).toBe(true)
-    expect(wrapper.find('.pulse-bar').exists()).toBe(false)
-  })
-
-  it('官方模型广场门禁关闭（404）时点名「模型广场」开关，健康卡照常渲染', async () => {
+  it('官方模型广场门禁关闭（404）时点名「模型广场」开关', async () => {
     getModelPlaza.mockRejectedValue({ status: 404, message: 'model plaza disabled' })
     wrapper = mountView()
     await flushPromises()
@@ -565,12 +478,7 @@ describe('ModelPlazaProView 融合页 —— 一个渠道监控 = 一张卡', ()
     expect(wrapper.text()).toContain('依赖的「模型广场」开关未开启')
     expect(wrapper.text()).not.toContain('模型广场 Pro 未启用')
     expect(showError).not.toHaveBeenCalled()
-
-    // 广场挂了但监控还在 → 仍然按渠道监控出卡，只是缺分组名与定价。
-    const card = wrapper.get('[data-group-id="7"]')
-    expect(card.attributes('data-group-name')).toBe('默认分组')
-    expect(card.findAll('.pulse-bar')).toHaveLength(3)
-    expect(wrapper.find('[data-testid="toggle-pricing-7"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="model-price-card"]')).toHaveLength(0)
   })
 
   it('Pro 自身开关关闭时展示「未启用」空态', async () => {
@@ -582,26 +490,28 @@ describe('ModelPlazaProView 融合页 —— 一个渠道监控 = 一张卡', ()
     expect(showError).not.toHaveBeenCalled()
   })
 
-  it('两侧数据源都失败时才整页错误态并给出重试按钮', async () => {
+  it('广场接口失败时整页错误态并给出重试按钮，重试会再打一次接口', async () => {
     getModelPlaza.mockRejectedValue({ status: 500, message: 'boom' })
-    getModelPlazaProMatrix.mockRejectedValue({ status: 500, message: 'matrix down' })
     wrapper = mountView()
     await flushPromises()
 
     expect(wrapper.text()).toContain('boom')
     expect(showError).toHaveBeenCalledWith('boom')
     expect(wrapper.text()).toContain('重试')
-    expect(wrapper.find('[data-group-id]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="model-price-card"]')).toHaveLength(0)
+
+    await wrapper.get('.btn-secondary').trigger('click')
+    await flushPromises()
+    expect(getModelPlaza).toHaveBeenCalledTimes(2)
   })
 
   /*
-    自动刷新接线测试。
+    自动刷新接线测试（原来那套时间档位已随渠道卡一起删掉，这里只验接线）。
 
-    ⚠️ 这里只验「接线」，不验定时器本身：定时/倒计时/localStorage 全部来自官方
+    ⚠️ 只验「接线」，不验定时器本身：定时 / 倒计时 / localStorage 全部来自官方
     `composables/useAutoRefresh.ts` + `components/common/AutoRefreshButton.vue`（原样复用、
     官方文件零改动），其行为已由官方 `ChannelStatusV1View.refresh.spec.ts` 全程覆盖。
     本页要保证的只有一件事：**这两个官方组件真的挂上去了、而且一进来就是运行态**。
-    完整的走秒行为放真浏览器验收（fake timers 与本文件其余用例的真 timer 会互相污染）。
   */
   it('接上官方自动刷新：一进页面就是开启态，档位 30/60/120 秒并显示倒计时', async () => {
     wrapper = mountView()
@@ -635,5 +545,186 @@ describe('ModelPlazaProView 融合页 —— 一个渠道监控 = 一张卡', ()
     expect(wrapper.findComponent(AutoRefreshButton).exists()).toBe(true)
     // 删除后不再有多余的「刷新」文案按钮（`modelPlazaPro.refresh` 已无消费点）。
     expect(wrapper.text()).not.toContain('modelPlazaPro.refresh')
+  })
+})
+
+  /*
+    底部「也支持该模型的分组」接线护栏。
+
+    卡片本来就有这一块，但 Pro 页一直没传 altGroups，所以线上根本看不到 —— 主人 2026-11-24 点名要它。
+    Pro 页需要登录态，本地看不到实物，所以这里用**挂载单测**证明它真的接上了、而且口径是对的：
+      1. 非专属的分组**全都**列上 —— 包含卡片头部那个（主人 2026-11-24 16:2x 改的规则）；
+      2. 按倍率升序（便宜的在前）。
+  */
+  it('底部补上「也支持该模型的分组」：非专属全列（含头部那个）、按倍率升序', async () => {
+    getModelPlaza.mockResolvedValue(codexTriple())
+    wrapper = mountView()
+    await flushPromises()
+
+    const cards = wrapper.findAll('[data-testid="model-price-card"]')
+    const card = cards[0]
+    // 头部是 0.1 折（最便宜的那份）；按新规则它也会作为第一枚胶囊再出现一次
+    expect(card.text()).toContain('codex-官方0.1折')
+    const chipTexts = card
+      .findAll('[data-testid="alt-group-chip"]')
+      .map((chip) => chip.text())
+    expect(chipTexts).toEqual([
+      'codex-官方0.1折 · 0.1x',
+      'codex-官方0.3折 · 0.3x',
+      'codex-官方0.5折 · 0.5x',
+    ])
+    // 14 张卡每张都要有这一块：这是按模型算出来的字段，不是只喂了第一张
+    for (const item of cards) {
+      expect(item.findAll('[data-testid="alt-group-chip"]')).toHaveLength(3)
+    }
+  })
+
+  /*
+    新契约护栏（2026-11-24 主人追加）：后端在每个模型上带回 supporting_groups ——
+    它含**只有账号、没挂渠道**的月卡各档与「全部分组」，这些分组前端自己推不出来。
+    这条断言证明：Pro 页真的把后端那份用上了（顺序照后端给的），而不是还在用本地推导。
+  */
+  it('后端给了 supporting_groups 时：卡片照它渲染（月卡有标记），顺序不重排', async () => {
+    const response = plazaResponse()
+    // 只给 codex 那一组的模型挂上新字段，模拟「后端已上线」
+    const codex = response.groups[0]
+    codex.models = codex.models.map((item) => ({
+      ...item,
+      supporting_groups: [
+        // 故意把月卡放在第一个（倍率 1，不是最低）：前端要是自己排过，它就会被挪到后面
+        { name: '月卡-引流-$10', rate_multiplier: 1, subscription: true },
+        { name: 'codex-官方0.5折', rate_multiplier: 0.5, subscription: false },
+        { name: '全部分组', rate_multiplier: 1, subscription: false },
+      ],
+    }))
+    getModelPlaza.mockResolvedValue(response)
+    wrapper = mountView()
+    await flushPromises()
+
+    const card = wrapper.get('[data-testid="model-price-card"]')
+    const chips = card.findAll('[data-testid="alt-group-chip"]')
+    expect(chips).toHaveLength(3)
+    expect(chips[0].text()).toContain('月卡-引流-$10 · 1x')
+    expect(chips[1].text()).toContain('codex-官方0.5折 · 0.5x')
+    expect(chips[2].text()).toContain('全部分组 · 1x')
+    // 订阅型有视觉区分（小签），另外两枚没有
+    expect(chips.map((chip) => chip.find('[data-testid="alt-group-chip-subscription"]').exists())).toEqual([
+      true,
+      false,
+      false,
+    ])
+  })
+
+  it('只有一个（非专属）分组支持该模型时，那 1 枚胶囊照样显示', async () => {
+    wrapper = mountView()
+    await flushPromises()
+
+    const card = wrapper.get('[data-testid="model-price-card"]')
+    // ⚠️ 这条断言在 2026-11-24 16:2x 被主人改过：旧规则下这里是 0 枚、整块连标题都不出现。
+    // 现在「只要不是专属的都填进去」，所以只支持它的那一个（= 头部那个）也要列出来 ——
+    // 线上其余 6 家每家每题就是这 1 枚。
+    const chips = card.findAll('[data-testid="alt-group-chip"]')
+    expect(chips).toHaveLength(1)
+    expect(chips[0].text()).toContain('codex-官方0.5折')
+    expect(card.text()).toContain('也支持该模型的分组')
+  })
+
+/*
+  厂商按钮这一排的两件事（主人 2026-11-24 15:2x）：
+    ① 7 个按钮要**等宽铺满整栏**，不能挤在左边留一大片空白；
+    ② 每家配自己的**品牌专属色**（hex 由 inline style 以 CSS 变量下发，不能写成 Tailwind 类名）。
+  下面三条分别钉「等宽」「配色」「其他不掺进那 7 格」。
+*/
+describe('ModelPlazaProView —— 厂商按钮：7 个等宽铺满 + 品牌专属色', () => {
+  /*
+    期望表照抄主人给的色值表（亮色 + 深色两份）。
+    故意在测试里再写一遍：源表头文件改了这里要红，而不是测试跟着源表一起漂。
+  */
+  const EXPECTED_BRANDS: Record<string, { brand: string; brandDark: string }> = {
+    codex: { brand: '#10A37F', brandDark: '#2DD4A8' },
+    Claude: { brand: '#D97757', brandDark: '#E89A7C' },
+    DeepSeek: { brand: '#4D6BFE', brandDark: '#8FA2FF' },
+    GLM: { brand: '#3A5BFF', brandDark: '#8B9BFF' },
+    Gemini: { brand: '#4285F4', brandDark: '#8AB4F8' },
+    Grok: { brand: '#111827', brandDark: '#E5E7EB' },
+    Qwen: { brand: '#615CED', brandDark: '#A5A1F4' },
+  }
+
+  /** jsdom 序列化 inline style 时会在冒号后补空格，比之前先去掉空白，别让格式差异绊倒断言。 */
+  function styleOf(button: { attributes: (name: string) => string | undefined }): string {
+    return (button.attributes('style') ?? '').replace(/\s+/g, '')
+  }
+
+  it('7 个厂商按钮在同一个 7 列网格里等宽铺满整行', async () => {
+    wrapper = mountView()
+    await flushPromises()
+
+    const grid = wrapper.get('[data-testid="pro-vendor-grid"]')
+    expect(grid.classes()).toContain('grid')
+    // 网格的列宽天然相等 —— 「等宽」靠这条，而不是给每个按钮算 flex-basis
+    expect(grid.classes()).toContain('grid-cols-7')
+
+    const buttons = grid.findAll('[data-vendor]')
+    expect(buttons).toHaveLength(7)
+    expect(buttons.map((button) => button.attributes('data-vendor'))).toEqual([...PLAZA_VENDOR_ORDER])
+    for (const button of buttons) {
+      // w-full 撑满自己那一列；min-w-0 是长名字（DeepSeek）能截断、把整行撑破的护栏
+      expect(button.classes()).toContain('w-full')
+      expect(button.classes()).toContain('min-w-0')
+      // 选中态仍然复用站内既有的 .tab / .tab-active，不自创第二套
+      expect(button.classes()).toContain('tab')
+    }
+
+    // 窄屏不换行、也不把字压扁：整排保持最小宽度，由外层 overflow-x-auto 左右划
+    expect(wrapper.get('[role="tablist"]').classes()).toContain('min-w-[42rem]')
+    // 铺满整行：光有 min-w-[42rem] 不够 —— 作为 flex 子项还得有 width:100%，
+    // 否则浏览器按「内容多宽就多宽」定宽，整排会缩在左边（主人 2026-11-24 16:2x 的截图）。
+    expect(wrapper.get('[role="tablist"]').classes()).toContain('w-full')
+  })
+
+  it('每个厂商按钮都拿到自己的品牌色（inline style 的 CSS 变量，逐条比期望表）', async () => {
+    wrapper = mountView()
+    await flushPromises()
+
+    for (const [vendor, expected] of Object.entries(EXPECTED_BRANDS)) {
+      const style = styleOf(wrapper.get(`[data-vendor="${vendor}"]`))
+      expect(style).toContain(`--vb:${expected.brand}`)
+      // 深色主题必须另有一套 hex：xAI 黑 #111827 落在深色底上等于看不见
+      expect(style).toContain(`--vb-dark:${expected.brandDark}`)
+      // 选中态淡底 = 同一个品牌色 + 透明度后缀，不是另造一种颜色
+      expect(style).toContain(`--vb-tint:${expected.brand}14`)
+      expect(style).toContain(`--vb-tint-dark:${expected.brandDark}2e`)
+    }
+  })
+
+  it('配色是点缀级：只有选中的那个按钮被染上品牌色，其余是白底灰字 + 品牌色小圆点', async () => {
+    wrapper = mountView()
+    await flushPromises()
+
+    const active = wrapper.get('[data-vendor="codex"]')
+    expect(active.classes()).toContain('tab-active')
+    expect(active.classes()).toContain('vendor-tab-active')
+
+    const idle = wrapper.get('[data-vendor="Claude"]')
+    expect(idle.classes()).not.toContain('vendor-tab-active')
+    // 未选中也要有品牌识别：左边那个小圆点用这家自己的色（颜色由 scoped 样式从 CSS 变量取）
+    expect(idle.find('.vendor-dot').exists()).toBe(true)
+    expect(idle.classes()).toContain('bg-white')
+
+    // 点另一个厂商 → 选中的染色跟着换
+    await idle.trigger('click')
+    expect(wrapper.get('[data-vendor="Claude"]').classes()).toContain('vendor-tab-active')
+    expect(wrapper.get('[data-vendor="codex"]').classes()).not.toContain('vendor-tab-active')
+  })
+
+  it('「其他」另起一行，不占那 7 格（不把等宽挤坏），顺序仍在最后', async () => {
+    wrapper = mountView()
+    await flushPromises()
+
+    expect(vendorButtons(wrapper)).toEqual([...PLAZA_VENDOR_ORDER, 'other'])
+    expect(wrapper.find('[data-testid="pro-vendor-grid"] [data-vendor="other"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="pro-vendor-grid-other"] [data-vendor="other"]').exists()).toBe(
+      true,
+    )
   })
 })

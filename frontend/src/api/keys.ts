@@ -65,7 +65,10 @@ export async function create(
   ipBlacklist?: string[],
   quota?: number,
   expiresInDays?: number,
-  rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number }
+  rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number },
+  // 智能切换 + 分组策略：只对绑「全部分组」的密钥有意义（2026-11-13 主人要求）。
+  // 放在最后并且可选，避免改动既有调用签名（很多地方按位置传参）。
+  routingOptions?: { smart_switch?: boolean; group_strategy?: 'lowest_rate' | 'highest_rate' }
 ): Promise<ApiKey> {
   const payload: CreateApiKeyRequest = { name }
   if (groupId !== undefined) {
@@ -94,6 +97,16 @@ export async function create(
   }
   if (rateLimitData?.rate_limit_7d && rateLimitData.rate_limit_7d > 0) {
     payload.rate_limit_7d = rateLimitData.rate_limit_7d
+  }
+  if (routingOptions) {
+    if (routingOptions.smart_switch !== undefined) {
+      payload.smart_switch = routingOptions.smart_switch
+    }
+    // 关掉智能切换时策略在界面上是隐藏的，这时不提交策略值 ——
+    // 免得把一个用户看不见的旧值写进库（后端也会在关闭状态下忽略它）。
+    if (routingOptions.smart_switch !== false && routingOptions.group_strategy) {
+      payload.group_strategy = routingOptions.group_strategy
+    }
   }
 
   const { data } = await apiClient.post<ApiKey>('/keys', payload)

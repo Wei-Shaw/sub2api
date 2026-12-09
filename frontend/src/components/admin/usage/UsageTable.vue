@@ -52,11 +52,27 @@
           <span class="text-sm text-gray-900 dark:text-white">{{ row.account?.name || '-' }}</span>
         </template>
 
-        <!-- 渠道倍率：这条请求实际走的那家 A6 渠道的实时倍率（realtime_ratio_usd）。
+        <!-- 销售倍率：这条请求对客户实际生效的计费倍率，即后端记账用的 rate_multiplier
+              （分组倍率 / 用户专属倍率；图片、视频有独立倍率时取各自口径）。
+              2026-11-19 主人要求：放在「上游倍率」左边，一左一右对照「卖给客户多少 / 从上游买来多少」。
+              只显示数字、不带 × —— 与右邻的「上游倍率」同一写法，列头已写明是「倍率」。
+              库里这一列 NOT NULL DEFAULT 1（历史行也是 1），所以不需要「—」占位。 -->
+        <template #cell-rate_multiplier="{ row }">
+          <span
+            class="text-xs tabular-nums text-gray-700 dark:text-gray-300"
+            data-testid="sales-multiplier"
+          >
+            {{ formatMultiplier(row.rate_multiplier ?? 1) }}
+          </span>
+        </template>
+
+        <!-- 上游倍率（原名「渠道倍率」，2026-11-13 改名）：这条请求实际走的那家 A6 渠道的实时倍率。
              主人 2026-11-08 要求：**只显示数字**，不要后面那个 × / x ——
              列头已经写明是「倍率」，再挂个 × 只是噪音。
              取不到时显示「—」而不是 0：0 的含义是「零倍率渠道」，
-             与「还没查到」正好相反。 -->
+             与「还没查到」正好相反。
+             2026-12-01 主人要求：上游出问题时这一列可以没有值，但要点明「是上游没返回，
+             记录本身没事」——用虚线下划线 + 悬停说明，别让人误以为记录丢了。 -->
         <template #cell-upstream_channel_multiplier="{ row }">
           <span
             v-if="row.upstream_channel_multiplier != null"
@@ -65,7 +81,13 @@
           >
             {{ formatMultiplier(row.upstream_channel_multiplier) }}
           </span>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500" title="—">—</span>
+          <span
+            v-else
+            class="cursor-help text-sm text-gray-400 underline decoration-dotted underline-offset-2 dark:text-gray-500"
+            data-testid="channel-multiplier-missing"
+            :title="t('admin.usage.channelMultiplierMissing')"
+            :aria-label="t('admin.usage.channelMultiplierMissing')"
+          >—</span>
         </template>
 
         <template #cell-model="{ row }">

@@ -86,6 +86,24 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 	return nil
 }
 
+// modelRateMultipliersForWrite 把「逐模型倍率」规范成可以直接落库的 map。
+//
+// 两个细节不能省：
+//  1. nil 要写成空对象 —— groups.model_rate_multipliers 是 NOT NULL，
+//     而且后台把最后一条模型倍率删掉时，必须真的写回 {} 才算清干净。
+//  2. 顺手去掉空白模型名，避免"看着配了、其实永远匹配不上"的幽灵配置。
+func modelRateMultipliersForWrite(in map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(in))
+	for model, multiplier := range in {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			continue
+		}
+		out[model] = multiplier
+	}
+	return out
+}
+
 func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *service.Group) error {
 	if groupIn == nil {
 		return errors.New("group is nil")
@@ -99,6 +117,8 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetModelRateMultipliers(modelRateMultipliersForWrite(groupIn.ModelRateMultipliers)).
+		SetIsSystemDefault(groupIn.IsSystemDefault).
 		SetSortOrder(groupIn.SortOrder).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
@@ -287,6 +307,8 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetModelRateMultipliers(modelRateMultipliersForWrite(groupIn.ModelRateMultipliers)).
+		SetIsSystemDefault(groupIn.IsSystemDefault).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).

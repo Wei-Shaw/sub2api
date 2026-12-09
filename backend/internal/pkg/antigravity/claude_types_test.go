@@ -12,6 +12,7 @@ func TestDefaultModels_ContainsNewAndLegacyImageModels(t *testing.T) {
 	}
 
 	requiredIDs := []string{
+		"claude-fable-5-2",
 		"claude-fable-5-1",
 		"claude-fable-5",
 		"claude-opus-4-8",

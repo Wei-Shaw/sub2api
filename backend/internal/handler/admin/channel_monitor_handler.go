@@ -134,6 +134,59 @@ func (h *ChannelMonitorHandler) UpdateTuning(c *gin.Context) {
 
 // --- Request / Response ---
 
+// channelMonitorModelProbeRequest 每模型专属探针的请求体。
+//
+// 三个字段都可以留空，留空 = 跟随所属渠道：
+//   - provider 空：用渠道的 provider
+//   - endpoint 空：用渠道的 endpoint
+//   - api_key  空：用渠道的 key
+//
+// api_key 是**明文**，只在保存时一过性传进来，service 立刻用 SecretEncryptor
+// 加密落库；任何响应里都不会回传它（只回 api_key_masked）。
+type channelMonitorModelProbeRequest struct {
+	Model    string `json:"model" binding:"required,max=200"`
+	Provider string `json:"provider" binding:"omitempty,max=50"`
+	Endpoint string `json:"endpoint" binding:"omitempty,max=500"`
+	APIKey   string `json:"api_key" binding:"omitempty,max=2000"`
+}
+
+// channelMonitorModelProbeResponse 每模型专属探针的响应体。
+//
+// 注意这里**没有明文 key 字段**：只有掩码。掩码规则与渠道级 api_key_masked
+// 完全一致（前 4 位 + ***），前端拿到的信息量刚好够用户认出「这是哪把 key」。
+type channelMonitorModelProbeResponse struct {
+	Model        string `json:"model"`
+	Provider     string `json:"provider"`
+	Endpoint     string `json:"endpoint"`
+	APIKeyMasked string `json:"api_key_masked"`
+	// HasCustomProbe 这一行是否是「专属探针」。放在这里固定为 true，
+	// 是为了让渠道详情里的 model_probes 和模型健康接口里的同名字段类型一致，
+	// 前端两边可以共用同一段渲染逻辑。
+	HasCustomProbe bool `json:"has_custom_probe"`
+}
+
+// channelMonitorModelHealthResponse 模型健康接口的单行。
+//
+// 字段口径（前端会拿它们画健康条）：
+//   - status：operational / degraded / failed / error；空串 = 窗口内没有历史（未知）
+//   - success_rate：0~100；null = 没有样本（不要当成 0 显示）
+//   - sample_count：窗口内探测次数
+//   - latency_ms：最近一次探测延迟；null = 没有历史
+//   - has_custom_probe：这个模型有没有单独设置探针
+//   - checked_at：最近一次探测时间（RFC3339）；null = 没有历史
+type channelMonitorModelHealthResponse struct {
+	MonitorID      int64    `json:"monitor_id"`
+	MonitorName    string   `json:"monitor_name"`
+	Platform       string   `json:"platform"`
+	Model          string   `json:"model"`
+	Status         string   `json:"status"`
+	LatencyMs      *int     `json:"latency_ms"`
+	SuccessRate    *float64 `json:"success_rate"`
+	SampleCount    int      `json:"sample_count"`
+	HasCustomProbe bool     `json:"has_custom_probe"`
+	CheckedAt      *string  `json:"checked_at"`
+}
+
 type channelMonitorCreateRequest struct {
 	Name             string            `json:"name" binding:"required,max=100"`
 	Provider         string            `json:"provider" binding:"required,oneof=openai anthropic gemini grok antigravity kimi zhipu deepseek minimax opencode_go"`
@@ -148,7 +201,7 @@ type channelMonitorCreateRequest struct {
 	JitterSeconds    int               `json:"jitter_seconds" binding:"omitempty,min=0,max=3585"`
 	TemplateID       *int64            `json:"template_id"`
 	ExtraHeaders     map[string]string `json:"extra_headers"`
-	BodyOverrideMode string            `json:"body_override_mode" binding:"omitempty,oneof=off merge replace"`
+	BodyOverrideMode string            `json:"body_override_mode" binding:"omitempty,oneof=off merge replace reply"`
 	BodyOverride     map[string]any    `json:"body_override"`
 
 	// CheckMode: probe（默认）/ quota / quota_probe。quota 模式 endpoint/api_key
@@ -159,6 +212,13 @@ type channelMonitorCreateRequest struct {
 	// GroupID: 绑定的模型广场分组（唯一权威来源，取代早期的名字猜测）。
 	// > 0 绑定；nil / <= 0 不绑定（卡片照常显示，只是没有模型与定价）。
 	GroupID *int64 `json:"group_id"`
+
+	// Platform: 平台大类（openai / anthropic / google / deepseek / xai …）。
+	// 留空按 provider 存，这样后台「按平台分组」的页面不会出现空分组。
+	Platform string `json:"platform" binding:"omitempty,max=50"`
+	// ModelProbes: 每模型专属探针。模型必须在 primary_model / extra_models 里，
+	// 否则 service 层报 400（避免留下永远探不到的幽灵行）。
+	ModelProbes []channelMonitorModelProbeRequest `json:"model_probes"`
 }
 
 type channelMonitorUpdateRequest struct {
@@ -176,7 +236,7 @@ type channelMonitorUpdateRequest struct {
 	TemplateID       *int64             `json:"template_id"`
 	ClearTemplate    bool               `json:"clear_template"` // true 时把 template_id 置空，忽略 TemplateID
 	ExtraHeaders     *map[string]string `json:"extra_headers"`
-	BodyOverrideMode *string            `json:"body_override_mode" binding:"omitempty,oneof=off merge replace"`
+	BodyOverrideMode *string            `json:"body_override_mode" binding:"omitempty,oneof=off merge replace reply"`
 	BodyOverride     *map[string]any    `json:"body_override"`
 
 	// CheckMode/AccountID：nil = 不更新；AccountID 指向 0 = 清空关联。
@@ -184,6 +244,11 @@ type channelMonitorUpdateRequest struct {
 	AccountID *int64  `json:"account_id"`
 	// GroupID：nil = 不更新；> 0 = 绑定到该分组；<= 0 = 清空绑定。
 	GroupID *int64 `json:"group_id"`
+
+	// Platform: nil = 不更新；传空串 = 退回跟着 provider 走。
+	Platform *string `json:"platform" binding:"omitempty,max=50"`
+	// ModelProbes: nil = 不动；传数组（含空数组）= 整体替换。
+	ModelProbes *[]channelMonitorModelProbeRequest `json:"model_probes"`
 }
 
 type channelMonitorResponse struct {
@@ -222,6 +287,11 @@ type channelMonitorResponse struct {
 	// 前端据此在表单里回显选中项；解析侧只认它，不再猜名字。
 	GroupID     *int64                       `json:"group_id"`
 	LatestQuota *domain.MonitorQuotaSnapshot `json:"latest_quota,omitempty"`
+
+	// Platform 平台大类（空串时由 repository 用 provider 兜底，这里拿到的总是有值）。
+	Platform string `json:"platform"`
+	// ModelProbes 每模型专属探针；key 只以掩码形式出现。
+	ModelProbes []channelMonitorModelProbeResponse `json:"model_probes"`
 }
 
 type channelMonitorCheckResultResponse struct {
@@ -289,6 +359,8 @@ func channelMonitorToResponse(m *service.ChannelMonitor) *channelMonitorResponse
 		CheckMode:           m.CheckMode,
 		AccountID:           m.AccountID,
 		GroupID:             m.GroupID,
+		Platform:            m.Platform,
+		ModelProbes:         modelProbesToResponse(m.ModelProbes),
 		// PrimaryStatus / PrimaryLatencyMs / Availability7d / LatestQuota
 		// 由 List handler 在批量聚合后填充。
 	}
@@ -298,6 +370,96 @@ func channelMonitorToResponse(m *service.ChannelMonitor) *channelMonitorResponse
 	}
 	return resp
 }
+
+// modelProbesToResponse 把 service 层的探针（key 是明文）转成响应。
+//
+// 这里是「明文出不出得去」的唯一关口：只把 maskAPIKey(明文) 写进响应结构，
+// 明文本身不赋值给响应里的任何字段，所以即使以后有人给响应结构加字段，
+// 也不会顺手把明文带出去。
+func modelProbesToResponse(probes []service.ModelProbe) []channelMonitorModelProbeResponse {
+	out := make([]channelMonitorModelProbeResponse, 0, len(probes))
+	for _, p := range probes {
+		out = append(out, channelMonitorModelProbeResponse{
+			Model:    p.Model,
+			Provider: p.Provider,
+			Endpoint: p.Endpoint,
+			// 解不开的密文也给 "***"：不暴露「这把 key 坏了 vs 没设置」的差别，
+			// 同时前端仍能看出这里有配置。
+			APIKeyMasked:   maskAPIKey(p.APIKey),
+			HasCustomProbe: true,
+		})
+	}
+	return out
+}
+
+// modelProbesFromRequest 把请求体转成 service 层的探针参数（api_key 仍是明文，
+// 交给 service 统一加密；handler 不做任何加密/解密）。
+func modelProbesFromRequest(reqs []channelMonitorModelProbeRequest) []service.ModelProbe {
+	out := make([]service.ModelProbe, 0, len(reqs))
+	for _, r := range reqs {
+		out = append(out, service.ModelProbe{
+			Model:    r.Model,
+			Provider: r.Provider,
+			Endpoint: r.Endpoint,
+			APIKey:   r.APIKey,
+		})
+	}
+	return out
+}
+
+// modelProbesPointerFromRequest 保留「没传 model_probes」和「传了空数组」的区别：
+//   - 没传（nil）→ 返回 nil → service 不动探针（例如只改个渠道名）
+//   - 传了 []   → 返回指向空切片的指针 → service 把探针清空
+//
+// 用类型断言判断 nil 切片，是因为 binding 里 *[]T 为 nil 时表示字段没出现。
+func modelProbesPointerFromRequest(reqs *[]channelMonitorModelProbeRequest) *[]service.ModelProbe {
+	if reqs == nil {
+		return nil
+	}
+	probes := modelProbesFromRequest(*reqs)
+	return &probes
+}
+
+// parseModelHealthWindow 解析模型健康接口的 window 查询参数。
+//
+// 支持 Go 的 time.ParseDuration 写法（24h / 7d 除外）以及「Nd」天写法：
+// 前端更习惯写 7d，而 time.ParseDuration 不认 d，这里单独兜一下。
+// 非法值或超出范围（15 分钟 ~ 30 天）一律回落到默认 24 小时，
+// 不报错 —— 这是个只读展示接口，宁可给默认窗口也别让图表整块空掉。
+func parseModelHealthWindow(raw string) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return service.MonitorModelHealthDefaultWindow
+	}
+	var d time.Duration
+	if strings.HasSuffix(raw, "d") {
+		days, err := strconv.Atoi(strings.TrimSuffix(raw, "d"))
+		if err != nil {
+			return service.MonitorModelHealthDefaultWindow
+		}
+		d = time.Duration(days) * 24 * time.Hour
+	} else {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			return service.MonitorModelHealthDefaultWindow
+		}
+		d = parsed
+	}
+	if d < modelHealthWindowMin {
+		return modelHealthWindowMin
+	}
+	if d > modelHealthWindowMax {
+		return modelHealthWindowMax
+	}
+	return d
+}
+
+// modelHealthWindowMin/Max 模型健康接口允许的窗口范围。
+// 上限 30 天是因为探测明细只保留 30 天，再大也查不出东西。
+const (
+	modelHealthWindowMin = 15 * time.Minute
+	modelHealthWindowMax = 30 * 24 * time.Hour
+)
 
 func checkResultToResponse(r *service.CheckResult) channelMonitorCheckResultResponse {
 	return channelMonitorCheckResultResponse{
@@ -460,6 +622,8 @@ func (h *ChannelMonitorHandler) Create(c *gin.Context) {
 		CheckMode:        req.CheckMode,
 		AccountID:        req.AccountID,
 		GroupID:          req.GroupID,
+		Platform:         req.Platform,
+		ModelProbes:      modelProbesFromRequest(req.ModelProbes),
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -557,6 +721,8 @@ func (h *ChannelMonitorHandler) Update(c *gin.Context) {
 		CheckMode:        req.CheckMode,
 		AccountID:        req.AccountID,
 		GroupID:          req.GroupID,
+		Platform:         req.Platform,
+		ModelProbes:      modelProbesPointerFromRequest(req.ModelProbes),
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -594,6 +760,124 @@ func (h *ChannelMonitorHandler) Run(c *gin.Context) {
 		out = append(out, checkResultToResponse(r))
 	}
 	response.Success(c, gin.H{"results": out})
+}
+
+// ModelHealth GET /api/v1/admin/channel-monitors/model-health?window=24h
+//
+// 返回「每个渠道下每个模型」在窗口内的健康状态，供后台按平台/模型展示健康条。
+//
+// 不传 ids 时返回当前**全部**渠道（按 sort_order、id 排序，跟渠道列表一致）；
+// 传了 ids（逗号分隔）就只查这些渠道 —— 前端列表页手里已经有 ID，
+// 只查当前页的渠道可以少查很多历史行。
+//
+// 注意这条路由必须注册在 /:id 之前，否则 "model-health" 会被当成 :id 的值。
+func (h *ChannelMonitorHandler) ModelHealth(c *gin.Context) {
+	window := parseModelHealthWindow(c.Query("window"))
+	monitorIDs := h.modelHealthMonitorIDs(c)
+	if len(monitorIDs) == 0 {
+		// 空的 items 而不是 null：前端不用额外判空。
+		response.Success(c, gin.H{"window_seconds": int(window.Seconds()), "items": []channelMonitorModelHealthResponse{}})
+		return
+	}
+
+	statuses, err := h.monitorService.ModelProbeStatuses(c.Request.Context(), monitorIDs, window)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	// 渠道名和平台：列表接口已经拿过一次，ModelProbeStatuses 也会自己读一遍，
+	// 这里再读一遍是最便宜的（一次主键查询量级），换来响应自己带名字，
+	// 前端不用再跟渠道列表做 join。
+	names := h.monitorNamesByIDs(c.Request.Context(), monitorIDs)
+
+	items := make([]channelMonitorModelHealthResponse, 0, len(monitorIDs)*2)
+	for _, id := range monitorIDs {
+		meta := names[id]
+		for _, s := range statuses[id] {
+			item := channelMonitorModelHealthResponse{
+				MonitorID:      id,
+				MonitorName:    meta.name,
+				Platform:       meta.platform,
+				Model:          s.Model,
+				Status:         s.Status,
+				LatencyMs:      s.LatencyMs,
+				SuccessRate:    s.SuccessRate,
+				SampleCount:    s.SampleCount,
+				HasCustomProbe: s.HasCustomProbe,
+			}
+			if s.CheckedAt != nil {
+				formatted := s.CheckedAt.UTC().Format(time.RFC3339)
+				item.CheckedAt = &formatted
+			}
+			items = append(items, item)
+		}
+	}
+	response.Success(c, gin.H{"window_seconds": int(window.Seconds()), "items": items})
+}
+
+// monitorMeta 模型健康响应里附带的渠道摘要（名字 + 平台）。
+type monitorMeta struct {
+	name     string
+	platform string
+}
+
+// modelHealthMonitorIDs 解析模型健康接口要查哪些渠道：
+//   - 传了 ids 就用 ids（非法数字直接忽略，不让一个手误的 ID 打挂整页）
+//   - 没传就取当前全部渠道（上限 monitorHealthMaxMonitors 条）
+func (h *ChannelMonitorHandler) modelHealthMonitorIDs(c *gin.Context) []int64 {
+	if raw := strings.TrimSpace(c.Query("ids")); raw != "" {
+		out := make([]int64, 0, 8)
+		seen := make(map[int64]struct{}, 8)
+		for _, part := range strings.Split(raw, ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if err != nil || id <= 0 {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+		return out
+	}
+	// 没传 ids：把全部渠道拉出来。分页拉够为止，防止真有几千条时一次全查。
+	params := service.ChannelMonitorListParams{Page: 1, PageSize: monitorHealthMaxMonitors}
+	all, _, err := h.monitorService.List(c.Request.Context(), params)
+	if err != nil {
+		slog.Warn("channel_monitor: list monitors for model health failed", "error", err)
+		return nil
+	}
+	return monitorIDsFromServiceList(all)
+}
+
+// monitorHealthMaxMonitors 不带 ids 时最多覆盖多少个渠道。
+// 1000 条渠道 × 每条约 3 个模型 = 3000 行响应，前端一次画得动；
+// 再多就该让前端分页传 ids 了。
+const monitorHealthMaxMonitors = 1000
+
+// monitorIDsFromServiceList 抽出 ID 列表（保持列表顺序）。
+func monitorIDsFromServiceList(monitors []*service.ChannelMonitor) []int64 {
+	out := make([]int64, 0, len(monitors))
+	for _, m := range monitors {
+		if m != nil {
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
+// monitorNamesByIDs 取渠道名字与平台，读失败只记日志（响应里名字留空，不影响健康数据）。
+func (h *ChannelMonitorHandler) monitorNamesByIDs(ctx context.Context, ids []int64) map[int64]monitorMeta {
+	out := make(map[int64]monitorMeta, len(ids))
+	for _, id := range ids {
+		m, err := h.monitorService.Get(ctx, id)
+		if err != nil || m == nil {
+			continue
+		}
+		out[id] = monitorMeta{name: m.Name, platform: m.Platform}
+	}
+	return out
 }
 
 // History GET /api/v1/admin/channel-monitors/:id/history

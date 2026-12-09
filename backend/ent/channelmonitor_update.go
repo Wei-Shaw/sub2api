@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitor"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitordailyrollup"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitorhistory"
+	"github.com/Wei-Shaw/sub2api/ent/channelmonitormodelprobe"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitorrequesttemplate"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 )
@@ -62,6 +63,20 @@ func (_u *ChannelMonitorUpdate) SetProvider(v channelmonitor.Provider) *ChannelM
 func (_u *ChannelMonitorUpdate) SetNillableProvider(v *channelmonitor.Provider) *ChannelMonitorUpdate {
 	if v != nil {
 		_u.SetProvider(*v)
+	}
+	return _u
+}
+
+// SetPlatform sets the "platform" field.
+func (_u *ChannelMonitorUpdate) SetPlatform(v string) *ChannelMonitorUpdate {
+	_u.mutation.SetPlatform(v)
+	return _u
+}
+
+// SetNillablePlatform sets the "platform" field if the given value is not nil.
+func (_u *ChannelMonitorUpdate) SetNillablePlatform(v *string) *ChannelMonitorUpdate {
+	if v != nil {
+		_u.SetPlatform(*v)
 	}
 	return _u
 }
@@ -422,6 +437,21 @@ func (_u *ChannelMonitorUpdate) AddDailyRollups(v ...*ChannelMonitorDailyRollup)
 	return _u.AddDailyRollupIDs(ids...)
 }
 
+// AddModelProbeIDs adds the "model_probes" edge to the ChannelMonitorModelProbe entity by IDs.
+func (_u *ChannelMonitorUpdate) AddModelProbeIDs(ids ...int64) *ChannelMonitorUpdate {
+	_u.mutation.AddModelProbeIDs(ids...)
+	return _u
+}
+
+// AddModelProbes adds the "model_probes" edges to the ChannelMonitorModelProbe entity.
+func (_u *ChannelMonitorUpdate) AddModelProbes(v ...*ChannelMonitorModelProbe) *ChannelMonitorUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddModelProbeIDs(ids...)
+}
+
 // SetRequestTemplateID sets the "request_template" edge to the ChannelMonitorRequestTemplate entity by ID.
 func (_u *ChannelMonitorUpdate) SetRequestTemplateID(id int64) *ChannelMonitorUpdate {
 	_u.mutation.SetRequestTemplateID(id)
@@ -488,6 +518,27 @@ func (_u *ChannelMonitorUpdate) RemoveDailyRollups(v ...*ChannelMonitorDailyRoll
 	return _u.RemoveDailyRollupIDs(ids...)
 }
 
+// ClearModelProbes clears all "model_probes" edges to the ChannelMonitorModelProbe entity.
+func (_u *ChannelMonitorUpdate) ClearModelProbes() *ChannelMonitorUpdate {
+	_u.mutation.ClearModelProbes()
+	return _u
+}
+
+// RemoveModelProbeIDs removes the "model_probes" edge to ChannelMonitorModelProbe entities by IDs.
+func (_u *ChannelMonitorUpdate) RemoveModelProbeIDs(ids ...int64) *ChannelMonitorUpdate {
+	_u.mutation.RemoveModelProbeIDs(ids...)
+	return _u
+}
+
+// RemoveModelProbes removes "model_probes" edges to ChannelMonitorModelProbe entities.
+func (_u *ChannelMonitorUpdate) RemoveModelProbes(v ...*ChannelMonitorModelProbe) *ChannelMonitorUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveModelProbeIDs(ids...)
+}
+
 // ClearRequestTemplate clears the "request_template" edge to the ChannelMonitorRequestTemplate entity.
 func (_u *ChannelMonitorUpdate) ClearRequestTemplate() *ChannelMonitorUpdate {
 	_u.mutation.ClearRequestTemplate()
@@ -540,6 +591,11 @@ func (_u *ChannelMonitorUpdate) check() error {
 	if v, ok := _u.mutation.Provider(); ok {
 		if err := channelmonitor.ProviderValidator(v); err != nil {
 			return &ValidationError{Name: "provider", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitor.provider": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.Platform(); ok {
+		if err := channelmonitor.PlatformValidator(v); err != nil {
+			return &ValidationError{Name: "platform", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitor.platform": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.CheckMode(); ok {
@@ -610,6 +666,9 @@ func (_u *ChannelMonitorUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.Provider(); ok {
 		_spec.SetField(channelmonitor.FieldProvider, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Platform(); ok {
+		_spec.SetField(channelmonitor.FieldPlatform, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.CheckMode(); ok {
 		_spec.SetField(channelmonitor.FieldCheckMode, field.TypeString, value)
@@ -793,6 +852,51 @@ func (_u *ChannelMonitorUpdate) sqlSave(ctx context.Context) (_node int, err err
 		}
 		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
+	if _u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   channelmonitor.ModelProbesTable,
+			Columns: []string{channelmonitor.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(channelmonitormodelprobe.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedModelProbesIDs(); len(nodes) > 0 && !_u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   channelmonitor.ModelProbesTable,
+			Columns: []string{channelmonitor.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(channelmonitormodelprobe.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ModelProbesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   channelmonitor.ModelProbesTable,
+			Columns: []string{channelmonitor.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(channelmonitormodelprobe.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
 	if _u.mutation.RequestTemplateCleared() {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -872,6 +976,20 @@ func (_u *ChannelMonitorUpdateOne) SetProvider(v channelmonitor.Provider) *Chann
 func (_u *ChannelMonitorUpdateOne) SetNillableProvider(v *channelmonitor.Provider) *ChannelMonitorUpdateOne {
 	if v != nil {
 		_u.SetProvider(*v)
+	}
+	return _u
+}
+
+// SetPlatform sets the "platform" field.
+func (_u *ChannelMonitorUpdateOne) SetPlatform(v string) *ChannelMonitorUpdateOne {
+	_u.mutation.SetPlatform(v)
+	return _u
+}
+
+// SetNillablePlatform sets the "platform" field if the given value is not nil.
+func (_u *ChannelMonitorUpdateOne) SetNillablePlatform(v *string) *ChannelMonitorUpdateOne {
+	if v != nil {
+		_u.SetPlatform(*v)
 	}
 	return _u
 }
@@ -1232,6 +1350,21 @@ func (_u *ChannelMonitorUpdateOne) AddDailyRollups(v ...*ChannelMonitorDailyRoll
 	return _u.AddDailyRollupIDs(ids...)
 }
 
+// AddModelProbeIDs adds the "model_probes" edge to the ChannelMonitorModelProbe entity by IDs.
+func (_u *ChannelMonitorUpdateOne) AddModelProbeIDs(ids ...int64) *ChannelMonitorUpdateOne {
+	_u.mutation.AddModelProbeIDs(ids...)
+	return _u
+}
+
+// AddModelProbes adds the "model_probes" edges to the ChannelMonitorModelProbe entity.
+func (_u *ChannelMonitorUpdateOne) AddModelProbes(v ...*ChannelMonitorModelProbe) *ChannelMonitorUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddModelProbeIDs(ids...)
+}
+
 // SetRequestTemplateID sets the "request_template" edge to the ChannelMonitorRequestTemplate entity by ID.
 func (_u *ChannelMonitorUpdateOne) SetRequestTemplateID(id int64) *ChannelMonitorUpdateOne {
 	_u.mutation.SetRequestTemplateID(id)
@@ -1296,6 +1429,27 @@ func (_u *ChannelMonitorUpdateOne) RemoveDailyRollups(v ...*ChannelMonitorDailyR
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveDailyRollupIDs(ids...)
+}
+
+// ClearModelProbes clears all "model_probes" edges to the ChannelMonitorModelProbe entity.
+func (_u *ChannelMonitorUpdateOne) ClearModelProbes() *ChannelMonitorUpdateOne {
+	_u.mutation.ClearModelProbes()
+	return _u
+}
+
+// RemoveModelProbeIDs removes the "model_probes" edge to ChannelMonitorModelProbe entities by IDs.
+func (_u *ChannelMonitorUpdateOne) RemoveModelProbeIDs(ids ...int64) *ChannelMonitorUpdateOne {
+	_u.mutation.RemoveModelProbeIDs(ids...)
+	return _u
+}
+
+// RemoveModelProbes removes "model_probes" edges to ChannelMonitorModelProbe entities.
+func (_u *ChannelMonitorUpdateOne) RemoveModelProbes(v ...*ChannelMonitorModelProbe) *ChannelMonitorUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveModelProbeIDs(ids...)
 }
 
 // ClearRequestTemplate clears the "request_template" edge to the ChannelMonitorRequestTemplate entity.
@@ -1363,6 +1517,11 @@ func (_u *ChannelMonitorUpdateOne) check() error {
 	if v, ok := _u.mutation.Provider(); ok {
 		if err := channelmonitor.ProviderValidator(v); err != nil {
 			return &ValidationError{Name: "provider", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitor.provider": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.Platform(); ok {
+		if err := channelmonitor.PlatformValidator(v); err != nil {
+			return &ValidationError{Name: "platform", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitor.platform": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.CheckMode(); ok {
@@ -1450,6 +1609,9 @@ func (_u *ChannelMonitorUpdateOne) sqlSave(ctx context.Context) (_node *ChannelM
 	}
 	if value, ok := _u.mutation.Provider(); ok {
 		_spec.SetField(channelmonitor.FieldProvider, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Platform(); ok {
+		_spec.SetField(channelmonitor.FieldPlatform, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.CheckMode(); ok {
 		_spec.SetField(channelmonitor.FieldCheckMode, field.TypeString, value)
@@ -1626,6 +1788,51 @@ func (_u *ChannelMonitorUpdateOne) sqlSave(ctx context.Context) (_node *ChannelM
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(channelmonitordailyrollup.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   channelmonitor.ModelProbesTable,
+			Columns: []string{channelmonitor.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(channelmonitormodelprobe.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedModelProbesIDs(); len(nodes) > 0 && !_u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   channelmonitor.ModelProbesTable,
+			Columns: []string{channelmonitor.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(channelmonitormodelprobe.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ModelProbesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   channelmonitor.ModelProbesTable,
+			Columns: []string{channelmonitor.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(channelmonitormodelprobe.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {

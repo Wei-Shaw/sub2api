@@ -161,6 +161,59 @@ describe('PlazaModelPricingTable', () => {
     expect(text).toContain('0.8x')
   })
 
+  it('模型级生效倍率(分组逐模型)覆盖分组统一倍率:实付按行倍率,划线展示统一倍率', () => {
+    const wrapper = mountTable([tokenModel({ rate_multiplier: 0.1 })], 0.02)
+    const text = wrapper.text()
+    // 实付 = 3 × 0.1 / 15 × 0.1
+    expect(text).toContain('$0.30')
+    expect(text).toContain('$1.50')
+    const rateCell = wrapper.findAll('tbody tr td').at(-1)!
+    expect(rateCell.find('.line-through').text()).toBe('0.02x')
+    expect(rateCell.text()).toContain('0.1x')
+    expect(rateCell.find('[data-model-rate="override"]').attributes('title')).toBe(
+      'modelPlaza.table.modelRateHint'
+    )
+  })
+
+  it('后端未带模型级倍率时回落分组统一倍率,不比出专属徽章', () => {
+    const wrapper = mountTable([tokenModel()], 0.02)
+    // 3 × 0.02
+    expect(wrapper.text()).toContain('$0.06')
+    const rateCell = wrapper.findAll('tbody tr td').at(-1)!
+    expect(rateCell.text()).toBe('0.02x')
+    expect(rateCell.find('[data-model-rate]').exists()).toBe(false)
+    expect(rateCell.find('.line-through').exists()).toBe(false)
+  })
+
+  it('用户专属倍率优先于分组逐模型:行倍率取后端给的专属倍率', () => {
+    const wrapper = mountTable([tokenModel({ rate_multiplier: 0.05 })], 0.02, 0.05)
+    // 3 × 0.05
+    expect(wrapper.text()).toContain('$0.15')
+    const rateCell = wrapper.findAll('tbody tr td').at(-1)!
+    expect(rateCell.find('.line-through').text()).toBe('0.02x')
+    expect(rateCell.text()).toContain('0.05x')
+  })
+
+  it('分时时段行的行倍率 = 模型级倍率 × 时段倍率', () => {
+    const model = tokenModel({
+      name: 'deepseek-chat',
+      rate_multiplier: 0.1,
+      time_pricing: {
+        timezone: 'Asia/Shanghai',
+        periods: [{ start_time: '00:30', end_time: '08:30', multiplier: 0.5 }]
+      }
+    })
+    const wrapper = mountTable([model], 0.02)
+    const trs = wrapper.findAll('tbody tr')
+    expect(trs).toHaveLength(2)
+    // 标准行:3 × 0.1
+    expect(trs[0].findAll('td')[1].text()).toContain('$0.30')
+    expect(trs[0].findAll('td')[7].text()).toContain('0.1x')
+    // 时段行:3 × 0.1 × 0.5
+    expect(trs[1].findAll('td')[1].text()).toContain('$0.15')
+    expect(trs[1].findAll('td')[7].text()).toContain('0.05x')
+  })
+
   it('模型按官方输出价从高到低排序,无官方价的排最后', () => {
     const expensive = tokenModel({
       name: 'model-expensive',

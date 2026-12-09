@@ -67,6 +67,22 @@ func cloneGroupModelRouting(value map[string][]int64) map[string][]int64 {
 	return cloned
 }
 
+// cloneGroupModelRateMultipliers 复制「逐模型倍率」。
+//
+// 复制分组时倍率家族（RateMultiplier / PeakRateMultiplier / Image- / Video-）
+// 都要跟着走，逐模型倍率属于同一族：新分组丢了自己的模型折扣，
+// 管理员会以为"复制过来就是一样的"，直到对账才发现少收了钱。
+func cloneGroupModelRateMultipliers(value map[string]float64) map[string]float64 {
+	if value == nil {
+		return nil
+	}
+	cloned := make(map[string]float64, len(value))
+	for model, multiplier := range value {
+		cloned[model] = multiplier
+	}
+	return cloned
+}
+
 func cloneGroupVideoModelPrices(value map[string]map[string]float64) map[string]map[string]float64 {
 	if value == nil {
 		return nil
@@ -99,6 +115,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		Description:                     source.Description,
 		Platform:                        source.Platform,
 		RateMultiplier:                  source.RateMultiplier,
+		ModelRateMultipliers:            cloneGroupModelRateMultipliers(source.ModelRateMultipliers),
 		PeakRateEnabled:                 source.PeakRateEnabled,
 		PeakStart:                       source.PeakStart,
 		PeakEnd:                         source.PeakEnd,

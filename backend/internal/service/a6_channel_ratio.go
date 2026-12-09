@@ -32,9 +32,33 @@ const a6ChannelRatioCacheTTL = 10 * time.Minute
 // a6ChannelRatioTimeout 单次查询超时（公开接口，很快）。
 const a6ChannelRatioTimeout = 10 * time.Second
 
+// a6ChannelRatioBudget 一次「给整页使用记录补倍率」最多允许占用多久。
+//
+// 为什么必须有这个总预算（2026-12-01 主人要求）：
+// 这一列是**纯展示**用的，上游 A6 挂掉的时候，它绝不能让整页记录一起出不来。
+// 之前是「每个渠道串行、各等 10 秒」，一页 3 个渠道就 30 秒，正好撞上前端 30 秒
+// 的请求超时 —— 结果是浏览器先放弃、页面只剩一张空表，而数据库里的记录其实一条没少。
+// 现在整次补列共用 1.5 秒：超了就当作「上游没返回」，页面照常返回，这一列显示「—」。
+const a6ChannelRatioBudget = 1500 * time.Millisecond
+
+// a6ChannelRatioConcurrency 同时向 A6 发几个渠道查询。
+//
+// 单次实测约 0.5 秒；串行查 8 个渠道就是 4 秒，并发之后一批就能回来。
+// 上限压住是为了不把上游公开接口打成压力源。
+const a6ChannelRatioConcurrency = 6
+
+// a6ChannelRatioFailureTTL 上游没返回之后的冷却时间。
+//
+// 失败的渠道不进长缓存（10 分钟），但也**不能什么都不记**：否则上游一挂，
+// 每翻一页、每换一次筛选，都要把这份 1.5 秒的等待重新交一遍。冷却期内
+// 直接判「这次也没有」，页面立刻出。
+const a6ChannelRatioFailureTTL = 30 * time.Second
+
 type a6ChannelRatioCacheEntry struct {
 	ratios    map[string]float64 // model → realtime_ratio_usd
 	expiresAt time.Time
+	// err 非 nil 表示这条是「上游没返回」的冷却记录（ratios 为 nil）。
+	err error
 }
 
 // A6ChannelRatioService 查询 A6 渠道的实时倍率（realtime_ratio_usd）。
@@ -66,6 +90,9 @@ func NewA6ChannelRatioService(settings *ReconciliationA6SettingsService) *A6Chan
 //
 // 取不到的键不会出现在结果里（调用方按「没有就显示 —」处理）：
 // 上游超时、渠道已下架、模型对不上都属于正常情况，不该让整页使用记录失败。
+//
+// 整个调用有 a6ChannelRatioBudget 的总预算：上游挂掉时宁可这一列没值，
+// 也必须让调用方在 1.5 秒内拿到结果、把记录照常显示出去。
 func (s *A6ChannelRatioService) Resolve(ctx context.Context, keys []A6ChannelRatioKey) map[string]float64 {
 	out := make(map[string]float64, len(keys))
 	if s == nil || s.settings == nil || len(keys) == 0 {
@@ -83,18 +110,45 @@ func (s *A6ChannelRatioService) Resolve(ctx context.Context, keys []A6ChannelRat
 		}
 		byChannel[k.ChannelID] = append(byChannel[k.ChannelID], strings.TrimSpace(k.Model))
 	}
-
-	for channelID, models := range byChannel {
-		ratios, err := s.channelRatios(ctx, base, channelID)
-		if err != nil {
-			continue
-		}
-		for _, model := range models {
-			if v, ok := ratios[model]; ok {
-				out[a6ChannelRatioKeyString(channelID, model)] = v
-			}
-		}
+	if len(byChannel) == 0 {
+		return out
 	}
+
+	// 整次补列共用一个截止时间：上游再慢，这里最多占用 a6ChannelRatioBudget。
+	// 父 ctx 已经有更早的截止时间时，WithTimeout 会取更早的那个，不会把它拖长。
+	ctx, cancel := context.WithTimeout(ctx, a6ChannelRatioBudget)
+	defer cancel()
+
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	sem := make(chan struct{}, a6ChannelRatioConcurrency)
+	for channelID, models := range byChannel {
+		wg.Add(1)
+		go func(channelID int, models []string) {
+			defer wg.Done()
+			// 名额满了就先等；预算用完就干脆不查了，直接按「没返回」处理。
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			ratios, err := s.channelRatios(ctx, base, channelID)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, model := range models {
+				if v, ok := ratios[model]; ok {
+					out[a6ChannelRatioKeyString(channelID, model)] = v
+				}
+			}
+		}(channelID, models)
+	}
+	wg.Wait()
 	return out
 }
 
@@ -110,22 +164,28 @@ func a6ChannelRatioKeyString(channelID int, model string) string {
 }
 
 // channelRatios 取单个渠道的「模型 → 倍率」表，带缓存。
+//
+// 缓存里存两种记录：成功（10 分钟）和「上游没返回」（a6ChannelRatioFailureTTL）。
+// 失败也要记，是因为上游挂掉时最容易发生的就是「每翻一页都重新等一遍」——
+// 那会把一个只影响一列的问题，放大成整页用不了。
 func (s *A6ChannelRatioService) channelRatios(ctx context.Context, base string, channelID int) (map[string]float64, error) {
 	now := time.Now()
 	s.mu.Lock()
 	if e, ok := s.cache[channelID]; ok && now.Before(e.expiresAt) {
 		s.mu.Unlock()
-		return e.ratios, nil
+		return e.ratios, e.err
 	}
 	s.mu.Unlock()
 
 	ratios, err := s.fetchChannelRatios(ctx, base, channelID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
+		s.cache[channelID] = a6ChannelRatioCacheEntry{expiresAt: now.Add(a6ChannelRatioFailureTTL), err: err}
 		return nil, err
 	}
-	s.mu.Lock()
 	s.cache[channelID] = a6ChannelRatioCacheEntry{ratios: ratios, expiresAt: now.Add(a6ChannelRatioCacheTTL)}
-	s.mu.Unlock()
 	return ratios, nil
 }
 

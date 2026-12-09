@@ -106,6 +106,12 @@ func (_c *GroupCreate) SetNillableRateMultiplier(v *float64) *GroupCreate {
 	return _c
 }
 
+// SetModelRateMultipliers sets the "model_rate_multipliers" field.
+func (_c *GroupCreate) SetModelRateMultipliers(v map[string]float64) *GroupCreate {
+	_c.mutation.SetModelRateMultipliers(v)
+	return _c
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (_c *GroupCreate) SetPeakRateEnabled(v bool) *GroupCreate {
 	_c.mutation.SetPeakRateEnabled(v)
@@ -172,6 +178,20 @@ func (_c *GroupCreate) SetIsExclusive(v bool) *GroupCreate {
 func (_c *GroupCreate) SetNillableIsExclusive(v *bool) *GroupCreate {
 	if v != nil {
 		_c.SetIsExclusive(*v)
+	}
+	return _c
+}
+
+// SetIsSystemDefault sets the "is_system_default" field.
+func (_c *GroupCreate) SetIsSystemDefault(v bool) *GroupCreate {
+	_c.mutation.SetIsSystemDefault(v)
+	return _c
+}
+
+// SetNillableIsSystemDefault sets the "is_system_default" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableIsSystemDefault(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetIsSystemDefault(*v)
 	}
 	return _c
 }
@@ -1071,6 +1091,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultIsExclusive
 		_c.mutation.SetIsExclusive(v)
 	}
+	if _, ok := _c.mutation.IsSystemDefault(); !ok {
+		v := group.DefaultIsSystemDefault
+		_c.mutation.SetIsSystemDefault(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := group.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -1257,6 +1281,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.IsExclusive(); !ok {
 		return &ValidationError{Name: "is_exclusive", err: errors.New(`ent: missing required field "Group.is_exclusive"`)}
+	}
+	if _, ok := _c.mutation.IsSystemDefault(); !ok {
+		return &ValidationError{Name: "is_system_default", err: errors.New(`ent: missing required field "Group.is_system_default"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "Group.status"`)}
@@ -1469,6 +1496,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldRateMultiplier, field.TypeFloat64, value)
 		_node.RateMultiplier = value
 	}
+	if value, ok := _c.mutation.ModelRateMultipliers(); ok {
+		_spec.SetField(group.FieldModelRateMultipliers, field.TypeJSON, value)
+		_node.ModelRateMultipliers = value
+	}
 	if value, ok := _c.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)
 		_node.PeakRateEnabled = value
@@ -1488,6 +1519,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.IsExclusive(); ok {
 		_spec.SetField(group.FieldIsExclusive, field.TypeBool, value)
 		_node.IsExclusive = value
+	}
+	if value, ok := _c.mutation.IsSystemDefault(); ok {
+		_spec.SetField(group.FieldIsSystemDefault, field.TypeBool, value)
+		_node.IsSystemDefault = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(group.FieldStatus, field.TypeString, value)
@@ -1943,6 +1978,24 @@ func (u *GroupUpsert) AddRateMultiplier(v float64) *GroupUpsert {
 	return u
 }
 
+// SetModelRateMultipliers sets the "model_rate_multipliers" field.
+func (u *GroupUpsert) SetModelRateMultipliers(v map[string]float64) *GroupUpsert {
+	u.Set(group.FieldModelRateMultipliers, v)
+	return u
+}
+
+// UpdateModelRateMultipliers sets the "model_rate_multipliers" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateModelRateMultipliers() *GroupUpsert {
+	u.SetExcluded(group.FieldModelRateMultipliers)
+	return u
+}
+
+// ClearModelRateMultipliers clears the value of the "model_rate_multipliers" field.
+func (u *GroupUpsert) ClearModelRateMultipliers() *GroupUpsert {
+	u.SetNull(group.FieldModelRateMultipliers)
+	return u
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsert) SetPeakRateEnabled(v bool) *GroupUpsert {
 	u.Set(group.FieldPeakRateEnabled, v)
@@ -2006,6 +2059,18 @@ func (u *GroupUpsert) SetIsExclusive(v bool) *GroupUpsert {
 // UpdateIsExclusive sets the "is_exclusive" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateIsExclusive() *GroupUpsert {
 	u.SetExcluded(group.FieldIsExclusive)
+	return u
+}
+
+// SetIsSystemDefault sets the "is_system_default" field.
+func (u *GroupUpsert) SetIsSystemDefault(v bool) *GroupUpsert {
+	u.Set(group.FieldIsSystemDefault, v)
+	return u
+}
+
+// UpdateIsSystemDefault sets the "is_system_default" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateIsSystemDefault() *GroupUpsert {
+	u.SetExcluded(group.FieldIsSystemDefault)
 	return u
 }
 
@@ -3060,6 +3125,27 @@ func (u *GroupUpsertOne) UpdateRateMultiplier() *GroupUpsertOne {
 	})
 }
 
+// SetModelRateMultipliers sets the "model_rate_multipliers" field.
+func (u *GroupUpsertOne) SetModelRateMultipliers(v map[string]float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetModelRateMultipliers(v)
+	})
+}
+
+// UpdateModelRateMultipliers sets the "model_rate_multipliers" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateModelRateMultipliers() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateModelRateMultipliers()
+	})
+}
+
+// ClearModelRateMultipliers clears the value of the "model_rate_multipliers" field.
+func (u *GroupUpsertOne) ClearModelRateMultipliers() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearModelRateMultipliers()
+	})
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsertOne) SetPeakRateEnabled(v bool) *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
@@ -3134,6 +3220,20 @@ func (u *GroupUpsertOne) SetIsExclusive(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateIsExclusive() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateIsExclusive()
+	})
+}
+
+// SetIsSystemDefault sets the "is_system_default" field.
+func (u *GroupUpsertOne) SetIsSystemDefault(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetIsSystemDefault(v)
+	})
+}
+
+// UpdateIsSystemDefault sets the "is_system_default" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateIsSystemDefault() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateIsSystemDefault()
 	})
 }
 
@@ -4506,6 +4606,27 @@ func (u *GroupUpsertBulk) UpdateRateMultiplier() *GroupUpsertBulk {
 	})
 }
 
+// SetModelRateMultipliers sets the "model_rate_multipliers" field.
+func (u *GroupUpsertBulk) SetModelRateMultipliers(v map[string]float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetModelRateMultipliers(v)
+	})
+}
+
+// UpdateModelRateMultipliers sets the "model_rate_multipliers" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateModelRateMultipliers() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateModelRateMultipliers()
+	})
+}
+
+// ClearModelRateMultipliers clears the value of the "model_rate_multipliers" field.
+func (u *GroupUpsertBulk) ClearModelRateMultipliers() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearModelRateMultipliers()
+	})
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsertBulk) SetPeakRateEnabled(v bool) *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
@@ -4580,6 +4701,20 @@ func (u *GroupUpsertBulk) SetIsExclusive(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateIsExclusive() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateIsExclusive()
+	})
+}
+
+// SetIsSystemDefault sets the "is_system_default" field.
+func (u *GroupUpsertBulk) SetIsSystemDefault(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetIsSystemDefault(v)
+	})
+}
+
+// UpdateIsSystemDefault sets the "is_system_default" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateIsSystemDefault() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateIsSystemDefault()
 	})
 }
 

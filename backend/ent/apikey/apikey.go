@@ -27,6 +27,10 @@ const (
 	FieldKey = "key"
 	// FieldName holds the string denoting the name field in the database.
 	FieldName = "name"
+	// FieldSmartSwitch holds the string denoting the smart_switch field in the database.
+	FieldSmartSwitch = "smart_switch"
+	// FieldGroupStrategy holds the string denoting the group_strategy field in the database.
+	FieldGroupStrategy = "group_strategy"
 	// FieldGroupID holds the string denoting the group_id field in the database.
 	FieldGroupID = "group_id"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -101,6 +105,8 @@ var Columns = []string{
 	FieldUserID,
 	FieldKey,
 	FieldName,
+	FieldSmartSwitch,
+	FieldGroupStrategy,
 	FieldGroupID,
 	FieldStatus,
 	FieldLastUsedAt,
@@ -148,6 +154,12 @@ var (
 	KeyValidator func(string) error
 	// NameValidator is a validator for the "name" field. It is called by the builders before save.
 	NameValidator func(string) error
+	// DefaultSmartSwitch holds the default value on creation for the "smart_switch" field.
+	DefaultSmartSwitch bool
+	// DefaultGroupStrategy holds the default value on creation for the "group_strategy" field.
+	DefaultGroupStrategy string
+	// GroupStrategyValidator is a validator for the "group_strategy" field. It is called by the builders before save.
+	GroupStrategyValidator func(string) error
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
 	// StatusValidator is a validator for the "status" field. It is called by the builders before save.
@@ -206,6 +218,16 @@ func ByKey(opts ...sql.OrderTermOption) OrderOption {
 // ByName orders the results by the name field.
 func ByName(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldName, opts...).ToFunc()
+}
+
+// BySmartSwitch orders the results by the smart_switch field.
+func BySmartSwitch(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSmartSwitch, opts...).ToFunc()
+}
+
+// ByGroupStrategy orders the results by the group_strategy field.
+func ByGroupStrategy(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldGroupStrategy, opts...).ToFunc()
 }
 
 // ByGroupID orders the results by the group_id field.

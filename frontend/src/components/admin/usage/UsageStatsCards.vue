@@ -1,5 +1,5 @@
 <template>
-  <div class="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
+  <div class="grid grid-cols-2 gap-4" :class="statsGridClass">
     <div class="card p-4 flex items-center gap-3">
       <div class="rounded-lg bg-blue-100 p-2 dark:bg-blue-900/30 text-blue-600">
         <Icon name="document" size="md" />
@@ -166,6 +166,17 @@ const totalAccountCost = computed(() => {
   const stats = props.stats as (AdminUsageStatsResponse & { total_account_cost?: number }) | null
   return stats?.total_account_cost ?? null
 })
+/**
+ * 顶部统计卡那一行的栅格列数。
+ *
+ * 管理员是 6 张卡（比用户端多「总成本」「总盈利」两张），用户端只有 4 张。
+ * 2026-11-13 主人指出：用户端按 6 列排，4 张卡右边空出 1/3 没填满。
+ * 所以列数跟着卡片数量走：6 张按 3/6 列，4 张直接 4 列铺满一整行。
+ */
+const statsGridClass = computed(() =>
+  props.showCostProfit ? 'lg:grid-cols-3 xl:grid-cols-6' : 'lg:grid-cols-4',
+)
+
 const showAccountCost = computed(() => props.showAccountCost)
 const strikeStandardCost = computed(() => props.strikeStandardCost)
 const showCostProfit = computed(() => props.showCostProfit)

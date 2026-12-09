@@ -244,6 +244,8 @@ type CreateGroupInput struct {
 	MonthlyLimitUSD           *float64 // 月限额 (USD)
 	LongContextPricingEnabled bool
 	ModelPricing              []ChannelModelPricing
+	// 逐模型倍率：{模型名: 倍率}，命中即覆盖 RateMultiplier（2026-11-13 主人要求）
+	ModelRateMultipliers map[string]float64
 	// 图片生成计费配置（仅 antigravity 平台使用）
 	AllowImageGeneration         bool
 	AllowBatchImageGeneration    bool
@@ -325,6 +327,8 @@ type UpdateGroupInput struct {
 	MonthlyLimitUSD           *float64 // 月限额 (USD)
 	LongContextPricingEnabled *bool
 	ModelPricing              *[]ChannelModelPricing
+	// 逐模型倍率：nil 表示不修改；空 map 表示清空（全部回到统一倍率）
+	ModelRateMultipliers *map[string]float64
 	// 图片生成计费配置（仅 antigravity 平台使用）
 	AllowImageGeneration         *bool
 	AllowBatchImageGeneration    *bool

@@ -461,6 +461,130 @@ describe('admin UsageView distribution metric toggles', () => {
   })
 })
 
+describe('admin UsageView account type filter', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
+    getStats.mockReset().mockResolvedValue({
+      total_requests: 0, total_input_tokens: 0, total_output_tokens: 0,
+      total_cache_tokens: 0, total_tokens: 0, total_cost: 0, total_actual_cost: 0, average_duration_ms: 0,
+    })
+    getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
+    getModelStats.mockReset().mockResolvedValue({ models: [] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('sends account_type to the detail list but keeps the stats request identical', async () => {
+    const wrapper = mount(UsageView, {
+      global: { stubs: {
+        AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+        UsageTable: UsageTableStub, UsageExportProgress: true, UsageCleanupDialog: true,
+        UserBalanceHistoryModal: true, Pagination: true, Select: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+        ModelDistributionChart: true, GroupDistributionChart: true,
+        EndpointDistributionChart: true, UserTokenRanking: true,
+      } },
+    })
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    expect(vm.filters.account_type).toBeNull()
+    const statsArgsWithoutFilter = JSON.stringify(getStats.mock.calls.at(-1)?.[0])
+
+    list.mockClear()
+    getStats.mockClear()
+
+    // 选「真实用户」：明细列表按新筛选重取，统计请求一个参数都不能变。
+    vm.filters.account_type = 'real'
+    vm.applyFilters()
+    await flushPromises()
+
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ account_type: 'real' }),
+      expect.anything(),
+    )
+    const statsArgsWithFilter = getStats.mock.calls.at(-1)?.[0]
+    expect(statsArgsWithFilter).not.toHaveProperty('account_type')
+    expect(JSON.stringify(statsArgsWithFilter)).toBe(statsArgsWithoutFilter)
+
+    // 选「管理员账户」：同样只影响明细列表，合计不动。
+    list.mockClear()
+    getStats.mockClear()
+    vm.filters.account_type = 'admin'
+    vm.applyFilters()
+    await flushPromises()
+
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ account_type: 'admin' }),
+      expect.anything(),
+    )
+    expect(JSON.stringify(getStats.mock.calls.at(-1)?.[0])).toBe(statsArgsWithoutFilter)
+  })
+
+  it('clears the account type filter on reset', async () => {
+    const wrapper = mount(UsageView, {
+      global: { stubs: {
+        AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+        UsageTable: UsageTableStub, UsageExportProgress: true, UsageCleanupDialog: true,
+        UserBalanceHistoryModal: true, Pagination: true, Select: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+        ModelDistributionChart: true, GroupDistributionChart: true,
+        EndpointDistributionChart: true, UserTokenRanking: true,
+      } },
+    })
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.filters.account_type = 'detection'
+    vm.resetFilters()
+    await flushPromises()
+
+    expect(vm.filters.account_type).toBeNull()
+  })
+})
+
+describe('admin UsageView sales multiplier column', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
+    getStats.mockReset().mockResolvedValue({
+      total_requests: 0, total_input_tokens: 0, total_output_tokens: 0,
+      total_cache_tokens: 0, total_tokens: 0, total_cost: 0, total_actual_cost: 0, average_duration_ms: 0,
+    })
+    getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
+    getModelStats.mockReset().mockResolvedValue({ models: [] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('puts the sales multiplier column immediately left of the upstream multiplier column', async () => {
+    const wrapper = mount(UsageView, {
+      global: { stubs: {
+        AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+        UsageTable: UsageTableStub, UsageExportProgress: true, UsageCleanupDialog: true,
+        UserBalanceHistoryModal: true, Pagination: true, Select: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+        ModelDistributionChart: true, GroupDistributionChart: true,
+        EndpointDistributionChart: true, UserTokenRanking: true,
+      } },
+    })
+    await wrapper.vm.$nextTick()
+
+    const columns = wrapper.findComponent(UsageTableStub).props('columns') as Array<{ key: string }>
+    const keys = columns.map((column) => column.key)
+    const salesIndex = keys.indexOf('rate_multiplier')
+    expect(salesIndex).toBeGreaterThanOrEqual(0)
+    expect(keys[salesIndex + 1]).toBe('upstream_channel_multiplier')
+  })
+})
+
 describe('admin UsageView request ID column visibility', () => {
   beforeEach(() => {
     vi.useFakeTimers()

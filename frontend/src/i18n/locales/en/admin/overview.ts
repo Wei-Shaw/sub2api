@@ -902,6 +902,42 @@ export default {
       rateAndAccounts: '{rate}x rate · {count} accounts',
       accountsCount: '{count} accounts',
       rateLabel: 'rate',
+      // System-managed "all groups" umbrella (owner request, 2026-11-13): the
+      // built-in default group that cannot be deleted.
+      systemDefaultBadge: 'System',
+      // Umbrella member list: every group, whether it participates, and inline rate editing
+      umbrella: {
+        title: 'Member channels (what "All groups" contains)',
+        description: 'These are exactly the channels "All groups" uses. Each rate can be edited right here — remember to save.',
+        summary: '{count} channels participate.',
+        excludedHint: '(another {subscription} subscription-billed and {exclusive} exclusive channels are not included)',
+        save: 'Save rate changes',
+        loading: 'Loading groups…',
+        nameColumn: 'Group (channel)',
+        platformColumn: 'Platform',
+        rateColumn: 'Rate',
+        loadFailed: 'Failed to load groups',
+        saveFailed: 'Failed to save rates',
+        noChanges: 'Nothing changed',
+        saved: 'Updated rates for {count} groups',
+      },
+      // Read-only routing preview for the umbrella group: shows which member
+      // groups a model would be tried against, before it is wired to the gateway.
+      memberRouting: {
+        title: 'Routing preview',
+        description: 'Type a model name to see which member groups "All groups" would try, in order, and at which rate. Read-only: it never affects live requests. (Live routing also skips groups whose channel explicitly restricts the model, so it may try fewer groups than listed.)',
+        modelPlaceholder: 'Model name, e.g. claude-fable-5-2',
+        strategyLowest: 'Lowest rate first',
+        strategyHighest: 'Highest rate first',
+        preview: 'Preview',
+        summary: '{count} member groups, {matched} of them support this model (listed in attempt order)',
+        noCandidates: 'No member group supports this model — once routing is live such a request would fail outright, so add a model allowlist entry or channel pricing first.',
+        perModel: 'Per-model',
+        unified: 'Unified',
+        failed: 'Routing preview failed',
+      },
+      systemDefaultHint: 'System-managed "All groups": it automatically covers every balance-billed public group, so one API key can reach every model.',
+      systemDefaultUndeletable: 'The system default group cannot be deleted — it must survive even when every other group is gone.',
       accountFilters: {
         title: 'Account Filter Controls',
         oauthOnly: 'Only allow OAuth accounts',
@@ -1106,6 +1142,28 @@ export default {
         longContext: 'Enable long-context tier pricing',
         longContextHint: 'When checked, channel intervals or official preset tiers apply. Otherwise the first tier is used unless the account explicitly enables long-context billing.',
         add: 'Add model price'
+      },
+      modelRateMultipliers: {
+        title: 'Per-model rate multipliers',
+        description: 'Configured models use the multiplier below; every other model keeps the unified multiplier above. An exact model-name match overrides the group multiplier.',
+        unifiedHint: 'Current unified group multiplier: {multiplier}',
+        add: 'Add model multiplier',
+        detect: 'Detect supported models',
+        detecting: 'Detecting…',
+        modelColumn: 'Model',
+        multiplierColumn: 'Multiplier',
+        modelPlaceholder: 'e.g. gpt-4o',
+        multiplierPlaceholder: 'empty = unified group multiplier',
+        empty: 'No per-model multiplier yet. Add one, or use "Detect supported models" in the edit dialog.',
+        remove: 'Remove this row',
+        detectNoChannels: 'No channel includes this group yet, so no model can be detected. Assign this group to a channel first.',
+        detectNoModels: 'Found {count} channel(s) bound to this group, but none of them configures model pricing, so no model was detected.',
+        detectAdded: 'Detected {count} model(s); {added} row(s) added. Existing rows and their multipliers were left untouched.',
+        detectNoNew: 'Detected {count} model(s); all of them are already listed, so nothing was added.',
+        detectHintRestricted: '{count} of those channels restrict models, so only models with configured pricing were detected.',
+        detectHintPriced: 'Only models with configured pricing were detected (channels without model restriction may also serve models from the built-in catalog).',
+        detectFailed: 'Detecting models failed. Please try again later.',
+        negativeError: 'The multiplier for model "{model}" cannot be negative.'
       },
       voicePricing: {
         title: 'Grok Voice Pricing',

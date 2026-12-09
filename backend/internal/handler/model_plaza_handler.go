@@ -2,6 +2,7 @@ package handler
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -62,16 +63,66 @@ type modelPlazaTimePricing struct {
 	Periods      []modelPlazaTimePricingPeriod `json:"periods"`
 }
 
+// modelPlazaSupportingGroup 「支持该模型的分组」清单里的一项（白名单字段）。
+//
+// 只给名字、倍率和是不是月卡：卡片上那一行胶囊要回答的是「用哪个分组能跑、大概什么价」，
+// 分组的描述、上限、逐模型倍率这些细节在「我的分组」页里看，这里不摊开。
+type modelPlazaSupportingGroup struct {
+	// ID 分组 id（前端去重 / 列表 key 用）。
+	ID int64 `json:"id"`
+	// Name 分组名，例如「月卡-引流-$10」。
+	Name string `json:"name"`
+	// RateMultiplier 分组统一倍率（已按升序排好，前端照顺序画即可）。
+	RateMultiplier float64 `json:"rate_multiplier"`
+	// Subscription 是不是订阅型（月卡）：要先买卡再换 Key，前端据此标一下。
+	Subscription bool `json:"subscription"`
+}
+
 // modelPlazaModel 广场模型条目：实收口径展示定价（白名单形态）+ 官方参考价。
 type modelPlazaModel struct {
-	Name            string                     `json:"name"`
-	Platform        string                     `json:"platform"`
-	Pricing         *userSupportedModelPricing `json:"pricing"`
+	Name     string                     `json:"name"`
+	Platform string                     `json:"platform"`
+	Pricing  *userSupportedModelPricing `json:"pricing"`
+	// RateMultiplier 该模型对当前访问者的生效倍率（用户专属 > 分组逐模型 > 分组统一），
+	// 与记账链路同源；前端按行展示并据此算实付，不再一律使用分组统一倍率。
+	RateMultiplier  float64                    `json:"rate_multiplier"`
 	OfficialPricing *modelPlazaOfficialPricing `json:"official_pricing"`
 	// LongContextBasis 多档时的计价基准："whole_request"（整单按档）| "marginal"（仅超出部分）。
 	LongContextBasis string `json:"long_context_basis,omitempty"`
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
+	// ChannelHealth 渠道健康条（价格上方那一行）。开关 model_plaza_channel_health_enabled
+	// 关着时整个字段不出现，前端「有就画、没有就不画」即可。
+	ChannelHealth *modelPlazaChannelHealth `json:"channel_health,omitempty"`
+	// SupportingGroups 支持该模型的分组（挂渠道的 + 没挂渠道但绑了同平台账号的月卡各档
+	// + 「全部分组」），按倍率升序。一个都算不出来时**整个字段省略**（omitempty），
+	// 前端「有就画、没有就不画」，不用去判 null 和空数组两种情形。
+	SupportingGroups []modelPlazaSupportingGroup `json:"supporting_groups,omitempty"`
+}
+
+// modelPlazaChannelHealth 广场模型上的渠道健康（白名单字段，只给用户看这几项）。
+//
+// 为什么 SuccessRate / SampleCount / CheckedAt 用指针：查不到监控时要输出 null
+// （前端显示灰色「—」），不能输出 0 —— 0 会被读成「成功率 0，全坏」。
+// Upstream 只给主机名（例如 api.anthropic.com），不带路径、不带 query、不碰 key。
+type modelPlazaChannelHealth struct {
+	// State 健康档位：healthy（绿）| warning（黄）| critical（红）| unknown（灰）。
+	State string `json:"state"`
+	// SuccessRate 近 7 天成功率，0~100，一位小数；没样本为 null。
+	SuccessRate *float64 `json:"success_rate"`
+	// SampleCount 近 7 天探测次数；没样本为 0。
+	SampleCount int `json:"sample_count"`
+	// CheckedAt 最近一次探测时间（RFC3339）；没样本为 null。
+	CheckedAt *string `json:"checked_at"`
+	// ChannelName 这条数据来自哪条渠道监控。
+	ChannelName string `json:"channel_name"`
+	// Upstream 上游站点域名；拿不到为空串。
+	Upstream string `json:"upstream"`
+	// Probes 最近若干次真实探测的状态序列，最旧 → 最新（前端左旧右新）。
+	// 取值原样透出 channel_monitor_histories.status：operational | degraded | failed | error。
+	// **不加 omitempty**：一条历史都没有时必须是空数组 []，不能是 null、更不能整个字段消失 ——
+	// 前端只写一句 probes.length 就能决定画不画脉冲条，不用再判 null。
+	Probes []string `json:"probes"`
 }
 
 // modelPlazaGroup 广场分组条目（白名单字段）。
@@ -187,16 +238,26 @@ func filterPlazaVisibleGroups(
 
 // toModelPlazaGroupDTO 将 service 层广场分组映射为白名单 DTO,并合并用户专属倍率。
 func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) modelPlazaGroup {
+	// 用户专属倍率优先于分组「逐模型倍率/统一倍率」（与记账 chain 一致）；没有专属时
+	// 直接用 service 层按 EffectiveRateMultiplier 算好的行倍率。
+	userRate, hasUserRate := userRates[g.ID]
 	models := make([]modelPlazaModel, 0, len(g.Models))
 	for i := range g.Models {
 		m := &g.Models[i]
+		rate := m.RateMultiplier
+		if hasUserRate {
+			rate = userRate
+		}
 		models = append(models, modelPlazaModel{
 			Name:             m.Name,
 			Platform:         m.Platform,
 			Pricing:          toUserPricing(m.Pricing),
+			RateMultiplier:   rate,
 			OfficialPricing:  toModelPlazaOfficialPricing(m.OfficialPricing),
 			LongContextBasis: string(m.LongContextBasis),
 			TimePricing:      toModelPlazaTimePricing(m.TimePricing),
+			ChannelHealth:    toModelPlazaChannelHealth(m.ChannelHealth),
+			SupportingGroups: toModelPlazaSupportingGroups(m.SupportingGroups),
 		})
 	}
 	dto := modelPlazaGroup{
@@ -218,10 +279,59 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
 	}
-	if rate, ok := userRates[g.ID]; ok {
+	if hasUserRate {
+		rate := userRate
 		dto.UserRateMultiplier = &rate
 	}
 	return dto
+}
+
+// toModelPlazaSupportingGroups 转换「支持该模型的分组」清单。
+//
+// 空清单返回 nil：DTO 上带 omitempty，nil（和空切片一样）会让整个字段不出现 ——
+// 前端只写一句 if (model.supporting_groups) 就够了，不用同时判 null 和空数组。
+func toModelPlazaSupportingGroups(refs []service.PlazaSupportingGroupRef) []modelPlazaSupportingGroup {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]modelPlazaSupportingGroup, 0, len(refs))
+	for _, ref := range refs {
+		out = append(out, modelPlazaSupportingGroup{
+			ID:             ref.ID,
+			Name:           ref.Name,
+			RateMultiplier: ref.RateMultiplier,
+			Subscription:   ref.Subscription,
+		})
+	}
+	return out
+}
+
+// toModelPlazaChannelHealth 转换渠道健康；nil 透传（JSON 里整个字段省略）。
+//
+// 时间统一转成 UTC 的 RFC3339 字符串，前端自己按浏览器时区显示；
+// 不在后端拼成本地时间字符串，省得服务器时区和用户时区不一样时对不上。
+func toModelPlazaChannelHealth(h *service.PlazaChannelHealth) *modelPlazaChannelHealth {
+	if h == nil {
+		return nil
+	}
+	out := &modelPlazaChannelHealth{
+		State:       h.State,
+		SuccessRate: h.SuccessRate,
+		SampleCount: h.SampleCount,
+		ChannelName: h.ChannelName,
+		Upstream:    h.Upstream,
+	}
+	// service 层保证 Probes 永不为 nil（没历史就是空切片）。这里仍然兜一道底：
+	// DTO 是直接序列化出去的，万一日后被别人从别的路径构造出 nil，输出就会变成 null。
+	out.Probes = h.Probes
+	if out.Probes == nil {
+		out.Probes = []string{}
+	}
+	if h.CheckedAt != nil {
+		checkedAt := h.CheckedAt.UTC().Format(time.RFC3339)
+		out.CheckedAt = &checkedAt
+	}
+	return out
 }
 
 // toModelPlazaTimePricing 转换分时倍率；nil 透传（JSON 省略）。

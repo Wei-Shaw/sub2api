@@ -53,6 +53,10 @@ func NewUsageHandler(
 // 每页只对「不同渠道」各查一次（服务内部还有 10 分钟缓存），
 // 取不到的记录保持 nil —— 页面按「—」显示，不能拿 0 顶替
 // （0 的含义是「零倍率渠道」，与「还不知道」正好相反）。
+//
+// 这里**只补一列展示数据，不允许影响整页能不能返回**（2026-12-01 主人要求）：
+// A6 挂掉的时候，上游出问题之前的记录必须一条不少地照常显示，之后的记录也不改数据，
+// 只是这一列取不到。总耗时由 service 层的总预算兜住（1.5 秒），本函数不返回错误。
 func (h *UsageHandler) enrichChannelMultipliers(ctx context.Context, rows []dto.AdminUsageLog) {
 	if h.channelRatios == nil || len(rows) == 0 {
 		return
@@ -243,6 +247,21 @@ func (h *UsageHandler) List(c *gin.Context) {
 		endTime = &t
 	}
 
+	// 「账号类型」筛选（真实用户 / 检测账号 / 管理员账户）：只作用于这份明细列表。
+	//
+	// 统计接口（/admin/usage/stats）**刻意不读这个参数**：管理员账户与检测账号本来就
+	// 不计入账单，选哪一档都必须是同一个合计（2026-11-19 主人要求）。
+	// 识别依据见 usagestats.AccountType / repository.appendUsageLogAccountTypeCondition。
+	accountType := usagestats.AccountTypeAll
+	if raw := strings.TrimSpace(c.Query("account_type")); raw != "" {
+		normalized, ok := usagestats.NormalizeAccountType(raw)
+		if !ok {
+			response.BadRequest(c, "Invalid account_type value, use real, detection or admin")
+			return
+		}
+		accountType = normalized
+	}
+
 	params := pagination.PaginationParams{
 		Page:      page,
 		PageSize:  pageSize,
@@ -251,6 +270,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	}
 	filters := usagestats.UsageLogFilters{
 		UserID:                userID,
+		AccountType:           accountType,
 		APIKeyID:              apiKeyID,
 		AccountID:             accountID,
 		GroupID:               groupID,
@@ -279,7 +299,8 @@ func (h *UsageHandler) List(c *gin.Context) {
 	for i := range records {
 		out = append(out, *dto.UsageLogFromServiceAdmin(&records[i]))
 	}
-	// 「渠道倍率」列：值不在本地，是拿 upstream_channel_id 去 A6 公开接口现查的。
+	// 「上游倍率」列（原名「渠道倍率」，2026-11-13 改名）：
+	// 值不在本地，是拿 upstream_channel_id 去 A6 公开接口现查的。
 	h.enrichChannelMultipliers(c.Request.Context(), out)
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -424,22 +445,27 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	}
 
 	// Build filters and call GetStatsWithFilters
+	//
+	// ExcludeNonBillingAccounts 恒定打开：管理员账户与检测账号的用量不计入账单
+	// （2026-11-19 主人要求）。列表的 account_type 筛选**不能**影响这里 ——
+	// 选「真实用户」和不加筛选必须是同一个合计。
 	filters := usagestats.UsageLogFilters{
-		UserID:                userID,
-		APIKeyID:              apiKeyID,
-		AccountID:             accountID,
-		GroupID:               groupID,
-		Model:                 model,
-		ModelFilterSource:     usagestats.ModelSourceRequested,
-		RequestType:           requestType,
-		Stream:                stream,
-		NativeCompactionV2:    nativeCompactionV2,
-		BillingType:           billingType,
-		BillingMode:           billingMode,
-		UpstreamModelMismatch: upstreamModelMismatch,
-		UpstreamReconciled:    upstreamReconciled,
-		StartTime:             &startTime,
-		EndTime:               &endTime,
+		ExcludeNonBillingAccounts: true,
+		UserID:                    userID,
+		APIKeyID:                  apiKeyID,
+		AccountID:                 accountID,
+		GroupID:                   groupID,
+		Model:                     model,
+		ModelFilterSource:         usagestats.ModelSourceRequested,
+		RequestType:               requestType,
+		Stream:                    stream,
+		NativeCompactionV2:        nativeCompactionV2,
+		BillingType:               billingType,
+		BillingMode:               billingMode,
+		UpstreamModelMismatch:     upstreamModelMismatch,
+		UpstreamReconciled:        upstreamReconciled,
+		StartTime:                 &startTime,
+		EndTime:                   &endTime,
 	}
 
 	var stats *usagestats.UsageStats

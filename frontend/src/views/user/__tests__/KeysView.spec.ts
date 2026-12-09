@@ -547,11 +547,14 @@ describe('user KeysView column settings', () => {
     )
   })
 
-  describe('create provider selection', () => {
+  // 2026-11-13 主人要求（客户原文第 3 条）：建密钥不再先选「厂商」，直接选分组。
+  // 这一组用例替代原来的「create provider selection」：口径从"按厂商过滤成四份"
+  // 变成"一个下拉里列出全部可选分组"。**不是删断言，是换成新口径的断言**。
+  describe('direct group selection (no vendor step)', () => {
     const platforms = ['anthropic', 'openai', 'kimi', 'zhipu', 'deepseek', 'minimax', 'gemini', 'grok', 'antigravity', 'composite', 'opencode_go']
     const availableGroups = platforms.map((platform, index) => ({
       id: index + 1,
-      // Deliberately ambiguous names: classification must follow the platform.
+      // 故意起同名：以前"分类必须看平台"，现在不再分类，名字相同也不影响直选
       name: `Shared group ${index + 1}`,
       platform,
       rate_multiplier: 1,
@@ -559,7 +562,6 @@ describe('user KeysView column settings', () => {
     }))
     const groupSelect = (wrapper: VueWrapper) => wrapper.findComponent('[data-tour="key-form-group"]')
     const optionIds = (wrapper: VueWrapper) => groupSelect(wrapper).props('options').map((option: { value: number }) => option.value)
-    const chooseProvider = (wrapper: VueWrapper, value: string) => wrapper.get(`input[name="key-provider"][value="${value}"]`).setValue()
     const openCreate = async () => {
       const wrapper = await mountView()
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
@@ -570,25 +572,21 @@ describe('user KeysView column settings', () => {
       getAvailableGroups.mockResolvedValue(availableGroups)
     })
 
-    it('classifies all configured platforms and retains the complete table filter', async () => {
+    it('lists every available group in one dropdown and renders no provider radios', async () => {
       const wrapper = await openCreate()
-      expect(wrapper.findAll('input[name="key-provider"]')).toHaveLength(4)
-      expect(optionIds(wrapper)).toEqual([1])
-      await chooseProvider(wrapper, 'openai')
-      expect(optionIds(wrapper)).toEqual([2])
-      await chooseProvider(wrapper, 'domestic')
-      expect(optionIds(wrapper)).toEqual([3, 4, 5, 6])
-      await chooseProvider(wrapper, 'other')
-      expect(optionIds(wrapper)).toEqual([7, 8, 9, 10, 11])
+
+      expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(false)
+      expect(wrapper.findAll('input[name="key-provider"]')).toHaveLength(0)
+      // 11 个分组一次列全（旧口径会被切成 1 / 1 / 4 / 5 四份）
+      expect(optionIds(wrapper)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+      // 表格上的分组过滤器不受影响，仍然是 13 个选项（防回归：别把别处的 Select 也改了）
       expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(13)
     })
 
-    it('clears the previous group on provider change and submits only the newly selected group', async () => {
+    it('still requires a group and submits the directly selected one', async () => {
       const wrapper = await openCreate()
       await wrapper.get('[data-tour="key-form-name"]').setValue('My key')
-      await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
-      await chooseProvider(wrapper, 'domestic')
-      expect(groupSelect(wrapper).props('modelValue')).toBeNull()
+
       await wrapper.get('#key-form').trigger('submit')
       expect(keysAPI.create).not.toHaveBeenCalled()
       expect(showError).toHaveBeenCalledWith('keys.groupRequired')
@@ -601,44 +599,143 @@ describe('user KeysView column settings', () => {
       expect(vi.mocked(keysAPI.create).mock.calls[0].slice(0, 2)).toEqual(['My key', 5])
     })
 
-    it('defaults to a provider with available groups and disables empty categories', async () => {
-      getAvailableGroups.mockResolvedValue([availableGroups[5]])
-      const wrapper = await openCreate()
-      expect(wrapper.get<HTMLInputElement>('input[value="domestic"]').element.checked).toBe(true)
-      expect(wrapper.get<HTMLInputElement>('input[value="anthropic"]').element.disabled).toBe(true)
-      expect(optionIds(wrapper)).toEqual([6])
-    })
-
-    it('shows the empty state when no groups are available', async () => {
+    it('shows an empty dropdown when the user has no available groups', async () => {
       getAvailableGroups.mockResolvedValue([])
       const wrapper = await openCreate()
-      expect(wrapper.get('[data-tour="key-form-provider"]').text()).toContain('common.noGroupsAvailable')
       expect(optionIds(wrapper)).toEqual([])
-      expect(wrapper.findAll<HTMLInputElement>('input[name="key-provider"]').every((input) => input.element.disabled)).toBe(true)
     })
 
-    it('selects an available provider when groups arrive after opening', async () => {
+    it('fills the dropdown when groups arrive after opening, resets on reopen, and keeps edit options complete', async () => {
       let resolveGroups!: (value: typeof availableGroups) => void
       getAvailableGroups.mockReturnValue(new Promise((resolve) => { resolveGroups = resolve }))
       const wrapper = await openCreate()
-      resolveGroups([availableGroups[1]])
+      resolveGroups(availableGroups)
       await flushPromises()
-      expect(wrapper.get<HTMLInputElement>('input[value="openai"]').element.checked).toBe(true)
-      expect(optionIds(wrapper)).toEqual([2])
-    })
+      expect(optionIds(wrapper)).toHaveLength(11)
 
-    it('resets provider and group when reopening create, and preserves edit options', async () => {
-      const wrapper = await openCreate()
-      await chooseProvider(wrapper, 'domestic')
       await groupSelect(wrapper).vm.$emit('update:modelValue', 5)
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
-      expect(optionIds(wrapper)).toEqual([1])
+      // 重新打开：上一次选的分组不该留着（否则会误提交）
       expect(groupSelect(wrapper).props('modelValue')).toBeNull()
+      expect(optionIds(wrapper)).toHaveLength(11)
+
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await getButtonByText(wrapper, 'common.edit').trigger('click')
       expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(false)
       expect(optionIds(wrapper)).toHaveLength(11)
+    })
+  })
+
+  // 智能切换 + 分组策略（2026-11-13 主人要求）：
+  //   「打开智能切换之后可以显示分组策略……关闭智能切换之后就不会显示分组策略，
+  //     自然也就没有这个选倍率的」
+  // 只有绑「全部分组」才显示这一组选项。
+  describe('smart switch and group strategy (all-groups only)', () => {
+    const umbrellaGroup = {
+      id: 90,
+      name: '全部分组',
+      platform: 'composite',
+      rate_multiplier: 1,
+      subscription_type: 'standard',
+      is_system_default: true
+    }
+    const ordinaryGroup = {
+      id: 91,
+      name: 'Claude-1.5折',
+      platform: 'anthropic',
+      rate_multiplier: 0.15,
+      subscription_type: 'standard'
+    }
+    const groupSelect = (wrapper: VueWrapper) => wrapper.findComponent('[data-tour="key-form-group"]')
+    const openCreate = async () => {
+      const wrapper = await mountView()
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    beforeEach(() => {
+      getAvailableGroups.mockResolvedValue([umbrellaGroup, ordinaryGroup])
+    })
+
+    it('shows the options only after selecting the system default group', async () => {
+      const wrapper = await openCreate()
+
+      expect(wrapper.find('[data-testid="key-routing-options"]').exists()).toBe(false)
+
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 91)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="key-routing-options"]').exists()).toBe(false)
+
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 90)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="key-routing-options"]').exists()).toBe(true)
+      // 默认：智能切换开 → 策略显示出来，且默认低倍率优先
+      expect(wrapper.get('[data-testid="key-smart-switch"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('[data-testid="key-group-strategy"]').exists()).toBe(true)
+    })
+
+    it('hides the strategy selector when smart switching is turned off', async () => {
+      const wrapper = await openCreate()
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 90)
+      await flushPromises()
+
+      await wrapper.get('[data-testid="key-smart-switch"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="key-smart-switch"]').attributes('aria-checked')).toBe('false')
+      expect(wrapper.find('[data-testid="key-group-strategy"]').exists()).toBe(false)
+    })
+
+    it('submits strategy only while smart switching is on', async () => {
+      const wrapper = await openCreate()
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Umbrella key')
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 90)
+      await flushPromises()
+
+      vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), group_id: 90 })
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      const firstCall = vi.mocked(keysAPI.create).mock.calls[0]
+      expect(firstCall[1]).toBe(90)
+      expect(firstCall[8]).toEqual({ smart_switch: true, group_strategy: 'lowest_rate' })
+
+      // 关掉智能切换后再提交：只带 smart_switch=false，不带策略值。
+      // 注意：创建成功会关弹窗并重置表单，所以要重新打开、重新选分组。
+      vi.mocked(keysAPI.create).mockClear()
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Umbrella key 2')
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 90)
+      await flushPromises()
+      await wrapper.get('[data-testid="key-smart-switch"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      const secondCall = vi.mocked(keysAPI.create).mock.calls[0]
+      expect(secondCall[1]).toBe(90)
+      expect(secondCall[8]).toEqual({ smart_switch: false })
+    })
+
+    it('backfills the saved options when editing a key', async () => {
+      listKeys.mockResolvedValue({
+        items: [{ ...createApiKey(), group_id: 90, smart_switch: false, group_strategy: 'lowest_rate' }],
+        total: 1,
+        page: 1,
+        page_size: 10,
+        pages: 1
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="key-routing-options"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="key-smart-switch"]').attributes('aria-checked')).toBe('false')
+      // 关着智能切换 → 策略不显示（后端回传的也是"实际生效"的默认值）
+      expect(wrapper.find('[data-testid="key-group-strategy"]').exists()).toBe(false)
+      wrapper.unmount()
     })
   })
 })

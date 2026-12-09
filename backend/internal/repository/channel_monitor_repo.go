@@ -44,6 +44,7 @@ func (r *channelMonitorRepository) Create(ctx context.Context, m *service.Channe
 	builder := client.ChannelMonitor.Create().
 		SetName(m.Name).
 		SetProvider(channelmonitor.Provider(m.Provider)).
+		SetPlatform(strings.TrimSpace(m.Platform)).
 		SetAPIMode(defaultAPIModeRepo(m.APIMode)).
 		SetEndpoint(m.Endpoint).
 		SetAPIKeyEncrypted(m.APIKey). // 调用方传入的已是密文
@@ -120,6 +121,7 @@ func (r *channelMonitorRepository) Update(ctx context.Context, m *service.Channe
 	updater := client.ChannelMonitor.UpdateOneID(m.ID).
 		SetName(m.Name).
 		SetProvider(channelmonitor.Provider(m.Provider)).
+		SetPlatform(strings.TrimSpace(m.Platform)).
 		SetAPIMode(defaultAPIModeRepo(m.APIMode)).
 		SetEndpoint(m.Endpoint).
 		SetAPIKeyEncrypted(m.APIKey).
@@ -854,6 +856,7 @@ func entToServiceMonitor(row *dbent.ChannelMonitor) *service.ChannelMonitor {
 		ID:                   row.ID,
 		Name:                 row.Name,
 		Provider:             string(row.Provider),
+		Platform:             normalizePlatformRepo(row.Provider, row.Platform),
 		APIMode:              defaultAPIModeRepo(row.APIMode),
 		Endpoint:             row.Endpoint,
 		APIKey:               row.APIKeyEncrypted, // 仍为密文，service 层负责解密
@@ -931,6 +934,21 @@ func defaultAPIModeRepo(apiMode string) string {
 }
 
 // defaultCheckModeRepo 空串归一为 probe（存量行有列默认值，这里兜底防御）。
+// normalizePlatformRepo 空串平台回落到 provider。
+//
+// 迁移 257 已经用 provider 回填过存量行，这里再兜一次是因为：
+//   - 迁移和代码可能不是同时上线的（先去库、后发版，或反过来）；
+//   - 手工改库、导入数据绕过了迁移，也可能留下空串。
+//
+// 读取侧不兜底的话，这些渠道在「按平台分组」的页面上会掉进一个空分组里。
+func normalizePlatformRepo(provider channelmonitor.Provider, platform string) string {
+	platform = strings.TrimSpace(platform)
+	if platform != "" {
+		return platform
+	}
+	return string(provider)
+}
+
 func defaultCheckModeRepo(checkMode string) string {
 	if checkMode == "" {
 		return "probe"

@@ -241,6 +241,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyModelPlazaEnabled,
 		SettingKeyModelPlazaProEnabled,
 		SettingKeyModelPlazaRequireAuth,
+		SettingKeyModelPlazaChannelHealthEnabled,
 		SettingKeyPluginManagementEnabled,
 		SettingKeyAffiliateEnabled,
 		SettingKeyRiskControlEnabled,
@@ -377,7 +378,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		ModelPlazaEnabled:       settings[SettingKeyModelPlazaEnabled] == "true",
 		ModelPlazaProEnabled:    settings[SettingKeyModelPlazaProEnabled] == "true",
 		ModelPlazaRequireAuth:   settings[SettingKeyModelPlazaRequireAuth] == "true",
-		PluginManagementEnabled: settings[SettingKeyPluginManagementEnabled] == "true",
+		// 广场渠道健康条开关（默认关，严格 true 才开）
+		ModelPlazaChannelHealthEnabled: settings[SettingKeyModelPlazaChannelHealthEnabled] == "true",
+		PluginManagementEnabled:        settings[SettingKeyPluginManagementEnabled] == "true",
 
 		AffiliateEnabled: settings[SettingKeyAffiliateEnabled] == "true",
 
@@ -788,7 +791,10 @@ type PublicSettingsInjectionPayload struct {
 	ModelPlazaEnabled             bool `json:"model_plaza_enabled"`
 	ModelPlazaProEnabled          bool `json:"model_plaza_pro_enabled"`
 	ModelPlazaRequireAuth         bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled       bool `json:"plugin_management_enabled"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上那条渠道健康条的开关。
+	// 前端读 appStore.cachedPublicSettings.model_plaza_channel_health_enabled。
+	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
+	PluginManagementEnabled        bool `json:"plugin_management_enabled"`
 	AffiliateEnabled              bool `json:"affiliate_enabled"`
 	RiskControlEnabled            bool `json:"risk_control_enabled"`
 	AllowUserViewErrorRequests    bool `json:"allow_user_view_error_requests"`
@@ -874,6 +880,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ModelPlazaEnabled:                    settings.ModelPlazaEnabled,
 		ModelPlazaProEnabled:                 settings.ModelPlazaProEnabled,
 		ModelPlazaRequireAuth:                settings.ModelPlazaRequireAuth,
+		ModelPlazaChannelHealthEnabled:       settings.ModelPlazaChannelHealthEnabled,
 		PluginManagementEnabled:              settings.PluginManagementEnabled,
 		AffiliateEnabled:                     settings.AffiliateEnabled,
 		RiskControlEnabled:                   settings.RiskControlEnabled,

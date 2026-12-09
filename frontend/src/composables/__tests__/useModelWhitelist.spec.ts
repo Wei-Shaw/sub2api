@@ -58,6 +58,21 @@ describe('useModelWhitelist', () => {
     expect(getModelsByPlatform('antigravity')).toContain('claude-opus-4-8')
   })
 
+  it('Claude 与 antigravity 模型列表包含 Fable 5.2', () => {
+    expect(getModelsByPlatform('claude')).toContain('claude-fable-5-2')
+    expect(getModelsByPlatform('antigravity')).toContain('claude-fable-5-2')
+
+    expect(getPresetMappingsByPlatform('claude')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'Fable 5.2', from: 'claude-fable-5-2', to: 'claude-fable-5-2' })
+    ]))
+    expect(getPresetMappingsByPlatform('antigravity')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'Fable 5.2', from: 'claude-fable-5-2', to: 'claude-fable-5-2' })
+    ]))
+    expect(getPresetMappingsByPlatform('bedrock')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'Fable 5.2', from: 'claude-fable-5-2', to: 'anthropic.claude-fable-5-2' })
+    ]))
+  })
+
   it('xAI 模型列表包含 Grok 4.5 官方模型和别名', () => {
     const models = getModelsByPlatform('grok')
 

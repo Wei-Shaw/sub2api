@@ -51,6 +51,18 @@ type ChannelMonitorRepository interface {
 	// 返回的 entry 已按 checked_at DESC 排序（最新在前），不含 message 字段。
 	ListRecentHistoryForMonitors(ctx context.Context, ids []int64, primaryModels map[int64]string, perMonitorLimit int) (map[int64][]*ChannelMonitorHistoryEntry, error)
 
+	// ---------- 平台大类 + 每模型探针 ----------
+
+	// ListModelProbes 批量取多个渠道的专属探针，按 monitor_id 分组。
+	// 返回的 ModelProbe.APIKey 是**密文**，解密由 service 负责。
+	ListModelProbes(ctx context.Context, monitorIDs []int64) (map[int64][]ModelProbe, error)
+	// ReplaceModelProbes 用 probes 整体替换某个渠道的专属探针（一个事务内先删后插）。
+	// probes 里的 APIKey 必须是**密文**：加密由 service 负责，repo 只管存取。
+	ReplaceModelProbes(ctx context.Context, monitorID int64, probes []ModelProbe) error
+	// AggregateModelHealth 一次批量聚合多个渠道「每个模型」在窗口内的最近状态与探测次数。
+	// 窗口起点由 repository 侧按 time.Now()-window 算；成功率等派生值由 service 算。
+	AggregateModelHealth(ctx context.Context, monitorIDs []int64, window time.Duration) (map[int64][]ModelHealthAggregate, error)
+
 	// ---------- 聚合维护（OpsCleanupService 调用） ----------
 
 	// UpsertDailyRollupsFor 把 targetDate 当天的明细按 (monitor_id, model, bucket_date)
@@ -142,6 +154,9 @@ func (s *ChannelMonitorService) List(ctx context.Context, params ChannelMonitorL
 	for _, it := range items {
 		s.decryptInPlace(it)
 	}
+	// 专属探针一次批量带出（列表页几十条渠道，逐个查就是 N+1）。
+	// 取失败只记日志、按「没有专属探针」展示，不影响渠道列表本身。
+	s.attachModelProbes(ctx, items)
 	return items, total, nil
 }
 
@@ -152,6 +167,7 @@ func (s *ChannelMonitorService) Get(ctx context.Context, id int64) (*ChannelMoni
 		return nil, err
 	}
 	s.decryptInPlace(m)
+	s.attachModelProbes(ctx, []*ChannelMonitor{m})
 	return m, nil
 }
 
@@ -170,13 +186,27 @@ func (s *ChannelMonitorService) Create(ctx context.Context, p ChannelMonitorCrea
 		return nil, err
 	}
 	checkMode := defaultCheckMode(p.CheckMode)
+	// 每模型探针先清洗再校验：要用「归一化之后的模型列表」去比，
+	// 否则用户填了带空格的模型名会被误判成「模型不在这个渠道里」。
+	probes := normalizeModelProbes(p.ModelProbes)
+	if err := validateModelProbes(p.Provider,
+		normalizeMonitorPrimaryModel(p.Provider, checkMode, p.PrimaryModel),
+		normalizeModels(p.ExtraModels), probes); err != nil {
+		return nil, err
+	}
 	encrypted, err := s.encryptor.Encrypt(p.APIKey)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt api key: %w", err)
 	}
+	encryptedProbes, err := s.encryptModelProbes(probes)
+	if err != nil {
+		return nil, err
+	}
 	m := &ChannelMonitor{
-		Name:             strings.TrimSpace(p.Name),
-		Provider:         p.Provider,
+		Name:     strings.TrimSpace(p.Name),
+		Provider: p.Provider,
+		// 平台留空按 provider 走（与迁移 257 回填口径一致）。
+		Platform:         defaultPlatformForProvider(p.Provider, p.Platform),
 		APIMode:          defaultAPIMode(p.APIMode),
 		Endpoint:         normalizeEndpoint(p.Endpoint),
 		APIKey:           encrypted, // 注意：传入 repository 时该字段为密文
@@ -195,10 +225,25 @@ func (s *ChannelMonitorService) Create(ctx context.Context, p ChannelMonitorCrea
 		CheckMode:        checkMode,
 		AccountID:        cloneInt64Pointer(p.AccountID),
 		GroupID:          normalizeMonitorGroupID(p.GroupID),
+		// 探针表挂在渠道 ID 上，只能等 Create 拿到自增 ID 之后再写。
+		ModelProbes: encryptedProbes,
 	}
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, fmt.Errorf("create channel monitor: %w", err)
 	}
+	// 探针写失败时把刚建好的渠道删掉再报错：宁可让用户重试一次，
+	// 也不要在库里留一条「渠道建好了但探针全丢」的半成品。
+	if len(encryptedProbes) > 0 {
+		if err := s.repo.ReplaceModelProbes(ctx, m.ID, encryptedProbes); err != nil {
+			if delErr := s.repo.Delete(ctx, m.ID); delErr != nil {
+				slog.Error("channel_monitor: rollback create after model probes failure failed",
+					"monitor_id", m.ID, "error", delErr)
+			}
+			return nil, fmt.Errorf("create channel monitor model probes: %w", err)
+		}
+	}
+	// 交给 handler 的探针必须是明文：handler 只拿它做脱敏，绝不原样序列化。
+	m.ModelProbes = probes
 	// 不再调 s.Get 重走解密链：已知刚加密的明文，直接构造响应。
 	// 这样可避免 SecretEncryptor 解密失败时 APIKey 被静默清空的问题（见 Fix 4）。
 	m.APIKey = strings.TrimSpace(p.APIKey)
@@ -473,6 +518,17 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 	if err := s.validateProbeAPIKey(existing, newPlainAPIKey); err != nil {
 		return nil, err
 	}
+	// 探针要在渠道字段（provider / primary_model / extra_models）都应用完之后再校验，
+	// 否则「同一个请求里改模型 + 改探针」会被误判成模型不在渠道里。
+	// 这一步只校验不落库，渠道本身也还没写，失败时不会留下半更新的数据。
+	probesToSave := p.ModelProbes
+	if probesToSave != nil {
+		normalized := normalizeModelProbes(*probesToSave)
+		if err := validateModelProbes(existing.Provider, existing.PrimaryModel, existing.ExtraModels, normalized); err != nil {
+			return nil, err
+		}
+		probesToSave = &normalized
+	}
 	if p.Provider != nil || p.CheckMode != nil || p.AccountID != nil {
 		if err := s.revalidateLinkedAccount(ctx, existing); err != nil {
 			return nil, err
@@ -481,6 +537,10 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 
 	if err := s.repo.Update(ctx, existing); err != nil {
 		return nil, fmt.Errorf("update channel monitor: %w", err)
+	}
+	// nil = 这次更新不动探针；非 nil（含空切片）= 整体替换。
+	if err := s.saveModelProbesForUpdate(ctx, existing, probesToSave); err != nil {
+		return nil, fmt.Errorf("update channel monitor model probes: %w", err)
 	}
 
 	// 不再调 s.Get 重走解密链：避免二次解密带来的"密文被静默清空"风险（与 Create 一致）。
@@ -1029,6 +1089,11 @@ func applyMonitorUpdate(existing *ChannelMonitor, p ChannelMonitorUpdateParams) 
 	}
 	if p.ExtraModels != nil {
 		existing.ExtraModels = normalizeModels(*p.ExtraModels)
+	}
+	// 平台：nil = 不更新；指向空串 = 退回跟着 provider 走（不是存空串，
+	// 存空串会让列表页按平台过滤时落进一个空分组）。
+	if p.Platform != nil {
+		existing.Platform = defaultPlatformForProvider(existing.Provider, *p.Platform)
 	}
 	if p.GroupName != nil {
 		existing.GroupName = strings.TrimSpace(*p.GroupName)

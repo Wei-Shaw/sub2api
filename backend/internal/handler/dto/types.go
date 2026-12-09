@@ -86,6 +86,10 @@ type APIKey struct {
 	Reset1dAt     *time.Time `json:"reset_1d_at,omitempty"`
 	Reset7dAt     *time.Time `json:"reset_7d_at,omitempty"`
 
+	// 智能切换 + 分组策略（2026-11-13 主人要求；只对绑「全部分组」的密钥有意义）
+	SmartSwitch   bool   `json:"smart_switch"`
+	GroupStrategy string `json:"group_strategy"`
+
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`
 }
@@ -98,6 +102,9 @@ type Group struct {
 	RateMultiplier float64 `json:"rate_multiplier"`
 	IsExclusive    bool    `json:"is_exclusive"`
 	Status         string  `json:"status"`
+	// IsSystemDefault 标记系统托管的「全部分组」：用户端据此显示「智能切换 / 分组策略」
+	// 这两个只对全部分组有意义的选项（2026-11-13 主人要求）。
+	IsSystemDefault bool `json:"is_system_default"`
 
 	SubscriptionType          string   `json:"subscription_type"`
 	DailyLimitUSD             *float64 `json:"daily_limit_usd"`
@@ -178,6 +185,13 @@ type AdminGroup struct {
 	ProfitMinMargin      float64                       `json:"profit_min_margin"`
 	ProfitSafetyBuffer   float64                       `json:"profit_safety_buffer"`
 	ModelPricing         []service.ChannelModelPricing `json:"model_pricing"`
+	// 分组逐模型倍率：{"模型名": 倍率}，命中即覆盖 rate_multiplier。
+	// 与 ModelPricing 一样只给管理员：它直接反映我们对每个模型收多少，
+	// 拼起来能推出成本结构，不下放到用户端 dto.Group。
+	ModelRateMultipliers map[string]float64 `json:"model_rate_multipliers"`
+	// 系统托管的「全部分组」标记：后台据此隐藏删除按钮并加说明。
+	// 只读 —— 任何请求都不能把它设成 true（改由迁移/系统维护）。
+	IsSystemDefault bool `json:"is_system_default"`
 
 	// 模型路由配置（仅 anthropic 平台使用）
 	ModelRouting        map[string][]int64 `json:"model_routing"`

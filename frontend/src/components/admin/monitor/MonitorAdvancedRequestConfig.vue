@@ -56,7 +56,7 @@
     <!-- Body mode radio -->
     <div>
       <label class="input-label">{{ t('admin.channelMonitor.advanced.bodyMode') }}</label>
-      <div class="grid grid-cols-3 gap-3">
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <button
           v-for="opt in bodyModeOptions"
           :key="opt.value"
@@ -73,8 +73,8 @@
       </p>
     </div>
 
-    <!-- Body JSON (仅当 mode != off) -->
-    <div v-if="bodyOverrideMode !== 'off'">
+    <!-- Body JSON：只有 merge / replace 才用到；off 与 reply 用的是 adapter 默认请求体 -->
+    <div v-if="bodyOverrideMode === 'merge' || bodyOverrideMode === 'replace'">
       <div class="mb-1 flex items-center justify-between">
         <label class="input-label !mb-0">{{ t('admin.channelMonitor.advanced.bodyJson') }}</label>
         <button
@@ -269,8 +269,8 @@ function serializeBody(body: Record<string, unknown> | null): string {
 
 function updateBodyMode(mode: BodyOverrideMode) {
   emit('update:bodyOverrideMode', mode)
-  // 切换到 off 时清掉 body（提示用户）
-  if (mode === 'off') {
+  // 切到 off / reply 时清掉 body：这两个模式走的是 adapter 默认请求体，留着 body 只会让人误会。
+  if (mode === 'off' || mode === 'reply') {
     emit('update:bodyOverride', null)
   }
 }
@@ -279,6 +279,7 @@ const bodyModeOptions = computed<{ value: BodyOverrideMode; label: string }[]>((
   { value: 'off', label: t('admin.channelMonitor.advanced.bodyModeOff') },
   { value: 'merge', label: t('admin.channelMonitor.advanced.bodyModeMerge') },
   { value: 'replace', label: t('admin.channelMonitor.advanced.bodyModeReplace') },
+  { value: 'reply', label: t('admin.channelMonitor.advanced.bodyModeReply') },
 ])
 
 function bodyModeButtonClass(mode: BodyOverrideMode): string {
@@ -295,6 +296,8 @@ const bodyModeHint = computed(() => {
       return t('admin.channelMonitor.advanced.bodyModeHintMerge')
     case 'replace':
       return t('admin.channelMonitor.advanced.bodyModeHintReplace')
+    case 'reply':
+      return t('admin.channelMonitor.advanced.bodyModeHintReply')
     default:
       return t('admin.channelMonitor.advanced.bodyModeHintOff')
   }

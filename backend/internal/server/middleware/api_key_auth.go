@@ -181,6 +181,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			})
 			c.Set(string(ContextKeyUserRole), apiKey.User.Role)
 			setGroupContext(c, apiKey.Group)
+		setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
+			setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
 			if !billingInfoRequest {
 				_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 			}
@@ -279,6 +281,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		})
 		c.Set(string(ContextKeyUserRole), apiKey.User.Role)
 		setGroupContext(c, apiKey.Group)
+		setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
 		if !billingInfoRequest {
 			_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 		}
@@ -378,6 +381,24 @@ func GetSubscriptionFromContext(c *gin.Context) (*service.UserSubscription, bool
 	}
 	subscription, ok := value.(*service.UserSubscription)
 	return subscription, ok
+}
+
+// setSystemDefaultRoutingContext 把「全部分组」密钥的两个选项（智能切换 + 分组策略）写进 ctx。
+//
+// 为什么放 ctx：调度层（GatewayService）拿不到 APIKey 对象，只能拿到 ctx；
+// 而"要不要换下一个候选分组、按低倍率还是高倍率排"完全由这两个选项决定（2026-11-14 主人要求）。
+func setSystemDefaultRoutingContext(c *gin.Context, apiKeyService *service.APIKeyService, apiKey *service.APIKey) {
+	if apiKey == nil || apiKey.Group == nil || !apiKey.Group.IsSystemDefault {
+		return
+	}
+	options := service.SystemDefaultRoutingOptionsForAPIKey(apiKey)
+	// 成员列表在这里一次算好：图片走的调度器（OpenAIGatewayService）没有分组仓库，
+	// 只能靠 ctx 里带过去的这份（见 APIKeyService.SystemDefaultRoutingMembers）。
+	if apiKeyService != nil {
+		options.Members = apiKeyService.SystemDefaultRoutingMembers(c.Request.Context(), apiKey.Group.ID)
+	}
+	ctx := context.WithValue(c.Request.Context(), ctxkey.SystemDefaultRouting, options)
+	c.Request = c.Request.WithContext(ctx)
 }
 
 func setGroupContext(c *gin.Context, group *service.Group) {

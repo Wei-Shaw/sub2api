@@ -239,7 +239,9 @@ type SystemSettings struct {
 	ModelPlazaProEnabled    bool   `json:"model_plaza_pro_enabled"`
 	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
 	ModelPlazaDescription   string `json:"model_plaza_description"`
-	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上要不要显示渠道健康条（默认关）。
+	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
+	PluginManagementEnabled        bool `json:"plugin_management_enabled"`
 
 	// Claude Code version check
 	MinClaudeCodeVersion string
@@ -428,7 +430,9 @@ type PublicSettings struct {
 	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
 	ModelPlazaProEnabled    bool `json:"model_plaza_pro_enabled"`
 	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled bool `json:"plugin_management_enabled"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上那条渠道健康条的开关（默认关）。
+	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
+	PluginManagementEnabled        bool `json:"plugin_management_enabled"`
 
 	// Affiliate (邀请返利) feature toggle
 	AffiliateEnabled bool `json:"affiliate_enabled"`

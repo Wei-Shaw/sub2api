@@ -305,7 +305,7 @@ const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
 }
 const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start); const endDate = ref(defaultRange.end)
-const filters = ref<AdminUsageQueryParams>({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, start_date: startDate.value, end_date: endDate.value })
+const filters = ref<AdminUsageQueryParams>({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, account_type: null, start_date: startDate.value, end_date: endDate.value })
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
 const sortState = reactive({
   sort_by: 'created_at',
@@ -411,8 +411,13 @@ const loadStats = async (force = false) => {
   try {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
+    // account_type 只作用于明细列表：上方的合计恒定排除管理员账户与检测账号，
+    // 选哪一档都不该变，所以请求统计前先把这个参数摘掉（后端也刻意不读它，
+    // 两边口径一致，见 usage_handler.go 的 Stats）。
+    const statsFilters: AdminUsageQueryParams = { ...filters.value }
+    delete statsFilters.account_type
     const s = await adminAPI.usage.getStats({
-      ...filters.value,
+      ...statsFilters,
       stream: legacyStream === null ? undefined : legacyStream,
       ...(force ? { nocache: 1 } : {}),
     })
@@ -551,7 +556,7 @@ const resetFilters = () => {
   const range = getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
-  filters.value = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }
+  filters.value = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined, account_type: null }
   granularity.value = getGranularityForRange(startDate.value, endDate.value)
   applyFilters()
 }
@@ -648,7 +653,12 @@ const allColumns = computed(() => [
   { key: 'user', label: t('admin.usage.user'), sortable: false },
   { key: 'api_key', label: t('usage.apiKeyFilter'), sortable: false },
   { key: 'account', label: t('admin.usage.account'), sortable: false },
-  // 「渠道倍率」必须夹在「账户」和「模型」之间（2026-11-08 主人指定）：
+  // 「销售倍率」：这条请求对客户实际生效的计费倍率（后端记账用的 rate_multiplier：
+  // 分组倍率 / 用户专属倍率，图片、视频走独立倍率时取各自口径）。数值由后端随记录返回，
+  // 前端只显示、不拿分组倍率自己凑。
+  // 2026-11-19 主人要求：放在「上游倍率」左边——左看卖价、右看进货价。
+  { key: 'rate_multiplier', label: t('admin.usage.salesMultiplier'), sortable: false },
+  // 「上游倍率」（原名「渠道倍率」，2026-11-13 改名）必须夹在「账户」和「模型」之间（2026-11-08 主人指定）：
   // 左边是这条请求用了哪个账号，右边是请求什么模型，中间补上「实际走的那家渠道多贵」。
   { key: 'upstream_channel_multiplier', label: t('admin.usage.channelMultiplier'), sortable: false },
   { key: 'model', label: t('usage.model'), sortable: true },

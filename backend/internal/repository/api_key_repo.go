@@ -42,6 +42,17 @@ func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
 	return r.client.APIKey.Query().Where(apikey.DeletedAtIsNil())
 }
 
+// normalizeAPIKeyGroupStrategy 保证落库的策略值一定合法。
+//
+// 列上是 NOT NULL DEFAULT 'lowest_rate'，但调用方可能传空字符串（例如老客户端不传这个字段），
+// 空值写进去会让"分组策略"变成第三种未知状态；这里统一归一化成默认值。
+func normalizeAPIKeyGroupStrategy(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return service.GroupStrategyLowestRate
+	}
+	return service.NormalizeGroupStrategy(value)
+}
+
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
 	builder := r.client.APIKey.Create().
 		SetUserID(key.UserID).
@@ -55,7 +66,9 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetNillableExpiresAt(key.ExpiresAt).
 		SetRateLimit5h(key.RateLimit5h).
 		SetRateLimit1d(key.RateLimit1d).
-		SetRateLimit7d(key.RateLimit7d)
+		SetRateLimit7d(key.RateLimit7d).
+		SetSmartSwitch(key.SmartSwitch).
+		SetGroupStrategy(normalizeAPIKeyGroupStrategy(key.GroupStrategy))
 
 	if len(key.IPWhitelist) > 0 {
 		builder.SetIPWhitelist(key.IPWhitelist)
@@ -178,6 +191,8 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldStatus,
 				group.FieldSubscriptionType,
 				group.FieldRateMultiplier,
+				group.FieldModelRateMultipliers,
+				group.FieldIsSystemDefault,
 				group.FieldDailyLimitUsd,
 				group.FieldWeeklyLimitUsd,
 				group.FieldMonthlyLimitUsd,
@@ -305,6 +320,11 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		} else {
 			builder.ClearGroupID()
 		}
+	}
+	if fields.RoutingOptions {
+		builder.
+			SetSmartSwitch(key.SmartSwitch).
+			SetGroupStrategy(normalizeAPIKeyGroupStrategy(key.GroupStrategy))
 	}
 
 	// Expiration time
@@ -896,6 +916,9 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		Window5hStart: m.Window5hStart,
 		Window1dStart: m.Window1dStart,
 		Window7dStart: m.Window7dStart,
+		// 智能切换 + 分组策略（仅绑「全部分组」时有意义）
+		SmartSwitch:   m.SmartSwitch,
+		GroupStrategy: normalizeAPIKeyGroupStrategy(m.GroupStrategy),
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)
@@ -970,6 +993,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		Description:                     derefString(g.Description),
 		Platform:                        g.Platform,
 		RateMultiplier:                  g.RateMultiplier,
+		ModelRateMultipliers:            g.ModelRateMultipliers,
+		IsSystemDefault:                 g.IsSystemDefault,
 		IsExclusive:                     g.IsExclusive,
 		Status:                          g.Status,
 		Hydrated:                        true,

@@ -21,6 +21,14 @@ type Group struct {
 	Description    string
 	Platform       string
 	RateMultiplier float64
+	// ModelRateMultipliers 是分组级「逐模型倍率」：{模型名: 倍率}。
+	//
+	// 2026-11-13 主人要求：一个分组不再只能有一个统一倍率。同一个分组里不同模型
+	// 的上游成本差很多（例如 claude-fable-5-2 比 5.1 便宜 20%），统一倍率要么让
+	// 某些模型亏损、要么让某些模型贵到没人用。命中这里的模型用专属倍率，
+	// 没配的模型继续用 RateMultiplier（空 map = 完全保持旧行为）。
+	// 最终优先级：用户专属倍率 > 逐模型倍率 > 分组统一倍率。
+	ModelRateMultipliers map[string]float64
 	// 高峰时段倍率：peak_rate_enabled 为 true 且当前时刻处于 [PeakStart, PeakEnd) 时，
 	// token 计费倍率额外乘以 PeakRateMultiplier。详见 PeakMultiplierAt。
 	PeakRateEnabled    bool
@@ -28,8 +36,11 @@ type Group struct {
 	PeakEnd            string
 	PeakRateMultiplier float64
 	IsExclusive        bool
-	Status             string
-	Hydrated           bool // indicates the group was loaded from a trusted repository source
+	// IsSystemDefault 标记系统托管的「全部分组」（详见 system_default_group.go）：
+	// 删不掉、自动聚合「余额计费 + 公开」的分组。全库最多一行 TRUE。
+	IsSystemDefault bool
+	Status          string
+	Hydrated        bool // indicates the group was loaded from a trusted repository source
 	// DuplicateOperationID is internal persistence metadata used only to recover
 	// an already committed one-click copy. It must never be mapped to API DTOs.
 	DuplicateOperationID string
@@ -312,6 +323,62 @@ func parseMinutes(hhmm string) (int, bool) {
 //   - 时刻基于全局系统时区（timezone.Location）判定
 //
 // 该方法是纯函数，不读取任何外部状态，便于单测。
+// ModelRateMultiplierFor 返回模型专属倍率；第二个返回值表示是否命中逐模型配置。
+//
+// 匹配顺序：先精确匹配，再忽略大小写匹配，最后去掉末尾的 "[...]" 变体后缀再试一次
+// —— Anthropic 的 1M 上下文请求会写成 claude-sonnet-4-5[1m] 这种形式，管理员
+// 在后台只会配 claude-sonnet-4-5，不该因为一个后缀就漏掉折扣。
+func (g *Group) ModelRateMultiplierFor(model string) (float64, bool) {
+	if g == nil || len(g.ModelRateMultipliers) == 0 {
+		return 0, false
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return 0, false
+	}
+	if v, ok := g.ModelRateMultipliers[model]; ok {
+		return v, true
+	}
+	for name, v := range g.ModelRateMultipliers {
+		if strings.EqualFold(strings.TrimSpace(name), model) {
+			return v, true
+		}
+	}
+	if base := stripModelVariantSuffix(model); base != model {
+		if v, ok := g.ModelRateMultipliers[base]; ok {
+			return v, true
+		}
+		for name, v := range g.ModelRateMultipliers {
+			if strings.EqualFold(strings.TrimSpace(name), base) {
+				return v, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// stripModelVariantSuffix 去掉形如 "claude-sonnet-4-5[1m]" 末尾的方括号变体后缀。
+func stripModelVariantSuffix(model string) string {
+	if i := strings.IndexByte(model, '['); i > 0 {
+		return strings.TrimSpace(model[:i])
+	}
+	return model
+}
+
+// EffectiveRateMultiplier 是「逐模型倍率优先、否则分组统一倍率」的唯一入口。
+//
+// 注意它**不包含**用户专属倍率：那个由 userGroupRateResolver 在缓存里查，
+// 优先级更高（专属客户谈好的价不该被模型表盖掉）。
+func (g *Group) EffectiveRateMultiplier(model string) float64 {
+	if g == nil {
+		return 1
+	}
+	if v, ok := g.ModelRateMultiplierFor(model); ok {
+		return v
+	}
+	return g.RateMultiplier
+}
+
 func (g *Group) PeakMultiplierAt(now time.Time) float64 {
 	if g == nil || !g.IsSubscriptionType() || !g.PeakRateEnabled || g.PeakStart == "" || g.PeakEnd == "" {
 		return 1.0

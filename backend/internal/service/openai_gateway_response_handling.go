@@ -1337,6 +1337,34 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 	).Warn("openai_usage.success_missing_usage")
 }
 
+// logOpenAIMislabeledSSEContentType 记录「上游把纯 JSON 响应标成 text/event-stream」的情况。
+//
+// 为什么要留痕：这种情况会让 SSE→JSON 两条分支都拿不到用量（客户正常拿到答案、
+// 我们却按 0 记账、上游照扣），属于静默漏收；有这条 warn 就能一眼认出来。
+// 2026-11-20 实测：A6 的某些渠道/模型（如 gpt-5.6-terra 走 OpenAI 直通）就是这种回应。
+func logOpenAIMislabeledSSEContentType(c *gin.Context, resp *http.Response, account *Account) {
+	accountID := int64(0)
+	accountType := ""
+	if account != nil {
+		accountID = account.ID
+		accountType = string(account.Type)
+	}
+	inboundEndpoint := ""
+	if c != nil && c.Request != nil && c.Request.URL != nil {
+		inboundEndpoint = c.Request.URL.Path
+	}
+	contentType := ""
+	if resp != nil {
+		contentType = resp.Header.Get("Content-Type")
+	}
+	logger.L().Warn("openai_usage.content_type_sse_but_json_body",
+		zap.Int64("account_id", accountID),
+		zap.String("account_type", accountType),
+		zap.String("inbound_endpoint", inboundEndpoint),
+		zap.String("content_type", contentType),
+	)
+}
+
 func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return OpenAIUsage{}, false
@@ -1729,6 +1757,15 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 	finalResponse, ok := extractCodexFinalResponse(bodyText)
 
 	usage := s.parseSSEUsageFromBody(bodyText)
+	// 2026-11-20 补：上游可能把**纯 JSON 响应标成 text/event-stream**（实测 A6 有渠道/模型这样）。
+	// 这种情况下上面的 SSE 解析拿不到任何用量，但 body 是合法 JSON 且自带 usage。
+	// 没有这一层兜底就会「客户正常拿到答案、我们按 0 记账」（漏收，而上游照扣）。
+	if !openAIUsageHasTokens(usage) {
+		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes([]byte(bodyText)); parsed {
+			*usage = parsedUsage
+			logOpenAIMislabeledSSEContentType(c, resp, account)
+		}
+	}
 	if ok {
 		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(finalResponse); parsed {
 			*usage = parsedUsage

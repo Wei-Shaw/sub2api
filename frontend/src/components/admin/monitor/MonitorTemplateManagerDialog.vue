@@ -481,6 +481,10 @@ function modeBadgeClass(mode: BodyOverrideMode): string {
       return 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
     case 'replace':
       return 'bg-purple-100 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300'
+    // reply（2026-11-26）：只要求有回复。用绿色系和「默认/合并/覆盖」三档灰黄紫区分开，
+    // 一眼能看出这条模板是「不做题」的那一类。
+    case 'reply':
+      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
     default:
       return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
   }

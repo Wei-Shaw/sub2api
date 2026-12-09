@@ -85,6 +85,9 @@ func RegisterGatewayRoutes(
 			h.OpenAIGateway.Images(c)
 		case service.PlatformGrok:
 			h.OpenAIGateway.GrokImages(c)
+		// 注：composite（月卡组/全部分组）不需要在这里特判 ——
+		// compositeTargetPlatformMiddleware 会按请求体里的模型解析出**真实平台**，
+		// getGroupPlatform() 拿到的是解析结果；解析不出来就落到 default 拒绝（fail-closed）。
 		default:
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 			c.JSON(http.StatusNotFound, gin.H{

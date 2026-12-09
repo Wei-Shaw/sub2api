@@ -196,10 +196,23 @@ func (r *intelligenceCheckRunRepository) ListLatestByAccount(ctx context.Context
 
 // ListLatestPerAccount 返回每个账号最近一次跑测（按 account_id 升序）。
 // 供公开作品墙使用：调用方据此生成展示序号，全程不需要暴露 account_id。
+//
+// 只收「账号级智力检测开关 = true」且「账号没被删掉」的账号：
+//   - 关掉开关的账号立刻从作品墙上消失（与管理端/调度器同一套「缺省即不参与」语义）；
+//   - 2026-11-19 补：软删除的账号也不该出现在用户端作品墙上。
+//     实测辞数据：12 个已删账号（openai-账号1~12）身上还留着 240 条历史跑测，
+//     而它们的 extra 开关仍是 true —— 只按开关过滤的话，用户端会继续挂着这 12 张卡，
+//     正是主人报的「残留」。管理端墙面保留历史（走 ListRuns / ListLatestByAccount），
+//     这里只管对外的用户端。
 func (r *intelligenceCheckRunRepository) ListLatestPerAccount(ctx context.Context, limit int) ([]*service.IntelligenceCheckRun, error) {
 	query := `
 		SELECT DISTINCT ON (account_id)` + intelligenceCheckRunColumns + `
 		FROM intelligence_check_runs
+		WHERE account_id IN (
+			SELECT id FROM accounts
+			WHERE COALESCE(extra->>'intelligence_check_enabled', 'false') = 'true'
+			  AND deleted_at IS NULL
+		)
 		ORDER BY account_id ASC, created_at DESC, id DESC`
 	args := []any{}
 	if limit > 0 {

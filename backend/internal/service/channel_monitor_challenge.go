@@ -19,6 +19,13 @@ A: 5
 Q: %d %s %d = ?
 A:`
 
+// monitorReplyOnlyPrompt 是 reply 模式的 prompt（2026-11-26 主人要求）。
+//
+// 为什么不能用 challenge 的 prompt：主人明确说「现在的模板他有强制的去让模型做一个数学题
+// 测试智力的」——reply 模式要的就是**不做题**，只要上游肯回一句话就算这条渠道是通的。
+// 这句话本身不参与判定（判的是「响应文本非空」），所以随便一句最短的、所有模型都愿意回的。
+const monitorReplyOnlyPrompt = "Reply with the single word: OK"
+
 // monitorChallengeNumberRegex 提取响应中的所有整数（含负号）。
 var monitorChallengeNumberRegex = regexp.MustCompile(`-?\d+`)
 

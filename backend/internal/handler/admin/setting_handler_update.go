@@ -369,7 +369,9 @@ type UpdateSettingsRequest struct {
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
 	ModelPlazaProEnabled  *bool   `json:"model_plaza_pro_enabled"`
 	ModelPlazaRequireAuth *bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription *string `json:"model_plaza_description"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上那条渠道健康条的开关（默认关）。
+	ModelPlazaChannelHealthEnabled *bool   `json:"model_plaza_channel_health_enabled"`
+	ModelPlazaDescription          *string `json:"model_plaza_description"`
 
 	// Plugin management menu visibility switch; plugin runtime is unaffected.
 	PluginManagementEnabled *bool `json:"plugin_management_enabled"`
@@ -2091,6 +2093,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ModelPlazaRequireAuth
 		}(),
+		ModelPlazaChannelHealthEnabled: func() bool {
+			if req.ModelPlazaChannelHealthEnabled != nil {
+				return *req.ModelPlazaChannelHealthEnabled
+			}
+			return previousSettings.ModelPlazaChannelHealthEnabled
+		}(),
 		ModelPlazaDescription: func() string {
 			if req.ModelPlazaDescription != nil {
 				return *req.ModelPlazaDescription
@@ -2541,11 +2549,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
 
-		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
-		ModelPlazaProEnabled:    updatedSettings.ModelPlazaProEnabled,
-		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,
-		ModelPlazaDescription:   updatedSettings.ModelPlazaDescription,
-		PluginManagementEnabled: updatedSettings.PluginManagementEnabled,
+		ModelPlazaEnabled:              updatedSettings.ModelPlazaEnabled,
+		ModelPlazaProEnabled:           updatedSettings.ModelPlazaProEnabled,
+		ModelPlazaRequireAuth:          updatedSettings.ModelPlazaRequireAuth,
+		ModelPlazaChannelHealthEnabled: updatedSettings.ModelPlazaChannelHealthEnabled,
+		ModelPlazaDescription:          updatedSettings.ModelPlazaDescription,
+		PluginManagementEnabled:        updatedSettings.PluginManagementEnabled,
 
 		AffiliateEnabled: updatedSettings.AffiliateEnabled,
 

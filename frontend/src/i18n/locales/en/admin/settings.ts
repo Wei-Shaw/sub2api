@@ -47,8 +47,9 @@ export default {
         timeoutSecondsHint: 'Defaults to 180 seconds. The artwork is animated, so a short timeout causes frequent failures.',
         maxTokens: 'Max output tokens',
         maxTokensHint: 'Defaults to 32000. Too small truncates the artwork in half and looks like "the model failed".',
-        maxRunsPerAccount: 'Runs kept per account',
-        maxRunsPerAccountHint: 'Defaults to 20; older runs and their artworks are pruned automatically.',
+        maxRunsPerAccount: 'Runs kept per account (fallback)',
+        maxRunsPerAccountHint:
+          'Since 2026-11-26 the server keeps 10 days: nothing inside the last 10 days is ever pruned (the Intelligence Check page shows the last 7 days; the extra 3 days are for looking back). This field is only a fallback and is applied with a floor of 800.',
         statusSyncEnabled: 'Sync review verdict with account status',
         statusSyncEnabledHint:
           'When on, a "failed" review marks the account as errored and a "passed" review restores it to normal. Off by default.',

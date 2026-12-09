@@ -47,8 +47,9 @@ export default {
         timeoutSecondsHint: '默认 180 秒。这道题要画动画，给太短会频繁超时。',
         maxTokens: '最大输出 token',
         maxTokensHint: '默认 32000。给太小会把作品截断成半张，且看起来像「模型不行」。',
-        maxRunsPerAccount: '每账号保留记录数',
-        maxRunsPerAccountHint: '默认 20 条，超出后自动裁剪最旧的记录与作品。',
+        maxRunsPerAccount: '每账号保留记录数（兜底）',
+        maxRunsPerAccountHint:
+          '2026-11-26 起以「服务器留 10 天」为准：10 天内的跑测记录一条都不会被裁（「智力检测」页只展示最近 7 天，多留 3 天用来回头核对）。这一项只当兜底，且最低按 800 条执行。',
         statusSyncEnabled: '评审结论联动账号状态',
         statusSyncEnabledHint:
           '开启后，评审为「不通过」会把账号状态置为异常，「通过」则恢复正常。默认关闭。',

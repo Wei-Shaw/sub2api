@@ -629,6 +629,12 @@ const (
 	// the Model Plaza page (global pricing notes, exchange rate, promotions, ...).
 	SettingKeyModelPlazaDescription = "model_plaza_description"
 
+	// SettingKeyModelPlazaChannelHealthEnabled 控制模型广场的价格卡上要不要显示
+	// 「渠道健康条」（那个模型现在健不健康、成功率多少、来自哪条上游）。
+	// 默认 false（opt-in）：新功能先关着，确认数据对得上再开，避免一上线就
+	// 给所有用户看到半成品。关着时接口连 channel_health 这个字段都不返回。
+	SettingKeyModelPlazaChannelHealthEnabled = "model_plaza_channel_health_enabled"
+
 	// SettingKeyPluginManagementEnabled controls sidebar visibility only; it does
 	// not stop or otherwise change already loaded plugin runtimes.
 	SettingKeyPluginManagementEnabled = "plugin_management_enabled"

@@ -151,11 +151,17 @@ func runCheckForModel(ctx context.Context, provider, endpoint, apiKey, model str
 		CheckedAt: time.Now(),
 	}
 
-	challenge := generateChallenge()
 	mode := bodyOverrideMode(opts)
+	// reply 模式不考数学题：prompt 换成一句「回个 OK 就行」，判定也改成「有文字就算通」。
+	// challenge 仍然生成（off / merge 两条老路径要用），只是 reply 时不把它发出去。
+	challenge := generateChallenge()
+	prompt := challenge.Prompt
+	if mode == MonitorBodyOverrideModeReply {
+		prompt = monitorReplyOnlyPrompt
+	}
 
 	start := time.Now()
-	call, err := callProvider(ctx, provider, endpoint, apiKey, model, challenge.Prompt, opts)
+	call, err := callProvider(ctx, provider, endpoint, apiKey, model, prompt, opts)
 	latency := time.Since(start)
 	latencyMs := int(latency / time.Millisecond)
 	res.LatencyMs = &latencyMs
@@ -185,13 +191,15 @@ func runCheckForModel(ctx context.Context, provider, endpoint, apiKey, model str
 		return res
 	}
 
-	// Replace 模式：跳过 challenge 校验（用户 body 是静态的，challenge 没法嵌入）。
-	// 改用「HTTP 2xx + 响应文本（adapter.textPath 抽取）非空」作为 operational 判定。
-	// 响应文本为空则降级为 failed（视为上游回了 200 但没实际内容）。
-	if mode == MonitorBodyOverrideModeReplace {
+	// 两种「不做题」的模式共用这条判定：HTTP 2xx + 响应文本（adapter.textPath 抽取）非空
+	// 就算 operational，空文本降级为 failed（视为上游回了 200 但没实际内容）。
+	//   · replace —— 用户 body 是静态的，challenge 没法嵌入；
+	//   · reply   —— 2026-11-26 主人要求「只需要回复信息就判定渠道健康」，body 仍是默认的
+	//                （模型名是真的），只是不要求答对数学题。
+	if mode == MonitorBodyOverrideModeReplace || mode == MonitorBodyOverrideModeReply {
 		if strings.TrimSpace(respText) == "" {
 			res.Status = MonitorStatusFailed
-			res.Message = truncateMessage("replace-mode: upstream returned 2xx with empty text")
+			res.Message = truncateMessage(fmt.Sprintf("%s-mode: upstream returned 2xx with empty text", mode))
 			return res
 		}
 		return finalizeOperationalOrDegraded(res, latency, latencyMs)
@@ -537,6 +545,8 @@ func mergeHeaders(base map[string]string, opts *CheckOptions) map[string]string 
 //   - merge:   adapter 默认 body 与 BodyOverride 浅合并；BodyOverride 中命中
 //     bodyMergeKeyDenyList[provider] 的 key 会被静默丢弃，避免破坏 challenge / model 路由
 //   - replace: 直接 marshal BodyOverride 作为完整 body
+//   - reply:   同 off（adapter 默认 body，prompt 已由调用方换成 monitorReplyOnlyPrompt），
+//     **不使用** BodyOverride —— 这个模式要的是「别做题」，不是「换请求体」
 //
 // 任何 mode 返回的 []byte 都已经是合法 JSON，可直接送入 postRawJSON。
 func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt string, opts *CheckOptions) ([]byte, error) {

@@ -639,6 +639,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.ModelPlazaRequireAuth != after.ModelPlazaRequireAuth {
 		changed = append(changed, "model_plaza_require_auth")
 	}
+	if before.ModelPlazaChannelHealthEnabled != after.ModelPlazaChannelHealthEnabled {
+		changed = append(changed, "model_plaza_channel_health_enabled")
+	}
 	if before.ModelPlazaDescription != after.ModelPlazaDescription {
 		changed = append(changed, "model_plaza_description")
 	}

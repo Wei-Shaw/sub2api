@@ -576,6 +576,8 @@ export interface Group {
   reasoning_effort_mappings?: ReasoningEffortMapping[]
   is_exclusive: boolean
   status: 'active' | 'inactive'
+  // 系统托管的「全部分组」：只有它才显示「智能切换 / 分组策略」（2026-11-13 主人要求）
+  is_system_default?: boolean
   subscription_type: SubscriptionType
   daily_limit_usd: number | null
   weekly_limit_usd: number | null
@@ -630,6 +632,11 @@ export interface AdminGroup extends Group {
   force_openai_fast: boolean
   free_openai_fast: boolean
   model_pricing: import('@/api/admin/channels').ChannelModelPricing[]
+  // 分组逐模型倍率：{"模型名": 倍率}，命中即覆盖 rate_multiplier；空对象/缺省表示没有逐模型倍率。
+  model_rate_multipliers?: Record<string, number>
+  // 系统托管的「全部分组」标记（只读）：后台据此显示「系统默认」并隐藏删除按钮。
+  // 全库最多一行 true，且这一行删不掉（后端会拒绝）。
+  is_system_default?: boolean
   // 分组利润控制（openai/anthropic/gemini/grok/antigravity 分组可启用；margin/buffer 为小数存储）。
   // 仅管理员可见：与 rate_multiplier 相乘即可反推上游成本上限，不得下放到 Group。
   profit_control_enabled: boolean
@@ -751,6 +758,9 @@ export interface ApiKey {
   rate_limit_5h: number
   rate_limit_1d: number
   rate_limit_7d: number
+  // 智能切换 + 分组策略（只对绑「全部分组」的密钥有意义）
+  smart_switch?: boolean
+  group_strategy?: GroupStrategy
   usage_5h: number
   usage_1d: number
   usage_7d: number
@@ -773,7 +783,12 @@ export interface CreateApiKeyRequest {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  // 智能切换 + 分组策略（只对绑「全部分组」的密钥有意义）
+  smart_switch?: boolean
+  group_strategy?: GroupStrategy
 }
+
+export type GroupStrategy = 'lowest_rate' | 'highest_rate'
 
 export interface UpdateApiKeyRequest {
   name?: string
@@ -788,6 +803,9 @@ export interface UpdateApiKeyRequest {
   rate_limit_1d?: number
   rate_limit_7d?: number
   reset_rate_limit_usage?: boolean
+  // 智能切换 + 分组策略（不传 = 不修改；只对绑「全部分组」的密钥有意义）
+  smart_switch?: boolean
+  group_strategy?: GroupStrategy
 }
 
 export interface CreateGroupRequest {
@@ -804,6 +822,8 @@ export interface CreateGroupRequest {
   force_openai_fast?: boolean
   free_openai_fast?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
+  // 逐模型倍率：不传 = 不修改（仅更新接口），传 {} = 清空，命中模型覆盖 rate_multiplier
+  model_rate_multipliers?: Record<string, number>
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -870,6 +890,8 @@ export interface UpdateGroupRequest {
   force_openai_fast?: boolean
   free_openai_fast?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
+  // 逐模型倍率：不传 = 不修改（仅更新接口），传 {} = 清空，命中模型覆盖 rate_multiplier
+  model_rate_multipliers?: Record<string, number>
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -1174,6 +1196,11 @@ export interface IntelligenceCheckListParams {
   status?: string
   verdict?: string
   model_id?: string
+  /**
+   * 只看这个时间点之后创建的记录（RFC3339，如 2026-11-19T00:00:00Z）。
+   * 管理端 7 天时间轴用它把窗口外的历史挡在服务端，不然 200 条一页翻不了几页就被历史占满。
+   */
+  since?: string
 }
 
 // 手动触发一次跑测的请求体。

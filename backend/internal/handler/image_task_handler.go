@@ -62,6 +62,16 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	if apiKey.Group != nil {
 		platform = apiKey.Group.Platform
 	}
+	if platform == service.PlatformComposite {
+		// 【2026-11-16 修】与同步图片入口（routes.getGroupPlatform）保持一致：
+		// composite 分组（月卡组 / 全部分组）要按**中间件解析出的真实平台**判断，
+		// 而不是分组自己的平台名 —— 否则月卡用户走异步出图（skill 走的就是这条路）
+		// 会被直接判成"平台不支持"，同步接口却能出图，等于功能对不上。
+		// 解析不出来就保持 composite → 下面照旧拒绝（fail-closed，不猜平台）。
+		if resolved, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok && resolved != "" {
+			platform = resolved
+		}
+	}
 	if platform != service.PlatformOpenAI && platform != service.PlatformGrok {
 		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this platform")
 		return

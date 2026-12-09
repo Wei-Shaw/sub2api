@@ -342,6 +342,8 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		groups.GET("/live-capability", h.Admin.Group.GetLiveCapability)
 		groups.PUT("/sort-order", h.Admin.Group.UpdateSortOrder)
 		groups.GET("/:id/model-allowlist-candidates", h.Admin.Group.GetGroupModelAllowlistCandidates)
+		// 「全部分组」对某个模型的路由顺序预览（只读，2026-11-13）。
+		groups.GET("/:id/member-routing-preview", h.Admin.Group.GetMemberRoutingPreview)
 		groups.GET("/:id/composite-routes", h.Admin.Group.ListCompositeRoutes)
 		groups.POST("/:id/composite-routes", h.Admin.Group.CreateCompositeRoute)
 		groups.POST("/:id/composite-routes/preview", h.Admin.Group.PreviewCompositeRoute)
@@ -834,6 +836,9 @@ func registerChannelMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers, s
 		// gin 静态路径优先于参数路径，不会被 :id 吃掉。
 		monitors.GET("/tuning", h.Admin.ChannelMonitor.GetTuning)
 		monitors.PUT("/tuning", h.Admin.ChannelMonitor.UpdateTuning)
+		// 每模型健康状态（后台「按平台分组」页面的健康条数据）。
+		// 同样必须排在 /:id 之前：否则 "model-health" 会被当成 :id 去解析成数字而 400。
+		monitors.GET("/model-health", h.Admin.ChannelMonitor.ModelHealth)
 		monitors.GET("/:id", h.Admin.ChannelMonitor.Get)
 		monitors.POST("/:id/duplicate", h.Admin.ChannelMonitor.Duplicate)
 		monitors.PUT("/:id", h.Admin.ChannelMonitor.Update)

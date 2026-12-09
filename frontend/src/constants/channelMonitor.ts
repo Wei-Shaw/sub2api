@@ -30,6 +30,22 @@ export const DEFAULT_DEEPSEEK_ENDPOINT = 'https://api.deepseek.com'
 export const DEFAULT_MINIMAX_ENDPOINT = 'https://api.minimaxi.com'
 export const DEFAULT_OPENCODE_GO_ENDPOINT = 'https://opencode.ai/zen/go/v1'
 
+/**
+ * provider → 官方 base URL（「用官方地址」按钮和新建表单的预填都查这张表）。
+ *
+ * openai / anthropic / gemini / grok / antigravity 不在表里：它们的历史字段
+ * （DEFAULT_GROK_ENDPOINT 是 https://api.x.ai）已经另有定义，且这几个平台的官方
+ * 地址随版本变化过，表里没收录就表示「没有可靠的官方地址可预填」，按钮会置灰，
+ * 用户自己填。这样不会预填一个错地址把人带沟里。
+ */
+export const PROVIDER_DEFAULT_ENDPOINTS: Partial<Record<Provider, string>> = {
+  [PROVIDER_KIMI]: DEFAULT_KIMI_ENDPOINT,
+  [PROVIDER_ZHIPU]: DEFAULT_ZHIPU_ENDPOINT,
+  [PROVIDER_DEEPSEEK]: DEFAULT_DEEPSEEK_ENDPOINT,
+  [PROVIDER_MINIMAX]: DEFAULT_MINIMAX_ENDPOINT,
+  [PROVIDER_OPENCODE_GO]: DEFAULT_OPENCODE_GO_ENDPOINT,
+}
+
 export const CHECK_MODE_PROBE: CheckMode = 'probe'
 export const CHECK_MODE_QUOTA: CheckMode = 'quota'
 export const CHECK_MODE_QUOTA_PROBE: CheckMode = 'quota_probe'

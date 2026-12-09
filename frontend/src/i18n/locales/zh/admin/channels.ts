@@ -45,6 +45,52 @@ export default {
 
     // Channel Management
     channels: {
+      // 按平台看渠道（/admin/channels/by-platform）。
+      // 放在 channels 下面，是因为它跟「渠道管理」是同一个父菜单。
+      byPlatform: {
+        title: '渠道健康总览',
+        description: '按平台分组查看每条渠道的模型与健康度，点开渠道可以看每个模型的成功率、延迟和探针来源',
+        allPlatforms: '全部平台',
+        unclassified: '未分类',
+        loading: '正在加载渠道数据…',
+        loadError: '加载渠道监控失败',
+        empty: '没有符合条件的渠道',
+        emptyHint: '换个平台筛选，或者到「渠道监控」里先建一条监控',
+        refresh: '刷新',
+        demoOn: '演示数据：开',
+        demoOff: '演示数据：关',
+        demoToggleHint: '打开后用内置样例数据展示效果，不发任何网络请求',
+        sectionSummary: '共 {channels} 条渠道 · {models} 个模型',
+        modelCount: '{count} 个模型',
+        lastChecked: '最近成功 {time}',
+        never: '从未',
+        justNow: '刚刚',
+        minutesAgo: '{count} 分钟前',
+        hoursAgo: '{count} 小时前',
+        daysAgo: '{count} 天前',
+        windowLabel: '近 24 小时',
+        noSample: '暂无样本',
+        noModels: '这条渠道还没有配置模型',
+        customProbeHint: '专属探针：{host}',
+        configureProbe: '探针设置',
+        probePending: '探针设置弹窗还在开发中',
+        probeDisabledInDemo: '演示数据不能修改探针',
+        health: {
+          healthy: '正常',
+          warning: '告警',
+          critical: '异常',
+          unknown: '未采集'
+        },
+        columns: {
+          model: '模型',
+          health: '健康条',
+          successRate: '成功率',
+          latency: '延迟',
+          sellPrice: '售价（输入 / 输出）',
+          officialPrice: '官方价（输入 / 输出）',
+          probe: '探针'
+        }
+      },
       title: '渠道管理',
       description: '管理渠道和自定义模型定价',
       searchChannels: '搜索渠道...',
@@ -640,9 +686,12 @@ export default {
         bodyModeOff: '默认',
         bodyModeMerge: '合并',
         bodyModeReplace: '覆盖',
+        bodyModeReply: '只要求回复',
         bodyModeHintOff: '使用 adapter 默认请求体（带 challenge 数学题校验）。',
         bodyModeHintMerge: '与默认请求体浅合并，用户字段优先；但 model / messages / contents 会被保护不允许覆盖（动这些字段请用「覆盖」模式）。',
         bodyModeHintReplace: '完全用下方 JSON 作为请求体。注意：此模式下跳过 challenge 校验，改为 HTTP 2xx + 响应文本非空即视为可用。',
+        bodyModeHintReply:
+          '只要求有回复：请求体仍是默认的（模型名是真的），但不再让模型做数学题 —— 上游返回 2xx 且有文字就判定为健康。适合「只想知道这条渠道通不通」的场景。',
         bodyJson: 'Body JSON',
         bodyJsonFormat: '格式化',
         bodyJsonHint: '失焦时自动解析校验。留空等价于没有覆盖。',

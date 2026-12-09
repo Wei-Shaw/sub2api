@@ -86,4 +86,43 @@ describe('UsageStatsCards', () => {
     expect(tooltip?.classes()).toContain('hidden')
     expect(tooltip?.classes()).not.toContain('opacity-0')
   })
+
+  // 2026-11-13 主人要求：用户端只有 4 张卡，必须铺满一整行，
+  // 不能按管理员的 6 列排（那样右边会空出 1/3）。
+  it('fills the row with 4 columns when the two admin-only cards are hidden', () => {
+    const wrapper = mount(UsageStatsCards, {
+      props: {
+        stats,
+        showCostProfit: false,
+      },
+      global: {
+        stubs: {
+          Icon: true,
+        },
+      },
+    })
+
+    const grid = wrapper.find('div')
+    expect(grid.classes()).toContain('lg:grid-cols-4')
+    expect(grid.classes()).not.toContain('xl:grid-cols-6')
+    expect(wrapper.findAll('.card')).toHaveLength(4)
+  })
+
+  it('keeps the 3/6 column layout for the 6 admin cards', () => {
+    const wrapper = mount(UsageStatsCards, {
+      props: {
+        stats,
+      },
+      global: {
+        stubs: {
+          Icon: true,
+        },
+      },
+    })
+
+    const grid = wrapper.find('div')
+    expect(grid.classes()).toContain('lg:grid-cols-3')
+    expect(grid.classes()).toContain('xl:grid-cols-6')
+    expect(wrapper.findAll('.card')).toHaveLength(6)
+  })
 })

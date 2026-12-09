@@ -231,7 +231,9 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyModelPlazaProEnabled:    "false",
 		SettingKeyModelPlazaRequireAuth:   "false",
 		SettingKeyModelPlazaDescription:   "",
-		SettingKeyPluginManagementEnabled: "false",
+		// 广场价格卡上的「渠道健康条」：默认关，确认数据对得上再开。
+		SettingKeyModelPlazaChannelHealthEnabled: "false",
+		SettingKeyPluginManagementEnabled:        "false",
 
 		// Affiliate (邀请返利) feature (default disabled; opt-in)
 		SettingKeyAffiliateEnabled:              "false",
@@ -919,6 +921,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.ModelPlazaProEnabled = settings[SettingKeyModelPlazaProEnabled] == "true"
 	result.ModelPlazaRequireAuth = settings[SettingKeyModelPlazaRequireAuth] == "true"
 	result.ModelPlazaDescription = settings[SettingKeyModelPlazaDescription]
+	// 广场渠道健康条（默认关闭；只有字面量 "true" 才算开）
+	result.ModelPlazaChannelHealthEnabled = settings[SettingKeyModelPlazaChannelHealthEnabled] == "true"
 	result.PluginManagementEnabled = settings[SettingKeyPluginManagementEnabled] == "true"
 
 	// Affiliate (邀请返利) feature (default: disabled; strict true)
