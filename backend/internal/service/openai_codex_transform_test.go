@@ -1827,6 +1827,107 @@ func TestExtractSystemMessagesFromInput(t *testing.T) {
 		require.Equal(t, "developer", developer["role"])
 		require.Len(t, developer["content"], 2)
 	})
+
+	t.Run("omit keeps mid-conversation system text in place as user reminder", func(t *testing.T) {
+		reqBody := map[string]any{
+			"input": []any{
+				map[string]any{"role": "system", "content": "Leading."},
+				map[string]any{"role": "user", "content": "hi"},
+				map[string]any{"role": "assistant", "content": "hello"},
+				map[string]any{"role": "system", "content": "Mid."},
+				map[string]any{"role": "user", "content": "next"},
+			},
+		}
+
+		result := extractSystemMessagesFromInput(reqBody, true)
+
+		require.True(t, result)
+		require.Equal(t, "Leading.", reqBody["instructions"])
+		input, ok := reqBody["input"].([]any)
+		require.True(t, ok)
+		require.Len(t, input, 4)
+		mid, ok := input[2].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "user", mid["role"])
+		require.Equal(t, "<system-reminder>\nMid.\n</system-reminder>", mid["content"])
+	})
+
+	t.Run("omit treats function_call as model output", func(t *testing.T) {
+		reqBody := map[string]any{
+			"input": []any{
+				map[string]any{"role": "user", "content": "hi"},
+				map[string]any{"type": "function_call", "name": "f", "call_id": "c1", "arguments": "{}"},
+				map[string]any{"type": "function_call_output", "call_id": "c1", "output": "ok"},
+				map[string]any{"role": "system", "content": "Mid."},
+			},
+		}
+
+		result := extractSystemMessagesFromInput(reqBody, true)
+
+		require.True(t, result)
+		_, hasInstructions := reqBody["instructions"]
+		require.False(t, hasInstructions)
+		input, ok := reqBody["input"].([]any)
+		require.True(t, ok)
+		require.Len(t, input, 4)
+		mid, ok := input[3].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "user", mid["role"])
+	})
+
+	t.Run("omit keeps instructions stable and input prefix across turns", func(t *testing.T) {
+		turn1 := []any{
+			map[string]any{"role": "system", "content": "Leading."},
+			map[string]any{"role": "user", "content": "hi"},
+			map[string]any{"role": "assistant", "content": "hello"},
+			map[string]any{"role": "system", "content": "Mid."},
+			map[string]any{"role": "user", "content": "next"},
+		}
+		turn2 := []any{
+			map[string]any{"role": "system", "content": "Leading."},
+			map[string]any{"role": "user", "content": "hi"},
+			map[string]any{"role": "assistant", "content": "hello"},
+			map[string]any{"role": "system", "content": "Mid."},
+			map[string]any{"role": "user", "content": "next"},
+			map[string]any{"role": "assistant", "content": "sure"},
+			map[string]any{"role": "system", "content": "Later."},
+			map[string]any{"role": "user", "content": "again"},
+		}
+		body1 := map[string]any{"input": turn1}
+		body2 := map[string]any{"input": turn2}
+
+		extractSystemMessagesFromInput(body1, true)
+		extractSystemMessagesFromInput(body2, true)
+
+		require.Equal(t, body1["instructions"], body2["instructions"])
+		in1, ok := body1["input"].([]any)
+		require.True(t, ok)
+		in2, ok := body2["input"].([]any)
+		require.True(t, ok)
+		require.Greater(t, len(in2), len(in1))
+		require.Equal(t, in1, in2[:len(in1)])
+	})
+
+	t.Run("without omit mid-conversation system is unchanged", func(t *testing.T) {
+		reqBody := map[string]any{
+			"input": []any{
+				map[string]any{"role": "user", "content": "hi"},
+				map[string]any{"role": "assistant", "content": "hello"},
+				map[string]any{"role": "system", "content": "Mid."},
+			},
+		}
+
+		result := extractSystemMessagesFromInput(reqBody, false)
+
+		require.True(t, result)
+		require.Equal(t, "Mid.", reqBody["instructions"])
+		input, ok := reqBody["input"].([]any)
+		require.True(t, ok)
+		require.Len(t, input, 3)
+		mid, ok := input[2].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "developer", mid["role"])
+	})
 }
 
 // TestApplyCodexOAuthTransform_StripsPromptCacheRetention is a regression

@@ -1326,6 +1326,10 @@ func extractTextFromContent(content any) string {
 // developer so Responses JSON mode can still see JSON instructions in input.
 // When omitPromoted is true, text-only items are removed after their content is
 // losslessly promoted; mixed or malformed content is retained as developer.
+// When omitPromoted is true, text-only system items that appear after the first
+// model output item (mid-conversation) are kept in place as user messages
+// wrapped in <system-reminder>, so instructions stay stable across turns and
+// the previous turn's input remains a prefix of the next one (prompt caching).
 func extractSystemMessagesFromInput(reqBody map[string]any, omitPromoted bool) bool {
 	input, ok := reqBody["input"].([]any)
 	if !ok || len(input) == 0 {
@@ -1335,11 +1339,25 @@ func extractSystemMessagesFromInput(reqBody map[string]any, omitPromoted bool) b
 	var systemTexts []string
 	filteredInput := make([]any, 0, len(input))
 	modified := false
+	seenModelOutput := false
 	for _, item := range input {
 		m, ok := item.(map[string]any)
 		if !ok || m["role"] != "system" {
+			if ok && isCodexModelOutputItem(m) {
+				seenModelOutput = true
+			}
 			filteredInput = append(filteredInput, item)
 			continue
+		}
+
+		if omitPromoted && seenModelOutput {
+			if losslessText, lossless := extractLosslessTextFromContent(m["content"]); lossless {
+				m["role"] = "user"
+				m["content"] = "<system-reminder>\n" + losslessText + "\n</system-reminder>"
+				filteredInput = append(filteredInput, item)
+				modified = true
+				continue
+			}
 		}
 
 		if omitPromoted {
@@ -1374,6 +1392,17 @@ func extractSystemMessagesFromInput(reqBody map[string]any, omitPromoted bool) b
 		reqBody["instructions"] = extracted
 	}
 	return true
+}
+
+// isCodexModelOutputItem reports whether an input item is a prior model output:
+// an assistant message or a role-less non-message item (function_call,
+// reasoning, ...).
+func isCodexModelOutputItem(m map[string]any) bool {
+	if role, ok := m["role"].(string); ok {
+		return role == "assistant"
+	}
+	typeName, _ := m["type"].(string)
+	return typeName != "" && typeName != "message"
 }
 
 // extractLosslessTextFromContent returns text only when the entire content can
