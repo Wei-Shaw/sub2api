@@ -207,3 +207,60 @@ func (s *UserRepoSuite) TestListWithFilters_SortByLastUsedAtDesc_UsesUsageLogsNo
 }
 
 func TestUserRepoSortSuiteSmoke(_ *testing.T) {}
+
+func (s *UserRepoSuite) TestListWithFilters_UsageSortBeforePagination() {
+	now := time.Now()
+	low := s.mustCreateUser(&service.User{Email: "usage-sort-low@example.com"})
+	high := s.mustCreateUser(&service.User{Email: "usage-sort-high@example.com"})
+	tie1 := s.mustCreateUser(&service.User{Email: "usage-sort-tie1@example.com"})
+	tie2 := s.mustCreateUser(&service.User{Email: "usage-sort-tie2@example.com"})
+	zero := s.mustCreateUser(&service.User{Email: "usage-sort-zero@example.com"})
+	excluded := s.mustCreateUser(&service.User{Email: "usage-sort-disabled@example.com", Status: service.StatusDisabled})
+	other := s.mustCreateUser(&service.User{Email: "unmatched@example.com"})
+	for _, entry := range []struct {
+		id   int64
+		cost float64
+	}{{low.ID, 1}, {high.ID, 9}, {tie1.ID, 4}, {tie2.ID, 4}, {excluded.ID, 100}, {other.ID, 200}} {
+		s.mustInsertUsageLog(entry.id, now)
+		_, err := integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = $1 WHERE user_id = $2", entry.cost, entry.id)
+		s.Require().NoError(err)
+	}
+	// Account fallback applies when no group is recorded.
+	_, err := integrationDB.ExecContext(s.ctx, "UPDATE accounts SET platform = 'openai' WHERE id IN (SELECT account_id FROM usage_logs)")
+	s.Require().NoError(err)
+	// A prior-day cost affects only the rolling period, and an expired cost
+	// must not affect either ordering. Zero-cost rows remain zero usage.
+	s.mustInsertUsageLog(low.ID, now.AddDate(0, 0, -2))
+	_, err = integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = 20 WHERE user_id = $1 AND created_at < $2", low.ID, now.AddDate(0, 0, -1))
+	s.Require().NoError(err)
+	s.mustInsertUsageLog(zero.ID, now.AddDate(0, 0, -40))
+	s.mustInsertUsageLog(zero.ID, now)
+	_, err = integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = CASE WHEN created_at < $1 THEN 1000 ELSE 0 END WHERE user_id = $2", now.AddDate(0, 0, -30), zero.ID)
+	s.Require().NoError(err)
+
+	filters := service.UserListFilters{Search: "usage-sort-", Status: service.StatusActive}
+	for _, tc := range []struct {
+		key, order string
+		want       []int64
+	}{
+		{"usage_today", "desc", []int64{high.ID, tie2.ID, tie1.ID, low.ID, zero.ID}},
+		{"usage_today", "asc", []int64{zero.ID, low.ID, tie1.ID, tie2.ID, high.ID}},
+		{"usage_total", "desc", []int64{low.ID, high.ID, tie2.ID, tie1.ID, zero.ID}},
+		{"usage_total", "asc", []int64{zero.ID, tie1.ID, tie2.ID, high.ID, low.ID}},
+		{"usage_openai_today", "desc", []int64{high.ID, tie2.ID, tie1.ID, low.ID, zero.ID}},
+		{"usage_anthropic_today", "asc", []int64{low.ID, high.ID, tie1.ID, tie2.ID, zero.ID}},
+	} {
+		s.Run(tc.key+"_"+tc.order, func() {
+			var got []int64
+			for page := 1; page <= 3; page++ {
+				users, result, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: page, PageSize: 2, SortBy: tc.key, SortOrder: tc.order}, filters)
+				s.Require().NoError(err)
+				s.Require().Equal(int64(5), result.Total)
+				for _, u := range users {
+					got = append(got, u.ID)
+				}
+			}
+			s.Require().Equal(tc.want, got)
+		})
+	}
+}

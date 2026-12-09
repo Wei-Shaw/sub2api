@@ -87,13 +87,15 @@ func TestConvertClaudeMessagesToGeminiContents_ReplaysCapturedHistory(t *testing
 			},
 		},
 		{
-			name: "a PDF result keeps its text and travels in functionResponse.parts",
+			name: "a PDF result keeps its text and travels as a sibling inlineData part (not inside functionResponse.parts)",
 			check: func(t *testing.T) {
-				pdf := contents[4].Get("parts.1.functionResponse")
+				pdfTurn := contents[4].Get("parts").Array()
+				require.Len(t, pdfTurn, 3)
+				pdf := pdfTurn[1].Get("functionResponse")
 				require.Equal(t, "PDF file read: /work/probe.pdf (589 bytes)", pdf.Get("response.content").String())
-				require.Equal(t, "application/pdf", pdf.Get("parts.0.inlineData.mimeType").String())
-				require.Equal(t, "JVBERi0xLjQK", pdf.Get("parts.0.inlineData.data").String())
-				require.Len(t, contents[4].Get("parts").Array(), 2, "no trailing media part on multimodal models")
+				require.False(t, pdf.Get("parts").Exists(), "application/pdf must not be placed inside functionResponse.parts on /v1beta")
+				require.Equal(t, "application/pdf", pdfTurn[2].Get("inlineData.mimeType").String())
+				require.Equal(t, "JVBERi0xLjQK", pdfTurn[2].Get("inlineData.data").String())
 			},
 		},
 		{
