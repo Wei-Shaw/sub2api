@@ -17,6 +17,7 @@ func TestGroupMapperRoundTripsCodexModelsManifestConfig(t *testing.T) {
 			Enabled:             true,
 			AccountIDs:          []int64{101, 202},
 			FallbackToScheduler: true,
+			KeepHiddenAutoModes: true,
 		},
 	}
 
@@ -27,6 +28,7 @@ func TestGroupMapperRoundTripsCodexModelsManifestConfig(t *testing.T) {
 			Enabled             bool    `json:"enabled"`
 			AccountIDs          []int64 `json:"account_ids"`
 			FallbackToScheduler bool    `json:"fallback_to_scheduler"`
+			KeepHiddenAutoModes bool    `json:"keep_hidden_auto_modes"`
 		} `json:"codex_models_manifest_config"`
 	}
 	require.NoError(t, json.Unmarshal(adminJSON, &adminEnvelope))
@@ -34,6 +36,7 @@ func TestGroupMapperRoundTripsCodexModelsManifestConfig(t *testing.T) {
 	require.True(t, adminEnvelope.CodexModelsManifestConfig.Enabled)
 	require.Equal(t, []int64{101, 202}, adminEnvelope.CodexModelsManifestConfig.AccountIDs)
 	require.True(t, adminEnvelope.CodexModelsManifestConfig.FallbackToScheduler)
+	require.True(t, adminEnvelope.CodexModelsManifestConfig.KeepHiddenAutoModes)
 
 	userJSON, err := json.Marshal(GroupFromService(group))
 	require.NoError(t, err)

@@ -4,11 +4,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 
 import RiskControlView from '../RiskControlView.vue'
-import type { ContentModerationAPIKeyStatus, ContentModerationConfig, UpdateContentModerationConfig } from '@/api/admin/riskControl'
+import type { ContentModerationAPIKeyStatus, ContentModerationConfig, ContentModerationLog, UpdateContentModerationConfig } from '@/api/admin/riskControl'
 
 const {
   getConfig,
   updateConfig,
+  searchAccounts,
   getStatus,
   listLogs,
   getGroups,
@@ -19,6 +20,7 @@ const {
 } = vi.hoisted(() => ({
   getConfig: vi.fn(),
   updateConfig: vi.fn(),
+  searchAccounts: vi.fn(),
   getStatus: vi.fn(),
   listLogs: vi.fn(),
   getGroups: vi.fn(),
@@ -33,6 +35,7 @@ vi.mock('@/api/admin', () => ({
     riskControl: {
       getConfig,
       updateConfig,
+      searchAccounts,
       getStatus,
       listLogs,
       testAPIKeys,
@@ -88,6 +91,8 @@ const baseConfig = (): ContentModerationConfig => ({
   api_key_statuses: [],
   timeout_ms: 3000,
   sample_rate: 100,
+  excluded_account_ids: [],
+  excluded_accounts: [],
   all_groups: true,
   group_ids: [],
   record_non_hits: false,
@@ -196,6 +201,7 @@ describe('admin RiskControlView', () => {
   beforeEach(() => {
     getConfig.mockReset()
     updateConfig.mockReset()
+    searchAccounts.mockReset()
     getStatus.mockReset()
     listLogs.mockReset()
     getGroups.mockReset()
@@ -255,6 +261,27 @@ describe('admin RiskControlView', () => {
     expect(keyPanel().text()).not.toContain(profiles[otherEngine].api_key_statuses[0].masked)
     expect(updateConfig).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('renders image safety rejections as log-only hits, not audit errors', async () => {
+    const row: ContentModerationLog = {
+      engine_meta: null, id: 1, request_id: 'req-1', user_id: 100, user_email: 'u@example.com',
+      api_key_id: 9, api_key_name: 'key', group_id: 7, group_name: 'img', endpoint: '/v1/images/generations',
+      provider: 'openai', model: 'gpt-image-2', mode: 'risk_control_log_only', action: 'image_safety', flagged: true,
+      highest_category: 'image_safety', highest_score: 1, matched_keyword: '', category_scores: {}, threshold_snapshot: {},
+      input_excerpt: 'draw something', upstream_latency_ms: null,
+      error: 'upstream_status=400\nYour request was rejected by the safety system.',
+      violation_count: 0, auto_banned: false, email_sent: false, user_status: 'active', queue_delay_ms: null,
+      created_at: '2026-11-27T00:00:00Z',
+    }
+    listLogs.mockResolvedValue({ items: [row], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mount(RiskControlView, { global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true, Toggle: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true } } })
+    await flushPromises()
+
+    const badge = wrapper.findAll('span.rounded-md').find((el) => el.text() === 'admin.riskControl.action.imageSafety')
+    expect(badge).toBeDefined()
+    expect(badge!.classes()).toContain('bg-pink-100')
+    expect(badge!.classes()).not.toContain('bg-amber-100')
   })
 
   it('shows an empty key panel for an unconfigured draft engine', async () => {
@@ -534,5 +561,76 @@ describe('admin RiskControlView', () => {
       'max-h-[280px]',
       'overflow-y-auto',
     ]))
+  })
+
+  it('loads and saves excluded_account_ids under scope settings', async () => {
+    getConfig.mockResolvedValue({
+      ...baseConfig(),
+      all_groups: false,
+      group_ids: [1, 2],
+      excluded_account_ids: [101],
+      excluded_accounts: [
+        { id: 101, name: 'Anthropic-OAuth-1', platform: 'anthropic', type: 'oauth' },
+      ],
+    })
+    searchAccounts.mockResolvedValue([
+      { id: 101, name: 'Anthropic-OAuth-1', platform: 'anthropic', type: 'oauth' },
+      { id: 202, name: 'OpenAI-APIKey-2', platform: 'openai', type: 'apikey' },
+    ])
+    updateConfig.mockImplementation(async (payload: UpdateContentModerationConfig) => ({
+      ...baseConfig(),
+      all_groups: payload.all_groups ?? false,
+      group_ids: payload.group_ids ?? [],
+      excluded_account_ids: payload.excluded_account_ids ?? [],
+      excluded_accounts: [
+        { id: 101, name: 'Anthropic-OAuth-1', platform: 'anthropic', type: 'oauth' },
+        { id: 202, name: 'OpenAI-APIKey-2', platform: 'openai', type: 'apikey' },
+      ],
+    }))
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(wrapper.get('[data-test="excluded-accounts-overview"]').text()).toContain('Anthropic-OAuth-1')
+
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.tabs.scope').trigger('click')
+
+    const searchInput = wrapper.get('[data-test="excluded-account-search"]')
+    await searchInput.trigger('focus')
+    await flushPromises()
+
+    expect(searchAccounts).toHaveBeenCalledWith({
+      search: undefined,
+      all_groups: false,
+      group_ids: [1, 2],
+      limit: 20,
+    })
+
+    await wrapper.get('[data-test="excluded-account-option-202"]').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+
+    expect(updateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        all_groups: false,
+        group_ids: [1, 2],
+        excluded_account_ids: [101, 202],
+      })
+    )
+    wrapper.unmount()
   })
 })

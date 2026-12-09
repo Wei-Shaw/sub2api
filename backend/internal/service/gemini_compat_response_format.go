@@ -27,6 +27,9 @@ func applyGeminiChatResponseFormat(geminiReq []byte, responseFormat json.RawMess
 	case "json_object":
 	case "json_schema":
 		schema = format.Get("json_schema.schema")
+		if !schema.IsObject() {
+			schema = format.Get("schema")
+		}
 	default:
 		return geminiReq
 	}
