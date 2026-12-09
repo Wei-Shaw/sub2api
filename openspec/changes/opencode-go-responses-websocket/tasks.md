@@ -33,4 +33,4 @@
 - [x] 5.3 HTTP 回归：同一 Key 的 `/v1/responses` 与 `/v1/chat/completions` 行为不变
 - [x] 5.4 默认关闭回归：开关关闭时 opencode WS 仍不可用，OpenAI/Grok WS 用例全通过
 - [x] 5.5 `deploy/config.example.yaml` 与 README/运维说明
-- [ ] 5.6 提交 fork 并向 Wei-Shaw/sub2api 创建 PR（含验收证据）
+- [x] 5.6 提交 fork 并向 Wei-Shaw/sub2api 创建 PR（含验收证据）
