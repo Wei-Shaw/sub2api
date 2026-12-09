@@ -201,10 +201,11 @@ type CheckMixedChannelRequest struct {
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
 	*dto.Account
-	simpleMode         bool                         `json:"-"`
-	CurrentConcurrency int                          `json:"current_concurrency"`
-	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
-	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
+	simpleMode            bool                         `json:"-"`
+	showCompositeBindings bool                         `json:"-"`
+	CurrentConcurrency    int                          `json:"current_concurrency"`
+	SchedulerScore        *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
+	SchedulerScores       []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
 	CurrentWindowCost *float64 `json:"current_window_cost,omitempty"` // 当前窗口费用
 	ActiveSessions    *int     `json:"active_sessions,omitempty"`     // 当前活跃会话数
@@ -298,20 +299,19 @@ func (a AccountWithConcurrency) MarshalJSON() ([]byte, error) {
 		return json.Marshal(alias(a))
 	}
 	groups := make([]simpleModeGroupReference, 0, len(a.Groups))
-	compositeIDs := simpleModeCompositeGroupIDs(a.Account)
+	var compositeIDs map[int64]struct{}
+	if !a.showCompositeBindings {
+		compositeIDs = simpleModeCompositeGroupIDs(a.Account)
+	}
 	for _, group := range a.Groups {
-		if group != nil && group.Platform == service.PlatformComposite {
-			continue
-		}
 		if ref := simpleModeGroupReferenceFromDTO(group); ref != nil {
-			groups = append(groups, *ref)
+			if _, hidden := compositeIDs[ref.ID]; !hidden {
+				groups = append(groups, *ref)
+			}
 		}
 	}
 	accountGroups := make([]simpleModeAccountGroupReference, 0, len(a.AccountGroups))
 	for _, accountGroup := range a.AccountGroups {
-		if accountGroup.Group != nil && accountGroup.Group.Platform == service.PlatformComposite {
-			continue
-		}
 		if _, hidden := compositeIDs[accountGroup.GroupID]; hidden {
 			continue
 		}
@@ -369,9 +369,10 @@ func (h *AccountHandler) isSimpleMode() bool {
 
 func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, account *service.Account) AccountWithConcurrency {
 	item := AccountWithConcurrency{
-		Account:            h.accountResponseFromService(account),
-		simpleMode:         h.isSimpleMode(),
-		CurrentConcurrency: 0,
+		Account:               h.accountResponseFromService(account),
+		simpleMode:            h.isSimpleMode(),
+		showCompositeBindings: h.cfg.SimpleModeGroupIsolationEnabled(),
+		CurrentConcurrency:    0,
 	}
 	if account == nil {
 		return item
@@ -806,16 +807,17 @@ func (h *AccountHandler) List(c *gin.Context) {
 		accountResponse := h.accountResponseFromService(acc)
 		if lite {
 			accountResponse = h.accountListResponseFromService(acc)
-			if h.isSimpleMode() {
+			if h.isSimpleMode() && !h.cfg.SimpleModeGroupIsolationEnabled() {
 				accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
 			}
 		}
 		item := AccountWithConcurrency{
-			Account:            accountResponse,
-			simpleMode:         h.isSimpleMode(),
-			CurrentConcurrency: concurrencyCounts[acc.ID],
-			SchedulerScore:     schedulerScores[acc.ID],
-			SchedulerScores:    schedulerGroupScores[acc.ID],
+			Account:               accountResponse,
+			simpleMode:            h.isSimpleMode(),
+			showCompositeBindings: h.cfg.SimpleModeGroupIsolationEnabled(),
+			CurrentConcurrency:    concurrencyCounts[acc.ID],
+			SchedulerScore:        schedulerScores[acc.ID],
+			SchedulerScores:       schedulerGroupScores[acc.ID],
 		}
 
 		// 添加窗口费用（仅当启用时）

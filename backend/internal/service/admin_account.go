@@ -1795,7 +1795,7 @@ func (s *adminServiceImpl) ValidateAccountGroupBindings(ctx context.Context, gro
 		if err != nil {
 			return fmt.Errorf("get group: %w", err)
 		}
-		if !IsGroupBindableInSimpleMode(group) {
+		if !IsGroupBindableInSimpleMode(group, s.cfg.SimpleModeGroupIsolationEnabled()) {
 			return infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups cannot be bound in simple mode")
 		}
 	}

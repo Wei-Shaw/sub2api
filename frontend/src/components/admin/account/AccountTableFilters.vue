@@ -20,6 +20,7 @@
 import { computed } from 'vue'; import { useI18n } from 'vue-i18n'; import Select from '@/components/common/Select.vue'; import SearchInput from '@/components/common/SearchInput.vue'
 import type { AdminGroup } from '@/types'
 import { useAuthStore } from '@/stores/auth'
+import { canBindAccountToGroup } from '@/utils/adminGroupBindings'
 const authStore = useAuthStore()
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 const props = defineProps<{ searchQuery: string; filters: Record<string, any>; groups?: AdminGroup[] }>()
@@ -42,6 +43,6 @@ const privacyOpts = computed(() => [
 const gOpts = computed(() => [
   { value: '', label: t('admin.accounts.allGroups') },
   { value: 'ungrouped', label: t('admin.accounts.ungroupedGroup') },
-  ...(props.groups || []).filter(g => !authStore.isSimpleMode || g.platform !== 'composite').map(g => ({ value: String(g.id), label: g.name }))
+  ...(props.groups || []).filter(group => canBindAccountToGroup(group, authStore.isSimpleMode)).map(g => ({ value: String(g.id), label: g.name }))
 ])
 </script>

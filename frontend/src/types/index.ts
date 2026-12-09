@@ -581,6 +581,7 @@ export interface Group {
   name: string
   description: string | null
   platform: GroupPlatform
+  account_binding_allowed?: boolean
   rate_multiplier: number
   rpm_limit?: number // Group-level RPM cap (0 = unlimited); overrides user-level rpm_limit when set
   max_reasoning_effort?: string // Anthropic/OpenAI reasoning ceiling; empty means unlimited

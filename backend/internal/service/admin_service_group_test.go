@@ -137,6 +137,9 @@ func TestAdminServiceSimpleModeValidatesRequestedGroupIDsDirectly(t *testing.T) 
 	require.Error(t, svc.ValidateAccountGroupBindings(context.Background(), []int64{1, 1002}))
 	require.ErrorIs(t, svc.ValidateAccountGroupBindings(context.Background(), []int64{1, 2000}), ErrGroupNotFound)
 	require.NoError(t, svc.ValidateAccountGroupBindings(context.Background(), []int64{1, 1001}))
+	svc.cfg.SimpleMode.GroupIsolation = true
+	require.NoError(t, svc.ValidateAccountGroupBindings(context.Background(), []int64{1, 1002}))
+	require.ErrorIs(t, svc.ValidateAccountGroupBindings(context.Background(), []int64{1, 2000}), ErrGroupNotFound)
 }
 
 func TestAdminServiceSimpleModeAllowsDirectCompositeGroupAccess(t *testing.T) {

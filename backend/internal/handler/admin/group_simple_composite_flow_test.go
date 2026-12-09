@@ -137,12 +137,22 @@ func (r *simpleFlowKeys) Create(_ context.Context, key *service.APIKey) error {
 }
 
 func TestSimpleCompositeHTTPFlowPreservesBasicGroups(t *testing.T) {
+	t.Run("shared pool", func(t *testing.T) {
+		testSimpleCompositeHTTPFlow(t, false)
+	})
+	t.Run("isolated pool", func(t *testing.T) {
+		testSimpleCompositeHTTPFlow(t, true)
+	})
+}
+
+func testSimpleCompositeHTTPFlow(t *testing.T, groupIsolation bool) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
-	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg := &config.Config{RunMode: config.RunModeSimple, SimpleMode: config.SimpleModeConfig{GroupIsolation: groupIsolation}}
 	groups := &simpleFlowGroups{rows: map[int64]*service.Group{}}
 	routes := &simpleFlowRoutes{rows: map[int64]*service.CompositeModelRoute{}}
 	resolver := service.NewCompositeRouteResolver(routes)
-	svc := service.NewAdminService(cfg, nil, groups, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, routes, resolver, nil, nil)
+	svc := service.NewAdminService(cfg, nil, groups, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, routes, resolver, nil, nil, nil)
 	h := admin.NewGroupHandlerWithConfig(svc, nil, nil, cfg)
 	keys := &simpleFlowKeys{}
 	keyService := service.NewAPIKeyService(keys, &simpleFlowUsers{}, groups, &simpleFlowSubscriptions{}, nil, nil, cfg)
@@ -185,7 +195,22 @@ func TestSimpleCompositeHTTPFlowPreservesBasicGroups(t *testing.T) {
 	listed := simpleFlowObject(t, request("GET", "/groups?page_size=1&page=2", "", 200)["data"])
 	require.Equal(t, float64(2), listed["total"])
 	require.Equal(t, "composite", simpleFlowObject(t, simpleFlowArray(t, listed["items"])[0])["platform"])
-	require.Len(t, simpleFlowArray(t, request("GET", "/groups/all", "", 200)["data"]), 2)
+	allGroups := simpleFlowArray(t, request("GET", "/groups/all", "", 200)["data"])
+	require.Len(t, allGroups, 2)
+	for _, item := range allGroups {
+		group := simpleFlowObject(t, item)
+		if groupIsolation && group["platform"] == service.PlatformComposite {
+			require.Equal(t, true, group["account_binding_allowed"])
+		} else {
+			require.NotContains(t, group, "account_binding_allowed")
+		}
+	}
+	bindingErr := svc.ValidateAccountGroupBindings(context.Background(), []int64{2})
+	if groupIsolation {
+		require.NoError(t, bindingErr)
+	} else {
+		require.ErrorContains(t, bindingErr, "composite groups cannot be bound")
+	}
 	request("PUT", "/groups/1", `{"name":"basic preserved"}`, 200)
 	require.Equal(t, "openai", groups.rows[1].Platform)
 	request("PUT", "/groups/2", `{"name":"routing renamed","rate_multiplier":9}`, 200)
