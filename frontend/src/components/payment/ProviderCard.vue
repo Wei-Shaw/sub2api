@@ -31,6 +31,7 @@
             v-for="pt in availableTypes"
             :key="pt.value"
             type="button"
+            :disabled="provider.provider_key === 'xunhupay'"
             @click="emit('toggleType', pt.value)"
             :class="[
               'rounded px-2 py-0.5 text-xs font-medium transition-all',
@@ -77,6 +78,7 @@ const PROVIDER_KEY_LABELS: Record<string, string> = {
   wxpay: 'admin.settings.payment.providerWxpay',
   stripe: 'admin.settings.payment.providerStripe',
   airwallex: 'admin.settings.payment.providerAirwallex',
+  xunhupay: 'admin.settings.payment.providerXunhuPay',
 }
 
 const props = defineProps<{

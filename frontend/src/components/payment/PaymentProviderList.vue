@@ -61,7 +61,7 @@
             <ProviderCard
               :provider="p"
               :enabled="isEnabled(p.provider_key)"
-              :available-types="getTypes(p.provider_key)"
+              :available-types="getTypes(p)"
               @toggle-field="(field) => emit('toggleField', p, field)"
               @toggle-type="(type) => emit('toggleType', p, type)"
               @edit="emit('edit', p)"
@@ -140,8 +140,11 @@ function isEnabled(providerKey: string): boolean {
   return props.enabledPaymentTypes.includes(providerKey)
 }
 
-function getTypes(providerKey: string): TypeOption[] {
-  return getAvailableTypes(providerKey, props.allPaymentTypes, props.redirectLabel)
+function getTypes(provider: ProviderInstance): TypeOption[] {
+  if (provider.provider_key === 'xunhupay') {
+    return provider.supported_types.map(value => ({ value, label: t(`payment.methods.${value}`, value) }))
+  }
+  return getAvailableTypes(provider.provider_key, props.allPaymentTypes, props.redirectLabel)
     .map(opt => opt.label === opt.value
       ? { ...opt, label: t(`payment.methods.${opt.value}`, opt.value) }
       : opt,

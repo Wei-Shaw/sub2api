@@ -100,14 +100,16 @@
             v-model.number="form.amount"
             type="number"
             step="0.01"
-            min="0.01"
+            :min="fullRefundOnly ? 0 : 0.01"
             :max="maxRefundable"
+            :readonly="fullRefundOnly"
             class="input pl-7"
             required
           />
         </div>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          {{ t('payment.admin.maxRefundable') }}: {{ creditedAmountSymbol }}{{ maxRefundable.toFixed(2) }}
+          <template v-if="fullRefundOnly">{{ t('payment.admin.fullRefundOnly', { amount: paymentAmountSymbol + (order?.pay_amount ?? 0).toFixed(2) }) }}</template>
+          <template v-else>{{ t('payment.admin.maxRefundable') }}: {{ creditedAmountSymbol }}{{ maxRefundable.toFixed(2) }}</template>
         </p>
       </div>
 
@@ -153,7 +155,7 @@
         <button
           type="submit"
           form="refund-form"
-          :disabled="submitting || form.amount <= 0 || (requireForce && !form.force)"
+          :disabled="submitting || !validAmount || (requireForce && !form.force)"
           class="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-dark-800"
         >
           {{ submitting ? t('common.processing') : t('payment.admin.confirmRefund') }}
@@ -170,6 +172,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { PaymentOrder } from '@/types/payment'
 import { formatOrderDateTime } from '@/components/payment/orderUtils'
 import { currencySymbol } from '@/components/payment/currency'
+import { isXunhuPayMethod } from '@/components/payment/providerConfig'
 
 const { t } = useI18n()
 
@@ -190,6 +193,7 @@ const emit = defineEmits<{
 const creditedAmountSymbol = currencySymbol('USD')
 
 const paymentAmountSymbol = computed(() => currencySymbol(props.order?.currency))
+const fullRefundOnly = computed(() => isXunhuPayMethod(props.order?.payment_type ?? ''))
 
 const form = reactive({
   amount: 0,
@@ -212,6 +216,10 @@ const maxRefundable = computed(() => {
   return props.order.amount - actuallyRefunded.value
 })
 
+const validAmount = computed(() => fullRefundOnly.value
+  ? form.amount === props.order?.amount && (props.order?.pay_amount ?? 0) > 0
+  : form.amount > 0 && form.amount <= maxRefundable.value)
+
 const balanceInsufficient = computed(() => {
   if (props.userBalance == null || !props.order) return false
   return props.userBalance < form.amount
@@ -220,7 +228,7 @@ const balanceInsufficient = computed(() => {
 watch(() => props.show, (val) => {
   if (val && props.order) {
     // For REFUND_REQUESTED, pre-fill with the requested amount
-    if (props.order.status === 'REFUND_REQUESTED' && props.order.refund_amount) {
+    if (!fullRefundOnly.value && props.order.status === 'REFUND_REQUESTED' && props.order.refund_amount) {
       form.amount = props.order.refund_amount
     } else {
       form.amount = maxRefundable.value
@@ -236,7 +244,7 @@ function formatDateTime(dateStr: string): string {
 }
 
 function handleSubmit() {
-  if (form.amount <= 0 || form.amount > maxRefundable.value) return
+  if (!validAmount.value) return
   if (props.requireForce && !form.force) return
   emit('confirm', { ...form })
 }

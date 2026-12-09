@@ -21,7 +21,14 @@ const (
 	TypeLink         PaymentType = "link"
 	TypeEasyPay      PaymentType = "easypay"
 	TypeAirwallex    PaymentType = "airwallex"
+	TypeXunhuPay     PaymentType = "xunhupay"
+	TypeXunhuAlipay  PaymentType = "xunhupay_alipay"
+	TypeXunhuWxpay   PaymentType = "xunhupay_wxpay"
 )
+
+func IsXunhuPayMethod(method PaymentType) bool {
+	return method == TypeXunhuPay || method == TypeXunhuAlipay || method == TypeXunhuWxpay
+}
 
 // Order status constants shared across payment and service layers.
 const (
@@ -60,8 +67,9 @@ const (
 
 // Payment notification status values.
 const (
-	NotificationStatusSuccess = "success"
-	NotificationStatusPaid    = "paid"
+	NotificationStatusSuccess  = "success"
+	NotificationStatusPaid     = "paid"
+	NotificationStatusRefunded = "refunded"
 )
 
 // Provider-level status constants returned by provider implementations
@@ -182,10 +190,11 @@ type PaymentNotification struct {
 
 // RefundRequest contains the parameters for requesting a refund.
 type RefundRequest struct {
-	TradeNo string
-	OrderID string
-	Amount  string // Refund amount formatted to 2 decimal places
-	Reason  string
+	TradeNo        string
+	OrderID        string
+	Amount         string // Refund amount in the original payment currency
+	OriginalAmount string // Full amount charged in the original payment currency
+	Reason         string
 }
 
 // RefundQueryRequest contains identifiers needed to query a previously

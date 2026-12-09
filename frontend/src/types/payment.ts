@@ -19,7 +19,7 @@ export type OrderStatus =
   | 'REFUNDED'
   | 'REFUND_FAILED'
 
-export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'stripe' | 'easypay' | 'airwallex'
+export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'stripe' | 'easypay' | 'airwallex' | 'xunhupay' | 'xunhupay_alipay' | 'xunhupay_wxpay'
 
 export type OrderType = 'balance' | 'subscription'
 
@@ -48,6 +48,8 @@ export interface PaymentConfig {
 }
 
 export interface MethodLimit {
+  balance_recharge_multiplier?: number
+  subscription_hkd_to_cny_rate?: number
   currency?: string
   display_name?: string
   daily_limit: number

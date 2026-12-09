@@ -261,6 +261,9 @@ func paymentOrderQueryReference(order *dbent.PaymentOrder, prov payment.Provider
 		providerKey = strings.TrimSpace(order.PaymentType)
 	}
 
+	if payment.IsXunhuPayMethod(providerKey) {
+		return strings.TrimSpace(order.OutTradeNo)
+	}
 	switch payment.GetBasePaymentType(providerKey) {
 	case payment.TypeAlipay, payment.TypeEasyPay, payment.TypeWxpay:
 		return strings.TrimSpace(order.OutTradeNo)

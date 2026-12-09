@@ -198,6 +198,13 @@ func validateProviderSnapshotMetadata(order *dbent.PaymentOrder, providerKey str
 				return fmt.Errorf("stripe currency mismatch: expected %s, got %s", expected, actual)
 			}
 		}
+	case payment.TypeXunhuPay:
+		if snapshot.MerchantAppID == "" || snapshot.MerchantAppID != metadata["appid"] {
+			return fmt.Errorf("xunhupay merchant app ID mismatch")
+		}
+		if snapshot.Currency != payment.DefaultPaymentCurrency || snapshot.Currency != metadata["currency"] {
+			return fmt.Errorf("xunhupay currency mismatch")
+		}
 	case payment.TypeAirwallex:
 		if expected := strings.TrimSpace(snapshot.MerchantID); expected != "" {
 			actual := strings.TrimSpace(metadata["account_id"])
