@@ -49,7 +49,6 @@ export interface PaymentConfig {
 
 export interface MethodLimit {
   balance_recharge_multiplier?: number
-  subscription_hkd_to_cny_rate?: number
   currency?: string
   display_name?: string
   daily_limit: number

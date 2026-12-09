@@ -179,7 +179,8 @@
                   @select="selectedMethod = $event"
                 />
               </div>
-              <div v-if="feeRate > 0 && selectedPlan.price > 0" class="card p-6">
+              <p v-else class="card p-6 text-sm text-gray-500 dark:text-gray-400">{{ t('payment.amountNoMethod') }}</p>
+              <div v-if="selectedLimit && feeRate > 0 && selectedPlan.price > 0" class="card p-6">
                 <div class="space-y-2 text-sm">
                   <div class="flex justify-between">
                     <span class="text-gray-500 dark:text-gray-400">{{ t('payment.amountLabel') }}</span>
@@ -195,7 +196,7 @@
                   </div>
                 </div>
               </div>
-              <button :class="['btn w-full py-3 text-base font-medium', paymentButtonClass]" :disabled="!canSubmitSubscription || submitting" @click="confirmSubscribe">
+              <button v-if="selectedLimit" :class="['btn w-full py-3 text-base font-medium', paymentButtonClass]" :disabled="!canSubmitSubscription || submitting" @click="confirmSubscribe">
                 <span v-if="submitting" class="flex items-center justify-center gap-2">
                   <span class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
                   {{ t('common.processing') }}
@@ -570,19 +571,18 @@ const subscriptionUsdToCnyRate = computed(() => {
   return Number.isFinite(rate) && rate > 0 ? rate : 0
 })
 
-function subscriptionRate(method: string, limits?: CheckoutInfoResponse['methods'][string]): number | null {
+function subscriptionRate(method: string): number | null {
   if (!isXunhuPayMethod(method)) return subscriptionUsdToCnyRate.value
   const planCurrency = selectedPlan.value?.currency?.trim().toUpperCase() || 'USD'
   if (planCurrency === 'CNY') return 0
   if (planCurrency === 'USD') return subscriptionUsdToCnyRate.value || null
-  if (planCurrency === 'HKD') return limits?.subscription_hkd_to_cny_rate || null
   return null
 }
 
 const visibleMethods = computed(() => {
   const methods = getVisibleMethods(checkout.value.methods)
   if (activeTab.value !== 'subscription' || !selectedPlan.value) return methods
-  return Object.fromEntries(Object.entries(methods).filter(([method, limits]) => subscriptionRate(method, limits) !== null))
+  return Object.fromEntries(Object.entries(methods).filter(([method]) => subscriptionRate(method) !== null))
 })
 const enabledMethods = computed(() => Object.keys(visibleMethods.value))
 watch(enabledMethods, (methods) => {
@@ -663,7 +663,7 @@ function ceilPaymentAmount(value: number, currency: string): number {
 }
 
 function subscriptionPaymentAmountForCurrency(value: number, currency: string, method = selectedMethod.value): number {
-  const rate = subscriptionRate(method, visibleMethods.value[method])
+  const rate = subscriptionRate(method)
   if (rate === null) return 0
   if (rate === 0 || currency !== DEFAULT_PAYMENT_CURRENCY) return roundPaymentAmount(value, currency)
   return roundPaymentAmount(value * rate, currency)
@@ -674,6 +674,7 @@ function formatSelectedPaymentAmount(value: number): string {
 }
 
 function formatSelectedSubscriptionPaymentAmount(value: number): string {
+  if (!selectedLimit.value) return formatPaymentAmount(value, selectedPlan.value?.currency || 'USD', localeCode.value)
   return formatSelectedPaymentAmount(subscriptionPaymentAmountForCurrency(value, selectedCurrency.value))
 }
 

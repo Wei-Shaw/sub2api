@@ -866,8 +866,6 @@ export default {
         field_appSecret: '应用密钥（APP Secret）',
         field_balanceMultiplier: '人民币到账倍率',
         field_balanceMultiplierHint: '每支付 1 元人民币对应的账户余额。启用多个虎皮椒实例时，请填写相同倍率。',
-        field_subscriptionHkdToCnyRate: '港币套餐换算汇率',
-        field_subscriptionHkdToCnyRateHint: '套餐每标价 1 港币需要收取多少人民币。留空时此渠道不接受港币套餐。',
         field_xunhuGatewayHint: '填写虎皮椒商户后台「我的支付渠道」为该应用分配的 HTTPS 网关基础地址。',
         field_notifyUrl: '异步通知地址',
         field_returnUrl: '同步跳转地址',

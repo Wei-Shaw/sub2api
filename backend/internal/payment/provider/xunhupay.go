@@ -92,40 +92,24 @@ func NewXunhuPay(_ string, cfg map[string]string) (*XunhuPay, error) {
 	if _, err := XunhuBalanceMultiplier(cfg); err != nil {
 		return nil, err
 	}
-	if _, err := XunhuSubscriptionHKDToCNYRate(cfg); err != nil {
-		return nil, err
-	}
 	return &XunhuPay{
 		appID: appID, secret: secret, gateway: base, notifyURL: notifyURL, returnURL: returnURL,
 		client: xunhuHTTPClient,
 	}, nil
 }
 
+var xunhuBalanceRate = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,6})?$`)
+
 // XunhuBalanceMultiplier validates the explicit CNY-to-balance conversion.
 func XunhuBalanceMultiplier(cfg map[string]string) (float64, error) {
-	return xunhuPositiveRate(cfg["balanceMultiplier"], "balanceMultiplier")
-}
-
-// XunhuSubscriptionHKDToCNYRate returns zero when HKD plan conversion is disabled.
-func XunhuSubscriptionHKDToCNYRate(cfg map[string]string) (float64, error) {
-	raw := strings.TrimSpace(cfg["subscriptionHkdToCnyRate"])
-	if raw == "" || raw == "0" {
-		return 0, nil
-	}
-	return xunhuPositiveRate(raw, "subscriptionHkdToCnyRate")
-}
-
-var xunhuRate = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,6})?$`)
-
-func xunhuPositiveRate(raw, field string) (float64, error) {
-	raw = strings.TrimSpace(raw)
-	if xunhuRate.MatchString(raw) {
+	raw := strings.TrimSpace(cfg["balanceMultiplier"])
+	if xunhuBalanceRate.MatchString(raw) {
 		rate, _ := strconv.ParseFloat(raw, 64)
 		if rate > 0 && rate <= 1000 {
 			return rate, nil
 		}
 	}
-	return 0, fmt.Errorf("xunhupay %s must be between 0.000001 and 1000 with up to six decimals", field)
+	return 0, errors.New("xunhupay balanceMultiplier must be between 0.000001 and 1000 with up to six decimals")
 }
 
 // Name is the merchant-provider display name.

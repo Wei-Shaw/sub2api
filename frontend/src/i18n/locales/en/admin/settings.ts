@@ -871,8 +871,6 @@ export default {
         field_appSecret: 'App Secret',
         field_balanceMultiplier: 'CNY-to-balance multiplier',
         field_balanceMultiplierHint: 'Account credit for each CNY paid. Use the same multiplier for every enabled XunhuPay instance.',
-        field_subscriptionHkdToCnyRate: 'HKD plan conversion rate',
-        field_subscriptionHkdToCnyRateHint: 'CNY charged per HKD of plan price. Leave empty to disable HKD plan checkout for this channel.',
         field_xunhuGatewayHint: 'Use the HTTPS gateway base URL assigned to this application in the XunhuPay merchant dashboard.',
         field_notifyUrl: 'Notify URL',
         field_returnUrl: 'Return URL',

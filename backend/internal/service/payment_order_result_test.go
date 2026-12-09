@@ -18,18 +18,21 @@ func TestXunhuPaySubscriptionChargesCNYByPlanCurrency(t *testing.T) {
 		want     string
 	}{
 		{"CNY", "100.00"},
-		{"HKD", "92.00"},
 		{"USD", "715.00"},
 		{"", "715.00"},
 	} {
-		rate, err := xunhuSubscriptionRate(tc.currency, 7.15, 0.92)
+		rate, err := xunhuSubscriptionRate(tc.currency, 7.15)
 		require.NoError(t, err)
 		amount, _, err := calculateCreateOrderPayAmountForOrderType(100, 0, "CNY", payment.OrderTypeSubscription, rate)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, amount)
 	}
-	for _, currency := range []string{"HKD", "USD", "", "EUR"} {
-		_, err := xunhuSubscriptionRate(currency, 0, 0)
+	for _, currency := range []string{"USD", ""} {
+		_, err := xunhuSubscriptionRate(currency, 0)
+		require.Error(t, err)
+	}
+	for _, currency := range []string{"HKD", "EUR"} {
+		_, err := xunhuSubscriptionRate(currency, 7.15)
 		require.Error(t, err)
 	}
 }

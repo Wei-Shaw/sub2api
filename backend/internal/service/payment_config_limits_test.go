@@ -227,7 +227,7 @@ func TestXunhuPayMethodLimitsKeepStripeCurrencyAndRate(t *testing.T) {
 	stripe := makeInstance(1, payment.TypeStripe, payment.TypeStripe, "")
 	stripe.Config = `{"currency":"HKD"}`
 	xunhu := makeInstance(2, payment.TypeXunhuPay, payment.TypeXunhuWxpay, "")
-	xunhu.Config = `{"balanceMultiplier":"0.14","subscriptionHkdToCnyRate":"0.92"}`
+	xunhu.Config = `{"balanceMultiplier":"0.14"}`
 
 	hkd, ok := svc.pcMethodLimits(payment.TypeStripe, []*dbent.PaymentProviderInstance{stripe})
 	require.True(t, ok)
@@ -238,14 +238,8 @@ func TestXunhuPayMethodLimitsKeepStripeCurrencyAndRate(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "CNY", cny.Currency)
 	require.Equal(t, 0.14, cny.BalanceRechargeMultiplier)
-	require.Equal(t, 0.92, cny.SubscriptionHKDToCNYRate)
 
 	other := makeInstance(3, payment.TypeXunhuPay, payment.TypeXunhuWxpay, "")
-	other.Config = `{"balanceMultiplier":"0.14","subscriptionHkdToCnyRate":"0.9"}`
-	cny, ok = svc.pcMethodLimits(payment.TypeXunhuWxpay, []*dbent.PaymentProviderInstance{xunhu, other})
-	require.True(t, ok)
-	require.Zero(t, cny.SubscriptionHKDToCNYRate)
-
 	other.Config = `{"balanceMultiplier":"1"}`
 	_, ok = svc.pcMethodLimits(payment.TypeXunhuWxpay, []*dbent.PaymentProviderInstance{xunhu, other})
 	require.False(t, ok)

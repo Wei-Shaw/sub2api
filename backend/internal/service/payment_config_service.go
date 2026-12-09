@@ -132,7 +132,6 @@ type UpdatePaymentConfigRequest struct {
 // MethodLimits holds per-payment-type limits.
 type MethodLimits struct {
 	BalanceRechargeMultiplier float64 `json:"balance_recharge_multiplier,omitempty"`
-	SubscriptionHKDToCNYRate  float64 `json:"subscription_hkd_to_cny_rate,omitempty"`
 	PaymentType               string  `json:"payment_type"`
 	DisplayName               string  `json:"display_name,omitempty"`
 	Currency                  string  `json:"currency"`

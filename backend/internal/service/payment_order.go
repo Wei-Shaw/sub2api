@@ -77,7 +77,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		}
 		quoteCfg.BalanceRechargeMultiplier = methods[0].BalanceRechargeMultiplier
 		if plan != nil {
-			subscriptionRate, err = xunhuSubscriptionRate(plan.Currency, subscriptionRate, methods[0].SubscriptionHKDToCNYRate)
+			subscriptionRate, err = xunhuSubscriptionRate(plan.Currency, subscriptionRate)
 			if err != nil {
 				return nil, err
 			}
@@ -115,12 +115,6 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		rate, err := provider.XunhuBalanceMultiplier(sel.Config)
 		if err != nil || sel.ProviderKey != payment.TypeXunhuPay || rate != quoteCfg.BalanceRechargeMultiplier {
 			return nil, infraerrors.ServiceUnavailable("PAYMENT_PROVIDER_MISCONFIGURED", "xunhupay payment settings changed, please retry")
-		}
-		if plan != nil && strings.EqualFold(strings.TrimSpace(plan.Currency), "HKD") {
-			rate, err := provider.XunhuSubscriptionHKDToCNYRate(sel.Config)
-			if err != nil || rate != subscriptionRate {
-				return nil, infraerrors.ServiceUnavailable("PAYMENT_PROVIDER_MISCONFIGURED", "xunhupay HKD subscription rate changed, please retry")
-			}
 		}
 	}
 	if selectedCurrency != methodCurrency {
@@ -712,7 +706,7 @@ func calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate float64, cur
 	return calculateCreateOrderPayAmount(paymentAmount, feeRate, currency)
 }
 
-func xunhuSubscriptionRate(planCurrency string, usdRate, hkdRate float64) (float64, error) {
+func xunhuSubscriptionRate(planCurrency string, usdRate float64) (float64, error) {
 	switch strings.ToUpper(strings.TrimSpace(planCurrency)) {
 	case payment.DefaultPaymentCurrency:
 		return 0, nil
@@ -720,10 +714,8 @@ func xunhuSubscriptionRate(planCurrency string, usdRate, hkdRate float64) (float
 		if rate := normalizeSubscriptionUSDToCNYRate(usdRate); rate > 0 {
 			return rate, nil
 		}
-	case "HKD":
-		if hkdRate > 0 {
-			return hkdRate, nil
-		}
+	default:
+		return 0, infraerrors.BadRequest("PAYMENT_PROVIDER_MISCONFIGURED", "xunhupay subscription checkout supports CNY and USD plans")
 	}
 	return 0, infraerrors.BadRequest("PAYMENT_PROVIDER_MISCONFIGURED", "no CNY conversion is configured for this XunhuPay subscription plan")
 }

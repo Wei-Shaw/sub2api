@@ -109,7 +109,7 @@ func (s *PaymentConfigService) pcMethodLimits(pt string, instances []*dbent.Paym
 	ml.DisplayName = s.pcAggregateMethodDisplayName(pt, instances)
 	ml.Currency = currency
 	if payment.IsXunhuPayMethod(pt) {
-		for i, inst := range instances {
+		for _, inst := range instances {
 			cfg, err := s.decryptConfig(inst.Config)
 			if err != nil || inst.ProviderKey != payment.TypeXunhuPay {
 				return MethodLimits{}, false
@@ -119,12 +119,6 @@ func (s *PaymentConfigService) pcMethodLimits(pt string, instances []*dbent.Paym
 				return MethodLimits{}, false
 			}
 			ml.BalanceRechargeMultiplier = rate
-			hkdRate, err := provider.XunhuSubscriptionHKDToCNYRate(cfg)
-			if err != nil || (i > 0 && ml.SubscriptionHKDToCNYRate != hkdRate) {
-				ml.SubscriptionHKDToCNYRate = 0
-			} else {
-				ml.SubscriptionHKDToCNYRate = hkdRate
-			}
 		}
 		return ml, ml.BalanceRechargeMultiplier > 0
 	}

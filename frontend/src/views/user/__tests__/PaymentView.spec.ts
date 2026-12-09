@@ -413,15 +413,16 @@ describe('PaymentView recharge rate preview', () => {
 })
 
 describe('PaymentView subscription confirmation amounts', () => {
-  it('offers XunhuPay channels separately and converts HKD with the selected channel rate', async () => {
+  it('hides XunhuPay methods for HKD subscriptions and retains Stripe checkout', async () => {
     const limits = { ...checkoutInfoFixture().data.methods.wxpay, currency: 'CNY' }
     const wrapper = await mountSubscriptionConfirm({
       checkout: {
         subscription_usd_to_cny_rate: 7.15,
         methods: {
-          xunhupay_wxpay: { ...limits, subscription_hkd_to_cny_rate: 0.92 },
-          xunhupay_alipay: { ...limits, subscription_hkd_to_cny_rate: 0.90 },
+          xunhupay_wxpay: limits,
+          xunhupay_alipay: limits,
           xunhupay: limits,
+          stripe: { ...limits, currency: 'HKD' },
         },
       },
       plan: { price: 100, currency: 'HKD' },
@@ -429,15 +430,11 @@ describe('PaymentView subscription confirmation amounts', () => {
 
     const selector = wrapper.getComponent(PaymentMethodSelector)
     const methods = selector.props('methods').map(method => method.type)
-    expect(methods).toContain('xunhupay_wxpay')
-    expect(methods).toContain('xunhupay_alipay')
-    expect(methods).not.toContain('xunhupay')
-    selector.vm.$emit('select', 'xunhupay_wxpay')
+    expect(methods).toContain('stripe')
+    expect(methods.some(type => type.startsWith('xunhupay'))).toBe(false)
+    selector.vm.$emit('select', 'stripe')
     await flushPromises()
-    expect(wrapper.text()).toContain(formatPaymentAmount(92, 'CNY'))
-    selector.vm.$emit('select', 'xunhupay_alipay')
-    await flushPromises()
-    expect(wrapper.text()).toContain(formatPaymentAmount(90, 'CNY'))
+    expect(wrapper.text()).toContain(formatPaymentAmount(100, 'HKD'))
   })
 
   it('shows converted CNY pay amount using the subscription rate, not the balance multiplier', async () => {

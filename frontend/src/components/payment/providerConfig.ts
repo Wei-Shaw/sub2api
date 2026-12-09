@@ -178,7 +178,6 @@ export const PROVIDER_CONFIG_FIELDS: Record<string, ConfigFieldDef[]> = {
     { key: 'appSecret', label: '', sensitive: true },
     { key: 'apiBase', label: '', sensitive: false, defaultValue: 'https://api.xunhupay.com', hintKey: 'admin.settings.payment.field_xunhuGatewayHint' },
     { key: 'balanceMultiplier', label: '', sensitive: false, hintKey: 'admin.settings.payment.field_balanceMultiplierHint' },
-    { key: 'subscriptionHkdToCnyRate', label: '', sensitive: false, optional: true, clearable: true, hintKey: 'admin.settings.payment.field_subscriptionHkdToCnyRateHint' },
   ],
 }
 

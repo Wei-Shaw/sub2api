@@ -49,10 +49,10 @@ Sub2API has a built-in payment system that enables user self-service top-up with
 ### XunhuPay top-ups and subscriptions
 
 1. Enable **XunhuPay** under **Settings → Payment Settings** and save. Then add an instance in **Provider Management**.
-2. Select **XunhuPay WeChat Pay** or **XunhuPay Alipay**. Enter the `APPID`, `APP Secret`, and HTTPS gateway from the XunhuPay merchant dashboard. Set up a separate instance for each channel. The gateway field accepts a base URL or the full `/payment/do.html` URL.
+2. Select **WeChat Pay** or **Alipay**. Enter the `APPID`, `APP Secret`, and HTTPS gateway from the XunhuPay merchant dashboard. Set up a separate instance for each channel. The gateway field accepts a base URL or the full `/payment/do.html` URL.
 3. Set the **CNY-to-balance multiplier** to the account credit earned per CNY paid. Instances of the same payment method must use the same multiplier. Stripe uses the system balance recharge multiplier.
 4. Use your site's public HTTPS address as the callback base URL. Sub2API adds `/api/v1/payment/webhook/xunhupay` for notifications and `/payment/result` for the result page. The notification endpoint must accept POST requests from XunhuPay.
-5. CNY plans use their listed price. USD plans and legacy plans with no currency use the **Subscription CNY conversion rate** in Payment Settings. HKD plans use the instance's **HKD plan conversion rate**. XunhuPay appears at checkout when the plan's conversion rate is configured, if needed. Instances of the same payment method must use the same HKD rate.
+5. CNY plans use their listed price. USD plans and legacy plans with no currency use the **Subscription CNY conversion rate** in Payment Settings. Use an HKD payment channel, such as Stripe configured for HKD, for HKD plans.
 6. Confirm that a small test payment credits the account or activates the subscription. Desktop users scan the QR code returned by XunhuPay. Mobile users go to the hosted checkout. Renewals require a new order.
 
 Merchants with refund access can turn on **Allow Refund** for the XunhuPay instance and initiate refunds from the admin order list. XunhuPay returns the full original CNY charge to the original payment method. While the refund is pending, Sub2API holds any deducted credit or subscription time. It updates the order after a verified refund notification or when **Query Refund Status** returns a final result. If the gateway has yet to confirm the outcome, the order remains pending and can be checked in the merchant dashboard.
