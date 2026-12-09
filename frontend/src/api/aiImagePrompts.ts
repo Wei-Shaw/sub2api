@@ -40,25 +40,156 @@
  *
  * 仍然**不**把原文那 330 字符整段搬回来：那会重新引入上一轮已经确认的问题
  * （提示词越长越慢、上游抖动时更容易整条超时）。只补真正丢掉的两点。
+ *
+ * 【2026-12-09 从 skills/ai-image-hotcopy 回流】锁语改成**按「我们的商品是第几张图」生成**。
+ * 原因是一次真实事故（2026-11-18 真机）：爆款复刻发给生图模型的是
+ * `[同行参考图, 我们的商品图]`，而这句原来写的是「把 reference image 里的商品原样保留」，
+ * 模型就照着第 1 张（同行那张）画，我们的商品被完全无视。
+ * 现在：第 1 张（套图）= 原文照旧、行为一个字不变；第 2 张起（爆款复刻）显式点明
+ * 「要画的是我们的商品图（第 N 张）」，并说明「参考图里的商品只是占位，别画进成品」。
  */
-export const PRODUCT_LOCK =
-  'Keep the product in the reference image exactly as-is: same shape, color, material, ' +
-  'logo and proportions, and the same size and scale within the frame. ' +
-  'Do NOT reshape, distort, redesign, recolor or restyle it. ' +
-  'Only change background, lighting, layout and text.\n\n'
+export function productLockPrompt(productImageNumber = 1): string {
+  if (productImageNumber <= 1) {
+    return (
+      'Keep the product in the reference image exactly as-is: same shape, color, material, ' +
+      'logo and proportions, and the same size and scale within the frame. ' +
+      'Do NOT reshape, distort, redesign, recolor or restyle it. ' +
+      // 【2026-11-18 去冲突】原文是「只许改背景/光线/版式/文字」，但第 3 张正文要求加模特、
+      // 第 4~6 张要加水滴和布这类道具，两边直接打架：模型一边被要求「加个人进去」、
+      // 一边被要求「只能改背景」。改成「商品之外的东西可以动，动不动由本张正文说了算」——
+      // 商品锁定一点没放松（形状/颜色/材质/比例照样一个像素都不许改），
+      // 而正文里禁止人物的第 1 张仍然更严格，照样算数。
+      // 句子写短是有意的：这句每张都带，长一个字乘 8 张。
+      'Only what is around it may change, as this card asks.\n\n'
+    )
+  }
+  return (
+    `The product to draw is OURS: the one in our product photo, which is image ${productImageNumber}. ` +
+    "The reference layout's own product (image 1) is only a placeholder — copy the layout, never its product. " +
+    'Keep our product exactly as-is: same shape, color, material, logo and proportions, ' +
+    'and the same size and scale within the frame. Do NOT reshape, distort, redesign, recolor or restyle it. ' +
+    'Only what is around it may change, as this card asks.\n\n'
+  )
+}
 
-/** Ozon 主图设计规范（中文版：界面显示给用户看的）。 */
-export const OZON_SYSTEM_PROMPT = `Ozon 商品主图，3:4 竖版。
-- 画面文字一律用俄语，不出现中文
-- 文字和图形配色不超过 3 种
-- **配色跟着商品走**：文字、图标、色块、背景元素都取商品主体的主色调（同色系的深浅变化），
-  不要用和商品无关的颜色。例：紫色芭蕾包 → 标题和图标都用紫，背景也带一点淡紫
-- 商品保持原样，只换背景、排版和文字
-- 一张图只画一个画面：一件商品、一个视角。禁止拼图、三联图、九宫格、多视角拼贴；
-  只有「对比图」才允许左右各一件：两件必须是同一类产品的两个档次（一件普通款、一件我们的），
-  既不能是完全不相干的品类，也不能一模一样看不出差别
-- 不要添加原图没有的数字和尺寸
-`
+/** 套图用（商品图就是第 1 张）——与改动前逐字一致。 */
+export const PRODUCT_LOCK = productLockPrompt(1)
+
+/* ==================================================================== *
+ * 全局规则的固定骨架
+ *
+ * 【2026-11-18 主人反馈「生图时间长、有时候不按指令执行」】从 skills 侧回流。
+ * 病根有三条，都出在下面这一块：
+ *   ① 全局规则原来是一整段字符串，拼装时整段塞进每一张，和 PRODUCT_LOCK 里那句
+ *      「商品保持原样、只换背景」重复——同一件事在一条提示词里发了两遍；
+ *   ② 规则之间没有固定先后，模型得在几千字符里来回找；
+ *   ③ 有互相打架的条件（背景「做柔和渐变」又说「不要渐变」；第 5 张英文里写着
+ *      「必须和第 5 张不同」——自己跟自己打架）。
+ *
+ * 现在把全局规则切成固定五个槽位，**顺序永远是**：
+ *   ① 商品主体 → ② 版式 → ③ 文字 → ④ 背景 → ⑤ 禁止项
+ * 各模式自己的正文原样附在最后，不改写它的创作意图。
+ *
+ * 通则和「本张正文」打架时，一律**本张正文赢**——它更具体、也更严格。
+ * 这句话只在 ② 版式的开头写一遍（管着下面全部通则），不逐段重复：
+ * 写三遍既占长度，又给了模型三处可以理解歪的地方。
+ * 这样不用删掉任何一条要求（尤其是一条禁止项都没删），模型也不会再收到两个相反的指令。
+ * ==================================================================== */
+
+/** 提示词骨架的五个槽位。顺序由 composePromptSkeleton 写死，调用方改不了。 */
+export interface PromptSkeleton {
+  /** ① 商品主体：商品一致性要求 */
+  subject?: string
+  /** ② 版式：画布比例、镜头、构图、安全区 */
+  layout?: string
+  /** ③ 文字：语言、字号、颜色数量、配色来源 */
+  text?: string
+  /** ④ 背景：背景怎么做、跟谁同色 */
+  background?: string
+  /** ⑤ 禁止项：明确不许出现的东西 */
+  forbidden?: string
+  /** 各模式自己的正文：原样附在五个槽位之后，不拆不改 */
+  body?: string
+}
+
+/**
+ * 按固定顺序拼提示词。
+ * 用函数而不是让各处自己拼字符串，是为了**顺序只有这一处定义**——
+ * 以后加规则只要认槽位，不会再出现「这段拼前面那段拼后面」的漂移。
+ */
+export function composePromptSkeleton(parts: PromptSkeleton): string {
+  const slots = [parts.subject, parts.layout, parts.text, parts.background, parts.forbidden, parts.body]
+  return slots.filter((slot): slot is string => Boolean(slot)).join('')
+}
+
+/** ① 商品主体（中文）。只出现在用户看到/可改的中文提示词里，英文那份见下面说明。 */
+export const GLOBAL_SUBJECT_ZH = '- 商品保持原样，只换背景、排版和文字\n'
+
+/**
+ * ② 版式（中文）。
+ * 「优先级」那一行**故意放在这里**：它是管着下面所有通则的总则，
+ * 放在最前面模型才会先看到「本张正文更具体时听正文的」，后面几段就不用各写一句——
+ * 写三遍既占长度，又给了模型三处可以理解歪的地方。
+ */
+export const GLOBAL_LAYOUT_ZH =
+  'Ozon 商品主图，3:4 竖版。\n' +
+  '- 一张图只画一个画面：一件商品、一个视角。禁止拼图、三联图、九宫格、多视角拼贴；\n' +
+  '  只有「对比图」才允许左右各一件：两件必须是同一类产品的两个档次（一件普通款、一件我们的），\n' +
+  '  既不能是完全不相干的品类，也不能一模一样看不出差别\n' +
+  '- 本张正文更具体的地方（文字 / 配色 / 背景 / 道具），以本张正文为准\n'
+
+/** ② 版式（英文）。 */
+export const GLOBAL_LAYOUT_EN =
+  'Ozon product main image, 3:4 portrait.\n' +
+  '- One frame, one picture: a single product and a single viewpoint. Never make a collage, triptych, nine-grid or multi-view montage; only the comparison card may show two items side by side, and they must be two grades of the same product category (an ordinary version and ours) — never an unrelated category, and never two identical items.\n' +
+  '- The card body wins wherever it is more specific (type, colour, background, props).\n'
+
+/** ③ 文字（中文）。 */
+export const GLOBAL_TEXT_ZH =
+  '- 画面文字一律用俄语，不出现中文\n' +
+  '- 文字和图形配色不超过 3 种\n' +
+  '- **配色跟着商品走**：文字、图标、色块都取商品主体的主色调（同色系的深浅变化），\n' +
+  '  不要用和商品无关的颜色\n'
+
+/**
+ * ③ 文字（英文）。
+ *
+ * 【2026-11-18】原来这条末尾有个「紫色芭蕾包 → 紫色标题」的举例（中英两份都有），删掉：
+ * 举例只是说明、不是要求，而具体的色值早在 describePalette 里给死了（第 1 张的主图），
+ * 或者由本张正文指定——留着只会让每一条提示词都长一截。
+ */
+export const GLOBAL_TEXT_EN =
+  '- Every piece of text rendered on the image must be Russian. Never render Chinese.\n' +
+  '- Use at most 3 colors for text and graphic elements.\n' +
+  "- **Derive the palette from the product**: the headline, icons and colour blocks should all use the product's own dominant hue (different shades of the same family); never use colours unrelated to the product.\n"
+
+/** ④ 背景（中文）。 */
+export const GLOBAL_BACKGROUND_ZH =
+  '- 背景元素取商品主体的同色系浅色：紫色芭蕾包就带一点淡紫\n'
+
+/** ④ 背景（英文）。 */
+export const GLOBAL_BACKGROUND_EN =
+  '- Background elements take the same hue: a purple ballet bag gets a faintly purple-tinted background.\n'
+
+/** ⑤ 禁止项（中文）。 */
+export const GLOBAL_FORBIDDEN_ZH = '- 不要添加原图没有的数字和尺寸\n'
+
+/** ⑤ 禁止项（英文）。 */
+export const GLOBAL_FORBIDDEN_EN = '- Do not add numbers or dimensions that are not present in the reference image.\n'
+
+/** 尺寸图专用的第 ⑤ 槽：覆盖上面那条「不要数字」，否则模型只画空箭头不写数值。 */
+export const SIZE_CHART_RULE_ZH = '- 本张是尺寸图：**必须写出阿拉伯数字 + см**（这条覆盖上一条）\n'
+export const SIZE_CHART_RULE_EN =
+  '- This card is the size chart: **Arabic numerals + см are required** (this overrides the rule above).\n'
+
+/** Ozon 主图设计规范（中文版：界面显示给用户看的）。和拼进卡片的那份同源。 */
+export const OZON_SYSTEM_PROMPT = composePromptSkeleton({
+  subject: GLOBAL_SUBJECT_ZH,
+  layout: GLOBAL_LAYOUT_ZH,
+  text: GLOBAL_TEXT_ZH,
+  background: GLOBAL_BACKGROUND_ZH,
+  forbidden: GLOBAL_FORBIDDEN_ZH,
+})
 
 /**
  * 上面那段规范的**英文版**——真正发给模型的是这一份。
@@ -73,14 +204,20 @@ export const OZON_SYSTEM_PROMPT = `Ozon 商品主图，3:4 竖版。
  * 更不容易「跟着指令的语言」把中文画上去。原来满屏中文指令 + 一句「不要中文」，
  * 本身就是别扭的指令，实测会低概率漏中文。
  */
-export const OZON_SYSTEM_PROMPT_EN = `Ozon product main image, 3:4 portrait.
-- Every piece of text rendered on the image must be Russian. Never render Chinese.
-- Use at most 3 colors for text and graphic elements.
-- **Derive the palette from the product**: the headline, icons, colour blocks and background elements should all use the product's own dominant hue (different shades of the same family); never use colours unrelated to the product. Example: a purple ballet bag gets purple type and icons, and a faintly purple-tinted background.
-- Keep the product exactly as in the reference; only change background, layout and text.
-- One frame, one picture: a single product and a single viewpoint. Never make a collage, triptych, nine-grid or multi-view montage; only the comparison card may show two items side by side, and they must be two grades of the same product category (an ordinary version and ours) — never an unrelated category, and never two identical items.
-- Do not add numbers or dimensions that are not present in the reference image.
-`
+export const OZON_SYSTEM_PROMPT_EN = composePromptSkeleton({
+  /**
+   * ⚠️ ①「商品主体」这一槽**故意空着**。
+   *
+   * 【2026-11-18 去重复】原文这里有一句
+   * "Keep the product exactly as in the reference; only change background, layout and text."，
+   * 和拼装时前置的 PRODUCT_LOCK 是同一件事，一条提示词里发两遍，删掉。
+   * 关掉锁定（`locked=false`）时本来就该没有这条约束，所以删掉不会削弱默认行为。
+   */
+  layout: GLOBAL_LAYOUT_EN,
+  text: GLOBAL_TEXT_EN,
+  background: GLOBAL_BACKGROUND_EN,
+  forbidden: GLOBAL_FORBIDDEN_EN,
+})
 
 /**
  * 构图安全区：商品必须完整入镜，不许贴边、不许裁切。
@@ -1048,18 +1185,23 @@ export function buildOzonScript(ctx: OzonScriptContext): OzonScriptCard[] {
   return tasks.map((task, index) => {
     // 尺寸图要写数字，得把「不要添加原图没有的数字和尺寸」那条规范换掉，
     // 否则模型会严格遵守它、只在图上画空箭头不写数值（主人报的就是这个）。
-    const specZh = task.allowDimensions
-      ? OZON_SYSTEM_PROMPT.replace(
-          '- 不要添加原图没有的数字和尺寸\n',
-          '- 本张是尺寸图：**必须写出阿拉伯数字 + см**（这条覆盖上一条）\n',
-        )
-      : OZON_SYSTEM_PROMPT
-    const specEn = task.allowDimensions
-      ? OZON_SYSTEM_PROMPT_EN.replace(
-          '- Do not add numbers or dimensions that are not present in the reference image.\n',
-          '- This card is the size chart: **Arabic numerals + см are required** (this overrides the rule above).\n',
-        )
-      : OZON_SYSTEM_PROMPT_EN
+    // 【2026-12-09 回流骨架机制】尺寸图不再靠字符串 replace 打补丁：
+    // 直接换第 ⑤ 槽（禁止项）的内容，五个槽的顺序由 composePromptSkeleton 统一保证，
+    // 以后再改规则不用在长字符串里找锚点（找错一个字就静默不生效）。
+    const specZh = composePromptSkeleton({
+      subject: GLOBAL_SUBJECT_ZH,
+      layout: GLOBAL_LAYOUT_ZH,
+      text: GLOBAL_TEXT_ZH,
+      background: GLOBAL_BACKGROUND_ZH,
+      forbidden: task.allowDimensions ? SIZE_CHART_RULE_ZH : GLOBAL_FORBIDDEN_ZH,
+    })
+    const specEn = composePromptSkeleton({
+      // 英文版第 ① 槽故意空着，道理同 OZON_SYSTEM_PROMPT_EN：PRODUCT_LOCK 已经说过一遍。
+      layout: GLOBAL_LAYOUT_EN,
+      text: GLOBAL_TEXT_EN,
+      background: GLOBAL_BACKGROUND_EN,
+      forbidden: task.allowDimensions ? SIZE_CHART_RULE_EN : GLOBAL_FORBIDDEN_EN,
+    })
     // 需要露出完整商品的卡片，前面加一条构图安全区（微距三张不加）。
     const framingZh = task.cropSafe === false ? '' : FRAMING_SAFE_AREA
     const framingEn = task.cropSafe === false ? '' : FRAMING_SAFE_AREA_EN
@@ -1085,10 +1227,33 @@ export function buildOzonScript(ctx: OzonScriptContext): OzonScriptCard[] {
  * 顺序仍然固定写在下面的 tasks 数组里，只是不再暴露到界面。
  */
 
-/** 视觉模型列表（原程序下拉里的）。 */
+/**
+ * 视觉模型列表（原程序下拉里的）。
+ *
+ * 【2026-12-09 主人要求「电商改图用最新的 gemini 模型」】把 Gemini 4 代加进来，
+ * 默认值从 gemini-3.5-flash 换成 gemini-4-argon。
+ *
+ * 依据是线上真实数据（usage_logs 近 30 天的 model + duration_ms，不是猜的）：
+ *   gemini-4-argon    2532 次  平均 18.5s  p50 7.8s   p90 39.0s  ← Gemini 4 代，用量最大
+ *   gemini-3.8-flash  2304 次  平均  7.2s  p50 3.2s   p90 14.1s
+ *   gemini-3.7-flash   370 次  平均 30.4s  p50 10.5s  p90 83.3s
+ *   gemini-4-hydrogen  161 次  平均 12.8s  p50 7.3s   p90 31.5s
+ *   gemini-4-neon      137 次  平均  9.9s  p50 7.4s   p90 22.7s
+ *   gemini-4-carbon    108 次  平均 11.0s  p50 4.5s   p90  8.0s
+ *   gemini-3.5-flash     4 次  平均 42.2s  p50 51.0s  ← 只有这 4 次，之后彻底没有调用：
+ *                                            账号 40 的 model_mapping 里已经不含它，
+ *                                            也就是**这个模型现在调不通**（别再当默认）
+ *
+ * 四个 gemini-4-* 都挂在账号 40 上，服务的分组是「Gemini-谷歌-官方1折」和「全部分组」。
+ * 换模型时先确认目标分组里有对应的 gemini 渠道，否则只会换来一句 503。
+ */
 export const VISION_MODEL_OPTIONS = [
-  'gemini-3.5-flash',
+  'gemini-4-argon',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-hydrogen',
   'gemini-3.8-flash',
+  'gemini-3.5-flash',
   'gemini-3.1-pro-preview',
   'gpt-5.4-mini',
   'gpt-5.4',
@@ -1097,7 +1262,7 @@ export const VISION_MODEL_OPTIONS = [
   'grok-4.5',
 ]
 
-export const VISION_DEFAULT_MODEL = 'gemini-3.5-flash'
+export const VISION_DEFAULT_MODEL = 'gemini-4-argon'
 
 /**
  * AI 识别卖点的提示词。

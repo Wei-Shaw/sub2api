@@ -362,7 +362,8 @@
         <!-- 视觉模型：和「套图」共用同一个 `visionModel`。
              主人 2026-10-24 要求「爆款复刻没有添加切换视觉模型的渠道，
              当默认渠道识别不了时候需要切换渠道」。
-             共用一个变量是有意的：默认的 gemini-3.5-flash 偶尔会调不通，
+             共用一个变量是有意的：默认模型偶尔会调不通（2026-12-09 起默认是
+             gemini-4-argon；之前的 gemini-3.5-flash 线上已经没有渠道了，选了只会 503），
              用户在这个页面换一个能用的，切到套图就不用再换一遍。 -->
         <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
           <label class="text-gray-500 dark:text-gray-400">{{ t('aiImage.visionKey.modelLabel') }}</label>
@@ -1270,7 +1271,7 @@ import {
   OZON_CARD_COUNT,
   OZON_SIZE_OPTIONS,
   OZON_SYSTEM_PROMPT_EN,
-  PRODUCT_LOCK,
+  productLockPrompt,
   VISION_DEFAULT_MODEL,
   VISION_MODEL_OPTIONS,
   autoMatchScene,
@@ -1335,6 +1336,8 @@ type VisionKeyState = 'empty' | 'valid' | 'invalid' | 'not-owned' | 'load-failed
 const KEY_STORAGE = 'sub2api_ai_image_key'
 const VISION_KEY_STORAGE = 'sub2api_ai_image_vision_key'
 const MODEL_STORAGE = 'sub2api_ai_image_model'
+/** 视觉模型（识图/拆解用）。和生图模型分开存：两者是不同分组的两种模型。 */
+const VISION_MODEL_STORAGE = 'sub2api_ai_image_vision_model'
 const SIZE_STORAGE = 'sub2api_ai_image_size'
 const RECORDS_STORAGE = 'sub2api_ai_image_records'
 const PRODUCT_ID_STORAGE = 'sub2api_ai_image_product_id'
@@ -1613,7 +1616,25 @@ const aiExtracting = ref(false)
 const scriptNotice = ref('')
 const scriptError = ref('')
 
-const visionModel = ref(VISION_DEFAULT_MODEL)
+/**
+ * 视觉模型：**完全按用户在下拉里选中的那个用**（「套图」和「爆款复刻」共用这一处）。
+ *
+ * 默认值只负责「第一次进来时先选一个」，一旦用户自己选过，就记住他的选择
+ * （VISION_MODEL_STORAGE），刷新/重进页面不再被默认值盖回去。
+ * 记的选择如果已经不在下拉候选里（模型下架、旧版本残留），回退到默认——
+ * 否则下拉框会显示空白，看着像坏了。
+ */
+function loadVisionModel(): string {
+  try {
+    const stored = window.localStorage.getItem(VISION_MODEL_STORAGE)
+    if (stored && (VISION_MODEL_OPTIONS as readonly string[]).includes(stored)) return stored
+  } catch {
+    // 存储读不到就用默认，不影响页面
+  }
+  return VISION_DEFAULT_MODEL
+}
+
+const visionModel = ref(loadVisionModel())
 
 /**
  * 批量生成（桌面程序的「批量任务(并发)」）。
@@ -2136,8 +2157,19 @@ const HAS_CJK = /[\u3400-\u4dbf\u4e00-\u9fff]/
  * 拼出发给模型的最终提示词。
  * 有参考图且开了锁定时，在最前面加上商品一致性锁定——
  * 这是「生成的图和客户端显示的商品是同一件」的保障。
+ *
+ * 【2026-12-09 回流 skills 侧机制】锁定语按「我们的商品是第几张图」生成
+ * （`productImageNumber`）：
+ *   - 套图/单张生图 → 只有 1 张图，我们的商品就是第 1 张；
+ *   - 爆款复刻 → 发的是 `[竞品参考图…, 我们的商品图]`，我们是最后一张。
+ * 原来不管哪种都用「第 1 张」那句话，爆款复刻就变成了「保留参考图里的商品」——
+ * 模型会把同行那张图里的商品原样画进成品（2026-11-18 真机踩过）。
  */
-function buildEffectivePrompt(record: AIImageRecord, reference: File | null): string {
+function buildEffectivePrompt(
+  record: AIImageRecord,
+  reference: File | null,
+  productImageNumber = 1,
+): string {
   /**
    * 决定「发给模型的正文」用哪一份：
    *
@@ -2158,7 +2190,7 @@ function buildEffectivePrompt(record: AIImageRecord, reference: File | null): st
     : ''
   const composed = `${cjkNotice}${withRules}${NO_CHINESE_TAIL}`
   // 商品一致性锁定只在「有参考图」时才拼：纯文生图没有「参考图里的商品」可锁。
-  if (record.locked && reference) return `${PRODUCT_LOCK}${composed}`
+  if (record.locked && reference) return `${productLockPrompt(productImageNumber)}${composed}`
   return composed
 }
 
@@ -2174,9 +2206,12 @@ async function runGeneration(
   persistRecords()
 
   try {
+    // 我们的商品图是第几张：爆款复刻发的是 [竞品图…, 我们的商品图]，所以它是最后一张；
+    // 套图/单张只有 1 张图，就是第 1 张。锁语（productLockPrompt）按这个编号点明「画哪一张」。
+    const productImageNumber = extraImages?.length ? extraImages.length + 1 : 1
     const response = await generateAIImage({
       apiKey: apiKey.value,
-      prompt: buildEffectivePrompt(record, reference),
+      prompt: buildEffectivePrompt(record, reference, productImageNumber),
       model: record.model,
       size: record.size,
       n: imageCount ?? normalizedCount(),
@@ -2959,6 +2994,15 @@ watch(size, (value) => {
 watch(productId, (value) => {
   try {
     window.localStorage.setItem(PRODUCT_ID_STORAGE, value)
+  } catch {
+    // 忽略
+  }
+})
+
+// 视觉模型也存一份：用户选过一次之后，下次进来还是他选的那个（不再回默认）。
+watch(visionModel, (value) => {
+  try {
+    window.localStorage.setItem(VISION_MODEL_STORAGE, value)
   } catch {
     // 忽略
   }
