@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.sub2api.live-attestation-signer</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/signer/.local/bin/live-attestation-signer</string>
+        <string>--listen</string>
+        <string>192.0.2.10:18443</string>
+        <string>--tls-cert</string>
+        <string>/Users/signer/.config/live-attestation-signer/server.pem</string>
+        <string>--tls-key</string>
+        <string>/Users/signer/.config/live-attestation-signer/server.key</string>
+        <string>--tls-client-ca</string>
+        <string>/Users/signer/.config/live-attestation-signer/ca.pem</string>
+    </array>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardErrorPath</key>
+    <string>/Users/signer/Library/Logs/live-attestation-signer.log</string>
+</dict>
+</plist>

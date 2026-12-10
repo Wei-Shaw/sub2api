@@ -26,6 +26,7 @@ type GroupHandler struct {
 	dashboardService     *service.DashboardService
 	groupCapacityService *service.GroupCapacityService
 	cfg                  *config.Config
+	liveAttestation      liveattestation.Provider
 }
 
 // GetLiveCapability 返回当前服务端是否具备生成 Live attestation 的运行环境。
@@ -33,7 +34,11 @@ func (h *GroupHandler) GetLiveCapability(c *gin.Context) {
 	if h.rejectUnsupportedSimpleModeOperation(c, "live_capability") {
 		return
 	}
-	err := liveattestation.NewProvider().Check(c.Request.Context())
+	provider := h.liveAttestation
+	if provider == nil {
+		provider = h.cfg.LiveAttestationProvider()
+	}
+	err := provider.Check(c.Request.Context())
 	result := gin.H{"supported": err == nil}
 	if err != nil {
 		result["reason"] = err.Error()
@@ -101,6 +106,7 @@ func NewGroupHandlerWithConfig(adminService service.AdminService, dashboardServi
 		dashboardService:     dashboardService,
 		groupCapacityService: groupCapacityService,
 		cfg:                  cfg,
+		liveAttestation:      cfg.LiveAttestationProvider(),
 	}
 }
 
