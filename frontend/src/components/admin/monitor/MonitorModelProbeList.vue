@@ -354,14 +354,12 @@ function useOfficialEndpoint(model: string) {
   if (draft && official) draft.endpoint = official
 }
 
-// 校验口径与 MonitorModelProbeDialog 对齐：非跟随渠道时网址必填、key 要么新填要么已存。
+// 校验口径与 MonitorModelProbeDialog 对齐（2026-12-10 主人：「关掉后渠道的还在，只是可以自己修改」）：
+// 关掉「跟随渠道」**不再要求必填** —— 留空的字段后端按「沿用渠道」处理
+// （provider / endpoint / api_key 空串 = 跟随，见迁移 257）。以前这里逼用户把渠道配置手抄一遍。
 function rowError(model: string): string {
   const draft = drafts[model]
   if (!draft || draft.followChannel) return ''
-  if (!draft.endpoint.trim()) return t('channelMonitorV2.modelProbe.endpointRequired')
-  if (!draft.apiKey.trim() && !maskedKey(model)) {
-    return t('channelMonitorV2.modelProbe.apiKeyRequired')
-  }
   return ''
 }
 

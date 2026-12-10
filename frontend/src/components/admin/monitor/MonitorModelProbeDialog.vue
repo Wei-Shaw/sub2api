@@ -108,6 +108,14 @@
             {{ t('channelMonitorV2.modelProbe.useOfficial') }}
           </button>
         </div>
+        <!-- 关掉跟随时，把「渠道当前用的网址」摆出来：留空就是用它，改了就是覆盖它 -->
+        <p
+          v-if="!followChannel && channelEndpoint"
+          class="text-xs text-gray-400 dark:text-dark-500"
+          data-test="endpoint-inherit-hint"
+        >
+          {{ t('channelMonitorV2.modelProbe.endpointInherit', { endpoint: channelEndpoint }) }}
+        </p>
       </div>
 
       <!-- API Key -->
@@ -259,8 +267,10 @@ const existingMaskedKey = computed(() => existingProbe.value?.api_key_masked ?? 
 
 const keyPlaceholder = computed(() => {
   if (followChannel.value) return t('channelMonitorV2.modelProbe.followKeyPlaceholder')
+  // 这个模型之前存过专属 Key：只回显打码值，留空 = 不改。
   if (existingMaskedKey.value) return existingMaskedKey.value
-  return t('channelMonitorV2.modelProbe.apiKeyPlaceholder')
+  // 没存过：留空就继续用渠道的 Key（不再逼着填）。
+  return t('channelMonitorV2.modelProbe.keyInheritPlaceholder')
 })
 
 /** 当前平台的官方地址（没有就是空串，按钮随之置灰）。 */
@@ -269,6 +279,22 @@ const officialEndpoint = computed(() => PROVIDER_DEFAULT_ENDPOINTS[provider.valu
 function useOfficialEndpoint() {
   if (officialEndpoint.value) endpoint.value = officialEndpoint.value
 }
+
+/**
+ * 关掉「跟随渠道」时的行为（2026-12-10 主人：「关掉后渠道的还在，只是可以自己修改」）：
+ *
+ * 以前关掉只是把三个输入框解锁，里面是空的 —— 用户被迫自己把渠道的网址和 Key 抄一遍。
+ * 现在：**网址直接把渠道的带过来**（可改可清空），Key 留空就当沿用渠道的
+ * （明文 Key 列表接口永远不回，前端手里没有，只能靠「留空=跟随」这条约定）。
+ * 后端本来就是按字段兜底的（provider / endpoint / api_key 空串 = 跟随渠道），
+ * 所以这儿只是把已经存在的能力露出来，不动数据模型。
+ */
+watch(followChannel, (on) => {
+  if (on) return
+  if (!endpoint.value.trim() && channelEndpoint.value.trim()) {
+    endpoint.value = channelEndpoint.value
+  }
+})
 
 // 选平台时，如果网址还是空的或还是「另一个平台的官方地址」，就顺手换成新平台的官方地址。
 // 不这么做的话，用户切平台后容易带着上一个平台的地址点保存。
@@ -320,11 +346,9 @@ function requestDelete() {
 
 const validationError = computed(() => {
   if (props.errorMessage) return props.errorMessage
-  if (followChannel.value) return ''
-  if (!endpoint.value.trim()) return t('channelMonitorV2.modelProbe.endpointRequired')
-  if (!apiKey.value.trim() && !existingMaskedKey.value) {
-    return t('channelMonitorV2.modelProbe.apiKeyRequired')
-  }
+  // 关掉「跟随渠道」**不再要求必填**：留空的那一项由后端按「沿用渠道」处理
+  // （provider / endpoint / api_key 空串 = 跟随，见迁移 257 的注释）。
+  // 以前这里拦「网址不能为空 / Key 不能为空」，等于逼用户把渠道的配置手抄一遍。
   return ''
 })
 

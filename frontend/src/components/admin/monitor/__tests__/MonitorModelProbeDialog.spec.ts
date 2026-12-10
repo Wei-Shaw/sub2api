@@ -155,17 +155,23 @@ describe('MonitorModelProbeDialog', () => {
     expect(wrapper.emitted('remove')![0][0]).toBe('gpt-5-mini')
   })
 
-  it('blocks saving when not following and required fields are empty', async () => {
+  it('关掉「跟随渠道」后不再强制填写：渠道的网址自动带过来，Key 留空=继续用渠道的', async () => {
+    // 2026-12-10 主人：「关掉后渠道的还在，只是可以自己修改」
+    // 以前关掉只是解锁输入框、里面是空的，逼用户手抄渠道的网址和 Key；
+    // 现在网址直接带过来（可改可清空），Key 留空就沿用渠道的（后端按字段兜底）。
     const wrapper = mountDialog()
     q('[data-test="follow-channel"]').click()
     await nextTick()
+
+    // 渠道的上游网址已经填进输入框
+    expect((q('[data-test="endpoint"]') as HTMLInputElement).value).toBe('https://relay.example.com/v1')
+    // 下面还摆一句「渠道当前：…」，让人知道自己在覆盖什么
+    // i18n 在测试里只返回 key，所以这里断言「那行提示确实渲染了」即可（真实文案由 i18n 完整性用例保证）
+    expect(q('[data-test="endpoint-inherit-hint"]').textContent).toContain('channelMonitorV2.modelProbe.endpointInherit')
+    // 不填任何东西也能保存（留空 = 沿用渠道）
     q('[data-test="save"]').click()
     await nextTick()
-
-    expect(wrapper.emitted('save')).toBeFalsy()
-    // openai 在常量表里没有官方地址，网址仍是空 → 必须拦下并给出原因
-    expect(q('[data-test="validation-error"]').textContent?.trim())
-      .toBe('channelMonitorV2.modelProbe.endpointRequired')
+    expect(wrapper.emitted('save')).toBeTruthy()
   })
 
   it('fills the official endpoint for a provider that has one', async () => {

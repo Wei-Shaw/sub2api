@@ -139,7 +139,8 @@ export default {
       title: 'Set probe · {model}',
       channelLabel: 'Channel',
       followChannel: 'Follow channel defaults',
-      followChannelHint: 'When enabled, platform, upstream URL and API key all use the channel settings; dedicated values are not saved.',
+      followChannelHint:
+        'When enabled, platform, upstream URL and API key all come from the channel. When disabled, the channel URL is pre-filled and editable; leave the key blank to keep using the channel key - override only what you need.',
       provider: 'Platform',
       endpoint: 'Upstream URL',
       endpointPlaceholder: 'https://your-gateway.example.com/v1',
@@ -151,8 +152,9 @@ export default {
       keySaved: 'Saved dedicated key: {key} (leave blank to keep it)',
       showKey: 'Show',
       hideKey: 'Hide',
-      endpointRequired: 'Upstream URL is required when not following the channel',
-      apiKeyRequired: 'API Key is required when not following the channel',
+      // Turning "follow channel" off no longer makes the fields mandatory: blank = inherit from the channel (per field)
+      endpointInherit: 'Channel currently uses: {endpoint} (leave blank to keep it)',
+      keyInheritPlaceholder: 'Leave blank to keep using the channel API key',
       saveSuccess: 'Model probe saved',
       saveFailed: 'Failed to save model probe',
       panelTitle: '{name} · Model probes',

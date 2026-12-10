@@ -210,7 +210,7 @@ describe('MonitorModelProbeList', () => {
     expect(Object.keys(self!)).not.toContain('endpoint')
   })
 
-  it('flags a half-filled row so the form can block saving', async () => {
+  it('关掉「跟随渠道」不再算「没填完」：留空即沿用渠道（2026-12-10 主人要求）', async () => {
     wrapper = mountList()
     await settle()
 
@@ -218,13 +218,12 @@ describe('MonitorModelProbeList', () => {
     await wrapper.get('[data-test="follow-channel-kimi-k2"]').setValue(false)
     await nextTick()
 
-    expect(lastState(wrapper).invalidModels).toEqual(['kimi-k2'])
-    expect(wrapper.get('[data-test="row-error-kimi-k2"]').text())
-      .toBe('channelMonitorV2.modelProbe.endpointRequired')
+    // 以前这里会把这行标成非法、拦住保存；现在留空 = 继续用渠道的上游网址和 Key。
+    expect(lastState(wrapper).invalidModels).toEqual([])
+    expect(wrapper.find('[data-test="row-error-kimi-k2"]').exists()).toBe(false)
 
-    // 补上网址 + key 以后就不再拦了
+    // 单独改其中一项也照样合法（只覆盖网址、Key 仍用渠道的）
     await wrapper.get('[data-test="endpoint-kimi-k2"]').setValue('https://api.moonshot.cn')
-    await wrapper.get('[data-test="api-key-kimi-k2"]').setValue('sk-live-kimi')
     await nextTick()
     expect(lastState(wrapper).invalidModels).toEqual([])
   })

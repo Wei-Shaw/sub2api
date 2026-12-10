@@ -137,7 +137,9 @@ export default {
       title: '设置探针 · {model}',
       channelLabel: '渠道',
       followChannel: '跟随渠道默认',
-      followChannelHint: '打开时平台、上游网址、API Key 全部使用渠道自身的配置；专属值不会保存。',
+      // 2026-12-10 主人：「关掉后渠道的还在，只是可以自己修改」
+      followChannelHint:
+        '打开时平台、上游网址、API Key 全部使用渠道自身的配置。关掉之后渠道的网址会自动带过来、可以直接改；Key 留空则继续用渠道的 —— 想只改一项就只改一项。',
       provider: '平台',
       endpoint: '上游网址',
       endpointPlaceholder: 'https://your-gateway.example.com/v1',
@@ -149,8 +151,9 @@ export default {
       keySaved: '已保存的专属 Key：{key}（留空表示不修改）',
       showKey: '显示',
       hideKey: '隐藏',
-      endpointRequired: '非跟随渠道时，上游网址不能为空',
-      apiKeyRequired: '非跟随渠道时，API Key 不能为空',
+      // 关掉「跟随渠道」不再要求必填：留空就是沿用渠道那一项（后端按字段分别兜底）
+      endpointInherit: '渠道当前：{endpoint}（留空则继续用这个）',
+      keyInheritPlaceholder: '留空 = 继续使用渠道的 API Key',
       saveSuccess: '模型探针已保存',
       saveFailed: '模型探针保存失败',
       panelTitle: '{name} · 模型探针',
