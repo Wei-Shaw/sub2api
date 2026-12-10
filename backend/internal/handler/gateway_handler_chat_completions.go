@@ -482,7 +482,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			accountReleaseFunc()
 		}
 		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""), delegatedResult)
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
@@ -493,6 +493,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			h.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
 				Result:             delegatedResult,
+				ForwardErrored:     err != nil,
 				APIKey:             apiKey,
 				Account:            account,
 				Subscription:       subscription,
@@ -550,7 +551,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
-			if errors.As(err, &failoverErr) {
+			if errors.As(err, &failoverErr) && (delegatedResult == nil || delegatedResult.NativeWebSearchCalls == 0) {
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
 					return

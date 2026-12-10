@@ -424,6 +424,7 @@ func adaptOpenAIForwardResultToForwardResult(src *service.OpenAIForwardResult) *
 // delegatedOpenAIUsage 是池委派结果入账所需的请求级信息（handler 在请求 ctx 内算定）。
 type delegatedOpenAIUsage struct {
 	Result             *service.OpenAIForwardResult
+	ForwardErrored     bool
 	APIKey             *service.APIKey
 	Account            *service.Account
 	Subscription       *service.UserSubscription
@@ -447,11 +448,11 @@ func (h *GatewayHandler) rejectCompositePoolCyberSessionBlocked(c *gin.Context, 
 // recordDelegatedCyberPolicyIfMarked 在池委派 OpenAI 网关链的 attempt 返回后做 cyber
 // 事后记录（会话封禁、风控事件、forward 出错时的用量行），与 OpenAI handler 各入口
 // forward 之后的 recordCyberPolicyIfMarked 同口径。无 cyber 标记时为空操作。
-func (h *GatewayHandler) recordDelegatedCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, body []byte, channelFields service.ChannelUsageFields) {
+func (h *GatewayHandler) recordDelegatedCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, body []byte, channelFields service.ChannelUsageFields, partialResults ...*service.OpenAIForwardResult) {
 	if h == nil || h.openAIHandler == nil || service.GetOpsCyberPolicy(c) == nil {
 		return
 	}
-	h.openAIHandler.recordCyberPolicyIfMarked(c, apiKey, account, subscription, model, forwardErrored, body, channelFields, service.HashUsageRequestPayload(body))
+	h.openAIHandler.recordCyberPolicyIfMarked(c, apiKey, account, subscription, model, forwardErrored, body, channelFields, service.HashUsageRequestPayload(body), partialResults...)
 }
 
 // compositePoolDelegatedForwardErrorAlreadyCommunicated 按 attempt 实际走的转发链判定
@@ -471,6 +472,9 @@ func compositePoolDelegatedForwardErrorAlreadyCommunicated(c *gin.Context, deleg
 func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegatedOpenAIUsage) {
 	res := in.Result
 	if res == nil || in.APIKey == nil || in.Account == nil || h.openAIGatewayService == nil {
+		return
+	}
+	if in.ForwardErrored && service.GetOpsCyberPolicy(c) != nil {
 		return
 	}
 	stampOpenAIRequestedReasoningEffort(res, c)
@@ -503,7 +507,7 @@ func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegated
 		}
 	}
 	// 与 OpenAI handler 同口径：生图、搜索附加费、语音等不可在溢出时丢弃。
-	if res.ImageCount > 0 || res.VideoCount > 0 || res.SearchCount > 0 || res.WebSearchCalls > 0 || res.AudioUsage != nil {
+	if res.ImageCount > 0 || res.VideoCount > 0 || res.SearchCount > 0 || res.WebSearchCalls > 0 || res.NativeWebSearchCalls > 0 || res.AudioUsage != nil {
 		h.submitMandatoryUsageRecordTask(c.Request.Context(), task)
 		return
 	}
