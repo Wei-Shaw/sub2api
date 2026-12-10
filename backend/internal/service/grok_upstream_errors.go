@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,11 +187,41 @@ func grokContentPolicyMessage(value string) bool {
 }
 
 func grokContentPolicyClientMessage(responseBody []byte) string {
-	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(responseBody)))
+	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(grokUpstreamErrorMessage(responseBody)))
 	if message == "" {
 		return "Request blocked by upstream content policy"
 	}
 	return message
+}
+
+// grokUpstreamErrorMessage extends the shared extractor with xAI's flat error
+// body {"code":"...","error":"..."}. It is Grok-only on purpose: the shared
+// extractUpstreamErrorMessage feeds failover, model-not-found and account
+// disable decisions on every platform and must not drift with xAI's format.
+// Non-string error values are never surfaced so unknown objects cannot leak.
+func grokUpstreamErrorMessage(body []byte) string {
+	if message := extractUpstreamErrorMessage(body); strings.TrimSpace(message) != "" {
+		return message
+	}
+	if errValue := gjson.GetBytes(body, "error"); errValue.Type == gjson.String {
+		return errValue.String()
+	}
+	return ""
+}
+
+// grokUpstreamErrorCode extends the shared extractor with xAI's top-level code.
+// Nested error.code keeps priority. Like grokUpstreamErrorMessage it stays
+// Grok-only: a top-level code would otherwise short-circuit the OpenAI-
+// compatible model-not-found failover for bodies such as
+// {"object":"error","message":"model not found","code":400}.
+func grokUpstreamErrorCode(body []byte) string {
+	if code := strings.TrimSpace(extractUpstreamErrorCode(body)); code != "" {
+		return code
+	}
+	if code := gjson.GetBytes(body, "code"); code.Type == gjson.String || code.Type == gjson.Number {
+		return strings.TrimSpace(code.String())
+	}
+	return ""
 }
 
 // shouldFailoverGrokUpstreamError is the body-aware counterpart of the
@@ -305,4 +337,71 @@ func (s *OpenAIGatewayService) applyGrokForbiddenPolicy(ctx context.Context, acc
 		s.tempUnscheduleGrok(ctx, account, cooldown, "grok configured forbidden rule")
 	}
 	return true
+}
+
+// grokContextLengthExceededMarker is the reason tag xAI puts in front of its
+// context-window refusal, e.g. HTTP 400
+// {"code":"invalid-argument","error":"Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612345 tokens > 500000 tokens)"}.
+// invalid-argument alone is shared by every malformed request, so only this
+// explicit tag is trusted.
+const grokContextLengthExceededMarker = "[input_too_large]"
+
+const grokContextLengthExceededMessage = "The prompt is too long for this model's context window"
+
+// grokContextWindowHeader carries the model's context window in tokens. Grok
+// Build compacts and resends an oversized turn only when this header comes
+// with the context_length_exceeded error.
+const grokContextWindowHeader = "X-Grok-Context-Window"
+
+var reGrokContextWindowTokens = regexp.MustCompile(`\((\d+)\s+tokens\s*>\s*(\d+)\s+tokens\)`)
+
+// grokContextLengthExceeded describes an explicit xAI context-window refusal.
+// Window is the limit stated in the upstream message, or 0 when the message
+// does not state it.
+type grokContextLengthExceeded struct {
+	Message string
+	Window  int64
+}
+
+// detectGrokContextLengthExceeded reports whether an xAI 400 is the explicit
+// context-window refusal. Token counts are copied only when the same upstream
+// message states them; otherwise the refusal is still reported with a message
+// that carries no numbers.
+func detectGrokContextLengthExceeded(statusCode int, body []byte) (grokContextLengthExceeded, bool) {
+	if statusCode != http.StatusBadRequest || len(body) == 0 {
+		return grokContextLengthExceeded{}, false
+	}
+	for _, candidate := range grokStructuredErrorMessageCandidates(body) {
+		if !strings.Contains(strings.ToLower(candidate), grokContextLengthExceededMarker) {
+			continue
+		}
+		result := grokContextLengthExceeded{Message: grokContextLengthExceededMessage}
+		if m := reGrokContextWindowTokens.FindStringSubmatch(candidate); len(m) == 3 {
+			actual, errA := strconv.ParseInt(m[1], 10, 64)
+			limit, errB := strconv.ParseInt(m[2], 10, 64)
+			if errA == nil && errB == nil && limit > 0 {
+				result.Message += " (" + strconv.FormatInt(actual, 10) + " tokens > " + strconv.FormatInt(limit, 10) + " tokens)"
+				result.Window = limit
+			}
+		}
+		return result, true
+	}
+	return grokContextLengthExceeded{}, false
+}
+
+// grokContextWindowForClient prefers the upstream's own context-window header
+// and falls back to the limit stated in the error. It returns 0 when neither
+// is a positive integer, in which case no header is sent.
+func grokContextWindowForClient(upstreamHeaders http.Header, statedWindow int64) int64 {
+	if upstreamHeaders != nil {
+		if raw := strings.TrimSpace(upstreamHeaders.Get(grokContextWindowHeader)); raw != "" {
+			if window, err := strconv.ParseInt(raw, 10, 64); err == nil && window > 0 {
+				return window
+			}
+		}
+	}
+	if statedWindow > 0 {
+		return statedWindow
+	}
+	return 0
 }

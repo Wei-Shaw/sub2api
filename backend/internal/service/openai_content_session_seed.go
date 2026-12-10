@@ -2,9 +2,14 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"strings"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/tidwall/gjson"
 )
 
@@ -16,44 +21,65 @@ const contentSessionSeedPrefix = "compat_cs_"
 // only from request fields that remain stable across independent prompts.
 const contentStablePrefixSessionSeedPrefix = "compat_csp_"
 
-// deriveOpenAIContentSessionSeed builds a stable session seed from an
-// OpenAI-format request body. Only fields constant across conversation turns
-// are included: model, tools/functions definitions, the leading system/developer
-// prompt prefix in Chat messages, instructions (Responses API), and the first
-// user message.
-// Supports both Chat Completions (messages) and Responses API (input).
-func deriveOpenAIContentSessionSeed(body []byte) string {
-	if len(body) == 0 {
-		return ""
-	}
+type openAISessionRootFields struct {
+	eventType          gjson.Result
+	response           gjson.Result
+	promptCacheKey     gjson.Result
+	previousResponseID gjson.Result
+	model              gjson.Result
+	tools              gjson.Result
+	functions          gjson.Result
+	instructions       gjson.Result
+	messages           gjson.Result
+	input              gjson.Result
+}
 
-	const (
-		modelField = iota
-		toolsField
-		functionsField
-		instructionsField
-		messagesField
-		inputField
-		contentSessionSeedFieldCount
-		allContentSessionSeedFields = 1<<contentSessionSeedFieldCount - 1
-	)
-	var fields [contentSessionSeedFieldCount]gjson.Result
-	var seen uint8
+func scanOpenAISessionRootFields(body []byte) (fields openAISessionRootFields, directRoot bool, ok bool) {
+	if len(body) == 0 {
+		return openAISessionRootFields{}, false, false
+	}
 	// Match gjson.GetBytes by starting at the first root container, even when
-	// malformed input has a non-JSON prefix.
+	// malformed input has a non-JSON prefix. directRoot is true only when all
+	// leading bytes before '{' are <= ' ', matching gjson.Parse.
 	root := body
+	foundRoot := false
+	directRoot = true
 	for i := 0; i < len(body); i++ {
 		switch body[i] {
 		case '{':
 			root = body[i:]
-			goto scanRoot
+			foundRoot = true
 		case '[':
-			return ""
+			return openAISessionRootFields{}, false, false
+		default:
+			if body[i] > ' ' {
+				directRoot = false
+			}
+		}
+		if foundRoot {
+			break
 		}
 	}
-	return ""
+	if !foundRoot {
+		return openAISessionRootFields{}, false, false
+	}
 
-scanRoot:
+	const (
+		typeBit uint16 = 1 << iota
+		responseBit
+		promptCacheKeyBit
+		previousResponseIDBit
+		modelBit
+		toolsBit
+		functionsBit
+		instructionsBit
+		messagesBit
+		inputBit
+		allSessionRootBits = typeBit | responseBit | promptCacheKeyBit | previousResponseIDBit |
+			modelBit | toolsBit | functionsBit | instructionsBit | messagesBit | inputBit
+	)
+
+	var seen uint16
 	nextKeyOffset := 1
 	parseRawJSONView(root).ForEach(func(key, value gjson.Result) bool {
 		if key.Index < nextKeyOffset || key.Index > len(root) {
@@ -66,57 +92,318 @@ scanRoot:
 		}
 		nextKeyOffset = value.Index + len(value.Raw)
 
-		field := -1
 		switch key.Str {
+		case "type":
+			if seen&typeBit == 0 {
+				fields.eventType = value
+				seen |= typeBit
+			}
+		case "response":
+			if seen&responseBit == 0 {
+				fields.response = value
+				seen |= responseBit
+			}
+		case "prompt_cache_key":
+			if seen&promptCacheKeyBit == 0 {
+				fields.promptCacheKey = value
+				seen |= promptCacheKeyBit
+			}
+		case "previous_response_id":
+			if seen&previousResponseIDBit == 0 {
+				fields.previousResponseID = value
+				seen |= previousResponseIDBit
+			}
 		case "model":
-			field = modelField
+			if seen&modelBit == 0 {
+				fields.model = value
+				seen |= modelBit
+			}
 		case "tools":
-			field = toolsField
+			if seen&toolsBit == 0 {
+				fields.tools = value
+				seen |= toolsBit
+			}
 		case "functions":
-			field = functionsField
+			if seen&functionsBit == 0 {
+				fields.functions = value
+				seen |= functionsBit
+			}
 		case "instructions":
-			field = instructionsField
+			if seen&instructionsBit == 0 {
+				fields.instructions = value
+				seen |= instructionsBit
+			}
 		case "messages":
-			field = messagesField
+			if seen&messagesBit == 0 {
+				fields.messages = value
+				seen |= messagesBit
+			}
 		case "input":
-			field = inputField
+			if seen&inputBit == 0 {
+				fields.input = value
+				seen |= inputBit
+			}
 		}
-		if field < 0 {
-			return true
-		}
-		mask := uint8(1 << field)
-		if seen&mask == 0 {
-			fields[field] = value
-			seen |= mask
-		}
-		return seen != allContentSessionSeedFields
+		return seen != allSessionRootBits
 	})
+	return fields, directRoot, true
+}
+
+// writeOpenAIContentSessionSeedFromFields 按 deriveOpenAIContentSessionSeed 的字段顺序与格式
+// 将规范化内容直接流式写入 w，返回是否写入了至少一段内容以及是否全程为严格合法 JSON。
+// 任一规范化段无法流式处理时返回 (wrote, false)，调用方回退到完整编码路径。
+func writeOpenAIContentSessionSeedFromFields(w io.Writer, fields openAISessionRootFields, prefix string) (wrote bool, ok bool) {
+	writePrefixOnce := func() {
+		if !wrote {
+			writeStringNoCopy(w, prefix)
+			wrote = true
+		}
+	}
+	writePart := func(s string) {
+		writePrefixOnce()
+		writeStringNoCopy(w, s)
+	}
+	writeCanonical := func(raw string) bool {
+		writePrefixOnce()
+		return writeCanonicalSeedJSON(w, raw)
+	}
+
+	if model := fields.model.String(); model != "" {
+		writePart("model=")
+		writePart(model)
+	}
+
+	if tools := fields.tools; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
+		writePart("|tools=")
+		if !writeCanonical(tools.Raw) {
+			return wrote, false
+		}
+	}
+
+	if funcs := fields.functions; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
+		writePart("|functions=")
+		if !writeCanonical(funcs.Raw) {
+			return wrote, false
+		}
+	}
+
+	if instr := fields.instructions.String(); instr != "" {
+		writePart("|instructions=")
+		writePart(instr)
+	}
+
+	firstUserCaptured := false
+	streamFailed := false
+
+	msgs := fields.messages
+	if msgs.Exists() && msgs.IsArray() {
+		systemPrefixOpen := true
+		msgs.ForEach(func(_, msg gjson.Result) bool {
+			role := msg.Get("role").String()
+			switch role {
+			case "system", "developer":
+				if systemPrefixOpen {
+					writePart("|system=")
+					if c := msg.Get("content"); c.Exists() {
+						if !writeCanonical(c.Raw) {
+							streamFailed = true
+							return false
+						}
+					}
+				}
+			case "user":
+				systemPrefixOpen = false
+				if !firstUserCaptured {
+					writePart("|first_user=")
+					if c := msg.Get("content"); c.Exists() {
+						if !writeCanonical(c.Raw) {
+							streamFailed = true
+							return false
+						}
+					}
+					firstUserCaptured = true
+				}
+			default:
+				systemPrefixOpen = false
+			}
+			return true
+		})
+	} else if inp := fields.input; inp.Exists() {
+		if inp.Type == gjson.String {
+			writePart("|input=")
+			writePart(inp.String())
+		} else if inp.IsArray() {
+			systemPrefixOpen := true
+			inp.ForEach(func(_, item gjson.Result) bool {
+				role := item.Get("role").String()
+				switch role {
+				case "system", "developer":
+					if systemPrefixOpen {
+						writePart("|system=")
+						if c := item.Get("content"); c.Exists() {
+							if !writeCanonical(c.Raw) {
+								streamFailed = true
+								return false
+							}
+						}
+					}
+				case "user":
+					systemPrefixOpen = false
+					if !firstUserCaptured {
+						writePart("|first_user=")
+						if c := item.Get("content"); c.Exists() {
+							if !writeCanonical(c.Raw) {
+								streamFailed = true
+								return false
+							}
+						}
+						firstUserCaptured = true
+					}
+				default:
+					// Match Chat: reminders appended after conversation/tool items
+					// must not change the identity of an existing session.
+					systemPrefixOpen = false
+				}
+				if !firstUserCaptured && item.Get("type").String() == "input_text" {
+					writePart("|first_user=")
+					if text := item.Get("text").String(); text != "" {
+						writePart(text)
+					}
+					firstUserCaptured = true
+				}
+				return true
+			})
+		}
+	}
+
+	if streamFailed {
+		return wrote, false
+	}
+	return wrote, true
+}
+
+// deriveOpenAIBodySessionHashes 在单遍零拷贝顶层扫描中提取显式 body 会话键或流式计算内容兜底哈希，
+// 与 explicitOpenAIRequestSessionID + deriveOpenAIContentSessionSeed + deriveOpenAISessionHashes 字节等价。
+func deriveOpenAIBodySessionHashes(body []byte, isGrok bool) (currentHash string, legacyHash string) {
+	fields, directRoot, ok := scanOpenAISessionRootFields(body)
+	if !ok {
+		return "", ""
+	}
+	lowerModel := strings.ToLower(strings.TrimSpace(fields.model.String()))
+
+	// 1. 显式 prompt_cache_key（兼容 WS response.* 包装信封）；仅在无非空白前导字节时生效，与 openAIRequestPayloadView 一致。
+	var explicitID string
+	if directRoot {
+		eventType := strings.ToLower(strings.TrimSpace(fields.eventType.String()))
+		if strings.HasPrefix(eventType, "response.") && fields.response.Exists() && fields.response.IsObject() {
+			explicitID = strings.TrimSpace(fields.response.Get("prompt_cache_key").String())
+		} else {
+			explicitID = strings.TrimSpace(fields.promptCacheKey.String())
+		}
+	}
+
+	// 2. Grok 分组回退 previous_response_id
+	if explicitID == "" && isGrok {
+		if prevID := strings.TrimSpace(fields.previousResponseID.String()); prevID != "" &&
+			ClassifyOpenAIPreviousResponseIDKind(prevID) == OpenAIPreviousResponseIDKindResponseID {
+			explicitID = "grok-prev-resp:" + prevID
+		}
+	}
+
+	if explicitID != "" {
+		if isGrok {
+			explicitID = grokStickyAffinitySeedWithModel(explicitID, lowerModel)
+		}
+		return deriveOpenAISessionHashes(explicitID)
+	}
+
+	// 3. 内容兜底：直接流式写入 xxhash + sha256，避免对大内联图片做 Unmarshal/Marshal 与大串拼接。
+	prefix := contentSessionSeedPrefix
+	if isGrok {
+		prefix = grokStickyAffinitySeedWithModel(contentSessionSeedPrefix, lowerModel)
+	}
+	xxh := xxhash.New()
+	sh := sha256.New()
+	tw := &trimTrailingSpaceWriter{dst: io.MultiWriter(xxh, sh)}
+	wrote, streamOK := writeOpenAIContentSessionSeedFromFields(tw, fields, prefix)
+	if !streamOK {
+		seed := deriveOpenAIContentSessionSeedFallbackFromFields(fields)
+		if seed == "" {
+			return "", ""
+		}
+		if isGrok {
+			seed = grokStickyAffinitySeedWithModel(seed, lowerModel)
+		}
+		return deriveOpenAISessionHashes(seed)
+	}
+	if !wrote {
+		return "", ""
+	}
+	return fmt.Sprintf("%016x", xxh.Sum64()), hex.EncodeToString(sh.Sum(nil))
+}
+
+func grokStickyAffinitySeedWithModel(sessionID, lowerModel string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ""
+	}
+	if lowerModel == "" {
+		return "grok-affinity:v1:" + sessionID
+	}
+	return "grok-affinity:v1:" + lowerModel + ":" + sessionID
+}
+
+// deriveOpenAIContentSessionSeed builds a stable session seed from an
+// OpenAI-format request body. Only fields constant across conversation turns
+// are included: model, tools/functions definitions, the leading system/developer
+// prompt prefix, instructions (Responses API), and the first user message.
+// Supports both Chat Completions (messages) and Responses API (input).
+func deriveOpenAIContentSessionSeed(body []byte) string {
+	fields, _, ok := scanOpenAISessionRootFields(body)
+	if !ok {
+		return ""
+	}
 
 	var b strings.Builder
+	wrote, streamOK := writeOpenAIContentSessionSeedFromFields(&b, fields, contentSessionSeedPrefix)
+	if streamOK {
+		if !wrote {
+			return ""
+		}
+		return b.String()
+	}
 
-	if model := fields[modelField].String(); model != "" {
+	return deriveOpenAIContentSessionSeedFallbackFromFields(fields)
+}
+
+// deriveOpenAIContentSessionSeedFallbackFromFields 在流式规范化触发回退时，
+// 按 normalizeCompatSeedJSON 逐段编码并拼接内容会话种子。
+func deriveOpenAIContentSessionSeedFallbackFromFields(fields openAISessionRootFields) string {
+	var b strings.Builder
+
+	if model := fields.model.String(); model != "" {
 		_, _ = b.WriteString("model=")
 		_, _ = b.WriteString(model)
 	}
 
-	if tools := fields[toolsField]; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
+	if tools := fields.tools; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
 		_, _ = b.WriteString("|tools=")
 		_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(tools.Raw)))
 	}
 
-	if funcs := fields[functionsField]; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
+	if funcs := fields.functions; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
 		_, _ = b.WriteString("|functions=")
 		_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(funcs.Raw)))
 	}
 
-	if instr := fields[instructionsField].String(); instr != "" {
+	if instr := fields.instructions.String(); instr != "" {
 		_, _ = b.WriteString("|instructions=")
 		_, _ = b.WriteString(instr)
 	}
 
 	firstUserCaptured := false
 
-	msgs := fields[messagesField]
+	msgs := fields.messages
 	if msgs.Exists() && msgs.IsArray() {
 		systemPrefixOpen := true
 		msgs.ForEach(func(_, msg gjson.Result) bool {
@@ -143,20 +430,24 @@ scanRoot:
 			}
 			return true
 		})
-	} else if inp := fields[inputField]; inp.Exists() {
+	} else if inp := fields.input; inp.Exists() {
 		if inp.Type == gjson.String {
 			_, _ = b.WriteString("|input=")
 			_, _ = b.WriteString(inp.String())
 		} else if inp.IsArray() {
+			systemPrefixOpen := true
 			inp.ForEach(func(_, item gjson.Result) bool {
 				role := item.Get("role").String()
 				switch role {
 				case "system", "developer":
-					_, _ = b.WriteString("|system=")
-					if c := item.Get("content"); c.Exists() {
-						_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+					if systemPrefixOpen {
+						_, _ = b.WriteString("|system=")
+						if c := item.Get("content"); c.Exists() {
+							_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+						}
 					}
 				case "user":
+					systemPrefixOpen = false
 					if !firstUserCaptured {
 						_, _ = b.WriteString("|first_user=")
 						if c := item.Get("content"); c.Exists() {
@@ -164,6 +455,10 @@ scanRoot:
 						}
 						firstUserCaptured = true
 					}
+				default:
+					// Match Chat: reminders appended after conversation/tool items
+					// must not change the identity of an existing session.
+					systemPrefixOpen = false
 				}
 				if !firstUserCaptured && item.Get("type").String() == "input_text" {
 					_, _ = b.WriteString("|first_user=")
@@ -199,7 +494,8 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 		return false
 	}
 
-	if messages := gjson.GetBytes(body, "messages"); messages.Exists() && messages.IsArray() {
+	root := parseRawJSONView(body)
+	if messages := root.Get("messages"); messages.Exists() && messages.IsArray() {
 		anchored := false
 		messages.ForEach(func(_, message gjson.Result) bool {
 			if strings.TrimSpace(message.Get("role").String()) != "user" {
@@ -211,7 +507,7 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 		return anchored
 	}
 
-	input := gjson.GetBytes(body, "input")
+	input := root.Get("input")
 	if !input.Exists() {
 		return false
 	}
@@ -290,13 +586,14 @@ func deriveOpenAIStablePrefixSessionSeed(body []byte) string {
 		hasStablePrefix = true
 	}
 
-	if tools := gjson.GetBytes(body, "tools"); tools.Exists() && tools.IsArray() {
+	root := parseRawJSONView(body)
+	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() {
 		appendJSON("tools", tools)
 	}
-	if funcs := gjson.GetBytes(body, "functions"); funcs.Exists() && funcs.IsArray() {
+	if funcs := root.Get("functions"); funcs.Exists() && funcs.IsArray() {
 		appendJSON("functions", funcs)
 	}
-	if instructions := gjson.GetBytes(body, "instructions"); strings.TrimSpace(instructions.String()) != "" {
+	if instructions := root.Get("instructions"); strings.TrimSpace(instructions.String()) != "" {
 		appendJSON("instructions", instructions)
 	}
 
@@ -311,9 +608,9 @@ func deriveOpenAIStablePrefixSessionSeed(body []byte) string {
 		})
 	}
 
-	if messages := gjson.GetBytes(body, "messages"); messages.Exists() && messages.IsArray() {
+	if messages := root.Get("messages"); messages.Exists() && messages.IsArray() {
 		appendSystemMessages(messages)
-	} else if input := gjson.GetBytes(body, "input"); input.Exists() && input.IsArray() {
+	} else if input := root.Get("input"); input.Exists() && input.IsArray() {
 		appendSystemMessages(input)
 	}
 

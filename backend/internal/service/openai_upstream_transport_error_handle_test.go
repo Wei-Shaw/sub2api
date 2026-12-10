@@ -6,9 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -37,6 +41,144 @@ func newOpenAITransportErrTestContext() (*gin.Context, *httptest.ResponseRecorde
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	return c, rec
+}
+
+func TestHandleOpenAIUpstreamTransportError_DNSCooldownConfig(t *testing.T) {
+	transportErr := &url.Error{
+		Op:  "Post",
+		URL: "https://chatgpt.com/backend-api/codex/responses",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
+			Err: "no such host", Name: "chatgpt.com", Server: "127.0.0.11:53", IsNotFound: true,
+		}},
+	}
+	require.Equal(t, upstreamTransportReachability, classifyUpstreamTransportError(transportErr))
+	for _, testCase := range []struct {
+		name     string
+		cfg      *config.Config
+		disabled bool
+	}{
+		{name: "nil"},
+		{name: "zero", cfg: &config.Config{}},
+		{name: "enabled", cfg: &config.Config{Gateway: config.GatewayConfig{DisableOpenAITransportErrorCooldown: false}}},
+		{name: "disabled", cfg: &config.Config{Gateway: config.GatewayConfig{DisableOpenAITransportErrorCooldown: true}}, disabled: true},
+	} {
+		for _, withRepo := range []bool{false, true} {
+			for _, passthrough := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/repo=%t/passthrough=%t", testCase.name, withRepo, passthrough), func(t *testing.T) {
+					repo := &openaiTransportAccountRepoStub{}
+					svc := &OpenAIGatewayService{cfg: testCase.cfg}
+					if withRepo {
+						svc.accountRepo = repo
+					}
+					account := &Account{ID: 8541, Name: "shared-egress", Platform: PlatformOpenAI}
+					c, rec := newOpenAITransportErrTestContext()
+					before := time.Now()
+					retErr := svc.handleOpenAIUpstreamTransportError(context.Background(), c, account, transportErr, passthrough)
+					after := time.Now()
+
+					var failover *UpstreamFailoverError
+					require.ErrorAs(t, retErr, &failover)
+					require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+					require.JSONEq(t, `{"error":{"type":"upstream_error","message":"Upstream request failed"}}`, string(failover.ResponseBody))
+					require.False(t, rec.Flushed)
+					require.False(t, c.Writer.Written())
+					require.Empty(t, rec.Body.String())
+					rawEvents, exists := c.Get(OpsUpstreamErrorsKey)
+					require.True(t, exists)
+					var events []*OpsUpstreamErrorEvent
+					require.IsType(t, events, rawEvents)
+					events = rawEvents.([]*OpsUpstreamErrorEvent)
+					require.Len(t, events, 1)
+					require.Equal(t, account.ID, events[0].AccountID)
+					require.Equal(t, account.Name, events[0].AccountName)
+					require.Equal(t, PlatformOpenAI, events[0].Platform)
+					require.Equal(t, "request_error", events[0].Kind)
+					require.Zero(t, events[0].UpstreamStatusCode)
+					require.Equal(t, passthrough, events[0].Passthrough)
+					require.Contains(t, events[0].Message, "no such host")
+					require.Equal(t, 0, c.GetInt(OpsUpstreamStatusCodeKey))
+					require.Equal(t, events[0].Message, c.GetString(OpsUpstreamErrorMessageKey))
+
+					require.Equal(t, !testCase.disabled, svc.isOpenAIAccountRuntimeBlocked(account))
+					if testCase.disabled {
+						_, blocked := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
+						require.False(t, blocked)
+					} else {
+						blockUntil, exists := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
+						require.True(t, exists)
+						require.WithinRange(t, blockUntil.(time.Time), before.Add(30*time.Second), after.Add(30*time.Second))
+					}
+					if withRepo && !testCase.disabled {
+						require.Len(t, repo.tempUnschedCalls, 1)
+						call := repo.tempUnschedCalls[0]
+						require.Equal(t, account.ID, call.accountID)
+						require.WithinRange(t, call.until, before.Add(30*time.Second), after.Add(30*time.Second))
+						require.Contains(t, call.reason, "no such host")
+					} else {
+						require.Empty(t, repo.tempUnschedCalls)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestHandleOpenAIUpstreamTransportError_RefusedProxyAllowsPromptRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &openaiTransportAccountRepoStub{}
+		svc := &OpenAIGatewayService{accountRepo: repo}
+		account := &Account{ID: 9006, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true}
+		c, _ := newOpenAITransportErrTestContext()
+		transportErr := &url.Error{
+			Op:  "Post",
+			URL: "https://upstream.example.test/v1/responses",
+			Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: syscall.ECONNREFUSED},
+		}
+
+		var failover *UpstreamFailoverError
+		require.ErrorAs(t, svc.handleOpenAIUpstreamTransportError(context.Background(), c, account, transportErr, false), &failover)
+		require.Len(t, repo.tempUnschedCalls, 1)
+		account.TempUnschedulableUntil = &repo.tempUnschedCalls[0].until
+		require.False(t, account.IsSchedulable())
+		require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+
+		time.Sleep(31 * time.Second)
+		require.True(t, account.IsSchedulable(), "a recovered proxy should become eligible after the reachability cooldown")
+		require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	})
+}
+
+func TestTempUnscheduleOpenAITransportError_DisabledPreservesExistingState(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paused=%t", paused), func(t *testing.T) {
+			repo := &openaiTransportAccountRepoStub{}
+			svc := &OpenAIGatewayService{accountRepo: repo, cfg: &config.Config{}}
+			account := &Account{ID: 8541, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: !paused}
+			svc.tempUnscheduleOpenAITransportError(context.Background(), account, "previous failure", openAITransportProxyAuthCooldown)
+			require.Len(t, repo.tempUnschedCalls, 1)
+			previousCall := repo.tempUnschedCalls[0]
+			persistedUntil := previousCall.until
+			account.TempUnschedulableUntil = &persistedUntil
+			account.TempUnschedulableReason = previousCall.reason
+			previousAccount := *account
+			previousBlock, exists := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
+			require.True(t, exists)
+			previousGeneration, _ := svc.openaiAccountRuntimeBlockGeneration.Load(account.ID)
+
+			svc.cfg.Gateway.DisableOpenAITransportErrorCooldown = true
+			svc.tempUnscheduleOpenAITransportError(context.Background(), account, "new failure", openAITransportReachabilityCooldown)
+
+			require.Equal(t, []tempUnschedCall{previousCall}, repo.tempUnschedCalls)
+			require.Equal(t, previousAccount, *account)
+			require.Equal(t, previousCall.until, *account.TempUnschedulableUntil)
+			currentBlock, exists := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
+			require.True(t, exists)
+			require.Equal(t, previousBlock, currentBlock)
+			currentGeneration, _ := svc.openaiAccountRuntimeBlockGeneration.Load(account.ID)
+			require.Equal(t, previousGeneration, currentGeneration)
+			require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+		})
+	}
 }
 
 type failingOpenAIHTTPUpstream struct {
@@ -90,8 +232,7 @@ func TestHandleOpenAIUpstreamTransportError_PersistentEvictsAndFailsOver(t *test
 	require.Len(t, repo.tempUnschedCalls, 1)
 	require.Equal(t, int64(4627), repo.tempUnschedCalls[0].accountID)
 	require.Contains(t, repo.tempUnschedCalls[0].reason, "authentication failed")
-	require.True(t, repo.tempUnschedCalls[0].until.After(before.Add(openAITransportErrorTempUnschedDuration-time.Second)))
-	require.True(t, repo.tempUnschedCalls[0].until.Before(after.Add(openAITransportErrorTempUnschedDuration+time.Second)))
+	require.WithinRange(t, repo.tempUnschedCalls[0].until, before.Add(10*time.Minute), after.Add(10*time.Minute))
 
 	// Immediate in-memory effect so subsequent requests skip it before DB/cache catches up.
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
@@ -178,11 +319,53 @@ func TestTempUnscheduleOpenAITransportError_NilAccountRepo_InMemoryBlockOnly(t *
 	svc := &OpenAIGatewayService{accountRepo: nil}
 	account := &Account{ID: 55, Name: "no-db", Platform: PlatformOpenAI}
 
-	svc.tempUnscheduleOpenAITransportError(context.Background(), account, "proxy refused")
+	svc.tempUnscheduleOpenAITransportError(context.Background(), account, "proxy refused", openAITransportReachabilityCooldown)
 
 	// In-memory block must still happen.
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account),
 		"in-memory block must apply even when accountRepo is nil")
+}
+
+func openAITransportPoolModeAccount(id int64) *Account {
+	return &Account{
+		ID:          id,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"pool_mode": true},
+	}
+}
+
+func TestHandleOpenAIUpstreamTransportError_PoolModeReachabilityFailsOverWithoutCooldown(t *testing.T) {
+	repo := &openaiTransportAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: &config.Config{}}
+	account := openAITransportPoolModeAccount(8542)
+	c, _ := newOpenAITransportErrTestContext()
+	transportErr := &url.Error{
+		Op:  "Post",
+		URL: "https://pool.example.test/v1/responses",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED},
+	}
+
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, svc.handleOpenAIUpstreamTransportError(context.Background(), c, account, transportErr, false), &failover)
+	require.Empty(t, repo.tempUnschedCalls)
+	require.Nil(t, account.TempUnschedulableUntil)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}
+
+func TestHandleOpenAIUpstreamTransportError_PoolModeProxyAuthStillCoolsDown(t *testing.T) {
+	repo := &openaiTransportAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: &config.Config{}}
+	account := openAITransportPoolModeAccount(8543)
+	c, _ := newOpenAITransportErrTestContext()
+
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, svc.handleOpenAIUpstreamTransportError(context.Background(), c, account,
+		errors.New(`Post "https://pool.example.test/v1/responses": socks connect tcp 10.0.0.1:1080->pool.example.test:443: username/password authentication failed`), false), &failover)
+	require.Len(t, repo.tempUnschedCalls, 1, "rejected proxy credentials are a local fault and must still cool the account down")
+	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
 // context.DeadlineExceeded is NOT special-cased — a slow upstream is worth failing over.

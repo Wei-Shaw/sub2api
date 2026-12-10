@@ -14,6 +14,11 @@ import (
 
 const openAIResponsesNamespaceNamesContextKey = "openai_responses_namespace_names"
 
+// openAIResponsesNamespaceFieldBytes 是入口预检查用的字面量。带引号可避免匹配到
+// 正文里的普通单词；键写成 unicode 转义时无法字节匹配，那条路径不会进入清理逻辑，
+// 与改动前一致。
+var openAIResponsesNamespaceFieldBytes = []byte(`"namespace"`)
+
 // shouldFlattenOpenAIResponsesNamespaces 判定原生 Responses 转发前是否摊平
 // Codex namespace 工具。
 //
@@ -120,7 +125,9 @@ func hasOpenAIResponsesNamespaceToolDeclaration(body []byte) bool {
 		return found
 	}
 
-	if hasNamespaceTool(gjson.GetBytes(body, "tools")) {
+	// 与 stripOpenAIResponsesInputNamespaces 同理：input 可能很大，用零拷贝视图取值。
+	root := parseRawJSONView(body)
+	if hasNamespaceTool(root.Get("tools")) {
 		return true
 	}
 
@@ -128,7 +135,7 @@ func hasOpenAIResponsesNamespaceToolDeclaration(body []byte) bool {
 	// tools and into an input.additional_tools carrier. API-key requests are
 	// intentionally not rewritten by normalizeOpenAIResponsesLiteTools, so the
 	// declaration can arrive here only in this form.
-	input := gjson.GetBytes(body, "input")
+	input := root.Get("input")
 	if !input.IsArray() {
 		return false
 	}
@@ -157,12 +164,87 @@ var openAIResponsesToolCallItemTypes = map[string]bool{
 	"mcp_tool_call":    true,
 }
 
+// shouldKeepOpenAIResponsesExternalMessageNamespaces 判定清理 input 残留 namespace 时
+// 是否保留 Codex ExternalMessage（无 call_id、带 name 与 namespace 的 function_call_output）
+// 上的 namespace。
+//
+// Codex 0.167+ 使用此类 standalone function_call_output 传递外部上下文（如 agent.*、
+// codex_app.automation_update 等）。非 compact 且未开启摊平的 OAuth / API Key 转发
+// 若把该字段剥离，兼容 Codex 协议的上游会将其误判为 "named result without namespace"
+// 并直接 400；而标准 Responses API 本身同样会拒绝无 call_id 的 function_call_output，
+// 因此在非 compact、非摊平路径上保留该字段不会增加回归风险。
+func shouldKeepOpenAIResponsesExternalMessageNamespaces(
+	account *Account,
+	transport OpenAIUpstreamTransport,
+	passthroughEnabled bool,
+	compactPath bool,
+) bool {
+	if account == nil || compactPath {
+		return false
+	}
+	if account.IsOpenAIApiKey() {
+		return true
+	}
+	if !account.IsOpenAIOAuthLike() {
+		return false
+	}
+	return !shouldFlattenOpenAIResponsesNamespaces(account, transport, passthroughEnabled, compactPath)
+}
+
 func isOpenAIResponsesToolCallItemType(itemType string) bool {
 	return openAIResponsesToolCallItemTypes[strings.ToLower(strings.TrimSpace(itemType))]
 }
 
+// isCodexExternalMessageOutputItem 识别 Codex ExternalMessage 形态的 standalone
+// function_call_output（缺失或空白 call_id，且同时带有非空字符串 name 与 namespace）。
+// 单次遍历 item 同时校验重复键：任意关键字段（type/call_id/name/namespace）重复或类型非字符串
+// 一律返回 false，避免 gjson 首键语义与上游尾键语义不一致导致走私。
+func isCodexExternalMessageOutputItem(item gjson.Result) bool {
+	if !item.IsObject() {
+		return false
+	}
+	var (
+		typeCount, callIDCount, nameCount, nsCount int
+		validType, validName, validNS              bool
+		invalidCallID                              bool
+	)
+	item.ForEach(func(key, val gjson.Result) bool {
+		switch key.String() {
+		case "type":
+			typeCount++
+			if typeCount > 1 || val.Type != gjson.String {
+				return false
+			}
+			validType = strings.EqualFold(strings.TrimSpace(val.String()), "function_call_output")
+		case "call_id":
+			callIDCount++
+			if callIDCount > 1 || val.Type != gjson.String || strings.TrimSpace(val.String()) != "" {
+				invalidCallID = true
+				return false
+			}
+		case "name":
+			nameCount++
+			if nameCount > 1 || val.Type != gjson.String {
+				return false
+			}
+			validName = strings.TrimSpace(val.String()) != ""
+		case "namespace":
+			nsCount++
+			if nsCount > 1 || val.Type != gjson.String {
+				return false
+			}
+			validNS = strings.TrimSpace(val.String()) != ""
+		}
+		return true
+	})
+	return typeCount == 1 && validType &&
+		callIDCount <= 1 && !invalidCallID &&
+		nameCount == 1 && validName &&
+		nsCount == 1 && validNS
+}
+
 func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, error) {
-	if !bytes.Contains(body, []byte(`"namespace"`)) {
+	if !bytes.Contains(body, openAIResponsesNamespaceFieldBytes) {
 		return body, nil
 	}
 	var requestBody map[string]any
@@ -184,62 +266,77 @@ func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, erro
 	return rebuilt, nil
 }
 
+type openAIResponsesInputNamespaceStripOptions struct {
+	keepToolCallNamespaces        bool
+	keepExternalMessageNamespaces bool
+}
+
 // stripOpenAIResponsesInputNamespaces removes namespace only from direct input
 // array items. Namespace declarations and nested namespace fields are left
 // untouched. Rebuilding the input array once keeps this linear for long
 // histories and avoids decoding JSON numbers through float64.
 //
+// 读取走 parseRawJSONView（零拷贝 string 视图）而不是 gjson.GetBytes：后者会把
+// input 数组物化成一份拷贝，而这个函数在 Codex 流量上几乎每个请求都会进来
+// （tools 里就有 namespace 声明，入口预检查必然放行），未改动时那份拷贝纯属浪费。
+//
 // keepToolCallNamespaces 保留工具调用项（function_call / custom_tool_call 等）上的
 // namespace，让 Codex 调用能按上游要求原样回传；判定见
 // shouldKeepOpenAIResponsesToolCallNamespaces。
 func stripOpenAIResponsesInputNamespaces(body []byte, keepToolCallNamespaces bool) ([]byte, error) {
-	if !bytes.Contains(body, []byte(`"namespace"`)) {
+	return stripOpenAIResponsesInputNamespacesWithOptions(body, openAIResponsesInputNamespaceStripOptions{
+		keepToolCallNamespaces: keepToolCallNamespaces,
+	})
+}
+
+func stripOpenAIResponsesInputNamespacesWithOptions(body []byte, opts openAIResponsesInputNamespaceStripOptions) ([]byte, error) {
+	if !bytes.Contains(body, openAIResponsesNamespaceFieldBytes) {
 		return body, nil
 	}
-	input := gjson.GetBytes(body, "input")
+	input := parseRawJSONView(body).Get("input")
 	if !input.IsArray() {
 		return body, nil
 	}
+	// inputStart/inputEnd 是 input 数组在 body 里的字节区间。
+	inputStart := input.Index
+	inputEnd := inputStart + len(input.Raw)
 
-	var rebuilt bytes.Buffer
-	changed := false
+	// 输出缓冲只在首次真正改写时分配，容量按整个 body 预留，prefix + 改写后的数组 +
+	// suffix 一次写完，不再额外走一遍 sjson.SetRawBytes（那会再拷一份完整 body）。
+	var out []byte
 	// Offsets below are relative to input.Raw, not the full request body.
 	copyFrom := 0
 	var stripErr error
 	input.ForEach(func(_, item gjson.Result) bool {
 		if !item.IsObject() || !item.Get("namespace").Exists() ||
-			(keepToolCallNamespaces && isOpenAIResponsesToolCallItemType(item.Get("type").String())) {
+			(opts.keepToolCallNamespaces && isOpenAIResponsesToolCallItemType(item.Get("type").String())) ||
+			(opts.keepExternalMessageNamespaces && isCodexExternalMessageOutputItem(item)) {
 			return true
 		}
-		itemBody, err := sjson.DeleteBytes([]byte(item.Raw), "namespace")
+		itemBody, err := sjson.Delete(item.Raw, "namespace")
 		if err != nil {
 			stripErr = err
 			return false
 		}
-		if !changed {
-			// Allocate only on the first change; copy unchanged spans without
-			// traversing their items again or converting them to byte slices.
-			rebuilt.Grow(len(input.Raw))
-			changed = true
+		if out == nil {
+			out = make([]byte, 0, len(body))
+			out = append(out, body[:inputStart]...)
 		}
 		itemStart := item.Index - input.Index
-		_, _ = rebuilt.WriteString(input.Raw[copyFrom:itemStart])
-		_, _ = rebuilt.Write(itemBody)
+		out = append(out, input.Raw[copyFrom:itemStart]...)
+		out = append(out, itemBody...)
 		copyFrom = itemStart + len(item.Raw)
 		return true
 	})
 	if stripErr != nil {
 		return body, fmt.Errorf("delete OpenAI input namespace: %w", stripErr)
 	}
-	if !changed {
+	if out == nil {
 		return body, nil
 	}
-	_, _ = rebuilt.WriteString(input.Raw[copyFrom:])
-	stripped, err := sjson.SetRawBytes(body, "input", rebuilt.Bytes())
-	if err != nil {
-		return body, fmt.Errorf("replace OpenAI input after namespace deletion: %w", err)
-	}
-	return stripped, nil
+	out = append(out, input.Raw[copyFrom:]...)
+	out = append(out, body[inputEnd:]...)
+	return out, nil
 }
 
 func setOpenAIResponsesNamespaceNames(c *gin.Context, names map[string]apicompat.ResponsesNamespaceName) {
