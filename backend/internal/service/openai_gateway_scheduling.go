@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/gin-gonic/gin"
@@ -255,7 +256,80 @@ func (s *OpenAIGatewayService) SelectAccountForModel(ctx context.Context, groupI
 // SelectAccountForModelWithExclusions selects an account supporting the requested model while excluding specified accounts.
 // SelectAccountForModelWithExclusions 选择支持指定模型的账号，同时排除指定的账号。
 func (s *OpenAIGatewayService) SelectAccountForModelWithExclusions(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*Account, error) {
-	return s.selectAccountForModelWithExclusions(s.withOpenAIQuotaAutoPauseContext(ctx), groupID, PlatformOpenAI, sessionHash, requestedModel, excludedIDs, false, 0, "", false)
+	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
+	// 「全部分组」的密钥：先按成员分组排队（低倍率优先），逐个试，和 Anthropic 那边
+	// attemptSystemDefaultMembers 一个语义（2026-12-10 主人：「低倍率优先这个也改」）。
+	//
+	// 为什么必须加这一层：这个调度器没有分组仓库，过去的做法是拿 group_id=44 直接在这一组的
+	// **账号池**里挑人 —— 44 自己挂着 12 个账号（分属 0.1/0.3/0.5 折等不同的线），
+	// 于是「低倍率优先」对 codex/gpt-* 这些 openai 模型从来没生效过，甚至会把请求派到
+	// 只属于 0.5 折那条线的账号上（账还按别的线算）。
+	if members, smartSwitch, ok := systemDefaultRoutingMembersFromContext(ctx, requestedModel); ok {
+		var lastErr error
+		for i := range members {
+			member := members[i]
+			memberID := member.ID
+			account, err := s.selectAccountForModelWithExclusions(
+				ctx, &memberID, NormalizeOpenAICompatiblePlatform(member.Platform),
+				sessionHash, requestedModel, excludedIDs, false, 0, "", false,
+			)
+			if err == nil {
+				// 记下实际服务的成员分组：计费优先读它（见 system_default_served_member.go）。
+				MarkSystemDefaultServedMember(ctx, &member)
+				return account, nil
+			}
+			lastErr = err
+			if !smartSwitch {
+				break
+			}
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+	}
+	return s.selectAccountForModelWithExclusions(ctx, groupID, PlatformOpenAI, sessionHash, requestedModel, excludedIDs, false, 0, "", false)
+}
+
+// systemDefaultRoutingMembersFromContext 取出「这次请求该按什么顺序试哪些成员分组」。
+//
+// 数据全在 ctx 里（鉴权中间件写好的 SystemDefaultRouting.Members + 当前分组），
+// 因为这个调度器没有分组仓库 —— 这不是偷懒，是它本来就不该依赖仓库。
+//
+// 三条返回约定：
+//   - ok=false：不是「全部分组」的请求 / 没有成员清单 → 调用方走原来的一条路（行为不变）；
+//   - members 已按策略排好（默认低倍率优先，见 OrderSystemDefaultRoutingCandidates）；
+//   - smartSwitch=false 表示只该试第一个。
+func systemDefaultRoutingMembersFromContext(
+	ctx context.Context, requestedModel string,
+) (members []Group, smartSwitch bool, ok bool) {
+	umbrella, _ := ctx.Value(ctxkey.Group).(*Group)
+	if umbrella == nil || !umbrella.IsSystemDefault {
+		return nil, false, false
+	}
+	options := SystemDefaultRoutingOptionsFromContext(ctx)
+	if len(options.Members) == 0 {
+		return nil, false, false
+	}
+	candidates := SystemDefaultRoutingCandidates(options.Members, requestedModel)
+	ordered := OrderSystemDefaultRoutingCandidates(candidates, options.Strategy)
+	if len(ordered) == 0 {
+		return nil, false, false
+	}
+	// 候选只带 ID；把 Group 本体按 ID 映射回来（后面要拿它当 groupID 去选账号）。
+	byID := make(map[int64]*Group, len(options.Members))
+	for i := range options.Members {
+		byID[options.Members[i].ID] = &options.Members[i]
+	}
+	members = make([]Group, 0, len(ordered))
+	for _, candidate := range ordered {
+		if group, found := byID[candidate.GroupID]; found && group != nil {
+			members = append(members, *group)
+		}
+	}
+	if len(members) == 0 {
+		return nil, false, false
+	}
+	return members, options.SmartSwitch, true
 }
 
 // SelectAccountForTokenCount selects an account for a non-billable token-count

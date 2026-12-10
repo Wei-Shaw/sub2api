@@ -173,3 +173,61 @@ func TestSystemDefaultBilling_AccountWithoutGroupsFallsBack(t *testing.T) {
 	require.NotNil(t, member)
 	require.Equal(t, cheap.ID, member.ID)
 }
+
+// OpenAI（codex / gpt-*）这条路的成员分组排队（2026-12-10 主人：「低倍率优先这个也改」）。
+//
+// 现场问题：这个调度器没有分组仓库，过去拿 group_id=44 直接在该组的**账号池**里挑人，
+// 44 自己挂着 12 个账号（分属 0.1/0.3/0.5 折等不同的线），所以「低倍率优先」对这些模型
+// 从来没生效，还会把请求派到只属于 0.5 折那条线的账号上。
+func TestSystemDefaultRoutingMembersFromContext(t *testing.T) {
+	const model = "gpt-6.2-sol"
+
+	umbrella := Group{ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true,
+		Platform: PlatformComposite, Status: StatusActive, Hydrated: true}
+	cheap := Group{ID: 10, Name: "0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.01,
+		ModelRateMultipliers: map[string]float64{model: 0.03},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}}}
+	mid := Group{ID: 37, Name: "0.3折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.03,
+		ModelRateMultipliers: map[string]float64{model: 0.03},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}}}
+	pricey := Group{ID: 7, Name: "0.5折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.05,
+		ModelRateMultipliers: map[string]float64{model: 0.05},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}}}
+
+	baseCtx := func(smartSwitch bool, strategy string) context.Context {
+		ctx := context.WithValue(context.Background(), ctxkey.Group, &umbrella)
+		return context.WithValue(ctx, ctxkey.SystemDefaultRouting, SystemDefaultRoutingOptions{
+			SmartSwitch: smartSwitch,
+			Strategy:    strategy,
+			Members:     []Group{pricey, cheap, mid}, // 故意乱序：排序由 OrderSystemDefaultRoutingCandidates 负责
+		})
+	}
+
+	t.Run("低倍率优先：0.1/0.3（0.03）在前，0.5（0.05）在后", func(t *testing.T) {
+		members, smart, ok := systemDefaultRoutingMembersFromContext(baseCtx(true, GroupStrategyLowestRate), model)
+		require.True(t, ok)
+		require.True(t, smart)
+		require.Equal(t, []int64{10, 37, 7}, []int64{members[0].ID, members[1].ID, members[2].ID})
+	})
+
+	t.Run("不是全部分组：ok=false，调用方走原来一条路", func(t *testing.T) {
+		normal := Group{ID: 12, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+		ctx := context.WithValue(context.Background(), ctxkey.Group, &normal)
+		_, _, ok := systemDefaultRoutingMembersFromContext(ctx, model)
+		require.False(t, ok)
+	})
+
+	t.Run("没有成员清单（单测假体 / 中间件没注入）：ok=false，不炸", func(t *testing.T) {
+		ctx := context.WithValue(context.Background(), ctxkey.Group, &umbrella)
+		_, _, ok := systemDefaultRoutingMembersFromContext(ctx, model)
+		require.False(t, ok)
+	})
+
+	t.Run("没有成员支持这个模型：ok=false，交给下游报「无可用账号」", func(t *testing.T) {
+		_, _, ok := systemDefaultRoutingMembersFromContext(baseCtx(true, GroupStrategyLowestRate), "gpt-nobody")
+		require.False(t, ok)
+	})
+}
