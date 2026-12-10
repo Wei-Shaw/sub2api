@@ -19,8 +19,8 @@ import {
  *   3. 黑色标志在暗色主题下要反相，否则等于看不见。
  */
 describe('VendorLogo', () => {
-  it('Claude / DeepSeek / GLM / Grok / Qwen 用的是官方彩色图标（<img> + data:image/png）', () => {
-    for (const vendor of ['Claude', 'DeepSeek', 'GLM', 'Grok', 'Qwen'] as const) {
+  it('Claude / DeepSeek / GLM / Grok / Qwen / Gemini 用的是官方彩色图标（<img> + data:image/png）', () => {
+    for (const vendor of ['Claude', 'DeepSeek', 'GLM', 'Grok', 'Qwen', 'Gemini'] as const) {
       expect(VENDOR_LOGO_IMAGES[vendor], `${vendor} 缺官方图标`).toMatch(/^data:image\/png;base64,/)
       const wrapper = mount(VendorLogo, { props: { vendor } })
       const img = wrapper.get('[data-testid="vendor-logo-img"]')
@@ -38,11 +38,10 @@ describe('VendorLogo', () => {
     }
   })
 
-  it('黑色标志在暗色主题下带反相类（Claude / Grok），彩色标志不带', () => {
-    expect(VENDOR_LOGO_INVERT_IN_DARK).toContain('Claude')
-    expect(VENDOR_LOGO_INVERT_IN_DARK).toContain('Grok')
+  it('黑色标志（Grok）在暗色主题下带反相类；彩色的不带', () => {
+    expect(VENDOR_LOGO_INVERT_IN_DARK).toEqual(['Grok'])
 
-    const dark = mount(VendorLogo, { props: { vendor: 'Claude' } })
+    const dark = mount(VendorLogo, { props: { vendor: 'Grok' } })
     expect(dark.get('[data-testid="vendor-logo-img"]').classes()).toContain('vendor-logo-invert-dark')
 
     const colored = mount(VendorLogo, { props: { vendor: 'Qwen' } })
