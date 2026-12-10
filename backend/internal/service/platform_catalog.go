@@ -25,9 +25,10 @@ type PlatformCatalogEntry struct {
 
 // ProviderProfileInfo 是 ProviderProfile 的对外形状。
 type ProviderProfileInfo struct {
-	DefaultMode   string          `json:"default_mode"`
-	Routing       ProviderRouting `json:"routing"`
-	ResponsesPath string          `json:"responses_path,omitempty"`
+	DefaultMode        string          `json:"default_mode"`
+	DefaultAPIProtocol string          `json:"default_api_protocol,omitempty"`
+	Routing            ProviderRouting `json:"routing"`
+	ResponsesPath      string          `json:"responses_path,omitempty"`
 	// ModelCatalog 表示模型支持的协议由上游 /models 自动获取（账号规则仍优先）。
 	ModelCatalog bool `json:"model_catalog,omitempty"`
 	// Modes 以默认模式开头，其余按模式名排序。
@@ -76,11 +77,12 @@ func providerProfileInfo(profile *ProviderProfile) *ProviderProfileInfo {
 		modes = append([]string{profile.DefaultMode}, modes...)
 	}
 	info := &ProviderProfileInfo{
-		DefaultMode:   profile.DefaultMode,
-		Routing:       routing,
-		ResponsesPath: profile.ResponsesPath,
-		ModelCatalog:  profile.ModelCatalog,
-		Modes:         make([]ProviderModeInfo, 0, len(modes)),
+		DefaultMode:        profile.DefaultMode,
+		DefaultAPIProtocol: profile.DefaultAPIProtocol,
+		Routing:            routing,
+		ResponsesPath:      profile.ResponsesPath,
+		ModelCatalog:       profile.ModelCatalog,
+		Modes:              make([]ProviderModeInfo, 0, len(modes)),
 	}
 	for _, mode := range modes {
 		endpoints := profile.Modes[mode]

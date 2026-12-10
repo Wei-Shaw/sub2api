@@ -52,6 +52,9 @@ func TestHasFunctionCallOutput(t *testing.T) {
 		}), typ)
 	}
 	require.False(t, HasFunctionCallOutput(map[string]any{
+		"input": []any{map[string]any{"type": "function_call_output", "name": "create_thread", "output": "delegated"}},
+	}))
+	require.False(t, HasFunctionCallOutput(map[string]any{
 		"input": "text",
 	}))
 }
@@ -101,6 +104,9 @@ func TestHasFunctionCallOutputMissingCallID(t *testing.T) {
 		"input": []any{map[string]any{"type": "tool_search_output"}},
 	}))
 	require.False(t, HasFunctionCallOutputMissingCallID(map[string]any{
+		"input": []any{map[string]any{"type": "function_call_output", "name": "create_thread", "output": "delegated"}},
+	}))
+	require.False(t, HasFunctionCallOutputMissingCallID(map[string]any{
 		"input": []any{map[string]any{"type": "tool_search_output", "call_id": "call_1"}},
 	}))
 }
@@ -133,6 +139,10 @@ func TestValidateFunctionCallOutputContextBytesMatchesMapValidation(t *testing.T
 		{
 			name: "missing_call_id",
 			body: map[string]any{"input": []any{map[string]any{"type": "function_call_output"}}},
+		},
+		{
+			name: "named_standalone_delegation_without_call_id",
+			body: map[string]any{"input": []any{map[string]any{"type": "function_call_output", "name": "create_thread", "output": "delegated"}}},
 		},
 		{
 			name: "call_id_without_reference",
@@ -259,6 +269,34 @@ func TestAnalyzeToolCallOutputContextCoverageBytes(t *testing.T) {
 				map[string]any{"type": "function_call", "call_id": "call_a"},
 				map[string]any{"type": "function_call_output"},
 				map[string]any{"type": "function_call_output", "call_id": "call_a"},
+			}},
+			hasOutput:    true,
+			coversAllIDs: false,
+		},
+		{
+			name: "standalone_named_delegation_only_does_not_require_replay",
+			body: map[string]any{"input": []any{
+				map[string]any{"type": "function_call_output", "name": "create_thread", "output": "delegated"},
+				map[string]any{"type": "message", "role": "user", "content": "summary"},
+			}},
+			hasOutput:    false,
+			coversAllIDs: false,
+		},
+		{
+			name: "standalone_named_delegation_with_covered_output",
+			body: map[string]any{"input": []any{
+				map[string]any{"type": "function_call_output", "name": "create_thread", "output": "delegated"},
+				map[string]any{"type": "function_call", "call_id": "call_a"},
+				map[string]any{"type": "function_call_output", "call_id": "call_a"},
+			}},
+			hasOutput:    true,
+			coversAllIDs: true,
+		},
+		{
+			name: "standalone_named_delegation_with_unpaired_output_requires_replay",
+			body: map[string]any{"input": []any{
+				map[string]any{"type": "function_call_output", "name": "create_thread", "output": "delegated"},
+				map[string]any{"type": "function_call_output", "call_id": "call_b"},
 			}},
 			hasOutput:    true,
 			coversAllIDs: false,
