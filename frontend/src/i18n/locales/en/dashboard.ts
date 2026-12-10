@@ -737,7 +737,15 @@ export default {
     // Vendor buttons: the brand names read the same in both locales, so only "other" needs a translation.
     vendors: {
       aria: 'Browse models by vendor',
-      other: 'Other'
+      other: 'Other',
+      // Image-generation tab (2026-12-10): image models get their own view next to the vendors.
+      image: 'Image'
+    },
+    // The per-tier price rows shown on cards of models priced by context length.
+    tiers: {
+      title: 'Tiered pricing',
+      in: 'in',
+      out: 'out'
     },
     // ⚠️ `ranges` and the two blocks below are **no longer used by the Pro page**, but they must stay:
     // `ranges` is consumed by api/modelPlazaPro.ts range labels, and `legend` / `pulse` by

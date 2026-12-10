@@ -138,6 +138,11 @@
           :official="item.official"
           :tier-count="item.tierCount"
           :tier-tooltip="item.tierTooltip"
+          :tier-rows="item.tierRows"
+          :show-official="item.showOfficial"
+          :tier-title-label="t('modelPlazaPro.tiers.title')"
+          :tier-in-label="t('modelPlazaPro.tiers.in')"
+          :tier-out-label="t('modelPlazaPro.tiers.out')"
           :billing-label="item.billingLabel"
           :time-pricing-label="item.timePricingLabel"
           :time-pricing-tooltip="item.timePricingTooltip"
@@ -176,22 +181,27 @@ import {
   type CardHealthAttrs,
 } from '@/components/modelPlaza/channelHealth'
 import {
+  PLAZA_TAB_IMAGE,
   PLAZA_VENDOR_BADGES,
   PLAZA_VENDOR_LABELS,
   PLAZA_VENDOR_ORDER,
   PLAZA_VENDOR_OTHER,
+  buildImageModels,
   buildVendorModels,
-  type PlazaVendor,
+  type PlazaTabKey,
   type PlazaVendorModel,
+  type PlazaVendorTabItem,
 } from '@/components/modelPlaza/vendorTabs'
 import {
   billingModeLabelKey,
   billingModeOf,
   isTokenBilling,
+  tierRows,
   tierSummary,
   timePricingSummary,
   toOfficialPriceTier,
   toPriceTier,
+  type PlazaTierRow,
 } from '@/components/modelPlaza/priceTier'
 
 const { t } = useI18n()
@@ -252,19 +262,37 @@ const plazaGroups = computed<ModelPlazaGroup[]>(() => data.value?.groups ?? [])
 const vendorModels = computed(() => buildVendorModels(plazaGroups.value))
 
 /**
- * 顶部按钮：**只有真的有模型**的厂商才出现（避免「点了什么都没有」的空按钮）；
- * 顺序固定 `codex → Claude → DeepSeek → GLM → Gemini → Grok → Qwen`，
- * 认不出前缀的模型落最后那一档「其他」（有数据才出现，不在界面上偷偷丢掉它们）。
+ * 生图模型（2026-12-10 主人：「上方加一个生图，为生图模型单开一个与现有的 codex、Claude 等
+ * 一样的界面」）。
+ *
+ * 这批模型以前被 buildVendorModels 直接挡掉（Pro 页不出它们的卡），现在改成**挪到「生图」页签**：
+ * 它们不按 token 卖，和文字模型摆在一屏里没法比价，但完全不给看也不对。
  */
-const vendorTabs = computed(() =>
-  [...PLAZA_VENDOR_ORDER, PLAZA_VENDOR_OTHER]
-    .filter((vendor) => (vendorModels.value.get(vendor)?.length ?? 0) > 0)
-    .map((vendor) => ({
+const imageModels = computed(() => buildImageModels(plazaGroups.value))
+
+/**
+ * 顶部按钮：**只有真的有模型**的档才出现（避免「点了什么都没有」的空按钮）；
+ * 顺序 `生图 → codex → Claude → DeepSeek → GLM → Gemini → Grok → Qwen`，
+ * 认不出前缀的模型落最后那一档「其他」（有数据才出现，不在界面上偷偷丢掉它们）。
+ *
+ * 为什么「生图」排第一：主人说的是「上方加一个生图」，视觉上要让人一进页面就看到它；
+ * 但**默认选中仍然落在第一个文字厂商**（见 activeVendor），不会一进来就把文字模型顶掉。
+ */
+const vendorTabs = computed(() => {
+  const tabs: PlazaVendorTabItem[] = []
+  if (imageModels.value.length) {
+    tabs.push({ key: PLAZA_TAB_IMAGE, label: t('modelPlazaPro.vendors.image') })
+  }
+  for (const vendor of [...PLAZA_VENDOR_ORDER, PLAZA_VENDOR_OTHER]) {
+    if ((vendorModels.value.get(vendor)?.length ?? 0) === 0) continue
+    tabs.push({
       key: vendor,
       label:
         vendor === PLAZA_VENDOR_OTHER ? t('modelPlazaPro.vendors.other') : PLAZA_VENDOR_LABELS[vendor],
-    })),
-)
+    })
+  }
+  return tabs
+})
 
 /**
  * 当前选中的厂商。
@@ -277,12 +305,23 @@ const vendorTabs = computed(() =>
  * 另外：选中的厂商在刷新后没了（比如分组下架）时自动回落到第一个有数据的，
  * 不会卡在一个空页面上。
  */
-const selectedVendor = ref<PlazaVendor | null>(null)
-const activeVendor = computed<PlazaVendor | null>(() => {
+const selectedVendor = ref<PlazaTabKey | null>(null)
+/**
+ * 默认选中项 = **第一个「文字厂商」**（跳过「生图」）。
+ *
+ * 理由：这一页原来的落点就是 codex，主人习惯了一进来先看文字模型的价；
+ * 「生图」只是多开的一档，不该抢默认位置。想改回「第一个页签」（= 生图）把
+ * `fallbackTab()` 里的 filter 去掉即可。
+ */
+function fallbackTab(tabs: readonly PlazaVendorTabItem[]): PlazaTabKey | null {
+  const textVendor = tabs.find((tab) => tab.key !== PLAZA_TAB_IMAGE)
+  return (textVendor ?? tabs[0])?.key ?? null
+}
+const activeVendor = computed<PlazaTabKey | null>(() => {
   const tabs = vendorTabs.value
   if (!tabs.length) return null
   const picked = selectedVendor.value
-  return picked && tabs.some((tab) => tab.key === picked) ? picked : tabs[0].key
+  return picked && tabs.some((tab) => tab.key === picked) ? picked : fallbackTab(tabs)
 })
 
 /**
@@ -331,6 +370,10 @@ interface ProPriceCard {
    */
   altGroups: GroupChip[]
   healthAttrs: CardHealthAttrs
+  /** 每一档的实付单价（≥2 档时卡片会把它们摊开列在价格框下面） */
+  tierRows: PlazaTierRow[]
+  /** 要不要画官方售价那个灰框（生图卡不画） */
+  showOfficial: boolean
 }
 
 /**
@@ -359,7 +402,7 @@ function peakWindowOf(group: ModelPlazaGroup): string {
  * 倍率传的是 vendorTabs 算好的**本条生效倍率**（模型级 > 用户专属 > 分组统一），
  * 与官方价格表的实付列同源；卡片自己会用「本站输入 ÷ 官方输入」再算一遍做展示。
  */
-function toPriceCard(row: PlazaVendorModel): ProPriceCard {
+function toPriceCard(row: PlazaVendorModel, imageOnly = false): ProPriceCard {
   const { model, group, rate } = row
   const peakWindow = peakWindowOf(group)
   const mode = billingModeOf(model)
@@ -403,15 +446,38 @@ function toPriceCard(row: PlazaVendorModel): ProPriceCard {
     // （含月卡各档与「全部分组」这些只有账号、没挂渠道的分组），字段还没上线时才回退到
     // 按分组出现记录推导。头部那个分组按主人 2026-11-24 16:2x 的要求**也列在里面**。
     altGroups: row.altGroups,
-    healthAttrs: cardHealthAttrs(model.channel_health, healthEnabled.value),
+    // 生图卡（2026-12-10 主人：「不需要渠道健康的显示、所有与上游有关的都不显示」）：
+    // 健康条整行不画，连「暂无采样」都不写 —— 它的数据源是上游渠道探测，
+    // 而生图这条线在上游侧不稳定，摆出来只会让客户以为我们的生图挂了。
+    healthAttrs: imageOnly
+      ? {
+          showHealth: false,
+          health: 'unknown' as const,
+          successRate: null,
+          probes: null,
+          healthWindowLabel: '',
+          healthTooltip: '',
+        }
+      : cardHealthAttrs(model.channel_health, healthEnabled.value),
+    // 分档输出摊开：只有 token 计费才有「按上下文长度分档」，生图一律不摊（按张卖钱）。
+    tierRows: !imageOnly && isTokenBilling(model) ? tierRows(model.pricing, rate) : [],
+    // 生图卡不画官方售价（主人明确要求）。
+    showOfficial: !imageOnly,
   }
 }
 
-/** 当前厂商的模型卡（点哪个厂商就铺哪个厂商的卡）。 */
+/**
+ * 当前页签的模型卡（点哪个页签就铺哪一档的卡）。
+ *
+ * 「生图」走单独一条路（toPriceCard 的 imageOnly=true）：不画官方售价、不画渠道健康、
+ * 不摊分档 —— 其余排法（徽章、倍率、本站售价、也支持该模型的分组）与文字模型完全一致，
+ * 这样主人切过去不会觉得是「另一个页面」。
+ */
 const visibleCards = computed<ProPriceCard[]>(() => {
   const vendor = activeVendor.value
   if (!vendor) return []
-  return (vendorModels.value.get(vendor) ?? []).map(toPriceCard)
+  if (vendor === PLAZA_TAB_IMAGE) return imageModels.value.map((row) => toPriceCard(row, true))
+  return (vendorModels.value.get(vendor) ?? []).map((row) => toPriceCard(row))
 })
 
 function isCanceled(error: unknown): boolean {

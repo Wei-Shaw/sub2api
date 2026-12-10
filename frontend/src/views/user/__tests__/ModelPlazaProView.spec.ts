@@ -217,7 +217,9 @@ describe('ModelPlazaProView —— 顶部厂商按钮 + 点哪个出哪个厂商
       'Qwen',
       'other',
     ])
-    expect(wrapper.get('[data-vendor="other"]').text()).toBe('其他')
+    // 「其他」这一档左边没有官方 logo，退化成一枚小圆点，所以按钮的 text() 前面会多一个「·」；
+    // 这里只断言文字部分在，不把图标算进等值比较。
+    expect(wrapper.get('[data-vendor="other"]').text()).toContain('其他')
 
     // 默认选中第一个有数据的（codex），并且用的是站内既有的 .tab-active 选中态。
     expect(activeVendor(wrapper)).toBe('codex')
@@ -662,7 +664,9 @@ describe('ModelPlazaProView —— 厂商按钮：7 个等宽铺满 + 品牌专�
     const grid = wrapper.get('[data-testid="pro-vendor-grid"]')
     expect(grid.classes()).toContain('grid')
     // 网格的列宽天然相等 —— 「等宽」靠这条，而不是给每个按钮算 flex-basis
-    expect(grid.classes()).toContain('grid-cols-7')
+    // 2026-12-10：列数不再写死 7 —— 多了「生图」这一档，改成按实际按钮数等分（data-cols）。
+    expect(grid.classes()).toContain('grid')
+    expect(grid.attributes('data-cols')).toBe('7')
 
     const buttons = grid.findAll('[data-vendor]')
     expect(buttons).toHaveLength(7)
@@ -708,7 +712,8 @@ describe('ModelPlazaProView —— 厂商按钮：7 个等宽铺满 + 品牌专�
     const idle = wrapper.get('[data-vendor="Claude"]')
     expect(idle.classes()).not.toContain('vendor-tab-active')
     // 未选中也要有品牌识别：左边那个小圆点用这家自己的色（颜色由 scoped 样式从 CSS 变量取）
-    expect(idle.find('.vendor-dot').exists()).toBe(true)
+    // 小圆点在 2026-12-10 换成了各家的 logo（VendorLogo 组件，data-vendor-logo 定位）
+    expect(idle.find('[data-vendor-logo]').exists()).toBe(true)
     expect(idle.classes()).toContain('bg-white')
 
     // 点另一个厂商 → 选中的染色跟着换
@@ -726,5 +731,84 @@ describe('ModelPlazaProView —— 厂商按钮：7 个等宽铺满 + 品牌专�
     expect(wrapper.get('[data-testid="pro-vendor-grid-other"] [data-vendor="other"]').exists()).toBe(
       true,
     )
+  })
+})
+
+/**
+ * 「生图」页签（2026-12-10 主人：「上方加一个生图，为生图模型单开一个与现有的 codex、Claude
+ * 等一样的界面；对应的卡片内不需要官方售价，不需要渠道健康的显示、所有与上游有关的都不显示」）。
+ *
+ * 这几条断言就是那句话的合同：tab 在最前面、默认不抢 codex、卡片上没有官方售价框和健康条。
+ */
+function imageModel(name: string): PlazaModel {
+  return {
+    name,
+    platform: 'openai',
+    pricing: {
+      billing_mode: 'image',
+      input_price: null,
+      output_price: null,
+      cache_write_price: null,
+      cache_read_price: null,
+      image_input_price: 0.03,
+      image_output_price: null,
+      per_request_price: null,
+      intervals: [],
+    },
+    official_pricing: null,
+  }
+}
+
+function responseWithImage(): ModelPlazaResponse {
+  const imageGroup = plazaGroup(20, '生图-官方', [])
+  imageGroup.models = [imageModel('gpt-image-2.6-flare'), imageModel('gpt-image-2.5-sunburst')]
+  return {
+    description: '',
+    groups: [...plazaResponse().groups, imageGroup],
+  }
+}
+
+describe('ModelPlazaProView —— 生图单独一个页签', () => {
+  it('有生图模型时最前面多一个「生图」按钮，默认仍落在 codex（不抢默认位置）', async () => {
+    getModelPlaza.mockResolvedValue(responseWithImage())
+    wrapper = mountView()
+    await flushPromises()
+
+    const buttons = vendorButtons(wrapper)
+    expect(buttons[0]).toBe('image')
+    // 7 个厂商还在，顺序没变，认不出的仍排最后
+    expect(buttons.slice(1)).toEqual([...PLAZA_VENDOR_ORDER, 'other'])
+    // 一进页面看到的还是 codex 的文字模型卡，不是生图卡
+    expect(activeVendor(wrapper)).toBe('codex')
+    expect(cardModels(wrapper).every((name) => !name.startsWith('gpt-image-'))).toBe(true)
+  })
+
+  it('点「生图」→ 只铺生图卡，而且没有官方售价框、没有渠道健康条', async () => {
+    getModelPlaza.mockResolvedValue(responseWithImage())
+    wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-vendor="image"]').trigger('click')
+    await flushPromises()
+
+    expect(activeVendor(wrapper)).toBe('image')
+    // 生图模型按发布时间（版本号）降序：2.6 在 2.5 前面
+    expect(cardModels(wrapper)).toEqual(['gpt-image-2.6-flare', 'gpt-image-2.5-sunburst'])
+
+    for (const card of wrapper.findAll('[data-testid="model-price-card"]')) {
+      expect(card.find('[data-testid="price-official"]').exists()).toBe(false)
+      expect(card.find('[data-testid="model-health-bar"]').exists()).toBe(false)
+      expect(card.text()).not.toContain('官方售价')
+      // 「所有与上游有关的都不显示」：连「暂无采样」这种上游采集状态的文案也不出现
+      expect(card.text()).not.toContain('暂无采样')
+      // 本站售价照旧在（生图是按张计费，价目格是「—」，但框必须在）
+      expect(card.find('[data-testid="price-ours"]').exists()).toBe(true)
+    }
+  })
+
+  it('没有生图模型时不出现「生图」按钮（不留空档）', async () => {
+    wrapper = mountView()
+    await flushPromises()
+    expect(vendorButtons(wrapper)).not.toContain('image')
   })
 })

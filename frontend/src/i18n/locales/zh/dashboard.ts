@@ -741,7 +741,15 @@ export default {
     // 所以只有「其他」这一档需要翻译。
     vendors: {
       aria: '按厂商查看模型',
-      other: '其他'
+      other: '其他',
+      // 「生图」页签（2026-12-10 主人：「上方加一个生图，为生图模型单开一个界面」）
+      image: '生图'
+    },
+    // 卡面上的「分档输出」那几行（按上下文长度分档的模型才出现）
+    tiers: {
+      title: '分档输出',
+      in: '入',
+      out: '出'
     },
     // ⚠️ `ranges` 与下面两块**已经不是 Pro 页在用**了，但不能删：
     // `ranges` 被 api/modelPlazaPro.ts 的档位标签（labelKey）消费，

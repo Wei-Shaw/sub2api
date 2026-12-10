@@ -297,6 +297,11 @@ func buildIntelligenceCheckRunWhere(filter service.IntelligenceCheckRunFilter) (
 	if v := strings.TrimSpace(filter.ModelID); v != "" {
 		add("model_id = $%d", v)
 	}
+	// 排除集：用户端结果墙用（失败 / 取消 / 中断不上公众墙）。
+	// 用 `<> ALL(...)` 而不是 `NOT IN (...)`：前者对 NULL 也安全，且能吃到 pq.Array 的绑定。
+	if len(filter.ExcludeStatuses) > 0 {
+		add("status <> ALL($%d)", pq.Array(filter.ExcludeStatuses))
+	}
 	if filter.Since != nil {
 		add("created_at >= $%d", *filter.Since)
 	}

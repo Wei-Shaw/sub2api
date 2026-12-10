@@ -14,6 +14,7 @@ import {
   PLAZA_VENDOR_LABELS,
   PLAZA_VENDOR_ORDER,
   PLAZA_VENDOR_OTHER,
+  buildImageModels,
   buildVendorModels,
   isProHiddenModel,
   plazaModelRate,
@@ -237,13 +238,22 @@ describe('buildVendorModels —— 一个模型只留一张卡（取折扣最大
     expect(groups[1].platform).toBe('openai')
   })
 
-  it('组内顺序沿用 sortPlazaModels（官方输出价高的在前）', () => {
-    const cheap = model('gpt-5-mini')
-    cheap.official_pricing = { input_price: 1e-6, output_price: 1e-5, cache_write_price: null, cache_read_price: null }
-    const pricey = model('gpt-5')
-    pricey.official_pricing = { input_price: 5e-6, output_price: 3e-5, cache_write_price: null, cache_read_price: null }
-    const rows = buildVendorModels([group(1, 'codex', [cheap, pricey])]).get('codex') ?? []
-    expect(rows.map((row) => row.model.name)).toEqual(['gpt-5', 'gpt-5-mini'])
+  it('组内顺序按「发布时间由最近到往后」（模型名里的版本号降序，2026-12-10 主人要求）', () => {
+    // 版本号大的排前面：gpt-6.2 > gpt-6 > gpt-5.6 > gpt-5.4
+    const rows = buildVendorModels([
+      group(1, 'codex', [model('gpt-5.4-mini'), model('gpt-6-luna'), model('gpt-6.2-sol'), model('gpt-5.6-terra')]),
+    ]).get('codex') ?? []
+    expect(rows.map((row) => row.model.name)).toEqual([
+      'gpt-6.2-sol',
+      'gpt-6-luna',
+      'gpt-5.6-terra',
+      'gpt-5.4-mini',
+    ])
+    // 价格改了也不许换位置（以前用官方输出价排序，改价就会重排）
+    const pricey = model('gpt-5.4-mini')
+    pricey.official_pricing = { input_price: 9e-5, output_price: 9e-4, cache_write_price: null, cache_read_price: null }
+    const again = buildVendorModels([group(1, 'codex', [pricey, model('gpt-6.2-sol')])]).get('codex') ?? []
+    expect(again.map((row) => row.model.name)).toEqual(['gpt-6.2-sol', 'gpt-5.4-mini'])
   })
 
   it('空输入不炸：null / 空分组 / 无名模型都返回空 Map', () => {
@@ -450,3 +460,66 @@ describe('Pro 页先不出生图模型的卡（gpt-image-* / 按图片计费）'
   })
 })
 
+/**
+ * 「生图」页签与发布时间排序（2026-12-10 主人要求）。
+ *
+ * 两条合同：
+ *  1. 生图模型（gpt-image-* 或 billing_mode=image）从 7 个厂商格里挪到「生图」那一格，
+ *     不是丢掉、也不是同时出现在两处；
+ *  2. 卡片顺序按发布时间由最近到往后 —— 落到代码上就是模型名里的版本号降序，
+ *     且**价格怎么变都不许换位置**（位置要固定）。
+ */
+describe('buildImageModels / 发布时间排序', () => {
+  function imageModel(name: string): PlazaModel {
+    const base = model(name)
+    return {
+      ...base,
+      pricing: {
+        ...(base.pricing as NonNullable<PlazaModel['pricing']>),
+        billing_mode: 'image'
+      }
+    }
+  }
+
+  it('生图模型只出现在「生图」那一档，7 个厂商格里没有它们', () => {
+    const groups = [
+      group(1, 'codex-官方0.1折', [model('gpt-6.2-sol'), imageModel('gpt-image-2.5-flare')]),
+      group(2, 'Gemini-官方', [model('gemini-4-argon')]),
+    ]
+    const vendors = buildVendorModels(groups)
+    expect(vendors.get('codex')?.map((row) => row.model.name)).toEqual(['gpt-6.2-sol'])
+    expect(vendors.get('Gemini')?.map((row) => row.model.name)).toEqual(['gemini-4-argon'])
+
+    const images = buildImageModels(groups)
+    expect(images.map((row) => row.model.name)).toEqual(['gpt-image-2.5-flare'])
+    // 归到哪家厂商只影响底部胶囊口径，不影响它出现在「生图」页签
+    expect(images[0].vendor).toBe('codex')
+  })
+
+  it('生图模型自己也按版本号排序：2.6 在 2.5 前面', () => {
+    const groups = [
+      group(1, '生图', [imageModel('gpt-image-2.5-sunburst'), imageModel('gpt-image-2.6-flare')]),
+    ]
+    expect(buildImageModels(groups).map((row) => row.model.name)).toEqual([
+      'gpt-image-2.6-flare',
+      'gpt-image-2.5-sunburst',
+    ])
+  })
+
+  it('同一生图模型在多个分组里：只留最便宜那份，底部胶囊照样列全', () => {
+    const cheapModel = imageModel('gpt-image-2.6-flare')
+    const groups = [
+      group(1, '生图-0.5折', [cheapModel], { rate_multiplier: 0.5 }),
+      group(2, '生图-0.1折', [imageModel('gpt-image-2.6-flare')], { rate_multiplier: 0.1 }),
+    ]
+    const rows = buildImageModels(groups)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].rate).toBeCloseTo(0.1, 6)
+    expect(rows[0].altGroups.map((chip) => chip.name)).toEqual(['生图-0.1折', '生图-0.5折'])
+  })
+
+  it('没有任何生图模型时返回空数组（页签也就不出现）', () => {
+    expect(buildImageModels(null)).toEqual([])
+    expect(buildImageModels([group(1, 'codex', [model('gpt-6.2-sol')])])).toEqual([])
+  })
+})

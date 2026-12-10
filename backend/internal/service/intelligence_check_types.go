@@ -94,8 +94,16 @@ type IntelligenceCheckRunFilter struct {
 	Verdict    string
 	ModelID    string
 	Since      *time.Time
-	Limit      int
-	Offset     int
+	// ExcludeStatuses 要排除的状态（写进 SQL 的 `status <> ALL(...)`）。
+	//
+	// 为什么要它、而不是复用 Status：用户端结果墙只该看到「真的跑出了作品」的记录，
+	// 执行失败 / 取消 / 中断这三种不该出现在公众面前（2026-12-10 主人要求：
+	// 「智力检测模块失败的不在用户端显示，可以在管理员端显示」）。
+	// 这是一个**排除集**，而 Status 只能表达「只要某一种」，语义不同，不能合并。
+	// 留空 = 不排除（管理员端就是这个用法）。
+	ExcludeStatuses []string
+	Limit           int
+	Offset          int
 }
 
 // IntelligenceCheckRunRepository 是跑测记录与作品原文的仓储接口。

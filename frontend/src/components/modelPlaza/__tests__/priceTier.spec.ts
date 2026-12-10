@@ -6,6 +6,7 @@ import {
   billingModeLabelKey,
   sortIntervals,
   sortPlazaModels,
+  tierRows,
   tierSummary,
   timePricingSummary,
   toOfficialPriceTier,
@@ -224,5 +225,50 @@ describe('priceTier 排序', () => {
       model('b-expensive', 9e-5)
     ])
     expect(sorted.map((m) => m.name)).toEqual(['b-expensive', 'a-cheap', 'c-no-official', 'b-image'])
+  })
+})
+
+describe('priceTier 分档输出（tierRows）', () => {
+  it('每一档都摊开：阈值用后端档位文案，价格是这一档的实付价（已乘倍率）', () => {
+    // 图上那个真实模型：≤272K 输入 $0.10 / 输出 $0.50；>272K 输入 $0.20 / 输出 $0.75（0.01x 倍率）
+    const src = source({
+      input_price: 1e-5,
+      output_price: 5e-5,
+      intervals: [interval(0, 272000, 1e-5, 5e-5), interval(272000, null, 2e-5, 7.5e-5)]
+    })
+    const rows = tierRows(src, 0.01)
+    expect(rows.map((row) => row.label)).toEqual(['≤272K', '>272K'])
+    expect(rows[0].input).toBeCloseTo(0.1, 6)
+    expect(rows[0].output).toBeCloseTo(0.5, 6)
+    expect(rows[1].input).toBeCloseTo(0.2, 6)
+    expect(rows[1].output).toBeCloseTo(0.75, 6)
+  })
+
+  it('后端给了 tier_label 就用它（不用自己拼区间）', () => {
+    const iv = { ...interval(0, 128000, 3e-6, 1.5e-5), tier_label: '标准档' }
+    const rows = tierRows(source({ intervals: [iv, interval(128000, null, 6e-6, 3e-5)] }), 1)
+    expect(rows[0].label).toBe('标准档')
+    expect(rows[1].label).toBe('>128K')
+  })
+
+  it('只有一档（或没有阶梯 / 没有价格源）→ 空数组，卡面不画那一块', () => {
+    expect(tierRows(source({ intervals: [interval(0, null, 5e-6, 3e-5)] }), 1)).toEqual([])
+    expect(tierRows(source(), 1)).toEqual([])
+    expect(tierRows(null, 1)).toEqual([])
+  })
+
+  it('档内只写倍率、不写绝对价：按基础价补齐（与价格框同一套 resolveIntervalPrices）', () => {
+    const src = source({
+      input_price: 1e-5,
+      output_price: 5e-5,
+      intervals: [
+        { ...interval(0, 272000, null, null), input_price: null, output_price: null },
+        interval(272000, null, null, null)
+      ]
+    })
+    // 两个档都没有绝对价时，补齐后等于基础价
+    const rows = tierRows(src, 1)
+    expect(rows).toHaveLength(2)
+    expect(rows[0].output).toBeCloseTo(50, 6)
   })
 })

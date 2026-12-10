@@ -244,7 +244,7 @@ import {
   PLAZA_VENDOR_LABELS,
   PLAZA_VENDOR_ORDER,
   PLAZA_VENDOR_OTHER,
-  type PlazaVendor,
+  type PlazaTabKey,
   type PlazaVendorTabItem,
 } from '@/components/modelPlaza/vendorTabs'
 import {
@@ -330,7 +330,7 @@ const demoVendorTabsWithOther: PlazaVendorTabItem[] = [
 ]
 
 /** 预览页自己记的选中态：亮色/暗色两份共用，点哪边另一边跟着动，方便对比配色。 */
-const activeVendorDemo = ref<PlazaVendor>(PLAZA_VENDOR_ORDER[0])
+const activeVendorDemo = ref<PlazaTabKey>(PLAZA_VENDOR_ORDER[0])
 
 /**
  * 「支持该模型的分组胶囊」演示数据：照线上 codex 的真实形状 ——

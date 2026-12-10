@@ -38,8 +38,10 @@
     <div
       v-for="row in rows"
       :key="row.id"
-      class="grid w-full grid-cols-7 gap-1.5"
+      class="grid w-full gap-1.5"
+      :style="{ gridTemplateColumns: `repeat(${row.tabs.length}, minmax(0, 1fr))` }"
       :data-testid="row.testId"
+      :data-cols="row.tabs.length"
     >
       <button
         v-for="tab in row.tabs"
@@ -53,8 +55,12 @@
         :data-vendor="tab.key"
         @click="emit('select', tab.key)"
       >
-        <!-- 未选中时左边那个小圆点就是这家的品牌色（选中时整块已经染上品牌色，圆点跟着走） -->
-        <span class="vendor-dot" aria-hidden="true"></span>
+        <!--
+          左边的图标（2026-12-10 主人：「他们的左侧圆点变为对应的 logo」）。
+          颜色由按钮下发的 --vb / --vb-dark 决定（未选中是品牌色、选中跟文字色），
+          组件自己不判主题；没有官方矢量 logo 的厂商（目前只有 GLM）退化成首字母方块。
+        -->
+        <VendorLogo :vendor="tab.key" />
         <span class="min-w-0 truncate">{{ tab.label }}</span>
       </button>
     </div>
@@ -63,25 +69,32 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PLAZA_VENDOR_OTHER, type PlazaVendor, type PlazaVendorTabItem } from './vendorTabs'
+import { PLAZA_VENDOR_OTHER, type PlazaTabKey, type PlazaVendorTabItem } from './vendorTabs'
 import { vendorBrandVars } from './vendorBrands'
+import VendorLogo from './VendorLogo.vue'
 
 const props = defineProps<{
   /** 按显示顺序排好的按钮（只会有真的有模型的厂商，「其他」排在最后） */
   tabs: readonly PlazaVendorTabItem[]
   /** 当前选中的厂商 */
-  active: PlazaVendor | null
+  active: PlazaTabKey | null
   /** tablist 的无障碍名字（由视图过 i18n 传进来） */
   groupLabel: string
 }>()
 
-const emit = defineEmits<{ select: [vendor: PlazaVendor] }>()
+const emit = defineEmits<{ select: [vendor: PlazaTabKey] }>()
 
-function isActive(vendor: PlazaVendor): boolean {
+function isActive(vendor: PlazaTabKey): boolean {
   return props.active === vendor
 }
 
-/** 7 个真厂商一行铺满；「其他」有数据才出现，而且单独一行。 */
+/**
+ * 一行铺满：7 个厂商 + 「生图」（有数据才出现）；「其他」另起一行。
+ *
+ * 列数**不再写死 7**：2026-12-10 加了「生图」这一档，8 个按钮挤在 7 列里会被压扁。
+ * 现在按这一行实际有几个按钮来等分（`repeat(N, minmax(0,1fr))`），
+ * 有生图就 8 列、没有就还是 7 列 —— 每个按钮永远等宽、永远铺满整行。
+ */
 const rows = computed(() => {
   const primary = props.tabs.filter((tab) => tab.key !== PLAZA_VENDOR_OTHER)
   const other = props.tabs.filter((tab) => tab.key === PLAZA_VENDOR_OTHER)
@@ -127,16 +140,29 @@ const rows = computed(() => {
   color: var(--vb-dark);
 }
 
-/* 未选中的小圆点：亮色用品牌色，暗色用提亮版（#111827 落在深底上等于看不见）。 */
-.vendor-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  flex: none;
-  border-radius: 9999px;
-  background-color: var(--vb);
+/*
+  图标颜色：未选中用品牌色、选中跟按钮文字色（选中态整块已经染上品牌色）。
+  颜色不进 VendorLogo 组件，统一在这里下发，组件对主题一无所知。
+  ⚠️ #111827（xAI 黑）落在深底上等于看不见，所以暗色那档必须换成 --vb-dark。
+*/
+.vendor-tab .vendor-logo,
+.vendor-tab .vendor-letter {
+  color: var(--vb);
 }
 
-.dark .vendor-dot {
-  background-color: var(--vb-dark);
+.dark .vendor-tab .vendor-logo,
+.dark .vendor-tab .vendor-letter {
+  color: var(--vb-dark);
+}
+
+/* 选中时图标跟着文字色走（两块都是品牌色，图标不再单独提亮）。 */
+.vendor-tab.vendor-tab-active .vendor-logo,
+.vendor-tab.vendor-tab-active .vendor-letter {
+  color: var(--vb);
+}
+
+.dark .vendor-tab.vendor-tab-active .vendor-logo,
+.dark .vendor-tab.vendor-tab-active .vendor-letter {
+  color: var(--vb-dark);
 }
 </style>

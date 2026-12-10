@@ -90,7 +90,8 @@ describe('VendorTabBar —— 在 Pro 页那个 flex 容器里要铺满整行', 
     // DOM 顺序 = 视觉上的上下顺序
     expect(primary.element.nextElementSibling).toBe(other.element)
     // 两行都是 7 列网格 + w-full：列宽天然相等，按钮再 w-full 撑满自己那一列
-    expect(primary.classes()).toContain('grid-cols-7')
+    // 2026-12-10：多了「生图」这一档，列数改成按实际按钮数等分（data-cols），不再写死 7 列。
+    expect(primary.attributes('data-cols')).toBe('7')
     expect(primary.classes()).toContain('w-full')
     expect(other.classes()).toContain('w-full')
     // 「其他」自己只占 1 格，不去挤坏那 7 等分

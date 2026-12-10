@@ -42,10 +42,11 @@ describe('ModelPriceCard', () => {
     expect(wrapper.text()).toContain('每 1M tokens')
   })
 
-  it('倍率要看得见：14px 加粗 + 独立的「倍率」小标签（2026-11-26 主人要求「明显一点」）', () => {
+  it('倍率要看得见：13px 加粗 + 独立的「倍率」小标签（2026-11-26 主人要求「明显一点」）', () => {
     const wrapper = mount(ModelPriceCard, { props })
     const chip = wrapper.get('[data-testid="model-ratio"]')
-    expect(chip.classes()).toContain('text-[14px]')
+    // 2026-12-10：卡面字号统一收在 13px（主人要求「比左侧导航栏的 14px 小一档」）
+    expect(chip.classes()).toContain('text-[13px]')
     expect(chip.classes()).toContain('font-bold')
     // 外面那枚胶囊里还要有「倍率」两个字，否则消费者看到 0.768x 不知道说的是什么
     expect(chip.element.parentElement?.textContent).toContain('倍率')
@@ -111,8 +112,8 @@ describe('ModelPriceCard', () => {
     expect(ours.html()).toContain('text-emerald-600')
     expect(official.html()).toContain('text-gray-400')
     // 官方价的数字要比本站价小一档，不能抢视觉
-    expect(ours.get('[data-testid="price-ours-input"]').classes()).toContain('text-[15px]')
-    expect(official.get('[data-testid="price-official-input"]').classes()).toContain('text-[13px]')
+    expect(ours.get('[data-testid="price-ours-input"]').classes()).toContain('text-[13px]')
+    expect(official.get('[data-testid="price-official-input"]').classes()).toContain('text-[12px]')
   })
 
   it('第二排和第三排也把本站/官方并排放着', () => {
@@ -182,22 +183,24 @@ describe('ModelPriceCard', () => {
     expect(wrapper.get('[data-testid="model-probe-dots"]').html()).toContain('bg-red-500')
   })
 
-  it('点阵搬进健康行：徽章右边什么都不留，竖条出现在健康条里', () => {
+  it('头部一行三段：徽章 + 模型名 + 倍率（「最低价」已删，模型名和倍率搬上来）', () => {
     const wrapper = mount(ModelPriceCard, { props })
-    // 徽章那一行：左边 @OPENAI，右边只剩「最低价」—— 没有点阵、也没有「未采集」
     const badgeRow = wrapper
       .get('[data-testid="model-platform-badge"]')
       .element.parentElement as HTMLElement
     expect(badgeRow.textContent).toContain('@OPENAI')
-    expect(badgeRow.textContent).toContain('最低价')
+    // 2026-12-10 主人：「把该标识对应右侧『最低价』去掉，然后把模型名和对应的倍率放过去」
+    expect(badgeRow.textContent).not.toContain('最低价')
+    expect(badgeRow.textContent).toContain('gpt-6.2-astra')
+    expect(badgeRow.textContent).toContain('0.768x')
     expect(badgeRow.querySelector('[data-testid="model-probe-dots"]')).toBeNull()
 
-    // 竖条搬到了健康行里，而且是「竖着的长方形」：3px 宽 × 14px 高、rounded-[1px]
+    // 竖条在健康行里，而且是「竖着的长方形」：等分宽 × 14px 高、rounded-[1px]
     const health = wrapper.get('[data-testid="model-health-bar"]')
     expect(health.find('[data-testid="model-probe-dots"]').exists()).toBe(true)
     const bars = health.findAll('[data-testid="model-probe-dots"] span')
     expect(bars).toHaveLength(4)
-    expect(bars[0].classes()).toContain('w-[2px]')
+    expect(bars[0].classes()).toContain('flex-1')
     expect(bars[0].classes()).toContain('h-3.5')
     expect(bars[0].classes()).toContain('rounded-[1px]')
   })
@@ -323,5 +326,53 @@ describe('ModelPriceCard', () => {
     // 价格框还在，胶囊只是加在一行里，不替代价格
     expect(wrapper.find('[data-testid="price-ours"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="price-official"]').exists()).toBe(true)
+  })
+})
+
+describe('ModelPriceCard —— 分档输出 / 生图卡（2026-12-10 主人要求）', () => {
+  it('tierRows ≥2 时把每一档摊开在卡面上（不再只靠悬停）', () => {
+    const wrapper = mount(ModelPriceCard, {
+      props: {
+        ...props,
+        tierCount: 2,
+        tierTooltip: '≤272K：输入 $0.10 / 输出 $0.50',
+        tierRows: [
+          { label: '≤272K', input: 0.1, output: 0.5 },
+          { label: '>272K', input: 0.2, output: 0.75 }
+        ]
+      }
+    })
+    const rows = wrapper.findAll('[data-testid="tier-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('≤272K')
+    expect(rows[0].text()).toContain('$0.1')
+    expect(rows[0].text()).toContain('$0.5')
+    expect(rows[1].text()).toContain('>272K')
+    expect(rows[1].text()).toContain('$0.75')
+    // 标题在（默认中文，Pro 页会按语言覆盖）
+    expect(wrapper.get('[data-testid="tier-rows"]').text()).toContain('分档输出')
+  })
+
+  it('只有一档时不画分档块（单档的 ≤1M 是噪音）', () => {
+    const wrapper = mount(ModelPriceCard, {
+      props: { ...props, tierRows: [{ label: '≤1M', input: 1, output: 2 }] }
+    })
+    expect(wrapper.find('[data-testid="tier-rows"]').exists()).toBe(false)
+  })
+
+  it('showOfficial=false：官方售价框整块不画（生图卡）', () => {
+    const wrapper = mount(ModelPriceCard, { props: { ...props, showOfficial: false } })
+    expect(wrapper.find('[data-testid="price-official"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('官方售价')
+    // 本站售价照旧
+    expect(wrapper.get('[data-testid="price-ours-input"]').text()).toBe('$0.96')
+  })
+
+  it('计价单位换到「本站售价」标题行右侧（头部合并后仍要写单位）', () => {
+    const wrapper = mount(ModelPriceCard, { props })
+    const unit = wrapper.get('[data-testid="price-unit"]')
+    expect(unit.text()).toBe('每 1M tokens')
+    // 它必须在本站售价那个框里，不能又飘回头部
+    expect(wrapper.get('[data-testid="price-ours"]').text()).toContain('每 1M tokens')
   })
 })

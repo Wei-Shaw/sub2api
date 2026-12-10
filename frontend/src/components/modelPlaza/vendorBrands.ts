@@ -15,7 +15,7 @@
  *  两套分别是「品牌色」与「品牌色的亮化版本」，色相不动，所以仍然认得出是哪一家。
  */
 
-import type { PlazaVendor } from './vendorTabs'
+import type { PlazaTabKey, PlazaVendor } from './vendorTabs'
 
 /** 一家厂商的两套品牌色。 */
 export interface VendorBrand {
@@ -58,6 +58,24 @@ export const VENDOR_TINT_ALPHA = '14'
 export const VENDOR_TINT_ALPHA_DARK = '2e'
 
 /**
+ * 「生图」页签的品牌色（2026-12-10 新增）。
+ *
+ * 为什么给它单独一个颜色而不是复用某家厂商的：生图那一档里混着 OpenAI / Gemini 等好几家的
+ * 生图模型，它属于**另一条产品线**，用任何一家的品牌色都会让人以为「生图 = 某一家」。
+ * 这里取紫罗兰（和 7 家厂商的绿/橙/蓝/黑/紫都撞不上，暗色下也提亮过）。
+ */
+export const PLAZA_TAB_IMAGE_BRAND: VendorBrand = {
+  brand: '#7C3AED',
+  brandDark: '#A78BFA',
+}
+
+/** 页签 key → 品牌色（厂商那 8 档 + 「生图」）。 */
+export function tabBrand(key: PlazaTabKey): VendorBrand {
+  if (key === 'image') return PLAZA_TAB_IMAGE_BRAND
+  return VENDOR_BRANDS[key]
+}
+
+/**
  * 一个厂商按钮要下发的 CSS 变量。
  *
  * 为什么不直接 inline 写 `backgroundColor`：选中/未选中是**两个状态**、亮色/暗色又是**两套主题**，
@@ -65,8 +83,8 @@ export const VENDOR_TINT_ALPHA_DARK = '2e'
  * 所以 hex 值走 CSS 变量（inline style 下发），「亮色用哪个变量、暗色用哪个变量」交给
  * 组件里的 scoped 样式按 `.dark` 判断 —— 与全站其余 `dark:` 样式同一个判断源（Tailwind `darkMode: 'class'`）。
  */
-export function vendorBrandVars(vendor: PlazaVendor) {
-  const { brand, brandDark } = VENDOR_BRANDS[vendor]
+export function vendorBrandVars(vendor: PlazaTabKey) {
+  const { brand, brandDark } = tabBrand(vendor)
   return {
     '--vb': brand,
     '--vb-dark': brandDark,

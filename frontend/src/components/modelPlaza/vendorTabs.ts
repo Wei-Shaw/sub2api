@@ -10,7 +10,7 @@
 import type { ModelPlazaGroup, PlazaModel } from '@/api/modelPlaza'
 import { BILLING_MODE_IMAGE } from '@/constants/channel'
 import type { GroupChip } from './types'
-import { sortPlazaModels } from './priceTier'
+import { sortByReleaseDesc } from './modelRelease'
 
 /** Pro 页的厂商分档。前 7 个是主人点名要的按钮，`other` 是认不出前缀时的兜底。 */
 export type PlazaVendor =
@@ -28,6 +28,20 @@ export type PlazaVendor =
  * 视图把它排在最后，而且只有真的有模型时才出现（不在报告里偷偷丢掉）。
  */
 export const PLAZA_VENDOR_OTHER: PlazaVendor = 'other'
+
+/**
+ * 「生图」这一档（2026-12-10 主人：「上方加一个生图，为生图模型单开一个与现有的
+ * codex、Claude 等一样的界面」）。
+ *
+ * 为什么不做成第八个 `PlazaVendor`：厂商那一套的语义是「模型名开头是哪家公司的产品线」，
+ * 而「生图」是**按计费方式切的另一刀**（同一批 `gpt-image-*` 属于 OpenAI，但它按张卖钱）。
+ * 把两种分类混进同一个联合类型，后面每处 `Record<PlazaVendor, …>`（品牌色、徽章名）
+ * 都得为它编一个假值 —— 所以这里只给它一个「页签 key」，厂商那套原样不动。
+ */
+export const PLAZA_TAB_IMAGE = 'image' as const
+
+/** 页签 key = 7 个厂商 + 「其他」 + 「生图」。 */
+export type PlazaTabKey = PlazaVendor | typeof PLAZA_TAB_IMAGE
 
 /**
  * 按钮顺序（主人 2026-11-24 定死，别改）。
@@ -87,7 +101,7 @@ export const PLAZA_VENDOR_BADGES: Record<PlazaVendor, string> = {
  * 「其他」的文案要过 i18n，所以标签由视图算好后传进按钮组件，不在这个纯逻辑文件里做翻译。
  */
 export interface PlazaVendorTabItem {
-  key: PlazaVendor
+  key: PlazaTabKey
   label: string
 }
 
@@ -132,7 +146,9 @@ export function plazaModelRate(model: PlazaModel, group: ModelPlazaGroup): numbe
   return plazaGroupRate(group)
 }
 
-/** 一张卡片的数据来源：模型 + 它的价格取自哪个分组（决定卡片上的分组名、倍率与价格）。 */
+/**
+ * 一张卡片的数据来源：模型 + 它的价格取自哪个分组（决定卡片上的分组名、倍率与价格）。
+ */
 export interface PlazaVendorModel {
   vendor: PlazaVendor
   model: PlazaModel
@@ -252,19 +268,21 @@ function chipsFor(model: PlazaModel, occurrences: readonly ModelOccurrence[]): G
 }
 
 /**
- * Pro 页**先不出卡**的模型：生图模型（主人 2026-11-24：「生图的先不展示」）。
+ * 「文字模型那七个厂商按钮里」不出的模型：生图模型。
  *
- * 两类都挡，缺一不可：
+ * ⚠️ 2026-12-10 起语义变了：主人给生图模型**单独开了一个「生图」页签**，
+ * 所以这批模型不再是「不展示」，而是**从厂商那七格里挪到「生图」那一格**
+ * （见 buildImageModels）。这个函数因此只用来回答「它属不属于生图那一档」。
+ *
+ * 两类都算，缺一不可：
  *   1. 模型名前缀 `gpt-image-` —— 线上 codex 组里就是那 5 个：
  *      gpt-image-2 / gpt-image-2.5-flare / gpt-image-2.5-sunburst /
  *      gpt-image-2.6-flare / gpt-image-2.6-sunburst。
  *      为什么按前缀而不是按分组名：分组名会改，模型名是稳定标识；
  *   2. 计费方式是「按图片」（billing_mode = image）的模型 —— 名字不叫 gpt-image-* 的生图模型
- *      也一起挡：它们的价格单位根本不是 token，和文字模型摆在一屏里没法比价。
+ *      也一起算：它们的价格单位根本不是 token，和文字模型摆在一屏里没法比价。
  *
- * ⚠️ 只影响 **Pro 页的卡片流**（buildVendorModels 是 Pro 页专用的分档函数）：
- * 普通模型广场页照旧按接口原样列出这些模型，生图通道还能在那边看到。
- * 主人说的是「先不展示」，将来要放回来，把这里的前缀/判断删掉一处即可。
+ * 普通模型广场页（表格形态）不受影响，照旧按接口原样列出这些模型。
  */
 export const PRO_HIDDEN_MODEL_PREFIXES: readonly string[] = ['gpt-image-']
 
@@ -289,8 +307,8 @@ export function isProHiddenModel(model: PlazaModel | null | undefined): boolean 
  * 顺带把「也支持它的分组」算好挂在行上（见 PlazaVendorModel.altGroups：
  * 非专属的全列，含头部那个），视图直接传给卡片，不需要再算一遍倍率。
  *
- * 生图模型（gpt-image-* / 按图片计费）在这里被跳过：Pro 页先不出它们的卡
- * （判据见 isProHiddenModel），所以 codex 那一档是 14 个文字模型而不是 19 个。
+ * 生图模型（gpt-image-* / 按图片计费）在这里被跳过：它们归「生图」页签
+ * （判据见 isProHiddenModel，取数见 buildImageModels），所以 codex 那一档是 14 个文字模型。
  *
  * @param groups 广场分组（接口原样，未排序）
  */
@@ -335,15 +353,59 @@ export function buildVendorModels(
         altGroups: chipsFor(best.model, list)
       })
     }
-    const byModel = new Map(rows.map((row) => [row.model.name, row]))
-    // 顺序沿用官方价格表那套（sortPlazaModels：token 计费在前 → 官方输出价降序 → 名称降序），
-    // 免得同一个模型在普通广场页与 Pro 页排成两个顺序。
+    // 顺序：**按发布时间由最近到往后**（主人 2026-12-10 定）。
+    // 以前用的是官方价格表那套（token 计费在前 → 官方输出价降序），那一套在 Pro 页
+    // 有一个致命问题：官方输出价一改（比如降价），卡片位置就跟着变，同一份数据刷新两次
+    // 也可能换位置。现在改成只看模型名里的版本号（modelRelease.ts 的纯函数），
+    // 版本号不变 → 位置永远不变，正是主人要的「位置固定」。
     result.set(
       vendor,
-      sortPlazaModels(rows.map((row) => row.model)).map(
-        (model) => byModel.get(model.name) as PlazaVendorModel
-      )
+      sortByReleaseDesc(rows, (row) => row.model.name)
     )
   }
   return result
+}
+
+/**
+ * 「生图」页签的模型行（2026-12-10 主人要求单开一个界面）。
+ *
+ * 与文字模型的两点差别：
+ *  1. **收的是被 buildVendorModels 挡掉的那批**（`gpt-image-*` 前缀 或 billing_mode=image）；
+ *  2. 不去重到「一个厂商一个模型」—— 生图模型本来就少，按模型名去重即可（同一模型在
+ *     多个分组里出现时同样留最便宜的那份，和文字模型一致）。
+ *
+ * 排序同样按发布时间（版本号）降序 —— 生图模型命名里带 2.5 / 2.6 这种版本，正好能用。
+ */
+export function buildImageModels(
+  groups: readonly ModelPlazaGroup[] | null | undefined
+): PlazaVendorModel[] {
+  const occurrences = new Map<string, ModelOccurrence[]>()
+  for (const group of groups ?? []) {
+    for (const model of group?.models ?? []) {
+      const name = String(model?.name ?? '').trim()
+      if (!name) continue
+      if (!isProHiddenModel(model)) continue
+      const list = occurrences.get(name) ?? []
+      list.push({ group, model, rate: plazaModelRate(model, group) })
+      occurrences.set(name, list)
+    }
+  }
+
+  const rows: PlazaVendorModel[] = []
+  for (const list of occurrences.values()) {
+    let best = list[0]
+    for (const item of list) {
+      if (compareRate(item.rate, best.rate) < 0) best = item
+    }
+    rows.push({
+      // 归到具体厂商（gpt-image-* 会落到 codex），只是为了让「备选分组」那排胶囊
+      // 还能按厂商口径一致地算；卡片左上角的徽章由视图按厂商名去取。
+      vendor: plazaVendorOf(best.model.name),
+      model: best.model,
+      group: best.group,
+      rate: best.rate,
+      altGroups: chipsFor(best.model, list),
+    })
+  }
+  return sortByReleaseDesc(rows, (row) => row.model.name)
 }

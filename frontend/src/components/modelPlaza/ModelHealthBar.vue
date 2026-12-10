@@ -79,24 +79,24 @@
       色条贴右排，行不够宽时从左边（最旧的一端）溢出被裁掉，最右边永远是最新那次。
     -->
     <span
-      class="flex h-3.5 w-full items-center justify-end overflow-hidden rounded-[1px]"
+      class="flex h-3.5 w-full items-center overflow-hidden rounded-[1px]"
       :class="trackClass"
       data-testid="model-health-track"
     >
       <span
         v-if="bars.length"
-        class="flex h-full min-w-0 items-center justify-end"
+        class="flex h-full w-full min-w-0 items-center"
         data-testid="model-health-fill"
       >
         <span
-          class="flex h-full min-w-0 items-center gap-[2px]"
+          class="flex h-full w-full min-w-0 items-center gap-[2px]"
           data-testid="model-probe-dots"
           :title="dotsTitle"
         >
           <span
             v-for="(bar, index) in bars"
             :key="index"
-            class="h-3.5 w-[2px] shrink-0 rounded-[1px]"
+            class="h-3.5 min-w-0 flex-1 rounded-[1px]"
             :class="bar"
           ></span>
         </span>

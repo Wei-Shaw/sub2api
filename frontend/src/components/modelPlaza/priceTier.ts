@@ -98,7 +98,53 @@ export function toOfficialPriceTier(source: TokenPriceSource | null | undefined)
   return buildTier(source, 1, false)
 }
 
-/** 多档说明：胶囊上写「共 N 档」，鼠标停上去看每一档的阈值与单价。 */
+/**
+ * 一张卡「分档输出」那一块的一行：阈值 + 这一档的实付单价（per 1M tokens）。
+ *
+ * 为什么阈值用后端给的 tier_label / 区间拼，而不是自己算百分比：价格表那边也是这么拼的
+ * （tierLabel 同款），两个页面说同一句话，不给客户两套说法。
+ */
+export interface PlazaTierRow {
+  /** 左列：`≤272K` / `>272K` / 后端自带的档位名 */
+  label: string
+  /** 这一档的输入实付价（per 1M tokens，已乘倍率）；缺价是 null */
+  input: number | null
+  /** 这一档的输出实付价（per 1M tokens，已乘倍率）；缺价是 null */
+  output: number | null
+}
+
+/**
+ * 分档输出：把每一档都摊开（2026-12-10 主人：「卡片中的分档输出需要在下方的卡面中显示出来」）。
+ *
+ * 与 tierSummary 的分工：
+ *  · tierSummary 只给「共 N 档」胶囊 + 悬停明细（字符串），手机上悬停不了；
+ *  · 这里给**结构化**的每一档，卡片直接排成一行一行摆在卡面上，不靠悬停。
+ *
+ * 口径与价格框完全一致：resolveIntervalPrices 补价（档内只写倍率时按基础价算）×
+ * 生效倍率 × 1M。所以第 1 行的数字必然等于价格框里摆的那一档，对得上账。
+ *
+ * 只有一档（或压根没有阶梯）返回空数组：单档的 `≤1M` 那行是噪音。
+ */
+export function tierRows(
+  source: TokenPriceSource | null | undefined,
+  rate = 1
+): PlazaTierRow[] {
+  if (!source) return []
+  const list = sortIntervals(source.intervals)
+  if (list.length < 2) return []
+  return list.map((iv) => {
+    const tier = resolveIntervalPrices(iv, source)
+    return {
+      label: tierLabel(iv),
+      input: perMillion(tier.input_price, rate),
+      output: perMillion(tier.output_price, rate)
+    }
+  })
+}
+
+/**
+ * 多档说明：胶囊上写「共 N 档」，鼠标停上去看每一档的阈值与单价。
+ */
 export interface PlazaTierSummary {
   /** 一共几档（卡片只在 ≥2 档时挂胶囊）。 */
   count: number

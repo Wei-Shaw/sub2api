@@ -1006,6 +1006,12 @@ const loadAdminRuns = async (since: Date) => {
   return [...unique.values()]
 }
 
+// 用户端**不展示**的状态：执行失败 / 取消 / 中断。
+//
+// 为什么单列一个常量、而不是在 filter 里写三个字面量：管理端那边一点都不用动
+// （管理员要看到失败记录才知道哪台账号挂了），只有公众墙这条路要收口；
+// 以后要放开某一种，只改这一行。
+const USER_HIDDEN_STATUSES: readonly string[] = ['failed', 'cancelled', 'interrupted']
 // 用户端作品墙：与管理端同一套「翻页取全窗口」逻辑，只是走脱敏公开接口。
 // 不分页会静默少取（仓储把 page_size 钳在 200），而少取的那几天在页面上就是空白，
 // 看起来像「那天没跑」，实际是被截断了 —— 这正是主人说的「不能用虚假结果凑数」。
@@ -1028,7 +1034,10 @@ const loadPublicCards = async (since: Date): Promise<IntelligenceCheckPublicCard
   // 翻页期间若有新记录插入，同一条可能落在两页里：按 run id 去重。
   const unique = new Map<number, IntelligenceCheckPublicCard>()
   for (const card of collected) unique.set(card.id, card)
-  return [...unique.values()]
+  // 用户端只展示「真的跑出了作品」的记录（2026-12-10 主人：失败的不在用户端显示）。
+  // 后端已在 SQL 里排掉这三种状态（public handler 的 ExcludeStatuses），这里再挡一道：
+  // 老版本后端还没更新时，前端也不会把失败卡画到公众墙上 —— 两边都不指望对方。
+  return [...unique.values()].filter(card => !USER_HIDDEN_STATUSES.includes(card.status))
 }
 
 // 手动触发后把服务端刚建的这条 queued 记录立刻插进列表：

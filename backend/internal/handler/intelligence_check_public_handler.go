@@ -88,6 +88,16 @@ func (h *IntelligenceCheckPublicHandler) ListPublicRuns(c *gin.Context) {
 	filter := service.IntelligenceCheckRunFilter{
 		Limit:  pageSize,
 		Offset: (page - 1) * pageSize,
+		// 用户端结果墙**不展示执行失败的记录**（2026-12-10 主人：
+		// 「智力检测模块失败的不在用户端显示，可以在管理员端显示」）。
+		// 为什么在 SQL 里排除、不靠前端过滤：前端过滤只是「不画」，
+		// 谁把浏览器 devtools 一开照样能从接口里拿到；这里排除掉才是真的不对外。
+		// 管理员端走 /admin/intelligence-check/runs，不带这个字段 —— 失败记录照旧全量可见。
+		ExcludeStatuses: []string{
+			service.IntelligenceCheckStatusFailed,
+			service.IntelligenceCheckStatusCancelled,
+			service.IntelligenceCheckStatusInterrupted,
+		},
 	}
 	// since 与 admin 侧同义：只看这个时间点之后创建的记录。
 	// 解析失败必须报 400 —— 静默忽略会让用户端悄悄拿到窗口外的历史记录。

@@ -91,12 +91,14 @@ describe('ModelHealthBar —— 成功率药丸与竖条色条（点阵搬进来
     // 轨道还是那个 model-health-track，只是形状跟着新规格走（这是本轮唯一改掉的一条既有断言）。
     const track = wrapper.get('[data-testid="model-health-track"]')
     expect(track.classes()).toContain('h-3.5')
-    // 有逐次数据时轨道是**中性浅灰**，不是档位淡色：色条贴右排、左边可能空一截，
-    // 那截要是绿的就像「只填了一半的进度条」。
+    // 有逐次数据时轨道是**中性浅灰**，不是档位淡色。
     expect(track.classes()).toContain('bg-gray-50')
     const bars = wrapper.get('[data-testid="model-probe-dots"]').findAll('span')
     expect(bars).toHaveLength(3)
-    expect(bars[0].classes()).toContain('w-[2px]')
+    // 2026-12-10：每根改成 flex-1 等分整条轨道（以前是固定 w-[2px] 贴右排，
+    // 探到几次就只画多宽，左边永远空一截 —— 主人说「没把细长栏目填满」就是它）。
+    expect(bars[0].classes()).toContain('flex-1')
+    expect(bars[0].classes()).not.toContain('w-[2px]')
     expect(bars[0].classes()).toContain('h-3.5')
     expect(bars[0].classes()).toContain('rounded-[1px]')
     expect(bars[0].classes()).toContain('bg-emerald-500')
