@@ -253,6 +253,11 @@ gateway:
   # stream timeouts and token-refresh cooldowns are unchanged. Existing cooldowns and admin pauses are not cleared.
   # With shared egress still broken, later requests retry it: this does not repair DNS/proxies or guarantee faster models.
   disable_openai_transport_error_cooldown: false
+  # Non-pool OpenAI capacity-shed 503s (HTTP or pre-output SSE) with Retry-After over 8 seconds.
+  # switch (default) fails over immediately. retry uses the existing same-account retry budget with an 8-second cap per wait.
+  # 非池模式 OpenAI 容量降载 503（HTTP 或 SSE 首次输出前）且 Retry-After 超过 8 秒时的策略。
+  # switch（默认）立即换号。retry 沿用现有同账号重试次数预算，单次最多等待 8 秒。
+  openai_capacity_shed_long_retry_after_policy: switch
   # Grok text Responses first-byte timeout (seconds, 0=disabled; default 120)
   # Grok 文本 Responses 首字节超时时间（秒，0=禁用；默认 120）
   grok_response_header_timeout: 120
