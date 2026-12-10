@@ -105,3 +105,71 @@ func TestServedMemberHolder_IgnoresUmbrellaAndNil(t *testing.T) {
 	holder.Set(served)
 	require.Same(t, served, holder.Get())
 }
+
+// 计费必须跟着**实际服务的账号**走（2026-12-10 主人线上实测）：
+// 账户标签写着 openai-倍率 0.05（账号只属于 0.5 折那条线），销售倍率却记成 0.03。
+//
+// 现场数据：全部分组（44）自己挂着 12 个账号，调度直接在 44 的池子里挑人，
+// 挑中的账号可能只是 0.5 折那条线上的；而计费过去只按策略重排候选取第一个（0.1 折的 0.03）。
+func TestSystemDefaultBilling_UsesServingAccountGroup(t *testing.T) {
+	const model = "gpt-6.2-sol"
+
+	umbrella := Group{
+		ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true,
+		RateMultiplier: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+	}
+	cheap := Group{
+		ID: 10, Name: "codex-官方0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   0.01,
+		ModelRateMultipliers: map[string]float64{model: 0.03},
+		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	mid := Group{
+		ID: 37, Name: "codex-官方0.3折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   0.03,
+		ModelRateMultipliers: map[string]float64{model: 0.03},
+		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	pricey := Group{
+		ID: 7, Name: "codex-官方0.5折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   0.05,
+		ModelRateMultipliers: map[string]float64{model: 0.05},
+		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	svc := &GatewayService{groupRepo: &mockGroupRepoForGateway{activeGroups: []Group{umbrella, cheap, mid, pricey}}}
+
+	// 服务这条请求的账号只属于 0.5 折那条线（+ 全部分组本身），与线上账号 46 一致。
+	account := &Account{ID: 46, Platform: PlatformOpenAI, GroupIDs: []int64{7, 44}}
+
+	ctx := context.WithValue(context.Background(), ctxkey.SystemDefaultRouting,
+		SystemDefaultRoutingOptions{SmartSwitch: true, Strategy: GroupStrategyLowestRate})
+
+	member := svc.systemDefaultMemberGroupForBillingForAccount(ctx, &umbrella, model, account)
+	require.NotNil(t, member)
+	require.Equal(t, pricey.ID, member.ID, "计费要跟着实际服务的账号所在分组")
+	require.Equal(t, 0.05, member.EffectiveRateMultiplier(model), "销售倍率应为 0.05，不是候选里最便宜的 0.03")
+}
+
+func TestSystemDefaultBilling_AccountWithoutGroupsFallsBack(t *testing.T) {
+	const model = "gpt-6.2-sol"
+	umbrella := Group{
+		ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true,
+		RateMultiplier: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+	}
+	cheap := Group{
+		ID: 10, Name: "codex-官方0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.01,
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	svc := &GatewayService{groupRepo: &mockGroupRepoForGateway{activeGroups: []Group{umbrella, cheap}}}
+	ctx := context.WithValue(context.Background(), ctxkey.SystemDefaultRouting,
+		SystemDefaultRoutingOptions{SmartSwitch: true, Strategy: GroupStrategyLowestRate})
+
+	// 没带 GroupIDs（老路径 / 假体）→ 回落「候选第一个」，行为与改之前一致。
+	member := svc.systemDefaultMemberGroupForBillingForAccount(ctx, &umbrella, model, &Account{ID: 9})
+	require.NotNil(t, member)
+	require.Equal(t, cheap.ID, member.ID)
+}

@@ -206,7 +206,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if apiKey.Group.IsSystemDefault {
 			// 同 Anthropic 路径：按模型再解析一次成员分组，再乘「全部分组自己的倍率」一层。
 			rateModelForGroup := rateMultiplierModelFor(input.OriginalModel, result.BillingModel, result.Model, result.UpstreamModel)
-			if member := s.systemDefaultMemberGroupForBilling(ctx, apiKey.Group, rateModelForGroup); member != nil {
+			if member := s.systemDefaultMemberGroupForBillingForAccount(ctx, apiKey.Group, rateModelForGroup, account); member != nil {
 				rateGroup = member
 				rateGroupID = member.ID
 				umbrellaMultiplier = SystemDefaultUmbrellaMultiplier(apiKey.Group)
@@ -236,7 +236,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	pricingAPIKey := apiKey
 	if apiKey.Group != nil && apiKey.Group.IsSystemDefault {
 		pricingModel := rateMultiplierModelFor(input.OriginalModel, result.BillingModel, result.Model, result.UpstreamModel)
-		if member := s.systemDefaultMemberGroupForBilling(ctx, apiKey.Group, pricingModel); member != nil {
+		if member := s.systemDefaultMemberGroupForBillingForAccount(ctx, apiKey.Group, pricingModel, account); member != nil {
 			pricingClone := *apiKey
 			pricingClone.Group = member
 			memberID := member.ID

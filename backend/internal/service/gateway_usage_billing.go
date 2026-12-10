@@ -807,7 +807,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			// （调度阶段的 ctx 传不到这里，详见 systemDefaultMemberGroupForBilling 的说明）。
 			// 计费口径（主人 2026-11-14 确认）：成员分组该模型的倍率 **再乘**「全部分组自己的倍率」一层。
 			rateModelForGroup := rateMultiplierModelFor(input.OriginalModel, result.Model, result.UpstreamModel)
-			if member := s.systemDefaultMemberGroupForBilling(ctx, apiKey.Group, rateModelForGroup); member != nil {
+			if member := s.systemDefaultMemberGroupForBillingForAccount(ctx, apiKey.Group, rateModelForGroup, account); member != nil {
 				rateGroup = member
 				rateGroupID = member.ID
 				umbrellaMultiplier = SystemDefaultUmbrellaMultiplier(apiKey.Group)

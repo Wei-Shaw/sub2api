@@ -379,7 +379,96 @@ func (s *GatewayService) systemDefaultMemberGroupForBilling(ctx context.Context,
 	return &member
 }
 
+// systemDefaultMemberGroupForBillingForAccount 计费时确定「这次请求实际由哪个成员分组服务」——
+// 优先看**真正服务的那个账号属于哪个分组**（2026-12-10 主人实测反馈：
+// 「账户是 openai-倍率 0.05，销售倍率却记 0.03」）。
+//
+// 为什么原来那套不够：全部分组自己有 12 个账号（`account_groups` 里直接挂在 44 上），
+// 调度直接在 44 的账号池里挑人 —— 挑中的账号**可能只是 0.5 折那一条线上的**。
+// 而计费过去只会「按策略重排候选、取第一个」（= 0.1 折的 0.03），完全没看服务账号是谁，
+// 于是账按更便宜的线记，盈亏被算反。
+//
+// 现在的顺序（命中即返回）：
+//  1. 调度阶段写下的实际成员分组（attemptSystemDefaultMembers 那条路，最准）；
+//  2. **服务账号所属分组 ∩ 候选成员**里最便宜的那条 —— 账号属于哪条线，就按哪条线收；
+//  3. 都没有才回落到老的「候选第一个」，保证老路径行为不变。
+func (s *GatewayService) systemDefaultMemberGroupForBillingForAccount(
+	ctx context.Context, umbrella *Group, model string, account *Account,
+) *Group {
+	return systemDefaultMemberForBilling(ctx, umbrella, model, account, s.ResolveSystemDefaultRoute)
+}
+
+// systemDefaultMemberForBilling 是两个 service 共用的实现（只有 route 解析器不同）。
+func systemDefaultMemberForBilling(
+	ctx context.Context,
+	umbrella *Group,
+	model string,
+	account *Account,
+	resolve func(context.Context, *Group, SystemDefaultRoutingOptions, string) (*SystemDefaultMemberRoute, error),
+) *Group {
+	if umbrella == nil || !umbrella.IsSystemDefault || resolve == nil {
+		return nil
+	}
+	if served := systemDefaultServedMemberFromContext(ctx); served != nil {
+		return served
+	}
+	if member := systemDefaultMemberOfAccount(ctx, umbrella, model, account, resolve); member != nil {
+		return member
+	}
+	route, err := resolve(ctx, umbrella, SystemDefaultRoutingOptionsFromContext(ctx), model)
+	if err != nil || route == nil || len(route.Members) == 0 {
+		return nil
+	}
+	member := route.Members[0]
+	return &member
+}
+
+// systemDefaultMemberOfAccount 在「服务账号所属的分组」里挑这条模型最便宜的那个。
+//
+// 三条边界：
+//   - 账号没带 GroupIDs（老路径 / 单测假体）→ 返回 nil，交给调用方回落；
+//   - 只认候选成员（= 支持该模型、非专属、计费型），账号挂在别的分组上不算；
+//   - 倍率取 EffectiveRateMultiplier（逐模型倍率优先），与记账链路同一个口径。
+func systemDefaultMemberOfAccount(
+	ctx context.Context,
+	umbrella *Group,
+	model string,
+	account *Account,
+	resolve func(context.Context, *Group, SystemDefaultRoutingOptions, string) (*SystemDefaultMemberRoute, error),
+) *Group {
+	if account == nil || len(account.GroupIDs) == 0 {
+		return nil
+	}
+	route, err := resolve(ctx, umbrella, SystemDefaultRoutingOptionsFromContext(ctx), model)
+	if err != nil || route == nil || len(route.Members) == 0 {
+		return nil
+	}
+	owned := make(map[int64]struct{}, len(account.GroupIDs))
+	for _, id := range account.GroupIDs {
+		owned[id] = struct{}{}
+	}
+	var best *Group
+	for i := range route.Members {
+		candidate := &route.Members[i]
+		if _, ok := owned[candidate.ID]; !ok {
+			continue
+		}
+		if best == nil || candidate.EffectiveRateMultiplier(model) < best.EffectiveRateMultiplier(model) {
+			best = candidate
+		}
+	}
+	return best
+}
+
 // systemDefaultMemberGroupForBilling 是 OpenAI 侧的同一件事（图片/生图用量走它）。
+// systemDefaultMemberGroupForBillingForAccount 是 OpenAI 侧带账号版本的同一件事
+// （文字模型 / 图片都走它，见 openai_gateway_usage.go）。
+func (s *OpenAIGatewayService) systemDefaultMemberGroupForBillingForAccount(
+	ctx context.Context, umbrella *Group, model string, account *Account,
+) *Group {
+	return systemDefaultMemberForBilling(ctx, umbrella, model, account, s.ResolveSystemDefaultRoute)
+}
+
 func (s *OpenAIGatewayService) systemDefaultMemberGroupForBilling(ctx context.Context, umbrella *Group, model string) *Group {
 	if umbrella == nil || !umbrella.IsSystemDefault {
 		return nil
