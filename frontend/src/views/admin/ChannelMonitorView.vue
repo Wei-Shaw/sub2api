@@ -217,6 +217,7 @@
                       <MonitorModelProbePanel
                         :monitor="expandedMonitor"
                         @set-probe="openProbeDialog(expandedMonitor!, $event)"
+                        @toggle-plaza-health="handleTogglePlazaHealth(expandedMonitor!, $event)"
                       />
                     </div>
                   </td>
@@ -523,6 +524,37 @@ async function handleRemoveModel(model: string) {
     probeError.value = extractApiErrorMessage(err, t('channelMonitorV2.modelProbe.deleteFailed'))
   } finally {
     probeSaving.value = false
+  }
+}
+
+/**
+ * 打开 / 关闭「这个模型在模型广场显示健康度」（2026-12-10 主人要求）。
+ *
+ * 一次 PATCH 发**整份白名单**（后端语义是整体替换）：先在本地算出下一份清单再提交，
+ * 提交成功后服务器回的那份才是准的 —— 所以这里不做「先改本地再回滚」的花活，
+ * 直接等接口回来用返回值覆盖那一行；失败就提示，开关自然弹回原位。
+ *
+ * 为什么不在弹窗里攒着一起保存：主人点的是「开关」，期待的是「点完立刻生效」，
+ * 而不是「先点保存」。这个字段只影响广场展示，不存在和探针一起保存的一致性问题。
+ */
+async function handleTogglePlazaHealth(
+  monitor: ChannelMonitor,
+  payload: { model: string; enabled: boolean },
+) {
+  const current = monitor.plaza_health_models ?? []
+  const next = payload.enabled
+    ? Array.from(new Set([...current, payload.model]))
+    : current.filter((name) => name !== payload.model)
+  try {
+    const updated = await adminAPI.channelMonitor.update(monitor.id, {
+      plaza_health_models: next,
+    })
+    // 用后端返回的清单覆盖本地那一行（它已经做过「只保留渠道里真的有的模型」的裁剪）。
+    monitor.plaza_health_models = updated.plaza_health_models ?? next
+  } catch (err: unknown) {
+    appStore.showError(
+      extractApiErrorMessage(err, t('channelMonitorV2.modelProbe.plazaHealthToggleFailed')),
+    )
   }
 }
 

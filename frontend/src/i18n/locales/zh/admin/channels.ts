@@ -691,7 +691,9 @@ export default {
         bodyModeHintMerge: '与默认请求体浅合并，用户字段优先；但 model / messages / contents 会被保护不允许覆盖（动这些字段请用「覆盖」模式）。',
         bodyModeHintReplace: '完全用下方 JSON 作为请求体。注意：此模式下跳过 challenge 校验，改为 HTTP 2xx + 响应文本非空即视为可用。',
         bodyModeHintReply:
-          '只要求有回复：请求体仍是默认的（模型名是真的），但不再让模型做数学题 —— 上游返回 2xx 且有文字就判定为健康。适合「只想知道这条渠道通不通」的场景。',
+          '只要求有回复：不再让模型做数学题 —— 上游返回 2xx 且有文字就判定为健康。下方 JSON 可以改（和「覆盖」一致：提示词、是否流式都随你填），**只有模型名不归这里管**，探活时会自动用这条渠道正在测的那个模型。留空则用默认请求体。',
+        // 2026-12-10：reply 模式也要能改提示词/流式，只有模型不可改
+        bodyModelLockedHint: '模型名不可改：保存时会用这条渠道正在测的模型覆盖 JSON 里的 model。',
         bodyJson: 'Body JSON',
         bodyJsonFormat: '格式化',
         bodyJsonHint: '失焦时自动解析校验。留空等价于没有覆盖。',

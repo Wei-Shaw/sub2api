@@ -45,6 +45,8 @@ type plazaChannelHealthSource struct {
 	knowsColumns        bool
 	hasPlatformColumn   bool
 	hasModelProbesTable bool
+	// hasPlazaHealthColumn 迁移 259 的「广场健康度白名单」列是否存在（没有就保持老的「全部展示」）。
+	hasPlazaHealthColumn bool
 }
 
 // NewPlazaChannelHealthSource 用现成的 *sql.DB 造一个数据源。
@@ -115,8 +117,21 @@ SELECT EXISTS (
 	if err != nil {
 		hasProbes = false
 	}
+	// 广场健康度白名单（迁移 259，2026-12-10）：有这一列才按它过滤。
+	// 老库没有这一列时保持原来的「所有模型都展示」，不然升级顺序一反就整片健康度消失。
+	var hasPlazaHealth bool
+	err = s.db.QueryRowContext(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM information_schema.columns
+  WHERE table_name = 'channel_monitors' AND column_name = 'plaza_health_models'
+)
+	`).Scan(&hasPlazaHealth)
+	if err != nil {
+		hasPlazaHealth = false
+	}
 	s.hasPlatformColumn = hasPlatform
 	s.hasModelProbesTable = hasProbes
+	s.hasPlazaHealthColumn = hasPlazaHealth
 	s.knowsColumns = true
 }
 
@@ -266,6 +281,15 @@ func (s *plazaChannelHealthSource) runQuery(
 	todayStart := now.UTC().Truncate(24 * time.Hour)
 	rollupStart := windowStart.UTC().Truncate(24 * time.Hour)
 
+	// 广场健康度白名单（迁移 259）：只展示管理员在渠道监控里逐个打开的模型。
+	//   · 有这一列（正常情况）：`candidate = ANY(白名单)` —— 空数组 = 一个都不展示；
+	//   · 没有这一列（老库还没跑迁移）：保持原来的「全部展示」，不让升级顺序把功能弄没。
+	// 这一步必须写在 LATERAL 里面：在外面过滤也行，但那样「模型 x 分组」的行数会先膨胀再被砍掉。
+	plazaHealthFilter := ""
+	if s.hasPlazaHealthColumn {
+		plazaHealthFilter = "AND candidate = ANY(COALESCE(m.plaza_health_models, '{}'::text[]))"
+	}
+
 	query := fmt.Sprintf(`
 SELECT
     x.monitor_id,
@@ -299,6 +323,7 @@ FROM (
             || ARRAY[%[3]s::varchar]
         ) AS candidate
         WHERE candidate IS NOT NULL AND TRIM(candidate) <> ''
+          %[4]s
     ) AS models
     -- 日汇总：窗口起点到今天零点之前（这条以后可能没有，LEFT JOIN 不影响）
     LEFT JOIN (
@@ -326,7 +351,7 @@ FROM (
 WHERE x.group_id IS NOT NULL
   AND x.total > 0
 ORDER BY x.group_id, x.model, x.succeeded DESC, x.monitor_id ASC
-`, platformExpr, probeJoin, probeModelExpr)
+`, platformExpr, probeJoin, probeModelExpr, plazaHealthFilter)
 
 	rows, err := s.db.QueryContext(ctx, query, rollupStart, todayStart, now.UTC())
 	if err != nil {

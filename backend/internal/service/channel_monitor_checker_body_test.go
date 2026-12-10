@@ -475,18 +475,14 @@ func TestRunCheckForModel_ReplaceMode_EmptyResponseIsFailed(t *testing.T) {
 
 // ---- reply 模式（2026-11-26 主人要求「只要求回复就判定渠道健康」）----
 
+// reply 模式**没有**自定义请求体时（历史配置 / 大多数渠道）：仍走 adapter 默认请求体，
+// 只是 prompt 换成「回个 OK 就行」；上游回一句 OK 就算 operational。
 func TestRunCheckForModel_ReplyMode_SkipsChallengeButKeepsRealModel(t *testing.T) {
-	// reply 模式：请求体仍是 adapter 默认的（模型名是真的），只是 prompt 换成
-	// 「回个 OK 就行」；上游回一句 OK 就算 operational。
 	h := &captureHandler{respondText: "OK"}
 	endpoint := setupFakeAnthropic(t, h)
 
-	opts := &CheckOptions{
-		BodyOverrideMode: MonitorBodyOverrideModeReply,
-		// 故意塞一份 body_override：reply 模式**不该**用它（换 body 是 replace 的事）
-		BodyOverride: map[string]any{"model": "hacked-model"},
-	}
-	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x", opts)
+	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x",
+		&CheckOptions{BodyOverrideMode: MonitorBodyOverrideModeReply})
 
 	if res.Status != MonitorStatusOperational {
 		t.Fatalf("reply mode with 2xx + non-empty text should be operational, got status=%s message=%q", res.Status, res.Message)
@@ -505,6 +501,53 @@ func TestRunCheckForModel_ReplyMode_SkipsChallengeButKeepsRealModel(t *testing.T
 	}
 	if strings.Contains(content, "Calculate") {
 		t.Error("reply mode must not send the arithmetic challenge")
+	}
+}
+
+// reply 模式**带**自定义请求体（2026-12-10 主人要求「和覆盖的一致，只是模型不可改」）：
+//   - 提示词 / stream / max_tokens 全部按管理员填的发；
+//   - 只有 model 被强制改回「这次探活真正在测的模型」，JSON 里写什么都不算数。
+func TestRunCheckForModel_ReplyMode_UsesCustomBodyButLocksModel(t *testing.T) {
+	h := &captureHandler{respondText: "OK"}
+	endpoint := setupFakeAnthropic(t, h)
+
+	opts := &CheckOptions{
+		BodyOverrideMode: MonitorBodyOverrideModeReply,
+		BodyOverride: map[string]any{
+			// 故意写一个别的模型名：必须被覆盖成 claude-x
+			"model":      "hacked-model",
+			"max_tokens": float64(16),
+			"stream":     false,
+			"messages": []any{
+				map[string]any{"role": "user", "content": "管理员自己写的提示词"},
+			},
+		},
+	}
+	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x", opts)
+
+	if res.Status != MonitorStatusOperational {
+		t.Fatalf("reply mode with custom body + 2xx text should be operational, got status=%s message=%q", res.Status, res.Message)
+	}
+	if got := h.lastBody["model"]; got != "claude-x" {
+		t.Errorf("reply mode must force the real model on the body, got %v", got)
+	}
+	msgs, _ := h.lastBody["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("custom body should be sent as-is (one message), got %+v", h.lastBody["messages"])
+	}
+	first, _ := msgs[0].(map[string]any)
+	if content, _ := first["content"].(string); content != "管理员自己写的提示词" {
+		t.Errorf("custom prompt must be kept, got %q", content)
+	}
+	if stream, ok := h.lastBody["stream"].(bool); !ok || stream {
+		t.Errorf("custom stream flag must be kept (false), got %v", h.lastBody["stream"])
+	}
+	if _, ok := h.lastBody["max_tokens"]; !ok {
+		t.Error("custom max_tokens must be kept")
+	}
+	// 管理员填的那份配置不能被系统改写（下次打开弹窗还要看到原文）
+	if opts.BodyOverride["model"] != "hacked-model" {
+		t.Errorf("body_override must not be mutated in place, got %v", opts.BodyOverride["model"])
 	}
 }
 

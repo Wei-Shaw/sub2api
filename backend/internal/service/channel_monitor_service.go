@@ -228,6 +228,8 @@ func (s *ChannelMonitorService) Create(ctx context.Context, p ChannelMonitorCrea
 		// 探针表挂在渠道 ID 上，只能等 Create 拿到自增 ID 之后再写。
 		ModelProbes: encryptedProbes,
 	}
+	// 广场健康度白名单：与更新走同一个裁剪函数，保证「创建」和「编辑」口径一致。
+	m.PlazaHealthModels = normalizePlazaHealthModels(p.PlazaHealthModels, m)
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, fmt.Errorf("create channel monitor: %w", err)
 	}
@@ -535,6 +537,12 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 		}
 	}
 
+	// 广场健康度的模型白名单要在「渠道模型清单 + 每模型探针」都定稿之后再裁剪：
+	// 同一次请求里可能既改模型、又改开关，先裁会把新加的模型误判成「不在渠道里」。
+	if p.PlazaHealthModels != nil {
+		existing.PlazaHealthModels = normalizePlazaHealthModels(*p.PlazaHealthModels, existing)
+	}
+
 	if err := s.repo.Update(ctx, existing); err != nil {
 		return nil, fmt.Errorf("update channel monitor: %w", err)
 	}
@@ -557,6 +565,56 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 	return existing, nil
 }
 
+// normalizePlazaHealthModels 把「广场健康度白名单」裁剪到这条渠道**真的有的模型**上。
+//
+// 三条规矩：
+//  1. 去首尾空格、丢掉空串、去重，保持入参顺序（界面上那排开关的顺序不会乱跳）；
+//  2. 不在「主模型 / 附加模型 / 每模型探针」里的名字**直接丢掉**：
+//     模型从渠道上删掉之后，白名单里残留的那条不该继续对外展示一份过期健康度，
+//     也不该因为一个脏名字让整次保存失败（这个字段只是展示开关，不值得报 400）；
+//  3. 一个都不剩就是空数组 = 该渠道不展示任何模型（默认状态）。
+//
+// 为什么不返回 error：白名单是展示层的开关，脏名字最多是「这一条不生效」，
+// 让整次渠道保存失败（用户在弹窗里改的是探针）反而是更糟的体验。
+func normalizePlazaHealthModels(models []string, monitor *ChannelMonitor) []string {
+	if monitor == nil || len(models) == 0 {
+		return []string{}
+	}
+	allowed := make(map[string]struct{}, 2+len(monitor.ExtraModels)+len(monitor.ModelProbes))
+	addAllowed := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		allowed[name] = struct{}{}
+	}
+	addAllowed(monitor.PrimaryModel)
+	for _, name := range monitor.ExtraModels {
+		addAllowed(name)
+	}
+	for _, probe := range monitor.ModelProbes {
+		addAllowed(probe.Model)
+	}
+
+	out := make([]string, 0, len(models))
+	seen := make(map[string]struct{}, len(models))
+	for _, raw := range models {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, ok := allowed[name]; !ok {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	// 永远返回非 nil：nil 会被 repo 当成「不更新」，语义就变了。
+	return out
+}
 // validateMonitorModeFields 校验 check_mode 与其它字段的组合约束
 // （在 provider/check_mode/account_id/endpoint 全部应用后调用）：
 //   - quota / quota_probe 必须关联账号

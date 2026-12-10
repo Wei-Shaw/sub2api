@@ -47,7 +47,7 @@
     </div>
 
     <div class="overflow-x-auto">
-      <table class="w-full min-w-[720px] text-left text-sm">
+      <table class="w-full min-w-[820px] text-left text-sm">
         <thead>
           <tr class="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
             <th class="py-2 pr-3 font-medium">{{ t('channelMonitorV2.modelProbe.colModel') }}</th>
@@ -55,6 +55,19 @@
             <th class="py-2 pr-3 font-medium">{{ t('channelMonitorV2.modelProbe.colSuccessRate') }}</th>
             <th class="py-2 pr-3 font-medium">{{ t('channelMonitorV2.modelProbe.colLatency') }}</th>
             <th class="py-2 pr-3 font-medium">{{ t('channelMonitorV2.modelProbe.colSource') }}</th>
+            <!--
+              广场健康度开关（2026-12-10 主人：「每个模型加一个开关，这个打开之后就会打开该渠道的
+              监控记录，也就是在模型广场里会在对应的卡片里显示健康度」）。
+              打开 = 这个模型的名字进 channel_monitors.plaza_health_models，广场卡片才会画健康条。
+            -->
+            <th class="py-2 pr-3 font-medium">
+              <span class="inline-flex items-center gap-1">
+                {{ t('channelMonitorV2.modelProbe.colPlazaHealth') }}
+                <HelpTooltip :content="t('channelMonitorV2.modelProbe.plazaHealthHint')">
+                  <Icon name="questionCircle" size="sm" class="text-gray-400 dark:text-dark-500" />
+                </HelpTooltip>
+              </span>
+            </th>
             <th class="py-2 font-medium">{{ t('channelMonitorV2.modelProbe.colActions') }}</th>
           </tr>
         </thead>
@@ -96,6 +109,15 @@
                   : t('channelMonitorV2.modelProbe.sourceChannel') }}
               </span>
             </td>
+            <td class="py-2 pr-3">
+              <!-- 外面套一层带 data-test 的 span：Toggle 是个 button，测试要按模型名定位它 -->
+              <span :data-test="`plaza-health-${row.model}`">
+                <Toggle
+                  :model-value="plazaHealthSet.has(row.model)"
+                  @update:model-value="(next: boolean) => emit('toggle-plaza-health', { model: row.model, enabled: next })"
+                />
+              </span>
+            </td>
             <td class="py-2">
               <!--
                 只有一个入口：「设置探针」。改名和删除都搬进了那个弹窗里
@@ -125,6 +147,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import Toggle from '@/components/common/Toggle.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import Icon from '@/components/icons/Icon.vue'
 import type { ChannelMonitor, ModelHealthItem } from '@/api/admin/channelMonitor'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 // 健康条统一用 channel 目录下那一个：同一套界面只能有一种绿，
@@ -139,6 +164,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'set-probe', model: string): void
+  /** 打开 / 关闭「在模型广场显示这个模型的健康度」 */
+  (e: 'toggle-plaza-health', payload: { model: string; enabled: boolean }): void
 }>()
 
 const { t } = useI18n()
@@ -193,6 +220,15 @@ const rows = computed<Row[]>(() => {
     }
   })
 })
+
+/**
+ * 已经打开「广场健康度」的模型集合。
+ *
+ * 为什么用 Set 而不是每行 `includes()` 一遍：一行一次线性查找，14 个模型也不算事，
+ * 但模板里每帧都要重算 —— 集合只算一次，模板里就是 O(1)。
+ * 后端老响应没有这个字段时按空集合处理（= 全部关着），与后端默认一致。
+ */
+const plazaHealthSet = computed(() => new Set(props.monitor.plaza_health_models ?? []))
 
 // 渠道健康条的数据：整条渠道聚合一次，不再逐行画条。
 const channelHealth = computed(() => toChannelHealthBarModel(rows.value.map((row) => row.health)))

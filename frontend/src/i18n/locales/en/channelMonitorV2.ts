@@ -165,6 +165,11 @@ export default {
       colLatency: 'Latency',
       colSuccessRate: 'Success rate',
       colSource: 'Probe source',
+      // 2026-12-10: per-model switch that publishes this model's health to the Model Plaza card
+      colPlazaHealth: 'Plaza health',
+      plazaHealthHint:
+        "When on, this model's probe history is published to the matching Model Plaza card (channel health bar). When off, it stays admin-only.",
+      plazaHealthToggleFailed: 'Failed to toggle plaza health',
       colActions: 'Actions',
       setProbe: 'Set probe',
       modelName: 'Model name',

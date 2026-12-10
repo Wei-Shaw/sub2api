@@ -165,6 +165,11 @@ export default {
       colLatency: '延迟',
       colSuccessRate: '成功率',
       colSource: '探针来源',
+      // 2026-12-10：每个模型一个开关，打开才会在模型广场对应卡片显示健康度
+      colPlazaHealth: '广场健康度',
+      plazaHealthHint:
+        '打开后，这个模型的探测记录会同步到「模型广场」对应的卡片上（显示渠道健康条）。关着则只在后台可见。',
+      plazaHealthToggleFailed: '切换广场健康度失败',
       colActions: '操作',
       setProbe: '设置探针',
       // --- 改名 / 删模型（2026-11-26 主人要求，都在「设置探针」弹窗里做）---

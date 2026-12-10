@@ -69,6 +69,13 @@ type ChannelMonitor struct {
 	CheckMode string // probe（默认）/ quota / quota_probe；空串按 probe 处理
 	AccountID *int64 // 关联账号 ID；账号删除后被 DB 置空（监控保留并报「账号未关联」）
 
+	// PlazaHealthModels 是「要在模型广场的卡片上显示健康度」的模型名清单（2026-12-10）。
+	//
+	// 空数组 = 这个渠道一个模型的健康度都不对外展示（默认）。
+	// 为什么是「按模型的白名单」而不是「按模型的黑名单」：健康度是给客户看的对外信息，
+	// 新增模型时宁可默认不展示、由管理员逐个打开，也不要静默把上游探测结果推出去。
+	PlazaHealthModels []string
+
 	// GroupID 是该监控在「模型广场」里代表哪个分组 —— **唯一权威来源**。
 	//
 	// 它取代了早期的三级降级猜测（account_id → account_groups ＞ group_name 同名
@@ -211,6 +218,10 @@ type ChannelMonitorCreateParams struct {
 	// 每个元素的 APIKey 是**明文**，service 统一加密后再给 repo（与渠道 key 同一条路径）。
 	// 模型名必须在 PrimaryModel / ExtraModels 里，否则校验报错。
 	ModelProbes []ModelProbe
+
+	// PlazaHealthModels 创建时就打开的「广场健康度」模型（2026-12-10）。
+	// 会被裁剪到 PrimaryModel / ExtraModels / ModelProbes 里出现过的名字。
+	PlazaHealthModels []string
 }
 
 // ChannelMonitorUpdateParams 更新参数（指针字段表示"未提供则不更新"）。
@@ -247,6 +258,12 @@ type ChannelMonitorUpdateParams struct {
 
 	// Platform 平台大类：nil = 不更新；指向空串 = 退回跟着 Provider 走。
 	Platform *string
+
+	// PlazaHealthModels 广场健康度的模型白名单：nil = 不更新；非 nil（含空切片）= 整体替换。
+	//
+	// 与 ModelProbes 同一套「整体替换」语义：前端手里就是完整清单，提交什么就是什么。
+	// service 层会把它裁剪到「这条渠道真的有的模型」上（见 normalizePlazaHealthModels）。
+	PlazaHealthModels *[]string
 
 	// ModelProbes 每模型探针：nil = 整表不动；非 nil（含空切片）= 整体替换。
 	//

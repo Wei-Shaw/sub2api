@@ -128,6 +128,13 @@ export interface ChannelMonitor {
    */
   model_probes?: ModelProbe[]
   /**
+   * 要在「模型广场」卡片上显示健康度的模型名清单（2026-12-10 主人要求）。
+   *
+   * 空数组（或缺席）= 这个渠道一个模型都不展示；管理员在「模型探针」那张表里逐个打开。
+   * 后端老版本没有这个字段时按空数组处理 —— 也就是「不展示」，与后端默认一致。
+   */
+  plaza_health_models?: string[]
+  /**
    * 每个模型的近期健康数据（健康条 / 最近状态 / 延迟 / 成功率）。
    * 同样是可选字段：缺席时展开面板显示「未采集」而不是报错。
    */
@@ -256,6 +263,13 @@ export interface CreateParams {
 // account_id=0 显式解绑关联账号（null = 不动，见 CreateParams 注释）
 export type UpdateParams = Partial<CreateParams> & {
   clear_template?: boolean
+  /**
+   * 广场健康度白名单：**整份覆盖**，不发 = 不动。
+   *
+   * 开关是在「模型探针」那张表里逐个点的，每次点完把整份清单发上去 ——
+   * 用整份覆盖而不是「加一个/删一个」两个接口，前端不用区分新增还是取消。
+   */
+  plaza_health_models?: string[]
   /**
    * 每模型探针配置（后端字段待实现）。
    *

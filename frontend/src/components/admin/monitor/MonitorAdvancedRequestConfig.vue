@@ -73,8 +73,16 @@
       </p>
     </div>
 
-    <!-- Body JSON：只有 merge / replace 才用到；off 与 reply 用的是 adapter 默认请求体 -->
-    <div v-if="bodyOverrideMode === 'merge' || bodyOverrideMode === 'replace'">
+    <!--
+      请求体 JSON：merge / replace / reply 三档都要（2026-12-10 主人：
+      「希望在『回复』里管理员可以修改提示词、修改是否是流式等内容，和覆盖的一致，
+        只是对应的模型不可改」）。
+      · merge   —— 与 adapter 默认请求体浅合并；
+      · replace —— 整份替换；
+      · reply   —— 整份替换（同 replace），但 **model 由渠道的模型自动写入**，JSON 里写的会被覆盖。
+      只有 off（默认）不显示：那一档连自定义都不做。
+    -->
+    <div v-if="bodyOverrideMode !== 'off'">
       <div class="mb-1 flex items-center justify-between">
         <label class="input-label !mb-0">{{ t('admin.channelMonitor.advanced.bodyJson') }}</label>
         <button
@@ -95,6 +103,14 @@
         spellcheck="false"
         @blur="commitBody"
       />
+      <!-- reply 模式专属提醒：模型名不归这里管（否则一个手滑就把探活打到别的模型上） -->
+      <p
+        v-if="bodyOverrideMode === 'reply'"
+        class="mt-1 text-xs text-amber-600 dark:text-amber-400"
+        data-testid="reply-model-locked-hint"
+      >
+        {{ t('admin.channelMonitor.advanced.bodyModelLockedHint') }}
+      </p>
       <p v-if="bodyError" class="mt-1 text-xs text-red-500">{{ bodyError }}</p>
       <p v-else class="mt-1 text-xs text-gray-400">
         {{ t('admin.channelMonitor.advanced.bodyJsonHint') }}
@@ -269,9 +285,17 @@ function serializeBody(body: Record<string, unknown> | null): string {
 
 function updateBodyMode(mode: BodyOverrideMode) {
   emit('update:bodyOverrideMode', mode)
-  // 切到 off / reply 时清掉 body：这两个模式走的是 adapter 默认请求体，留着 body 只会让人误会。
-  if (mode === 'off' || mode === 'reply') {
+  if (mode === 'off') {
+    // 默认档不自定义请求体，留着 body 只会让人误会。
     emit('update:bodyOverride', null)
+    return
+  }
+  // reply 以前是「清空 body、用 adapter 默认请求体」；2026-12-10 起改成
+  // 「给一份可编辑的默认模板」，管理员想改提示词 / 流式就在这里改（和覆盖一致，只有 model 不可改）。
+  // 只在**还没有 body** 时铺模板：已经填过的内容绝不能被一次点按抹掉。
+  if (mode === 'reply' && !bodyText.value.trim()) {
+    bodyText.value = replyTemplateBody.value
+    commitBody()
   }
 }
 
@@ -301,6 +325,29 @@ const bodyModeHint = computed(() => {
     default:
       return t('admin.channelMonitor.advanced.bodyModeHintOff')
   }
+})
+
+/**
+ * reply 模式的初始请求体（点「只要求回复」时铺进编辑器的那份）。
+ *
+ * 与「覆盖」用的是同一套骨架 —— 主人要的就是「和覆盖一致」：
+ * 管理员能改提示词（instructions / messages）、能改 stream、能加别的参数；
+ * **只有 model 不归这里管**：探活时后端会用渠道里那个模型的真名覆盖它
+ * （见 backend channel_monitor_checker.go 的 replyForceModel），
+ * 这样就不会因为一句手滑的 JSON 把探活打到别的模型上。
+ *
+ * 为什么 reply 单独一份而不是直接复用 bodyPlaceholder：reply 的判定是
+ * 「2xx + 有文字就算通」，所以模板里把 max_output_tokens 收得更小、
+ * 并默认 stream=false（流式响应在判定那一侧要额外拼包，探活没必要）。
+ */
+const replyTemplateBody = computed(() => {
+  if (props.provider === PROVIDER_OPENAI && props.apiMode === API_MODE_RESPONSES) {
+    return '{\n  "instructions": "You are a health check endpoint. Reply with the single word: OK",\n  "input": "Reply with the single word: OK",\n  "max_output_tokens": 16,\n  "stream": false\n}'
+  }
+  if (props.provider === PROVIDER_OPENAI || props.provider === PROVIDER_GROK) {
+    return '{\n  "messages": [{"role":"user","content":"Reply with the single word: OK"}],\n  "max_tokens": 16,\n  "stream": false\n}'
+  }
+  return '{\n  "messages": [{"role":"user","content":"Reply with the single word: OK"}],\n  "max_tokens": 16,\n  "stream": false\n}'
 })
 
 const bodyPlaceholder = computed(() => {

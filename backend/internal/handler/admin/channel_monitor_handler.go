@@ -219,6 +219,9 @@ type channelMonitorCreateRequest struct {
 	// ModelProbes: 每模型专属探针。模型必须在 primary_model / extra_models 里，
 	// 否则 service 层报 400（避免留下永远探不到的幽灵行）。
 	ModelProbes []channelMonitorModelProbeRequest `json:"model_probes"`
+	// PlazaHealthModels: 要在模型广场卡片上显示健康度的模型名（2026-12-10）。
+	// 不在渠道模型清单里的名字会被 service 层静默裁掉（这是展示开关，不值得报 400）。
+	PlazaHealthModels []string `json:"plaza_health_models"`
 }
 
 type channelMonitorUpdateRequest struct {
@@ -249,6 +252,8 @@ type channelMonitorUpdateRequest struct {
 	Platform *string `json:"platform" binding:"omitempty,max=50"`
 	// ModelProbes: nil = 不动；传数组（含空数组）= 整体替换。
 	ModelProbes *[]channelMonitorModelProbeRequest `json:"model_probes"`
+	// PlazaHealthModels: nil = 不动；传数组（含空数组）= 整体替换「广场健康度白名单」。
+	PlazaHealthModels *[]string `json:"plaza_health_models"`
 }
 
 type channelMonitorResponse struct {
@@ -292,6 +297,9 @@ type channelMonitorResponse struct {
 	Platform string `json:"platform"`
 	// ModelProbes 每模型专属探针；key 只以掩码形式出现。
 	ModelProbes []channelMonitorModelProbeResponse `json:"model_probes"`
+	// PlazaHealthModels 这个渠道里「会在模型广场显示健康度」的模型名（2026-12-10）。
+	// 空数组 = 一个都不显示；前端据此给每个模型画开关。
+	PlazaHealthModels []string `json:"plaza_health_models"`
 }
 
 type channelMonitorCheckResultResponse struct {
@@ -361,6 +369,7 @@ func channelMonitorToResponse(m *service.ChannelMonitor) *channelMonitorResponse
 		GroupID:             m.GroupID,
 		Platform:            m.Platform,
 		ModelProbes:         modelProbesToResponse(m.ModelProbes),
+		PlazaHealthModels:   emptyStringsIfNil(m.PlazaHealthModels),
 		// PrimaryStatus / PrimaryLatencyMs / Availability7d / LatestQuota
 		// 由 List handler 在批量聚合后填充。
 	}
@@ -376,6 +385,17 @@ func channelMonitorToResponse(m *service.ChannelMonitor) *channelMonitorResponse
 // 这里是「明文出不出得去」的唯一关口：只把 maskAPIKey(明文) 写进响应结构，
 // 明文本身不赋值给响应里的任何字段，所以即使以后有人给响应结构加字段，
 // 也不会顺手把明文带出去。
+// emptyStringsIfNil 保证响应里这个字段永远是数组（不是 null）。
+//
+// 前端拿它来画每个模型的开关；null 会让前端的 `includes()` 直接抛错，
+// 而「没有打开任何一个」本来就是最常见的状态，必须是 []。
+func emptyStringsIfNil(items []string) []string {
+	if items == nil {
+		return []string{}
+	}
+	return items
+}
+
 func modelProbesToResponse(probes []service.ModelProbe) []channelMonitorModelProbeResponse {
 	out := make([]channelMonitorModelProbeResponse, 0, len(probes))
 	for _, p := range probes {
@@ -624,6 +644,7 @@ func (h *ChannelMonitorHandler) Create(c *gin.Context) {
 		GroupID:          req.GroupID,
 		Platform:         req.Platform,
 		ModelProbes:      modelProbesFromRequest(req.ModelProbes),
+		PlazaHealthModels: req.PlazaHealthModels,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -723,6 +744,7 @@ func (h *ChannelMonitorHandler) Update(c *gin.Context) {
 		GroupID:          req.GroupID,
 		Platform:         req.Platform,
 		ModelProbes:      modelProbesPointerFromRequest(req.ModelProbes),
+		PlazaHealthModels: req.PlazaHealthModels,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

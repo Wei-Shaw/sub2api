@@ -120,6 +120,8 @@ describe('MonitorModelProbePanel', () => {
       'channelMonitorV2.modelProbe.colSuccessRate',
       'channelMonitorV2.modelProbe.colLatency',
       'channelMonitorV2.modelProbe.colSource',
+      // 2026-12-10 新增：每个模型的「广场健康度」开关（列在探针来源和操作之间）
+      'channelMonitorV2.modelProbe.colPlazaHealth',
       'channelMonitorV2.modelProbe.colActions',
     ])
   })
@@ -162,5 +164,46 @@ describe('MonitorModelProbePanel', () => {
     const wrapper = mountPanel(legacy)
     expect(wrapper.findAll('tbody tr')).toHaveLength(3)
     expect(wrapper.get('.model-health-bar').attributes('data-healthy')).toBe('unknown')
+  })
+})
+
+/**
+ * 广场健康度开关（2026-12-10 主人：「每个模型加一个开关，打开之后就会在模型广场对应的卡片里
+ * 显示健康度」）。
+ *
+ * 组件只负责「这一个模型现在开没开」和「点了以后把哪个模型、开还是关告诉父组件」；
+ * 真正发请求、写库在 ChannelMonitorView 里。这里钉住这两件事就够。
+ */
+describe('MonitorModelProbePanel —— 广场健康度开关', () => {
+  it('按 plaza_health_models 回显：在清单里的开着，不在的关着', () => {
+    const wrapper = mountPanel(makeMonitor({ plaza_health_models: ['claude-sonnet-4-5'] }))
+    // Toggle 的根是个 button（role=switch），aria-checked 就是「开没开」。
+    const on = wrapper.get('[data-test="plaza-health-claude-sonnet-4-5"] [role="switch"]')
+    const off = wrapper.get('[data-test="plaza-health-claude-3-haiku"] [role="switch"]')
+    expect(on.attributes('aria-checked')).toBe('true')
+    expect(off.attributes('aria-checked')).toBe('false')
+  })
+
+  it('点一下把「哪个模型 + 开还是关」抛给父组件', async () => {
+    const wrapper = mountPanel(makeMonitor({ plaza_health_models: [] }))
+    await wrapper.get('[data-test="plaza-health-claude-3-haiku"] [role="switch"]').trigger('click')
+    expect(wrapper.emitted('toggle-plaza-health')?.at(-1)?.[0]).toEqual({
+      model: 'claude-3-haiku',
+      enabled: true,
+    })
+
+    // 已经开着的再点一下 → 抛「关」
+    const onWrapper = mountPanel(makeMonitor({ plaza_health_models: ['claude-sonnet-4-5'] }))
+    await onWrapper.get('[data-test="plaza-health-claude-sonnet-4-5"] [role="switch"]').trigger('click')
+    expect(onWrapper.emitted('toggle-plaza-health')?.at(-1)?.[0]).toEqual({
+      model: 'claude-sonnet-4-5',
+      enabled: false,
+    })
+  })
+
+  it('后端老响应没有这个字段时不炸（按全部关着处理）', () => {
+    const wrapper = mountPanel()
+    const cells = wrapper.findAll('[data-test^="plaza-health-"]')
+    expect(cells.length).toBeGreaterThan(0)
   })
 })

@@ -691,7 +691,10 @@ export default {
         bodyModeHintMerge: 'Shallow-merge with the default body; user fields win but model / messages / contents are protected (use Replace to change those).',
         bodyModeHintReplace: 'Use the JSON below as the complete body. Challenge validation is skipped; HTTP 2xx + non-empty response text is treated as operational.',
         bodyModeHintReply:
-          'Reply only: the request body stays the adapter default (a real model name), but the model is no longer asked to solve arithmetic — any 2xx with non-empty text counts as healthy. Use it when you only care whether the channel is reachable.',
+          'Reply only: the model is no longer asked to solve arithmetic — any 2xx with non-empty text counts as healthy. The JSON below is editable exactly like "Replace" (prompt, stream flag, extra params); only the model name is not yours to set — the model under test is injected automatically. Leave it empty to use the adapter default body.',
+        // 2026-12-10: reply mode is editable like replace; only the model is locked
+        bodyModelLockedHint:
+          'Model is locked: the model under test overwrites the JSON model field when the check runs.',
         bodyJson: 'Body JSON',
         bodyJsonFormat: 'Format',
         bodyJsonHint: 'Parsed on blur. Empty means no override.',

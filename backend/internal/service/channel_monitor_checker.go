@@ -552,16 +552,27 @@ func mergeHeaders(base map[string]string, opts *CheckOptions) map[string]string 
 func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt string, opts *CheckOptions) ([]byte, error) {
 	mode := bodyOverrideMode(opts)
 
-	if mode == MonitorBodyOverrideModeReplace {
+	// replace：整份替换。
+	// reply  ：**带了 body_override 时也整份替换**（2026-12-10 主人：「希望在『回复』里管理员可以
+	//          修改提示词、修改是否是流式等内容，和覆盖的一致，只是对应的模型不可改」）；
+	//          没带就还是老样子走 adapter 默认请求体（历史配置与既有单测都不受影响）。
+	if mode == MonitorBodyOverrideModeReplace ||
+		(mode == MonitorBodyOverrideModeReply && opts != nil && len(opts.BodyOverride) > 0) {
 		if opts == nil || len(opts.BodyOverride) == 0 {
 			return nil, fmt.Errorf("replace mode: body_override is empty")
 		}
 		if err := validateReplaceRequestBody(provider, apiMode, opts.BodyOverride); err != nil {
 			return nil, err
 		}
-		body, err := json.Marshal(opts.BodyOverride)
+		override := opts.BodyOverride
+		if mode == MonitorBodyOverrideModeReply {
+			// 「模型不可改」的落地：把这个模型名写回 body，管理员在 JSON 里写什么都会被这里覆盖。
+			// 只覆盖 model 一个键，其余（提示词 / stream / max_tokens …）完全照提交。
+			override = withForcedReplyModel(provider, override, model)
+		}
+		body, err := json.Marshal(override)
 		if err != nil {
-			return nil, fmt.Errorf("marshal body_override (replace): %w", err)
+			return nil, fmt.Errorf("marshal body_override (%s): %w", mode, err)
 		}
 		return body, nil
 	}
@@ -653,6 +664,27 @@ func validateReplaceRequestBody(provider, apiMode string, body map[string]any) e
 	return nil
 }
 
+// withForcedReplyModel 在 reply 模式下把请求体里的 model 强制写成「这次探活到底在测哪个模型」。
+//
+// 主人 2026-12-10 的原话：「和覆盖的一致，只是对应的模型不可改」——
+// 所以这里只动 model 一个键，管理员填的提示词、stream、max_tokens 全部原样保留。
+//
+// 为什么要复制一份再改：opts.BodyOverride 是配置里的 map，直接改会把「管理员填的原文」
+// 覆盖掉；下一次打开弹窗看到的就是被系统改过的 model，等于悄悄篡改了他的配置。
+//
+// 为什么 gemini 例外：Gemini 的模型名走在 URL 路径上（/v1beta/models/{model}:generateContent），
+// 请求体里本来就没有 model 这个键 —— 硬塞一个进去只会让上游报「未知字段」。
+func withForcedReplyModel(provider string, body map[string]any, model string) map[string]any {
+	if provider == MonitorProviderGemini || strings.TrimSpace(model) == "" {
+		return body
+	}
+	out := make(map[string]any, len(body)+1)
+	for key, value := range body {
+		out[key] = value
+	}
+	out["model"] = model
+	return out
+}
 func stringFromAny(v any) string {
 	s, _ := v.(string)
 	return s
