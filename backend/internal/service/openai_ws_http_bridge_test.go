@@ -1478,9 +1478,10 @@ func TestProxyOpenAIWSHTTPBridgeTurnUsesResponsesTTFTMode(t *testing.T) {
 		{"text delta", `{"type":"response.output_text.delta","delta":"Hi"}`, completed, true, true},
 		{"empty completion", completed, "", false, true},
 		{"completion with text", `{"type":"response.completed","response":{"id":"resp_ttft","output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]}}`, "", true, true},
-		{"terminal failure", failed, "", false, false},
+		{"terminal failure", failed, "", false, true},
+		{"retryable terminal failure", `{"type":"response.failed","response":{"id":"resp_ttft","error":{"code":"server_is_overloaded","message":"Overloaded"}}}`, "", false, false},
 		{"nonretryable error", `{"type":"error","error":{"code":"invalid_request_error","message":"Invalid request"}}`, failed, false, true},
-		{"retryable error", `{"type":"error","error":{"code":"server_is_overloaded","message":"Overloaded"}}`, failed, false, false},
+		{"retryable error then terminal failure", `{"type":"error","error":{"code":"server_is_overloaded","message":"Overloaded"}}`, failed, false, true},
 	}
 	for _, mode := range []string{OpenAITTFTModeSemantic, OpenAITTFTModeVisible} {
 		t.Run(mode, func(t *testing.T) {
@@ -1491,11 +1492,15 @@ func TestProxyOpenAIWSHTTPBridgeTurnUsesResponsesTTFTMode(t *testing.T) {
 					if mode == OpenAITTFTModeVisible {
 						want = tc.visible
 					}
-					require.Equal(t, want, openAIStreamDataStartsTTFT(tc.event, "", false, mode))
-
 					body := "data: " + tc.event + "\n\n"
 					if tc.tail != "" {
 						body += "data: " + tc.tail + "\n\n"
+					}
+					// The Responses SSE handler is the reference. It fails over on some
+					// streams before output (empty completion, retryable error), which
+					// leaves no recorded first token to compare.
+					if sseStarted, completed := runResponsesSSETTFTForParity(t, body); completed {
+						require.Equal(t, want, sseStarted, "Responses SSE")
 					}
 					upstream := &httpUpstreamRecorder{resp: &http.Response{
 						StatusCode: http.StatusOK,
@@ -1519,6 +1524,25 @@ func TestProxyOpenAIWSHTTPBridgeTurnUsesResponsesTTFTMode(t *testing.T) {
 			}
 		})
 	}
+}
+
+func runResponsesSSETTFTForParity(t *testing.T, body string) (started bool, completed bool) {
+	t.Helper()
+	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+	account := &Account{ID: 15, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1}
+	result, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5", "gpt-5")
+	var failoverErr *UpstreamFailoverError
+	if errors.As(err, &failoverErr) {
+		return false, false
+	}
+	if result == nil {
+		require.NoError(t, err)
+		return false, false
+	}
+	return result.firstTokenMs != nil, true
 }
 
 func TestProxyOpenAIWSHTTPBridgeTurnRequiresTerminalEvent(t *testing.T) {

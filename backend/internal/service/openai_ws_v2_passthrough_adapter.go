@@ -1607,8 +1607,22 @@ func openAIWSFirstTokenEventFunc(mode string) func(eventType string, message []b
 		if eventType == "" || strings.HasPrefix(eventType, "codex.") {
 			return false
 		}
-		return openAIStreamDataStartsTTFT(string(message), eventType, false, mode)
+		return openAIStreamDataStartsTTFT(string(message), eventType, openAIWSFailedEventReachesClient(eventType, message), mode)
 	}
+}
+
+// openAIWSFailedEventReachesClient mirrors the Responses SSE handler, which
+// force-flushes a response.failed that does not fail over and counts it as the
+// first semantic event. WebSocket paths forward the same frame to the client.
+func openAIWSFailedEventReachesClient(eventType string, message []byte) bool {
+	if eventType != "response.failed" {
+		return false
+	}
+	failedMessage := extractOpenAISSEErrorMessage(message)
+	if failedMessage == "" {
+		failedMessage = "Upstream response failed"
+	}
+	return !openAIStreamFailedEventShouldFailover(message, failedMessage)
 }
 
 func openAIWSFirstTokenMsForLog(firstTokenMs *int) int {
