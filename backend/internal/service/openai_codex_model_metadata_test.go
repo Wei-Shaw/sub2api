@@ -301,6 +301,111 @@ func TestCodexToolCapabilitiesNeverAdvertiseNullServiceTiers(t *testing.T) {
 	require.JSONEq(t, `[]`, string(merged.CodexToolCapabilities["service_tiers"]))
 }
 
+// TestIntersectUpstreamModelMetadataIntersectsServiceTiersByID covers issue
+// #9357: service tiers are objects, so a mixed group must keep the tiers every
+// account declares instead of dropping the whole list on any array difference.
+func TestIntersectUpstreamModelMetadataIntersectsServiceTiersByID(t *testing.T) {
+	const (
+		priority  = `{"id":"priority","name":"Fast","description":"Priority processing for lower latency."}`
+		ultrafast = `{"id":"ultrafast","name":"Ultrafast","description":"Ultra-low latency processing."}`
+	)
+	candidates := func(tiers ...string) []UpstreamModelMetadata {
+		out := make([]UpstreamModelMetadata, 0, len(tiers))
+		for _, value := range tiers {
+			out = append(out, UpstreamModelMetadata{CodexToolCapabilities: map[string]json.RawMessage{
+				"service_tiers": json.RawMessage(value),
+			}})
+		}
+		return out
+	}
+
+	t.Run("mixed group keeps the shared priority tier", func(t *testing.T) {
+		merged := intersectUpstreamModelMetadata("gpt-6.2-sol", candidates(
+			`[`+priority+`,`+ultrafast+`]`,
+			`[`+priority+`]`,
+			`[`+priority+`]`,
+		))
+		require.JSONEq(t, `[`+priority+`]`, string(merged.CodexToolCapabilities["service_tiers"]))
+	})
+
+	t.Run("disjoint tiers advertise nothing", func(t *testing.T) {
+		merged := intersectUpstreamModelMetadata("gpt-6.2-sol", candidates(
+			`[`+priority+`]`,
+			`[`+ultrafast+`]`,
+		))
+		require.JSONEq(t, `[]`, string(merged.CodexToolCapabilities["service_tiers"]))
+	})
+
+	t.Run("first candidate order wins", func(t *testing.T) {
+		merged := intersectUpstreamModelMetadata("gpt-6.2-sol", candidates(
+			`[`+ultrafast+`,`+priority+`]`,
+			`[`+priority+`,`+ultrafast+`]`,
+			`[`+priority+`]`,
+		))
+		require.JSONEq(t, `[`+priority+`]`, string(merged.CodexToolCapabilities["service_tiers"]))
+	})
+
+	t.Run("identical lists keep the raw value", func(t *testing.T) {
+		merged := intersectUpstreamModelMetadata("gpt-6.2-sol", candidates(
+			`[`+priority+`,`+ultrafast+`]`,
+			`[`+priority+`,`+ultrafast+`]`,
+		))
+		require.JSONEq(t, `[`+priority+`,`+ultrafast+`]`, string(merged.CodexToolCapabilities["service_tiers"]))
+	})
+
+	t.Run("tier without an id is not matchable", func(t *testing.T) {
+		merged := intersectUpstreamModelMetadata("gpt-6.2-sol", candidates(
+			`[{"name":"Fast"},`+priority+`]`,
+			`[`+priority+`]`,
+		))
+		require.JSONEq(t, `[`+priority+`]`, string(merged.CodexToolCapabilities["service_tiers"]))
+	})
+
+	t.Run("malformed tier list advertises nothing", func(t *testing.T) {
+		merged := intersectUpstreamModelMetadata("gpt-6.2-sol", candidates(
+			`not-json`,
+			`[`+priority+`]`,
+		))
+		require.JSONEq(t, `[]`, string(merged.CodexToolCapabilities["service_tiers"]))
+	})
+}
+
+// TestCodexMixedGroupKeepsSharedServiceTier reproduces issue #9357 end to end:
+// two Pro accounts declare priority+ultrafast while a Free/Plus account declares
+// only priority, and the generated catalog must still advertise priority.
+func TestCodexMixedGroupKeepsSharedServiceTier(t *testing.T) {
+	newAccount := func(id int64, tiers string) Account {
+		account := Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{
+			"base_url": "https://relay.example/v1", "model_mapping": map[string]any{"gpt-6-sol": "gpt-6-sol"},
+		}}
+		account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+			"gpt-6-sol": {CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(tiers)}},
+		}})
+		return account
+	}
+	const (
+		priority  = `{"id":"priority","name":"Fast","description":"Priority processing for lower latency."}`
+		ultrafast = `{"id":"ultrafast","name":"Ultrafast","description":"Ultra-low latency processing."}`
+	)
+	body, err := buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-6-sol"}, []Account{
+		newAccount(1, `[`+priority+`,`+ultrafast+`]`),
+		newAccount(2, `[`+priority+`,`+ultrafast+`]`),
+		newAccount(3, `[`+priority+`]`),
+	}, nil, nil, true)
+	require.NoError(t, err)
+	model := decodeCodexManifestModels(t, body)[0]
+	require.Equal(t, []any{
+		map[string]any{"id": "priority", "name": "Fast", "description": "Priority processing for lower latency."},
+	}, model["service_tiers"])
+
+	// Without the fix this mixed group advertised no tiers at all.
+	onlyPro := newAccount(4, `[`+priority+`,`+ultrafast+`]`)
+	body, err = buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-6-sol"}, []Account{onlyPro}, nil, nil, true)
+	require.NoError(t, err)
+	proModel := decodeCodexManifestModels(t, body)[0]
+	require.Len(t, proModel["service_tiers"], 2, "a single capable account still advertises both tiers")
+}
+
 func TestAstraCodexToolCapabilitiesPreserveLiveNullAndFalse(t *testing.T) {
 	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"base_url": "https://api.openai.com/v1"}}
