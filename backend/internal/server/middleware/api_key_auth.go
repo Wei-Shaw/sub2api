@@ -398,6 +398,10 @@ func setSystemDefaultRoutingContext(c *gin.Context, apiKeyService *service.APIKe
 		options.Members = apiKeyService.SystemDefaultRoutingMembers(c.Request.Context(), apiKey.Group.ID)
 	}
 	ctx := context.WithValue(c.Request.Context(), ctxkey.SystemDefaultRouting, options)
+	// 顺手放一个「实际服务的成员分组」盒子（2026-12-10）：
+	// 调度循环选中哪个成员只能写进这个盒子，计费侧才拿得到 —— 否则只能"再解析一次"，
+	// 取到的是候选列表第一个，换过分组时就会按更便宜的那条算账（真实账务事故）。
+	ctx = service.WithServedMemberHolder(ctx)
 	c.Request = c.Request.WithContext(ctx)
 }
 

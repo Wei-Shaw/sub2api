@@ -264,6 +264,10 @@ func attemptSystemDefaultMembers[T any](
 
 		result, attemptErr := attempt(memberCtx, &member)
 		if attemptErr == nil {
+			// 把「实际服务的成员分组」带回请求 ctx（2026-12-10 记账修正）。
+			// 计费在 handler 里跑、只拿得到原始请求 ctx，所以必须写进那个共享盒子；
+			// 不写的话计费只能再解析一次、取候选列表第一个 —— 换过分组就会按错的倍率算账。
+			MarkSystemDefaultServedMember(ctx, &route.Members[i])
 			slog.Info("system_default_member_selected",
 				"umbrella_group_id", umbrella.ID,
 				"member_group_id", member.ID,
@@ -358,6 +362,12 @@ func (s *GatewayService) systemDefaultMemberGroupForBilling(ctx context.Context,
 	if umbrella == nil || !umbrella.IsSystemDefault {
 		return nil
 	}
+	// ① 首选：调度阶段写下的「这次实际服务的成员分组」（2026-12-10）。
+	//    这是唯一能与真实服务分组对上的一条 —— 前面的候选失败、换成下一个时才不会记错倍率。
+	if served := systemDefaultServedMemberFromContext(ctx); served != nil {
+		return served
+	}
+	// ② 其次：ctx 里已经钉成成员分组（图片链路就是这么做的，见 WithSystemDefaultMemberContext）。
 	if member, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(member) && !member.IsSystemDefault {
 		return member
 	}
@@ -373,6 +383,10 @@ func (s *GatewayService) systemDefaultMemberGroupForBilling(ctx context.Context,
 func (s *OpenAIGatewayService) systemDefaultMemberGroupForBilling(ctx context.Context, umbrella *Group, model string) *Group {
 	if umbrella == nil || !umbrella.IsSystemDefault {
 		return nil
+	}
+	// 与 GatewayService 同一条：优先用调度阶段记下的「实际服务的成员分组」（2026-12-10）。
+	if served := systemDefaultServedMemberFromContext(ctx); served != nil {
+		return served
 	}
 	if member, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(member) && !member.IsSystemDefault {
 		return member

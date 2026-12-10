@@ -1,0 +1,107 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/stretchr/testify/require"
+)
+
+// 全部分组的「实际服务分组」必须一路带到计费（2026-12-10 真实账务事故的回归测试）。
+//
+// 事故形态（主人报的原话）：「用户在用全部分组时实际的分组是 0.5 折，但是算成本却是以
+// 0.1 折的算的」。
+//
+// 根因：调度是「按策略排队 → 逐个试 → 谁成功用谁」，而计费在 handler 里、只拿得到原始
+// 请求 ctx，看不到调度循环里的成员分组，只能「按同一个模型再解析一次」= 取候选列表
+// **第一个**（最便宜那条）。只要发生过一次「换下一个分组」，账就按错的倍率算了。
+//
+// 修复后：调度成功时把实际成员写进请求 ctx 里的盒子（ServedMemberHolder），
+// 计费优先读它。下面第一条用例钉的就是这个；第二条钉「没有盒子时行为不变」。
+func TestSystemDefaultBilling_UsesServedMemberAfterFailover(t *testing.T) {
+	const model = "gpt-6.2-sol"
+
+	umbrella := Group{
+		ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true,
+		RateMultiplier: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+	}
+	cheap := Group{
+		ID: 12, Name: "codex-官方0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   0.1,
+		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	pricey := Group{
+		ID: 13, Name: "codex-官方0.5折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   0.5,
+		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	svc := &GatewayService{groupRepo: &mockGroupRepoForGateway{activeGroups: []Group{umbrella, cheap, pricey}}}
+
+	// 中间件做的事：把「智能切换 + 低倍率优先」和「实际成员盒子」写进请求 ctx。
+	ctx := context.WithValue(context.Background(), ctxkey.SystemDefaultRouting,
+		SystemDefaultRoutingOptions{SmartSwitch: true, Strategy: GroupStrategyLowestRate})
+	ctx = WithServedMemberHolder(ctx)
+
+	var tried []int64
+	_, err := attemptSystemDefaultMembers(svc, ctx, &umbrella, model,
+		func(_ context.Context, member *Group) (string, error) {
+			tried = append(tried, member.ID)
+			if member.ID == cheap.ID {
+				return "", errors.New("0.1 折这条没有可用账号")
+			}
+			return "ok", nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, []int64{cheap.ID, pricey.ID}, tried, "低倍率优先：先试 0.1 折，失败换 0.5 折")
+
+	// 计费：必须是**实际服务的** 0.5 折，而不是候选第一个 0.1 折。
+	member := svc.systemDefaultMemberGroupForBilling(ctx, &umbrella, model)
+	require.NotNil(t, member)
+	require.Equal(t, pricey.ID, member.ID, "计费必须跟着实际服务的分组走")
+	require.Equal(t, 0.5, member.EffectiveRateMultiplier(model), "销售倍率应取 0.5，不能是 0.1")
+}
+
+func TestSystemDefaultBilling_FallsBackToFirstCandidateWithoutHolder(t *testing.T) {
+	const model = "gpt-6.2-sol"
+
+	umbrella := Group{
+		ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true,
+		RateMultiplier: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+	}
+	cheap := Group{
+		ID: 12, Name: "codex-官方0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.1,
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	pricey := Group{
+		ID: 13, Name: "codex-官方0.5折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.5,
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{model}},
+	}
+	svc := &GatewayService{groupRepo: &mockGroupRepoForGateway{activeGroups: []Group{umbrella, cheap, pricey}}}
+
+	// 没有盒子（老路径 / 单测 / 图片链路）：行为必须与改之前一致 ——
+	// 再解析一次、取候选第一个（最便宜那条），绝不能因为少个盒子报错或返回 nil。
+	ctx := context.WithValue(context.Background(), ctxkey.SystemDefaultRouting,
+		SystemDefaultRoutingOptions{SmartSwitch: true, Strategy: GroupStrategyLowestRate})
+	member := svc.systemDefaultMemberGroupForBilling(ctx, &umbrella, model)
+	require.NotNil(t, member)
+	require.Equal(t, cheap.ID, member.ID, "没有盒子时保持原来的兜底口径")
+}
+
+func TestServedMemberHolder_IgnoresUmbrellaAndNil(t *testing.T) {
+	holder := NewServedMemberHolder()
+	holder.Set(nil)
+	holder.Set(&Group{ID: 44, IsSystemDefault: true})
+	require.Nil(t, holder.Get(), "写进伞分组等于没写，必须被忽略")
+
+	served := &Group{ID: 13, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	holder.Set(served)
+	require.Same(t, served, holder.Get())
+}
