@@ -2925,6 +2925,16 @@
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="autoResetCredit5hSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!autoResetCreditEnabled"
+                data-testid="auto-reset-credit-5h-condition"
+              />
+              {{ t('admin.accounts.autoResetCredit.condition5h') }}
+            </label>
             <label class="input-label">{{ t('admin.accounts.autoResetCredit.threshold5h') }}</label>
             <input
               v-model.number="autoResetCredit5hThreshold"
@@ -2933,11 +2943,21 @@
               max="100"
               step="0.1"
               class="input"
-              :disabled="!autoResetCreditEnabled"
+              :disabled="!autoResetCreditEnabled || !autoResetCredit5hSelected"
               data-testid="auto-reset-credit-5h-threshold"
             />
           </div>
           <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="autoResetCredit7dSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!autoResetCreditEnabled"
+                data-testid="auto-reset-credit-7d-condition"
+              />
+              {{ t('admin.accounts.autoResetCredit.condition7d') }}
+            </label>
             <label class="input-label">{{ t('admin.accounts.autoResetCredit.threshold7d') }}</label>
             <input
               v-model.number="autoResetCredit7dThreshold"
@@ -2946,7 +2966,7 @@
               max="100"
               step="0.1"
               class="input"
-              :disabled="!autoResetCreditEnabled"
+              :disabled="!autoResetCreditEnabled || !autoResetCredit7dSelected"
               data-testid="auto-reset-credit-7d-threshold"
             />
           </div>
@@ -4174,8 +4194,11 @@ const autoPause7dThreshold = ref<number | null>(null)
 const autoPause5hDisabled = ref(false)
 const autoPause7dDisabled = ref(false)
 const autoResetCreditEnabled = ref(false)
+const autoResetCredit5hSelected = ref(true)
+const autoResetCredit7dSelected = ref(true)
 const autoResetCredit5hThreshold = ref(100)
 const autoResetCredit7dThreshold = ref(100)
+const isValidAutoResetThreshold = (value: number) => Number.isFinite(value) && value >= 0.1 && value <= 100
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -4760,6 +4783,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoPause5hDisabled.value = extra?.auto_pause_5h_disabled === true
 	autoPause7dDisabled.value = extra?.auto_pause_7d_disabled === true
 	autoResetCreditEnabled.value = extra?.auto_reset_credit_enabled === true
+	autoResetCredit5hSelected.value = extra?.auto_reset_credit_5h_disabled !== true
+	autoResetCredit7dSelected.value = extra?.auto_reset_credit_7d_disabled !== true
 	autoResetCredit5hThreshold.value =
 		typeof extra?.auto_reset_credit_5h_threshold === 'number' ? extra.auto_reset_credit_5h_threshold * 100 : 100
 	autoResetCredit7dThreshold.value =
@@ -5793,13 +5818,24 @@ const handleSubmit = async () => {
     appStore.showError(t('admin.accounts.pleaseSelectStatus'))
     return
   }
-	if (autoResetCreditEnabled.value) {
-		const thresholds = [autoResetCredit5hThreshold.value, autoResetCredit7dThreshold.value]
-		if (thresholds.some((value) => !Number.isFinite(value) || value < 0.1 || value > 100)) {
-			appStore.showError(t('admin.accounts.autoResetCredit.thresholdInvalid'))
-			return
-		}
-	}
+  if (
+    props.account.platform === 'openai' &&
+    props.account.type === 'oauth' &&
+    !isSparkShadow.value &&
+    autoResetCreditEnabled.value
+  ) {
+    if (!autoResetCredit5hSelected.value && !autoResetCredit7dSelected.value) {
+      appStore.showError(t('admin.accounts.autoResetCredit.conditionRequired'))
+      return
+    }
+    if (
+      (autoResetCredit5hSelected.value && !isValidAutoResetThreshold(autoResetCredit5hThreshold.value)) ||
+      (autoResetCredit7dSelected.value && !isValidAutoResetThreshold(autoResetCredit7dThreshold.value))
+    ) {
+      appStore.showError(t('admin.accounts.autoResetCredit.thresholdInvalid'))
+      return
+    }
+  }
 
   const ollamaMonthlyCreditUsd = isOllamaCreditsAccount.value
     ? parseOllamaMonthlyCreditUsd(editOllamaMonthlyCreditUsd.value)
@@ -6451,8 +6487,23 @@ const handleSubmit = async () => {
 		}
 		if (props.account.type === 'oauth' && !isSparkShadow.value) {
 			newExtra.auto_reset_credit_enabled = autoResetCreditEnabled.value
-			newExtra.auto_reset_credit_5h_threshold = autoResetCredit5hThreshold.value / 100
-			newExtra.auto_reset_credit_7d_threshold = autoResetCredit7dThreshold.value / 100
+			newExtra.auto_reset_credit_5h_disabled = !autoResetCredit5hSelected.value
+			newExtra.auto_reset_credit_7d_disabled = !autoResetCredit7dSelected.value
+			const assignAutoResetThreshold = (
+				key: 'auto_reset_credit_5h_threshold' | 'auto_reset_credit_7d_threshold',
+				draft: number
+			) => {
+				const saved = props.account?.extra?.[key]
+				if (isValidAutoResetThreshold(draft)) {
+					newExtra[key] = draft / 100
+				} else if (typeof saved === 'number' && isValidAutoResetThreshold(saved * 100)) {
+					newExtra[key] = saved
+				} else {
+					delete newExtra[key]
+				}
+			}
+			assignAutoResetThreshold('auto_reset_credit_5h_threshold', autoResetCredit5hThreshold.value)
+			assignAutoResetThreshold('auto_reset_credit_7d_threshold', autoResetCredit7dThreshold.value)
 		}
 		// 运行态只允许后端服务更新，账号编辑不得回写旧状态。
 		delete newExtra.codex_auto_reset_credit_state
@@ -6589,6 +6640,20 @@ const handleSubmit = async () => {
         delete newExtra.upstream_request_id_header
       }
       updatePayload.extra = newExtra
+    }
+
+    if (
+      updatePayload.extra &&
+      typeof updatePayload.extra === 'object' &&
+      !(props.account.platform === 'openai' && props.account.type === 'oauth' && !isSparkShadow.value)
+    ) {
+      const sanitizedExtra = updatePayload.extra as Record<string, unknown>
+      delete sanitizedExtra.auto_reset_credit_enabled
+      delete sanitizedExtra.auto_reset_credit_5h_disabled
+      delete sanitizedExtra.auto_reset_credit_7d_disabled
+      delete sanitizedExtra.auto_reset_credit_5h_threshold
+      delete sanitizedExtra.auto_reset_credit_7d_threshold
+      delete sanitizedExtra.codex_auto_reset_credit_state
     }
 
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
