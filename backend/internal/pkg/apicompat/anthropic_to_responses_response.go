@@ -226,8 +226,10 @@ type AnthropicEventToResponsesState struct {
 
 	// Content of the currently open item, folded into Outputs when it closes.
 	CurrentContent             []ResponsesContentPart // message
-	CurrentArgs                string                 // function_call
-	CurrentSummary             string                 // reasoning
+	CurrentAnnotations         []ResponsesAnnotation  // current open output_text part
+	textPartOpen               bool
+	CurrentArgs                string // function_call
+	CurrentSummary             string // reasoning
 	CurrentThinking            AnthropicContentBlock
 	PreserveThinkingSignatures bool
 	textAccumBuffer            *strings.Builder
@@ -314,6 +316,142 @@ func AnthropicEventToResponsesEvents(
 	default:
 		return nil
 	}
+}
+
+// AppendTextAnnotations attaches URL citations / annotations to the active or
+// most recent assistant message text part and emits response.output_text.annotation.added
+// events for streaming clients.
+func (state *AnthropicEventToResponsesState) AppendTextAnnotations(annotations []ResponsesAnnotation) []ResponsesStreamEvent {
+	if state == nil || len(annotations) == 0 {
+		return nil
+	}
+
+	var events []ResponsesStreamEvent
+	if state.CurrentItemType == "message" && state.textPartOpen {
+		baseIdx := len(state.CurrentAnnotations)
+		for i, ann := range annotations {
+			annCopy := ann
+			state.CurrentAnnotations = append(state.CurrentAnnotations, annCopy)
+			events = append(events, makeResponsesEvent(state, "response.output_text.annotation.added", &ResponsesStreamEvent{
+				OutputIndex:     state.OutputIndex,
+				ContentIndex:    state.ContentIndex,
+				ItemID:          state.CurrentItemID,
+				AnnotationIndex: baseIdx + i,
+				Annotation:      &annCopy,
+			}))
+		}
+		return events
+	}
+
+	if state.CurrentItemType == "message" {
+		for j := len(state.CurrentContent) - 1; j >= 0; j-- {
+			if state.CurrentContent[j].Type != "output_text" {
+				continue
+			}
+			baseIdx := len(state.CurrentContent[j].Annotations)
+			state.CurrentContent[j].Annotations = append(state.CurrentContent[j].Annotations, annotations...)
+			for i, ann := range annotations {
+				annCopy := ann
+				events = append(events, makeResponsesEvent(state, "response.output_text.annotation.added", &ResponsesStreamEvent{
+					OutputIndex:     state.OutputIndex,
+					ContentIndex:    j,
+					ItemID:          state.CurrentItemID,
+					AnnotationIndex: baseIdx + i,
+					Annotation:      &annCopy,
+				}))
+			}
+			return events
+		}
+	}
+
+	// Message item was already closed (e.g. a function_call followed text): attach
+	// to the last assistant message's last output_text part so response.completed
+	// carries the annotations, and still emit annotation.added events.
+	targetOutputIdx := -1
+	targetContentIdx := -1
+	targetItemID := ""
+	baseIdx := 0
+	for i := len(state.Outputs) - 1; i >= 0; i-- {
+		if state.Outputs[i].Type != "message" {
+			continue
+		}
+		for j := len(state.Outputs[i].Content) - 1; j >= 0; j-- {
+			if state.Outputs[i].Content[j].Type == "output_text" {
+				targetOutputIdx = i
+				targetContentIdx = j
+				targetItemID = state.Outputs[i].ID
+				baseIdx = len(state.Outputs[i].Content[j].Annotations)
+				state.Outputs[i].Content[j].Annotations = append(state.Outputs[i].Content[j].Annotations, annotations...)
+				break
+			}
+		}
+		if targetOutputIdx >= 0 {
+			break
+		}
+	}
+	if targetOutputIdx < 0 {
+		// No assistant output_text part was emitted; do not emit orphan
+		// output_text.annotation.added events referencing a nonexistent item.
+		return nil
+	}
+	for i, ann := range annotations {
+		annCopy := ann
+		events = append(events, makeResponsesEvent(state, "response.output_text.annotation.added", &ResponsesStreamEvent{
+			OutputIndex:     targetOutputIdx,
+			ContentIndex:    targetContentIdx,
+			ItemID:          targetItemID,
+			AnnotationIndex: baseIdx + i,
+			Annotation:      &annCopy,
+		}))
+	}
+	return events
+}
+
+// EmitWebSearchCall closes any currently open output item, emits the lifecycle
+// events for a completed web_search_call output item, and records it in Outputs.
+func (state *AnthropicEventToResponsesState) EmitWebSearchCall(item ResponsesOutput) []ResponsesStreamEvent {
+	if state == nil {
+		return nil
+	}
+	var events []ResponsesStreamEvent
+	events = append(events, closeCurrentResponsesItem(state)...)
+
+	if item.Type == "" {
+		item.Type = "web_search_call"
+	}
+	if item.ID == "" {
+		item.ID = generateItemID()
+	}
+	item.Status = "completed"
+	outputIdx := state.OutputIndex
+
+	inProgressItem := item
+	inProgressItem.Status = "in_progress"
+	events = append(events, makeResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
+		OutputIndex: outputIdx,
+		Item:        &inProgressItem,
+	}))
+	events = append(events, makeResponsesEvent(state, "response.web_search_call.in_progress", &ResponsesStreamEvent{
+		OutputIndex: outputIdx,
+		ItemID:      item.ID,
+	}))
+	events = append(events, makeResponsesEvent(state, "response.web_search_call.searching", &ResponsesStreamEvent{
+		OutputIndex: outputIdx,
+		ItemID:      item.ID,
+	}))
+	events = append(events, makeResponsesEvent(state, "response.web_search_call.completed", &ResponsesStreamEvent{
+		OutputIndex: outputIdx,
+		ItemID:      item.ID,
+	}))
+	doneItem := item
+	events = append(events, makeResponsesEvent(state, "response.output_item.done", &ResponsesStreamEvent{
+		OutputIndex: outputIdx,
+		Item:        &doneItem,
+	}))
+
+	state.Outputs = append(state.Outputs, item)
+	state.OutputIndex++
+	return events
 }
 
 // FinalizeAnthropicResponsesStream emits synthetic termination events if the
@@ -447,6 +585,8 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 		}))
 		state.TextAccum = ""
 		state.textAccumBuffer = nil
+		state.CurrentAnnotations = nil
+		state.textPartOpen = true
 
 	case "tool_use":
 		// Close previous item if any
@@ -590,8 +730,16 @@ func anthToResHandleContentBlockStop(evt *AnthropicStreamEvent, state *Anthropic
 		text := state.TextAccum
 		state.TextAccum = ""
 		state.textAccumBuffer = nil
+		annotations := state.CurrentAnnotations
+		state.CurrentAnnotations = nil
+		state.textPartOpen = false
 		contentIndex := state.ContentIndex
-		state.CurrentContent = append(state.CurrentContent, ResponsesContentPart{Type: "output_text", Text: text})
+		part := ResponsesContentPart{
+			Type:        "output_text",
+			Text:        text,
+			Annotations: annotations,
+		}
+		state.CurrentContent = append(state.CurrentContent, part)
 		// 关掉一个 part 就推进 content_index：上面那句注释说的「item 保持打开，
 		// 因为后面可能还有块」正是这里的触发条件。不推进的话，同一 item 里第二个
 		// text 块会再发一次 content_part.added(content_index=0)，与第一个 part 撞在
@@ -610,7 +758,7 @@ func anthToResHandleContentBlockStop(evt *AnthropicStreamEvent, state *Anthropic
 				OutputIndex:  state.OutputIndex,
 				ContentIndex: contentIndex,
 				ItemID:       state.CurrentItemID,
-				Part:         &ResponsesContentPart{Type: "output_text", Text: text},
+				Part:         &part,
 			}),
 		}
 	}
@@ -719,6 +867,8 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 	state.CurrentCallID = ""
 	state.CurrentName = ""
 	state.CurrentContent = nil
+	state.CurrentAnnotations = nil
+	state.textPartOpen = false
 	state.CurrentArgs = ""
 	state.currentArgsBuffer = nil
 	state.PendingToolInput = ""

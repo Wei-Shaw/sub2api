@@ -201,6 +201,13 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		APIKeyID:  apiKey.ID,
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
+	groupPlatform := effectiveAPIKeyPlatform(c, apiKey)
+	selectionSessionHash := sessionHash
+	if groupPlatform == service.PlatformGemini && selectionSessionHash != "" {
+		selectionSessionHash = "gemini:" + selectionSessionHash
+	}
+	// 记录下游归属，供 Gemini Responses previous_response_id 租户隔离及池委派 OpenAI 续链复用。
+	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 
 	// composite 账号池请求状态（B2：generic Responses 循环池化）。池激活判定与
 	// generic 调度器共用同一谓词（ctx 携带候选池且无 resolved 平台）；非池请求
@@ -217,15 +224,18 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatResponses) {
 			return
 		}
-		// 委派 OpenAI 网关链创建的响应须记录下游归属，后续续链经 OpenAI handler 校验租户。
-		service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 	}
 	poolDenials := newCompositePoolPlatformDenials()
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	if groupPlatform == service.PlatformGemini {
+		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
+	}
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	schedAPIKey := apiKey
+	schedChannelMapping := channelMapping
+	schedReqModel := reqModel
 
 	for {
 		if failoverClientGone(c) {
@@ -240,7 +250,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				selectCtx = maskedCtx
 			}
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, selectionSessionHash, schedReqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("gateway.responses.account_select_aborted_client_disconnected", zap.Error(err))
@@ -290,15 +300,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.responsesSecurityAuditError) {
 			return
 		}
+		prevQuotaPlatform := service.QuotaPlatform(requestCtx, apiKey)
 		var switchedGroup bool
-		schedAPIKey, requestCtx, channelMapping, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
-			c, apiKey, schedAPIKey, requestCtx, channelMapping, reqModel, isPoolRequest, poolDenials, selection)
+		schedAPIKey, requestCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
+			c, apiKey, schedAPIKey, requestCtx, schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
 		if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
 			// 跨组降级进入 composite 组（单目标或账号池）前从未做过 previous_response_id 租户校验，
 			// 绝不允许把未校验的 previous_response_id 委派到共享 OpenAI 账号。
 			if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
 				releaseCompositePoolSelection(selection)
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 				if streamStarted {
 					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
 						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", true)
@@ -310,13 +321,30 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 		}
+		if switchedGroup && !isPoolRequest {
+			if nextQuotaPlatform := service.QuotaPlatform(requestCtx, apiKey); nextQuotaPlatform != "" && nextQuotaPlatform != prevQuotaPlatform {
+				if quotaErr := compositePoolAttemptQuotaError(h.billingCacheService, requestCtx, apiKey, subscription, nextQuotaPlatform); quotaErr != nil {
+					releaseCompositePoolSelection(selection)
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
+						if streamStarted {
+							h.handleStreamingAwareError(cc, status, code, message, true)
+							return
+						}
+						h.responsesErrorResponse(cc, status, code, message)
+					}
+					respondCompositePoolAttemptPolicyFailure(c, compositePoolAttemptPolicyFailure{QuotaErr: quotaErr}, streamAwareWrite)
+					return
+				}
+			}
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
-		// Gemini 账号没有 Responses 转换链（generic 链只能发往 Anthropic 协议上游，会把
-		// Google 凭据发错主机）：池请求整平台屏蔽 gemini 后重选，候选只剩 gemini 时终止。
-		if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && account.Platform == service.PlatformGemini {
+		// 未配置 Gemini 兼容服务时，池请求整平台屏蔽 gemini 后重选，候选只剩 gemini 时终止，
+		// 避免 Gemini 凭据误入 generic Anthropic 链。
+		if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && account.Platform == service.PlatformGemini && h.geminiCompatService == nil {
 			releaseCompositePoolSelection(selection)
-			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 			if isPoolRequest {
 				poolDenials.deny(account.Platform)
 				fs.FailedAccountIDs[account.ID] = struct{}{}
@@ -341,16 +369,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		// previous_response_id，无 pinned 分支；deny 记入 poolDenials 后按 masked
 		// 候选池整平台重选，候选全部被业务限制时按原语义终止，不误报 model
 		// unsupported。
-		attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: requestCtx, Mapping: channelMapping}
+		attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: requestCtx, Mapping: schedChannelMapping}
 		isPoolAttempt := false
 		if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
-			attemptPolicy = evaluateCompositePoolAttemptPolicy(
-				requestCtx, h.billingCacheService, h.openAIGatewayService, schedAPIKey, subscription, account, reqModel, false)
+			attemptPolicy = evaluateCompositePoolAttemptPolicyForBillingGroup(
+				requestCtx, h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
 				releaseCompositePoolSelection(selection)
 				// 选号链可能已为该账号注册会话槽：排除前释放（镜像 Messages 池分支）。
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 				if attemptPolicy.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
@@ -414,7 +442,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		account = latest
 		selection.Account = latest
 		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
@@ -424,10 +452,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		writerSizeBeforeForward := c.Writer.Size()
 		// 渠道模型映射只作用于本次账号尝试：池请求按选中平台的渠道映射（attempt
 		// 策略产出，platform-scoped）派生，非池保持请求级映射语义不变。
-		attemptChannelMapping := channelMapping
+		attemptChannelMapping := schedChannelMapping
 		if isPoolAttempt {
 			attemptChannelMapping = attemptPolicy.Mapping
 		}
+		billingChannelMapping := resolveBillingChannelMappingForAttempt(apiKey, schedAPIKey, channelMapping, attemptChannelMapping)
 		forwardBody := body
 		if attemptChannelMapping.Mapped {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, attemptChannelMapping.MappedModel)
@@ -439,6 +468,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					if streamStarted {
 						h.handleStreamingAwareError(cc, status, code, message, true)
@@ -465,7 +495,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
-		if shouldUseAntigravityCompat(account) {
+		if account.Platform == service.PlatformGemini {
+			if h.geminiCompatService == nil {
+				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				return
+			}
+			result, err = h.geminiCompatService.ForwardAsResponses(attemptCtx, c, account, forwardBody)
+		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
@@ -494,7 +533,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			accountReleaseFunc()
 		}
 		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, body, clientRequestedUsageFields(c, attemptChannelMapping, reqModel, ""))
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
@@ -511,7 +550,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				QuotaPlatform:      quotaPlatform,
 				PricingAt:          pricingAt,
 				RequestPayloadHash: service.HashUsageRequestPayload(body),
-				ChannelUsageFields: clientRequestedUsageFields(c, attemptChannelMapping, reqModel, delegatedResult.UpstreamModel),
+				ChannelUsageFields: clientRequestedUsageFields(c, billingChannelMapping, reqModel, delegatedResult.UpstreamModel),
 				LogComponent:       "handler.gateway.responses",
 			})
 		}
@@ -533,7 +572,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			sessionID := service.ExtractClientSessionID(c)
 			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
-			channelUsageFields := clientRequestedUsageFields(c, attemptChannelMapping, reqModel, result.UpstreamModel)
+			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 					Result:             result,
@@ -593,7 +632,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			)
 			// The response is already committed, so the client retries; send that
 			// retry through scheduling again instead of back to this account.
-			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), apiKey.GroupID, sessionHash, account.ID, err)
+			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), apiKey.GroupID, selectionSessionHash, account.ID, err)
 			// 委派链流中断与 OpenAI handler 同语义：上游已计量的部分 usage 照常入账（#5148）；
 			// failover 错误恒定 result=nil，不会重复计费。
 			if delegatedResult != nil {

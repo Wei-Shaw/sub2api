@@ -945,6 +945,12 @@ func (s *BillingService) initFallbackPricing() {
 
 	// ---- MiniMax M 系列 ----
 	// Source: https://platform.minimax.io/docs/guides/pricing-paygo
+	s.fallbackPrices["minimax-m4"] = &ModelPricing{
+		InputPricePerToken:     0.80e-6,
+		OutputPricePerToken:    3.10e-6,
+		CacheReadPricePerToken: 0.05e-6,
+	}
+
 	// 注意：MiniMax M3 在 >512K context 时价格翻倍，本兜底采用 ≤512K 标准 tier（保守口径，对用户有利）。
 	// 如需支持长上下文 multiplier，可后续参考 GPT-5.4 模式扩展 LongContextXxx 字段。
 	s.fallbackPrices["minimax-m3"] = &ModelPricing{
@@ -1411,7 +1417,10 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["kimi-k2"]
 	}
 
-	// MiniMax M 系列（M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
+	// MiniMax M 系列（M4 / M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
+	if lastOpenAIModelSegment(modelLower) == "minimax-m4" {
+		return s.fallbackPrices["minimax-m4"]
+	}
 	if strings.Contains(modelLower, "minimax-m3") {
 		return s.fallbackPrices["minimax-m3"]
 	}
@@ -1677,16 +1686,27 @@ func (s *BillingService) CacheStoragePricePerTokenHour(model string) float64 {
 // 兜底：剥掉 tag 的名字（如 gpt-oss:latest → gpt-oss）会被家族/OpenAI 末端
 // catch-all 猜成无关模型的价格，并让计费门禁误判为已定价。
 func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*ModelPricing, error) {
-	pricing, err := s.getModelPricingAtOnce(model, pricingAt, false)
-	if err == nil {
-		return pricing, nil
-	}
 	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
-		if retry, retryErr := s.getModelPricingAtOnce(stripped, pricingAt, true); retryErr == nil {
+		// 带 ":tag" 模型：先做字面确定性识别（保证 "foo:0" 与 bedrock "...-v1:0" 优先于剥后名），
+		// 再做剥 ":tag" 正价确定性识别（防止第一轮家族/OpenAI catch-all 在生产目录含 gpt-5.4 时把
+		// "gpt-4o-mini:free" / "claude-haiku-4-5:latest" 短路成错价，同时避免目录中的 $0 家族基名占位
+		// 遮蔽 "gpt-oss:120b-cloud" 的内置正价），最后回退字面完整链。
+		if pricing, err := s.getModelPricingAtOnce(model, pricingAt, true); err == nil {
+			return pricing, nil
+		}
+		retry, retryErr := s.getModelPricingAtOnce(stripped, pricingAt, true)
+		if retryErr == nil && (retry.InputPricePerToken > 0 || retry.OutputPricePerToken > 0) {
 			return retry, nil
 		}
+		if pricing, err := s.getModelPricingAtOnce(model, pricingAt, false); err == nil {
+			return pricing, nil
+		}
+		if retryErr == nil {
+			return retry, nil
+		}
+		return nil, ErrModelPricingUnavailable
 	}
-	return nil, err
+	return s.getModelPricingAtOnce(model, pricingAt, false)
 }
 
 // getModelPricingAtOnce 跑一遍查找链；identifiedOnly 时只接受确定性命中。
