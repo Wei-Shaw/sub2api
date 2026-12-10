@@ -1952,6 +1952,9 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	if err := viper.BindEnv("server.enable_server_timing", "ENABLE_SERVER_TIMING"); err != nil {
 		return nil, fmt.Errorf("bind ENABLE_SERVER_TIMING: %w", err)
 	}
+	if err := viper.BindEnv("server.port", "SERVER_PORT", "PORT"); err != nil {
+		return nil, fmt.Errorf("bind server.port: %w", err)
+	}
 
 	// []string 无法被 mapstructure 从环境变量字符串直接反序列化，这里显式解析逗号分隔的主机白名单。
 	if raw, ok := os.LookupEnv("GATEWAY_UPSTREAM_GZIP_REQUEST_HOSTS"); ok {
@@ -4007,6 +4010,7 @@ func GetServerAddress() string {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.SetDefault("server.host", "0.0.0.0")
 	v.SetDefault("server.port", 8080)
+	_ = v.BindEnv("server.port", "SERVER_PORT", "PORT")
 
 	// Try to read config file (ignore errors if not found)
 	_ = v.ReadInConfig()
