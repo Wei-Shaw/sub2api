@@ -391,11 +391,28 @@ func (s *GatewayService) systemDefaultMemberGroupForBilling(ctx context.Context,
 // 现在的顺序（命中即返回）：
 //  1. 调度阶段写下的实际成员分组（attemptSystemDefaultMembers 那条路，最准）；
 //  2. **服务账号所属分组 ∩ 候选成员**里最便宜的那条 —— 账号属于哪条线，就按哪条线收；
-//  3. 都没有才回落到老的「候选第一个」，保证老路径行为不变。
+//  3. 候选里找不到账号所在的线时，**直接按账号自己挂的分组**收（线上实测 7 号不在候选里）；
+//  4. 都没有才回落到老的「候选第一个」，保证老路径行为不变。
 func (s *GatewayService) systemDefaultMemberGroupForBillingForAccount(
 	ctx context.Context, umbrella *Group, model string, account *Account,
 ) *Group {
-	return systemDefaultMemberForBilling(ctx, umbrella, model, account, s.ResolveSystemDefaultRoute)
+	return systemDefaultMemberForBilling(ctx, umbrella, model, account, s.ResolveSystemDefaultRoute, s.loadGroupForBilling)
+}
+
+// loadGroupForBilling 按 ID 取分组（只在「账号分组兜底」那一支用到）。
+//
+// 为什么计费侧需要它：全部分组的成员列表是「按策略算出来的候选」，不一定包含
+// 服务账号实际挂在的那条线（线上实测 route.Members 里没有 7 号 0.5 折，而账号只属于 7 号）。
+// 这条兜底直接看账号自己挂在谁身上，不再依赖候选列表。读不到就返回 nil，不影响老口径。
+func (s *GatewayService) loadGroupForBilling(ctx context.Context, id int64) *Group {
+	if s == nil || s.groupRepo == nil || id <= 0 {
+		return nil
+	}
+	group, err := s.groupRepo.GetByID(ctx, id)
+	if err != nil || group == nil {
+		return nil
+	}
+	return group
 }
 
 // systemDefaultMemberForBilling 是两个 service 共用的实现（只有 route 解析器不同）。
@@ -405,6 +422,7 @@ func systemDefaultMemberForBilling(
 	model string,
 	account *Account,
 	resolve func(context.Context, *Group, SystemDefaultRoutingOptions, string) (*SystemDefaultMemberRoute, error),
+	loadGroup func(context.Context, int64) *Group,
 ) *Group {
 	if umbrella == nil || !umbrella.IsSystemDefault || resolve == nil {
 		return nil
@@ -415,12 +433,64 @@ func systemDefaultMemberForBilling(
 	if member := systemDefaultMemberOfAccount(ctx, umbrella, model, account, resolve); member != nil {
 		return member
 	}
+	// 候选里没有账号所在的线时，直接按「账号自己挂在哪个分组」收。
+	// 线上实测：route.Members 里没有 7 号 0.5 折，而服务账号只属于 7 号 —— 只信候选永远算不对。
+	if member := systemDefaultOwnedGroupForBilling(ctx, umbrella, model, account, loadGroup); member != nil {
+		return member
+	}
 	route, err := resolve(ctx, umbrella, SystemDefaultRoutingOptionsFromContext(ctx), model)
 	if err != nil || route == nil || len(route.Members) == 0 {
 		return nil
 	}
 	member := route.Members[0]
 	return &member
+}
+
+// systemDefaultOwnedGroupForBilling 候选列表里找不到账号所在的线时的兜底：
+// 直接按「服务账号自己挂在哪个业务分组」算（排除全部分组本身），多个时取最便宜的。
+//
+// 为什么不信候选：候选是「按策略排出来的、看起来该走哪些分组」，而线上实际发生的是
+// 账号 46 只挂在 0.5 折（7）上、候选里却没有 7 —— 于是账一直按候选第一个（0.03）记，
+// 比实际服务的线便宜 40%。这一支只看事实：账号属于谁。
+func systemDefaultOwnedGroupForBilling(
+	ctx context.Context,
+	umbrella *Group,
+	model string,
+	account *Account,
+	loadGroup func(context.Context, int64) *Group,
+) *Group {
+	if umbrella == nil || account == nil || len(account.GroupIDs) == 0 {
+		return nil
+	}
+	// ① 先在**全部分组的成员清单**（ctx 里那份原始清单）里找账号所属的分组。
+	//    为什么不直接查库：候选 route.Members 是「按策略算出来、还会被平台/渠道收窄」的子集 ——
+	//    线上实测它不含 7 号（0.5 折）；而 ctx 里的 Members 是「全部分组自动聚合的全量成员」，
+	//    一定含 7 号，而且 Gateway / OpenAI 两个 service 都拿得到，不依赖分组仓库。
+	members := SystemDefaultRoutingOptionsFromContext(ctx).Members
+	byID := make(map[int64]*Group, len(members))
+	for i := range members {
+		byID[members[i].ID] = &members[i]
+	}
+	var best *Group
+	for _, id := range account.GroupIDs {
+		if id <= 0 || id == umbrella.ID {
+			continue
+		}
+		group := byID[id]
+		if group == nil && loadGroup != nil {
+			group = loadGroup(ctx, id)
+		}
+		if group == nil || !IsGroupContextValid(group) || group.IsSystemDefault || group.IsExclusive {
+			continue
+		}
+		if group.ModelAllowlist.Enabled && !group.ModelAllowlist.Allows(model) {
+			continue
+		}
+		if best == nil || group.EffectiveRateMultiplier(model) < best.EffectiveRateMultiplier(model) {
+			best = group
+		}
+	}
+	return best
 }
 
 // systemDefaultMemberOfAccount 在「服务账号所属的分组」里挑这条模型最便宜的那个。
@@ -441,6 +511,14 @@ func systemDefaultMemberOfAccount(
 	}
 	route, err := resolve(ctx, umbrella, SystemDefaultRoutingOptionsFromContext(ctx), model)
 	if err != nil || route == nil || len(route.Members) == 0 {
+		ids := []int64{}
+		if route != nil {
+			for i := range route.Members {
+				ids = append(ids, route.Members[i].ID)
+			}
+		}
+		slog.Info("system_default_account_member_miss", "err", err, "route_member_ids", ids,
+			"account_group_ids", account.GroupIDs, "model", model)
 		return nil
 	}
 	owned := make(map[int64]struct{}, len(account.GroupIDs))
@@ -466,7 +544,7 @@ func systemDefaultMemberOfAccount(
 func (s *OpenAIGatewayService) systemDefaultMemberGroupForBillingForAccount(
 	ctx context.Context, umbrella *Group, model string, account *Account,
 ) *Group {
-	return systemDefaultMemberForBilling(ctx, umbrella, model, account, s.ResolveSystemDefaultRoute)
+	return systemDefaultMemberForBilling(ctx, umbrella, model, account, s.ResolveSystemDefaultRoute, nil)
 }
 
 func (s *OpenAIGatewayService) systemDefaultMemberGroupForBilling(ctx context.Context, umbrella *Group, model string) *Group {

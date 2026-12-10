@@ -264,7 +264,7 @@ func (s *OpenAIGatewayService) SelectAccountForModelWithExclusions(ctx context.C
 	// **账号池**里挑人 —— 44 自己挂着 12 个账号（分属 0.1/0.3/0.5 折等不同的线），
 	// 于是「低倍率优先」对 codex/gpt-* 这些 openai 模型从来没生效过，甚至会把请求派到
 	// 只属于 0.5 折那条线的账号上（账还按别的线算）。
-	if members, smartSwitch, ok := systemDefaultRoutingMembersFromContext(ctx, requestedModel); ok {
+		if members, smartSwitch, ok := systemDefaultRoutingMembersFromContext(ctx, requestedModel); ok {
 		var lastErr error
 		for i := range members {
 			member := members[i]

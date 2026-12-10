@@ -231,3 +231,43 @@ func TestSystemDefaultRoutingMembersFromContext(t *testing.T) {
 		require.False(t, ok)
 	})
 }
+
+// 候选成员里**没有**账号所在的分组时，计费必须按「账号自己挂的分组」收。
+//
+// 这条对应线上真实数据：route.Members（按策略算出来的候选）里没有 7 号 0.5 折，
+// 而服务这条请求的账号 46 只属于 7 号（+全部分组 44）—— 只信候选就永远按 0.03 记。
+func TestSystemDefaultBilling_FallsBackToAccountOwnedGroup(t *testing.T) {
+	const model = "gpt-6.2-sol"
+
+	umbrella := Group{ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true,
+		RateMultiplier: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	cheap := Group{ID: 10, Name: "codex-官方0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.01,
+		ModelRateMultipliers: map[string]float64{model: 0.03},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}}}
+	owned := Group{ID: 7, Name: "codex-官方0.5折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.05,
+		ModelRateMultipliers: map[string]float64{model: 0.05},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}}}
+
+	// 候选里只有 0.1 折那条线 —— 这正是线上看到的形状。
+	resolve := func(context.Context, *Group, SystemDefaultRoutingOptions, string) (*SystemDefaultMemberRoute, error) {
+		return &SystemDefaultMemberRoute{Members: []Group{cheap}, Strategy: GroupStrategyLowestRate, SmartSwitch: true}, nil
+	}
+	loadGroup := func(_ context.Context, id int64) *Group {
+		if id == owned.ID {
+			return &owned
+		}
+		return nil
+	}
+
+	account := &Account{ID: 46, Platform: PlatformOpenAI, GroupIDs: []int64{7, 44}}
+	// ctx 里带着「全部分组的全量成员」（线上是 12 条，含 7 号）—— 这一支就靠它。
+	ctx := context.WithValue(context.Background(), ctxkey.SystemDefaultRouting,
+		SystemDefaultRoutingOptions{SmartSwitch: true, Strategy: GroupStrategyLowestRate, Members: []Group{cheap, owned}})
+
+	member := systemDefaultMemberForBilling(ctx, &umbrella, model, account, resolve, loadGroup)
+	require.NotNil(t, member)
+	require.Equal(t, owned.ID, member.ID, "候选里没有账号所在的线时，按账号自己挂的分组收")
+	require.Equal(t, 0.05, member.EffectiveRateMultiplier(model))
+}
