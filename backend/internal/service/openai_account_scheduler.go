@@ -2126,6 +2126,37 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 	if len(platformOverride) > 0 {
 		platform = platformOverride[0]
 	}
+	// 「全部分组」的密钥：按成员分组排队（默认低倍率优先），逐个试 —— 2026-12-10 主人：
+	// 「低倍率优先这个也改」。
+	//
+	// 为什么必须在这一层：/v1/responses 的选号走的就是这个函数（handler 里的
+	// SelectAccountWithSchedulerForCapability）。它拿 group_id=44 直接在「全部分组」的
+	// 账号池里挑人，而 44 自己挂着 12 个账号、分属 0.1/0.3/0.5 折不同的线 ——
+	// 于是便宜的线闲着、贵的线在跑，用户按贵的那条付钱。
+	if members, smartSwitch, ok := systemDefaultRoutingMembersFromContext(ctx, requestedModel); ok {
+		for i := range members {
+			member := members[i]
+			memberID := member.ID
+			selection, decision, err := s.selectAccountWithScheduler(
+				ctx, &memberID, previousResponseID, sessionHash, requestedModel, excludedIDs,
+				requiredTransport, requiredCapability, "", requireCompact,
+				NormalizeOpenAICompatiblePlatform(member.Platform), previousResponseCanMove, useUpstreamTokenCost,
+			)
+			if err == nil && selection != nil && selection.Account != nil {
+				// 记下实际服务的成员分组，计费优先读它（见 system_default_served_member.go）。
+				MarkSystemDefaultServedMember(ctx, &member)
+				return selection, decision, nil
+			}
+			if !smartSwitch {
+				break
+			}
+		}
+		// ⚠️ 成员都不行时**必须落回下面那条（全部分组自己的账号池）**，不能直接把错误抛出去。
+		// 线上教训（2026-12-10 19:43）：0.1 折那条线的渠道定价里没有 gpt-6.2-sol，
+		// 于是每个成员都被「channel pricing restriction」拒掉，请求直接 503 ——
+		// 比改动之前（从全部分组的账号池里挑人，能正常服务）还差。
+		// 正确语义：成员分组只是「更便宜的优先选项」，一个都用不上就退回原来的池子。
+	}
 	return s.selectAccountWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }
 
