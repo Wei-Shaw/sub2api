@@ -148,6 +148,15 @@ type channelMonitorModelProbeRequest struct {
 	Provider string `json:"provider" binding:"omitempty,max=50"`
 	Endpoint string `json:"endpoint" binding:"omitempty,max=500"`
 	APIKey   string `json:"api_key" binding:"omitempty,max=2000"`
+	// FollowChannel 这个模型是否**跟随渠道**（2026-12-10 补）。
+	//
+	// ⚠️ 以前这个字段只存在前端，后端根本没有接 —— 前端切回「跟随渠道」时发的是
+	// `{model, follow_channel:true, api_key:""}`，后端把三个空字段照收，于是**插了一行
+	// 「空配置但带着加密空串 key」的垃圾行**。前端下次打开弹窗时拿不到 follow_channel
+	// （响应里没有这个字段），只能按「这一行有记录 = 专属探针」判断，于是永远显示「不跟随」，
+	// 表现出来就是「切回跟随每次都失败」。
+	// 现在：follow_channel=true 的条目在保存时**直接丢弃**（不落行）—— 跟随就是没有专属配置。
+	FollowChannel bool `json:"follow_channel"`
 }
 
 // channelMonitorModelProbeResponse 每模型专属探针的响应体。
@@ -417,6 +426,12 @@ func modelProbesToResponse(probes []service.ModelProbe) []channelMonitorModelPro
 func modelProbesFromRequest(reqs []channelMonitorModelProbeRequest) []service.ModelProbe {
 	out := make([]service.ModelProbe, 0, len(reqs))
 	for _, r := range reqs {
+		// follow_channel=true = 跟随渠道 = **这一模型不该有专属行**。
+		// 直接跳过：漏下这一行的话，前端下次会把它当成「专属探针」，
+		// 用户切回跟随就永远「切不回去」（线上 2026-12-10 21:2x 的反馈）。
+		if r.FollowChannel {
+			continue
+		}
 		out = append(out, service.ModelProbe{
 			Model:    r.Model,
 			Provider: r.Provider,

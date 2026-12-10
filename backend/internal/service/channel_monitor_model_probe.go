@@ -203,7 +203,20 @@ func (s *ChannelMonitorService) attachModelProbes(ctx context.Context, monitors 
 			probes = []ModelProbe{}
 		}
 		s.decryptModelProbesInPlace(probes)
-		m.ModelProbes = probes
+		// 历史垃圾行清理（2026-12-10 之前的老数据）：三个字段全空 = 语义上就是「跟随渠道」，
+		// 这种行是以前切回「跟随渠道」时误插的（那时候后端没接 follow_channel）。
+		// 读的时候直接不认它 —— 不删库、不改数据，只是别让它冒充「专属探针」。
+		kept := make([]ModelProbe, 0, len(probes))
+		for _, p := range probes {
+			if strings.TrimSpace(p.Provider) == "" &&
+				strings.TrimSpace(p.Endpoint) == "" &&
+				strings.TrimSpace(p.APIKey) == "" &&
+				!p.APIKeyDecryptFailed {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		m.ModelProbes = kept
 	}
 }
 
