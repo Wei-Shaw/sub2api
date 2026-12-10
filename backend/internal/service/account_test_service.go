@@ -2409,6 +2409,10 @@ func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, accoun
 	}
 
 	persistOpenAI429PlanType(ctx, s.accountRepo, account, body)
+	// 文字额度或生图额度用完的 429 只记在对应范围上，不给整个账号限流。
+	if s.reconcileScopedOpenAI429(ctx, account, headers, body) {
+		return
+	}
 
 	var resetAt *time.Time
 	if calculated := calculateOpenAI429ResetTime(headers); calculated != nil {

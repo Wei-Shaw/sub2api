@@ -618,6 +618,10 @@ func shouldAutoPauseOpenAIAccountByQuota(ctx context.Context, account *Account) 
 	if account == nil || !account.IsOpenAI() {
 		return false, openAIQuotaAutoPauseDecision{}
 	}
+	// codex/images 只消耗生图额度，不受 5h/7d 文字额度的自动暂停影响。
+	if skipsOpenAICodexTextQuota(ctx, account) {
+		return false, openAIQuotaAutoPauseDecision{}
+	}
 	// 自动用卡有独立阈值：达到消费阈值时必须先退出调度；仅达到普通暂停阈值时，
 	// 只有新鲜状态明确存在可用卡才继续放行到消费阈值。
 	if config := ResolveOpenAIAutoResetCreditConfig(account); config.Enabled {
