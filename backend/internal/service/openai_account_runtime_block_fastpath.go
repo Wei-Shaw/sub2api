@@ -145,6 +145,16 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return false
 	}
 
+	// chatgpt.com/backend-api/codex/images/* 只消耗账号的生图额度。它的 429
+	//（「The usage limit has been reached」）不带图片模型名，响应头描述的是生图窗口；
+	// 走下面的通用路径会把整个账号限流，连仍然可用的文字模型也停掉。这里只记在生图范围上。
+	if statusCode == http.StatusTooManyRequests && account != nil && account.Platform == PlatformOpenAI && isOpenAIImagesCodexDirectRequest(ctx) {
+		if s != nil && s.rateLimitService != nil {
+			_ = s.rateLimitService.HandleOpenAIImageQuota429(stateCtx, account, statusCode, headers, responseBody)
+		}
+		return false
+	}
+
 	// Self-built images requests always carry a matching image_generation tool, so a
 	// "tool choice not found in 'tools'" 400 means upstream revoked this account's
 	// image capability. Gated on the self-built marker: passthrough clients control
