@@ -317,6 +317,23 @@ func (r *channelMonitorRepository) List(ctx context.Context, params service.Chan
 	for _, row := range rows {
 		out = append(out, entToServiceMonitor(row))
 	}
+	// 广场健康度白名单（2026-12-10）这一列不在 ent 里，批量补一次（一页 20 条也只有一次往返）。
+	//
+	// ⚠️ 2026-12-10 21:0x 线上问题：这段一度被写进了下面那个 ListEnabled（调度器用的），
+	// 而管理端列表走的是本函数 —— 于是「打开某个模型的广场健康度」保存成功、PATCH 回包也对，
+	// 但刷新后列表里没有这个字段，开关就显示成关着的。**加列之后一定要挂在这里。**
+	if len(out) > 0 {
+		ids := make([]int64, 0, len(out))
+		for _, item := range out {
+			ids = append(ids, item.ID)
+		}
+		byID := r.loadPlazaHealthModels(ctx, ids)
+		for _, item := range out {
+			if models, ok := byID[item.ID]; ok && models != nil {
+				item.PlazaHealthModels = models
+			}
+		}
+	}
 	return out, int64(total), nil
 }
 
@@ -332,19 +349,6 @@ func (r *channelMonitorRepository) ListEnabled(ctx context.Context) ([]*service.
 	out := make([]*service.ChannelMonitor, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, entToServiceMonitor(row))
-	}
-	// 广场健康度白名单这一列不在 ent 里，批量补一次（列表页 20 条也只有一次往返）。
-	if len(out) > 0 {
-		ids := make([]int64, 0, len(out))
-		for _, item := range out {
-			ids = append(ids, item.ID)
-		}
-		byID := r.loadPlazaHealthModels(ctx, ids)
-		for _, item := range out {
-			if models, ok := byID[item.ID]; ok && models != nil {
-				item.PlazaHealthModels = models
-			}
-		}
 	}
 	return out, nil
 }
