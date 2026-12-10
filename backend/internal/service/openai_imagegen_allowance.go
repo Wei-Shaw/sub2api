@@ -126,16 +126,18 @@ func (s *RateLimitService) HandleOpenAIImageQuota429(ctx context.Context, accoun
 }
 
 // RecoverAccountAfterSuccessfulModelTest 是按测试模型区分的 RecoverAccountAfterSuccessfulTest。
-// 非图片模型测试通过时保留账号的生图限流：文字可用不代表生图额度已经恢复。
+// 文字额度和生图额度互相独立：文字模型测试通过时保留生图限流，图片模型测试通过时保留
+// Codex 文字限流——一份可用不代表另一份已经恢复。
 func (s *RateLimitService) RecoverAccountAfterSuccessfulModelTest(ctx context.Context, accountID int64, testedModel string) (*SuccessfulTestRecoveryResult, error) {
-	if isOpenAIImageGenerationModel(testedModel) {
-		return s.RecoverAccountAfterSuccessfulTest(ctx, accountID)
-	}
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
-	keep := activeModelScopesToKeep(account, []string{openAIImageGenerationRateLimitKey})
+	other := openAIImageGenerationRateLimitKey
+	if isOpenAIImageGenerationModel(testedModel) {
+		other = openAICodexTextRateLimitKey
+	}
+	keep := activeModelScopesToKeep(account, []string{other})
 	if len(keep) == 0 {
 		return s.RecoverAccountAfterSuccessfulTest(ctx, accountID)
 	}

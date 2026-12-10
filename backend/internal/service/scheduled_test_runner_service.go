@@ -147,7 +147,7 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 }
 
 // tryRecoverAccount attempts to recover an account from recoverable runtime state.
-// 文字模型测试通过时保留账号的生图限流。
+// 文字模型测试通过时保留生图限流，图片模型测试通过时保留文字限流。
 func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, accountID int64, modelID string, planID int64) {
 	if s.rateLimitSvc == nil {
 		return

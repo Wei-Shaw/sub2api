@@ -189,6 +189,11 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		s.rateLimitService.HandleOpenAICodexSparkRateLimit(stateCtx, account, canonicalModel[0], statusCode, headers, responseBody) {
 		return false
 	}
+	// Codex 文字额度（5h/7d）用完的 429 只停文字请求；codex/images 用的是另一份额度，照常可用。
+	if statusCode == http.StatusTooManyRequests && s.rateLimitService != nil &&
+		s.rateLimitService.HandleOpenAICodexTextQuota429(stateCtx, account, headers, responseBody) {
+		return false
+	}
 	if statusCode == http.StatusTooManyRequests {
 		s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody)
 	}
