@@ -99,3 +99,20 @@ UI 可以发送以下消息。消息按语义分层，鉴权与副作用一致�
 - `v1/manifest.schema.json`：`manifest.json` 的 JSON Schema。
 
 插件通过进程协议协作，不使用 Go 动态链接，也不要求插件与 Sub2API 使用相同编译器或共享内存 ABI。
+# Plugin API
+
+Sub2API plugins can expose one of two host bridges:
+
+- `openai.oauth.outbound_transport.v1` (the legacy OAuth transport bridge);
+- `web.application.v1` (the WebPlugin bridge for same-origin pages and APIs).
+
+Web plugins declare `type: "web"` and one or more `/plugins/<key>` routes in
+their manifest. The host starts the signed runtime and forwards requests over
+gRPC; plugins do not bind a public HTTP port. `NewWebRequestPayload` and
+`ParseWebResponsePayload` provide the bounded JSON envelope used by the bridge.
+
+Web manifests may request least-privilege host capabilities through
+`permissions`: current-user auth, plugin-scoped storage, object storage, the
+OpenAI gateway, and proxy resolution. The host only forwards the granted list;
+plugins never receive database connections, MinIO credentials, JWT signing
+keys, or upstream API keys directly.

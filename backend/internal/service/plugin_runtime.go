@@ -23,7 +23,83 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+// webPluginRuntime is the host-side process handle for a WebPlugin. It is
+// separate from pluginRuntime so OAuth transport routing cannot dispatch web
+// requests to the wrong capability.
+type webPluginRuntime struct {
+	installation *PluginInstallation
+	client       *hcplugin.Client
+	api          pluginv1.WebPluginClient
+}
+
+func startWebPluginRuntime(ctx context.Context, installation *PluginInstallation, startTimeout time.Duration, socketDir string) (*webPluginRuntime, error) {
+	if installation == nil {
+		return nil, errors.New("插件安装记录为空")
+	}
+	checksum, err := hex.DecodeString(installation.BinarySHA256)
+	if err != nil || len(checksum) != sha256.Size {
+		return nil, errors.New("插件二进制哈希无效")
+	}
+	client := hcplugin.NewClient(&hcplugin.ClientConfig{
+		HandshakeConfig: pluginv1.HandshakeConfig, Plugins: pluginv1.ClientPluginMap(), Cmd: exec.CommandContext(context.WithoutCancel(ctx), installation.BinaryPath, "--plugin-id", installation.PluginKey, "--plugin-version", installation.Version),
+		AllowedProtocols: []hcplugin.Protocol{hcplugin.ProtocolGRPC}, StartTimeout: startTimeout,
+		SecureConfig: &hcplugin.SecureConfig{Checksum: checksum, Hash: sha256.New()}, Logger: hclog.NewNullLogger(), SyncStdout: io.Discard, SyncStderr: io.Discard,
+		UnixSocketConfig: &hcplugin.UnixSocketConfig{TempDir: socketDir}, SkipHostEnv: true,
+	})
+	rpcClient, err := client.Client()
+	if err != nil {
+		client.Kill()
+		return nil, fmt.Errorf("启动 Web 插件进程: %w", err)
+	}
+	dispensed, err := rpcClient.Dispense(pluginv1.WebPluginName)
+	if err != nil {
+		client.Kill()
+		return nil, fmt.Errorf("获取 Web 插件能力: %w", err)
+	}
+	api, ok := dispensed.(pluginv1.WebPluginClient)
+	if !ok {
+		client.Kill()
+		return nil, errors.New("插件未实现 WebPlugin gRPC 客户端")
+	}
+	runtime := &webPluginRuntime{installation: installation, client: client, api: api}
+	infoCtx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	if _, err = api.GetInfo(infoCtx, &emptypb.Empty{}); err != nil {
+		runtime.kill()
+		return nil, fmt.Errorf("读取 Web 插件信息: %w", err)
+	}
+	health, err := api.Health(infoCtx, &emptypb.Empty{})
+	if err != nil {
+		runtime.kill()
+		return nil, fmt.Errorf("Web 插件健康检查失败: %w", err)
+	}
+	if health == nil {
+		runtime.kill()
+		return nil, errors.New("Web 插件健康检查返回为空")
+	}
+	return runtime, nil
+}
+
+func (r *webPluginRuntime) handle(ctx context.Context, request *pluginv1.WebRequest) (*pluginv1.WebResponse, error) {
+	payload, err := pluginv1.NewWebRequestPayload(request)
+	if err != nil {
+		return nil, err
+	}
+	response, err := r.api.Handle(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	return pluginv1.ParseWebResponsePayload(response)
+}
+
+func (r *webPluginRuntime) kill() {
+	if r != nil && r.client != nil {
+		r.client.Kill()
+	}
+}
 
 type pluginRuntime struct {
 	installation *PluginInstallation
