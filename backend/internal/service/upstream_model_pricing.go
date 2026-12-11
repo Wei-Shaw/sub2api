@@ -478,22 +478,28 @@ func selectedUpstreamPricingModels(account *Account) []string {
 }
 
 func parseUpstreamModelPricing(raw json.RawMessage) map[string]any {
-	var catalog UpstreamModelPricingCatalog
+	var catalog struct {
+		Version  int                        `json:"version"`
+		Currency string                     `json:"currency"`
+		Models   map[string]json.RawMessage `json:"models"`
+	}
 	if len(raw) > maxUpstreamPricingBytes || json.Unmarshal(raw, &catalog) != nil || catalog.Version != 1 ||
 		catalog.Currency != "USD" || len(catalog.Models) > MaxUpstreamPricingModels {
 		return nil
 	}
-	for model, price := range catalog.Models {
-		if !ValidUpstreamPricingModel(model) || !price.valid() {
-			delete(catalog.Models, model)
+	models := make(map[string]UpstreamModelPrice, len(catalog.Models))
+	for model, rawPrice := range catalog.Models {
+		var price UpstreamModelPrice
+		if ValidUpstreamPricingModel(model) && json.Unmarshal(rawPrice, &price) == nil && price.valid() {
+			models[model] = price
 		}
 	}
 	// Re-encode the typed representation to strip any unknown fields supplied by
 	// the upstream. Stored values also need the same JSON shape before a reload.
-	if len(catalog.Models) == 0 {
+	if len(models) == 0 {
 		return nil
 	}
-	encoded, err := json.Marshal(catalog.Models)
+	encoded, err := json.Marshal(models)
 	if err != nil {
 		return nil
 	}
@@ -691,8 +697,7 @@ func (s *OpenAIGatewayService) resolveKeyModelPrice(ctx context.Context, group *
 		if account.IsShadow() || account.IsOpenAIPassthroughEnabled() && account.IsOpenAIOAuthLike() {
 			return quote, false
 		}
-		billingModel, upstreamModel := resolveOpenAIForwardMappedModels(account, forwardModel, false)
-		billingModel = keyQuoteBillingModel(model, billingModel, mapping)
+		billingModel, upstreamModel := s.modelNamesForPricingQuote(ctx, group, account, model, forwardModel, mapping, false)
 		accountQuote, ok := s.modelPriceForAccount(ctx, group, account, billingModel, upstreamModel, at)
 		if !ok || (found && !reflect.DeepEqual(quote, accountQuote)) {
 			return quote, false
@@ -743,7 +748,7 @@ func (s *GatewayService) sharedPricingModels(ctx context.Context, group *Group, 
 	}
 	key := &APIKey{GroupID: &group.ID, Group: group}
 	result := &ForwardResult{Model: forwardModel, UpstreamModel: sent}
-	return s.recordUsageBillingModel(ctx, key, result, mapping.ToUsageFields(model, sent)), sent
+	return s.recordUsageBillingModel(ctx, key, account, result, mapping.ToUsageFields(model, sent)), sent
 }
 
 func (s *GatewayService) modelPriceForModel(ctx context.Context, group *Group, model string, at time.Time) (UpstreamModelPrice, bool) {
@@ -757,27 +762,25 @@ func (s *GatewayService) modelPriceForModel(ctx context.Context, group *Group, m
 	}, false)
 }
 
-func keyQuoteBillingModel(requested, mapped string, channel ChannelMappingResult) string {
-	switch channel.BillingModelSource {
-	case BillingModelSourceRequested:
-		if requested != "" {
-			return requested
-		}
-	case BillingModelSourceChannelMapped:
-		if channel.Mapped && channel.MappedModel != "" && channel.MappedModel != requested {
-			return channel.MappedModel
-		}
-	}
-	return mapped
+func (s *OpenAIGatewayService) modelNamesForPricingQuote(ctx context.Context, group *Group, account *Account, publicModel, forwardModel string, mapping ChannelMappingResult, requireCompact bool) (billing, sent string) {
+	mapped, sent := resolveOpenAIForwardMappedModels(account, forwardModel, requireCompact)
+	key := &APIKey{GroupID: &group.ID, Group: group}
+	result := &OpenAIForwardResult{Model: forwardModel, BillingModel: mapped, UpstreamModel: sent}
+	models := s.usageBillingModels(ctx, account, key, result, mapping.ToUsageFields(publicModel, sent))
+	return firstUsageBillingModel(models), sent
 }
 
 func (s *OpenAIGatewayService) modelPriceForAccount(ctx context.Context, group *Group, account *Account, model, upstreamModel string, at time.Time) (UpstreamModelPrice, bool) {
+	if s.resolver == nil || model == "" {
+		return UpstreamModelPrice{}, false
+	}
 	resolved := s.resolver.Resolve(ctx, PricingInput{Model: model, GroupID: &group.ID, Group: group})
+	freeFast := groupBillsOpenAIFastAtStandard(&APIKey{Group: group}, account, OpenAIFastTierPriority)
 	quote, ok := s.billingService.buildUpstreamModelPrice(CostInput{
 		Ctx: ctx, Model: model, Resolver: s.resolver, Resolved: resolved, PricingAt: at,
 		LongContextBillingEnabled:      openAILongContextBillingGate(account),
 		DisableModelLongContextPricing: openAISubscriptionLongContextExempt(account, &OpenAIForwardResult{UpstreamModel: upstreamModel}),
-	}, group.FreeOpenAIFast)
+	}, freeFast)
 	quote.ForcedTier = openAIGroupForcedServiceTier(ctx, account, upstreamModel)
 	return quote, ok && quote.valid()
 }

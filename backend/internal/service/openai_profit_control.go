@@ -347,7 +347,13 @@ func (s *OpenAIGatewayService) ProfitControlVetoLatest(ctx context.Context, sele
 	if s == nil {
 		return selected, false, ""
 	}
-	return profitControlVetoLatest(ctx, selected, s.schedulerSnapshot)
+	return profitControlVetoLatest(ctx, selected, s.schedulerSnapshot, false)
+}
+
+// ProfitControlVetoLatestForTurn also refreshes synchronized purchase prices when
+// the WebSocket turn has no profit gate and the connection still owns the account.
+func (s *OpenAIGatewayService) ProfitControlVetoLatestForTurn(ctx context.Context, selected *Account) (*Account, bool, string) {
+	return profitControlVetoLatest(ctx, selected, s.schedulerSnapshot, upstreamModelPricingSyncEnabled(selected))
 }
 
 // bindOpenAIStickySessionDuringSelection preserves the official eager binding

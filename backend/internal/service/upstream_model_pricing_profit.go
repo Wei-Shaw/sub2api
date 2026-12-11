@@ -34,6 +34,20 @@ func WithGatewayUpstreamPricingRoute(ctx context.Context, publicModel, forwardMo
 	})
 }
 
+// A Claude Code fallback changes the forwarded model while settling under the
+// original API key and its billing mapping.
+func (s *GatewayService) withGatewayFallbackPricingRoute(ctx context.Context, groupID int64, model string) context.Context {
+	route, ok := ctx.Value(upstreamPricingRouteKey{}).(upstreamPricingRoute)
+	if !ok || route.antigravityGeminiBridge || model == "" {
+		return ctx
+	}
+	route.forwardModel = model
+	if mapping := s.ResolveChannelMapping(ctx, groupID, model); mapping.Mapped {
+		route.forwardModel = mapping.MappedModel
+	}
+	return context.WithValue(ctx, upstreamPricingRouteKey{}, route)
+}
+
 type upstreamPricingAdmission struct {
 	openAI            *OpenAIGatewayService
 	gateway           *GatewayService
@@ -122,8 +136,7 @@ func (gate *openAIProfitControlGate) upstreamModelPriceVetoReason(ctx context.Co
 
 func (a *upstreamPricingAdmission) modelsForAccount(ctx context.Context, account *Account) (billing, sent string) {
 	if a.openAI != nil {
-		mapped, sent := resolveOpenAIForwardMappedModels(account, a.forwardModel, a.requireCompact)
-		return keyQuoteBillingModel(a.route.publicModel, mapped, a.route.mapping), sent
+		return a.openAI.modelNamesForPricingQuote(ctx, a.group, account, a.route.publicModel, a.forwardModel, a.route.mapping, a.requireCompact)
 	}
 	if a.route.antigravityGeminiBridge && account.Platform == PlatformAntigravity {
 		return "", ""

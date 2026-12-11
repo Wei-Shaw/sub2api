@@ -198,10 +198,56 @@ func TestUpstreamModelPriceMatchesContextTieredRequestBilling(t *testing.T) {
 	}
 }
 
+func TestUpstreamModelPricingLongContextThreshold(t *testing.T) {
+	const model, cutoff = "context-ladder", 100
+	at := time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC)
+	billing := NewBillingService(&config.Config{}, nil)
+	resolved := &ResolvedPricing{
+		Mode: BillingModeToken, longContextPricingEnabled: true,
+		BasePricing: &ModelPricing{
+			InputPricePerToken: 3e-6, OutputPricePerToken: 15e-6,
+			CacheReadPricePerToken: 0.3e-6, CacheCreationPricePerToken: 3.75e-6,
+			LongContextInputThreshold: cutoff, LongContextInputMultiplier: 2, LongContextOutputMultiplier: 1.5,
+		},
+	}
+	input := CostInput{Model: model, Resolver: NewModelPricingResolver(nil, billing), Resolved: resolved, RateMultiplier: 1, PricingAt: at}
+	quote, ok := billing.buildUpstreamModelPrice(input, false)
+	require.True(t, ok)
+	for _, total := range []int{cutoff - 1, cutoff, cutoff + 1} {
+		input.Tokens = UsageTokens{InputTokens: total - 30, CacheReadTokens: 20, CacheCreationTokens: 10, OutputTokens: 10}
+		native, err := billing.CalculateCostUnified(input)
+		require.NoError(t, err)
+		got, valid := quote.baseCost(input.Tokens, "", "", at)
+		require.True(t, valid)
+		require.Equal(t, total > cutoff, native.LongContextBillingApplied)
+		require.InDelta(t, native.TotalCost, got, 1e-12, "context tokens %d", total)
+	}
+	resolved.longContextPricingEnabled = false
+	flat, ok := billing.buildUpstreamModelPrice(input, false)
+	require.True(t, ok)
+	require.False(t, upstreamTariffFits(quote, flat, 1, 1, at, false))
+}
+
+func TestUpstreamModelPricingHostedAccountUsesSettlementModel(t *testing.T) {
+	const alias, model = "claude-sonnet-4", "deepseek-flash"
+	group := &Group{ID: 23, Platform: PlatformDeepseek, RateMultiplier: 1}
+	account := &Account{
+		Platform: group.Platform, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{alias: model}},
+	}
+	billing := NewBillingService(&config.Config{}, nil)
+	svc := &OpenAIGatewayService{resolver: NewModelPricingResolver(nil, billing), billingService: billing}
+	mapping := ChannelMappingResult{BillingModelSource: BillingModelSourceRequested}
+	billingModel, sentModel := svc.modelNamesForPricingQuote(context.Background(), group, account, alias, alias, mapping, false)
+	require.Equal(t, model, sentModel)
+	require.Equal(t, model, billingModel)
+}
+
 func TestParseUpstreamModelPricingDiscardsInvalidPrices(t *testing.T) {
 	raw := json.RawMessage(`{
 		"version": 1, "currency": "USD", "models": {
 			"good": {"mode":"per_request", "bands":[{"through_context":10,"request_price":0.2},{"through_context":null,"request_price":0.5}]},
+			"wrong-price-type": {"mode":"per_request", "bands":[{"through_context":null,"request_price":"invalid"}]},
 			"null-price": {"mode":"per_request", "bands":[{"through_context":null,"request_price":null}]},
 			"missing-tail": {"mode":"per_request", "bands":[{"through_context":10,"request_price":0.2}]},
 			"wildcard-*": {"mode":"per_request", "bands":[{"through_context":null,"request_price":0.2}]}

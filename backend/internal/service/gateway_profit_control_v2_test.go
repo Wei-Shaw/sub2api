@@ -335,7 +335,7 @@ func TestGatewayProfitControlTerminalRefreshUsesReplacementObject(t *testing.T) 
 		threshold: 0.5,
 	})
 
-	latest, vetoed, reason := profitControlVetoLatest(ctx, &selected, snapshot)
+	latest, vetoed, reason := profitControlVetoLatest(ctx, &selected, snapshot, false)
 	require.Same(t, &replacement, latest)
 	require.True(t, vetoed)
 	require.Equal(t, openAIProfitFilterReasonThreshold, reason)
@@ -361,7 +361,7 @@ func TestGatewayProfitControlTerminalRefreshFallsBackFromCacheToDatabase(t *test
 		threshold: 0.5,
 	})
 
-	latest, vetoed, reason := profitControlVetoLatest(ctx, &selected, snapshot)
+	latest, vetoed, reason := profitControlVetoLatest(ctx, &selected, snapshot, false)
 	require.Same(t, &replacement, latest)
 	require.True(t, vetoed, "缓存读取失败时必须继续从数据库重读，不能直接使用选号旧对象")
 	require.Equal(t, openAIProfitFilterReasonThreshold, reason)
@@ -382,7 +382,7 @@ func TestGatewayProfitControlTerminalRefreshFailureFallsBackToSelectedObject(t *
 		threshold: 0.5,
 	})
 
-	latest, vetoed, reason := profitControlVetoLatest(ctx, &selected, snapshot)
+	latest, vetoed, reason := profitControlVetoLatest(ctx, &selected, snapshot, false)
 	require.Same(t, &selected, latest)
 	require.False(t, vetoed)
 	require.Empty(t, reason)
@@ -396,7 +396,7 @@ func TestGatewayProfitControlSelectionCarriesGateToHandlerContext(t *testing.T) 
 	expensive := gatewayProfitTestAccount(161, PlatformAnthropic, 0.9, group.ID)
 
 	gateCtx := svc.withGatewayProfitControlGate(gatewayProfitTestContext(group), &group.ID)
-	selection, err := svc.newSelectionResult(gateCtx, &expensive, true, nil, nil)
+	selection, err := svc.newSelectionResult(gateCtx, nil, &expensive, true, nil, nil)
 	require.NoError(t, err)
 	require.True(t, selection.ProfitGateActive(), "选号结果必须携带调度栈内生效的门")
 
@@ -411,7 +411,7 @@ func TestGatewayProfitControlSelectionCarriesGateToHandlerContext(t *testing.T) 
 	require.NotNil(t, latest)
 
 	// 无门选号不携带门，重放为无操作。
-	plain, err := svc.newSelectionResult(context.Background(), &expensive, true, nil, nil)
+	plain, err := svc.newSelectionResult(context.Background(), nil, &expensive, true, nil, nil)
 	require.NoError(t, err)
 	require.False(t, plain.ProfitGateActive())
 	require.Equal(t, context.Background(), ContextWithSelectionProfitGate(context.Background(), plain))
@@ -551,4 +551,44 @@ func TestUpstreamModelPricingSharedGatewayChecksMarginAndRecordsUpstreamUsage(t 
 	require.NotNil(t, usageBilling.lastCmd)
 	require.InDelta(t, (1000*3e-6+500*15e-6)*0.4, usageBilling.lastCmd.AccountQuotaCost, 1e-12)
 	require.InDelta(t, 1000*0.2e-6+500*15e-6, usageBilling.lastCmd.BalanceCost, 1e-12)
+}
+
+func TestUpstreamModelPricingFallbackUsesTargetMappingAndOriginalBillingModel(t *testing.T) {
+	const requested, original, fallback = "claude-sonnet-4", "original-route", "fallback-route"
+	billing := gatewayProfitTestGroup(710, PlatformAnthropic)
+	target := gatewayProfitTestGroup(711, PlatformAnthropic)
+	resolver := newOpenAITokenImageChannelPricingResolverForTest(t, target.ID, fallback)
+	cache, ok := resolver.channelService.cache.Load().(*channelCache)
+	require.True(t, ok)
+	cache.groupPlatform[target.ID] = PlatformAnthropic
+	cache.mappingByGroupModel[channelModelKey{groupID: target.ID, platform: PlatformAnthropic, model: requested}] = fallback
+	svc := &GatewayService{channelService: resolver.channelService, resolver: resolver, billingService: resolver.billingService}
+	ctx := gatewayProfitTestContext(billing)
+	ctx = WithGatewayUpstreamPricingRoute(ctx, requested, original, ChannelMappingResult{BillingModelSource: BillingModelSourceRequested}, false)
+	ctx = svc.withGroupContext(ctx, target)
+	ctx = svc.withGatewayFallbackPricingRoute(ctx, target.ID, requested)
+	ctx = svc.withGatewayUpstreamPricingModel(svc.withGatewayProfitControlGate(ctx, &target.ID))
+	gate, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	require.True(t, ok)
+	require.NotNil(t, gate.modelPricing)
+	account := gatewayProfitTestAccount(712, PlatformAnthropic, 1, target.ID)
+	billingModel, upstreamModel := gate.modelPricing.modelsForAccount(ctx, &account)
+	require.Equal(t, billing.ID, gate.billingGroup.ID)
+	require.Equal(t, requested, billingModel)
+	require.Equal(t, fallback, upstreamModel)
+}
+
+func TestUpstreamModelPricingWebSocketTurnRefreshesWithoutProfitControl(t *testing.T) {
+	selected := gatewayProfitTestAccount(715, PlatformOpenAI, 0.3, 1)
+	selected.Credentials = map[string]any{"pool_mode": true}
+	selected.Extra = map[string]any{UpstreamModelPricingSyncExtraKey: true}
+	replacement := selected
+	replacement.UpdatedAt = selected.UpdatedAt.Add(time.Second)
+	snapshot := NewSchedulerSnapshotService(&gatewayProfitSnapshotCache{account: &replacement}, nil, gatewayProfitAccountRepo{}, nil, nil)
+	gateway := &OpenAIGatewayService{schedulerSnapshot: snapshot}
+
+	latest, vetoed, reason := gateway.ProfitControlVetoLatestForTurn(context.Background(), &selected)
+	require.Same(t, &replacement, latest)
+	require.False(t, vetoed)
+	require.Empty(t, reason)
 }

@@ -19,13 +19,16 @@ import (
 
 func TestLockAndMergeAccountProbeExtraUsesCurrentDatabaseSnapshot(t *testing.T) {
 	tests := []struct {
-		name              string
-		identityUnchanged bool
-		databaseEnabled   any
-		databaseSnapshot  any
-		inputExtra        map[string]any
-		wantSnapshot      any
-		wantEnabled       any
+		name                     string
+		identityUnchanged        bool
+		databaseEnabled          any
+		databaseModelPricingSync bool
+		databaseSnapshot         any
+		inputExtra               map[string]any
+		requestedModelPricing    *bool
+		wantSnapshot             any
+		wantEnabled              any
+		wantModelPricingSync     bool
 	}{
 		{
 			name:              "ordinary edit preserves current enable flag and snapshot created after account load",
@@ -69,6 +72,33 @@ func TestLockAndMergeAccountProbeExtraUsesCurrentDatabaseSnapshot(t *testing.T) 
 			},
 			wantEnabled: true,
 		},
+		{
+			name:              "ordinary edit cannot reenable model pricing from a stale account",
+			identityUnchanged: true,
+			databaseEnabled:   []byte(`true`),
+			databaseSnapshot:  []byte(`{"status":"ok"}`),
+			inputExtra:        map[string]any{service.UpstreamModelPricingSyncExtraKey: true},
+			wantSnapshot:      map[string]any{"status": "ok"},
+			wantEnabled:       true,
+		},
+		{
+			name:                     "explicit model pricing disable invalidates the snapshot",
+			identityUnchanged:        true,
+			databaseEnabled:          []byte(`true`),
+			databaseModelPricingSync: true,
+			databaseSnapshot:         []byte(`{"status":"ok"}`),
+			requestedModelPricing:    probeBoolPtr(false),
+			wantEnabled:              true,
+		},
+		{
+			name:                  "explicit model pricing enable waits for a new snapshot",
+			identityUnchanged:     true,
+			databaseEnabled:       []byte(`true`),
+			databaseSnapshot:      []byte(`{"status":"ok"}`),
+			requestedModelPricing: probeBoolPtr(true),
+			wantEnabled:           true,
+			wantModelPricingSync:  true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -80,18 +110,18 @@ func TestLockAndMergeAccountProbeExtraUsesCurrentDatabaseSnapshot(t *testing.T) 
 			t.Cleanup(func() { _ = client.Close() })
 
 			mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
-				WithArgs(int64(27), service.PlatformOpenAI, service.AccountTypeAPIKey, `{"api_key":"sk-test"}`, nil).
+				WithArgs(int64(27), service.PlatformOpenAI, service.AccountTypeAPIKey, `{"api_key":"sk-test","pool_mode":true}`, nil).
 				WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "model_pricing_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "opencode_group_unchanged", "opencode_auto", "opencode_snapshot", "grok_observed_models", "upstream_model_metadata", "group_sync_enabled"}).
-					AddRow(tt.identityUnchanged, false, true, tt.databaseEnabled, nil, false, tt.databaseSnapshot, nil, nil, nil, false, nil, nil, nil, nil, nil))
+					AddRow(tt.identityUnchanged, false, true, tt.databaseEnabled, nil, tt.databaseModelPricingSync, tt.databaseSnapshot, nil, nil, nil, false, nil, nil, nil, nil, nil))
 
 			account := &service.Account{
 				ID:          27,
 				Platform:    service.PlatformOpenAI,
 				Type:        service.AccountTypeAPIKey,
-				Credentials: map[string]any{"api_key": "sk-test"},
+				Credentials: map[string]any{"api_key": "sk-test", "pool_mode": true},
 				Extra:       tt.inputExtra,
 			}
-			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, service.AccountBillingSettingsUpdate{})
+			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, service.AccountBillingSettingsUpdate{ModelPricingSyncEnabled: tt.requestedModelPricing})
 			require.NoError(t, err)
 			if tt.wantSnapshot == nil {
 				require.NotContains(t, got, service.UpstreamBillingProbeExtraKey)
@@ -99,6 +129,7 @@ func TestLockAndMergeAccountProbeExtraUsesCurrentDatabaseSnapshot(t *testing.T) 
 				require.Equal(t, tt.wantSnapshot, got[service.UpstreamBillingProbeExtraKey])
 			}
 			require.Equal(t, tt.wantEnabled, got[service.UpstreamBillingProbeEnabledExtraKey])
+			require.Equal(t, tt.wantModelPricingSync, got[service.UpstreamModelPricingSyncExtraKey] == true)
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

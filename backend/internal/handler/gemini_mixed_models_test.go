@@ -87,11 +87,15 @@ func TestAppendUpstreamGeminiModelsPreservesMetadata(t *testing.T) {
 // Exercise the real handler's native-upstream branch, including scope fallback.
 type geminiMixedModelsUpstream struct {
 	service.HTTPUpstream
-	status int
-	body   string
+	status  int
+	body    string
+	lastReq *http.Request
+	calls   int
 }
 
-func (u *geminiMixedModelsUpstream) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+func (u *geminiMixedModelsUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	u.lastReq = req
+	u.calls++
 	return &http.Response{StatusCode: u.status, Header: http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"native-id"}}, Body: io.NopCloser(strings.NewReader(u.body))}, nil
 }
 func TestGeminiNativeModelsMergesNativeUpstream(t *testing.T) {
@@ -239,4 +243,123 @@ func TestGeminiNativeModelsUnmappedAccountKeepsUpstream(t *testing.T) {
 	rec := f.get("gemini-2.5-pro")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, 2, f.upstream.calls)
+}
+
+func TestGeminiV1BetaListModels_PaginationQueryForwarding(t *testing.T) {
+	newHandler := func(upstream *geminiMixedModelsUpstream, allowlist service.GroupModelAllowlist, includeMixedAG bool) (*GatewayHandler, *service.APIKey) {
+		id := int64(48)
+		accounts := []service.Account{
+			{ID: 1, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "upstream-key"}},
+		}
+		if includeMixedAG {
+			accounts = append(accounts, service.Account{
+				ID:          2,
+				Platform:    service.PlatformAntigravity,
+				Extra:       map[string]any{"mixed_scheduling": true},
+				Credentials: map[string]any{"model_mapping": map[string]any{"gemini-synced-custom": "gemini-3.8-flash-high"}},
+			})
+		}
+		repo := &geminiAllowlistAccountRepoStub{gatewayModelsAccountRepoStub: gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{id: accounts}}}
+		h := &GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, upstream, nil, &config.Config{})}
+		key := &service.APIKey{GroupID: &id, Group: &service.Group{ID: id, Platform: service.PlatformGemini, ModelAllowlist: allowlist}}
+		return h, key
+	}
+
+	t.Run("allowlists pageSize and pageToken and drops key and unknown params", func(t *testing.T) {
+		upstream := &geminiMixedModelsUpstream{
+			status: http.StatusOK,
+			body:   `{"models":[{"name":"models/gemini-page-2"}]}`,
+		}
+		h, key := newHandler(upstream, service.GroupModelAllowlist{}, true)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models?pageSize=1000&pageToken=abc%2B%2F%3D%3D&key=sk-client-secret&alt=json&foo=bar", nil)
+		c.Set(string(middleware.ContextKeyAPIKey), key)
+
+		h.GeminiV1BetaListModels(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, upstream.lastReq)
+		gotQuery := upstream.lastReq.URL.Query()
+		require.Equal(t, "1000", gotQuery.Get("pageSize"))
+		require.Equal(t, "abc+/==", gotQuery.Get("pageToken"))
+		require.Empty(t, gotQuery.Get("key"))
+		require.Empty(t, gotQuery.Get("alt"))
+		require.Empty(t, gotQuery.Get("foo"))
+		require.Len(t, gotQuery, 2)
+		// 后续分页不重复附加混合分组的 Antigravity 模型。
+		require.Contains(t, rec.Body.String(), "models/gemini-page-2")
+		require.NotContains(t, rec.Body.String(), "models/gemini-synced-custom")
+	})
+
+	t.Run("pageSize zero succeeds and omits pageSize upstream", func(t *testing.T) {
+		upstream := &geminiMixedModelsUpstream{
+			status: http.StatusOK,
+			body:   `{"models":[{"name":"models/gemini-page-1"}],"nextPageToken":"tok-2"}`,
+		}
+		h, key := newHandler(upstream, service.GroupModelAllowlist{}, true)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models?pageSize=0", nil)
+		c.Set(string(middleware.ContextKeyAPIKey), key)
+
+		h.GeminiV1BetaListModels(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, upstream.lastReq)
+		require.Empty(t, upstream.lastReq.URL.RawQuery)
+		// 首页仍附加混合分组的 Antigravity 模型并保留 nextPageToken。
+		require.Contains(t, rec.Body.String(), "models/gemini-synced-custom")
+		require.Contains(t, rec.Body.String(), `"nextPageToken":"tok-2"`)
+	})
+
+	t.Run("invalid pagination params return 400 without hitting upstream", func(t *testing.T) {
+		for _, target := range []string{
+			"/v1beta/models?pageSize=-1",
+			"/v1beta/models?pageSize=abc",
+			"/v1beta/models?pageToken=bad%0Atoken",
+			"/v1beta/models?pageToken=" + strings.Repeat("x", 4097),
+		} {
+			upstream := &geminiMixedModelsUpstream{status: http.StatusOK, body: `{"models":[]}`}
+			h, key := newHandler(upstream, service.GroupModelAllowlist{}, false)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+			c.Set(string(middleware.ContextKeyAPIKey), key)
+
+			h.GeminiV1BetaListModels(c)
+			require.Equal(t, http.StatusBadRequest, rec.Code, target)
+			require.Zero(t, upstream.calls, target)
+		}
+	})
+
+	t.Run("allowlist dropping all models on a page keeps empty array and nextPageToken", func(t *testing.T) {
+		upstream := &geminiMixedModelsUpstream{
+			status: http.StatusOK,
+			body:   `{"models":[{"name":"models/gemini-blocked"}],"nextPageToken":"tok-2"}`,
+		}
+		h, key := newHandler(upstream, service.GroupModelAllowlist{Enabled: true, Models: []string{"gemini-allowed"}}, false)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models?pageSize=1", nil)
+		c.Set(string(middleware.ContextKeyAPIKey), key)
+
+		h.GeminiV1BetaListModels(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.JSONEq(t, `{"models":[],"nextPageToken":"tok-2"}`, rec.Body.String())
+	})
+
+	t.Run("upstream error passes through untouched when allowlist is enabled", func(t *testing.T) {
+		upstream := &geminiMixedModelsUpstream{
+			status: http.StatusBadRequest,
+			body:   `{"error":{"code":400,"message":"Invalid page token","status":"INVALID_ARGUMENT"}}`,
+		}
+		h, key := newHandler(upstream, service.GroupModelAllowlist{Enabled: true, Models: []string{"gemini-allowed"}}, false)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models?pageToken=expired", nil)
+		c.Set(string(middleware.ContextKeyAPIKey), key)
+
+		h.GeminiV1BetaListModels(c)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.JSONEq(t, upstream.body, rec.Body.String())
+	})
 }
