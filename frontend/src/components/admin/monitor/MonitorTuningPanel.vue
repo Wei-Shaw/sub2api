@@ -137,6 +137,7 @@ const messageOk = ref(true)
 
 const defaults: MonitorTuning = {
   worker_concurrency: 5,
+  model_concurrency: 3,
   response_header_timeout_seconds: 30,
   idle_conn_timeout_seconds: 1800,
   max_idle_conns_per_host: 16,
@@ -157,6 +158,12 @@ const fields: Array<{
     key: 'worker_concurrency',
     labelKey: 'admin.channelMonitor.tuning.workerConcurrency',
     hintKey: 'admin.channelMonitor.tuning.workerConcurrencyHint',
+    unit: '',
+  },
+  {
+    key: 'model_concurrency',
+    labelKey: 'admin.channelMonitor.tuning.modelConcurrency',
+    hintKey: 'admin.channelMonitor.tuning.modelConcurrencyHint',
     unit: '',
   },
   {
@@ -208,6 +215,7 @@ async function load() {
     const res = await getTuning()
     const next: MonitorTuning = {
       worker_concurrency: res.worker_concurrency ?? defaults.worker_concurrency,
+      model_concurrency: res.model_concurrency ?? defaults.model_concurrency,
       response_header_timeout_seconds:
         res.response_header_timeout_seconds ?? defaults.response_header_timeout_seconds,
       idle_conn_timeout_seconds:
@@ -233,6 +241,7 @@ async function save() {
     const res = await updateTuning({ ...form })
     const next: MonitorTuning = {
       worker_concurrency: res.worker_concurrency,
+      model_concurrency: res.model_concurrency,
       response_header_timeout_seconds: res.response_header_timeout_seconds,
       idle_conn_timeout_seconds: res.idle_conn_timeout_seconds,
       max_idle_conns_per_host: res.max_idle_conns_per_host,

@@ -746,6 +746,9 @@ export default {
         effectiveHint: '说明：连接保活时长需明显大于探测间隔，否则每次探测都要重建连接，会把上游冷启动延迟误记成渠道故障。并发数过高会让上游限流、把排队延迟当成渠道质量下降，建议不超过 10。',
         highConcurrencyWarning: '当前并发高于 10：上游可能开始限流，探测到的延迟会混入我们自己造成的排队，测出的结果不再代表渠道真实质量。',
         workerConcurrency: '探测并发数',
+        modelConcurrency: '单渠道模型并发数',
+        modelConcurrencyHint:
+          '一条渠道里最多同时探测几个模型（默认 3）。调小＝更温和、不容易把上游压出超时；调大＝一轮更快跑完。',
         workerConcurrencyHint: '同时执行的探测数量。提高可缩短一轮耗时，过高会触发上游限流。',
         responseHeaderTimeout: '响应头超时',
         responseHeaderTimeoutHint: '等待上游返回响应头的上限，超过即判定为失败（红）。',

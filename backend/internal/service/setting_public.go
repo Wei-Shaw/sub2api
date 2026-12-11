@@ -450,6 +450,9 @@ type ChannelMonitorRuntime struct {
 	// HideUserRanking: when true, user-facing V2 views hide the user ranking tab
 	// and the /users payload. Parsed fail-open (only literal "true" hides it).
 	HideUserRanking bool
+	// ModelConcurrency 一条渠道里最多同时探测几个模型（2026-12-11）。
+	// 0 = 没读出来，调用方按默认值处理。
+	ModelConcurrency int
 
 	// ---- V1 主动探测调优（管理员端可热改；每次 fire 重读，无需重启）----
 
@@ -467,7 +470,9 @@ type ChannelMonitorRuntime struct {
 
 // ChannelMonitorTuning 是探测调优参数的可写快照，供管理员端读写。
 type ChannelMonitorTuning struct {
-	WorkerConcurrency            int `json:"worker_concurrency"`
+	WorkerConcurrency int `json:"worker_concurrency"`
+	// ModelConcurrency 一条渠道里最多同时探测几个模型（2026-12-11）。
+	ModelConcurrency             int `json:"model_concurrency"`
 	ResponseHeaderTimeoutSeconds int `json:"response_header_timeout_seconds"`
 	IdleConnTimeoutSeconds       int `json:"idle_conn_timeout_seconds"`
 	MaxIdleConnsPerHost          int `json:"max_idle_conns_per_host"`
@@ -478,6 +483,7 @@ type ChannelMonitorTuning struct {
 func DefaultChannelMonitorTuning() ChannelMonitorTuning {
 	return ChannelMonitorTuning{
 		WorkerConcurrency:            ChannelMonitorWorkerConcurrencyDefault,
+		ModelConcurrency:             ChannelMonitorModelConcurrencyDefault,
 		ResponseHeaderTimeoutSeconds: ChannelMonitorResponseHeaderTimeoutDefault,
 		IdleConnTimeoutSeconds:       ChannelMonitorIdleConnTimeoutDefault,
 		MaxIdleConnsPerHost:          ChannelMonitorMaxIdleConnsPerHostDefault,
@@ -489,6 +495,7 @@ func DefaultChannelMonitorTuning() ChannelMonitorTuning {
 func NormalizeChannelMonitorTuning(t ChannelMonitorTuning) ChannelMonitorTuning {
 	d := DefaultChannelMonitorTuning()
 	t.WorkerConcurrency = clampInt(t.WorkerConcurrency, ChannelMonitorWorkerConcurrencyMin, ChannelMonitorWorkerConcurrencyMax, d.WorkerConcurrency)
+	t.ModelConcurrency = clampInt(t.ModelConcurrency, ChannelMonitorModelConcurrencyMin, ChannelMonitorModelConcurrencyMax, d.ModelConcurrency)
 	t.ResponseHeaderTimeoutSeconds = clampInt(t.ResponseHeaderTimeoutSeconds, ChannelMonitorResponseHeaderTimeoutMin, ChannelMonitorResponseHeaderTimeoutMax, d.ResponseHeaderTimeoutSeconds)
 	t.IdleConnTimeoutSeconds = clampInt(t.IdleConnTimeoutSeconds, ChannelMonitorIdleConnTimeoutMin, ChannelMonitorIdleConnTimeoutMax, d.IdleConnTimeoutSeconds)
 	t.MaxIdleConnsPerHost = clampInt(t.MaxIdleConnsPerHost, ChannelMonitorMaxIdleConnsPerHostMin, ChannelMonitorMaxIdleConnsPerHostMax, d.MaxIdleConnsPerHost)
@@ -518,6 +525,7 @@ func (s *SettingService) GetChannelMonitorTuning(ctx context.Context) ChannelMon
 	}
 	vals, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingKeyChannelMonitorWorkerConcurrency,
+		SettingKeyChannelMonitorModelConcurrency,
 		SettingKeyChannelMonitorResponseHeaderTimeoutSeconds,
 		SettingKeyChannelMonitorIdleConnTimeoutSeconds,
 		SettingKeyChannelMonitorMaxIdleConnsPerHost,
@@ -528,6 +536,7 @@ func (s *SettingService) GetChannelMonitorTuning(ctx context.Context) ChannelMon
 	}
 	return NormalizeChannelMonitorTuning(ChannelMonitorTuning{
 		WorkerConcurrency:            parsePositiveInt(vals[SettingKeyChannelMonitorWorkerConcurrency], d.WorkerConcurrency),
+		ModelConcurrency:             parsePositiveInt(vals[SettingKeyChannelMonitorModelConcurrency], d.ModelConcurrency),
 		ResponseHeaderTimeoutSeconds: parsePositiveInt(vals[SettingKeyChannelMonitorResponseHeaderTimeoutSeconds], d.ResponseHeaderTimeoutSeconds),
 		IdleConnTimeoutSeconds:       parsePositiveInt(vals[SettingKeyChannelMonitorIdleConnTimeoutSeconds], d.IdleConnTimeoutSeconds),
 		MaxIdleConnsPerHost:          parsePositiveInt(vals[SettingKeyChannelMonitorMaxIdleConnsPerHost], d.MaxIdleConnsPerHost),
@@ -543,6 +552,7 @@ func (s *SettingService) SetChannelMonitorTuning(ctx context.Context, t ChannelM
 	out := NormalizeChannelMonitorTuning(t)
 	if err := s.settingRepo.SetMultiple(ctx, map[string]string{
 		SettingKeyChannelMonitorWorkerConcurrency:            strconv.Itoa(out.WorkerConcurrency),
+		SettingKeyChannelMonitorModelConcurrency:             strconv.Itoa(out.ModelConcurrency),
 		SettingKeyChannelMonitorResponseHeaderTimeoutSeconds: strconv.Itoa(out.ResponseHeaderTimeoutSeconds),
 		SettingKeyChannelMonitorIdleConnTimeoutSeconds:       strconv.Itoa(out.IdleConnTimeoutSeconds),
 		SettingKeyChannelMonitorMaxIdleConnsPerHost:          strconv.Itoa(out.MaxIdleConnsPerHost),
@@ -612,6 +622,7 @@ func (s *SettingService) GetChannelMonitorRuntime(ctx context.Context) ChannelMo
 	}
 	tuning := NormalizeChannelMonitorTuning(ChannelMonitorTuning{
 		WorkerConcurrency:            parsePositiveInt(vals[SettingKeyChannelMonitorWorkerConcurrency], ChannelMonitorWorkerConcurrencyDefault),
+		ModelConcurrency:             parsePositiveInt(vals[SettingKeyChannelMonitorModelConcurrency], ChannelMonitorModelConcurrencyDefault),
 		ResponseHeaderTimeoutSeconds: parsePositiveInt(vals[SettingKeyChannelMonitorResponseHeaderTimeoutSeconds], ChannelMonitorResponseHeaderTimeoutDefault),
 		IdleConnTimeoutSeconds:       parsePositiveInt(vals[SettingKeyChannelMonitorIdleConnTimeoutSeconds], ChannelMonitorIdleConnTimeoutDefault),
 		MaxIdleConnsPerHost:          parsePositiveInt(vals[SettingKeyChannelMonitorMaxIdleConnsPerHost], ChannelMonitorMaxIdleConnsPerHostDefault),
@@ -633,6 +644,7 @@ func (s *SettingService) GetChannelMonitorRuntime(ctx context.Context) ChannelMo
 // 单独抽出来是为了在 fail-open 分支里也能一并用默认值填充。
 func applyTuningToRuntime(rt *ChannelMonitorRuntime, t ChannelMonitorTuning) {
 	rt.WorkerConcurrency = t.WorkerConcurrency
+	rt.ModelConcurrency = t.ModelConcurrency
 	rt.ResponseHeaderTimeout = time.Duration(t.ResponseHeaderTimeoutSeconds) * time.Second
 	rt.IdleConnTimeout = time.Duration(t.IdleConnTimeoutSeconds) * time.Second
 	rt.MaxIdleConnsPerHost = t.MaxIdleConnsPerHost

@@ -369,6 +369,8 @@ export async function get(id: number): Promise<ChannelMonitor> {
  */
 export interface MonitorTuning {
   worker_concurrency: number
+  /** 一条渠道里最多同时探测几个模型（2026-12-11） */
+  model_concurrency: number
   response_header_timeout_seconds: number
   idle_conn_timeout_seconds: number
   max_idle_conns_per_host: number

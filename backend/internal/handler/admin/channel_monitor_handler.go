@@ -44,6 +44,7 @@ func NewChannelMonitorHandler(monitorService *service.ChannelMonitorService, set
 // 未传或传 0 表示"沿用默认值"，越界值会被夹到合法范围。
 type channelMonitorTuningRequest struct {
 	WorkerConcurrency            *int `json:"worker_concurrency"`
+	ModelConcurrency             *int `json:"model_concurrency"`
 	ResponseHeaderTimeoutSeconds *int `json:"response_header_timeout_seconds"`
 	IdleConnTimeoutSeconds       *int `json:"idle_conn_timeout_seconds"`
 	MaxIdleConnsPerHost          *int `json:"max_idle_conns_per_host"`
@@ -61,6 +62,7 @@ type channelMonitorTuningResponse struct {
 func channelMonitorTuningLimits() map[string][2]int {
 	return map[string][2]int{
 		"worker_concurrency":              {service.ChannelMonitorWorkerConcurrencyMin, service.ChannelMonitorWorkerConcurrencyMax},
+		"model_concurrency":               {service.ChannelMonitorModelConcurrencyMin, service.ChannelMonitorModelConcurrencyMax},
 		"response_header_timeout_seconds": {service.ChannelMonitorResponseHeaderTimeoutMin, service.ChannelMonitorResponseHeaderTimeoutMax},
 		"idle_conn_timeout_seconds":       {service.ChannelMonitorIdleConnTimeoutMin, service.ChannelMonitorIdleConnTimeoutMax},
 		"max_idle_conns_per_host":         {service.ChannelMonitorMaxIdleConnsPerHostMin, service.ChannelMonitorMaxIdleConnsPerHostMax},
@@ -100,6 +102,9 @@ func (h *ChannelMonitorHandler) UpdateTuning(c *gin.Context) {
 	next := cur
 	if req.WorkerConcurrency != nil {
 		next.WorkerConcurrency = *req.WorkerConcurrency
+	}
+	if req.ModelConcurrency != nil {
+		next.ModelConcurrency = *req.ModelConcurrency
 	}
 	if req.ResponseHeaderTimeoutSeconds != nil {
 		next.ResponseHeaderTimeoutSeconds = *req.ResponseHeaderTimeoutSeconds

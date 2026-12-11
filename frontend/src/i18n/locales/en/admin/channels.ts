@@ -747,6 +747,9 @@ export default {
         effectiveHint: 'Note: connection keep-alive must be clearly longer than the probe interval, otherwise every probe rebuilds connections and upstream cold-start latency gets recorded as a channel fault. Excessively high concurrency makes the upstream rate-limit, mixing queueing delay into the measured quality — keep it at or below 10.',
         highConcurrencyWarning: 'Concurrency is above 10: the upstream may start rate-limiting, so measured latency now includes queueing we caused ourselves and no longer reflects true channel quality.',
         workerConcurrency: 'Probe concurrency',
+        modelConcurrency: 'Models per channel in parallel',
+        modelConcurrencyHint:
+          'How many models of one channel are probed at the same time (default 3). Lower is gentler on the upstream; higher finishes a round sooner.',
         workerConcurrencyHint: 'Number of probes running at once. Higher shortens a full round; too high triggers upstream rate limiting.',
         responseHeaderTimeout: 'Response header timeout',
         responseHeaderTimeoutHint: 'Upper bound for waiting on upstream response headers; exceeding it marks the probe as failed (red).',

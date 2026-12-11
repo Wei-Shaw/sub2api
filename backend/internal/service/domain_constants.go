@@ -527,6 +527,8 @@ const (
 	// 提高可缩短一轮探测的墙钟时间，但过高会让上游限流、把排队的延迟误记成
 	// 渠道质量下降（实测该上游在并发 20 左右开始出现 p95 劣化）。Range: [1, 50]。
 	SettingKeyChannelMonitorWorkerConcurrency = "channel_monitor_worker_concurrency"
+	// SettingKeyChannelMonitorModelConcurrency 一条渠道里最多同时探测几个模型。
+	SettingKeyChannelMonitorModelConcurrency = "channel_monitor_model_concurrency"
 
 	// SettingKeyChannelMonitorResponseHeaderTimeoutSeconds 等待上游响应头的超时。
 	// 超过该值判定为 error（红）。默认 30 秒。Range: [5, 300]。
@@ -550,6 +552,13 @@ const (
 	ChannelMonitorWorkerConcurrencyMin     = 1
 	ChannelMonitorWorkerConcurrencyMax     = 50
 	ChannelMonitorWorkerConcurrencyDefault = 5
+
+	// 「一条渠道里最多同时探几个模型」（2026-12-11 主人要求）。
+	// 上面的 WorkerConcurrency 管的是「同时跑几条渠道」，管不到渠道内部的并发 ——
+	// 14 个模型同时打上游就是被这一点咬到的（gpt-6-sol / 6.1-sol 30 秒全挂）。
+	ChannelMonitorModelConcurrencyMin     = 1
+	ChannelMonitorModelConcurrencyMax     = 20
+	ChannelMonitorModelConcurrencyDefault = 3
 	ChannelMonitorResponseHeaderTimeoutMin = 5
 	ChannelMonitorResponseHeaderTimeoutMax = 300
 	// ChannelMonitorResponseHeaderTimeoutDefault 与历史硬编码值保持一致，避免升级后行为漂移。

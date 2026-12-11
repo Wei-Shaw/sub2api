@@ -1001,11 +1001,30 @@ func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *Chan
 		probeOverrides[strings.TrimSpace(p.Model)] = p
 	}
 
+	// 「每条渠道一轮最多同时探几个模型」（2026-12-11 主人要求）。
+	//
+	// 为什么需要：WorkerConcurrency 管的是「同时跑几条渠道」，管不到渠道内部 ——
+	// 一条渠道 14 个模型会同时打上游，把 A6 压出 30 秒超时（gpt-6-sol / 6.1-sol 就是这样全挂的）。
+	// 这里用信号量把渠道内部的并发压到配置值，默认 3，可在「探测调优」里改。
+	modelConcurrency := ChannelMonitorModelConcurrencyDefault
+	if rt := s.probeRuntime(ctx); rt.ModelConcurrency > 0 {
+		modelConcurrency = rt.ModelConcurrency
+	}
+	sem := make(chan struct{}, modelConcurrency)
+
 	var eg errgroup.Group
 	var mu sync.Mutex
 	for i, model := range models {
 		i, model := i, model
+		// 先占一个名额再起 goroutine：名额满时这里会阻塞，天然就是「排队」。
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			// ctx 已经结束就别再起新任务了，剩下的模型直接跳过（这一轮会被整体丢弃）。
+			continue
+		}
 		eg.Go(func() error {
+			defer func() { <-sem }()
 			optsForModel := opts
 			if p, ok := probeOverrides[strings.TrimSpace(model)]; ok {
 				// 复制一份再改：多个模型共用同一个 opts 指针，直接改会串味。

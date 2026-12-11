@@ -49,3 +49,35 @@ func TestChannelMonitorTuning_WorkerConcurrencyFromSetting(t *testing.T) {
 		require.Equal(t, want, got.WorkerConcurrency, "设置写 %d 就必须读到 %d", want, want)
 	}
 }
+
+// 「一条渠道里最多同时探几个模型」的设置链路（2026-12-11 主人要求）。
+func TestChannelMonitorTuning_ModelConcurrency(t *testing.T) {
+	d := DefaultChannelMonitorTuning()
+	require.Equal(t, ChannelMonitorModelConcurrencyDefault, d.ModelConcurrency)
+
+	// 写 1 就读 1；写 0 回落默认；写 999 夹到上限。
+	cases := []struct{ in, want int }{
+		{0, d.ModelConcurrency},
+		{1, 1},
+		{3, 3},
+		{999, ChannelMonitorModelConcurrencyMax},
+	}
+	for _, c := range cases {
+		got := NormalizeChannelMonitorTuning(ChannelMonitorTuning{
+			WorkerConcurrency:            d.WorkerConcurrency,
+			ModelConcurrency:             c.in,
+			ResponseHeaderTimeoutSeconds: d.ResponseHeaderTimeoutSeconds,
+			IdleConnTimeoutSeconds:       d.IdleConnTimeoutSeconds,
+			MaxIdleConnsPerHost:          d.MaxIdleConnsPerHost,
+			RequestTimeoutSeconds:        d.RequestTimeoutSeconds,
+		})
+		require.Equal(t, c.want, got.ModelConcurrency, "输入 %d 应得到 %d", c.in, c.want)
+	}
+}
+
+// 运行期结构要带上这个值（runner 每轮读的就是它）。
+func TestApplyTuningToRuntime_CarriesModelConcurrency(t *testing.T) {
+	rt := &ChannelMonitorRuntime{}
+	applyTuningToRuntime(rt, ChannelMonitorTuning{WorkerConcurrency: 5, ModelConcurrency: 2})
+	require.Equal(t, 2, rt.ModelConcurrency)
+}
