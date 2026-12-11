@@ -1,14 +1,11 @@
 package service
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -59,11 +56,9 @@ func TestGeminiTextDeltaIncrementalAllocationsStayLinear(t *testing.T) {
 	// other service tests can allocate even when it sets GOMAXPROCS to one.
 	const childEnv = "SUB2API_GEMINI_ALLOC_TEST_CHILD"
 	if os.Getenv(childEnv) != "1" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		executable, err := os.Executable()
 		require.NoError(t, err)
-		cmd := exec.CommandContext(ctx, executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
+		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^"+t.Name()+"$", "-test.timeout=30s")
 		cmd.Env = append(os.Environ(), childEnv+"=1")
 		output, err := cmd.CombinedOutput()
 		require.NoError(t, err, "isolated allocation test failed:\n%s", output)
@@ -73,9 +68,8 @@ func TestGeminiTextDeltaIncrementalAllocationsStayLinear(t *testing.T) {
 	const chunks = 2000
 	inputs := make([]string, chunks)
 	for i := range inputs {
-		// Repeating the same chunk exercises duplicate suppression instead of
-		// growing the buffer. A unique prefix makes every chunk incremental.
-		inputs[i] = fmt.Sprintf("%04d:%s", i, strings.Repeat("x", 95))
+		// Distinct 100-byte chunks avoid the duplicate-prefix fast path.
+		inputs[i] = fmt.Sprintf("%-100d", i)
 	}
 	want := strings.Join(inputs, "")
 	var got string
