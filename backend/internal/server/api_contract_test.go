@@ -1875,6 +1875,7 @@ func (stubGroupRepo) CreateFromSource(ctx context.Context, group *service.Group,
 }
 
 type stubAccountRepo struct {
+	service.AccountNameRepository
 	bulkUpdateIDs []int64
 	accounts      map[int64]*service.Account
 }
