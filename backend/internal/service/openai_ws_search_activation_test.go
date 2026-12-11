@@ -148,8 +148,9 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			forwarded, err := json.Marshal(second.writes[0])
 			require.NoError(t, err)
 			require.False(t, gjson.GetBytes(forwarded, "previous_response_id").Exists())
+			requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-6.1-sol"))
 			var types []string
-			for _, item := range gjson.GetBytes(forwarded, "input").Array() {
+			for _, item := range gjson.GetBytes(forwarded, "input").Array()[1:] {
 				types = append(types, item.Get("type").String())
 			}
 			require.Equal(t, tc.wantTypes, types)

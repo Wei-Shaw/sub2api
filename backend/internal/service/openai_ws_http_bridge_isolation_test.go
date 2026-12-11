@@ -76,6 +76,9 @@ func (u *httpBridgeIsolationUpstream) Do(req *http.Request, _ string, _ int64, _
 				texts = append(texts, item.String())
 				continue
 			}
+			if item.Get("role").String() == "developer" && isCodexOfficialBasePrompt(item.Get("content.0.text").String()) {
+				continue
+			}
 			if item.Get("type").String() == "function_call" {
 				texts = append(texts, item.Get("call_id").String())
 				continue
@@ -105,7 +108,7 @@ func (u *httpBridgeIsolationUpstream) Do(req *http.Request, _ string, _ int64, _
 
 	id := texts[0]
 	turn := 1
-	if input.IsArray() {
+	if gjson.GetBytes(body, `input.#(type=="function_call_output")`).Exists() {
 		turn = 2
 	}
 	responseID := fmt.Sprintf("resp_%s_%d", id, turn)

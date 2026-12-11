@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -814,14 +816,17 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexImageBridge
 	require.True(t, gjson.Get(nonLitePayload, `tools.#(type=="image_generation")`).Exists())
 	require.Equal(t, "png", gjson.Get(nonLitePayload, `tools.#(type=="image_generation").output_format`).String())
 	require.Equal(t, "auto", gjson.Get(nonLitePayload, "tool_choice").String())
-	require.Contains(t, gjson.Get(nonLitePayload, "instructions").String(), "image_generation")
+	requireCodexDeveloperInstructions(t, []byte(nonLitePayload), 0, defaultCodexSynthInstructions("gpt-5.5"))
+	require.Equal(t, "developer", gjson.Get(nonLitePayload, "input.1.role").String())
+	require.Contains(t, gjson.Get(nonLitePayload, "input.1.content.0.text").String(), codexImageGenerationBridgeMarker)
+	require.Equal(t, "user", gjson.Get(nonLitePayload, "input.2.role").String())
 	require.False(t, gjson.Get(nonLitePayload, "reasoning.context").Exists())
 	require.True(t, gjson.Get(nonLitePayload, "parallel_tool_calls").Bool())
 	require.Equal(t, "900719925474099312345", gjson.Get(nonLitePayload, "sequence").Raw)
 
 	litePayload := requestToJSONString(captureConn.writes[1])
 	require.False(t, gjson.Get(litePayload, `tools.#(type=="image_generation")`).Exists())
-	require.NotContains(t, gjson.Get(litePayload, "instructions").String(), "image_generation")
+	require.NotContains(t, litePayload, codexImageGenerationBridgeMarker)
 	require.Equal(t, "exec", gjson.Get(litePayload, `input.#(type=="additional_tools").tools.0.name`).String())
 	require.Contains(t, gjson.Get(litePayload, `input.#(type=="additional_tools").tools.0.description`).String(), "image_gen.imagegen")
 	require.False(t, gjson.Get(litePayload, `tools.#(type=="namespace")`).Exists())
@@ -837,7 +842,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexImageBridge
 	require.True(t, gjson.Get(functionPayload, `tools.#(name=="image_gen.imagegen")`).Exists())
 	require.False(t, gjson.Get(functionPayload, `tools.#(type=="image_generation")`).Exists())
 	require.False(t, gjson.Get(functionPayload, "tool_choice").Exists())
-	require.NotContains(t, gjson.Get(functionPayload, "instructions").String(), codexImageGenerationBridgeMarker)
+	require.NotContains(t, functionPayload, codexImageGenerationBridgeMarker)
 }
 
 func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_DedicatedModeDoesNotReuseConnAcrossSessions(t *testing.T) {
@@ -4729,4 +4734,213 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_InvalidEncrypted
 	}
 	require.Equal(t, "rs_1", gjson.Get(secondUpstream, "input.0.id").String())
 	require.Equal(t, "again", gjson.Get(secondUpstream, "input.2.text").String())
+}
+
+func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_MappedCodexBasePrompt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.AllowStoreRecovery = true
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+	cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+	captureConn := &openAIWSCaptureConn{events: [][]byte{
+		[]byte(`{"type":"response.completed","response":{"id":"resp_mapped_1","model":"gpt-5.5","usage":{"input_tokens":1,"output_tokens":1}}}`),
+		[]byte(`{"type":"response.completed","response":{"id":"resp_mapped_2","model":"gpt-5.5","usage":{"input_tokens":1,"output_tokens":1}}}`),
+	}}
+	pool := newOpenAIWSConnPool(cfg)
+	t.Cleanup(pool.Close)
+	pool.setClientDialerForTest(&openAIWSCaptureDialer{conn: captureConn})
+	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: &httpUpstreamRecorder{}, cache: &stubGatewayCache{}, openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(), openaiWSPool: pool}
+	account := &Account{ID: 115, Name: "mapped-codex", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"}, Extra: map[string]any{"openai_oauth_responses_websockets_v2_enabled": true}}
+	hooks := &OpenAIWSIngressHooks{MapRequestModel: func(_ int, _ string) (string, error) { return "gpt-5.5", nil }}
+	serverErrCh := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			serverErrCh <- err
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ginCtx.Request = r
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		_, first, err := conn.Read(ctx)
+		cancel()
+		if err != nil {
+			serverErrCh <- err
+			return
+		}
+		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "test-token", first, hooks)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &coderws.DialOptions{HTTPHeader: http.Header{
+		"User-Agent":        []string{"OpenAI/Python 2.8.0"},
+		responsesLiteHeader: []string{"true"},
+	}})
+	require.NoError(t, err)
+	defer func() { _ = client.CloseNow() }()
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","store":true,"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"custom","name":"exec"}]},{"type":"message","role":"user","content":"first"}]}`)))
+	_, _, err = client.Read(ctx)
+	require.NoError(t, err)
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","store":true,"previous_response_id":"resp_mapped_1","instructions":"  Follow project rules.  ","input":[{"type":"message","role":"user","content":"second"}]}`)))
+	_, _, err = client.Read(ctx)
+	require.NoError(t, err)
+	_ = client.Close(coderws.StatusNormalClosure, "done")
+	require.NoError(t, <-serverErrCh)
+	require.Len(t, captureConn.writes, 2)
+	first := requestToJSONString(captureConn.writes[0])
+	require.NotEqual(t, defaultCodexSynthInstructions("gpt-5.1"), defaultCodexSynthInstructions("gpt-5.5"))
+	require.Equal(t, "gpt-5.5", gjson.Get(first, "model").String())
+	require.Equal(t, "additional_tools", gjson.Get(first, "input.0.type").String())
+	require.Equal(t, "exec", gjson.Get(first, "input.0.tools.0.name").String())
+	requireCodexDeveloperInstructions(t, []byte(first), 1, defaultCodexSynthInstructions("gpt-5.5"))
+	require.Len(t, gjson.Get(first, "input").Array(), 3)
+	require.JSONEq(t, `{"type":"message","role":"user","content":"first"}`, gjson.Get(first, "input.2").Raw)
+	second := requestToJSONString(captureConn.writes[1])
+	require.Equal(t, "resp_mapped_1", gjson.Get(second, "previous_response_id").String())
+	require.Equal(t, "  Follow project rules.  ", gjson.Get(second, "instructions").String())
+	require.JSONEq(t, `[{"type":"message","role":"user","content":"second"}]`, gjson.Get(second, "input").Raw)
+}
+
+func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexRawInstructions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "gpt-5.3-codex"
+	const create = `{"type":"response.create","model":"` + model + `","store":true,`
+	basePrompt := defaultCodexSynthInstructions(model)
+	exchange := func(t *testing.T, requests ...string) [][]byte {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		upstreamFrames := make(chan []byte, len(requests))
+		upstreamErr := make(chan error, 1)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, nil)
+			if err != nil {
+				upstreamErr <- err
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			for i := range requests {
+				_, frame, err := conn.Read(ctx)
+				if err != nil {
+					upstreamErr <- err
+					return
+				}
+				upstreamFrames <- frame
+				responseIDs := [...]string{"resp_first", "resp_second"}
+				event := `{"type":"response.completed","response":{"id":"` + responseIDs[i] + `","model":"` + model + `"}}`
+				if err := conn.Write(ctx, coderws.MessageText, []byte(event)); err != nil {
+					upstreamErr <- err
+					return
+				}
+			}
+			upstreamErr <- nil
+			<-conn.CloseRead(ctx).Done()
+		}))
+		defer upstream.Close()
+		upstreamConn, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(upstream.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = upstreamConn.CloseNow() }()
+
+		cfg := newOpenAIWSV2TestConfig()
+		cfg.Gateway.OpenAIWS.AllowStoreRecovery = true
+		cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+		cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+		pool := newOpenAIWSConnPool(cfg)
+		defer pool.Close()
+		pool.setClientDialerForTest(&openAIWSSingleConnDialer{conn: &coderOpenAIWSClientConn{conn: upstreamConn}})
+		svc := &OpenAIGatewayService{cfg: cfg, openaiWSPool: pool, openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector()}
+		account := newTestOAuthAccount(1, map[string]any{"openai_oauth_responses_websockets_v2_enabled": true})
+		account.Concurrency = 1
+		ingressErr := make(chan error, 1)
+		ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, nil)
+			if err != nil {
+				ingressErr <- err
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			_, first, err := conn.Read(ctx)
+			if err != nil {
+				ingressErr <- err
+				return
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = r
+			ingressErr <- svc.ProxyResponsesWebSocketFromClient(ctx, c, conn, account, "test-token", first, nil)
+		}))
+		defer ingress.Close()
+
+		client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(ingress.URL, "http"), &coderws.DialOptions{HTTPHeader: http.Header{
+			"User-Agent": []string{"OpenAI/Python 2.8.0"},
+		}})
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+		for _, request := range requests {
+			require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(request)))
+			_, event, err := client.Read(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String(), "%s", event)
+		}
+		require.NoError(t, client.Close(coderws.StatusNormalClosure, "done"))
+		for _, result := range []chan error{ingressErr, upstreamErr} {
+			select {
+			case err := <-result:
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+		frames := make([][]byte, len(requests))
+		for i := range frames {
+			frames[i] = <-upstreamFrames
+		}
+		return frames
+	}
+
+	t.Run("tools across continuation", func(t *testing.T) {
+		const tools = `[{"type":"function", "name":"lookup","parameters":{"type":"object","properties":{"b":{"type":"integer"},"a":{"type":"string"}}}}]`
+		frames := exchange(t,
+			create+`"instructions":"Follow project rules.","input":[{"type":"message","role":"system","content":"Use project terms."},{"type":"message","role":"user","content":"Hi"}],"tools":`+tools+`}`,
+			create+`"previous_response_id":"resp_first","input":[{"type":"message","role":"user","content":"Continue"}],"tools":`+tools+`}`,
+		)
+		require.Len(t, gjson.GetBytes(frames[0], "input").Array(), 4)
+		requireCodexDeveloperInstructions(t, frames[0], 0, basePrompt)
+		requireCodexDeveloperInstructions(t, frames[0], 1, "Follow project rules.")
+		requireCodexDeveloperInstructions(t, frames[0], 2, "Use project terms.")
+		require.Equal(t, "resp_first", gjson.GetBytes(frames[1], "previous_response_id").String())
+		firstTools := gjson.GetBytes(frames[0], "tools").Raw
+		secondTools := gjson.GetBytes(frames[1], "tools").Raw
+		require.Equal(t, firstTools, secondTools)
+		var compactTools bytes.Buffer
+		require.NoError(t, json.Compact(&compactTools, []byte(tools)))
+		require.Equal(t, compactTools.String(), firstTools)
+	})
+
+	t.Run("string input", func(t *testing.T) {
+		const input = `"caf\u00e9\nnext line"`
+		frame := exchange(t, create+`"input":`+input+`}`)[0]
+		requireCodexDeveloperInstructions(t, frame, 0, basePrompt)
+		items := gjson.GetBytes(frame, "input").Array()
+		require.Len(t, items, 2)
+		require.Equal(t, "message", items[1].Get("type").String())
+		require.Equal(t, "user", items[1].Get("role").String())
+		require.Equal(t, input, items[1].Get("content").Raw)
+	})
+
+	t.Run("blank string input", func(t *testing.T) {
+		frame := exchange(t, create+`"input":" \t\n "}`)[0]
+		requireCodexDeveloperInstructions(t, frame, 0, basePrompt)
+		require.Len(t, gjson.GetBytes(frame, "input").Array(), 1)
+	})
 }

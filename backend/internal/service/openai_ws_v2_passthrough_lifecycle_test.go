@@ -934,3 +934,89 @@ func TestPassthroughLifecycle_CapacityShedSanitizesErrorCodeAndStripsRetryAfter(
 	require.False(t, gjson.GetBytes(failedFrame, "response.error.headers").Exists())
 	require.NotContains(t, string(failedFrame), "retry-after")
 }
+
+func TestPassthroughLifecycle_OAuthCodexRewritesInstructionsAndPreservesOfficialBase(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const toolsRaw = `[{"type":"function","name":"lookup","parameters":{"z":1,"a":2}}]`
+
+	t.Run("rewrites instructions and system message while preserving tools bytes", func(t *testing.T) {
+		controlCtx, cancelControl := context.WithCancelCause(context.Background())
+		defer cancelControl(context.Canceled)
+		upstream := newStagedPassthroughConn()
+		upstream.Send(`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.6","usage":{"input_tokens":1,"output_tokens":1}}}`)
+
+		account := &Account{
+			ID:          902,
+			Name:        "oauth-passthrough",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Credentials: map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-acc"},
+			Extra: map[string]any{
+				"openai_passthrough":                        true,
+				"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModePassthrough,
+			},
+		}
+		cfg := passthroughLifecycleConfig()
+		cfg.Gateway.OpenAIWS.OAuthEnabled = true
+		server, _ := startPassthroughLifecycleServer(t, controlCtx, newPassthroughLifecycleService(cfg, upstream), account)
+		defer server.Close()
+
+		firstMsg := `{"type":"response.create","model":"gpt-5.6","instructions":"Follow rules.","tools":` + toolsRaw + `,"input":[{"type":"message","role":"system","content":"System guide."},{"type":"message","role":"user","content":"hi"}]}`
+		clientConn, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = clientConn.CloseNow() }()
+		require.NoError(t, clientConn.Write(context.Background(), coderws.MessageText, []byte(firstMsg)))
+
+		forwarded := requirePassthroughUpstreamWrite(t, upstream, time.Second)
+		require.Equal(t, toolsRaw, gjson.GetBytes(forwarded, "tools").Raw)
+		requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.6"))
+		requireCodexDeveloperInstructions(t, forwarded, 1, "Follow rules.")
+		require.Equal(t, "developer", gjson.GetBytes(forwarded, "input.2.role").String())
+		require.Equal(t, "System guide.", gjson.GetBytes(forwarded, "input.2.content.0.text").String())
+		require.Equal(t, "user", gjson.GetBytes(forwarded, "input.3.role").String())
+		_, err = readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
+		require.NoError(t, err)
+	})
+
+	t.Run("official codex frame without instructions or system passes through unchanged", func(t *testing.T) {
+		controlCtx, cancelControl := context.WithCancelCause(context.Background())
+		defer cancelControl(context.Canceled)
+		upstream := newStagedPassthroughConn()
+		upstream.Send(`{"type":"response.completed","response":{"id":"resp_2","model":"gpt-5.6","usage":{"input_tokens":1,"output_tokens":1}}}`)
+
+		account := &Account{
+			ID:          903,
+			Name:        "oauth-passthrough-official",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Credentials: map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-acc"},
+			Extra: map[string]any{
+				"openai_passthrough":                        true,
+				"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModePassthrough,
+			},
+		}
+		cfg := passthroughLifecycleConfig()
+		cfg.Gateway.OpenAIWS.OAuthEnabled = true
+		server, _ := startPassthroughLifecycleServer(t, controlCtx, newPassthroughLifecycleService(cfg, upstream), account)
+		defer server.Close()
+
+		const officialInput = `[{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex, official base."}]},{"type":"message","role":"user","content":"hi"}]`
+		firstMsg := `{"type":"response.create","model":"gpt-5.6","tools":` + toolsRaw + `,"input":` + officialInput + `}`
+		clientConn, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = clientConn.CloseNow() }()
+		require.NoError(t, clientConn.Write(context.Background(), coderws.MessageText, []byte(firstMsg)))
+
+		forwarded := requirePassthroughUpstreamWrite(t, upstream, time.Second)
+		require.Equal(t, toolsRaw, gjson.GetBytes(forwarded, "tools").Raw)
+		require.Equal(t, officialInput, gjson.GetBytes(forwarded, "input").Raw)
+		_, err = readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
+		require.NoError(t, err)
+	})
+}

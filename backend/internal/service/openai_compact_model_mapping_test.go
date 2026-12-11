@@ -53,6 +53,8 @@ func TestOpenAIGatewayService_Forward_CompactOnlyModelMappingOverridesOAuthUpstr
 	require.Equal(t, "gpt-5.4", result.Model)
 	require.Equal(t, "gpt-5.4-openai-compact", result.UpstreamModel)
 	require.Equal(t, "gpt-5.4-openai-compact", gjson.GetBytes(upstream.lastBody, "model").String())
+	require.Equal(t, "compact-test", gjson.GetBytes(upstream.lastBody, "instructions").String())
+	require.JSONEq(t, `[{"type":"message","role":"user","content":"hello"}]`, gjson.GetBytes(upstream.lastBody, "input").Raw)
 	opsModel, exists := c.Get(OpsUpstreamModelKey)
 	require.True(t, exists)
 	require.Equal(t, "gpt-5.4-openai-compact", opsModel)
@@ -122,11 +124,12 @@ func TestOpenAIGatewayService_Forward_NormalizesCompactionTriggerAfterHistoryCle
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	items := gjson.GetBytes(upstream.lastBody, "input").Array()
-	require.Len(t, items, 4)
-	require.Equal(t, "function_call", items[0].Get("type").String())
-	require.Equal(t, "function_call_output", items[1].Get("type").String())
-	require.Equal(t, "message", items[2].Get("type").String())
-	require.Equal(t, "compaction_trigger", items[3].Get("type").String())
+	require.Len(t, items, 5)
+	requireCodexDeveloperInstructions(t, upstream.lastBody, 0, defaultCodexSynthInstructions("gpt-5.4"))
+	require.Equal(t, "function_call", items[1].Get("type").String())
+	require.Equal(t, "function_call_output", items[2].Get("type").String())
+	require.Equal(t, "message", items[3].Get("type").String())
+	require.Equal(t, "compaction_trigger", items[4].Get("type").String())
 }
 
 func TestOpenAIGatewayService_Forward_NonCompactRequestIgnoresCompactOnlyModelMapping(t *testing.T) {
