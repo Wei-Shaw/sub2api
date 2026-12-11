@@ -133,6 +133,12 @@ type ModelProbe struct {
 	// APIKeyDecryptFailed 与渠道级同名字段含义一致：密文解不开时置 true，
 	// 读取侧据此把该行的 key 当作「不可用」而不是「跟随渠道」。
 	APIKeyDecryptFailed bool
+
+	// ReasoningEffort 该模型单独指定的思考强度（minimal/low/medium/high/xhigh）。
+	// 空串 = 跟随渠道（渠道 body_override 里怎么写就怎么发）。
+	ReasoningEffort string
+	// StreamMode 该模型单独的流式设置：stream / non_stream。空串 = 跟随渠道。
+	StreamMode string
 }
 
 // ModelProbeHealth 单个模型在某个时间窗口内的健康状态（模型健康接口用）。

@@ -138,6 +138,14 @@ type CheckOptions struct {
 	// UpstreamRequestIDHeader 是直连上游时要读取的响应头名（来自归属账号的
 	// extra.upstream_request_id_header）。为空表示这次不抓请求 ID。
 	UpstreamRequestIDHeader string
+
+	// ReasoningEffort / StreamMode 是**单个模型**的覆盖项（2026-12-11 主人要求）。
+	//
+	// 渠道级只有一份 body_override，所有模型共用；但线上需要
+	// 「gpt-5.5 用 low + 非流式、gpt-6.1-sol 用 high + 流式」，所以允许每个模型
+	// 单独把这两个值盖掉。空串 = 不覆盖（与 provider/endpoint/api_key 同一套约定）。
+	ReasoningEffort string
+	StreamMode      string
 }
 
 // runCheckForModel 对单个 (provider, model) 做一次完整检测。
@@ -574,7 +582,7 @@ func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt 
 		if err != nil {
 			return nil, fmt.Errorf("marshal body_override (%s): %w", mode, err)
 		}
-		return body, nil
+		return applyModelProbeOverrides(provider, body, opts)
 	}
 
 	defaultBody, err := adapter.buildBody(model, prompt)
@@ -582,7 +590,7 @@ func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt 
 		return nil, fmt.Errorf("marshal default body: %w", err)
 	}
 	if mode != MonitorBodyOverrideModeMerge || opts == nil || len(opts.BodyOverride) == 0 {
-		return defaultBody, nil
+		return applyModelProbeOverrides(provider, defaultBody, opts)
 	}
 
 	var defaultMap map[string]any
@@ -600,7 +608,58 @@ func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt 
 	if err != nil {
 		return nil, fmt.Errorf("marshal merged body: %w", err)
 	}
-	return merged, nil
+	return applyModelProbeOverrides(provider, merged, opts)
+}
+
+// applyModelProbeOverrides 把「这个模型自己的思考强度 / 流式」盖到已经构造好的请求体上。
+//
+// 为什么放在最后一步、而不是塞进各个 mode 的分支：off / merge / replace / reply 四条路
+// 最后都会产出合法 JSON，在这一处统一改两个键，四条路就都有了同一套语义 ——
+// 也避免以后再加一条 mode 时漏掉这个覆盖。
+//
+// 两条边界：
+//   - ReasoningEffort 只对 OpenAI 兼容协议生效（openai / grok / kimi / zhipu / deepseek /
+//     minimax …）：这些协议用 `reasoning.effort`。Anthropic 的思考是 `thinking` 结构，
+//     两边字段名不同，硬套会把请求打坏 —— 所以非 OpenAI 兼容协议直接忽略这一项；
+//   - StreamMode 对所有协议都套：这些上游的流式开关都叫 `stream`。
+//
+// 空串一律不覆盖（跟随渠道），与 provider/endpoint/api_key 的约定一致。
+func applyModelProbeOverrides(provider string, body []byte, opts *CheckOptions) ([]byte, error) {
+	if opts == nil || (opts.ReasoningEffort == "" && opts.StreamMode == "") {
+		return body, nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		// 解析不了就原样返回：宁可这次探针不用覆盖，也不能让整次探测失败。
+		return body, nil
+	}
+	changed := false
+	if effort := strings.ToLower(strings.TrimSpace(opts.ReasoningEffort)); effort != "" &&
+		isOpenAICompatibleChatProvider(provider) {
+		reasoning, _ := payload["reasoning"].(map[string]any)
+		if reasoning == nil {
+			reasoning = map[string]any{}
+		}
+		reasoning["effort"] = effort
+		payload["reasoning"] = reasoning
+		changed = true
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.StreamMode)) {
+	case "stream":
+		payload["stream"] = true
+		changed = true
+	case "non_stream":
+		payload["stream"] = false
+		changed = true
+	}
+	if !changed {
+		return body, nil
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return body, nil
+	}
+	return out, nil
 }
 
 // bodyMergeKeyDenyList 在 merge 模式下，禁止用户覆盖这些 provider-specific 的关键字段。

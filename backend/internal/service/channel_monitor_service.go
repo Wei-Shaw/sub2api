@@ -509,6 +509,8 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 	if err != nil {
 		return nil, err
 	}
+	// 「这次是不是把总开关从关打开了」——必须在 applyMonitorUpdate 之前记，之后就被覆盖了。
+	enabledTurnedOn := p.Enabled != nil && *p.Enabled && !existing.Enabled
 	if err := applyMonitorUpdate(existing, p); err != nil {
 		return nil, err
 	}
@@ -543,6 +545,15 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 		existing.PlazaHealthModels = normalizePlazaHealthModels(*p.PlazaHealthModels, existing)
 	}
 
+	// 总开关从「关」变「开」时（2026-12-11 主人要求）：
+	// 把**跟随渠道**的模型自动加进「启用」列表（专属探针的模型不自动加 —— 那是单独管的），
+	// 然后立刻探一次，省得管理员还要等一个 interval。
+	//
+	// 为什么放后端：前端可能从别处（表格/批量操作）改这个开关，逻辑只能有一份。
+	if enabledTurnedOn && p.PlazaHealthModels == nil {
+		existing.PlazaHealthModels = autoEnableFollowChannelModels(existing)
+	}
+
 	if err := s.repo.Update(ctx, existing); err != nil {
 		return nil, fmt.Errorf("update channel monitor: %w", err)
 	}
@@ -562,7 +573,68 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 		// IntervalSeconds 变化也会被自然吸收（旧 task 取消 + 新 task 用新 interval）。
 		s.scheduler.Schedule(existing)
 	}
+	// 打开总开关时立刻探一轮（2026-12-11 主人要求：「打开之后…发一次探测」）。
+	// 异步跑：一次探针可能 30 秒，不能让保存接口等它。
+	if enabledTurnedOn {
+		go func(id int64) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if _, err := s.RunCheck(ctx, id); err != nil {
+				slog.Warn("channel_monitor: probe on enable failed", "monitor_id", id, "error", err)
+			}
+		}(existing.ID)
+	}
 	return existing, nil
+}
+
+// autoEnableFollowChannelModels 打开渠道总开关时要自动启用的模型清单（2026-12-11）。
+//
+// 规则（主人原话）：「总按钮打开之后里面的所有模型都自动打开，对于一些设置为专属的模型
+// 则不用打开、同样也不会去探测；只有跟随渠道的模型才会去一同打开」。
+//
+// 所以 = 主模型 + 附加模型 − 配了专属探针的模型，并保留列表里已经有的（可能是管理员
+// 之前单独打开过的），顺序按渠道的模型顺序，去重。
+func autoEnableFollowChannelModels(m *ChannelMonitor) []string {
+	if m == nil {
+		return []string{}
+	}
+	custom := make(map[string]struct{}, len(m.ModelProbes))
+	for _, p := range m.ModelProbes {
+		custom[strings.TrimSpace(p.Model)] = struct{}{}
+	}
+	out := make([]string, 0, 2+len(m.ExtraModels))
+	seen := make(map[string]struct{}, 2+len(m.ExtraModels))
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, ok := custom[name]; ok {
+			return // 专属探针的模型不自动开
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	add(m.PrimaryModel)
+	for _, name := range m.ExtraModels {
+		add(name)
+	}
+	// 已经在列表里的（管理员手动开过的）也要保留，哪怕它现在配了专属探针。
+	for _, name := range m.PlazaHealthModels {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
 }
 
 // normalizePlazaHealthModels 把「广场健康度白名单」裁剪到这条渠道**真的有的模型**上。
@@ -877,6 +949,28 @@ func (s *ChannelMonitorService) persistCheckResults(ctx context.Context, m *Chan
 // errgroup 仅用于等待，不传播错误（每个 model 失败都已打包进 CheckResult）。
 func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *ChannelMonitor, probeUsage *monitorProbeUsage) []*CheckResult {
 	models := append([]string{m.PrimaryModel}, m.ExtraModels...)
+	// 「每个模型的启用开关」（2026-12-11 主人要求，列名从「广场健康度」改成「启用」）：
+	// 打开＝这个模型参与探测并把结果放到广场；关掉＝不探测也不显示。
+	//
+	// 两个边界：
+	//   · 列表为空 = 老数据/老渠道 → 保持「全部模型都探」的旧行为，不让升级把探测弄停；
+	//   · 渠道总开关关着但列表里有模型 → 只探列表里的（这就是「总开关关掉、单独开一个模型」）。
+	if len(m.PlazaHealthModels) > 0 {
+		enabled := make(map[string]struct{}, len(m.PlazaHealthModels))
+		for _, name := range m.PlazaHealthModels {
+			enabled[strings.TrimSpace(name)] = struct{}{}
+		}
+		filtered := make([]string, 0, len(models))
+		for _, model := range models {
+			if _, ok := enabled[strings.TrimSpace(model)]; ok {
+				filtered = append(filtered, model)
+			}
+		}
+		models = filtered
+	}
+	if len(models) == 0 {
+		return []*CheckResult{}
+	}
 	results := make([]*CheckResult, len(models))
 
 	// ping 共享一次，所有模型记录同一个 ping 延迟。
@@ -893,12 +987,31 @@ func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *Chan
 		opts.UpstreamRequestIDHeader = probeUsage.requestIDHeader
 	}
 
+	// 每模型覆盖项（2026-12-11 主人要求）：同一条渠道里允许
+	// 「gpt-5.5 用 low + 非流式、gpt-6.1-sol 用 high + 流式」。
+	// 没配覆盖的模型继续用渠道那份 body_override（空串 = 跟随）。
+	probeOverrides := make(map[string]ModelProbe, len(m.ModelProbes))
+	for _, p := range m.ModelProbes {
+		if strings.TrimSpace(p.ReasoningEffort) == "" && strings.TrimSpace(p.StreamMode) == "" {
+			continue
+		}
+		probeOverrides[strings.TrimSpace(p.Model)] = p
+	}
+
 	var eg errgroup.Group
 	var mu sync.Mutex
 	for i, model := range models {
 		i, model := i, model
 		eg.Go(func() error {
-			r := runCheckForModel(ctx, m.Provider, m.Endpoint, m.APIKey, model, opts)
+			optsForModel := opts
+			if p, ok := probeOverrides[strings.TrimSpace(model)]; ok {
+				// 复制一份再改：多个模型共用同一个 opts 指针，直接改会串味。
+				clone := *opts
+				clone.ReasoningEffort = p.ReasoningEffort
+				clone.StreamMode = p.StreamMode
+				optsForModel = &clone
+			}
+			r := runCheckForModel(ctx, m.Provider, m.Endpoint, m.APIKey, model, optsForModel)
 			r.PingLatencyMs = pingMs
 			mu.Lock()
 			results[i] = r

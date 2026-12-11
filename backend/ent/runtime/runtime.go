@@ -874,6 +874,18 @@ func init() {
 	channelmonitormodelprobeDescAPIKeyEncrypted := channelmonitormodelprobeFields[4].Descriptor()
 	// channelmonitormodelprobe.DefaultAPIKeyEncrypted holds the default value on creation for the api_key_encrypted field.
 	channelmonitormodelprobe.DefaultAPIKeyEncrypted = channelmonitormodelprobeDescAPIKeyEncrypted.Default.(string)
+	// channelmonitormodelprobeDescReasoningEffort is the schema descriptor for reasoning_effort field.
+	channelmonitormodelprobeDescReasoningEffort := channelmonitormodelprobeFields[5].Descriptor()
+	// channelmonitormodelprobe.DefaultReasoningEffort holds the default value on creation for the reasoning_effort field.
+	channelmonitormodelprobe.DefaultReasoningEffort = channelmonitormodelprobeDescReasoningEffort.Default.(string)
+	// channelmonitormodelprobe.ReasoningEffortValidator is a validator for the "reasoning_effort" field. It is called by the builders before save.
+	channelmonitormodelprobe.ReasoningEffortValidator = channelmonitormodelprobeDescReasoningEffort.Validators[0].(func(string) error)
+	// channelmonitormodelprobeDescStreamMode is the schema descriptor for stream_mode field.
+	channelmonitormodelprobeDescStreamMode := channelmonitormodelprobeFields[6].Descriptor()
+	// channelmonitormodelprobe.DefaultStreamMode holds the default value on creation for the stream_mode field.
+	channelmonitormodelprobe.DefaultStreamMode = channelmonitormodelprobeDescStreamMode.Default.(string)
+	// channelmonitormodelprobe.StreamModeValidator is a validator for the "stream_mode" field. It is called by the builders before save.
+	channelmonitormodelprobe.StreamModeValidator = channelmonitormodelprobeDescStreamMode.Validators[0].(func(string) error)
 	channelmonitorrequesttemplateMixin := schema.ChannelMonitorRequestTemplate{}.Mixin()
 	channelmonitorrequesttemplateMixinFields0 := channelmonitorrequesttemplateMixin[0].Fields()
 	_ = channelmonitorrequesttemplateMixinFields0

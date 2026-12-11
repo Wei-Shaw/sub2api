@@ -47,7 +47,9 @@ func (r *channelMonitorRepository) ReplaceModelProbes(ctx context.Context, monit
 				SetModel(textColumnSafe(strings.TrimSpace(p.Model))).
 				SetProvider(strings.TrimSpace(p.Provider)).
 				SetEndpoint(strings.TrimSpace(p.Endpoint)).
-				SetAPIKeyEncrypted(p.APIKey))
+				SetAPIKeyEncrypted(p.APIKey).
+				SetReasoningEffort(strings.TrimSpace(p.ReasoningEffort)).
+				SetStreamMode(strings.TrimSpace(p.StreamMode)))
 		}
 		if _, err := tx.ChannelMonitorModelProbe.CreateBulk(bulk...).Save(ctx); err != nil {
 			return rollbackWithError(tx, fmt.Errorf("insert model probes of monitor %d: %w", monitorID, err))
@@ -86,10 +88,12 @@ func (r *channelMonitorRepository) ListModelProbes(ctx context.Context, monitorI
 	}
 	for _, row := range rows {
 		out[row.MonitorID] = append(out[row.MonitorID], service.ModelProbe{
-			Model:    row.Model,
-			Provider: row.Provider,
-			Endpoint: row.Endpoint,
-			APIKey:   row.APIKeyEncrypted, // 仍为密文
+			Model:           row.Model,
+			Provider:        row.Provider,
+			Endpoint:        row.Endpoint,
+			APIKey:          row.APIKeyEncrypted, // 仍为密文
+			ReasoningEffort: row.ReasoningEffort,
+			StreamMode:      row.StreamMode,
 		})
 	}
 	return out, nil

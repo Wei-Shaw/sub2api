@@ -15,6 +15,10 @@ export interface ProbeDraft {
   provider: Provider
   endpoint: string
   apiKey: string
+  /** 这个模型单独的思考强度；空串 = 跟随渠道（2026-12-11） */
+  reasoningEffort?: string
+  /** 这个模型单独的流式设置；空串 = 跟随渠道 */
+  streamMode?: string
 }
 
 /**
@@ -61,6 +65,10 @@ export function buildModelProbesFromDrafts(
       model: p.model,
       provider: p.provider,
       endpoint: p.endpoint,
+      // 这两个覆盖项必须原样带上（非空才带）：整份覆盖的语义下漏掉它们，
+      // 「改 A 模型的探针」会把 B 模型配好的思考强度/流式一起抹掉。
+      ...(p.reasoning_effort ? { reasoning_effort: p.reasoning_effort } : {}),
+      ...(p.stream_mode ? { stream_mode: p.stream_mode } : {}),
       api_key: '',
       follow_channel: false,
     }))
@@ -76,6 +84,9 @@ export function buildModelProbesFromDrafts(
           // 明文 key 只在这一处出现一次，随 PUT 上行；任何列表接口都不会返回它。
           api_key: draft.apiKey.trim(),
           follow_channel: false,
+          // 只在真的选了才发：空串 = 跟随渠道，发过去也只是把默认值写一遍。
+          ...(draft.reasoningEffort ? { reasoning_effort: draft.reasoningEffort as ModelProbePayload['reasoning_effort'] } : {}),
+          ...(draft.streamMode ? { stream_mode: draft.streamMode as ModelProbePayload['stream_mode'] } : {}),
         },
   )
 

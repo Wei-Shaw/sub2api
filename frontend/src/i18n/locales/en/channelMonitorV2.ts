@@ -155,6 +155,21 @@ export default {
       // Turning "follow channel" off no longer makes the fields mandatory: blank = inherit from the channel (per field)
       endpointInherit: 'Channel currently uses: {endpoint} (leave blank to keep it)',
       keyInheritPlaceholder: 'Leave blank to keep using the channel API key',
+      reasoningEffort: 'Reasoning effort',
+      streamMode: 'Streaming',
+      followChannelOption: 'Follow channel',
+      effortStreamHint: 'Applies to this model only. Keep "Follow channel" to use whatever the channel body_override says.',
+      effortOptions: {
+        minimal: 'minimal',
+        low: 'low',
+        medium: 'medium',
+        high: 'high',
+        xhigh: 'xhigh',
+      },
+      streamOptions: {
+        stream: 'Streaming',
+        non_stream: 'Non-streaming',
+      },
       saveSuccess: 'Model probe saved',
       saveFailed: 'Failed to save model probe',
       panelTitle: '{name} · Model probes',
@@ -168,9 +183,9 @@ export default {
       colSuccessRate: 'Success rate',
       colSource: 'Probe source',
       // 2026-12-10: per-model switch that publishes this model's health to the Model Plaza card
-      colPlazaHealth: 'Plaza health',
+      colPlazaHealth: 'Enabled',
       plazaHealthHint:
-        "When on, this model's probe history is published to the matching Model Plaza card (channel health bar). When off, it stays admin-only.",
+        'On = this model is probed and its health is published to the Model Plaza card. Off = not probed, no health shown.',
       plazaHealthToggleFailed: 'Failed to toggle plaza health',
       colActions: 'Actions',
       setProbe: 'Set probe',

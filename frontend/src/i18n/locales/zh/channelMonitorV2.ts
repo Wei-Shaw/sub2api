@@ -154,6 +154,22 @@ export default {
       // 关掉「跟随渠道」不再要求必填：留空就是沿用渠道那一项（后端按字段分别兜底）
       endpointInherit: '渠道当前：{endpoint}（留空则继续用这个）',
       keyInheritPlaceholder: '留空 = 继续使用渠道的 API Key',
+      // 每个模型单独的思考强度 / 流式（2026-12-11 主人要求）
+      reasoningEffort: '思考强度',
+      streamMode: '流式',
+      followChannelOption: '跟随渠道',
+      effortStreamHint: '只影响这个模型：留「跟随渠道」就用渠道那份请求体里配的；改了只改这一个模型。',
+      effortOptions: {
+        minimal: 'minimal（最低）',
+        low: 'low（低）',
+        medium: 'medium（中）',
+        high: 'high（高）',
+        xhigh: 'xhigh（最高）',
+      },
+      streamOptions: {
+        stream: '流式',
+        non_stream: '非流式',
+      },
       saveSuccess: '模型探针已保存',
       saveFailed: '模型探针保存失败',
       panelTitle: '{name} · 模型探针',
@@ -169,9 +185,9 @@ export default {
       colSuccessRate: '成功率',
       colSource: '探针来源',
       // 2026-12-10：每个模型一个开关，打开才会在模型广场对应卡片显示健康度
-      colPlazaHealth: '广场健康度',
+      colPlazaHealth: '启用',
       plazaHealthHint:
-        '打开后，这个模型的探测记录会同步到「模型广场」对应的卡片上（显示渠道健康条）。关着则只在后台可见。',
+        '打开＝这个模型参与探测，探测结果同时出现在「模型广场」的卡片上。关掉＝不探测、也不显示健康度。',
       plazaHealthToggleFailed: '切换广场健康度失败',
       colActions: '操作',
       setProbe: '设置探针',

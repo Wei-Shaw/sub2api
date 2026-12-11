@@ -28,6 +28,10 @@ const (
 	FieldEndpoint = "endpoint"
 	// FieldAPIKeyEncrypted holds the string denoting the api_key_encrypted field in the database.
 	FieldAPIKeyEncrypted = "api_key_encrypted"
+	// FieldReasoningEffort holds the string denoting the reasoning_effort field in the database.
+	FieldReasoningEffort = "reasoning_effort"
+	// FieldStreamMode holds the string denoting the stream_mode field in the database.
+	FieldStreamMode = "stream_mode"
 	// EdgeMonitor holds the string denoting the monitor edge name in mutations.
 	EdgeMonitor = "monitor"
 	// Table holds the table name of the channelmonitormodelprobe in the database.
@@ -51,6 +55,8 @@ var Columns = []string{
 	FieldProvider,
 	FieldEndpoint,
 	FieldAPIKeyEncrypted,
+	FieldReasoningEffort,
+	FieldStreamMode,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -82,6 +88,14 @@ var (
 	EndpointValidator func(string) error
 	// DefaultAPIKeyEncrypted holds the default value on creation for the "api_key_encrypted" field.
 	DefaultAPIKeyEncrypted string
+	// DefaultReasoningEffort holds the default value on creation for the "reasoning_effort" field.
+	DefaultReasoningEffort string
+	// ReasoningEffortValidator is a validator for the "reasoning_effort" field. It is called by the builders before save.
+	ReasoningEffortValidator func(string) error
+	// DefaultStreamMode holds the default value on creation for the "stream_mode" field.
+	DefaultStreamMode string
+	// StreamModeValidator is a validator for the "stream_mode" field. It is called by the builders before save.
+	StreamModeValidator func(string) error
 )
 
 // OrderOption defines the ordering options for the ChannelMonitorModelProbe queries.
@@ -125,6 +139,16 @@ func ByEndpoint(opts ...sql.OrderTermOption) OrderOption {
 // ByAPIKeyEncrypted orders the results by the api_key_encrypted field.
 func ByAPIKeyEncrypted(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAPIKeyEncrypted, opts...).ToFunc()
+}
+
+// ByReasoningEffort orders the results by the reasoning_effort field.
+func ByReasoningEffort(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldReasoningEffort, opts...).ToFunc()
+}
+
+// ByStreamMode orders the results by the stream_mode field.
+func ByStreamMode(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldStreamMode, opts...).ToFunc()
 }
 
 // ByMonitorField orders the results by monitor field.

@@ -157,6 +157,10 @@ type channelMonitorModelProbeRequest struct {
 	// 表现出来就是「切回跟随每次都失败」。
 	// 现在：follow_channel=true 的条目在保存时**直接丢弃**（不落行）—— 跟随就是没有专属配置。
 	FollowChannel bool `json:"follow_channel"`
+	// ReasoningEffort / StreamMode：这个模型单独的思考强度与流式设置（2026-12-11）。
+	// 空串 = 跟随渠道（渠道 body_override 里怎么写就怎么发）。
+	ReasoningEffort string `json:"reasoning_effort" binding:"omitempty,oneof=minimal low medium high xhigh"`
+	StreamMode      string `json:"stream_mode" binding:"omitempty,oneof=stream non_stream"`
 }
 
 // channelMonitorModelProbeResponse 每模型专属探针的响应体。
@@ -168,6 +172,9 @@ type channelMonitorModelProbeResponse struct {
 	Provider     string `json:"provider"`
 	Endpoint     string `json:"endpoint"`
 	APIKeyMasked string `json:"api_key_masked"`
+	// ReasoningEffort / StreamMode 该模型单独的思考强度与流式设置；空串 = 跟随渠道。
+	ReasoningEffort string `json:"reasoning_effort"`
+	StreamMode      string `json:"stream_mode"`
 	// HasCustomProbe 这一行是否是「专属探针」。放在这里固定为 true，
 	// 是为了让渠道详情里的 model_probes 和模型健康接口里的同名字段类型一致，
 	// 前端两边可以共用同一段渲染逻辑。
@@ -416,6 +423,8 @@ func modelProbesToResponse(probes []service.ModelProbe) []channelMonitorModelPro
 			// 同时前端仍能看出这里有配置。
 			APIKeyMasked:   maskAPIKey(p.APIKey),
 			HasCustomProbe: true,
+			ReasoningEffort: p.ReasoningEffort,
+			StreamMode:      p.StreamMode,
 		})
 	}
 	return out
@@ -433,10 +442,12 @@ func modelProbesFromRequest(reqs []channelMonitorModelProbeRequest) []service.Mo
 			continue
 		}
 		out = append(out, service.ModelProbe{
-			Model:    r.Model,
-			Provider: r.Provider,
-			Endpoint: r.Endpoint,
-			APIKey:   r.APIKey,
+			Model:           r.Model,
+			Provider:        r.Provider,
+			Endpoint:        r.Endpoint,
+			APIKey:          r.APIKey,
+			ReasoningEffort: strings.TrimSpace(r.ReasoningEffort),
+			StreamMode:      strings.TrimSpace(r.StreamMode),
 		})
 	}
 	return out

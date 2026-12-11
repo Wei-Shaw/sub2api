@@ -32,6 +32,10 @@ type ChannelMonitorModelProbe struct {
 	Endpoint string `json:"endpoint,omitempty"`
 	// AES-256-GCM encrypted API key；空串表示跟随渠道
 	APIKeyEncrypted string `json:"-"`
+	// 该模型单独的思考强度；空串 = 跟随渠道 body_override
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// 该模型单独的流式设置（stream/non_stream）；空串 = 跟随渠道
+	StreamMode string `json:"stream_mode,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the ChannelMonitorModelProbeQuery when eager-loading is set.
 	Edges        ChannelMonitorModelProbeEdges `json:"edges"`
@@ -65,7 +69,7 @@ func (*ChannelMonitorModelProbe) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case channelmonitormodelprobe.FieldID, channelmonitormodelprobe.FieldMonitorID:
 			values[i] = new(sql.NullInt64)
-		case channelmonitormodelprobe.FieldModel, channelmonitormodelprobe.FieldProvider, channelmonitormodelprobe.FieldEndpoint, channelmonitormodelprobe.FieldAPIKeyEncrypted:
+		case channelmonitormodelprobe.FieldModel, channelmonitormodelprobe.FieldProvider, channelmonitormodelprobe.FieldEndpoint, channelmonitormodelprobe.FieldAPIKeyEncrypted, channelmonitormodelprobe.FieldReasoningEffort, channelmonitormodelprobe.FieldStreamMode:
 			values[i] = new(sql.NullString)
 		case channelmonitormodelprobe.FieldCreatedAt, channelmonitormodelprobe.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
@@ -132,6 +136,18 @@ func (_m *ChannelMonitorModelProbe) assignValues(columns []string, values []any)
 			} else if value.Valid {
 				_m.APIKeyEncrypted = value.String
 			}
+		case channelmonitormodelprobe.FieldReasoningEffort:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field reasoning_effort", values[i])
+			} else if value.Valid {
+				_m.ReasoningEffort = value.String
+			}
+		case channelmonitormodelprobe.FieldStreamMode:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field stream_mode", values[i])
+			} else if value.Valid {
+				_m.StreamMode = value.String
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -192,6 +208,12 @@ func (_m *ChannelMonitorModelProbe) String() string {
 	builder.WriteString(_m.Endpoint)
 	builder.WriteString(", ")
 	builder.WriteString("api_key_encrypted=<sensitive>")
+	builder.WriteString(", ")
+	builder.WriteString("reasoning_effort=")
+	builder.WriteString(_m.ReasoningEffort)
+	builder.WriteString(", ")
+	builder.WriteString("stream_mode=")
+	builder.WriteString(_m.StreamMode)
 	builder.WriteByte(')')
 	return builder.String()
 }

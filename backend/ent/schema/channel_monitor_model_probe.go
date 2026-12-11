@@ -62,6 +62,21 @@ func (ChannelMonitorModelProbe) Fields() []ent.Field {
 			Default("").
 			Sensitive().
 			Comment("AES-256-GCM encrypted API key；空串表示跟随渠道"),
+		// reasoning_effort / stream_mode（2026-12-11 主人要求）：
+		// 「每个模型要能各自设思考强度和流式」—— 例如同一条渠道里
+		// gpt-5.5 用 low + 非流式、gpt-6.1-sol 用 high + 流式。
+		//
+		// 空串 = 跟随渠道（渠道的 body_override 里怎么写就怎么发），
+		// 与 provider / endpoint / api_key 是同一套「空即跟随」的约定。
+		// 不做 Enum：这两个值来自上游协议，以后加档位不该逼着迁移。
+		field.String("reasoning_effort").
+			Default("").
+			MaxLen(20).
+			Comment("该模型单独的思考强度；空串 = 跟随渠道 body_override"),
+		field.String("stream_mode").
+			Default("").
+			MaxLen(20).
+			Comment("该模型单独的流式设置（stream/non_stream）；空串 = 跟随渠道"),
 	}
 }
 

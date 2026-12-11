@@ -90,6 +90,16 @@ func APIKeyEncrypted(v string) predicate.ChannelMonitorModelProbe {
 	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldAPIKeyEncrypted, v))
 }
 
+// ReasoningEffort applies equality check predicate on the "reasoning_effort" field. It's identical to ReasoningEffortEQ.
+func ReasoningEffort(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldReasoningEffort, v))
+}
+
+// StreamMode applies equality check predicate on the "stream_mode" field. It's identical to StreamModeEQ.
+func StreamMode(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldStreamMode, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.ChannelMonitorModelProbe {
 	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldCreatedAt, v))
@@ -448,6 +458,136 @@ func APIKeyEncryptedEqualFold(v string) predicate.ChannelMonitorModelProbe {
 // APIKeyEncryptedContainsFold applies the ContainsFold predicate on the "api_key_encrypted" field.
 func APIKeyEncryptedContainsFold(v string) predicate.ChannelMonitorModelProbe {
 	return predicate.ChannelMonitorModelProbe(sql.FieldContainsFold(FieldAPIKeyEncrypted, v))
+}
+
+// ReasoningEffortEQ applies the EQ predicate on the "reasoning_effort" field.
+func ReasoningEffortEQ(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortNEQ applies the NEQ predicate on the "reasoning_effort" field.
+func ReasoningEffortNEQ(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldNEQ(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortIn applies the In predicate on the "reasoning_effort" field.
+func ReasoningEffortIn(vs ...string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldIn(FieldReasoningEffort, vs...))
+}
+
+// ReasoningEffortNotIn applies the NotIn predicate on the "reasoning_effort" field.
+func ReasoningEffortNotIn(vs ...string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldNotIn(FieldReasoningEffort, vs...))
+}
+
+// ReasoningEffortGT applies the GT predicate on the "reasoning_effort" field.
+func ReasoningEffortGT(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldGT(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortGTE applies the GTE predicate on the "reasoning_effort" field.
+func ReasoningEffortGTE(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldGTE(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortLT applies the LT predicate on the "reasoning_effort" field.
+func ReasoningEffortLT(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldLT(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortLTE applies the LTE predicate on the "reasoning_effort" field.
+func ReasoningEffortLTE(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldLTE(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortContains applies the Contains predicate on the "reasoning_effort" field.
+func ReasoningEffortContains(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldContains(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortHasPrefix applies the HasPrefix predicate on the "reasoning_effort" field.
+func ReasoningEffortHasPrefix(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldHasPrefix(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortHasSuffix applies the HasSuffix predicate on the "reasoning_effort" field.
+func ReasoningEffortHasSuffix(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldHasSuffix(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortEqualFold applies the EqualFold predicate on the "reasoning_effort" field.
+func ReasoningEffortEqualFold(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEqualFold(FieldReasoningEffort, v))
+}
+
+// ReasoningEffortContainsFold applies the ContainsFold predicate on the "reasoning_effort" field.
+func ReasoningEffortContainsFold(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldContainsFold(FieldReasoningEffort, v))
+}
+
+// StreamModeEQ applies the EQ predicate on the "stream_mode" field.
+func StreamModeEQ(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldStreamMode, v))
+}
+
+// StreamModeNEQ applies the NEQ predicate on the "stream_mode" field.
+func StreamModeNEQ(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldNEQ(FieldStreamMode, v))
+}
+
+// StreamModeIn applies the In predicate on the "stream_mode" field.
+func StreamModeIn(vs ...string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldIn(FieldStreamMode, vs...))
+}
+
+// StreamModeNotIn applies the NotIn predicate on the "stream_mode" field.
+func StreamModeNotIn(vs ...string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldNotIn(FieldStreamMode, vs...))
+}
+
+// StreamModeGT applies the GT predicate on the "stream_mode" field.
+func StreamModeGT(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldGT(FieldStreamMode, v))
+}
+
+// StreamModeGTE applies the GTE predicate on the "stream_mode" field.
+func StreamModeGTE(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldGTE(FieldStreamMode, v))
+}
+
+// StreamModeLT applies the LT predicate on the "stream_mode" field.
+func StreamModeLT(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldLT(FieldStreamMode, v))
+}
+
+// StreamModeLTE applies the LTE predicate on the "stream_mode" field.
+func StreamModeLTE(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldLTE(FieldStreamMode, v))
+}
+
+// StreamModeContains applies the Contains predicate on the "stream_mode" field.
+func StreamModeContains(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldContains(FieldStreamMode, v))
+}
+
+// StreamModeHasPrefix applies the HasPrefix predicate on the "stream_mode" field.
+func StreamModeHasPrefix(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldHasPrefix(FieldStreamMode, v))
+}
+
+// StreamModeHasSuffix applies the HasSuffix predicate on the "stream_mode" field.
+func StreamModeHasSuffix(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldHasSuffix(FieldStreamMode, v))
+}
+
+// StreamModeEqualFold applies the EqualFold predicate on the "stream_mode" field.
+func StreamModeEqualFold(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEqualFold(FieldStreamMode, v))
+}
+
+// StreamModeContainsFold applies the ContainsFold predicate on the "stream_mode" field.
+func StreamModeContainsFold(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldContainsFold(FieldStreamMode, v))
 }
 
 // HasMonitor applies the HasEdge predicate on the "monitor" edge.

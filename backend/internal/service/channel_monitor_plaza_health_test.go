@@ -48,3 +48,31 @@ func TestNormalizePlazaHealthModels(t *testing.T) {
 		require.Empty(t, normalizePlazaHealthModels([]string{"gpt-6.2-sol"}, nil))
 	})
 }
+
+// 打开总开关时自动启用的模型清单（2026-12-11 主人要求）：
+// 「只有跟随渠道的模型才会被一同打开；设置为专属的模型不打开、也不探」。
+func TestAutoEnableFollowChannelModels(t *testing.T) {
+	monitor := &ChannelMonitor{
+		PrimaryModel: "gpt-6.2-sol",
+		ExtraModels:  []string{"gpt-5.4", "gpt-5.5", "gpt-6.1-sol"},
+		// gpt-5.5 配了专属探针（以前建过）→ 不该被自动打开
+		ModelProbes: []ModelProbe{{Model: "gpt-5.5", Endpoint: "https://api.a6api.vip"}},
+	}
+
+	got := autoEnableFollowChannelModels(monitor)
+
+	require.Equal(t, []string{"gpt-6.2-sol", "gpt-5.4", "gpt-6.1-sol"}, got,
+		"主模型 + 跟随渠道的扩展模型；专属探针的 gpt-5.5 不自动开")
+	require.NotContains(t, got, "gpt-5.5")
+
+	t.Run("已经手动打开过的模型要保留", func(t *testing.T) {
+		m := *monitor
+		m.PlazaHealthModels = []string{"gpt-6-luna"} // 渠道模型清单里没有，但管理员开过
+		got := autoEnableFollowChannelModels(&m)
+		require.Contains(t, got, "gpt-6-luna", "手动开过的不能因为一次总开关被清掉")
+	})
+
+	t.Run("空监控不炸", func(t *testing.T) {
+		require.Empty(t, autoEnableFollowChannelModels(nil))
+	})
+}

@@ -180,7 +180,19 @@ export interface ModelProbe {
   /** 已存在但无法解密（加密密钥换过），需要主人重新填一次 */
   api_key_decrypt_failed?: boolean
   follow_channel: boolean
+  /**
+   * 这个模型单独的思考强度（2026-12-11 主人要求）。
+   * 空串/未设置 = 跟随渠道（渠道 body_override 里怎么写就怎么发）。
+   */
+  reasoning_effort?: ReasoningEffort | ''
+  /** 这个模型单独的流式设置；空串/未设置 = 跟随渠道。 */
+  stream_mode?: StreamMode | ''
 }
+
+/** 思考强度可选项：与上游 reasoning.effort 取值一致。 */
+export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+/** 流式设置：stream = 流式，non_stream = 非流式。 */
+export type StreamMode = 'stream' | 'non_stream'
 
 /**
  * PUT /admin/channel-monitors/{id} 里携带的 model_probes 条目。

@@ -149,6 +149,49 @@
           {{ t('channelMonitorV2.modelProbe.keySaved', { key: existingMaskedKey }) }}
         </p>
         <!--
+          思考强度 / 流式（2026-12-11 主人要求）：
+          「在 codex-官方0.1折 里 gpt-5.5 的是 low 非流式，gpt-6.1-sol 的是 high 流式」——
+          渠道级只有一份 body_override，所有模型共用，所以这两个必须能按模型单独盖。
+          默认「跟随渠道」= 空串，行为与以前完全一样。
+        -->
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div class="space-y-1">
+            <label for="model-probe-effort" class="block text-xs font-medium text-gray-700 dark:text-gray-300">
+              {{ t('channelMonitorV2.modelProbe.reasoningEffort') }}
+            </label>
+            <select
+              id="model-probe-effort"
+              v-model="reasoningEffort"
+              data-test="reasoning-effort"
+              class="input w-full"
+            >
+              <option value="">{{ t('channelMonitorV2.modelProbe.followChannelOption') }}</option>
+              <option v-for="opt in EFFORT_OPTIONS" :key="opt" :value="opt">
+                {{ t(`channelMonitorV2.modelProbe.effortOptions.${opt}`) }}
+              </option>
+            </select>
+          </div>
+          <div class="space-y-1">
+            <label for="model-probe-stream" class="block text-xs font-medium text-gray-700 dark:text-gray-300">
+              {{ t('channelMonitorV2.modelProbe.streamMode') }}
+            </label>
+            <select
+              id="model-probe-stream"
+              v-model="streamMode"
+              data-test="stream-mode"
+              class="input w-full"
+            >
+              <option value="">{{ t('channelMonitorV2.modelProbe.followChannelOption') }}</option>
+              <option value="stream">{{ t('channelMonitorV2.modelProbe.streamOptions.stream') }}</option>
+              <option value="non_stream">{{ t('channelMonitorV2.modelProbe.streamOptions.non_stream') }}</option>
+            </select>
+          </div>
+        </div>
+        <p class="text-xs text-gray-400 dark:text-dark-500">
+          {{ t('channelMonitorV2.modelProbe.effortStreamHint') }}
+        </p>
+
+        <!--
           TODO(用我的密钥)：任务里提到的「复用 MonitorKeyPickerDialog」这次没做。
           那个组件筛的是「分组平台 === provider」的 API Key，而这里选的是通用上游 key，
           平台字段本身可改，选完 key 后平台又变就要重选，交互容易绕晕；
@@ -247,6 +290,11 @@ const provider = ref<Provider>('openai')
 const endpoint = ref('')
 const apiKey = ref('')
 const showKey = ref(false)
+/** 该模型单独的思考强度 / 流式（空串 = 跟随渠道） */
+const reasoningEffort = ref<string>('')
+const streamMode = ref<string>('')
+/** 可选项：与上游 reasoning.effort 取值一致 */
+const EFFORT_OPTIONS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
 /** 模型名（默认 = 当前名字；改了就是改名，不改就当没这回事） */
 const modelDraft = ref('')
 /** 点过一次「删除」后，同一个按钮变成「确认删除」 */
@@ -316,6 +364,8 @@ watch(
     endpoint.value = probe?.endpoint ?? ''
     // 明文 key 从不回显；用户不填就是不修改。
     apiKey.value = ''
+    reasoningEffort.value = probe?.reasoning_effort ?? ''
+    streamMode.value = probe?.stream_mode ?? ''
     showKey.value = false
     modelDraft.value = props.model
     deleteArmed.value = false
@@ -367,6 +417,8 @@ function handleSave() {
       provider: provider.value,
       endpoint: endpoint.value,
       apiKey: apiKey.value,
+      reasoningEffort: reasoningEffort.value,
+      streamMode: streamMode.value,
     }),
     nextModel: modelDraft.value.trim(),
   })

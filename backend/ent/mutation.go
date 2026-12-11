@@ -19267,6 +19267,8 @@ type ChannelMonitorModelProbeMutation struct {
 	provider          *string
 	endpoint          *string
 	api_key_encrypted *string
+	reasoning_effort  *string
+	stream_mode       *string
 	clearedFields     map[string]struct{}
 	monitor           *int64
 	clearedmonitor    bool
@@ -19625,6 +19627,78 @@ func (m *ChannelMonitorModelProbeMutation) ResetAPIKeyEncrypted() {
 	m.api_key_encrypted = nil
 }
 
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (m *ChannelMonitorModelProbeMutation) SetReasoningEffort(s string) {
+	m.reasoning_effort = &s
+}
+
+// ReasoningEffort returns the value of the "reasoning_effort" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) ReasoningEffort() (r string, exists bool) {
+	v := m.reasoning_effort
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReasoningEffort returns the old "reasoning_effort" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldReasoningEffort(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReasoningEffort is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReasoningEffort requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReasoningEffort: %w", err)
+	}
+	return oldValue.ReasoningEffort, nil
+}
+
+// ResetReasoningEffort resets all changes to the "reasoning_effort" field.
+func (m *ChannelMonitorModelProbeMutation) ResetReasoningEffort() {
+	m.reasoning_effort = nil
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (m *ChannelMonitorModelProbeMutation) SetStreamMode(s string) {
+	m.stream_mode = &s
+}
+
+// StreamMode returns the value of the "stream_mode" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) StreamMode() (r string, exists bool) {
+	v := m.stream_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStreamMode returns the old "stream_mode" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldStreamMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStreamMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStreamMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStreamMode: %w", err)
+	}
+	return oldValue.StreamMode, nil
+}
+
+// ResetStreamMode resets all changes to the "stream_mode" field.
+func (m *ChannelMonitorModelProbeMutation) ResetStreamMode() {
+	m.stream_mode = nil
+}
+
 // ClearMonitor clears the "monitor" edge to the ChannelMonitor entity.
 func (m *ChannelMonitorModelProbeMutation) ClearMonitor() {
 	m.clearedmonitor = true
@@ -19686,7 +19760,7 @@ func (m *ChannelMonitorModelProbeMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ChannelMonitorModelProbeMutation) Fields() []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 9)
 	if m.created_at != nil {
 		fields = append(fields, channelmonitormodelprobe.FieldCreatedAt)
 	}
@@ -19707,6 +19781,12 @@ func (m *ChannelMonitorModelProbeMutation) Fields() []string {
 	}
 	if m.api_key_encrypted != nil {
 		fields = append(fields, channelmonitormodelprobe.FieldAPIKeyEncrypted)
+	}
+	if m.reasoning_effort != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldReasoningEffort)
+	}
+	if m.stream_mode != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldStreamMode)
 	}
 	return fields
 }
@@ -19730,6 +19810,10 @@ func (m *ChannelMonitorModelProbeMutation) Field(name string) (ent.Value, bool) 
 		return m.Endpoint()
 	case channelmonitormodelprobe.FieldAPIKeyEncrypted:
 		return m.APIKeyEncrypted()
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		return m.ReasoningEffort()
+	case channelmonitormodelprobe.FieldStreamMode:
+		return m.StreamMode()
 	}
 	return nil, false
 }
@@ -19753,6 +19837,10 @@ func (m *ChannelMonitorModelProbeMutation) OldField(ctx context.Context, name st
 		return m.OldEndpoint(ctx)
 	case channelmonitormodelprobe.FieldAPIKeyEncrypted:
 		return m.OldAPIKeyEncrypted(ctx)
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		return m.OldReasoningEffort(ctx)
+	case channelmonitormodelprobe.FieldStreamMode:
+		return m.OldStreamMode(ctx)
 	}
 	return nil, fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)
 }
@@ -19810,6 +19898,20 @@ func (m *ChannelMonitorModelProbeMutation) SetField(name string, value ent.Value
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetAPIKeyEncrypted(v)
+		return nil
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReasoningEffort(v)
+		return nil
+	case channelmonitormodelprobe.FieldStreamMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStreamMode(v)
 		return nil
 	}
 	return fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)
@@ -19883,6 +19985,12 @@ func (m *ChannelMonitorModelProbeMutation) ResetField(name string) error {
 		return nil
 	case channelmonitormodelprobe.FieldAPIKeyEncrypted:
 		m.ResetAPIKeyEncrypted()
+		return nil
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		m.ResetReasoningEffort()
+		return nil
+	case channelmonitormodelprobe.FieldStreamMode:
+		m.ResetStreamMode()
 		return nil
 	}
 	return fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)

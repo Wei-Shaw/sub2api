@@ -105,6 +105,34 @@ func (_c *ChannelMonitorModelProbeCreate) SetNillableAPIKeyEncrypted(v *string) 
 	return _c
 }
 
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (_c *ChannelMonitorModelProbeCreate) SetReasoningEffort(v string) *ChannelMonitorModelProbeCreate {
+	_c.mutation.SetReasoningEffort(v)
+	return _c
+}
+
+// SetNillableReasoningEffort sets the "reasoning_effort" field if the given value is not nil.
+func (_c *ChannelMonitorModelProbeCreate) SetNillableReasoningEffort(v *string) *ChannelMonitorModelProbeCreate {
+	if v != nil {
+		_c.SetReasoningEffort(*v)
+	}
+	return _c
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (_c *ChannelMonitorModelProbeCreate) SetStreamMode(v string) *ChannelMonitorModelProbeCreate {
+	_c.mutation.SetStreamMode(v)
+	return _c
+}
+
+// SetNillableStreamMode sets the "stream_mode" field if the given value is not nil.
+func (_c *ChannelMonitorModelProbeCreate) SetNillableStreamMode(v *string) *ChannelMonitorModelProbeCreate {
+	if v != nil {
+		_c.SetStreamMode(*v)
+	}
+	return _c
+}
+
 // SetMonitor sets the "monitor" edge to the ChannelMonitor entity.
 func (_c *ChannelMonitorModelProbeCreate) SetMonitor(v *ChannelMonitor) *ChannelMonitorModelProbeCreate {
 	return _c.SetMonitorID(v.ID)
@@ -165,6 +193,14 @@ func (_c *ChannelMonitorModelProbeCreate) defaults() {
 		v := channelmonitormodelprobe.DefaultAPIKeyEncrypted
 		_c.mutation.SetAPIKeyEncrypted(v)
 	}
+	if _, ok := _c.mutation.ReasoningEffort(); !ok {
+		v := channelmonitormodelprobe.DefaultReasoningEffort
+		_c.mutation.SetReasoningEffort(v)
+	}
+	if _, ok := _c.mutation.StreamMode(); !ok {
+		v := channelmonitormodelprobe.DefaultStreamMode
+		_c.mutation.SetStreamMode(v)
+	}
 }
 
 // check runs all checks and user-defined validators on the builder.
@@ -204,6 +240,22 @@ func (_c *ChannelMonitorModelProbeCreate) check() error {
 	}
 	if _, ok := _c.mutation.APIKeyEncrypted(); !ok {
 		return &ValidationError{Name: "api_key_encrypted", err: errors.New(`ent: missing required field "ChannelMonitorModelProbe.api_key_encrypted"`)}
+	}
+	if _, ok := _c.mutation.ReasoningEffort(); !ok {
+		return &ValidationError{Name: "reasoning_effort", err: errors.New(`ent: missing required field "ChannelMonitorModelProbe.reasoning_effort"`)}
+	}
+	if v, ok := _c.mutation.ReasoningEffort(); ok {
+		if err := channelmonitormodelprobe.ReasoningEffortValidator(v); err != nil {
+			return &ValidationError{Name: "reasoning_effort", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.reasoning_effort": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.StreamMode(); !ok {
+		return &ValidationError{Name: "stream_mode", err: errors.New(`ent: missing required field "ChannelMonitorModelProbe.stream_mode"`)}
+	}
+	if v, ok := _c.mutation.StreamMode(); ok {
+		if err := channelmonitormodelprobe.StreamModeValidator(v); err != nil {
+			return &ValidationError{Name: "stream_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.stream_mode": %w`, err)}
+		}
 	}
 	if len(_c.mutation.MonitorIDs()) == 0 {
 		return &ValidationError{Name: "monitor", err: errors.New(`ent: missing required edge "ChannelMonitorModelProbe.monitor"`)}
@@ -258,6 +310,14 @@ func (_c *ChannelMonitorModelProbeCreate) createSpec() (*ChannelMonitorModelProb
 	if value, ok := _c.mutation.APIKeyEncrypted(); ok {
 		_spec.SetField(channelmonitormodelprobe.FieldAPIKeyEncrypted, field.TypeString, value)
 		_node.APIKeyEncrypted = value
+	}
+	if value, ok := _c.mutation.ReasoningEffort(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldReasoningEffort, field.TypeString, value)
+		_node.ReasoningEffort = value
+	}
+	if value, ok := _c.mutation.StreamMode(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldStreamMode, field.TypeString, value)
+		_node.StreamMode = value
 	}
 	if nodes := _c.mutation.MonitorIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -400,6 +460,30 @@ func (u *ChannelMonitorModelProbeUpsert) UpdateAPIKeyEncrypted() *ChannelMonitor
 	return u
 }
 
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (u *ChannelMonitorModelProbeUpsert) SetReasoningEffort(v string) *ChannelMonitorModelProbeUpsert {
+	u.Set(channelmonitormodelprobe.FieldReasoningEffort, v)
+	return u
+}
+
+// UpdateReasoningEffort sets the "reasoning_effort" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsert) UpdateReasoningEffort() *ChannelMonitorModelProbeUpsert {
+	u.SetExcluded(channelmonitormodelprobe.FieldReasoningEffort)
+	return u
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (u *ChannelMonitorModelProbeUpsert) SetStreamMode(v string) *ChannelMonitorModelProbeUpsert {
+	u.Set(channelmonitormodelprobe.FieldStreamMode, v)
+	return u
+}
+
+// UpdateStreamMode sets the "stream_mode" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsert) UpdateStreamMode() *ChannelMonitorModelProbeUpsert {
+	u.SetExcluded(channelmonitormodelprobe.FieldStreamMode)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create.
 // Using this option is equivalent to using:
 //
@@ -526,6 +610,34 @@ func (u *ChannelMonitorModelProbeUpsertOne) SetAPIKeyEncrypted(v string) *Channe
 func (u *ChannelMonitorModelProbeUpsertOne) UpdateAPIKeyEncrypted() *ChannelMonitorModelProbeUpsertOne {
 	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
 		s.UpdateAPIKeyEncrypted()
+	})
+}
+
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (u *ChannelMonitorModelProbeUpsertOne) SetReasoningEffort(v string) *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetReasoningEffort(v)
+	})
+}
+
+// UpdateReasoningEffort sets the "reasoning_effort" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertOne) UpdateReasoningEffort() *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateReasoningEffort()
+	})
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (u *ChannelMonitorModelProbeUpsertOne) SetStreamMode(v string) *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetStreamMode(v)
+	})
+}
+
+// UpdateStreamMode sets the "stream_mode" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertOne) UpdateStreamMode() *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateStreamMode()
 	})
 }
 
@@ -821,6 +933,34 @@ func (u *ChannelMonitorModelProbeUpsertBulk) SetAPIKeyEncrypted(v string) *Chann
 func (u *ChannelMonitorModelProbeUpsertBulk) UpdateAPIKeyEncrypted() *ChannelMonitorModelProbeUpsertBulk {
 	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
 		s.UpdateAPIKeyEncrypted()
+	})
+}
+
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (u *ChannelMonitorModelProbeUpsertBulk) SetReasoningEffort(v string) *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetReasoningEffort(v)
+	})
+}
+
+// UpdateReasoningEffort sets the "reasoning_effort" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertBulk) UpdateReasoningEffort() *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateReasoningEffort()
+	})
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (u *ChannelMonitorModelProbeUpsertBulk) SetStreamMode(v string) *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetStreamMode(v)
+	})
+}
+
+// UpdateStreamMode sets the "stream_mode" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertBulk) UpdateStreamMode() *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateStreamMode()
 	})
 }
 

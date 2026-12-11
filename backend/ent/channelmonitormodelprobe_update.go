@@ -105,6 +105,34 @@ func (_u *ChannelMonitorModelProbeUpdate) SetNillableAPIKeyEncrypted(v *string) 
 	return _u
 }
 
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (_u *ChannelMonitorModelProbeUpdate) SetReasoningEffort(v string) *ChannelMonitorModelProbeUpdate {
+	_u.mutation.SetReasoningEffort(v)
+	return _u
+}
+
+// SetNillableReasoningEffort sets the "reasoning_effort" field if the given value is not nil.
+func (_u *ChannelMonitorModelProbeUpdate) SetNillableReasoningEffort(v *string) *ChannelMonitorModelProbeUpdate {
+	if v != nil {
+		_u.SetReasoningEffort(*v)
+	}
+	return _u
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (_u *ChannelMonitorModelProbeUpdate) SetStreamMode(v string) *ChannelMonitorModelProbeUpdate {
+	_u.mutation.SetStreamMode(v)
+	return _u
+}
+
+// SetNillableStreamMode sets the "stream_mode" field if the given value is not nil.
+func (_u *ChannelMonitorModelProbeUpdate) SetNillableStreamMode(v *string) *ChannelMonitorModelProbeUpdate {
+	if v != nil {
+		_u.SetStreamMode(*v)
+	}
+	return _u
+}
+
 // SetMonitor sets the "monitor" edge to the ChannelMonitor entity.
 func (_u *ChannelMonitorModelProbeUpdate) SetMonitor(v *ChannelMonitor) *ChannelMonitorModelProbeUpdate {
 	return _u.SetMonitorID(v.ID)
@@ -174,6 +202,16 @@ func (_u *ChannelMonitorModelProbeUpdate) check() error {
 			return &ValidationError{Name: "endpoint", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.endpoint": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ReasoningEffort(); ok {
+		if err := channelmonitormodelprobe.ReasoningEffortValidator(v); err != nil {
+			return &ValidationError{Name: "reasoning_effort", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.reasoning_effort": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.StreamMode(); ok {
+		if err := channelmonitormodelprobe.StreamModeValidator(v); err != nil {
+			return &ValidationError{Name: "stream_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.stream_mode": %w`, err)}
+		}
+	}
 	if _u.mutation.MonitorCleared() && len(_u.mutation.MonitorIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "ChannelMonitorModelProbe.monitor"`)
 	}
@@ -206,6 +244,12 @@ func (_u *ChannelMonitorModelProbeUpdate) sqlSave(ctx context.Context) (_node in
 	}
 	if value, ok := _u.mutation.APIKeyEncrypted(); ok {
 		_spec.SetField(channelmonitormodelprobe.FieldAPIKeyEncrypted, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ReasoningEffort(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldReasoningEffort, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.StreamMode(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldStreamMode, field.TypeString, value)
 	}
 	if _u.mutation.MonitorCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -332,6 +376,34 @@ func (_u *ChannelMonitorModelProbeUpdateOne) SetNillableAPIKeyEncrypted(v *strin
 	return _u
 }
 
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (_u *ChannelMonitorModelProbeUpdateOne) SetReasoningEffort(v string) *ChannelMonitorModelProbeUpdateOne {
+	_u.mutation.SetReasoningEffort(v)
+	return _u
+}
+
+// SetNillableReasoningEffort sets the "reasoning_effort" field if the given value is not nil.
+func (_u *ChannelMonitorModelProbeUpdateOne) SetNillableReasoningEffort(v *string) *ChannelMonitorModelProbeUpdateOne {
+	if v != nil {
+		_u.SetReasoningEffort(*v)
+	}
+	return _u
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (_u *ChannelMonitorModelProbeUpdateOne) SetStreamMode(v string) *ChannelMonitorModelProbeUpdateOne {
+	_u.mutation.SetStreamMode(v)
+	return _u
+}
+
+// SetNillableStreamMode sets the "stream_mode" field if the given value is not nil.
+func (_u *ChannelMonitorModelProbeUpdateOne) SetNillableStreamMode(v *string) *ChannelMonitorModelProbeUpdateOne {
+	if v != nil {
+		_u.SetStreamMode(*v)
+	}
+	return _u
+}
+
 // SetMonitor sets the "monitor" edge to the ChannelMonitor entity.
 func (_u *ChannelMonitorModelProbeUpdateOne) SetMonitor(v *ChannelMonitor) *ChannelMonitorModelProbeUpdateOne {
 	return _u.SetMonitorID(v.ID)
@@ -414,6 +486,16 @@ func (_u *ChannelMonitorModelProbeUpdateOne) check() error {
 			return &ValidationError{Name: "endpoint", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.endpoint": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ReasoningEffort(); ok {
+		if err := channelmonitormodelprobe.ReasoningEffortValidator(v); err != nil {
+			return &ValidationError{Name: "reasoning_effort", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.reasoning_effort": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.StreamMode(); ok {
+		if err := channelmonitormodelprobe.StreamModeValidator(v); err != nil {
+			return &ValidationError{Name: "stream_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.stream_mode": %w`, err)}
+		}
+	}
 	if _u.mutation.MonitorCleared() && len(_u.mutation.MonitorIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "ChannelMonitorModelProbe.monitor"`)
 	}
@@ -463,6 +545,12 @@ func (_u *ChannelMonitorModelProbeUpdateOne) sqlSave(ctx context.Context) (_node
 	}
 	if value, ok := _u.mutation.APIKeyEncrypted(); ok {
 		_spec.SetField(channelmonitormodelprobe.FieldAPIKeyEncrypted, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ReasoningEffort(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldReasoningEffort, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.StreamMode(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldStreamMode, field.TypeString, value)
 	}
 	if _u.mutation.MonitorCleared() {
 		edge := &sqlgraph.EdgeSpec{
