@@ -3312,3 +3312,162 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierNeverRaisedByUpstreamRespons
 	require.NoError(t, calcErr)
 	require.InDelta(t, baseCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 }
+
+func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayOptInKeepsFastAndUltrafastBilling(t *testing.T) {
+	tests := []struct {
+		name  string
+		model string
+		tier  string
+	}{
+		{name: "priority", model: "gpt-5.6-sol", tier: "priority"},
+		{name: "ultrafast", model: "gpt-6.2-sol", tier: OpenAIFastTierUltrafast},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			svc := newOpenAIRecordUsageServiceForTest(
+				usageRepo,
+				&openAIRecordUsageUserRepoStub{},
+				&openAIRecordUsageSubRepoStub{},
+				nil,
+			)
+			requestedTier := tt.tier
+			tokens := UsageTokens{InputTokens: 100, OutputTokens: 50}
+
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{
+					RequestID:                   "resp_apikey_codex_relay_" + tt.name,
+					ServiceTier:                 &requestedTier,
+					UpstreamResponseServiceTier: "default",
+					Usage:                       OpenAIUsage{InputTokens: tokens.InputTokens, OutputTokens: tokens.OutputTokens},
+					Model:                       tt.model,
+					Duration:                    time.Second,
+				},
+				APIKey: &APIKey{ID: 1025},
+				User:   &User{ID: 2025},
+				Account: &Account{
+					ID:       3025,
+					Platform: PlatformOpenAI,
+					Type:     AccountTypeAPIKey,
+					Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+				},
+			})
+
+			require.NoError(t, err)
+			require.NotNil(t, usageRepo.lastLog)
+			require.NotNil(t, usageRepo.lastLog.ServiceTier)
+			require.Equal(t, tt.tier, *usageRepo.lastLog.ServiceTier)
+
+			expectedCost, calcErr := svc.billingService.CalculateCostWithServiceTier(tt.model, tokens, svc.cfg.Default.RateMultiplier, tt.tier)
+			require.NoError(t, calcErr)
+			require.InDelta(t, expectedCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+			require.InDelta(t, expectedCost.ActualCost, usageRepo.lastLog.ActualCost, 1e-10)
+
+			baseCost, baseErr := svc.billingService.CalculateCost(tt.model, tokens, 1.0)
+			require.NoError(t, baseErr)
+			require.Greater(t, usageRepo.lastLog.TotalCost, baseCost.TotalCost)
+		})
+	}
+}
+
+func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayOptInPreservesFreeOpenAIFastAndFlexDowngrade(t *testing.T) {
+	t.Run("free_openai_fast still charges customer at standard while keeping priority total cost", func(t *testing.T) {
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		svc := newOpenAIRecordUsageServiceForTest(
+			usageRepo,
+			&openAIRecordUsageUserRepoStub{},
+			&openAIRecordUsageSubRepoStub{},
+			nil,
+		)
+		svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+		groupID := int64(88)
+		requestedTier := "priority"
+		tokens := UsageTokens{InputTokens: 100, OutputTokens: 50}
+		inputPrice := 0.001
+		outputPrice := 0.002
+		fastMultiplier := 2.0
+
+		err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:                   "resp_apikey_codex_relay_free_fast",
+				ServiceTier:                 &requestedTier,
+				UpstreamResponseServiceTier: "default",
+				Usage:                       OpenAIUsage{InputTokens: tokens.InputTokens, OutputTokens: tokens.OutputTokens},
+				Model:                       "gpt-5.6-sol",
+				Duration:                    time.Second,
+			},
+			APIKey: &APIKey{
+				ID:      1026,
+				GroupID: &groupID,
+				Group: &Group{
+					ID: groupID, Platform: PlatformOpenAI, Status: StatusActive,
+					Hydrated: true, RateMultiplier: 1.0, FreeOpenAIFast: true,
+					ModelPricing: []ChannelModelPricing{{
+						Models:         []string{"gpt-5.6-sol"},
+						BillingMode:    BillingModeToken,
+						InputPrice:     &inputPrice,
+						OutputPrice:    &outputPrice,
+						FastMultiplier: &fastMultiplier,
+					}},
+				},
+			},
+			User: &User{ID: 2026},
+			Account: &Account{
+				ID:       3026,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+			},
+		})
+
+		require.NoError(t, err)
+		require.NotNil(t, usageRepo.lastLog)
+		require.NotNil(t, usageRepo.lastLog.ServiceTier)
+		require.Equal(t, "priority", *usageRepo.lastLog.ServiceTier)
+		// Upstream total cost is 2x priority (100*0.001 + 50*0.002 = 0.2 -> 0.4),
+		// while FreeOpenAIFast bills the customer at 1x standard (0.2).
+		require.InDelta(t, 0.4, usageRepo.lastLog.TotalCost, 1e-10)
+		require.InDelta(t, 0.2, usageRepo.lastLog.ActualCost, 1e-10)
+	})
+
+	t.Run("explicit flex downgrade still lowers billing", func(t *testing.T) {
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		svc := newOpenAIRecordUsageServiceForTest(
+			usageRepo,
+			&openAIRecordUsageUserRepoStub{},
+			&openAIRecordUsageSubRepoStub{},
+			nil,
+		)
+		requestedTier := "priority"
+		tokens := UsageTokens{InputTokens: 100, OutputTokens: 50}
+
+		err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:                   "resp_apikey_codex_relay_flex_downgrade",
+				ServiceTier:                 &requestedTier,
+				UpstreamResponseServiceTier: "flex",
+				Usage:                       OpenAIUsage{InputTokens: tokens.InputTokens, OutputTokens: tokens.OutputTokens},
+				Model:                       "gpt-5.4",
+				Duration:                    time.Second,
+			},
+			APIKey: &APIKey{ID: 1027},
+			User:   &User{ID: 2027},
+			Account: &Account{
+				ID:       3027,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+			},
+		})
+
+		require.NoError(t, err)
+		require.NotNil(t, usageRepo.lastLog)
+		require.NotNil(t, usageRepo.lastLog.ServiceTier)
+		require.Equal(t, "flex", *usageRepo.lastLog.ServiceTier)
+
+		flexCost, calcErr := svc.billingService.CalculateCostWithServiceTier("gpt-5.4", tokens, 1.0, "flex")
+		require.NoError(t, calcErr)
+		require.InDelta(t, flexCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+	})
+}
