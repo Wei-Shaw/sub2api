@@ -192,6 +192,48 @@
         </p>
 
         <!--
+          请求体处理方式 + JSON（2026-12-11 主人要求）：
+          「每个模型可以自由选择探测方式、请求体」—— 与渠道级那 4 档完全同义，
+          默认「跟随渠道」= 空串，行为与以前一样。
+        -->
+        <div class="space-y-1">
+          <label for="model-probe-body-mode" class="block text-xs font-medium text-gray-700 dark:text-gray-300">
+            {{ t('channelMonitorV2.modelProbe.bodyMode') }}
+          </label>
+          <select
+            id="model-probe-body-mode"
+            v-model="bodyOverrideMode"
+            data-test="body-override-mode"
+            class="input w-full"
+          >
+            <option value="">{{ t('channelMonitorV2.modelProbe.followChannelOption') }}</option>
+            <option value="off">{{ t('channelMonitorV2.modelProbe.bodyModes.off') }}</option>
+            <option value="merge">{{ t('channelMonitorV2.modelProbe.bodyModes.merge') }}</option>
+            <option value="replace">{{ t('channelMonitorV2.modelProbe.bodyModes.replace') }}</option>
+            <option value="reply">{{ t('channelMonitorV2.modelProbe.bodyModes.reply') }}</option>
+          </select>
+        </div>
+        <div v-if="bodyOverrideMode === 'merge' || bodyOverrideMode === 'replace' || bodyOverrideMode === 'reply'" class="space-y-1">
+          <label for="model-probe-body-json" class="block text-xs font-medium text-gray-700 dark:text-gray-300">
+            {{ t('channelMonitorV2.modelProbe.bodyJson') }}
+          </label>
+          <textarea
+            id="model-probe-body-json"
+            v-model="bodyOverrideText"
+            rows="5"
+            data-test="body-override-json"
+            class="input w-full font-mono text-xs"
+            style="white-space: pre; overflow-wrap: normal; overflow-x: auto;"
+            spellcheck="false"
+            @blur="commitBodyOverride"
+          />
+          <p v-if="bodyOverrideError" class="text-xs text-red-500">{{ bodyOverrideError }}</p>
+          <p v-else class="text-xs text-gray-400 dark:text-dark-500">
+            {{ t('channelMonitorV2.modelProbe.bodyJsonHint') }}
+          </p>
+        </div>
+
+        <!--
           TODO(用我的密钥)：任务里提到的「复用 MonitorKeyPickerDialog」这次没做。
           那个组件筛的是「分组平台 === provider」的 API Key，而这里选的是通用上游 key，
           平台字段本身可改，选完 key 后平台又变就要重选，交互容易绕晕；
@@ -293,6 +335,11 @@ const showKey = ref(false)
 /** 该模型单独的思考强度 / 流式（空串 = 跟随渠道） */
 const reasoningEffort = ref<string>('')
 const streamMode = ref<string>('')
+/** 该模型单独的请求体处理方式 / JSON（空串 / 空文本 = 跟随渠道） */
+const bodyOverrideMode = ref<string>('')
+const bodyOverrideText = ref('')
+const bodyOverrideError = ref('')
+const bodyOverrideParsed = ref<Record<string, unknown> | null>(null)
 /** 可选项：与上游 reasoning.effort 取值一致 */
 const EFFORT_OPTIONS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
 /** 模型名（默认 = 当前名字；改了就是改名，不改就当没这回事） */
@@ -320,6 +367,43 @@ const keyPlaceholder = computed(() => {
   // 没存过：留空就继续用渠道的 Key（不再逼着填）。
   return t('channelMonitorV2.modelProbe.keyInheritPlaceholder')
 })
+
+/** 把 JSON 对象转成编辑器里的文本（2 空格缩进，和渠道级那个编辑器一致）。 */
+function serializeBody(value: Record<string, unknown> | null | undefined): string {
+  if (!value) return ''
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 失焦时解析这个模型自己的请求体。
+ *
+ * 规则与渠道级编辑器一致：留空 = 不覆盖（跟随渠道）；不是 JSON 对象就报错、且**不提交**
+ * （把上一次解析成功的值留着，避免一次手滑把配置存成空）。
+ */
+function commitBodyOverride() {
+  const text = bodyOverrideText.value.trim()
+  if (text === '') {
+    bodyOverrideParsed.value = null
+    bodyOverrideError.value = ''
+    return
+  }
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      bodyOverrideError.value = t('admin.channelMonitor.advanced.bodyJsonObjectError')
+      return
+    }
+    bodyOverrideParsed.value = parsed as Record<string, unknown>
+    bodyOverrideError.value = ''
+  } catch (e) {
+    bodyOverrideError.value =
+      t('admin.channelMonitor.advanced.bodyJsonError') + ': ' + (e instanceof Error ? e.message : String(e))
+  }
+}
 
 /** 当前平台的官方地址（没有就是空串，按钮随之置灰）。 */
 const officialEndpoint = computed(() => PROVIDER_DEFAULT_ENDPOINTS[provider.value] ?? '')
@@ -366,6 +450,10 @@ watch(
     apiKey.value = ''
     reasoningEffort.value = probe?.reasoning_effort ?? ''
     streamMode.value = probe?.stream_mode ?? ''
+    bodyOverrideMode.value = probe?.body_override_mode ?? ''
+    bodyOverrideParsed.value = probe?.body_override ?? null
+    bodyOverrideText.value = probe?.body_override ? serializeBody(probe.body_override) : ''
+    bodyOverrideError.value = ''
     showKey.value = false
     modelDraft.value = props.model
     deleteArmed.value = false
@@ -396,6 +484,7 @@ function requestDelete() {
 
 const validationError = computed(() => {
   if (props.errorMessage) return props.errorMessage
+  if (bodyOverrideError.value) return bodyOverrideError.value
   // 关掉「跟随渠道」**不再要求必填**：留空的那一项由后端按「沿用渠道」处理
   // （provider / endpoint / api_key 空串 = 跟随，见迁移 257 的注释）。
   // 以前这里拦「网址不能为空 / Key 不能为空」，等于逼用户把渠道的配置手抄一遍。
@@ -419,6 +508,8 @@ function handleSave() {
       apiKey: apiKey.value,
       reasoningEffort: reasoningEffort.value,
       streamMode: streamMode.value,
+      bodyOverrideMode: bodyOverrideMode.value,
+      bodyOverride: bodyOverrideParsed.value,
     }),
     nextModel: modelDraft.value.trim(),
   })

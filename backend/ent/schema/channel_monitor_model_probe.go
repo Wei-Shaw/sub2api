@@ -77,6 +77,16 @@ func (ChannelMonitorModelProbe) Fields() []ent.Field {
 			Default("").
 			MaxLen(20).
 			Comment("该模型单独的流式设置（stream/non_stream）；空串 = 跟随渠道"),
+		// body_override_mode / body_override（2026-12-11 主人要求）：
+		// 「每个模型可以自由选择探测方式、请求体」—— 有的模型要 merge 几个字段，
+		// 有的要整份覆盖。空串 / NULL = 跟随渠道那份。
+		field.String("body_override_mode").
+			Default("").
+			MaxLen(20).
+			Comment("该模型单独的请求体处理方式（off/merge/replace/reply）；空串 = 跟随渠道"),
+		field.JSON("body_override", map[string]any{}).
+			Optional().
+			Comment("该模型单独的请求体 JSON；NULL = 跟随渠道"),
 	}
 }
 

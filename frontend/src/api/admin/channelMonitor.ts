@@ -187,6 +187,13 @@ export interface ModelProbe {
   reasoning_effort?: ReasoningEffort | ''
   /** 这个模型单独的流式设置；空串/未设置 = 跟随渠道。 */
   stream_mode?: StreamMode | ''
+  /**
+   * 这个模型单独的请求体处理方式（2026-12-11）。
+   * 空串 = 跟随渠道；off/merge/replace/reply 与渠道级同义。
+   */
+  body_override_mode?: BodyOverrideMode | ''
+  /** 这个模型单独的请求体 JSON；null/未设置 = 跟随渠道。 */
+  body_override?: Record<string, unknown> | null
 }
 
 /** 思考强度可选项：与上游 reasoning.effort 取值一致。 */

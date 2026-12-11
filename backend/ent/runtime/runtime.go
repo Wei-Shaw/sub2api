@@ -886,6 +886,12 @@ func init() {
 	channelmonitormodelprobe.DefaultStreamMode = channelmonitormodelprobeDescStreamMode.Default.(string)
 	// channelmonitormodelprobe.StreamModeValidator is a validator for the "stream_mode" field. It is called by the builders before save.
 	channelmonitormodelprobe.StreamModeValidator = channelmonitormodelprobeDescStreamMode.Validators[0].(func(string) error)
+	// channelmonitormodelprobeDescBodyOverrideMode is the schema descriptor for body_override_mode field.
+	channelmonitormodelprobeDescBodyOverrideMode := channelmonitormodelprobeFields[7].Descriptor()
+	// channelmonitormodelprobe.DefaultBodyOverrideMode holds the default value on creation for the body_override_mode field.
+	channelmonitormodelprobe.DefaultBodyOverrideMode = channelmonitormodelprobeDescBodyOverrideMode.Default.(string)
+	// channelmonitormodelprobe.BodyOverrideModeValidator is a validator for the "body_override_mode" field. It is called by the builders before save.
+	channelmonitormodelprobe.BodyOverrideModeValidator = channelmonitormodelprobeDescBodyOverrideMode.Validators[0].(func(string) error)
 	channelmonitorrequesttemplateMixin := schema.ChannelMonitorRequestTemplate{}.Mixin()
 	channelmonitorrequesttemplateMixinFields0 := channelmonitorrequesttemplateMixin[0].Fields()
 	_ = channelmonitorrequesttemplateMixinFields0

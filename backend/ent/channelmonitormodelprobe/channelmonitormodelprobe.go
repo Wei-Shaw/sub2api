@@ -32,6 +32,10 @@ const (
 	FieldReasoningEffort = "reasoning_effort"
 	// FieldStreamMode holds the string denoting the stream_mode field in the database.
 	FieldStreamMode = "stream_mode"
+	// FieldBodyOverrideMode holds the string denoting the body_override_mode field in the database.
+	FieldBodyOverrideMode = "body_override_mode"
+	// FieldBodyOverride holds the string denoting the body_override field in the database.
+	FieldBodyOverride = "body_override"
 	// EdgeMonitor holds the string denoting the monitor edge name in mutations.
 	EdgeMonitor = "monitor"
 	// Table holds the table name of the channelmonitormodelprobe in the database.
@@ -57,6 +61,8 @@ var Columns = []string{
 	FieldAPIKeyEncrypted,
 	FieldReasoningEffort,
 	FieldStreamMode,
+	FieldBodyOverrideMode,
+	FieldBodyOverride,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -96,6 +102,10 @@ var (
 	DefaultStreamMode string
 	// StreamModeValidator is a validator for the "stream_mode" field. It is called by the builders before save.
 	StreamModeValidator func(string) error
+	// DefaultBodyOverrideMode holds the default value on creation for the "body_override_mode" field.
+	DefaultBodyOverrideMode string
+	// BodyOverrideModeValidator is a validator for the "body_override_mode" field. It is called by the builders before save.
+	BodyOverrideModeValidator func(string) error
 )
 
 // OrderOption defines the ordering options for the ChannelMonitorModelProbe queries.
@@ -149,6 +159,11 @@ func ByReasoningEffort(opts ...sql.OrderTermOption) OrderOption {
 // ByStreamMode orders the results by the stream_mode field.
 func ByStreamMode(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStreamMode, opts...).ToFunc()
+}
+
+// ByBodyOverrideMode orders the results by the body_override_mode field.
+func ByBodyOverrideMode(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBodyOverrideMode, opts...).ToFunc()
 }
 
 // ByMonitorField orders the results by monitor field.

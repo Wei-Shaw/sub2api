@@ -98,6 +98,9 @@ func (h *IntelligenceCheckPublicHandler) ListPublicRuns(c *gin.Context) {
 			service.IntelligenceCheckStatusCancelled,
 			service.IntelligenceCheckStatusInterrupted,
 		},
+		// 只放**真有作品**的记录上公众墙（2026-12-11 主人：待评审但没出土的也不能给用户看）。
+		// 管理员端不带这个条件，失败/无作品的记录照旧全量可见。
+		OnlyWithArtifact: true,
 	}
 	// since 与 admin 侧同义：只看这个时间点之后创建的记录。
 	// 解析失败必须报 400 —— 静默忽略会让用户端悄悄拿到窗口外的历史记录。

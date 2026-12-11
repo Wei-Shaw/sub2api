@@ -3,6 +3,7 @@
 package ent
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -36,6 +37,10 @@ type ChannelMonitorModelProbe struct {
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	// 该模型单独的流式设置（stream/non_stream）；空串 = 跟随渠道
 	StreamMode string `json:"stream_mode,omitempty"`
+	// 该模型单独的请求体处理方式（off/merge/replace/reply）；空串 = 跟随渠道
+	BodyOverrideMode string `json:"body_override_mode,omitempty"`
+	// 该模型单独的请求体 JSON；NULL = 跟随渠道
+	BodyOverride map[string]interface{} `json:"body_override,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the ChannelMonitorModelProbeQuery when eager-loading is set.
 	Edges        ChannelMonitorModelProbeEdges `json:"edges"`
@@ -67,9 +72,11 @@ func (*ChannelMonitorModelProbe) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
+		case channelmonitormodelprobe.FieldBodyOverride:
+			values[i] = new([]byte)
 		case channelmonitormodelprobe.FieldID, channelmonitormodelprobe.FieldMonitorID:
 			values[i] = new(sql.NullInt64)
-		case channelmonitormodelprobe.FieldModel, channelmonitormodelprobe.FieldProvider, channelmonitormodelprobe.FieldEndpoint, channelmonitormodelprobe.FieldAPIKeyEncrypted, channelmonitormodelprobe.FieldReasoningEffort, channelmonitormodelprobe.FieldStreamMode:
+		case channelmonitormodelprobe.FieldModel, channelmonitormodelprobe.FieldProvider, channelmonitormodelprobe.FieldEndpoint, channelmonitormodelprobe.FieldAPIKeyEncrypted, channelmonitormodelprobe.FieldReasoningEffort, channelmonitormodelprobe.FieldStreamMode, channelmonitormodelprobe.FieldBodyOverrideMode:
 			values[i] = new(sql.NullString)
 		case channelmonitormodelprobe.FieldCreatedAt, channelmonitormodelprobe.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
@@ -148,6 +155,20 @@ func (_m *ChannelMonitorModelProbe) assignValues(columns []string, values []any)
 			} else if value.Valid {
 				_m.StreamMode = value.String
 			}
+		case channelmonitormodelprobe.FieldBodyOverrideMode:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field body_override_mode", values[i])
+			} else if value.Valid {
+				_m.BodyOverrideMode = value.String
+			}
+		case channelmonitormodelprobe.FieldBodyOverride:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field body_override", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.BodyOverride); err != nil {
+					return fmt.Errorf("unmarshal field body_override: %w", err)
+				}
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -214,6 +235,12 @@ func (_m *ChannelMonitorModelProbe) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("stream_mode=")
 	builder.WriteString(_m.StreamMode)
+	builder.WriteString(", ")
+	builder.WriteString("body_override_mode=")
+	builder.WriteString(_m.BodyOverrideMode)
+	builder.WriteString(", ")
+	builder.WriteString("body_override=")
+	builder.WriteString(fmt.Sprintf("%v", _m.BodyOverride))
 	builder.WriteByte(')')
 	return builder.String()
 }

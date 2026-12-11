@@ -796,6 +796,8 @@ var (
 		{Name: "api_key_encrypted", Type: field.TypeString, Default: ""},
 		{Name: "reasoning_effort", Type: field.TypeString, Size: 20, Default: ""},
 		{Name: "stream_mode", Type: field.TypeString, Size: 20, Default: ""},
+		{Name: "body_override_mode", Type: field.TypeString, Size: 20, Default: ""},
+		{Name: "body_override", Type: field.TypeJSON, Nullable: true},
 		{Name: "monitor_id", Type: field.TypeInt64},
 	}
 	// ChannelMonitorModelProbesTable holds the schema information for the "channel_monitor_model_probes" table.
@@ -806,7 +808,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "channel_monitor_model_probes_channel_monitors_model_probes",
-				Columns:    []*schema.Column{ChannelMonitorModelProbesColumns[9]},
+				Columns:    []*schema.Column{ChannelMonitorModelProbesColumns[11]},
 				RefColumns: []*schema.Column{ChannelMonitorsColumns[0]},
 				OnDelete:   schema.Cascade,
 			},
@@ -815,12 +817,12 @@ var (
 			{
 				Name:    "channelmonitormodelprobe_monitor_id_model",
 				Unique:  true,
-				Columns: []*schema.Column{ChannelMonitorModelProbesColumns[9], ChannelMonitorModelProbesColumns[3]},
+				Columns: []*schema.Column{ChannelMonitorModelProbesColumns[11], ChannelMonitorModelProbesColumns[3]},
 			},
 			{
 				Name:    "channelmonitormodelprobe_monitor_id",
 				Unique:  false,
-				Columns: []*schema.Column{ChannelMonitorModelProbesColumns[9]},
+				Columns: []*schema.Column{ChannelMonitorModelProbesColumns[11]},
 			},
 		},
 	}

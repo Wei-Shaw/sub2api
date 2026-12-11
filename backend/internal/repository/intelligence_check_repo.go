@@ -302,6 +302,10 @@ func buildIntelligenceCheckRunWhere(filter service.IntelligenceCheckRunFilter) (
 	if len(filter.ExcludeStatuses) > 0 {
 		add("status <> ALL($%d)", pq.Array(filter.ExcludeStatuses))
 	}
+	// 只要真有作品的（公众墙）：没有 HTML 的记录画出来就是一张「暂无作品」的空框。
+	if filter.OnlyWithArtifact {
+		clauses = append(clauses, "has_html = TRUE")
+	}
 	if filter.Since != nil {
 		add("created_at >= $%d", *filter.Since)
 	}

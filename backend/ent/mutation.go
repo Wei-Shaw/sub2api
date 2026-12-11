@@ -19258,23 +19258,25 @@ func (m *ChannelMonitorHistoryMutation) ResetEdge(name string) error {
 // ChannelMonitorModelProbeMutation represents an operation that mutates the ChannelMonitorModelProbe nodes in the graph.
 type ChannelMonitorModelProbeMutation struct {
 	config
-	op                Op
-	typ               string
-	id                *int64
-	created_at        *time.Time
-	updated_at        *time.Time
-	model             *string
-	provider          *string
-	endpoint          *string
-	api_key_encrypted *string
-	reasoning_effort  *string
-	stream_mode       *string
-	clearedFields     map[string]struct{}
-	monitor           *int64
-	clearedmonitor    bool
-	done              bool
-	oldValue          func(context.Context) (*ChannelMonitorModelProbe, error)
-	predicates        []predicate.ChannelMonitorModelProbe
+	op                 Op
+	typ                string
+	id                 *int64
+	created_at         *time.Time
+	updated_at         *time.Time
+	model              *string
+	provider           *string
+	endpoint           *string
+	api_key_encrypted  *string
+	reasoning_effort   *string
+	stream_mode        *string
+	body_override_mode *string
+	body_override      *map[string]interface{}
+	clearedFields      map[string]struct{}
+	monitor            *int64
+	clearedmonitor     bool
+	done               bool
+	oldValue           func(context.Context) (*ChannelMonitorModelProbe, error)
+	predicates         []predicate.ChannelMonitorModelProbe
 }
 
 var _ ent.Mutation = (*ChannelMonitorModelProbeMutation)(nil)
@@ -19699,6 +19701,91 @@ func (m *ChannelMonitorModelProbeMutation) ResetStreamMode() {
 	m.stream_mode = nil
 }
 
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (m *ChannelMonitorModelProbeMutation) SetBodyOverrideMode(s string) {
+	m.body_override_mode = &s
+}
+
+// BodyOverrideMode returns the value of the "body_override_mode" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) BodyOverrideMode() (r string, exists bool) {
+	v := m.body_override_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBodyOverrideMode returns the old "body_override_mode" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldBodyOverrideMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBodyOverrideMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBodyOverrideMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBodyOverrideMode: %w", err)
+	}
+	return oldValue.BodyOverrideMode, nil
+}
+
+// ResetBodyOverrideMode resets all changes to the "body_override_mode" field.
+func (m *ChannelMonitorModelProbeMutation) ResetBodyOverrideMode() {
+	m.body_override_mode = nil
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (m *ChannelMonitorModelProbeMutation) SetBodyOverride(value map[string]interface{}) {
+	m.body_override = &value
+}
+
+// BodyOverride returns the value of the "body_override" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) BodyOverride() (r map[string]interface{}, exists bool) {
+	v := m.body_override
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBodyOverride returns the old "body_override" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldBodyOverride(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBodyOverride is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBodyOverride requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBodyOverride: %w", err)
+	}
+	return oldValue.BodyOverride, nil
+}
+
+// ClearBodyOverride clears the value of the "body_override" field.
+func (m *ChannelMonitorModelProbeMutation) ClearBodyOverride() {
+	m.body_override = nil
+	m.clearedFields[channelmonitormodelprobe.FieldBodyOverride] = struct{}{}
+}
+
+// BodyOverrideCleared returns if the "body_override" field was cleared in this mutation.
+func (m *ChannelMonitorModelProbeMutation) BodyOverrideCleared() bool {
+	_, ok := m.clearedFields[channelmonitormodelprobe.FieldBodyOverride]
+	return ok
+}
+
+// ResetBodyOverride resets all changes to the "body_override" field.
+func (m *ChannelMonitorModelProbeMutation) ResetBodyOverride() {
+	m.body_override = nil
+	delete(m.clearedFields, channelmonitormodelprobe.FieldBodyOverride)
+}
+
 // ClearMonitor clears the "monitor" edge to the ChannelMonitor entity.
 func (m *ChannelMonitorModelProbeMutation) ClearMonitor() {
 	m.clearedmonitor = true
@@ -19760,7 +19847,7 @@ func (m *ChannelMonitorModelProbeMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ChannelMonitorModelProbeMutation) Fields() []string {
-	fields := make([]string, 0, 9)
+	fields := make([]string, 0, 11)
 	if m.created_at != nil {
 		fields = append(fields, channelmonitormodelprobe.FieldCreatedAt)
 	}
@@ -19788,6 +19875,12 @@ func (m *ChannelMonitorModelProbeMutation) Fields() []string {
 	if m.stream_mode != nil {
 		fields = append(fields, channelmonitormodelprobe.FieldStreamMode)
 	}
+	if m.body_override_mode != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldBodyOverrideMode)
+	}
+	if m.body_override != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldBodyOverride)
+	}
 	return fields
 }
 
@@ -19814,6 +19907,10 @@ func (m *ChannelMonitorModelProbeMutation) Field(name string) (ent.Value, bool) 
 		return m.ReasoningEffort()
 	case channelmonitormodelprobe.FieldStreamMode:
 		return m.StreamMode()
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		return m.BodyOverrideMode()
+	case channelmonitormodelprobe.FieldBodyOverride:
+		return m.BodyOverride()
 	}
 	return nil, false
 }
@@ -19841,6 +19938,10 @@ func (m *ChannelMonitorModelProbeMutation) OldField(ctx context.Context, name st
 		return m.OldReasoningEffort(ctx)
 	case channelmonitormodelprobe.FieldStreamMode:
 		return m.OldStreamMode(ctx)
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		return m.OldBodyOverrideMode(ctx)
+	case channelmonitormodelprobe.FieldBodyOverride:
+		return m.OldBodyOverride(ctx)
 	}
 	return nil, fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)
 }
@@ -19913,6 +20014,20 @@ func (m *ChannelMonitorModelProbeMutation) SetField(name string, value ent.Value
 		}
 		m.SetStreamMode(v)
 		return nil
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBodyOverrideMode(v)
+		return nil
+	case channelmonitormodelprobe.FieldBodyOverride:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBodyOverride(v)
+		return nil
 	}
 	return fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)
 }
@@ -19945,7 +20060,11 @@ func (m *ChannelMonitorModelProbeMutation) AddField(name string, value ent.Value
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *ChannelMonitorModelProbeMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(channelmonitormodelprobe.FieldBodyOverride) {
+		fields = append(fields, channelmonitormodelprobe.FieldBodyOverride)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -19958,6 +20077,11 @@ func (m *ChannelMonitorModelProbeMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *ChannelMonitorModelProbeMutation) ClearField(name string) error {
+	switch name {
+	case channelmonitormodelprobe.FieldBodyOverride:
+		m.ClearBodyOverride()
+		return nil
+	}
 	return fmt.Errorf("unknown ChannelMonitorModelProbe nullable field %s", name)
 }
 
@@ -19991,6 +20115,12 @@ func (m *ChannelMonitorModelProbeMutation) ResetField(name string) error {
 		return nil
 	case channelmonitormodelprobe.FieldStreamMode:
 		m.ResetStreamMode()
+		return nil
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		m.ResetBodyOverrideMode()
+		return nil
+	case channelmonitormodelprobe.FieldBodyOverride:
+		m.ResetBodyOverride()
 		return nil
 	}
 	return fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)

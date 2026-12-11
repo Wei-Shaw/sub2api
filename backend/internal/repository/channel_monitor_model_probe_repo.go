@@ -49,7 +49,9 @@ func (r *channelMonitorRepository) ReplaceModelProbes(ctx context.Context, monit
 				SetEndpoint(strings.TrimSpace(p.Endpoint)).
 				SetAPIKeyEncrypted(p.APIKey).
 				SetReasoningEffort(strings.TrimSpace(p.ReasoningEffort)).
-				SetStreamMode(strings.TrimSpace(p.StreamMode)))
+				SetStreamMode(strings.TrimSpace(p.StreamMode)).
+				SetBodyOverrideMode(strings.TrimSpace(p.BodyOverrideMode)).
+				SetBodyOverride(cloneBodyOverride(p.BodyOverride)))
 		}
 		if _, err := tx.ChannelMonitorModelProbe.CreateBulk(bulk...).Save(ctx); err != nil {
 			return rollbackWithError(tx, fmt.Errorf("insert model probes of monitor %d: %w", monitorID, err))
@@ -92,11 +94,27 @@ func (r *channelMonitorRepository) ListModelProbes(ctx context.Context, monitorI
 			Provider:        row.Provider,
 			Endpoint:        row.Endpoint,
 			APIKey:          row.APIKeyEncrypted, // 仍为密文
-			ReasoningEffort: row.ReasoningEffort,
-			StreamMode:      row.StreamMode,
+			ReasoningEffort:  row.ReasoningEffort,
+			StreamMode:       row.StreamMode,
+			BodyOverrideMode: row.BodyOverrideMode,
+			BodyOverride:     row.BodyOverride,
 		})
 	}
 	return out, nil
+}
+
+// cloneBodyOverride 复制一份 body_override 再落库：调用方（service/handler）手里的 map
+// 后面还会被复用（比如同一个请求里接着处理别的模型），直接塞进 ent 会被它原地改写。
+// nil 传进去仍是 nil —— ent 那边是 Optional 字段，nil 表示「跟随渠道」。
+func cloneBodyOverride(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // ---------- 模型健康聚合（原生 SQL） ----------

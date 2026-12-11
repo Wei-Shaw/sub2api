@@ -159,6 +159,15 @@ export default {
       streamMode: 'Streaming',
       followChannelOption: 'Follow channel',
       effortStreamHint: 'Applies to this model only. Keep "Follow channel" to use whatever the channel body_override says.',
+      bodyMode: 'Request body handling',
+      bodyJson: 'Request body JSON',
+      bodyJsonHint: 'Parsed on blur. Leave empty to keep using the channel request body.',
+      bodyModes: {
+        off: 'Default (adapter body)',
+        merge: 'Merge',
+        replace: 'Replace',
+        reply: 'Reply only',
+      },
       effortOptions: {
         minimal: 'minimal',
         low: 'low',

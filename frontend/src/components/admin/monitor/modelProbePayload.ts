@@ -19,6 +19,10 @@ export interface ProbeDraft {
   reasoningEffort?: string
   /** 这个模型单独的流式设置；空串 = 跟随渠道 */
   streamMode?: string
+  /** 这个模型单独的请求体处理方式；空串 = 跟随渠道（2026-12-11） */
+  bodyOverrideMode?: string
+  /** 这个模型单独的请求体 JSON；null/undefined = 跟随渠道 */
+  bodyOverride?: Record<string, unknown> | null
 }
 
 /**
@@ -69,6 +73,8 @@ export function buildModelProbesFromDrafts(
       // 「改 A 模型的探针」会把 B 模型配好的思考强度/流式一起抹掉。
       ...(p.reasoning_effort ? { reasoning_effort: p.reasoning_effort } : {}),
       ...(p.stream_mode ? { stream_mode: p.stream_mode } : {}),
+      ...(p.body_override_mode ? { body_override_mode: p.body_override_mode } : {}),
+      ...(p.body_override ? { body_override: p.body_override } : {}),
       api_key: '',
       follow_channel: false,
     }))
@@ -87,6 +93,10 @@ export function buildModelProbesFromDrafts(
           // 只在真的选了才发：空串 = 跟随渠道，发过去也只是把默认值写一遍。
           ...(draft.reasoningEffort ? { reasoning_effort: draft.reasoningEffort as ModelProbePayload['reasoning_effort'] } : {}),
           ...(draft.streamMode ? { stream_mode: draft.streamMode as ModelProbePayload['stream_mode'] } : {}),
+          ...(draft.bodyOverrideMode
+            ? { body_override_mode: draft.bodyOverrideMode as ModelProbePayload['body_override_mode'] }
+            : {}),
+          ...(draft.bodyOverride ? { body_override: draft.bodyOverride } : {}),
         },
   )
 

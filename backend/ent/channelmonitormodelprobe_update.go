@@ -133,6 +133,32 @@ func (_u *ChannelMonitorModelProbeUpdate) SetNillableStreamMode(v *string) *Chan
 	return _u
 }
 
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (_u *ChannelMonitorModelProbeUpdate) SetBodyOverrideMode(v string) *ChannelMonitorModelProbeUpdate {
+	_u.mutation.SetBodyOverrideMode(v)
+	return _u
+}
+
+// SetNillableBodyOverrideMode sets the "body_override_mode" field if the given value is not nil.
+func (_u *ChannelMonitorModelProbeUpdate) SetNillableBodyOverrideMode(v *string) *ChannelMonitorModelProbeUpdate {
+	if v != nil {
+		_u.SetBodyOverrideMode(*v)
+	}
+	return _u
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (_u *ChannelMonitorModelProbeUpdate) SetBodyOverride(v map[string]interface{}) *ChannelMonitorModelProbeUpdate {
+	_u.mutation.SetBodyOverride(v)
+	return _u
+}
+
+// ClearBodyOverride clears the value of the "body_override" field.
+func (_u *ChannelMonitorModelProbeUpdate) ClearBodyOverride() *ChannelMonitorModelProbeUpdate {
+	_u.mutation.ClearBodyOverride()
+	return _u
+}
+
 // SetMonitor sets the "monitor" edge to the ChannelMonitor entity.
 func (_u *ChannelMonitorModelProbeUpdate) SetMonitor(v *ChannelMonitor) *ChannelMonitorModelProbeUpdate {
 	return _u.SetMonitorID(v.ID)
@@ -212,6 +238,11 @@ func (_u *ChannelMonitorModelProbeUpdate) check() error {
 			return &ValidationError{Name: "stream_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.stream_mode": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BodyOverrideMode(); ok {
+		if err := channelmonitormodelprobe.BodyOverrideModeValidator(v); err != nil {
+			return &ValidationError{Name: "body_override_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.body_override_mode": %w`, err)}
+		}
+	}
 	if _u.mutation.MonitorCleared() && len(_u.mutation.MonitorIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "ChannelMonitorModelProbe.monitor"`)
 	}
@@ -250,6 +281,15 @@ func (_u *ChannelMonitorModelProbeUpdate) sqlSave(ctx context.Context) (_node in
 	}
 	if value, ok := _u.mutation.StreamMode(); ok {
 		_spec.SetField(channelmonitormodelprobe.FieldStreamMode, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.BodyOverrideMode(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldBodyOverrideMode, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.BodyOverride(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldBodyOverride, field.TypeJSON, value)
+	}
+	if _u.mutation.BodyOverrideCleared() {
+		_spec.ClearField(channelmonitormodelprobe.FieldBodyOverride, field.TypeJSON)
 	}
 	if _u.mutation.MonitorCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -404,6 +444,32 @@ func (_u *ChannelMonitorModelProbeUpdateOne) SetNillableStreamMode(v *string) *C
 	return _u
 }
 
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (_u *ChannelMonitorModelProbeUpdateOne) SetBodyOverrideMode(v string) *ChannelMonitorModelProbeUpdateOne {
+	_u.mutation.SetBodyOverrideMode(v)
+	return _u
+}
+
+// SetNillableBodyOverrideMode sets the "body_override_mode" field if the given value is not nil.
+func (_u *ChannelMonitorModelProbeUpdateOne) SetNillableBodyOverrideMode(v *string) *ChannelMonitorModelProbeUpdateOne {
+	if v != nil {
+		_u.SetBodyOverrideMode(*v)
+	}
+	return _u
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (_u *ChannelMonitorModelProbeUpdateOne) SetBodyOverride(v map[string]interface{}) *ChannelMonitorModelProbeUpdateOne {
+	_u.mutation.SetBodyOverride(v)
+	return _u
+}
+
+// ClearBodyOverride clears the value of the "body_override" field.
+func (_u *ChannelMonitorModelProbeUpdateOne) ClearBodyOverride() *ChannelMonitorModelProbeUpdateOne {
+	_u.mutation.ClearBodyOverride()
+	return _u
+}
+
 // SetMonitor sets the "monitor" edge to the ChannelMonitor entity.
 func (_u *ChannelMonitorModelProbeUpdateOne) SetMonitor(v *ChannelMonitor) *ChannelMonitorModelProbeUpdateOne {
 	return _u.SetMonitorID(v.ID)
@@ -496,6 +562,11 @@ func (_u *ChannelMonitorModelProbeUpdateOne) check() error {
 			return &ValidationError{Name: "stream_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.stream_mode": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BodyOverrideMode(); ok {
+		if err := channelmonitormodelprobe.BodyOverrideModeValidator(v); err != nil {
+			return &ValidationError{Name: "body_override_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.body_override_mode": %w`, err)}
+		}
+	}
 	if _u.mutation.MonitorCleared() && len(_u.mutation.MonitorIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "ChannelMonitorModelProbe.monitor"`)
 	}
@@ -551,6 +622,15 @@ func (_u *ChannelMonitorModelProbeUpdateOne) sqlSave(ctx context.Context) (_node
 	}
 	if value, ok := _u.mutation.StreamMode(); ok {
 		_spec.SetField(channelmonitormodelprobe.FieldStreamMode, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.BodyOverrideMode(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldBodyOverrideMode, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.BodyOverride(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldBodyOverride, field.TypeJSON, value)
+	}
+	if _u.mutation.BodyOverrideCleared() {
+		_spec.ClearField(channelmonitormodelprobe.FieldBodyOverride, field.TypeJSON)
 	}
 	if _u.mutation.MonitorCleared() {
 		edge := &sqlgraph.EdgeSpec{

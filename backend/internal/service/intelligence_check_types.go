@@ -102,6 +102,12 @@ type IntelligenceCheckRunFilter struct {
 	// 这是一个**排除集**，而 Status 只能表达「只要某一种」，语义不同，不能合并。
 	// 留空 = 不排除（管理员端就是这个用法）。
 	ExcludeStatuses []string
+	// OnlyWithArtifact 只要「真的产出了作品」的记录（has_html = true）。
+	//
+	// 为什么需要它（2026-12-11 主人）：「模型广场有一些是待评审但是没有出土的模型，
+	// 也不能让用户看到」—— 跑完但没抓到 HTML 的记录，卡片上就是一张「暂无作品」的空框，
+	// 摆在公众墙上既没信息量、又像我们在漏数据。管理员端不受影响（那里要看失败原因）。
+	OnlyWithArtifact bool
 	Limit           int
 	Offset          int
 }

@@ -133,6 +133,26 @@ func (_c *ChannelMonitorModelProbeCreate) SetNillableStreamMode(v *string) *Chan
 	return _c
 }
 
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (_c *ChannelMonitorModelProbeCreate) SetBodyOverrideMode(v string) *ChannelMonitorModelProbeCreate {
+	_c.mutation.SetBodyOverrideMode(v)
+	return _c
+}
+
+// SetNillableBodyOverrideMode sets the "body_override_mode" field if the given value is not nil.
+func (_c *ChannelMonitorModelProbeCreate) SetNillableBodyOverrideMode(v *string) *ChannelMonitorModelProbeCreate {
+	if v != nil {
+		_c.SetBodyOverrideMode(*v)
+	}
+	return _c
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (_c *ChannelMonitorModelProbeCreate) SetBodyOverride(v map[string]interface{}) *ChannelMonitorModelProbeCreate {
+	_c.mutation.SetBodyOverride(v)
+	return _c
+}
+
 // SetMonitor sets the "monitor" edge to the ChannelMonitor entity.
 func (_c *ChannelMonitorModelProbeCreate) SetMonitor(v *ChannelMonitor) *ChannelMonitorModelProbeCreate {
 	return _c.SetMonitorID(v.ID)
@@ -201,6 +221,10 @@ func (_c *ChannelMonitorModelProbeCreate) defaults() {
 		v := channelmonitormodelprobe.DefaultStreamMode
 		_c.mutation.SetStreamMode(v)
 	}
+	if _, ok := _c.mutation.BodyOverrideMode(); !ok {
+		v := channelmonitormodelprobe.DefaultBodyOverrideMode
+		_c.mutation.SetBodyOverrideMode(v)
+	}
 }
 
 // check runs all checks and user-defined validators on the builder.
@@ -255,6 +279,14 @@ func (_c *ChannelMonitorModelProbeCreate) check() error {
 	if v, ok := _c.mutation.StreamMode(); ok {
 		if err := channelmonitormodelprobe.StreamModeValidator(v); err != nil {
 			return &ValidationError{Name: "stream_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.stream_mode": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.BodyOverrideMode(); !ok {
+		return &ValidationError{Name: "body_override_mode", err: errors.New(`ent: missing required field "ChannelMonitorModelProbe.body_override_mode"`)}
+	}
+	if v, ok := _c.mutation.BodyOverrideMode(); ok {
+		if err := channelmonitormodelprobe.BodyOverrideModeValidator(v); err != nil {
+			return &ValidationError{Name: "body_override_mode", err: fmt.Errorf(`ent: validator failed for field "ChannelMonitorModelProbe.body_override_mode": %w`, err)}
 		}
 	}
 	if len(_c.mutation.MonitorIDs()) == 0 {
@@ -318,6 +350,14 @@ func (_c *ChannelMonitorModelProbeCreate) createSpec() (*ChannelMonitorModelProb
 	if value, ok := _c.mutation.StreamMode(); ok {
 		_spec.SetField(channelmonitormodelprobe.FieldStreamMode, field.TypeString, value)
 		_node.StreamMode = value
+	}
+	if value, ok := _c.mutation.BodyOverrideMode(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldBodyOverrideMode, field.TypeString, value)
+		_node.BodyOverrideMode = value
+	}
+	if value, ok := _c.mutation.BodyOverride(); ok {
+		_spec.SetField(channelmonitormodelprobe.FieldBodyOverride, field.TypeJSON, value)
+		_node.BodyOverride = value
 	}
 	if nodes := _c.mutation.MonitorIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -484,6 +524,36 @@ func (u *ChannelMonitorModelProbeUpsert) UpdateStreamMode() *ChannelMonitorModel
 	return u
 }
 
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (u *ChannelMonitorModelProbeUpsert) SetBodyOverrideMode(v string) *ChannelMonitorModelProbeUpsert {
+	u.Set(channelmonitormodelprobe.FieldBodyOverrideMode, v)
+	return u
+}
+
+// UpdateBodyOverrideMode sets the "body_override_mode" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsert) UpdateBodyOverrideMode() *ChannelMonitorModelProbeUpsert {
+	u.SetExcluded(channelmonitormodelprobe.FieldBodyOverrideMode)
+	return u
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (u *ChannelMonitorModelProbeUpsert) SetBodyOverride(v map[string]interface{}) *ChannelMonitorModelProbeUpsert {
+	u.Set(channelmonitormodelprobe.FieldBodyOverride, v)
+	return u
+}
+
+// UpdateBodyOverride sets the "body_override" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsert) UpdateBodyOverride() *ChannelMonitorModelProbeUpsert {
+	u.SetExcluded(channelmonitormodelprobe.FieldBodyOverride)
+	return u
+}
+
+// ClearBodyOverride clears the value of the "body_override" field.
+func (u *ChannelMonitorModelProbeUpsert) ClearBodyOverride() *ChannelMonitorModelProbeUpsert {
+	u.SetNull(channelmonitormodelprobe.FieldBodyOverride)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create.
 // Using this option is equivalent to using:
 //
@@ -638,6 +708,41 @@ func (u *ChannelMonitorModelProbeUpsertOne) SetStreamMode(v string) *ChannelMoni
 func (u *ChannelMonitorModelProbeUpsertOne) UpdateStreamMode() *ChannelMonitorModelProbeUpsertOne {
 	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
 		s.UpdateStreamMode()
+	})
+}
+
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (u *ChannelMonitorModelProbeUpsertOne) SetBodyOverrideMode(v string) *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetBodyOverrideMode(v)
+	})
+}
+
+// UpdateBodyOverrideMode sets the "body_override_mode" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertOne) UpdateBodyOverrideMode() *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateBodyOverrideMode()
+	})
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (u *ChannelMonitorModelProbeUpsertOne) SetBodyOverride(v map[string]interface{}) *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetBodyOverride(v)
+	})
+}
+
+// UpdateBodyOverride sets the "body_override" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertOne) UpdateBodyOverride() *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateBodyOverride()
+	})
+}
+
+// ClearBodyOverride clears the value of the "body_override" field.
+func (u *ChannelMonitorModelProbeUpsertOne) ClearBodyOverride() *ChannelMonitorModelProbeUpsertOne {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.ClearBodyOverride()
 	})
 }
 
@@ -961,6 +1066,41 @@ func (u *ChannelMonitorModelProbeUpsertBulk) SetStreamMode(v string) *ChannelMon
 func (u *ChannelMonitorModelProbeUpsertBulk) UpdateStreamMode() *ChannelMonitorModelProbeUpsertBulk {
 	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
 		s.UpdateStreamMode()
+	})
+}
+
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (u *ChannelMonitorModelProbeUpsertBulk) SetBodyOverrideMode(v string) *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetBodyOverrideMode(v)
+	})
+}
+
+// UpdateBodyOverrideMode sets the "body_override_mode" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertBulk) UpdateBodyOverrideMode() *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateBodyOverrideMode()
+	})
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (u *ChannelMonitorModelProbeUpsertBulk) SetBodyOverride(v map[string]interface{}) *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.SetBodyOverride(v)
+	})
+}
+
+// UpdateBodyOverride sets the "body_override" field to the value that was provided on create.
+func (u *ChannelMonitorModelProbeUpsertBulk) UpdateBodyOverride() *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.UpdateBodyOverride()
+	})
+}
+
+// ClearBodyOverride clears the value of the "body_override" field.
+func (u *ChannelMonitorModelProbeUpsertBulk) ClearBodyOverride() *ChannelMonitorModelProbeUpsertBulk {
+	return u.Update(func(s *ChannelMonitorModelProbeUpsert) {
+		s.ClearBodyOverride()
 	})
 }
 

@@ -159,6 +159,16 @@ export default {
       streamMode: '流式',
       followChannelOption: '跟随渠道',
       effortStreamHint: '只影响这个模型：留「跟随渠道」就用渠道那份请求体里配的；改了只改这一个模型。',
+      // 每个模型自己的请求体处理（2026-12-11）
+      bodyMode: '请求体处理',
+      bodyJson: '请求体 JSON',
+      bodyJsonHint: '失焦时自动解析校验。留空 = 继续用渠道的请求体。',
+      bodyModes: {
+        off: '默认（adapter 默认请求体）',
+        merge: '合并',
+        replace: '覆盖',
+        reply: '只要求回复',
+      },
       effortOptions: {
         minimal: 'minimal（最低）',
         low: 'low（低）',

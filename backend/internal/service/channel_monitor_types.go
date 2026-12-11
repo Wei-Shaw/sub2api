@@ -139,6 +139,11 @@ type ModelProbe struct {
 	ReasoningEffort string
 	// StreamMode 该模型单独的流式设置：stream / non_stream。空串 = 跟随渠道。
 	StreamMode string
+	// BodyOverrideMode 该模型单独的请求体处理方式：off / merge / replace / reply。
+	// 空串 = 跟随渠道（渠道那份 body_override）。
+	BodyOverrideMode string
+	// BodyOverride 该模型单独的请求体 JSON；nil = 跟随渠道。
+	BodyOverride map[string]any
 }
 
 // ModelProbeHealth 单个模型在某个时间窗口内的健康状态（模型健康接口用）。

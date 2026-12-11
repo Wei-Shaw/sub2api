@@ -161,6 +161,10 @@ type channelMonitorModelProbeRequest struct {
 	// 空串 = 跟随渠道（渠道 body_override 里怎么写就怎么发）。
 	ReasoningEffort string `json:"reasoning_effort" binding:"omitempty,oneof=minimal low medium high xhigh"`
 	StreamMode      string `json:"stream_mode" binding:"omitempty,oneof=stream non_stream"`
+	// BodyOverrideMode / BodyOverride：这个模型单独的请求体处理（2026-12-11）。
+	// 空串 = 跟随渠道；body_override 传 null/不传 = 跟随渠道。
+	BodyOverrideMode string         `json:"body_override_mode" binding:"omitempty,oneof=off merge replace reply"`
+	BodyOverride     map[string]any `json:"body_override"`
 }
 
 // channelMonitorModelProbeResponse 每模型专属探针的响应体。
@@ -175,6 +179,9 @@ type channelMonitorModelProbeResponse struct {
 	// ReasoningEffort / StreamMode 该模型单独的思考强度与流式设置；空串 = 跟随渠道。
 	ReasoningEffort string `json:"reasoning_effort"`
 	StreamMode      string `json:"stream_mode"`
+	// BodyOverrideMode / BodyOverride 该模型单独的请求体处理；空串 / null = 跟随渠道。
+	BodyOverrideMode string         `json:"body_override_mode"`
+	BodyOverride     map[string]any `json:"body_override,omitempty"`
 	// HasCustomProbe 这一行是否是「专属探针」。放在这里固定为 true，
 	// 是为了让渠道详情里的 model_probes 和模型健康接口里的同名字段类型一致，
 	// 前端两边可以共用同一段渲染逻辑。
@@ -423,8 +430,10 @@ func modelProbesToResponse(probes []service.ModelProbe) []channelMonitorModelPro
 			// 同时前端仍能看出这里有配置。
 			APIKeyMasked:   maskAPIKey(p.APIKey),
 			HasCustomProbe: true,
-			ReasoningEffort: p.ReasoningEffort,
-			StreamMode:      p.StreamMode,
+			ReasoningEffort:  p.ReasoningEffort,
+			StreamMode:       p.StreamMode,
+			BodyOverrideMode: p.BodyOverrideMode,
+			BodyOverride:     p.BodyOverride,
 		})
 	}
 	return out
@@ -446,8 +455,10 @@ func modelProbesFromRequest(reqs []channelMonitorModelProbeRequest) []service.Mo
 			Provider:        r.Provider,
 			Endpoint:        r.Endpoint,
 			APIKey:          r.APIKey,
-			ReasoningEffort: strings.TrimSpace(r.ReasoningEffort),
-			StreamMode:      strings.TrimSpace(r.StreamMode),
+			ReasoningEffort:  strings.TrimSpace(r.ReasoningEffort),
+			StreamMode:       strings.TrimSpace(r.StreamMode),
+			BodyOverrideMode: strings.TrimSpace(r.BodyOverrideMode),
+			BodyOverride:     r.BodyOverride,
 		})
 	}
 	return out

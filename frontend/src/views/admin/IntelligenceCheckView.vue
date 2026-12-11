@@ -1037,7 +1037,11 @@ const loadPublicCards = async (since: Date): Promise<IntelligenceCheckPublicCard
   // 用户端只展示「真的跑出了作品」的记录（2026-12-10 主人：失败的不在用户端显示）。
   // 后端已在 SQL 里排掉这三种状态（public handler 的 ExcludeStatuses），这里再挡一道：
   // 老版本后端还没更新时，前端也不会把失败卡画到公众墙上 —— 两边都不指望对方。
-  return [...unique.values()].filter(card => !USER_HIDDEN_STATUSES.includes(card.status))
+  // 用户端只展示「真有作品」的记录（2026-12-11 主人：待评审但没出土的也不能给用户看）。
+  // 后端已在 SQL 里加了 has_html = TRUE，这里再挡一道：老后端 / 缓存响应也不会漏出空框。
+  return [...unique.values()].filter(
+    (card) => !USER_HIDDEN_STATUSES.includes(card.status) && card.has_artifact === true,
+  )
 }
 
 // 手动触发后把服务端刚建的这条 queued 记录立刻插进列表：

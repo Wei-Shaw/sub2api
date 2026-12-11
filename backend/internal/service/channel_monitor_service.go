@@ -992,7 +992,10 @@ func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *Chan
 	// 没配覆盖的模型继续用渠道那份 body_override（空串 = 跟随）。
 	probeOverrides := make(map[string]ModelProbe, len(m.ModelProbes))
 	for _, p := range m.ModelProbes {
-		if strings.TrimSpace(p.ReasoningEffort) == "" && strings.TrimSpace(p.StreamMode) == "" {
+		if strings.TrimSpace(p.ReasoningEffort) == "" &&
+			strings.TrimSpace(p.StreamMode) == "" &&
+			strings.TrimSpace(p.BodyOverrideMode) == "" &&
+			p.BodyOverride == nil {
 			continue
 		}
 		probeOverrides[strings.TrimSpace(p.Model)] = p
@@ -1009,6 +1012,14 @@ func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *Chan
 				clone := *opts
 				clone.ReasoningEffort = p.ReasoningEffort
 				clone.StreamMode = p.StreamMode
+				// 请求体处理方式 / JSON 也按模型覆盖（2026-12-11 主人要求）：
+				// 空串 / nil 仍然是「跟随渠道」，只在真的配了才盖。
+				if mode := strings.TrimSpace(p.BodyOverrideMode); mode != "" {
+					clone.BodyOverrideMode = mode
+				}
+				if p.BodyOverride != nil {
+					clone.BodyOverride = p.BodyOverride
+				}
 				optsForModel = &clone
 			}
 			r := runCheckForModel(ctx, m.Provider, m.Endpoint, m.APIKey, model, optsForModel)

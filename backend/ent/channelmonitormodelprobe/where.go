@@ -100,6 +100,11 @@ func StreamMode(v string) predicate.ChannelMonitorModelProbe {
 	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldStreamMode, v))
 }
 
+// BodyOverrideMode applies equality check predicate on the "body_override_mode" field. It's identical to BodyOverrideModeEQ.
+func BodyOverrideMode(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldBodyOverrideMode, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.ChannelMonitorModelProbe {
 	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldCreatedAt, v))
@@ -588,6 +593,81 @@ func StreamModeEqualFold(v string) predicate.ChannelMonitorModelProbe {
 // StreamModeContainsFold applies the ContainsFold predicate on the "stream_mode" field.
 func StreamModeContainsFold(v string) predicate.ChannelMonitorModelProbe {
 	return predicate.ChannelMonitorModelProbe(sql.FieldContainsFold(FieldStreamMode, v))
+}
+
+// BodyOverrideModeEQ applies the EQ predicate on the "body_override_mode" field.
+func BodyOverrideModeEQ(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEQ(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeNEQ applies the NEQ predicate on the "body_override_mode" field.
+func BodyOverrideModeNEQ(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldNEQ(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeIn applies the In predicate on the "body_override_mode" field.
+func BodyOverrideModeIn(vs ...string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldIn(FieldBodyOverrideMode, vs...))
+}
+
+// BodyOverrideModeNotIn applies the NotIn predicate on the "body_override_mode" field.
+func BodyOverrideModeNotIn(vs ...string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldNotIn(FieldBodyOverrideMode, vs...))
+}
+
+// BodyOverrideModeGT applies the GT predicate on the "body_override_mode" field.
+func BodyOverrideModeGT(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldGT(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeGTE applies the GTE predicate on the "body_override_mode" field.
+func BodyOverrideModeGTE(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldGTE(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeLT applies the LT predicate on the "body_override_mode" field.
+func BodyOverrideModeLT(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldLT(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeLTE applies the LTE predicate on the "body_override_mode" field.
+func BodyOverrideModeLTE(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldLTE(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeContains applies the Contains predicate on the "body_override_mode" field.
+func BodyOverrideModeContains(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldContains(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeHasPrefix applies the HasPrefix predicate on the "body_override_mode" field.
+func BodyOverrideModeHasPrefix(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldHasPrefix(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeHasSuffix applies the HasSuffix predicate on the "body_override_mode" field.
+func BodyOverrideModeHasSuffix(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldHasSuffix(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeEqualFold applies the EqualFold predicate on the "body_override_mode" field.
+func BodyOverrideModeEqualFold(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldEqualFold(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideModeContainsFold applies the ContainsFold predicate on the "body_override_mode" field.
+func BodyOverrideModeContainsFold(v string) predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldContainsFold(FieldBodyOverrideMode, v))
+}
+
+// BodyOverrideIsNil applies the IsNil predicate on the "body_override" field.
+func BodyOverrideIsNil() predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldIsNull(FieldBodyOverride))
+}
+
+// BodyOverrideNotNil applies the NotNil predicate on the "body_override" field.
+func BodyOverrideNotNil() predicate.ChannelMonitorModelProbe {
+	return predicate.ChannelMonitorModelProbe(sql.FieldNotNull(FieldBodyOverride))
 }
 
 // HasMonitor applies the HasEdge predicate on the "monitor" edge.
