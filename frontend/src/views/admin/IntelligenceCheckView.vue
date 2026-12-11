@@ -163,10 +163,19 @@
                       </span>
                       <span>{{ card.emptyLabel }}</span>
                     </span>
+                    <!--
+                      缩略图的沙箱必须和大图（弹窗）用同一套策略：`allow-scripts`。
+                      2026-12-11 主人：「有的画面显示不对，点进去才是真的」——
+                      原因是卡片这边 sandbox="" 把脚本禁了，而模型生成的作品常常是
+                      JS 跑起来之后才画出图形（canvas / 后插入 SVG），于是小框里只剩下
+                      页面自带的调试面板或空白，大图里却是完整作品。
+                      srcdoc + allow-scripts（不加 allow-same-origin）仍然是隔离环境：
+                      脚本拿不到父页面，也读不到本站 cookie/localStorage。
+                    -->
                     <iframe
                       v-else-if="card.thumbnailHtml"
                       :srcdoc="card.thumbnailHtml"
-                      sandbox=""
+                      sandbox="allow-scripts"
                       class="pointer-events-none h-full w-full"
                       tabindex="-1"
                       :title="card.displayName"

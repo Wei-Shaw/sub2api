@@ -302,6 +302,12 @@ func (s *IntelligenceCheckService) ExecuteRun(ctx context.Context, runID int64, 
 		switch {
 		case html == "":
 			fail(IntelligenceCheckErrNoHTML, "响应里没有找到可用的 HTML/SVG 作品")
+		// 「残缺作品」不算作品（2026-12-11 主人：「有的探测成功但没有画面」）。
+		// 现场：gemini 输出被上游截断，只剩 456 字节的裸 <svg> + 半个 <linearGradient>，
+		// 没有 </svg> —— 浏览器渲染出来就是一片空白，但 has_html 仍然是 true，
+		// 卡片上就成了「成功 + 空白」的幽灵作品。宁可判失败并写明原因。
+		case !isCompleteIntelligenceArtifact(html):
+			fail(IntelligenceCheckErrNoHTML, "作品不完整：缺少 </html> 或 </svg> 结束标签（上游输出被截断）")
 		case len(html) > req.MaxArtifactBytes:
 			fail(IntelligenceCheckErrResponseTooLarge,
 				fmt.Sprintf("作品体积 %d 字节，超过上限 %d 字节", len(html), req.MaxArtifactBytes))
@@ -453,6 +459,30 @@ func extractIntelligenceCheckHTML(responseText string) string {
 		return ""
 	}
 	return strings.TrimSpace(text[start:])
+}
+
+// isCompleteIntelligenceArtifact 判断抓到的作品是不是**完整的**文档/图形。
+//
+// 为什么需要（2026-12-11）：上游把输出截断时，我们仍然能抓到半截 `<svg>`，
+// 于是 has_html=true，卡片和预览都渲染成一片空白 —— 用户看到的是「探测成功但没有画面」。
+// 判定只有两条，宁可严一点：
+//   · 完整页面（含 <!doctype 或 <html）→ 必须有 </html>
+//   · 纯图形（以 <svg 开头）          → 必须有 </svg>
+// 两者都不是 → 不算作品。
+func isCompleteIntelligenceArtifact(html string) bool {
+	trimmed := strings.TrimSpace(html)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(lower, "<!doctype") || strings.Contains(lower, "<html"):
+		return strings.Contains(lower, "</html>")
+	case strings.HasPrefix(lower, "<svg"):
+		return strings.Contains(lower, "</svg>")
+	default:
+		return false
+	}
 }
 
 // extractFencedCodeBlock 取出第一个 markdown 代码块的内容；没有代码块时返回空串。
