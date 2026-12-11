@@ -41,7 +41,6 @@
           {{ usageInfo.error }}
         </div>
         <AccountQuotaMatrix :columns="quotaColumns" :desktop="isDesktopViewport" />
-
       </div>
 
       <!-- No data yet -->
@@ -98,7 +97,7 @@
           ? 'admin.accounts.usageWindow.quotaRefreshFailedCached'
           : 'admin.accounts.usageWindow.quotaRefreshFailedUnknown') }}
       </div>
-      <div v-if="hasOpenAIUsageFallback" class="space-y-1">
+      <div v-if="quotaColumns.length" class="space-y-1">
         <AccountQuotaMatrix :columns="quotaColumns" :desktop="isDesktopViewport" show-now-when-idle />
         <div v-if="hasOpenAIQuotaObservation" class="text-[10px] text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.usageWindow.quotaObservedAt') }}
@@ -849,11 +848,6 @@ const showGeminiTodayStats = computed(() => {
   return isGeminiVertex.value
 })
 
-const hasOpenAIUsageFallback = computed(() => {
-  if (props.account.platform !== 'openai' || props.account.type !== 'oauth') return false
-  return !!usageInfo.value?.five_hour || !!usageInfo.value?.seven_day
-})
-
 const hasOpenAIQuotaObservation = computed(() => {
   const windows = [usageInfo.value?.five_hour, usageInfo.value?.seven_day]
   return windows.some(window => window && !window.utilization_unknown)
@@ -1157,54 +1151,51 @@ const geminiQuotaPolicyDocsUrl = computed(() => {
   return 'https://ai.google.dev/pricing'
 })
 
-const geminiUsesSharedDaily = computed(() => {
-  if (props.account.platform !== 'gemini') return false
-  // Per requirement: Google One & GCP are shared RPD pools (no per-model breakdown).
-  return (
-    !!usageInfo.value?.gemini_shared_daily ||
-    !!usageInfo.value?.gemini_shared_minute ||
-    geminiOAuthType.value === 'google_one' ||
-    isGeminiCodeAssist.value
-  )
-})
-
-// Only windows with an explicit period belong in the matrix. Model snapshots and
-// provider-specific balances keep their own units in the existing fallback views.
-const quotaColumns = computed<QuotaColumn[]>(() => {
+// Filter once so the matrix and the provider's fallback view agree on which pools have data.
+const quotaColumns = computed(() => {
   const usage = usageInfo.value
   if (!usage) return []
+  return buildQuotaColumns(usage).filter(col => Object.values(col.windows).some(Boolean))
+})
+
+function buildQuotaColumns(usage: AccountUsageInfo): QuotaColumn[] {
   switch (props.account.platform) {
     case 'antigravity':
-      return (usage.antigravity_quota_groups ?? []).filter(g => g.windows?.length).map(g => ({
-        key: g.key,
-        name: g.key === '3p' ? 'Claude / GPT' : g.key === 'gemini' ? 'Gemini' : g.name || g.key,
-        windows: Object.fromEntries(g.windows.map(w => [w.window === 'weekly' ? '7d' : w.window, w]))
+      return (usage.antigravity_quota_groups ?? []).map(group => ({
+        key: group.key,
+        name: group.key === '3p' ? 'Claude / GPT' : group.key === 'gemini' ? 'Gemini' : group.name || group.key,
+        title: group.name,
+        windows: Object.fromEntries((group.windows ?? []).map(w => [w.window === 'weekly' ? '7d' : w.window, w]))
       }))
     case 'openai':
-      return [{ key: 'shared', name: props.account.parent_account_id != null ? 'Spark' : 'GPT / Codex', windows: {
-        '5h': usage.five_hour, '7d': withEstimatedTotalCost(usage.seven_day)
-      } }]
+      return [{
+        key: 'shared',
+        name: props.account.parent_account_id != null ? 'Spark' : 'GPT / Codex',
+        windows: { '5h': usage.five_hour, '7d': withEstimatedTotalCost(usage.seven_day) }
+      }]
     case 'anthropic':
       return [
-        { key: 'shared', name: 'Claude', windows: {
-          '5h': withEstimatedTotalCost(usage.five_hour), '7d': withEstimatedTotalCost(usage.seven_day)
-        } },
+        {
+          key: 'shared',
+          name: 'Claude',
+          windows: { '5h': withEstimatedTotalCost(usage.five_hour), '7d': withEstimatedTotalCost(usage.seven_day) }
+        },
         { key: 'sonnet', name: 'Sonnet', windows: { '7d': usage.seven_day_sonnet } },
         { key: 'fable', name: 'Fable', windows: { '7d': usage.seven_day_fable } }
       ]
-    case 'gemini': {
-      const columns: QuotaColumn[] = geminiUsesSharedDaily.value
-        ? [{ key: 'shared', name: 'Gemini', windows: { '1m': usage.gemini_shared_minute, '1d': usage.gemini_shared_daily } }]
-        : [
-          { key: 'pro', name: 'Pro', windows: { '1m': usage.gemini_pro_minute, '1d': usage.gemini_pro_daily } },
-          { key: 'flash', name: 'Flash', windows: { '1m': usage.gemini_flash_minute, '1d': usage.gemini_flash_daily } }
-        ]
-      return columns.filter(col => Object.values(col.windows).some(Boolean))
-    }
+    case 'gemini':
+      // Google One and Code Assist share a quota pool across models.
+      if (usage.gemini_shared_daily || usage.gemini_shared_minute || geminiOAuthType.value === 'google_one' || isGeminiCodeAssist.value) {
+        return [{ key: 'shared', name: 'Gemini', windows: { '1m': usage.gemini_shared_minute, '1d': usage.gemini_shared_daily } }]
+      }
+      return [
+        { key: 'pro', name: 'Pro', windows: { '1m': usage.gemini_pro_minute, '1d': usage.gemini_pro_daily } },
+        { key: 'flash', name: 'Flash', windows: { '1m': usage.gemini_flash_minute, '1d': usage.gemini_flash_daily } }
+      ]
     default:
       return []
   }
-})
+}
 
 interface GrokQuotaBarInfo {
   utilization: number

@@ -733,6 +733,7 @@ describe('AccountUsageCell', () => {
         'gemini-3-flash': { utilization: 99, reset_time: '2026-11-11T15:52:48Z' }
       },
       antigravity_quota_groups: [
+        { key: 'empty', name: 'Unavailable pool', windows: [] },
         {
           key: 'gemini-argon-wtu',
           name: 'Gemini 4 Argon',
@@ -776,6 +777,7 @@ describe('AccountUsageCell', () => {
 
     const table = wrapper.get('table')
     expect(table.findAll('thead th').slice(1).map(th => th.text())).toEqual(['Gemini 4 Argon', 'Gemini', 'Claude / GPT'])
+    expect(table.get('thead th:last-child').attributes('title')).toBe('Claude and GPT models')
     const rows = table.findAll('tbody tr')
     expect(rows[0].findAll('td').map(td => td.text())).toEqual([
       '—', '5h|60|2026-11-04T20:52:48Z', '5h|0|'

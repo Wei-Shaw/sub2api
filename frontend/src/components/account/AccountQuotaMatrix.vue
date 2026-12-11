@@ -5,7 +5,7 @@
       <thead class="text-gray-500 dark:text-gray-400">
         <tr>
           <th scope="col" class="font-normal">{{ t('admin.accounts.usageWindow.remainingQuota') }}</th>
-          <th v-for="col in group" :key="col.key" scope="col" class="font-medium">{{ col.name }}</th>
+          <th v-for="col in group" :key="col.key" scope="col" :title="col.title" class="font-medium">{{ col.name }}</th>
         </tr>
       </thead>
       <tbody>
@@ -30,11 +30,12 @@
 <script lang="ts">
 import type { UsageProgress } from '@/types'
 
-type Window = Pick<UsageProgress, 'utilization' | 'utilization_unknown' | 'resets_at' | 'window_stats'>
+type QuotaWindow = Pick<UsageProgress, 'utilization' | 'utilization_unknown' | 'resets_at' | 'window_stats'>
 export interface QuotaColumn {
   key: string
   name: string
-  windows: Record<string, (Window & { estimatedTotalCost?: number | null }) | undefined | null>
+  title?: string
+  windows: Record<string, (QuotaWindow & { estimatedTotalCost?: number | null }) | undefined | null>
 }
 </script>
 
@@ -46,7 +47,7 @@ import UsageProgressBar from './UsageProgressBar.vue'
 const props = defineProps<{ columns: QuotaColumn[]; desktop: boolean; showNowWhenIdle?: boolean }>()
 const { t } = useI18n()
 const groups = computed(() => {
-  const columns = props.columns.filter(col => Object.values(col.windows).some(Boolean))
+  const { columns } = props
   if (props.desktop) return columns.length ? [columns] : []
   return Array.from({ length: Math.ceil(columns.length / 2) }, (_, i) => columns.slice(i * 2, i * 2 + 2))
 })
