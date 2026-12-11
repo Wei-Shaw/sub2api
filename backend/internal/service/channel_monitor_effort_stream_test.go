@@ -58,3 +58,36 @@ func TestApplyModelProbeOverrides(t *testing.T) {
 		require.NotContains(t, p, "reasoning", "Anthropic 的思考不是这个结构，不能塞")
 	})
 }
+
+// 「切回跟随渠道后，探测还在用旧请求体」（2026-12-11 线上问题）。
+//
+// 事故形态：某个模型先配了专属请求体（body_override 里 effort=high），
+// 后来把「请求体处理」改回「跟随渠道」—— 界面显示跟随，探测却继续发 high。
+// 根因是库里那行还留着旧 JSON，而探测侧只按 mode 判断要不要用它。
+// 两道防线都要钉住：
+//  1. normalizeModelProbes 在 mode 为空/off 时必须把 body_override 清成 nil（不再落库）；
+//  2. 探测侧 mode 为空时**绝不能**用这行自己的 body（成对生效）。
+func TestModelProbeBodyOverride_ResetWhenFollowingChannel(t *testing.T) {
+	probes := normalizeModelProbes([]ModelProbe{
+		{
+			Model:            "gpt-5.6-luna",
+			BodyOverrideMode: "", // 跟随渠道
+			BodyOverride:     map[string]any{"reasoning": map[string]any{"effort": "high"}},
+		},
+		{
+			Model:            "gpt-5.6-sol",
+			BodyOverrideMode: MonitorBodyOverrideModeOff, // 默认
+			BodyOverride:     map[string]any{"stream": true},
+		},
+		{
+			Model:            "gpt-6.2-sol",
+			BodyOverrideMode: MonitorBodyOverrideModeReply,
+			BodyOverride:     map[string]any{"stream": true},
+		},
+	})
+
+	require.Len(t, probes, 3)
+	require.Nil(t, probes[0].BodyOverride, "跟随渠道：不许留下旧 JSON")
+	require.Nil(t, probes[1].BodyOverride, "默认(off)：同样不该带自己的 JSON")
+	require.NotNil(t, probes[2].BodyOverride, "真的配了 reply 的模型要保住自己的 JSON")
+}

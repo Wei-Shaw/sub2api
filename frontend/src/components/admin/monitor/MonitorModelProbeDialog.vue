@@ -333,6 +333,16 @@ function serializeBody(value: Record<string, unknown> | null | undefined): strin
   }
 }
 
+// 「请求体处理」切回跟随渠道 / 默认时，把这个模型自己的 JSON 从待提交里摘掉。
+// 界面上的文本留着（用户可能只是切一下看看），但**保存出去的是「跟随渠道」**，
+// 后端也会把库里那行的 body_override 清空 —— 两边都不能留残影。
+watch(bodyOverrideMode, (mode) => {
+  if (mode === '' || mode === 'off') {
+    bodyOverrideParsed.value = null
+    bodyOverrideError.value = ''
+  }
+})
+
 /**
  * 失焦时解析这个模型自己的请求体。
  *

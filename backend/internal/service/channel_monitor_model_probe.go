@@ -60,6 +60,14 @@ func normalizeModelProbes(in []ModelProbe) []ModelProbe {
 		seen[p.Model] = struct{}{}
 		p.Provider = strings.TrimSpace(p.Provider)
 		p.Endpoint = normalizeEndpoint(p.Endpoint)
+		p.BodyOverrideMode = strings.TrimSpace(p.BodyOverrideMode)
+		// 2026-12-11 线上问题：「把专属模型的请求体处理改回跟随渠道，探测却还是用旧请求体」。
+		// 根因是这行还留着上一次的 body_override JSON，而探测侧只认 mode 决定要不要用它 ——
+		// 两边一错位就出现「mode 说跟随、body 还是旧的」。这里直接把它清掉：
+		// 跟随（空串）和「默认（off）」两种语义下，这个模型都不该带着自己的 JSON。
+		if p.BodyOverrideMode == "" || p.BodyOverrideMode == MonitorBodyOverrideModeOff {
+			p.BodyOverride = nil
+		}
 		out = append(out, p)
 	}
 	return out

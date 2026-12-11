@@ -93,10 +93,14 @@ export function buildModelProbesFromDrafts(
           // 只在真的选了才发：空串 = 跟随渠道，发过去也只是把默认值写一遍。
           ...(draft.reasoningEffort ? { reasoning_effort: draft.reasoningEffort as ModelProbePayload['reasoning_effort'] } : {}),
           ...(draft.streamMode ? { stream_mode: draft.streamMode as ModelProbePayload['stream_mode'] } : {}),
+          // mode 与 body 必须成对发：只发 body 会让后端存下「mode=跟随、body=旧 JSON」的错位组合
+          // （2026-12-11 线上问题：切回跟随渠道后探测还在用旧请求体）。
           ...(draft.bodyOverrideMode
-            ? { body_override_mode: draft.bodyOverrideMode as ModelProbePayload['body_override_mode'] }
+            ? {
+                body_override_mode: draft.bodyOverrideMode as ModelProbePayload['body_override_mode'],
+                ...(draft.bodyOverride ? { body_override: draft.bodyOverride } : {}),
+              }
             : {}),
-          ...(draft.bodyOverride ? { body_override: draft.bodyOverride } : {}),
         },
   )
 

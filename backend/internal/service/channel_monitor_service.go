@@ -1033,11 +1033,13 @@ func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *Chan
 				clone.StreamMode = p.StreamMode
 				// 请求体处理方式 / JSON 也按模型覆盖（2026-12-11 主人要求）：
 				// 空串 / nil 仍然是「跟随渠道」，只在真的配了才盖。
+				// mode 和 body 必须**成对**生效：只改 mode 不改 body（或反过来）会让
+				// 「跟随渠道」的模型继续带着上一份 JSON 去探测（2026-12-11 线上问题）。
 				if mode := strings.TrimSpace(p.BodyOverrideMode); mode != "" {
 					clone.BodyOverrideMode = mode
-				}
-				if p.BodyOverride != nil {
-					clone.BodyOverride = p.BodyOverride
+					if p.BodyOverride != nil {
+						clone.BodyOverride = p.BodyOverride
+					}
 				}
 				optsForModel = &clone
 			}
