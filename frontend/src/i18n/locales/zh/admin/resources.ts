@@ -111,7 +111,7 @@ export default {
       urlCopied: '代理 URL 已复制',
       allProtocols: '全部协议',
       allStatus: '全部状态',
-      searchProxies: '搜索代理...',
+      searchProxies: '搜索代理名称或 IP...',
       selectorAccountCount: '{count} 个账号',
       selectorAccountCountTitle: '当前绑定此代理的账号数',
       protocols: {

@@ -53,4 +53,37 @@ describe('proxy connection tests', () => {
     await flushPromises()
     expect(testProxy).toHaveBeenCalledTimes(4)
   })
+
+  it('filters options by name or host/IP case-insensitively and trims whitespace', async () => {
+    const wrapper = mount(ProxySelector, {
+      props: {
+        modelValue: null,
+        proxies: [
+          { id: 1, name: 'Tokyo Node', host: '198.51.100.10', port: 8080, protocol: 'http' } as Proxy,
+          { id: 2, name: 'US West', host: 'Proxy.Example.COM', port: 1080, protocol: 'socks5' } as Proxy
+        ]
+      },
+      global: { stubs: { Icon: true } }
+    })
+    await wrapper.get('.select-trigger').trigger('click')
+
+    const searchInput = wrapper.get('.select-search-input')
+    await searchInput.setValue('  100.10  ')
+    expect(wrapper.findAll('.select-option')).toHaveLength(2)
+    expect(wrapper.text()).toContain('Tokyo Node')
+    expect(wrapper.text()).not.toContain('US West')
+
+    await searchInput.setValue('  example.com  ')
+    expect(wrapper.findAll('.select-option')).toHaveLength(2)
+    expect(wrapper.text()).toContain('US West')
+    expect(wrapper.text()).not.toContain('Tokyo Node')
+
+    await searchInput.setValue('tokyo')
+    expect(wrapper.findAll('.select-option')).toHaveLength(2)
+    expect(wrapper.text()).toContain('Tokyo Node')
+    expect(wrapper.text()).not.toContain('US West')
+
+    await searchInput.setValue('   ')
+    expect(wrapper.findAll('.select-option')).toHaveLength(3)
+  })
 })

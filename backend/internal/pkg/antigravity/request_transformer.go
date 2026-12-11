@@ -421,9 +421,21 @@ func buildSystemInstruction(system json.RawMessage, modelName string, opts Trans
 }
 
 // buildContents 构建 contents
+//
+// {role: "system"} messages before the first model turn are the conversation's
+// standing context and go to systemInstruction. Later ones are notices an agent
+// client adds as the conversation goes on (Claude Code adds one after each tool
+// result); they stay at their place as user text. systemInstruction precedes
+// the contents in the prompt, and Gemini's implicit cache only matches a prompt
+// prefix, so a notice appended there would change every request's prefix and
+// leave the whole conversation uncached.
 func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isThinkingEnabled, allowDummyThought, multimodalToolResults bool) ([]GeminiContent, []GeminiPart, bool, error) {
 	var contents []GeminiContent
 	var systemParts []GeminiPart
+	// Notices that follow a model turn wait for the next user turn: a
+	// functionCall must be followed directly by its functionResponse.
+	var pendingNotices []GeminiPart
+	seenModel := false
 	strippedThinking := false
 
 	for i, msg := range messages {
@@ -441,8 +453,29 @@ func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isT
 		}
 
 		if role == "system" {
-			systemParts = append(systemParts, parts...)
+			parts = trimSystemTextParts(parts)
+			if !seenModel {
+				systemParts = append(systemParts, parts...)
+				continue
+			}
+			notice := systemReminderParts(parts)
+			if n := len(contents); n > 0 && contents[n-1].Role == "user" && len(pendingNotices) == 0 {
+				contents[n-1].Parts = append(contents[n-1].Parts, notice...)
+			} else {
+				pendingNotices = append(pendingNotices, notice...)
+			}
 			continue
+		}
+
+		if role == "model" {
+			seenModel = true
+			if len(pendingNotices) > 0 {
+				contents = append(contents, GeminiContent{Role: "user", Parts: pendingNotices})
+				pendingNotices = nil
+			}
+		} else if len(pendingNotices) > 0 {
+			parts = append(parts, pendingNotices...)
+			pendingNotices = nil
 		}
 
 		// 只有 Gemini 模型支持 dummy thinking block workaround
@@ -475,8 +508,46 @@ func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isT
 			Parts: parts,
 		})
 	}
+	if len(pendingNotices) > 0 {
+		contents = append(contents, GeminiContent{Role: "user", Parts: pendingNotices})
+	}
 
 	return contents, systemParts, strippedThinking, nil
+}
+
+// trimSystemTextParts renders a system message's text the same way whether
+// the client sent it as a string (which buildParts trims) or as text blocks:
+// Claude Code sends its newest system message as blocks with cache_control and
+// the same message as a string once it is history.
+func trimSystemTextParts(parts []GeminiPart) []GeminiPart {
+	out := parts[:0]
+	for _, p := range parts {
+		if isPlainTextPart(p) {
+			p.Text = strings.TrimSpace(p.Text)
+			if p.Text == "" {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// systemReminderParts marks a system notice placed in a user turn the way
+// agent clients mark harness text in user turns.
+func systemReminderParts(parts []GeminiPart) []GeminiPart {
+	out := make([]GeminiPart, 0, len(parts))
+	for _, p := range parts {
+		if isPlainTextPart(p) {
+			p.Text = "<system-reminder>\n" + p.Text + "\n</system-reminder>"
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func isPlainTextPart(p GeminiPart) bool {
+	return !p.Thought && p.InlineData == nil && p.FunctionCall == nil && p.FunctionResponse == nil
 }
 
 // DummyThoughtSignature 用于跳过 Gemini 3 thought_signature 验证

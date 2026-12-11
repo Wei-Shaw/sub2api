@@ -1238,6 +1238,7 @@ func TestBuildCodexModelsManifestForGroupLoadsAccountsOnce(t *testing.T) {
 	require.Contains(t, repo.platforms, PlatformGrok)
 	require.Contains(t, repo.platforms, PlatformDeepseek)
 	require.Contains(t, repo.platforms, PlatformMiniMax)
+	require.Contains(t, repo.platforms, PlatformOllamaCloud)
 	require.Contains(t, repo.platforms, PlatformOpenCodeGo)
 	require.Contains(t, repo.platforms, PlatformCommandCode)
 	require.NotContains(t, repo.platforms, PlatformComposite)
@@ -1388,10 +1389,13 @@ func TestBuildGroupConfiguredCodexModelsManifestUsesAdministratorConfiguration(t
 	require.EqualValues(t, 1_000_000, models[0]["context_window"])
 	require.Equal(t, codexModelsManifestBodyETag(manifest.Body), manifest.ETag)
 
+	// Generated manifests carry a weak ETag; the strong form of the same tag
+	// must still revalidate.
+	require.True(t, strings.HasPrefix(manifest.ETag, "W/"))
 	notModified, configured, err := svc.BuildGroupConfiguredCodexModelsManifest(
 		context.Background(),
 		group,
-		"W/"+manifest.ETag,
+		strings.TrimPrefix(manifest.ETag, "W/"),
 	)
 	require.NoError(t, err)
 	require.True(t, configured)

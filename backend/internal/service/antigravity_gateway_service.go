@@ -94,11 +94,22 @@ type AntigravityAccountSwitchError struct {
 	OriginalAccountID int64
 	RateLimitedModel  string
 	IsStickySession   bool // 是否为粘性会话切换（决定是否缓存计费）
+	upstream429       *UpstreamFailoverError
 }
 
 func (e *AntigravityAccountSwitchError) Error() string {
 	return fmt.Sprintf("account %d model %s rate limited, need switch",
 		e.OriginalAccountID, e.RateLimitedModel)
+}
+
+func (e *AntigravityAccountSwitchError) failoverError() *UpstreamFailoverError {
+	if e.upstream429 != nil {
+		return e.upstream429
+	}
+	return &UpstreamFailoverError{
+		StatusCode:        http.StatusServiceUnavailable,
+		ForceCacheBilling: e.IsStickySession,
+	}
 }
 
 // IsAntigravityAccountSwitchError 检查错误是否为账号切换信号
@@ -118,20 +129,18 @@ func antigravityRetrySwitchToFailover(c *gin.Context, account *Account, retryErr
 	if !ok {
 		return nil
 	}
+	failover := switchErr.failoverError()
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		ProxyID:            opsUpstreamProxyID(account),
 		ProxyName:          opsUpstreamProxyName(account),
 		Platform:           account.Platform,
 		AccountID:          account.ID,
 		AccountName:        account.Name,
-		UpstreamStatusCode: http.StatusServiceUnavailable,
+		UpstreamStatusCode: failover.StatusCode,
 		Kind:               "failover",
 		Message:            sanitizeUpstreamErrorMessage(retryErr.Error()),
 	})
-	return &UpstreamFailoverError{
-		StatusCode:        http.StatusServiceUnavailable,
-		ForceCacheBilling: switchErr.IsStickySession,
-	}
+	return failover
 }
 
 // PromptTooLongError 表示上游明确返回 prompt too long
@@ -272,6 +281,9 @@ func (s *AntigravityGatewayService) handleAntigravityModelRateLimitBeforePolicy(
 		rateLimitDuration = antigravityDefaultRateLimitDuration
 	}
 	resetAt := time.Now().Add(rateLimitDuration)
+	if retryAt := antigravity429RetryAt(statusCode, headers, respBody); retryAt.After(resetAt) {
+		resetAt = retryAt
+	}
 	if !s.setAntigravityModelRateLimits(p.ctx, p.accountRepo, p.account, modelName, p.prefix, statusCode, resetAt, false) {
 		return false
 	}

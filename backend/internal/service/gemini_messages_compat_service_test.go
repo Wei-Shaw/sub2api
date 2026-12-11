@@ -589,57 +589,37 @@ func TestCleanToolSchema_NormalizesConstAndExamplesAtNestedSchemaNodes(t *testin
 	require.NotContains(t, secondBranch, "examples")
 }
 
-func TestCleanToolSchema_TraversesRetainedSchemaValuedKeywords(t *testing.T) {
+func TestCleanToolSchema_DropsNonVertexSchemaValuedKeywordsIntoDescription(t *testing.T) {
 	schema := map[string]any{
 		"type": "object",
 		"additionalItems": map[string]any{
-			"type":     "string",
-			"const":    "additional",
-			"examples": []any{"additional example"},
+			"type":  "string",
+			"const": "additional",
 		},
 		"unevaluatedItems": map[string]any{
-			"type":     "string",
-			"const":    "unevaluated item",
-			"examples": []any{"item example"},
+			"type":  "string",
+			"const": "unevaluated item",
 		},
 		"unevaluatedProperties": map[string]any{
-			"type":     "string",
-			"const":    "unevaluated property",
-			"examples": []any{"property example"},
+			"type":  "string",
+			"const": "unevaluated property",
 		},
 		"dependencies": map[string]any{
-			"schema dependency": map[string]any{
-				"type":     "string",
-				"const":    "dependency",
-				"examples": []any{"dependency example"},
-			},
 			"required dependency": []any{"first", "second"},
 		},
 	}
 
 	cleaned, ok := cleanToolSchema(schema).(map[string]any)
 	require.True(t, ok)
-	expectedEnums := map[string][]any{
-		"additionalItems":       {"additional"},
-		"unevaluatedItems":      {"unevaluated item"},
-		"unevaluatedProperties": {"unevaluated property"},
+	for _, keyword := range []string{"additionalItems", "unevaluatedItems", "unevaluatedProperties", "dependencies"} {
+		require.NotContains(t, cleaned, keyword)
 	}
-	for keyword, expectedEnum := range expectedEnums {
-		child, ok := cleaned[keyword].(map[string]any)
-		require.True(t, ok)
-		require.Equal(t, expectedEnum, child["enum"])
-		require.NotContains(t, child, "const")
-		require.NotContains(t, child, "examples")
-	}
-
-	dependencies, ok := cleaned["dependencies"].(map[string]any)
-	require.True(t, ok)
-	dependencySchema, ok := dependencies["schema dependency"].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, []any{"dependency"}, dependencySchema["enum"])
-	require.NotContains(t, dependencySchema, "const")
-	require.NotContains(t, dependencySchema, "examples")
-	require.Equal(t, []any{"first", "second"}, dependencies["required dependency"])
+	require.Equal(t,
+		`[Constraint: additionalItems: {"const":"additional","type":"string"}, `+
+			`dependencies: {"required dependency":["first","second"]}, `+
+			`unevaluatedItems: {"const":"unevaluated item","type":"string"}, `+
+			`unevaluatedProperties: {"const":"unevaluated property","type":"string"}]`,
+		cleaned["description"])
 }
 
 func TestCleanToolSchema_IntersectsStringConstWithEnum(t *testing.T) {
@@ -699,7 +679,7 @@ func TestCleanToolSchema_DropsNonStringConstAndRetainsExistingTypeAndEnum(t *tes
 	require.Equal(t, []any{"8"}, cleaned["enum"])
 }
 
-func TestCleanToolSchema_PreservesNestedOneOfCombinator(t *testing.T) {
+func TestCleanToolSchema_MapsNestedOneOfToAnyOf(t *testing.T) {
 	schema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -718,12 +698,13 @@ func TestCleanToolSchema_PreservesNestedOneOfCombinator(t *testing.T) {
 	require.True(t, ok)
 	valueSchema, ok := properties["value"].(map[string]any)
 	require.True(t, ok)
-	oneOf, ok := valueSchema["oneOf"].([]any)
+	require.NotContains(t, valueSchema, "oneOf")
+	anyOf, ok := valueSchema["anyOf"].([]any)
 	require.True(t, ok)
-	require.Len(t, oneOf, 2)
-	firstBranch, ok := oneOf[0].(map[string]any)
+	require.Len(t, anyOf, 2)
+	firstBranch, ok := anyOf[0].(map[string]any)
 	require.True(t, ok)
-	secondBranch, ok := oneOf[1].(map[string]any)
+	secondBranch, ok := anyOf[1].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, []any{"a"}, firstBranch["enum"])
 	require.Equal(t, []any{"b"}, secondBranch["enum"])
