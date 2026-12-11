@@ -201,7 +201,18 @@ func TestCompositeTargetPlatformMiddlewareRejectsOnlyOAuthAmbiguousOwnership(t *
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := service.NewCompositeRouteResolver(nil)
 			resolver.SetModelOwnershipResolver(func(context.Context, int64, string) (service.CompositeModelOwnership, error) {
-				return service.CompositeModelOwnership{Ambiguous: true, OpenAIGatewayOAuthClaimed: tc.oauthClaimed}, nil
+				if tc.oauthClaimed {
+					// 遗留 Ambiguous 形态（无候选池）：含 OpenAI 网关族 OAuth 声明方时
+					// 入口必须拒绝，不能落到默认 Anthropic handler 后再按模型名猜平台。
+					return service.CompositeModelOwnership{Ambiguous: true, OpenAIGatewayOAuthClaimed: true}, nil
+				}
+				// composite 归属模型下 API Key 跨平台歧义是稳定候选池（Matched=true +
+				// CandidatePlatforms），由统一 OpenAI 兼容选择器解析平台，入口放行且
+				// 不在此解析单平台。
+				return service.CompositeModelOwnership{
+					Matched:            true,
+					CandidatePlatforms: []string{service.PlatformDeepseek, service.PlatformOpenAI},
+				}, nil
 			})
 			router := gin.New()
 			router.Use(gin.HandlerFunc(servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
@@ -414,4 +425,138 @@ func TestCompositeLiveRouteDispatchesBySessionModelNotTopLevelAlias(t *testing.T
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusNoContent, w.Code)
+}
+
+func TestCompositeGeminiTargetPlatformMiddlewareIgnoresForeignWildcardAndNarrowsAntigravityPool(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	runCase := func(t *testing.T, ownership service.CompositeModelOwnership, wantPlatform string) {
+		t.Helper()
+		resolver := service.NewCompositeRouteResolver(nil)
+		resolver.SetModelOwnershipResolver(func(context.Context, int64, string) (service.CompositeModelOwnership, error) {
+			return ownership, nil
+		})
+		router := gin.New()
+		router.Use(gin.HandlerFunc(servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			groupID := int64(1)
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+			})
+			c.Next()
+		})))
+		router.Use(compositeGeminiTargetPlatformMiddleware(resolver))
+		router.POST("/v1beta/models/*modelAction", func(c *gin.Context) {
+			platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+			require.True(t, ok)
+			require.Equal(t, wantPlatform, platform)
+			if source, hasSource := service.CompositeRouteSourceFromContext(c.Request.Context()); hasSource {
+				require.Equal(t, service.CompositeRouteSourceAccount, source,
+					"pool narrowed to single target must downgrade source to account_model so claim tier stays enforced")
+			}
+			c.Status(http.StatusNoContent)
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNoContent, w.Code)
+	}
+
+	t.Run("foreign_wildcard_does_not_override_gemini_v1beta_default", func(t *testing.T) {
+		runCase(t, service.CompositeModelOwnership{
+			Matched:               true,
+			TargetPlatform:        service.PlatformDeepseek,
+			RequiredClaimStrength: service.CompositeClaimWildcard,
+		}, service.PlatformGemini)
+	})
+
+	t.Run("antigravity_plus_openai_pool_narrows_to_antigravity", func(t *testing.T) {
+		runCase(t, service.CompositeModelOwnership{
+			Matched:               true,
+			CandidatePlatforms:    []string{service.PlatformAntigravity, service.PlatformOpenAI},
+			RequiredClaimStrength: service.CompositeClaimExplicit,
+		}, service.PlatformAntigravity)
+	})
+}
+
+// A route that rewrites the model to a Claude 5.5 model also rewrites a
+// thinking mode that model rejects into the nearest one it accepts; a route
+// that keeps the client's model leaves thinking as the client sent it.
+func TestCompositeTargetPlatformMiddlewareAdaptsThinkingToRewrittenModel(t *testing.T) {
+	cases := []struct {
+		name          string
+		publicModel   string
+		upstreamModel string
+		thinking      string
+		wantThinking  string
+	}{
+		{
+			name:          "enabled becomes adaptive on opus 5.5",
+			publicModel:   "claude-sonnet-5",
+			upstreamModel: "claude-opus-5-5",
+			thinking:      `{"type":"enabled","budget_tokens":4096}`,
+			wantThinking:  `{"type":"adaptive"}`,
+		},
+		{
+			name:          "disabled becomes between_tools on sonnet 5.5",
+			publicModel:   "claude-sonnet-5",
+			upstreamModel: "claude-sonnet-5-5",
+			thinking:      `{"type":"disabled"}`,
+			wantThinking:  `{"type":"between_tools"}`,
+		},
+		{
+			name:          "model not rewritten keeps enabled",
+			publicModel:   "claude-opus-5-5",
+			upstreamModel: "claude-opus-5-5",
+			thinking:      `{"type":"enabled","budget_tokens":4096}`,
+			wantThinking:  `{"type":"enabled","budget_tokens":4096}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			resolver := service.NewCompositeRouteResolver(compositeRouteRepoStub{
+				routes: []service.CompositeModelRoute{{
+					ID:             1,
+					GroupID:        1,
+					PublicModel:    tc.publicModel,
+					MatchType:      service.CompositeRouteMatchExact,
+					TargetPlatform: service.PlatformAnthropic,
+					UpstreamModel:  tc.upstreamModel,
+					Endpoint:       service.CompositeRouteEndpointAny,
+					Priority:       100,
+					Enabled:        true,
+				}},
+			})
+			router.Use(gin.HandlerFunc(servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+				groupID := int64(1)
+				c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+					GroupID: &groupID,
+					Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+				})
+				c.Next()
+			})))
+			router.Use(compositeTargetPlatformMiddleware(resolver))
+			router.POST("/v1/messages", func(c *gin.Context) {
+				body, err := io.ReadAll(c.Request.Body)
+				require.NoError(t, err)
+				require.JSONEq(t,
+					`{"model":"`+tc.upstreamModel+`","max_tokens":64,"thinking":`+tc.wantThinking+`,"messages":[]}`,
+					string(body))
+				c.Status(http.StatusNoContent)
+			})
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(
+				`{"model":"`+tc.publicModel+`","max_tokens":64,"thinking":`+tc.thinking+`,"messages":[]}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+
+			router.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusNoContent, w.Code)
+		})
+	}
 }

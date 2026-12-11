@@ -61,23 +61,26 @@ func TestSchedulerSnapshotConfiguredMembership(t *testing.T) {
 				}
 			}
 
-			for _, scope := range []string{"simple", "group", "ungrouped"} {
+			for _, scope := range []struct {
+				name, mode string
+				isolate    bool
+				keyGroup   *int64
+				bucket     int64
+				members    []int64
+			}{
+				{"simple", config.RunModeSimple, false, &group.ID, 0, []int64{0, group.ID, other.ID}},
+				{"group", config.RunModeStandard, false, &group.ID, group.ID, []int64{group.ID}},
+				{"ungrouped", config.RunModeStandard, false, nil, 0, []int64{0}},
+				{"isolated_group", config.RunModeSimple, true, &group.ID, group.ID, []int64{group.ID}},
+				{"isolated_ungrouped", config.RunModeSimple, true, nil, 0, []int64{0}},
+			} {
 				for _, forced := range []bool{false, true} {
-					t.Run(fmt.Sprintf("%s/forced=%t", scope, forced), func(t *testing.T) {
-						cfg := &config.Config{RunMode: config.RunModeStandard}
+					t.Run(fmt.Sprintf("%s/forced=%t", scope.name, forced), func(t *testing.T) {
+						cfg := &config.Config{RunMode: scope.mode, SimpleMode: config.SimpleModeConfig{GroupIsolation: scope.isolate}}
 						cfg.Gateway.Scheduling.DbFallbackEnabled = true
-						var groupID *int64
-						groups := []int64{0}
-						if scope == "group" {
-							groupID, groups = &group.ID, []int64{group.ID}
-						}
-						if scope == "simple" {
-							cfg.RunMode = config.RunModeSimple
-							groupID, groups = &group.ID, []int64{0, group.ID, other.ID}
-						}
 						mixed := platform != service.PlatformOpenAI && !forced
 						var wantReady, wantMembers []int64
-						for _, gid := range groups {
+						for _, gid := range scope.members {
 							wantReady = append(wantReady, ids[gid]["ready"])
 							wantMembers = append(wantMembers, ids[gid]["ready"], ids[gid]["cooling"], ids[gid]["expired"])
 							if mixed {
@@ -95,15 +98,12 @@ func TestSchedulerSnapshotConfiguredMembership(t *testing.T) {
 							return out
 						}
 						for range 2 {
-							accounts, useMixed, err := svc.ListSchedulableAccounts(ctx, groupID, platform, forced)
+							accounts, useMixed, err := svc.ListSchedulableAccounts(ctx, scope.keyGroup, platform, forced)
 							require.NoError(t, err)
 							require.Equal(t, mixed, useMixed)
 							require.ElementsMatch(t, wantReady, accountIDs(accounts), "both DB fallback and cache hit enforce current eligibility")
 						}
-						bucket := service.SchedulerBucket{Platform: platform, Mode: service.SchedulerModeSingle}
-						if scope == "group" {
-							bucket.GroupID = group.ID
-						}
+						bucket := service.SchedulerBucket{GroupID: scope.bucket, Platform: platform, Mode: service.SchedulerModeSingle}
 						if forced {
 							bucket.Mode = service.SchedulerModeForced
 						} else if mixed {
