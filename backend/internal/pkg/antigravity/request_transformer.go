@@ -123,7 +123,15 @@ func TransformClaudeToGeminiWithOptions(claudeReq *ClaudeRequest, projectID, map
 		if systemInstruction == nil {
 			systemInstruction = &GeminiContent{Role: "user"}
 		}
-		systemInstruction.Parts = append(systemInstruction.Parts, messageSystemParts...)
+		for _, part := range messageSystemParts {
+			if isPlainTextPart(part) && part.Text != "" {
+				part.Text = NeutralizeSystemIdentity(part.Text)
+				if strings.TrimSpace(part.Text) == "" {
+					continue
+				}
+			}
+			systemInstruction.Parts = append(systemInstruction.Parts, part)
+		}
 	}
 
 	// 3. 构建 generationConfig
@@ -295,14 +303,68 @@ func filterOpenCodePrompt(text string) string {
 	return ""
 }
 
-// The patterns are anchored at the start of a system block on purpose, so user
-// instructions that merely mention Claude, GPT or their vendors are left untouched.
-var systemIdentityOpeners = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)^[ \t\r\n]*You are a Claude agent, built on Anthropic'?s Claude Agent SDK\.?`),
-	regexp.MustCompile(`(?i)^[ \t\r\n]*You are Claude Code, Anthropic'?s official CLI for Claude\.?`),
-	regexp.MustCompile(`(?i)^[ \t\r\n]*You are Codex,? (?:a coding agent |an agent )?based on GPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)*\.?`),
-	regexp.MustCompile(`(?i)^[ \t\r\n]*You are Codex, a coding agent\.`),
-	regexp.MustCompile(`(?i)^[ \t\r\n]*You are GPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)* running in the Codex CLI\.?`),
+// systemIdentityMaxOpenerScan caps the prefix scanned by systemIdentityOpeners
+// so anchored opener matching is strictly O(1) regardless of system prompt size.
+const systemIdentityMaxOpenerScan = 192
+
+// The patterns are anchored at the start of a trimmed system block on purpose,
+// so user instructions that merely mention Claude, GPT or their vendors are left untouched.
+var (
+	reOpenerClaudeSDK  = regexp.MustCompile(`(?i)^You are a Claude agent, built on Anthropic'?s Claude Agent SDK\.?`)
+	reOpenerClaudeCLI  = regexp.MustCompile(`(?i)^You are Claude Code, Anthropic'?s official CLI for Claude(?:, running within the Claude Agent SDK)?\.?`)
+	reOpenerCodexGPT   = regexp.MustCompile(`(?i)^You are Codex,? (?:a coding agent |an agent )?based on GPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)*\.?`)
+	reOpenerCodexPlain = regexp.MustCompile(`(?i)^You are Codex, a coding agent\.`)
+	reOpenerCodexCLI   = regexp.MustCompile(`(?i)^You are (?:an? (?:(?:AI |coding )?(?:agent|assistant))|Codex|GPT-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)*) running in(?:side)? the Codex(?: CLI| Desktop| App)?\.?`)
+
+	// First-byte / second-word dispatch buckets right after "You are ".
+	// Keeps opener checks O(1) and skips benign prompts such as "You are a helpful..." without regex evaluation.
+	systemIdentityOpenersAC = []*regexp.Regexp{reOpenerClaudeSDK, reOpenerCodexCLI}
+	systemIdentityOpenersAA = []*regexp.Regexp{reOpenerCodexCLI}
+	systemIdentityOpenersC  = []*regexp.Regexp{reOpenerClaudeCLI, reOpenerCodexGPT, reOpenerCodexPlain, reOpenerCodexCLI}
+	systemIdentityOpenersG  = []*regexp.Regexp{reOpenerCodexCLI}
+)
+
+func hasYouArePrefixFold(s string) bool {
+	if len(s) < 12 {
+		return false
+	}
+	return (s[0]|0x20) == 'y' &&
+		(s[1]|0x20) == 'o' &&
+		(s[2]|0x20) == 'u' &&
+		s[3] == ' ' &&
+		(s[4]|0x20) == 'a' &&
+		(s[5]|0x20) == 'r' &&
+		(s[6]|0x20) == 'e' &&
+		s[7] == ' '
+}
+
+func openersForTrimmed(trimmed string) []*regexp.Regexp {
+	switch trimmed[8] | 0x20 {
+	case 'a':
+		nextIdx := -1
+		if trimmed[9] == ' ' {
+			nextIdx = 10
+		} else if (trimmed[9]|0x20) == 'n' && trimmed[10] == ' ' {
+			nextIdx = 11
+		}
+		if nextIdx >= 0 && nextIdx < len(trimmed) {
+			switch trimmed[nextIdx] | 0x20 {
+			case 'c':
+				return systemIdentityOpenersAC
+			case 'a':
+				return systemIdentityOpenersAA
+			default:
+				return nil
+			}
+		}
+		return systemIdentityOpenersAA
+	case 'c':
+		return systemIdentityOpenersC
+	case 'g':
+		return systemIdentityOpenersG
+	default:
+		return nil
+	}
 }
 
 // NeutralizeSystemIdentity removes leading client attribution and rewrites a
@@ -310,15 +372,25 @@ var systemIdentityOpeners = []*regexp.Regexp{
 // Only Antigravity forwarding should use this; native Anthropic may require attribution.
 func NeutralizeSystemIdentity(text string) string {
 	text = stripClaudeAttribution(text)
-	for _, re := range systemIdentityOpeners {
-		if loc := re.FindStringIndex(text); loc != nil {
-			if strings.HasPrefix(text[loc[1]:], ",") {
-				return "You are an AI agent" + text[loc[1]:]
+	trimmed := strings.TrimLeft(text, " \t\r\n")
+	if !hasYouArePrefixFold(trimmed) {
+		return text
+	}
+	candidates := openersForTrimmed(trimmed)
+	if len(candidates) == 0 {
+		return text
+	}
+	probe := trimmed[:min(len(trimmed), systemIdentityMaxOpenerScan)]
+	for _, re := range candidates {
+		if loc := re.FindStringIndex(probe); loc != nil {
+			end := loc[1]
+			if strings.HasPrefix(trimmed[end:], ",") {
+				return "You are an AI agent" + trimmed[end:]
 			}
-			if loc[1] < len(text) && !strings.ContainsAny(text[loc[1]:loc[1]+1], " \t\r\n") {
+			if end < len(trimmed) && !strings.ContainsAny(trimmed[end:end+1], " \t\r\n") {
 				continue
 			}
-			return "You are an AI agent." + text[loc[1]:]
+			return "You are an AI agent." + trimmed[end:]
 		}
 	}
 	return text
