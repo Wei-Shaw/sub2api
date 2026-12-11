@@ -302,6 +302,11 @@ type CheckResult struct {
 	// StatusCode 上游 HTTP 状态码；0 表示连响应都没拿到（网络/构造错误）。
 	// 记账只认 2xx：非 2xx 与网络失败基本没有产生消费。
 	StatusCode int
+	// UpstreamBody 上游返回的**原始**响应体（仅错误/空正文时填），用于写进错误详情的
+	// error_body —— 2026-12-11 主人：「所有错误都要管理员一眼看懂，且知道什么原因」。
+	// 以前只把 body 塞进 message 并截到 300 字，真正的字段名就丢了。
+	// 这里按 ops 侧入库上限（20KB）先截一刀，避免无谓地占队列。
+	UpstreamBody string
 	// Stream 表示这次探针是否以流式发起（决定记账行的 request_type / stream 口径）。
 	Stream bool
 	// FirstTokenMs 流式探针首个 **SSE 数据块**到达耗时；非流式或流里没有数据块时为 nil。

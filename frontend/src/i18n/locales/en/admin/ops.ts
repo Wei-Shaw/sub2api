@@ -314,6 +314,12 @@ export default {
       },
       // Error Detail Modal
       errorDetail: {
+      diagnosisCause: 'Cause',
+      diagnosisAction: 'What to do',
+      owner_client: 'Client side',
+      owner_platform: 'Our platform',
+      owner_upstream: 'Upstream',
+      owner_unknown: 'Unclassified',
         title: 'Error Detail',
         // Upstream supplier: answers "which supplier caused this failure" and
         // lets the operator block that whole supplier right here.

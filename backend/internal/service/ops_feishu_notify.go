@@ -62,6 +62,15 @@ const (
 	// 已经报过的故障（报过就会一直跟到恢复为止）。
 	opsFeishuProbeStormMinFailures = 5
 
+	// ==== 「平台卖不出去的模型」 ====
+	//
+	// 为什么单独一条（2026-12-11 主人待办）：`No available accounts ... supporting model: X`
+	// 意味着**这个模型现在没有任何账号能服务**，客户一来就 503。它只在有人来调时才留下一条错误，
+	// 没人调就永远静默 —— 等客户投诉才发现，太晚。这里改成「一旦出现就主动报一次」。
+	//
+	// 冷却期取 30 分钟：这类问题修好之前会一直复现，报太勤就是刷屏。
+	opsFeishuModelUnavailableCooldown = 30 * time.Minute
+
 	// opsFeishuProbeStormCooldown 是「同一波故障最多多久报一次」。
 	//
 	// 取 10 分钟的理由：一次上游故障通常要十几分钟到几十分钟才恢复，按窗口长度报会
@@ -343,6 +352,10 @@ type opsFeishuNotifier struct {
 	loadedAt time.Time
 	pending  map[string]*opsFeishuPendingError
 	storm    opsFeishuProbeStorm
+	// modelUnavailable 记录「哪些模型当前没有账号可用」以及各自的首次出现时间。
+	modelUnavailable map[string]time.Time
+	// modelUnavailableLastSent 上一次发这类告警的时间（冷却期用）。
+	modelUnavailableLastSent time.Time
 
 	limiter       *slidingWindowLimiter
 	flushOnce     sync.Once
@@ -415,6 +428,8 @@ func (n *opsFeishuNotifier) enqueue(ctx context.Context, entries []*OpsInsertErr
 
 	// 探针失败先单独挑出来：单条不推飞书，攒够了由下面的风暴聚合器合并成一条。
 	var probeFailures []*OpsInsertErrorLogInput
+	// 「模型没有账号可服务」单独收集：它意味着客户一定会 503，必须主动报（见常量处的说明）。
+	var modelUnavailable []*OpsInsertErrorLogInput
 
 	immediate := make([]string, 0, len(entries))
 	n.mu.Lock()
@@ -431,6 +446,10 @@ func (n *opsFeishuNotifier) enqueue(ctx context.Context, entries []*OpsInsertErr
 				entry.CreatedAt = now
 			}
 			probeFailures = append(probeFailures, entry)
+			continue
+		}
+		if opsFeishuIsModelUnavailable(entry) {
+			modelUnavailable = append(modelUnavailable, entry)
 			continue
 		}
 		if !opsFeishuShouldNotify(cfg.MinSeverity, entry.Severity) {
@@ -476,6 +495,10 @@ func (n *opsFeishuNotifier) enqueue(ctx context.Context, entries []*OpsInsertErr
 	if len(probeFailures) > 0 {
 		stormText = n.recordProbeFailuresLocked(probeFailures, now)
 	}
+	unavailableText := ""
+	if len(modelUnavailable) > 0 {
+		unavailableText = n.recordModelUnavailableLocked(modelUnavailable, now)
+	}
 	n.mu.Unlock()
 
 	for _, text := range immediate {
@@ -484,12 +507,77 @@ func (n *opsFeishuNotifier) enqueue(ctx context.Context, entries []*OpsInsertErr
 	if stormText != "" {
 		go n.deliver(url, stormText, time.Now())
 	}
+	if unavailableText != "" {
+		go n.deliver(url, unavailableText, time.Now())
+	}
 	if window > 0 || len(probeFailures) > 0 {
 		n.ensureFlusher()
 	}
 	if len(probeFailures) > 0 {
 		n.ensureProbeStormRecovery()
 	}
+}
+
+// opsFeishuIsModelUnavailable 判断这条错误是不是「这个模型没有任何账号能服务」。
+//
+// 两种文案都算（它们由不同代码路径产生）：
+//   No available accounts: no available accounts supporting model: xxx   ← 派单时没有账号
+//   All available accounts exhausted                                     ← 有账号但全部失败
+// 后者严格说是「都试过且失败」，但对管理员是同一件事：这个模型现在卖不出去。
+func opsFeishuIsModelUnavailable(entry *OpsInsertErrorLogInput) bool {
+	if entry == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(entry.ErrorMessage))
+	if msg == "" && entry.UpstreamErrorMessage != nil {
+		msg = strings.ToLower(strings.TrimSpace(*entry.UpstreamErrorMessage))
+	}
+	if msg == "" {
+		return false
+	}
+	return strings.Contains(msg, "no available accounts") || strings.Contains(msg, "all available accounts exhausted")
+}
+
+// recordModelUnavailableLocked 累积「哪些模型没有账号」，冷却期内最多报一次。
+//
+// 必须在 n.mu 已加锁的情况下调用：判冷却和置「已发」之间不能有空档。
+func (n *opsFeishuNotifier) recordModelUnavailableLocked(entries []*OpsInsertErrorLogInput, now time.Time) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	if n.modelUnavailable == nil {
+		n.modelUnavailable = make(map[string]time.Time)
+	}
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		model := strings.TrimSpace(opsFeishuFirstNonEmpty(entry.Model, entry.RequestedModel))
+		if model == "" {
+			model = "(未知模型)"
+		}
+		if _, ok := n.modelUnavailable[model]; !ok {
+			n.modelUnavailable[model] = entry.CreatedAt
+		}
+	}
+	if now.Sub(n.modelUnavailableLastSent) < opsFeishuModelUnavailableCooldown {
+		return ""
+	}
+	models := make([]string, 0, len(n.modelUnavailable))
+	for model := range n.modelUnavailable {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+	n.modelUnavailableLastSent = now
+	n.modelUnavailable = make(map[string]time.Time)
+
+	var sb strings.Builder
+	sb.WriteString("⚠️ 有模型当前没有账号能服务（客户调用会直接 503）\n")
+	sb.WriteString("涉及模型：")
+	sb.WriteString(opsFeishuTruncate(strings.Join(models, "、"), opsFeishuErrorDetailMaxRunes))
+	sb.WriteString("\n常见原因：该模型没挂到任何账号上、账号被分组/渠道定价限制挡住、或账号全部被限流禁用。\n")
+	sb.WriteString("处理：到「分组管理」确认该模型已加到有账号的分组；账号侧看是否被禁用/余额不足。")
+	return sb.String()
 }
 
 // recordProbeFailuresLocked 把这一批探针失败记进风暴状态，够门槛时返回要发的汇总文案。

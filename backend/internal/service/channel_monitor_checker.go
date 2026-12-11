@@ -196,6 +196,9 @@ func runCheckForModel(ctx context.Context, provider, endpoint, apiKey, model str
 		res.Status = MonitorStatusError
 		bodySnippet := truncateForErrorBody(call.RawBody)
 		res.Message = truncateMessage(sanitizeErrorMessage(fmt.Sprintf("upstream HTTP %d: %s", call.Status, bodySnippet)))
+		// 完整 body 单独留一份给错误详情（2026-12-11）：message 只保留 300 字用于列表，
+		// 详情页要看到上游到底说缺哪个字段，就必须有原文。
+		res.UpstreamBody = truncateForErrorBodyFull(call.RawBody)
 		return res
 	}
 
@@ -208,6 +211,7 @@ func runCheckForModel(ctx context.Context, provider, endpoint, apiKey, model str
 		if strings.TrimSpace(respText) == "" {
 			res.Status = MonitorStatusFailed
 			res.Message = truncateMessage(fmt.Sprintf("%s-mode: upstream returned 2xx with empty text", mode))
+			res.UpstreamBody = truncateForErrorBodyFull(call.RawBody)
 			return res
 		}
 		return finalizeOperationalOrDegraded(res, latency, latencyMs)
@@ -1137,6 +1141,24 @@ func truncateMessage(msg string) string {
 		cutoff--
 	}
 	return msg[:cutoff] + ellipsis
+}
+
+// truncateForErrorBodyFull 保留上游错误 body 的**完整**内容（上限 16KB），给错误详情用。
+//
+// 与 truncateForErrorBody 的区别：那个是给**列表里的 message** 用的（300 字，省地方），
+// 这个是给**详情页的 error_body** 用的 —— 上游报「参数不正确，缺必填字段」时，
+// 只有原文才能看出缺哪个字段（2026-12-11 血的教训）。
+func truncateForErrorBodyFull(body string) string {
+	body = strings.Join(strings.Fields(body), " ")
+	const maxBytes = 16 * 1024
+	if len(body) <= maxBytes {
+		return body
+	}
+	cutoff := maxBytes
+	for cutoff > 0 && !utf8.ValidString(body[:cutoff]) {
+		cutoff--
+	}
+	return body[:cutoff] + "...(body truncated at 16KB)"
 }
 
 // truncateForErrorBody 把上游错误响应 body 压到 monitorErrorBodySnippetMaxBytes 以内，

@@ -441,9 +441,11 @@ func TestRunCheckForModel_ReplaceMode_FullBodyUsedAndChallengeSkipped(t *testing
 	}
 	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x", opts)
 
-	// 请求 body = 用户提供的原样
-	if h.lastBody["model"] != "user-forced-model" {
-		t.Errorf("replace mode should use user's model, got %v", h.lastBody["model"])
+	// 2026-12-11 变更：replace 模式也会把**当前探针的模型名**写回 body。
+	// 原因见 buildRequestBody 的注释：线上有管理员贴了不带 model 的 JSON，上游直接 400。
+	// 所以这里断言的是「用户的其他字段照抄，model 由我们覆盖」。
+	if h.lastBody["model"] != "claude-x" {
+		t.Errorf("replace mode must inject the probed model, got %v", h.lastBody["model"])
 	}
 	if h.lastBody["system"] != "You are someone else" {
 		t.Errorf("replace mode should use user's system, got %v", h.lastBody["system"])

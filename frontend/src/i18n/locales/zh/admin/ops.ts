@@ -314,6 +314,13 @@ export default {
       },
       // Error Detail Modal
       errorDetail: {
+      // 人话诊断（2026-12-11）
+      diagnosisCause: '原因',
+      diagnosisAction: '怎么办',
+      owner_client: '客户的问题',
+      owner_platform: '我们自己的问题',
+      owner_upstream: '上游的问题',
+      owner_unknown: '暂未分类',
         title: '错误详情',
         // 上游商户：回答「这次失败是哪家上游商户造成的」，并能直接拉黑整个商户。
         upstreamSupplier: '上游商户',

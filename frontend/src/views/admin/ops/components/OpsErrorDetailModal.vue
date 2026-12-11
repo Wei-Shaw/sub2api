@@ -157,6 +157,34 @@
         <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
       </div>
 
+      <!--
+        人话诊断放在「根因」下面（2026-12-11 主人：「原有的报错内容在顶部显示，下方则是对应的人话」）：
+        上面是上游原话 / 我们的原始报错，下面是「谁的问题 + 为什么 + 怎么办」。
+      -->
+      <div
+        v-if="detail.diagnosis"
+        class="rounded-xl border p-4"
+        :class="diagnosisClass(detail.diagnosis.severity)"
+        data-test="ops-error-diagnosis"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            class="rounded-md px-2 py-0.5 text-xs font-semibold"
+            :class="ownerBadgeClass(detail.diagnosis.owner)"
+            data-test="ops-error-diagnosis-owner"
+          >
+            {{ ownerLabel(detail.diagnosis.owner) }}
+          </span>
+          <span class="text-sm font-bold" data-test="ops-error-diagnosis-title">
+            {{ detail.diagnosis.title }}
+          </span>
+        </div>
+        <div class="mt-2 space-y-1 text-sm leading-relaxed">
+          <p><span class="font-semibold">{{ t('admin.ops.errorDetail.diagnosisCause') }}：</span>{{ detail.diagnosis.cause }}</p>
+          <p><span class="font-semibold">{{ t('admin.ops.errorDetail.diagnosisAction') }}：</span>{{ detail.diagnosis.action }}</p>
+        </div>
+      </div>
+
       <div class="rounded-xl bg-gray-50 p-6 dark:bg-dark-900">
         <h3 class="text-sm font-black uppercase tracking-wider text-gray-900 dark:text-white">{{ t('admin.ops.errorDetail.diagnosticPayloads') }}</h3>
         <div v-if="!diagnosticPayloadSections.length" class="mt-4 text-sm text-gray-500 dark:text-gray-400">{{ t('common.noData') }}</div>
@@ -281,6 +309,39 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const loading = ref(false)
+
+/** 诊断横幅配色：告警橙、严重红、其余中性。 */
+function diagnosisClass(severity: string | undefined): string {
+  switch (severity) {
+    case 'critical':
+      return 'border-red-200 bg-red-50 text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100'
+    case 'warning':
+      return 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-100'
+    default:
+      return 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900/50 dark:bg-blue-900/20 dark:text-blue-100'
+  }
+}
+
+/** 责任方徽章配色。 */
+function ownerBadgeClass(owner: string | undefined): string {
+  switch (owner) {
+    case 'platform':
+      return 'bg-amber-200 text-amber-900 dark:bg-amber-800 dark:text-amber-100'
+    case 'upstream':
+      return 'bg-red-200 text-red-900 dark:bg-red-800 dark:text-red-100'
+    case 'client':
+      return 'bg-gray-200 text-gray-700 dark:bg-dark-600 dark:text-gray-200'
+    default:
+      return 'bg-blue-200 text-blue-900 dark:bg-blue-800 dark:text-blue-100'
+  }
+}
+
+function ownerLabel(owner: string | undefined): string {
+  const key = `admin.ops.errorDetail.owner_${owner ?? 'unknown'}`
+  const translated = t(key)
+  // i18n 缺键时 vue-i18n 会原样返回 key，这里兜一句英文，避免界面上出现 `admin.ops...`
+  return translated === key ? owner ?? 'unknown' : translated
+}
 const detail = ref<OpsErrorDetail | null>(null)
 
 // 拉黑整个上游商户。用 window.confirm 二次确认并写明不可逆影响面：

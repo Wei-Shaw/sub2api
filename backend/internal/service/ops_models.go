@@ -111,6 +111,10 @@ type OpsErrorLogDetail struct {
 
 	// Bound (non-deleted) key prefix, snapshotted at error time.
 	APIKeyPrefix string `json:"api_key_prefix,omitempty"`
+
+	// Diagnosis 人话诊断（2026-12-11 主人：「所有错误都要管理员一眼看懂」）。
+	// 由 DiagnoseOpsError 在返回前算好，前端详情页顶部直接展示「谁的问题 / 为什么 / 怎么办」。
+	Diagnosis OpsErrorDiagnosis `json:"diagnosis"`
 }
 
 type OpsErrorLogFilter struct {
