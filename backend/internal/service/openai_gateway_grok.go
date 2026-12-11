@@ -200,6 +200,17 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 				SameAccountRetryMax:      retryMax,
 			}
 		}
+		if isGrokAccountNeutralForbidden(account, resp.StatusCode, respBody) {
+			s.verifyGrokForbiddenAccount(account.ID, upstreamModel)
+			const message = "Request rejected by upstream"
+			setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			MarkResponseCommitted(c)
+			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{
+				"type": "invalid_request_error", "code": "invalid_request", "message": message,
+			}})
+			return nil, fmt.Errorf("grok responses: %s (403)", message)
+		}
 		return s.handleErrorResponse(ctx, resp, c, account, patchedBody, upstreamModel)
 	}
 
@@ -2111,6 +2122,43 @@ func isGrokSpendingLimitError(responseBody []byte) bool {
 	)))
 	return strings.Contains(message, "spending limit") ||
 		strings.Contains(message, "run out of credits")
+}
+
+// An unclassified refusal ends the user request immediately. Verify access
+// separately, without carrying request data, before changing scheduling state.
+func (s *OpenAIGatewayService) verifyGrokForbiddenAccount(accountID int64, model string) {
+	if s.accountRepo == nil || s.httpUpstream == nil {
+		return
+	}
+	if _, running := s.grokForbiddenChecks.LoadOrStore(accountID, struct{}{}); running {
+		return
+	}
+	go func() {
+		defer s.grokForbiddenChecks.Delete(accountID)
+		ctx, cancel := context.WithTimeout(context.Background(), grokQuotaUpstreamTimeout)
+		defer cancel()
+		account, err := s.accountRepo.GetByID(ctx, accountID)
+		if err != nil || account == nil || account.Platform != PlatformGrok || account.IsPoolMode() {
+			return
+		}
+		token, err := grokTestAccessToken(ctx, account, s.grokTokenProvider)
+		if err != nil {
+			return
+		}
+
+		resp, err := doGrokResponsesAccountTest(ctx, account, token, model, s.cfg, s.settingService, s.httpUpstream)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			body := s.readUpstreamErrorBody(resp)
+			if !isGrokContentPolicyRejection(resp.StatusCode, body) && !isGrokEdgeForbidden(body) {
+				s.tempUnscheduleGrok(ctx, account, 30*time.Minute, "grok account test denied")
+			}
+		}
+	}()
 }
 
 func (s *OpenAIGatewayService) tempUnscheduleGrok(ctx context.Context, account *Account, cooldown time.Duration, reason string) {

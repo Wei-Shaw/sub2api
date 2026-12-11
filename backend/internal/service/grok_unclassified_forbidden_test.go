@@ -111,7 +111,7 @@ var grokUnclassifiedForbiddenBodies = []struct {
 }
 
 func TestGrokUnclassifiedForbiddenResponsesKeepsAccountAndStopsRotation(t *testing.T) {
-	requestBody := []byte(`{"model":"grok","input":[{"role":"user","content":"hi"}],"stream":false}`)
+	requestBody := []byte(`{"model":"grok-4.6","input":[{"role":"user","content":"original user input"}],"stream":false}`)
 	for _, tt := range grokUnclassifiedForbiddenBodies {
 		for _, quotaHeaders := range []bool{false, true} {
 			name := tt.name
@@ -126,21 +126,51 @@ func TestGrokUnclassifiedForbiddenResponsesKeepsAccountAndStopsRotation(t *testi
 					headers = grokExhaustedQuotaHeaders()
 				}
 				upstream := grokForbiddenUpstream(tt.body, headers)
+				upstream.responses = []*http.Response{upstream.resp, {StatusCode: http.StatusOK, Body: http.NoBody}}
 				svc, repo := newGrokForbiddenTestService(account, upstream)
 
-				result, err := svc.forwardGrokResponses(context.Background(), c, account, requestBody, "grok", false, time.Now())
+				result, err := svc.forwardGrokResponses(context.Background(), c, account, requestBody, "grok-4.6", false, time.Now())
 
 				require.Nil(t, result)
 				requireNotGrokFailover(t, err)
+				waitForGrokForbiddenCheck(t, svc, account.ID)
 				requireGrokAccountUntouched(t, svc, repo, account)
-				require.Len(t, upstream.requests, 1)
-				require.GreaterOrEqual(t, recorder.Code, http.StatusBadRequest, "client must see the failure")
+				require.Len(t, upstream.requests, 2)
+				require.Contains(t, string(upstream.bodies[0]), "original user input")
+				require.JSONEq(t, `{"model":"grok-4.6","input":"hi","stream":true}`, string(upstream.bodies[1]))
+				require.Equal(t, upstream.requests[0].Header.Get("Authorization"), upstream.requests[1].Header.Get("Authorization"))
+				require.Equal(t, http.StatusForbidden, recorder.Code)
+				require.JSONEq(t, `{"error":{"type":"invalid_request_error","code":"invalid_request","message":"Request rejected by upstream"}}`, recorder.Body.String())
 				if quotaHeaders {
 					require.Equal(t, 1, repo.updateCalls, "quota snapshot stays available for observation")
 				}
 			})
 		}
 	}
+}
+
+func waitForGrokForbiddenCheck(t *testing.T, svc *OpenAIGatewayService, accountID int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		_, running := svc.grokForbiddenChecks.Load(accountID)
+		return !running
+	}, time.Second*3, time.Millisecond)
+}
+
+func TestGrokForbiddenAccountTestDenialRemovesAccountFromScheduling(t *testing.T) {
+	account := healthyGrokOAuthGatewayTestAccount(8190, "access-token")
+	upstream := grokForbiddenUpstream("", nil)
+	upstream.responses = []*http.Response{upstream.resp, {StatusCode: http.StatusForbidden, Body: http.NoBody}}
+	svc, repo := newGrokForbiddenTestService(account, upstream)
+	body := []byte(`{"model":"grok","input":"original user input","stream":false}`)
+	c, recorder := newGrokForbiddenContext("/v1/responses", body)
+	_, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", false, time.Now())
+	requireNotGrokFailover(t, err)
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	waitForGrokForbiddenCheck(t, svc, account.ID)
+	require.Len(t, upstream.requests, 2)
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
 func TestGrokUnclassifiedForbiddenChatCompletionsKeepsAccountAndStopsRotation(t *testing.T) {
