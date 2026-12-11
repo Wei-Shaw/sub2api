@@ -572,12 +572,15 @@ func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt 
 		if err := validateReplaceRequestBody(provider, apiMode, opts.BodyOverride); err != nil {
 			return nil, err
 		}
+		// 「模型名由我们写」：reply **和** replace 两种整份替换模式都把当前模型名写回 body。
+		//
+		// 2026-12-11 线上问题：replace 模式以前不注入 model，管理员在「请求体处理=覆盖」里
+		// 贴了一份没写 model 的 JSON（大多数 Responses 请求体样例都不带 model），
+		// 上游直接 400「缺少必填字段」，而界面上只看到「探测失败」——排查了半小时。
+		// 现在 replace 也强制写回：JSON 里有 model 会被覆盖成当前模型（改名后也不会打错模型），
+		// 没有 model 就补上。gemini 例外（模型名在 URL 里，见 withForcedReplyModel）。
 		override := opts.BodyOverride
-		if mode == MonitorBodyOverrideModeReply {
-			// 「模型不可改」的落地：把这个模型名写回 body，管理员在 JSON 里写什么都会被这里覆盖。
-			// 只覆盖 model 一个键，其余（提示词 / stream / max_tokens …）完全照提交。
-			override = withForcedReplyModel(provider, override, model)
-		}
+		override = withForcedReplyModel(provider, override, model)
 		body, err := json.Marshal(override)
 		if err != nil {
 			return nil, fmt.Errorf("marshal body_override (%s): %w", mode, err)

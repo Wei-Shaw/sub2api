@@ -91,3 +91,35 @@ func TestModelProbeBodyOverride_ResetWhenFollowingChannel(t *testing.T) {
 	require.Nil(t, probes[1].BodyOverride, "默认(off)：同样不该带自己的 JSON")
 	require.NotNil(t, probes[2].BodyOverride, "真的配了 reply 的模型要保住自己的 JSON")
 }
+
+// 「覆盖(replace) 模式必须把当前模型名写回请求体」（2026-12-11 线上问题）。
+//
+// 现场：管理员把某个模型的请求体处理改成「覆盖」，贴了一份不带 model 的 JSON，
+// 上游直接 400「缺少必填字段」，而探针只报「探测失败」。
+// 修法：replace 也调 withForcedReplyModel —— JSON 里有 model 就覆盖，没有就补。
+func TestForcedModel_AppliestoReplaceMode(t *testing.T) {
+	adapter := providerAdapters[MonitorProviderOpenAI]
+	noModel := map[string]any{"input": "hi", "instructions": "be brief", "stream": true}
+
+	body, err := buildRequestBody(adapter, MonitorProviderOpenAI, "responses", "gpt-5.6-luna", "ignored", &CheckOptions{
+		BodyOverrideMode: MonitorBodyOverrideModeReplace,
+		BodyOverride:     noModel,
+	})
+	require.NoError(t, err)
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(body, &payload))
+	require.Equal(t, "gpt-5.6-luna", payload["model"], "覆盖模式也要补上 model")
+	require.Equal(t, "hi", payload["input"], "其余字段照抄")
+	require.Equal(t, true, payload["stream"])
+
+	// JSON 里写了别的模型名 → 必须被改成当前模型（改名后不会打错模型）。
+	withWrongModel := map[string]any{"model": "some-other-model", "input": "hi", "instructions": "be brief"}
+	body, err = buildRequestBody(adapter, MonitorProviderOpenAI, "responses", "gpt-5.6-luna", "ignored", &CheckOptions{
+		BodyOverrideMode: MonitorBodyOverrideModeReplace,
+		BodyOverride:     withWrongModel,
+	})
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(body, &payload))
+	require.Equal(t, "gpt-5.6-luna", payload["model"], "JSON 里的旧模型名要被覆盖")
+}
