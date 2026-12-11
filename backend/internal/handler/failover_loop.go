@@ -87,13 +87,21 @@ func sameAccountRetryDelayFor(failoverErr *service.UpstreamFailoverError, retryC
 // 429 deadline or a request-scoped transient failure may use the existing
 // retry budget. The caller checks that the current turn can be replayed.
 func wsSameAccountRetryAllowed(account *service.Account, failoverErr *service.UpstreamFailoverError, retryCount int) bool {
+	return wsSameAccountRetryAllowedWithLimit(account, failoverErr, retryCount, effectiveSameAccountRetryLimit(failoverErr, account))
+}
+
+func wsSameAccountRetryAllowedForContext(c *gin.Context, account *service.Account, failoverErr *service.UpstreamFailoverError, retryCount int) bool {
+	return wsSameAccountRetryAllowedWithLimit(account, failoverErr, retryCount, effectiveSameAccountRetryLimitForContext(c, failoverErr, account))
+}
+
+func wsSameAccountRetryAllowedWithLimit(account *service.Account, failoverErr *service.UpstreamFailoverError, retryCount, retryLimit int) bool {
 	if account == nil || failoverErr == nil {
 		return false
 	}
 	if (failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero()) && !failoverErr.RequestScopedTransient {
 		return false
 	}
-	return sameAccountRetryAllowed(failoverErr, retryCount, effectiveSameAccountRetryLimit(failoverErr, account))
+	return sameAccountRetryAllowed(failoverErr, retryCount, retryLimit)
 }
 
 func sameAccountRetryAllowed(failoverErr *service.UpstreamFailoverError, retryCount, retryLimit int) bool {
@@ -192,6 +200,26 @@ func effectiveSameAccountRetryLimit(failoverErr *service.UpstreamFailoverError, 
 		return failoverErr.SameAccountRetryMax
 	}
 	return limit
+}
+
+// effectiveSameAccountRetryLimitForContext applies a group-level HA override
+// while retaining the account-level pool retry setting for legacy groups.
+func effectiveSameAccountRetryLimitForContext(c *gin.Context, failoverErr *service.UpstreamFailoverError, account *service.Account) int {
+	if c != nil {
+		if raw, ok := c.Get("sub2api.scheduler_config"); ok {
+			if scheduler, ok := raw.(service.GroupSchedulerConfig); ok && scheduler.Strategy == "high_availability" {
+				limit := scheduler.SameAccountRetryAttempts
+				if limit < 0 {
+					limit = 0
+				}
+				if failoverErr != nil && failoverErr.SameAccountRetryMax > 0 && failoverErr.SameAccountRetryMax < limit {
+					return failoverErr.SameAccountRetryMax
+				}
+				return limit
+			}
+		}
+	}
+	return effectiveSameAccountRetryLimit(failoverErr, account)
 }
 
 // FailoverState 跨循环迭代共享的 failover 状态
