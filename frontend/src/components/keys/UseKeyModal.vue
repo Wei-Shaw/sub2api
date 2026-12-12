@@ -229,12 +229,18 @@
                 : t('keys.useKeyModal.codexModelCatalog.fetch') }}
             </button>
           </div>
-          <p
+          <div
             v-if="codexModelManifestState === 'ready'"
             class="border-t border-gray-200 px-4 py-2 text-xs text-emerald-700 dark:border-dark-700 dark:text-emerald-300"
           >
             {{ t('keys.useKeyModal.codexModelCatalog.modelsCount', { count: codexModelManifestModelCount }) }}
-          </p>
+            <details v-if="codexCatalogModelSlugs.length" data-testid="codex-catalog-models" class="mt-1">
+              <summary class="cursor-pointer">{{ t('keys.useKeyModal.codexModelCatalog.viewModels') }}</summary>
+              <ul class="mt-1 max-h-40 overflow-y-auto font-mono text-gray-700 dark:text-gray-300">
+                <li v-for="(slug, index) in codexCatalogModelSlugs" :key="index" class="break-all">{{ slug }}</li>
+              </ul>
+            </details>
+          </div>
           <p
             v-else-if="codexModelManifestState === 'error'"
             class="border-t border-red-200 px-4 py-2 text-xs text-red-700 dark:border-red-900 dark:text-red-300"

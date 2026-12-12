@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import enDashboard from '@/i18n/locales/en/dashboard'
+import zhDashboard from '@/i18n/locales/zh/dashboard'
 
 const { copyToClipboardMock, saveAsMock } = vi.hoisted(() => ({
   copyToClipboardMock: vi.fn().mockResolvedValue(true),
@@ -35,6 +37,12 @@ function readBlobAsText(blob: Blob): Promise<string> {
 }
 
 describe('UseKeyModal', () => {
+  it.each([enDashboard, zhDashboard])('keeps client compatibility separate from catalog source labels', (messages) => {
+    const catalog = messages.keys.useKeyModal.codexModelCatalog
+    expect(catalog.remote).not.toMatch(/\d+\.\d+\.\d+/)
+    expect(catalog.description).toContain('0.156.0')
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
     saveAsMock.mockClear()
@@ -911,6 +919,7 @@ describe('UseKeyModal', () => {
     expect(unixConfig).toContain('[model_providers.sub2api]\nname = "Sub2API Composite"\nbase_url = "https://example.com/v1"\nmodel_catalog_url = "https://example.com/v1/models"')
     expect(unixConfig).not.toContain('model_catalog_json')
     expect(unixConfig).toContain('env_key = "SUB2API_API_KEY"')
+    expect(wrapper.find('[data-testid="codex-catalog-models"]').exists()).toBe(false)
     expect(fetchMock).not.toHaveBeenCalled()
 
     await wrapper.get('[data-testid="codex-model-catalog-mode"]').setValue('file')
@@ -926,6 +935,10 @@ describe('UseKeyModal', () => {
     )
     expect(wrapper.get('[data-testid="codex-model-catalog"]').text())
       .toContain('keys.useKeyModal.codexModelCatalog.download')
+
+    const preview = wrapper.get('[data-testid="codex-catalog-models"]')
+    expect(preview.findAll('li').map(item => item.text())).toEqual(manifest.models.map(model => model.slug))
+    expect(preview.text()).not.toContain('Use the routed model.')
 
     const loadedUnixConfig = wrapper.findAll('pre code')
       .map((code) => code.text())
