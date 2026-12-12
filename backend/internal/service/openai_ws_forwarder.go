@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	coderws "github.com/coder/websocket"
 	"go.uber.org/zap"
@@ -264,6 +265,9 @@ type OpenAIWSIngressHooks struct {
 	TurnStarted             func(turn int, startedAt time.Time)
 	BeforeTurn              func(turn int) error
 	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	// HandleClientTurn may handle a follow-up frame on another transport
+	// before the native WS path rewrites or sends it upstream.
+	HandleClientTurn func(context.Context, []byte) (handled bool, err error)
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)
@@ -365,8 +369,15 @@ func (s *OpenAIGatewayService) openAIWSPassthroughIdleTimeout() time.Duration {
 }
 
 func (s *OpenAIGatewayService) openAIWSWriteTimeout() time.Duration {
-	if s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.WriteTimeoutSeconds > 0 {
-		return time.Duration(s.cfg.Gateway.OpenAIWS.WriteTimeoutSeconds) * time.Second
+	if s == nil {
+		return ResolveOpenAIWSClientWriteTimeout(nil)
+	}
+	return ResolveOpenAIWSClientWriteTimeout(s.cfg)
+}
+
+func ResolveOpenAIWSClientWriteTimeout(cfg *config.Config) time.Duration {
+	if cfg != nil && cfg.Gateway.OpenAIWS.WriteTimeoutSeconds > 0 {
+		return time.Duration(cfg.Gateway.OpenAIWS.WriteTimeoutSeconds) * time.Second
 	}
 	return 2 * time.Minute
 }
