@@ -102,6 +102,24 @@ guessing a provider.
   The channel `group_ids` payload is still flat; provider-specific model
   mapping and pricing remain keyed by concrete platform.
 
+### Simple Mode
+
+Simple mode's **Groups** page supports both basic provider groups and Composite
+routing groups. Choose the Composite platform when creating a group, then use
+its route action to create, edit, delete and preview explicit model aliases.
+An active Composite group is available through the existing API-key group selector.
+
+With Simple mode's default shared pool, Composite routes use the global provider
+account pool. When `simple_mode.group_isolation` is enabled, attach the provider
+accounts to the Composite group. Keys bound to that group then schedule only its
+linked accounts. Basic account grouping remains available. Commercial
+configuration, copying accounts between groups, and other advanced group
+operations remain unavailable in Simple mode. Request usage logging is retained.
+Unknown or ambiguous model aliases fail closed; use route preview before binding
+the group to an API key.
+
+Standard mode keeps the full group-management workflow described below.
+
 ## Bucket 2 Setup: OpenAI + Claude + Gemini + Grok
 
 Use one composite subscription group when one customer-facing plan should expose
