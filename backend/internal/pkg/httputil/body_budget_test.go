@@ -562,3 +562,35 @@ func TestDetachRequestBodyMemoryRejectsWhenBudgetExhausted(t *testing.T) {
 		releaseNoop()
 	}
 }
+
+func TestReserveRequestBodyMemoryExceedsWholeBudget(t *testing.T) {
+	budget := NewBodyMemoryBudget(1024)
+
+	ctx, release := WithRequestBodyMemoryBudget(context.Background(), budget)
+	err := ReserveRequestBodyMemory(ctx, 1025)
+	if !errors.Is(err, ErrRequestBodyExceedsMemoryBudget) || !errors.Is(err, ErrRequestBodyMemoryBudget) {
+		t.Fatalf("single reservation above the limit: got %v, want exceeds (and still budget) error", err)
+	}
+
+	// Held bytes count: 700 held plus another 400 can never fit either.
+	if err := ReserveRequestBodyMemory(ctx, 700); err != nil {
+		t.Fatalf("reserve 700: %v", err)
+	}
+	scope, releaseScope := WithRequestBodyMemoryScope(ctx)
+	if err := ReserveRequestBodyMemory(scope, 400); !errors.Is(err, ErrRequestBodyExceedsMemoryBudget) {
+		t.Fatalf("scope reservation over the request's own share: got %v", err)
+	}
+	releaseScope()
+
+	// Another request blocked only by the first one is plain, retryable exhaustion.
+	other, releaseOther := WithRequestBodyMemoryBudget(context.Background(), budget)
+	err = ReserveRequestBodyMemory(other, 400)
+	if !errors.Is(err, ErrRequestBodyMemoryBudget) || errors.Is(err, ErrRequestBodyExceedsMemoryBudget) {
+		t.Fatalf("concurrent exhaustion: got %v, want plain budget error", err)
+	}
+	release()
+	if err := ReserveRequestBodyMemory(other, 400); err != nil {
+		t.Fatalf("after the first request released: %v", err)
+	}
+	releaseOther()
+}
