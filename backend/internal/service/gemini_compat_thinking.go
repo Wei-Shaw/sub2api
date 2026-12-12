@@ -26,31 +26,40 @@ const (
 	gemini25FlashLiteMinThinkingBudget = 512
 )
 
-// geminiThinkingParamForModel 按上游模型名判断思考参数形态：2.5 系列用 thinkingBudget，
-// 3 及以上用 thinkingLevel。2.5 之前的版本、无法解析版本号的名字、图像/语音/向量类模型
-// 不写思考参数。
-func geminiThinkingParamForModel(model string) geminiThinkingParam {
+// parseGeminiModelVersion 从模型名中解析 Gemini 主/次版本号（如 gemini-3.1-pro -> 3, 1；gemini-4-neon -> 4, 0）。
+// 非 gemini- 前缀、图像/语音/向量类模型或版本号不可解析时返回 ok=false。
+func parseGeminiModelVersion(model string) (major, minor int, ok bool) {
 	name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/")
-	rest, ok := strings.CutPrefix(name, "gemini-")
-	if !ok {
-		return geminiThinkingParamNone
+	rest, hasPrefix := strings.CutPrefix(name, "gemini-")
+	if !hasPrefix {
+		return 0, 0, false
 	}
 	for _, kind := range []string{"image", "tts", "embedding", "live", "audio"} {
 		if strings.Contains(rest, kind) {
-			return geminiThinkingParamNone
+			return 0, 0, false
 		}
 	}
 	version, _, _ := strings.Cut(rest, "-")
 	majorText, minorText, _ := strings.Cut(version, ".")
 	major, err := strconv.Atoi(majorText)
 	if err != nil {
-		return geminiThinkingParamNone
+		return 0, 0, false
 	}
-	minor := 0
 	if minorText != "" {
 		if minor, err = strconv.Atoi(minorText); err != nil {
-			return geminiThinkingParamNone
+			return 0, 0, false
 		}
+	}
+	return major, minor, true
+}
+
+// geminiThinkingParamForModel 按上游模型名判断思考参数形态：2.5 系列用 thinkingBudget，
+// 3 及以上用 thinkingLevel。2.5 之前的版本、无法解析版本号的名字、图像/语音/向量类模型
+// 不写思考参数。
+func geminiThinkingParamForModel(model string) geminiThinkingParam {
+	major, minor, ok := parseGeminiModelVersion(model)
+	if !ok {
+		return geminiThinkingParamNone
 	}
 	switch {
 	case major >= 3:
@@ -118,8 +127,9 @@ func claudeRequestEnablesThinking(claudeBody []byte) bool {
 }
 
 // geminiThinkingLevelFor 把思考意图映射为 thinkingLevel；返回空串表示交给模型默认档位。
-// minimal 只发给 flash 系列，其余模型用 low；medium 只发给 flash 系列、Gemini 3.1 Pro
-// 与 Gemini 4 Carbon，其余模型用 high。未指定档位时保留上游默认值。
+// minimal 只发给 flash 系列，其余模型用 low；medium 仅在早期 Gemini 3.0 非 flash 模型
+// （如 gemini-3-pro / gemini-3.0-pro）上升为 high，3.1+、4.x 及后续新版本默认放行 medium。
+// 未指定档位时保留上游默认值。
 func geminiThinkingLevelFor(model string, intent claudeThinkingIntent) string {
 	tier := intent.tier
 	if tier == "" && intent.budgetTokens > 0 {
@@ -137,8 +147,10 @@ func geminiThinkingLevelFor(model string, intent claudeThinkingIntent) string {
 	if tier == "minimal" && !isFlash {
 		tier = "low"
 	}
-	if tier == "medium" && !isFlash && !strings.HasPrefix(name, "gemini-3.1-pro") && name != "gemini-4-carbon" {
-		tier = "high"
+	if tier == "medium" && !isFlash {
+		if major, minor, ok := parseGeminiModelVersion(name); ok && major == 3 && minor == 0 {
+			tier = "high"
+		}
 	}
 	return tier
 }
