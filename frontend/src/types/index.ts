@@ -765,6 +765,7 @@ export interface ApiKey {
   expires_at: string | null // Expiration time (null = never expires)
   created_at: string
   updated_at: string
+  concurrency: number // Concurrency limit for this key (0 = unlimited)
   current_concurrency: number
   group?: Group
   rate_limit_5h: number
@@ -792,6 +793,7 @@ export interface CreateApiKeyRequest {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  concurrency?: number // Concurrency limit (0 = unlimited)
 }
 
 export interface UpdateApiKeyRequest {
@@ -807,6 +809,7 @@ export interface UpdateApiKeyRequest {
   rate_limit_1d?: number
   rate_limit_7d?: number
   reset_rate_limit_usage?: boolean
+  concurrency?: number // Concurrency limit (0 = unlimited)
 }
 
 export interface CreateGroupRequest {

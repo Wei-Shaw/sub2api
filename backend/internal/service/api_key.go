@@ -53,6 +53,11 @@ type APIKey struct {
 	ExpiresAt *time.Time // Expiration time (nil = never expires)
 
 	// Rate limit fields
+	// Concurrency 是 API Key 级并发上限（在途请求数，0 = 不限制）。
+	// 与 users.concurrency / accounts.concurrency 同语义，由 ConcurrencyService
+	// 的 API Key 槽位强制；0 表示沿用旧的「仅统计」行为。
+	Concurrency int
+
 	RateLimit5h   float64    // Rate limit in USD per 5h (0 = unlimited)
 	RateLimit1d   float64    // Rate limit in USD per 1d (0 = unlimited)
 	RateLimit7d   float64    // Rate limit in USD per 7d (0 = unlimited)

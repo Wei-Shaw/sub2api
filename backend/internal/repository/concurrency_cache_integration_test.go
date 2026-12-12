@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +112,7 @@ func (s *ConcurrencyCacheSuite) TestLiveLease_CountsTowardRegularAccountAndUserL
 		userID,
 		1,
 		apiKeyID,
+		0,
 		"live-integration",
 		false,
 	)
@@ -876,4 +878,156 @@ func (s *ConcurrencyCacheSuite) TestCleanupStaleProcessSlots_DeletesEmptySlotKey
 	exists, err := s.rdb.Exists(s.ctx, accountSlotKey).Result()
 	require.NoError(s.T(), err)
 	require.EqualValues(s.T(), 0, exists)
+}
+
+func (s *ConcurrencyCacheSuite) TestAPIKeySlot_HardLimitAndRelease() {
+	apiKeyID := int64(9201)
+	limit := 3
+	requestIDs := []string{"ak-r1", "ak-r2", "ak-r3", "ak-r4"}
+	for i := 0; i < limit; i++ {
+		ok, err := s.rawCache.AcquireAPIKeySlot(s.ctx, apiKeyID, limit, requestIDs[i])
+		require.NoError(s.T(), err)
+		require.True(s.T(), ok, "slot %d must be acquired under the limit", i)
+	}
+	ok, err := s.rawCache.AcquireAPIKeySlot(s.ctx, apiKeyID, limit, requestIDs[3])
+	require.NoError(s.T(), err)
+	require.False(s.T(), ok, "the limit must reject the fourth in-flight request")
+
+	count, err := s.rdb.ZCard(s.ctx, apiKeySlotKey(apiKeyID)).Result()
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), int64(limit), count)
+
+	require.NoError(s.T(), s.rawCache.ReleaseAPIKeySlot(s.ctx, apiKeyID, requestIDs[0]))
+	ok, err = s.rawCache.AcquireAPIKeySlot(s.ctx, apiKeyID, limit, requestIDs[3])
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok, "released capacity must become available immediately")
+}
+
+func (s *ConcurrencyCacheSuite) TestAPIKeySlot_ConcurrentAcquireDoesNotOversell() {
+	apiKeyID := int64(9206)
+	const (
+		limit    = 3
+		attempts = 20
+	)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		acquired int
+	)
+	for i := 0; i < attempts; i++ {
+		wg.Add(1)
+		go func(seq int) {
+			defer wg.Done()
+			ok, err := s.rawCache.AcquireAPIKeySlot(context.Background(), apiKeyID, limit, fmt.Sprintf("race-%d", seq))
+			if err != nil || !ok {
+				return
+			}
+			mu.Lock()
+			acquired++
+			mu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+
+	require.Equal(s.T(), limit, acquired, "concurrent acquires must never oversell the configured limit")
+	count, err := s.rdb.ZCard(s.ctx, apiKeySlotKey(apiKeyID)).Result()
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), int64(limit), count)
+}
+
+func (s *ConcurrencyCacheSuite) TestAcquireUserAndAPIKeySlot_ReleasesAPIKeyWhenUserSlotFull() {
+	apiKeyID := int64(9207)
+	userID := int64(9208)
+
+	ok, err := s.rawCache.AcquireUserSlot(s.ctx, userID, 1, "user-holder")
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok)
+
+	svc := service.NewConcurrencyService(s.rawCache)
+	result, waitOn, err := svc.AcquireUserAndAPIKeySlot(s.ctx, userID, 1, apiKeyID, 3)
+	require.NoError(s.T(), err)
+	require.Nil(s.T(), result)
+	require.Equal(s.T(), "user", waitOn)
+
+	count, err := s.rdb.ZCard(s.ctx, apiKeySlotKey(apiKeyID)).Result()
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), int64(0), count, "the API key slot must be released when the user slot is unavailable")
+}
+
+func (s *ConcurrencyCacheSuite) TestAPIKeySlot_ReapsExpiredMembersBeforeEnforcing() {
+	apiKeyID := int64(9202)
+	now, err := s.rawCache.redisUnixSeconds(s.ctx)
+	require.NoError(s.T(), err)
+	key := apiKeySlotKey(apiKeyID)
+	require.NoError(s.T(), s.rdb.ZAdd(s.ctx, key,
+		redis.Z{Score: float64(now - int64(s.rawCache.slotTTLSeconds) - 1), Member: "expired-member"},
+	).Err())
+
+	ok, err := s.rawCache.AcquireAPIKeySlot(s.ctx, apiKeyID, 1, "fresh-member")
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok, "expired members must be reaped before the limit check")
+}
+
+func (s *ConcurrencyCacheSuite) TestAPIKeyWaitCount_QueueFullAndDecrement() {
+	apiKeyID := int64(9203)
+	maxWait := 2
+	for i := 0; i < maxWait; i++ {
+		ok, err := s.rawCache.IncrementAPIKeyWaitCount(s.ctx, apiKeyID, maxWait)
+		require.NoError(s.T(), err)
+		require.True(s.T(), ok)
+	}
+	ok, err := s.rawCache.IncrementAPIKeyWaitCount(s.ctx, apiKeyID, maxWait)
+	require.NoError(s.T(), err)
+	require.False(s.T(), ok, "the API key wait queue must be bounded")
+
+	require.NoError(s.T(), s.rawCache.DecrementAPIKeyWaitCount(s.ctx, apiKeyID))
+	ok, err = s.rawCache.IncrementAPIKeyWaitCount(s.ctx, apiKeyID, maxWait)
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok, "decrementing must free one queue slot")
+
+	// 等待键必须使用独立命名空间，不能与用户级 concurrency:wait:{userID} 撞号。
+	raw, err := s.rdb.Get(s.ctx, apiKeyWaitKey(apiKeyID)).Result()
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), "2", raw)
+	require.NotEqual(s.T(), waitQueueKey(apiKeyID), apiKeyWaitKey(apiKeyID))
+}
+
+func (s *ConcurrencyCacheSuite) TestAPIKeySlot_StartupCleanupRemovesStaleMembers() {
+	apiKeyID := int64(9204)
+	key := apiKeySlotKey(apiKeyID)
+	now, err := s.rawCache.redisUnixSeconds(s.ctx)
+	require.NoError(s.T(), err)
+	require.NoError(s.T(), s.rdb.ZAdd(s.ctx, key,
+		redis.Z{Score: float64(now), Member: "deadproc-1"},
+	).Err())
+	require.NoError(s.T(), s.rdb.Expire(s.ctx, key, time.Duration(s.rawCache.slotTTLSeconds)*time.Second).Err())
+	require.NoError(s.T(), s.rdb.ZAdd(s.ctx, apiKeyActiveIndexKey,
+		redis.Z{Score: float64(now + int64(s.rawCache.slotTTLSeconds)), Member: fmt.Sprintf("%d", apiKeyID)},
+	).Err())
+
+	require.NoError(s.T(), s.rawCache.CleanupStaleProcessSlots(s.ctx, "liveproc"))
+
+	count, err := s.rdb.ZCard(s.ctx, key).Result()
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), int64(0), count, "a crashed process must not keep an API key blocked")
+	_, err = s.rdb.ZScore(s.ctx, apiKeyActiveIndexKey, fmt.Sprintf("%d", apiKeyID)).Result()
+	require.ErrorIs(s.T(), err, redis.Nil)
+}
+
+func (s *ConcurrencyCacheSuite) TestLiveLease_APIKeyLimitIgnoresReplacingAllowance() {
+	apiKeyID := int64(9205)
+	acquired, err := s.rawCache.AcquireLiveLease(s.ctx, 9301, 5, 9302, 5, apiKeyID, 1, "live-ak-1", false)
+	require.NoError(s.T(), err)
+	require.True(s.T(), acquired)
+
+	// Live 入口只持有 user 槽、不持有 API Key 正规槽，因此 replacing 的 +1 allowance
+	// 不能用在 API Key 维度，否则 key 上限会被静默放宽 1。
+	acquired, err = s.rawCache.AcquireLiveLease(s.ctx, 9301, 5, 9302, 5, apiKeyID, 1, "live-ak-2", true)
+	require.NoError(s.T(), err)
+	require.False(s.T(), acquired, "the replacing allowance must not relax the API key cap")
+
+	// 换一把 key（有自己的额度）时，account/user 的 replacing allowance 仍然生效。
+	acquired, err = s.rawCache.AcquireLiveLease(s.ctx, 9301, 5, 9302, 5, int64(9206), 1, "live-ak-3", true)
+	require.NoError(s.T(), err)
+	require.True(s.T(), acquired)
 }

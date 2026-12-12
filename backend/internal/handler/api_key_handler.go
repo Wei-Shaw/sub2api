@@ -44,6 +44,9 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h *float64 `json:"rate_limit_5h"`
 	RateLimit1d *float64 `json:"rate_limit_1d"`
 	RateLimit7d *float64 `json:"rate_limit_7d"`
+
+	// Concurrency is the per-key in-flight request cap (0 = unlimited).
+	Concurrency *int `json:"concurrency"`
 }
 
 // UpdateAPIKeyRequest represents the update API key request payload
@@ -62,6 +65,9 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // 重置限速用量
+
+	// Concurrency is the per-key in-flight request cap (nil = no change, 0 = unlimited).
+	Concurrency *int `json:"concurrency"`
 }
 
 func validAPIKeyLimit(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
@@ -78,6 +84,9 @@ func validateAPIKeyCreateRequest(req CreateAPIKeyRequest) error {
 	}
 	if req.RateLimit7d != nil && !validAPIKeyLimit(*req.RateLimit7d) {
 		return errors.New("invalid rate_limit_7d")
+	}
+	if req.Concurrency != nil && *req.Concurrency < 0 {
+		return errors.New("invalid concurrency")
 	}
 	if req.ExpiresInDays != nil && *req.ExpiresInDays <= 0 {
 		return errors.New("invalid expires_in_days")
@@ -97,6 +106,9 @@ func validateAPIKeyUpdateRequest(req UpdateAPIKeyRequest) error {
 	}
 	if req.RateLimit7d != nil && !validAPIKeyLimit(*req.RateLimit7d) {
 		return errors.New("invalid rate_limit_7d")
+	}
+	if req.Concurrency != nil && *req.Concurrency < 0 {
+		return errors.New("invalid concurrency")
 	}
 	return nil
 }
@@ -216,6 +228,9 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 	if req.RateLimit7d != nil {
 		svcReq.RateLimit7d = *req.RateLimit7d
 	}
+	if req.Concurrency != nil {
+		svcReq.Concurrency = *req.Concurrency
+	}
 
 	executeUserIdempotentJSON(c, "user.api_keys.create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
 		key, err := h.apiKeyService.Create(ctx, subject.UserID, svcReq)
@@ -260,6 +275,7 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		RateLimit1d:         req.RateLimit1d,
 		RateLimit7d:         req.RateLimit7d,
 		ResetRateLimitUsage: req.ResetRateLimitUsage,
+		Concurrency:         req.Concurrency,
 	}
 	if req.Name != "" {
 		svcReq.Name = &req.Name

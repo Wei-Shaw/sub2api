@@ -81,6 +81,8 @@ type APIKeyUpdateFields struct {
 	ExpiresAt bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
+	// Concurrency 覆盖 API Key 级并发上限。
+	Concurrency bool
 	// RateLimits 覆盖 rate_limit_5h / _1d / _7d 三个阈值。
 	RateLimits bool
 	// RateLimitUsage 覆盖 usage_5h/_1d/_7d 与三个窗口起点，
@@ -238,6 +240,9 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+
+	// Concurrency 是 API Key 级并发上限（0 = 不限制）。
+	Concurrency int `json:"concurrency"`
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -259,6 +264,9 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
+
+	// Concurrency 是 API Key 级并发上限（nil = 不修改，0 = 不限制）。
+	Concurrency *int `json:"concurrency"`
 }
 
 func validateAPIKeyLimit(v float64) error {
@@ -596,6 +604,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		RateLimit5h: req.RateLimit5h,
 		RateLimit1d: req.RateLimit1d,
 		RateLimit7d: req.RateLimit7d,
+		Concurrency: req.Concurrency,
 	}
 
 	// Set expiration time if specified
@@ -923,6 +932,14 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	}
 
 	// Update rate limit configuration
+	if req.Concurrency != nil {
+		if *req.Concurrency < 0 {
+			return nil, fmt.Errorf("concurrency must be >= 0")
+		}
+		apiKey.Concurrency = *req.Concurrency
+		fields.Concurrency = true
+	}
+
 	if req.RateLimit5h != nil {
 		apiKey.RateLimit5h = *req.RateLimit5h
 		fields.RateLimits = true

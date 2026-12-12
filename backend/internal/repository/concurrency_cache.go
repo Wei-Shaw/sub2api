@@ -42,6 +42,9 @@ const (
 	waitQueueKeyPrefix = "concurrency:wait:"
 	// 账号级等待队列计数器格式: wait:account:{accountID}
 	accountWaitKeyPrefix = "wait:account:"
+	// API Key 级等待队列计数器：独立命名空间，既不复用用户 ID 键（会撞号），
+	// 也不落在 concurrency:wait:* 的历史清扫模式内。
+	apiKeyWaitKeyPrefix = "concurrency:apikey_wait:"
 
 	// 默认槽位过期时间（分钟），可通过配置覆盖
 	defaultSlotTTLMinutes = 15
@@ -50,6 +53,9 @@ const (
 	// member 是账号/用户 ID，score 是“预计仍需关注到”的 Redis Unix 秒时间戳。
 	accountActiveIndexKey = "concurrency:account:active_index" // ZSET member=accountID, score=expireAtUnixSeconds
 	userActiveIndexKey    = "concurrency:user:active_index"    // ZSET member=userID, score=expireAtUnixSeconds
+	// API Key 槽位升级为准入槽后必须参与启动清理：崩溃残留若不清，会把该 key
+	// 封在限流上限内直到槽位 TTL 过期。
+	apiKeyActiveIndexKey = "concurrency:api_key:active_index" // ZSET member=apiKeyID, score=expireAtUnixSeconds
 
 	// 后台清理只按批处理索引候选，避免单次任务占用 Redis 太久。
 	activeIndexCleanupBatchSize  = 1000
@@ -134,26 +140,34 @@ var (
 		local accountLive = KEYS[2]
 		local userRegular = KEYS[3]
 		local userLive = KEYS[4]
-		local apiLive = KEYS[5]
+		local apiRegular = KEYS[5]
+		local apiLive = KEYS[6]
 		local accountMax = tonumber(ARGV[1])
 		local userMax = tonumber(ARGV[2])
-		local ttl = tonumber(ARGV[3])
-		local leaseID = ARGV[4]
-		local replacing = tonumber(ARGV[5])
+		local apiKeyMax = tonumber(ARGV[3])
+		local ttl = tonumber(ARGV[4])
+		local leaseID = ARGV[5]
+		local replacing = tonumber(ARGV[6])
 		local now = tonumber(redis.call('TIME')[1])
 		local liveExpireBefore = now - ttl
 		redis.call('ZREMRANGEBYSCORE', accountLive, '-inf', liveExpireBefore)
 		redis.call('ZREMRANGEBYSCORE', userLive, '-inf', liveExpireBefore)
 		redis.call('ZREMRANGEBYSCORE', apiLive, '-inf', liveExpireBefore)
+		-- 幂等重入：同一 leaseID 已登记账号槽即视为成功。leaseID 每轮由
+		-- generateRequestID 重新生成，正常路径不会出现「部分登记」的租约。
 		if redis.call('ZSCORE', accountLive, leaseID) ~= false then
 			return 1
 		end
 		local accountCount = redis.call('ZCARD', accountRegular) + redis.call('ZCARD', accountLive)
 		local userCount = redis.call('ZCARD', userRegular) + redis.call('ZCARD', userLive)
+		local apiKeyCount = redis.call('ZCARD', apiRegular) + redis.call('ZCARD', apiLive)
 		local allowance = 0
 		if replacing == 1 then allowance = 1 end
 		if accountMax > 0 and accountCount >= accountMax + allowance then return 0 end
 		if userMax > 0 and userCount >= userMax + allowance then return 0 end
+		-- Live 入口只持 user 槽、不持正规 API Key 槽，因此 API Key 维度不吃 replacing 的
+		-- allowance：否则 key 上限会被静默放宽 1。
+		if apiKeyMax > 0 and apiKeyCount >= apiKeyMax then return 0 end
 		redis.call('ZADD', accountLive, now, leaseID)
 		redis.call('ZADD', userLive, now, leaseID)
 		redis.call('ZADD', apiLive, now, leaseID)
@@ -354,6 +368,8 @@ var (
 	`)
 )
 
+var _ service.APIKeyConcurrencyCache = (*concurrencyCache)(nil)
+
 type concurrencyCache struct {
 	rdb                 *redis.Client
 	slotTTLSeconds      int // 槽位过期时间（秒）
@@ -414,6 +430,10 @@ func accountWaitKey(accountID int64) string {
 	return fmt.Sprintf("%s%d", accountWaitKeyPrefix, accountID)
 }
 
+func apiKeyWaitKey(apiKeyID int64) string {
+	return fmt.Sprintf("%s%d", apiKeyWaitKeyPrefix, apiKeyID)
+}
+
 // redisUnixSeconds 统一使用 Redis 服务器时间，避免多实例本地时钟漂移导致索引提前/延后过期。
 func (c *concurrencyCache) redisUnixSeconds(ctx context.Context) (int64, error) {
 	now, err := c.rdb.Time(ctx).Result()
@@ -434,6 +454,7 @@ type slotIndexSpec struct {
 var (
 	accountSlotIndex = slotIndexSpec{indexKey: accountActiveIndexKey, slotKey: accountSlotKey, waitKey: accountWaitKey}
 	userSlotIndex    = slotIndexSpec{indexKey: userActiveIndexKey, slotKey: userSlotKey, waitKey: waitQueueKey}
+	apiKeySlotIndex  = slotIndexSpec{indexKey: apiKeyActiveIndexKey, slotKey: apiKeySlotKey, waitKey: apiKeyWaitKey}
 )
 
 // touchActiveIndexAt 是写路径上的轻量标记：主操作已成功时，尽力把 ID 放入活跃索引，
@@ -457,6 +478,10 @@ func (c *concurrencyCache) refreshAccountActiveIndex(ctx context.Context, accoun
 
 func (c *concurrencyCache) refreshUserActiveIndex(ctx context.Context, userID int64) {
 	c.refreshActiveIndex(ctx, userActiveIndexKey, userID, userSlotKey(userID), waitQueueKey(userID))
+}
+
+func (c *concurrencyCache) refreshAPIKeyActiveIndex(ctx context.Context, apiKeyID int64) {
+	c.refreshActiveIndex(ctx, apiKeyActiveIndexKey, apiKeyID, apiKeySlotKey(apiKeyID), apiKeyWaitKey(apiKeyID))
 }
 
 // refreshActiveIndex 以 Redis 中的真实槽位/等待数为准重建索引状态。
@@ -745,9 +770,63 @@ func (c *concurrencyCache) TrackAPIKeySlot(ctx context.Context, apiKeyID int64, 
 	return err
 }
 
+// AcquireAPIKeySlot 与 AcquireUserSlot/AcquireAccountSlot 使用同一 acquireScript：
+// Redis TIME 计时、过期成员裁剪、requestID 去重、ZCARD(regular)+ZCARD(live) 判定。
+func (c *concurrencyCache) AcquireAPIKeySlot(ctx context.Context, apiKeyID int64, maxConcurrency int, requestID string) (bool, error) {
+	if c == nil || c.rdb == nil || apiKeyID <= 0 || maxConcurrency <= 0 || requestID == "" {
+		return false, nil
+	}
+	result, now, err := runScriptInt64Pair(
+		ctx,
+		c.rdb,
+		acquireScript,
+		[]string{apiKeySlotKey(apiKeyID), liveAPIKeySlotKey(apiKeyID)},
+		maxConcurrency,
+		c.slotTTLSeconds,
+		requestID,
+	)
+	if err != nil {
+		return false, err
+	}
+	if result == 1 {
+		// 与账号/用户槽位一致：成功占槽后登记活跃索引，启动清理才能定位残留。
+		c.touchActiveIndexAt(ctx, apiKeyActiveIndexKey, apiKeyID, now+int64(c.slotTTLSeconds))
+	}
+	return result == 1, nil
+}
+
 func (c *concurrencyCache) ReleaseAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error {
 	key := apiKeySlotKey(apiKeyID)
+	// 热路径只做一次 ZREM：API Key 槽位既用于准入也用于统计，每个请求都会走到这里，
+	// 不做额外的索引回读。活跃索引的成员数上限等于 API Key 总数（有界），启动清理会
+	// 按真实槽位情况回收空成员。
 	return c.rdb.ZRem(ctx, key, requestID).Err()
+}
+
+// IncrementAPIKeyWaitCount 复用用户级 incrementWaitScript（脚本本身不含索引语义）。
+func (c *concurrencyCache) IncrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64, maxWait int) (bool, error) {
+	if c == nil || c.rdb == nil || apiKeyID <= 0 {
+		return false, nil
+	}
+	result, now, err := runScriptInt64Pair(ctx, c.rdb, incrementWaitScript, []string{apiKeyWaitKey(apiKeyID)}, maxWait, c.waitQueueTTLSeconds)
+	if err != nil {
+		return false, err
+	}
+	if result == 1 {
+		c.touchActiveIndexAt(ctx, apiKeyActiveIndexKey, apiKeyID, now+int64(c.waitQueueTTLSeconds))
+	}
+	return result == 1, nil
+}
+
+func (c *concurrencyCache) DecrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64) error {
+	if c == nil || c.rdb == nil || apiKeyID <= 0 {
+		return nil
+	}
+	_, err := decrementWaitScript.Run(ctx, c.rdb, []string{apiKeyWaitKey(apiKeyID)}).Result()
+	if err == nil {
+		c.refreshAPIKeyActiveIndex(ctx, apiKeyID)
+	}
+	return err
 }
 
 func (c *concurrencyCache) AcquireOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, maxConnections int, leaseID string) (bool, error) {
@@ -799,6 +878,7 @@ func (c *concurrencyCache) AcquireLiveLease(
 	userID int64,
 	userMax int,
 	apiKeyID int64,
+	apiKeyMax int,
 	leaseID string,
 	replacingRegularSlots bool,
 ) (bool, error) {
@@ -814,8 +894,9 @@ func (c *concurrencyCache) AcquireLiveLease(
 		liveAccountSlotKey(accountID),
 		userSlotKey(userID),
 		liveUserSlotKey(userID),
+		apiKeySlotKey(apiKeyID),
 		liveAPIKeySlotKey(apiKeyID),
-	}, accountMax, userMax, liveLeaseTTLSeconds, leaseID, replacing).Int()
+	}, accountMax, userMax, apiKeyMax, liveLeaseTTLSeconds, leaseID, replacing).Int()
 	return result == 1, err
 }
 
@@ -1141,8 +1222,8 @@ func (c *concurrencyCache) reconcileExpiredIndexCandidates(ctx context.Context, 
 // CleanupStaleProcessSlots 启动时清理非当前进程前缀的槽位。
 // 清理范围来自活跃索引（含 score 已过期的成员——它们往往正是崩溃进程留下的残留），
 // 避免在 Redis 上 SCAN 全部 concurrency:* 键；另有一次性迁移清扫兜底索引机制上线前的遗留等待计数。
-// API Key 槽位（concurrency:api_key:*）是 stats-only 数据：每次 Track/读取都会按分数
-// 裁剪过期成员，key 自带 TTL，可在一个 slot TTL 内自愈，因此不参与启动清理。
+// API Key 槽位（concurrency:api_key:*）在引入 api_keys.concurrency 后已是准入槽：
+// 残留会把该 key 堵到槽位 TTL 过期，因此与账号/用户槽位一样纳入启动清理。
 func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, activeRequestPrefix string) error {
 	if activeRequestPrefix == "" {
 		return nil
@@ -1167,7 +1248,17 @@ func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, activeR
 	if err != nil {
 		return err
 	}
-	return c.cleanupStaleProcessSlotsForIndex(ctx, userSlotIndex, userMembers, activeRequestPrefix, now)
+	if err := c.cleanupStaleProcessSlotsForIndex(ctx, userSlotIndex, userMembers, activeRequestPrefix, now); err != nil {
+		return err
+	}
+
+	// API Key 槽位升级为准入槽后与账号/用户槽位同等对待：崩溃残留必须在启动时清掉，
+	// 否则该 key 会被自己的旧槽位堵到 TTL 过期。
+	apiKeyMembers, err := c.allIndexMembers(ctx, apiKeyActiveIndexKey)
+	if err != nil {
+		return err
+	}
+	return c.cleanupStaleProcessSlotsForIndex(ctx, apiKeySlotIndex, apiKeyMembers, activeRequestPrefix, now)
 }
 
 // sweepLegacyWaitKeysOnce 一次性清扫活跃索引机制上线前遗留的等待计数键。
