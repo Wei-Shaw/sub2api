@@ -690,6 +690,48 @@ func TestGPT63PricingAcrossTiersCacheTTLAndLongContext(t *testing.T) {
 	}
 }
 
+func TestGPT63RelayManifestTemplate(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	legacy := openai.CodexBaseInstructionsForModel("gpt-5.5")
+	official := openai.CodexBaseInstructionsForModel(model)
+	for _, tc := range []struct{ name, slug, target, input, want string }{
+		{"旧模板", model, model, legacy, official},
+		{"公开别名", "public", model, legacy, official},
+		{"别名缺少模板", "public", model, "", official},
+		{"保留自定义模板", model, model, legacy + " 自定义", legacy + " 自定义"},
+		{"其他型号", "gpt-5.5", "gpt-5.5", legacy, legacy},
+		{"映射到旧型号", model, "gpt-5.5", legacy, legacy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := rawGPT56ResponsesAPIKeyAccount(tc.slug, tc.target)
+			messages := map[string]any{"custom": true}
+			if tc.input != "" {
+				messages["instructions_template"] = tc.input
+			}
+			body, err := json.Marshal(map[string]any{"models": []any{map[string]any{"slug": tc.slug, "model_messages": messages}}})
+			require.NoError(t, err)
+			response := &OpenAIModelsResponse{Body: body}
+			require.NoError(t, (&OpenAIGatewayService{}).CompleteAPIKeyCodexModelsManifestForClient(response, account))
+			entry := decodeCodexManifestModels(t, response.Body)[0]
+			require.Equal(t, tc.slug, entry["slug"])
+			got := entry["model_messages"].(map[string]any)
+			require.Equal(t, true, got["custom"])
+			require.True(t, tc.want == got["instructions_template"], "清单模板不符")
+			require.Equal(t, CodexModelsManifestETag(response.Body), response.ETag)
+		})
+	}
+}
+
+func requireGPT63Instructions(t *testing.T, entry map[string]any) {
+	t.Helper()
+	messages, ok := entry["model_messages"].(map[string]any)
+	require.True(t, ok)
+	template, ok := messages["instructions_template"].(string)
+	require.True(t, ok)
+	require.True(t, strings.HasPrefix(template, "You are Codex, an agent based on GPT-6."), "模型 %v 返回了错误的提示词", entry["slug"])
+	require.Equal(t, openai.CodexBaseInstructionsForModel("gpt-6.3-astra"), template)
+}
+
 func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 	const model = "gpt-6.3-astra"
 	descriptor := newConfiguredCodexModelDescriptor(model)
@@ -735,6 +777,7 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 		BuildCodexModelsManifestForGroup(context.Background(), &Group{ID: 1, Platform: PlatformOpenAI}, "", []string{model})
 	require.NoError(t, err)
 	syncedModel := decodeCodexManifestModels(t, syncedBody)[0]
+	requireGPT63Instructions(t, syncedModel)
 	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra", "persistent"}, effortsFromManifestModel(t, syncedModel))
 	syncedLevels := syncedModel["supported_reasoning_levels"].([]any)
 	lastLevel := syncedLevels[len(syncedLevels)-1].(map[string]any)
@@ -801,6 +844,7 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 				want = []any{"text", "image", "audio"}
 			}
 			require.Equal(t, want, models[0]["input_modalities"])
+			requireGPT63Instructions(t, models[0])
 			require.Equal(t, tc.wantLite, models[0]["use_responses_lite"])
 			tiers, ok := models[0]["service_tiers"].([]any)
 			require.True(t, ok)
@@ -827,6 +871,7 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 			models := decodeCodexManifestModels(t, body)
 			require.Len(t, models, 1)
 			require.Equal(t, tc.want, models[0]["input_modalities"])
+			requireGPT63Instructions(t, models[0])
 			require.Equal(t, false, models[0]["use_responses_lite"])
 		})
 	}
@@ -863,6 +908,7 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 			require.NoError(t, (&OpenAIGatewayService{}).CompleteAPIKeyCodexModelsManifestForClient(response, tc.account))
 			models := decodeCodexManifestModels(t, response.Body)
 			require.Len(t, models, 1)
+			requireGPT63Instructions(t, models[0])
 			require.Equal(t, tc.want, models[0]["input_modalities"])
 			require.Equal(t, false, models[0]["use_responses_lite"])
 		})

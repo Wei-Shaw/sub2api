@@ -143,10 +143,7 @@ func openAIReasoningEffortToClaudeOutputEffort(effort string) string {
 	}
 }
 
-// openAICompatAnthropicReasoningEffort resolves the effort emitted by the
-// Anthropic bridge after the final upstream model is known. Anthropic's max is
-// normally translated to OpenAI xhigh, but GPT-5.6 accepts the original max
-// value on Responses and Chat Completions.
+// 协议转换后按最终上游模型恢复客户端显式指定的 max，旧模型继续使用 xhigh。
 func openAICompatAnthropicReasoningEffort(req *apicompat.AnthropicRequest, upstreamModel, convertedEffort string) string {
 	if convertedEffort == "none" {
 		return convertedEffort
