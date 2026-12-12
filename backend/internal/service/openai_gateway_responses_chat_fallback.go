@@ -24,6 +24,28 @@ import (
 
 const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
 
+// A model mapping can hide the original model's Responses requirement. Chat
+// Completions has no equivalent for video references or their replay items.
+func hasResponsesVideoInput(tools []apicompat.ResponsesTool, input json.RawMessage) bool {
+	for _, tool := range tools {
+		if tool.Type == "video_read" {
+			return true
+		}
+	}
+	items := parseRawJSONView(input)
+	if !items.IsArray() {
+		return false
+	}
+	found := false
+	items.ForEach(func(_, item gjson.Result) bool {
+		typ := item.Get("type").String()
+		found = isCodexVideoCallItemType(typ) || typ == "input_video_reference" ||
+			item.Get(`content.#(type=="input_video_reference")`).Exists()
+		return !found
+	})
+	return found
+}
+
 // forwardResponsesViaRawChatCompletions serves /v1/responses clients through an
 // upstream that only supports /v1/chat/completions.
 func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
@@ -71,8 +93,13 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
-	if openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0 {
-		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
+	videoInput := hasResponsesVideoInput(effectiveTools, responsesReq.Input)
+	if videoInput || (openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0) {
+		feature := "tool calls"
+		if videoInput {
+			feature = "video input"
+		}
+		err := fmt.Errorf("%s requires Responses for %s; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel), feature)
 		// A managed gateway can select another account. Do not commit an error or
 		// attempt a lossy Chat conversion before the existing failover loop runs.
 		// Direct/single-account callers have no selector and keep their JSON 400.
