@@ -23,3 +23,14 @@ func geminiStreamAbortedWithBillableOutput(c *gin.Context, err error, usage *Cla
 	}
 	return usage.hasObservedTokens() || observedGeminiImageOutputs(c) > 0
 }
+
+// geminiStreamErrorBillable 判断上游读流失败时是否已有可记账的产出。用于客户端仍在、
+// 但上游 RST / 代理或传输中断 / 读间隔超时的场景：正文与累计 usageMetadata 已下发给
+// 客户端，直接丢弃会让这次请求在用量记录里完全消失（issue #9270 观测到的偏差来源之一）。
+// 与 geminiStreamAbortedWithBillableOutput 的区别是这里不要求客户端断开。
+func geminiStreamErrorBillable(c *gin.Context, usage *ClaudeUsage, sawDataEvent bool) bool {
+	if !sawDataEvent {
+		return false
+	}
+	return usage.hasObservedTokens() || observedGeminiImageOutputs(c) > 0
+}

@@ -87,9 +87,23 @@ func TestGeminiForwardNative_ClientDisconnectWithoutUsageStaysUnbilled(t *testin
 	require.Nil(t, result)
 }
 
-func TestGeminiForwardNative_UpstreamReadErrorWithLiveClientStaysError(t *testing.T) {
+func TestGeminiForwardNative_UpstreamReadErrorWithLiveClientBillsObservedUsage(t *testing.T) {
 	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, false)
+
+	result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
+	// 错误照旧上抛（客户端看到截断流），但已下发正文 + 累计用量必须随结果带回给 handler 记账。
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NotNil(t, result)
+	require.Equal(t, 10, result.Usage.InputTokens)
+	require.Equal(t, 5, result.Usage.OutputTokens)
+	require.False(t, result.ClientDisconnect)
+}
+
+func TestGeminiForwardNative_UpstreamReadErrorWithoutObservedUsageStaysUnbilled(t *testing.T) {
+	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	// 只吐了一帧正文、没有 usageMetadata 就中断：没有可记账的用量，保持原来的「不入账」行为。
+	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, geminiAbortTextChunk, false)
 
 	result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
