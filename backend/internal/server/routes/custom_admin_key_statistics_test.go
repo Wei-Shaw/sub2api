@@ -198,3 +198,82 @@ func TestScopedAdminRegisteredStatisticsAndOpenAIRoutes(t *testing.T) {
 		}
 	}
 }
+
+type scopedRouteOpenCodeAccounts struct {
+	service.AccountRepository
+	accounts map[int64]*service.Account
+}
+
+func (r scopedRouteOpenCodeAccounts) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	if account := r.accounts[id]; account != nil {
+		return account, nil
+	}
+	return nil, service.ErrAccountNotFound
+}
+
+func TestScopedAdminReadsOpenCodeGoUsageSnapshot(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := service.NewSettingService(nil, nil)
+	settings.SetScopedAdminKeyRepository(&scopedRouteKeys{})
+	key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{
+		Name: "OpenCode Go", Enabled: true,
+		Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{
+			Permissions: []string{"accounts.usage.read"},
+			GroupIDs:    []int64{1}, AccountTypes: []string{service.AccountTypeAPIKey}, Platforms: []string{service.PlatformOpenCodeGo},
+		}}},
+	}, 9)
+	require.NoError(t, err)
+
+	allowed := service.Account{
+		ID: 1, GroupIDs: []int64{1}, Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenCodeGo,
+		Credentials: map[string]any{"api_key": "PRIVATE_KEY"},
+		Extra: map[string]any{
+			service.OpenCodeGoUsageSnapshotExtraKey: service.OpenCodeGoUsageSnapshot{
+				Status: service.OpenCodeGoUsageStatusOK,
+				Data:   &service.OpenCodeGoUsageData{Rolling: service.OpenCodeGoUsageWindow{Percent: 25}},
+			},
+		},
+	}
+	outside := allowed
+	outside.ID, outside.GroupIDs = 2, []int64{2}
+	shadow := allowed
+	shadow.ID, shadow.ParentAccountID = 3, &outside.ID
+	usage := service.NewOpenCodeGoUsageService(scopedRouteOpenCodeAccounts{accounts: map[int64]*service.Account{
+		1: &allowed, 2: &outside, 3: &shadow,
+	}}, nil, nil)
+	t.Cleanup(usage.Stop)
+
+	users := service.NewUserService(&scopedRouteUsers{}, nil, nil, nil)
+	auth := middleware.NewAdminAuthMiddleware(nil, users, settings, nil)
+	accounts := &adminhandler.AccountHandler{}
+	accounts.SetOpenCodeGoUsageService(usage)
+	router := gin.New()
+	RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: accounts}}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
+
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "/1/opencode-go-usage", 200},
+		{"GET", "/2/opencode-go-usage", 404},
+		{"GET", "/3/opencode-go-usage", 404},
+		{"GET", "/4/opencode-go-usage", 404},
+		{"GET", "/opencode-go-usage/settings", 403},
+		{"PUT", "/1/opencode-go-usage/auto-refresh", 403},
+		{"POST", "/1/opencode-go-usage/refresh", 403},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			request := httptest.NewRequest(tc.method, "/api/v1/admin/accounts"+tc.path, nil)
+			request.Header.Set("x-api-key", key)
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			require.Equal(t, tc.want, recorder.Code, recorder.Body.String())
+			if tc.want == 200 {
+				require.Contains(t, recorder.Body.String(), `"percent":25`)
+			} else {
+				require.NotContains(t, recorder.Body.String(), `"snapshot"`)
+			}
+			require.NotContains(t, recorder.Body.String(), "PRIVATE_KEY")
+		})
+	}
+}
