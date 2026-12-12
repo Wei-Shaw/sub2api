@@ -155,6 +155,14 @@ func invalidBulkOpenAIResponsesMode() error {
 	)
 }
 
+func validateOpenAITierEndpoint(credentials map[string]any) error {
+	baseURL, _ := credentials["base_url"].(string)
+	if !isCustomOpenAITierEndpoint(baseURL) {
+		return infraerrors.BadRequest("OPENAI_TIER_CUSTOM_ENDPOINT_REQUIRED", "ignoring default service_tier downgrade requires a custom HTTP(S) base URL")
+	}
+	return nil
+}
+
 func validateBulkOpenAISettingsTargets(
 	input *BulkUpdateAccountsInput,
 	settings bulkOpenAISettings,
@@ -183,6 +191,15 @@ func validateBulkOpenAISettingsTargets(
 		if settings.ignoreDefaultServiceTierDowngrade {
 			if account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
 				return 0, invalidBulkOpenAITarget(accountID, "ignoring default service_tier downgrade requires an OpenAI API-key account")
+			}
+			if input.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+				credentials := account.Credentials
+				if _, changed := input.Credentials["base_url"]; changed {
+					credentials = input.Credentials
+				}
+				if err := validateOpenAITierEndpoint(credentials); err != nil {
+					return 0, invalidBulkOpenAITarget(accountID, err.Error())
+				}
 			}
 		}
 

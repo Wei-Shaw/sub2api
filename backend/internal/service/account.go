@@ -1596,7 +1596,11 @@ func (a *Account) IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() bool {
 	if !ok || !enabled {
 		return false
 	}
-	endpoint, err := url.Parse(a.GetOpenAIBaseURL())
+	return isCustomOpenAITierEndpoint(a.GetOpenAIBaseURL())
+}
+
+func isCustomOpenAITierEndpoint(baseURL string) bool {
+	endpoint, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
 		return false
 	}

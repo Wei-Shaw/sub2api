@@ -22,7 +22,7 @@ func TestCRSSyncOpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 		{
 			name:        "API key create preserves source true",
 			collection:  "openaiResponsesAccounts",
-			credentials: map[string]any{"api_key": "sk-test"},
+			credentials: map[string]any{"api_key": "sk-test", "base_url": "https://relay.example"},
 			sourceExtra: map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 			wantAction:  "created",
 			wantPresent: true,
@@ -37,9 +37,16 @@ func TestCRSSyncOpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 			wantPresent: false,
 		},
 		{
-			name:          "API key update preserves existing true when source omits key",
+			name:          "同步缺省官方地址清除旧的中转计费设置",
 			collection:    "openaiResponsesAccounts",
 			credentials:   map[string]any{"api_key": "sk-test"},
+			existingExtra: map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+			wantAction:    "updated",
+		},
+		{
+			name:          "API key update preserves existing true when source omits key",
+			collection:    "openaiResponsesAccounts",
+			credentials:   map[string]any{"api_key": "sk-test", "base_url": "https://relay.example/v1"},
 			existingExtra: map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 			wantAction:    "updated",
 			wantPresent:   true,
@@ -48,7 +55,7 @@ func TestCRSSyncOpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 		{
 			name:          "API key update clears key when source explicitly sends false",
 			collection:    "openaiResponsesAccounts",
-			credentials:   map[string]any{"api_key": "sk-test"},
+			credentials:   map[string]any{"api_key": "sk-test", "base_url": "https://relay.example/v1"},
 			sourceExtra:   map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: false},
 			existingExtra: map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 			wantAction:    "updated",
@@ -103,7 +110,7 @@ func TestCRSSyncOpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 				if tt.collection == "openaiResponsesAccounts" {
 					accountType = AccountTypeAPIKey
 				}
-				existing = &Account{ID: 42, Platform: PlatformOpenAI, Type: accountType, Extra: existingExtra}
+				existing = &Account{ID: 42, Platform: PlatformOpenAI, Type: accountType, Extra: existingExtra, Credentials: map[string]any{"base_url": "https://relay.example"}}
 			}
 			repo := newCRSLongContextAccountRepo(existing)
 			result := runCRSOpenAILongContextSync(t, repo, crsOpenAILongContextSource{

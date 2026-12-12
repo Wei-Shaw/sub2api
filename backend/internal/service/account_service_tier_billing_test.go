@@ -288,10 +288,11 @@ func TestAdminServiceCreateAccount_OpenAIIgnoreDefaultServiceTierDowngrade(t *te
 func TestAdminServiceUpdateAccount_OpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 	t.Run("enables and clears flag on openai apikey", func(t *testing.T) {
 		repo := &serviceTierExtraRepoStub{account: &Account{
-			ID:       1,
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeAPIKey,
-			Extra:    map[string]any{},
+			Credentials: map[string]any{"base_url": "https://relay.example"},
+			ID:          1,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Extra:       map[string]any{},
 		}}
 		svc := &adminServiceImpl{accountRepo: repo}
 
@@ -311,11 +312,12 @@ func TestAdminServiceUpdateAccount_OpenAIIgnoreDefaultServiceTierDowngrade(t *te
 
 	t.Run("preserves flag when updating non-extra fields on openai apikey", func(t *testing.T) {
 		repo := &serviceTierExtraRepoStub{account: &Account{
-			ID:       1,
-			Name:     "old-name",
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeAPIKey,
-			Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+			Credentials: map[string]any{"base_url": "https://relay.example"},
+			ID:          1,
+			Name:        "old-name",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 		}}
 		svc := &adminServiceImpl{accountRepo: repo}
 
@@ -380,9 +382,10 @@ func TestAdminServiceDuplicateAccount_PreservesOpenAIIgnoreDefaultServiceTierDow
 func TestAdminServiceUpdateAccountExtra_OpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 	t.Run("allows true and false for openai apikey JSONB merge", func(t *testing.T) {
 		repo := &serviceTierExtraRepoStub{account: &Account{
-			ID:       1,
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{"base_url": "https://relay.example"},
+			ID:          1,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
 		}}
 		svc := &adminServiceImpl{accountRepo: repo}
 
@@ -431,12 +434,62 @@ func TestAdminServiceUpdateAccountExtra_OpenAIIgnoreDefaultServiceTierDowngrade(
 	})
 }
 
+func TestServiceTierBillingAddressChange(t *testing.T) {
+	const key = OpenAIIgnoreDefaultServiceTierDowngradeExtraKey
+	repo := &serviceTierExtraRepoStub{account: &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://relay.example/v1"}, Extra: map[string]any{key: true}}}
+	svc := &adminServiceImpl{accountRepo: repo}
+	ctx := context.Background()
+	updated, err := svc.UpdateAccount(ctx, 1, &UpdateAccountInput{Credentials: map[string]any{"base_url": "https://api.openai.com"}})
+	require.NoError(t, err)
+	require.NotContains(t, updated.Extra, key)
+	require.Error(t, svc.UpdateAccountExtra(ctx, 1, map[string]any{key: true}))
+	require.Zero(t, repo.updateExtraCalls)
+	updated, err = svc.UpdateAccount(ctx, 1, &UpdateAccountInput{Credentials: map[string]any{"base_url": "https://relay.example/v1"}})
+	require.NoError(t, err)
+	require.NotContains(t, updated.Extra, key)
+	require.Equal(t, "default", ResolveOpenAIServiceTierBilling(updated, "priority", "default").Billing)
+}
+
+func TestServiceTierBillingBulkEffectiveAddress(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		credentials map[string]any
+		enabled     bool
+		reject      bool
+	}{
+		{name: "mixed", enabled: true, reject: true},
+		{name: "disable mixed"},
+		{name: "move to official", credentials: map[string]any{"base_url": "https://API.OPENAI.COM.:443/v1"}, enabled: true, reject: true},
+		{name: "move to relay", credentials: map[string]any{"base_url": "https://relay.example/v1"}, enabled: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			repo := &serviceTierExtraRepoStub{accounts: []*Account{
+				{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example"}},
+				{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+			}}
+			svc := &adminServiceImpl{accountRepo: repo}
+			_, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+				AccountIDs: []int64{1, 2}, Credentials: testCase.credentials,
+				Extra: map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: testCase.enabled},
+			})
+			if testCase.reject {
+				require.Zero(t, repo.bulkUpdateCalls)
+				require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, repo.bulkUpdateCalls)
+		})
+	}
+}
+
 func TestAdminServiceBulkUpdateAccounts_OpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 	t.Run("allows enabling and disabling on openai apikey targets", func(t *testing.T) {
 		for _, value := range []bool{true, false} {
 			repo := &serviceTierExtraRepoStub{accounts: []*Account{
-				{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
-				{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+				{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
+				{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://two.example"}},
 			}}
 			svc := &adminServiceImpl{accountRepo: repo}
 
@@ -493,8 +546,8 @@ func TestAdminServiceBulkUpdateAccounts_OpenAIIgnoreDefaultServiceTierDowngrade(
 
 	t.Run("resolves filtered targets and enforces openai apikey eligibility", func(t *testing.T) {
 		repo := &serviceTierExtraRepoStub{accounts: []*Account{
-			{ID: 10, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
-			{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+			{ID: 10, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
+			{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://two.example"}},
 		}}
 		svc := &adminServiceImpl{accountRepo: repo}
 

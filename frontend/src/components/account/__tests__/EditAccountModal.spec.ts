@@ -2576,6 +2576,10 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://api.openai.com/v1')
     expect(toggle.attributes('disabled')).toBeDefined()
     expect(toggle.attributes('aria-checked')).toBe('false')
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://another-relay.example/v1')
+    expect(toggle.attributes('disabled')).toBeUndefined()
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://api.openai.com/v1')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty(

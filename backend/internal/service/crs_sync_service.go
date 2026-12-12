@@ -799,6 +799,7 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		if existing != nil {
 			existingExtra = existing.Extra
 		}
+		_, explicitTier := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 		extra, err = mergeCRSOpenAIExtra(AccountTypeAPIKey, existingExtra, extra)
 		if err != nil {
 			item.Action = "failed"
@@ -809,6 +810,10 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		}
 		if existing != nil {
 			credentials = mergeMap(existing.Credentials, credentials)
+		}
+		baseURL, _ := credentials["base_url"].(string)
+		if !isCustomOpenAITierEndpoint(baseURL) || (!explicitTier && existing != nil && existing.GetCredential("base_url") != baseURL) {
+			delete(extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
 		}
 		reconcileCRSUpstreamBillingProbeExtra(existing, PlatformOpenAI, AccountTypeAPIKey, credentials, extra)
 
