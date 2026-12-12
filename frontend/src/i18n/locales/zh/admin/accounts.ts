@@ -634,6 +634,7 @@ export default {
         resetAccountRecoveryFailed: '窗口已重置，但账号状态恢复失败，请手动恢复账号状态。',
         resetAccountRefreshFailed: '窗口、账号状态和重置次数缓存已更新，但无法加载最新账号显示。',
         refreshCachePersistFailed: '已显示实时次数，但到期明细获取失败，仍保留原有缓存明细。',
+        autoTriggerExpiry: '到期前',
         autoStatus: {
           checking: '检测中',
           available: '卡可用',
@@ -1232,9 +1233,13 @@ export default {
 	  },
       autoResetCredit: {
 	    title: '自动使用重置卡',
-	    hint: '仅在实际用量达到阈值时使用最早到期的可用卡；默认关闭。无卡或失败时账号保持暂停。',
+	    hint: '任一勾选的条件满足时，使用符合条件且最早到期的重置卡。默认关闭。无卡或重置失败时，账号保持暂停。',
 	    condition5h: '5h 触发',
 	    condition7d: '7d 触发',
+	    conditionExpiry: '重置卡到期前触发',
+	    expiryMinutes: '到期前分钟数',
+	    expiryHint: '每分钟检查是否有将在此时间内到期的重置卡。请输入 1–1440 之间的整数。',
+	    expiryMinutesInvalid: '到期前分钟数必须是 1–1440 之间的整数。',
 	    conditionRequired: '请至少选择一个自动用卡触发条件。',
 	    threshold5h: '5h 自动用卡阈值(%)',
 	    threshold7d: '7d 自动用卡阈值(%)',
