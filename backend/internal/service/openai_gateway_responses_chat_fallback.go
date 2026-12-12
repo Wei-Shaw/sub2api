@@ -58,8 +58,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, body); policyErr != nil {
 		if IsReasoningEffortPolicyDenied(policyErr) {
-			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-			writeOpenAIResponsesFallbackError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+			writeOpenAIReasoningEffortPolicyDeniedResponse(c, policyErr)
 		}
 		return nil, policyErr
 	} else if changed {

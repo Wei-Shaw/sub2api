@@ -122,6 +122,36 @@ func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, IsReasoningEffortPolicyDenied(err))
 
+	// Superseded historical configuration_update entries must neither brick a
+	// compliant turn under deny nor mutate prompt-cache prefixes under downgrade.
+	supersededPersistent := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"low"}}]}`)
+	outSuperseded, changed, err := ApplyOpenAIReasoningEffortPolicy(supersededPersistent, "high", nil, ReasoningEffortOverLimitDeny)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.JSONEq(t, string(supersededPersistent), string(outSuperseded))
+
+	outSupersededDowngrade, changed, err := ApplyOpenAIReasoningEffortPolicy(supersededPersistent, "high", nil, ReasoningEffortOverLimitDowngrade)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.JSONEq(t, string(supersededPersistent), string(outSupersededDowngrade))
+
+	supersededMax := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"low"}}]}`)
+	_, changed, err = ApplyOpenAIReasoningEffortPolicy(supersededMax, "high", []ReasoningEffortMapping{{From: "max", To: ReasoningEffortMappingDeny}}, ReasoningEffortOverLimitDeny)
+	require.NoError(t, err)
+	require.False(t, changed)
+
+	// Trailing empty or unrecognized configuration_update values must NOT shadow
+	// an active earlier "disabled" update.
+	shadowedPersistent := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{}},{"type":"configuration_update","reasoning":{"effort":"bogus"}}]}`)
+	_, _, err = ApplyOpenAIReasoningEffortPolicy(shadowedPersistent, "high", nil, ReasoningEffortOverLimitDeny)
+	require.Error(t, err)
+	require.True(t, IsReasoningEffortPolicyDenied(err))
+
+	shadowedDowngraded, changed, err := ApplyOpenAIReasoningEffortPolicy(shadowedPersistent, "high", nil, ReasoningEffortOverLimitDowngrade)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{}},{"type":"configuration_update","reasoning":{"effort":"bogus"}}]}`, string(shadowedDowngraded))
+
 	// Post-resolution WS enforcement covers omitted "model" on follow-up turns
 	// and mapped aliases without double-applying mappings.
 	wsOmittedModel := []byte(`{"type":"response.create","previous_response_id":"resp_1","reasoning":{"effort":"disabled"},"input":"keep going"}`)
@@ -343,6 +373,9 @@ func TestGPT63MappedAliasPersistentCeilingEnforcedAcrossHTTPFallbacks(t *testing
 		_, err := svc.forwardResponsesViaRawChatCompletions(denyCtx, c, account, []byte(body), time.Now())
 		require.True(t, IsReasoningEffortPolicyDenied(err))
 		require.Equal(t, http.StatusForbidden, recorder.Code)
+		require.True(t, IsResponseCommitted(c))
+		var respBody map[string]any
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &respBody))
 	})
 
 	t.Run("passthrough deny on channel-mapped GPT-6.3 persistent", func(t *testing.T) {
@@ -358,6 +391,9 @@ func TestGPT63MappedAliasPersistentCeilingEnforcedAcrossHTTPFallbacks(t *testing
 		_, err := svc.forwardOpenAIPassthrough(denyCtx, c, passthroughAcct, body, body, "public", false, nil, false, time.Now())
 		require.True(t, IsReasoningEffortPolicyDenied(err))
 		require.Equal(t, http.StatusForbidden, recorder.Code)
+		require.True(t, IsResponseCommitted(c))
+		var respBody map[string]any
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &respBody))
 	})
 
 	t.Run("passthrough downgrade rewrites disabled effort before upstream", func(t *testing.T) {
@@ -384,10 +420,19 @@ func TestGPT63MappedAliasPersistentCeilingEnforcedAcrossHTTPFallbacks(t *testing
 		require.Equal(t, "high", outbound["reasoning"].(map[string]any)["effort"])
 	})
 
-	t.Run("policy denied writer handles nil gin context safely", func(t *testing.T) {
+	t.Run("policy denied writer handles nil gin context and committed SSE stream safely", func(t *testing.T) {
 		require.NotPanics(t, func() {
 			writeOpenAIReasoningEffortPolicyDeniedResponse(nil, &ReasoningEffortOverLimitError{Requested: "disabled", Max: "high"})
 		})
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.Write([]byte(": keepalive\n\n"))
+		writeOpenAIReasoningEffortPolicyDeniedResponse(c, &ReasoningEffortOverLimitError{Requested: "disabled", Max: "high"})
+		require.True(t, IsResponseCommitted(c))
+		require.Contains(t, recorder.Body.String(), "event: response.failed")
+		require.Contains(t, recorder.Body.String(), "permission_error")
 	})
 }
 
