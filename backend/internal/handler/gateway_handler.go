@@ -1416,7 +1416,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	}
 
 	// Get available models from account configurations for the selected group platform.
-	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
+	availableModels := h.gatewayService.DiscoverAvailableModels(c.Request.Context(), groupID, platform, h.openAIGatewayService)
 	if platform == service.PlatformAnthropic {
 		var group *service.Group
 		if apiKey != nil {

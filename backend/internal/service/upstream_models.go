@@ -1109,10 +1109,9 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 	}
 
 	baseURL := "https://api.anthropic.com"
-	authHeaderName := ""
-	authHeaderValue := ""
-	apiKeyAuthToken := ""
+	authToken := ""
 	betaHeader := ""
+	bearer := false
 
 	if account.IsOAuth() {
 		accessToken := strings.TrimSpace(account.GetCredential("access_token"))
@@ -1126,9 +1125,9 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 		if accessToken == "" {
 			return nil, newUpstreamModelSyncConfigError("No Anthropic access token is available", nil)
 		}
-		authHeaderName = "Authorization"
-		authHeaderValue = "Bearer " + accessToken
+		authToken = accessToken
 		betaHeader = claude.DefaultBetaHeader
+		bearer = true
 	} else if account.Type == AccountTypeAPIKey {
 		apiKey := strings.TrimSpace(account.GetCredential("api_key"))
 		if apiKey == "" {
@@ -1138,7 +1137,7 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 		if strings.TrimSpace(baseURL) == "" {
 			baseURL = "https://api.anthropic.com"
 		}
-		apiKeyAuthToken = apiKey
+		authToken = apiKey
 		betaHeader = claude.APIKeyBetaHeader
 	} else {
 		return nil, newUpstreamModelSyncUnsupportedError(
@@ -1150,25 +1149,11 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Anthropic base URL", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildV1ModelsURL(normalizedBaseURL), nil)
+	req, err := http.NewRequestWithContext(WithHTTPUpstreamRedirectsDisabled(ctx), http.MethodGet, buildV1ModelsURL(normalizedBaseURL), nil)
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Anthropic model list URL", err)
 	}
-	for key, value := range claude.DefaultHeaders() {
-		req.Header.Set(key, value)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("anthropic-beta", betaHeader)
-	if authHeaderName != "" {
-		req.Header.Set(authHeaderName, authHeaderValue)
-	} else {
-		// Ollama Cloud Anthropic 兼容端点按实际 base_url 强制 Bearer，其余保持
-		// extra/default 行为。
-		setAnthropicAPIKeyAuthHeader(req.Header, account, apiKeyAuthToken, normalizedBaseURL)
-	}
-	// 账号级请求头覆写：模型列表探测与真实转发保持一致的最终头
-	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
+	applyAnthropicModelsHeaders(req, account, normalizedBaseURL, authToken, bearer, betaHeader)
 	return req, nil
 }
 
@@ -1198,7 +1183,7 @@ func (s *AccountTestService) buildAntigravityAPIKeyModelsRequest(ctx context.Con
 		return nil, newUpstreamModelSyncConfigError("Invalid Antigravity base URL", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildV1ModelsURL(normalizedBaseURL), nil)
+	req, err := http.NewRequestWithContext(WithHTTPUpstreamRedirectsDisabled(ctx), http.MethodGet, buildV1ModelsURL(normalizedBaseURL), nil)
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Antigravity model list URL", err)
 	}
