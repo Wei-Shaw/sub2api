@@ -517,38 +517,63 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}, nil
 	}
 
-	writeClientMessage := func(message []byte) error {
+	clientReader := NewOpenAIWSIngressClientReader(clientConn)
+	if hooks != nil && hooks.ClientReader != nil {
+		clientReader = hooks.ClientReader
+	}
+	writeClientRaw := func(message []byte) error {
 		writeCtx, cancel := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
 		defer cancel()
+		return clientConn.Write(writeCtx, coderws.MessageText, message)
+	}
+	writeClientMessage := func(message []byte) error {
 		message = restoreCodexToolNamesFromContext(c, message)
 		message = rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), message)
-		return clientConn.Write(writeCtx, coderws.MessageText, message)
+		return writeClientRaw(message)
 	}
 
 	readClientMessage := func() ([]byte, error) {
 		idleTimeout := s.openAIWSIngressInterTurnIdleTimeout()
-		msgType, payload, readErr := ReadOpenAIWSClientMessage(
-			ctx,
-			clientConn,
-			idleTimeout,
-			coderws.StatusNormalClosure,
-			"websocket idle timeout",
-		)
-		if readErr != nil {
-			var closeErr *OpenAIWSClientCloseError
-			if errors.As(readErr, &closeErr) && closeErr.StatusCode() == coderws.StatusNormalClosure {
-				logOpenAIWSModeInfo("ingress_ws_inter_turn_idle_timeout account_id=%d timeout_seconds=%d", account.ID, int(idleTimeout.Seconds()))
+		waitStarted := time.Now()
+		for {
+			remaining := idleTimeout
+			if idleTimeout > 0 {
+				remaining = idleTimeout - time.Since(waitStarted)
+				if remaining <= 0 {
+					remaining = time.Nanosecond
+				}
 			}
-			return nil, readErr
-		}
-		if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
-			return nil, NewOpenAIWSClientCloseError(
-				coderws.StatusPolicyViolation,
-				fmt.Sprintf("unsupported websocket client message type: %s", msgType.String()),
+			msgType, payload, readErr := clientReader.read(
+				ctx,
+				nil,
+				remaining,
+				coderws.StatusNormalClosure,
+				"websocket idle timeout",
+				nil,
 				nil,
 			)
+			if readErr != nil {
+				var closeErr *OpenAIWSClientCloseError
+				if errors.As(readErr, &closeErr) && closeErr.StatusCode() == coderws.StatusNormalClosure {
+					logOpenAIWSModeInfo("ingress_ws_inter_turn_idle_timeout account_id=%d timeout_seconds=%d", account.ID, int(idleTimeout.Seconds()))
+				}
+				return nil, readErr
+			}
+			if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
+				return nil, NewOpenAIWSClientCloseError(
+					coderws.StatusPolicyViolation,
+					fmt.Sprintf("unsupported websocket client message type: %s", msgType.String()),
+					nil,
+				)
+			}
+			if interrupt, ok := parseOpenAIWSInterrupt(payload); ok {
+				if err := interrupt.reject(writeClientRaw, "response_not_active"); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			return payload, nil
 		}
-		return payload, nil
 	}
 
 	firstPayload, err := parseClientPayload(1, firstClientMessage)
@@ -813,6 +838,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				reserve:  history.reserve,
 				disabled: !cacheTurn,
 			}
+			var bridgeInterrupt *openAIWSActiveInterrupt
+			writeBridgeEvent := func(message []byte) error {
+				eventType, responseID, _ := parseOpenAIWSEventEnvelope(message)
+				if eventType == "response.created" && responseID != "" && bridgeInterrupt == nil {
+					bridgeInterrupt = startOpenAIWSActiveInterrupt(ctx, clientReader, responseID, nil, writeClientRaw)
+				}
+				if isOpenAIWSTerminalEvent(eventType) {
+					bridgeInterrupt.stop()
+				}
+				return writeClientMessage(message)
+			}
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				ctx,
 				c,
@@ -827,8 +863,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				grokCacheIdentity,
 				turn,
 				collector,
-				writeClientMessage,
+				writeBridgeEvent,
 			)
+			bridgeInterrupt.stop()
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
 				return errOpenAIWSSessionPreempted
 			}
@@ -1121,7 +1158,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
+	var pendingInterruptAck string
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
+		pendingInterruptAck = ""
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
@@ -1159,6 +1198,19 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 
 		responseID := ""
+		var activeInterrupt *openAIWSActiveInterrupt
+		defer func() { activeInterrupt.stop() }()
+		var sendInterrupt func(openAIWSInterruptRequest) error
+		if account.UsesOpenAICodexProtocol() {
+			sendInterrupt = func(interrupt openAIWSInterruptRequest) error {
+				err := lease.WriteJSONWithContextTimeout(ctx, interrupt, s.openAIWSWriteTimeout())
+				if err != nil {
+					lease.MarkBroken()
+				}
+				return err
+			}
+		}
+		var interruptAckSeen bool
 		usage := OpenAIUsage{}
 		imageCounter := newOpenAIImageOutputCounter()
 		var firstTokenMs *int
@@ -1205,6 +1257,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 			if responseID == "" && eventResponseID != "" {
 				responseID = eventResponseID
+			}
+			if eventType == "response.created" && responseID != "" && activeInterrupt == nil {
+				activeInterrupt = startOpenAIWSActiveInterrupt(ctx, clientReader, responseID, sendInterrupt, writeClientRaw)
+			}
+			if isOpenAIWSInterruptAck(eventType, upstreamMessage, responseID) {
+				interruptAckSeen = true
 			}
 			if eventType != "" {
 				eventCount++
@@ -1335,6 +1393,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
 			if isTerminalEvent {
 				terminalEventCount++
+				if activeInterrupt.stop() && !interruptAckSeen {
+					pendingInterruptAck = responseID
+				}
 			}
 			if firstTokenMs == nil && isTokenEvent {
 				ms := int(time.Since(turnStart).Milliseconds())
@@ -2146,6 +2207,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		if connID != "" {
 			preferredConnID = connID
+		}
+
+		// A completion can race an interrupt already written upstream. Consume
+		// its acknowledgement on the owning lease before any later create.
+		if pendingInterruptAck != "" {
+			if err := relayOpenAIWSInterruptAck(ctx, sessionLease, clientReader, pendingInterruptAck, s.openAIWSReadTimeout(), writeClientMessage); err != nil {
+				sessionLease.MarkBroken()
+				return err
+			}
 		}
 
 		nextClientMessage, readErr := readClientMessage()

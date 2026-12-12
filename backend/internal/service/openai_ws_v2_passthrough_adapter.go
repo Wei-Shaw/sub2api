@@ -21,6 +21,7 @@ import (
 )
 
 type openAIWSClientFrameConn struct {
+	reader               *OpenAIWSIngressClientReader
 	conn                 *coderws.Conn
 	controlCtx           context.Context
 	interTurnIdleTimeout time.Duration
@@ -608,9 +609,12 @@ func (c *openAIWSClientFrameConn) ReadFrame(ctx context.Context) (coderws.Messag
 	if c.controlCtx != nil {
 		controlCtx = c.controlCtx
 	}
-	msgType, payload, err := readOpenAIWSClientMessageWithTimeoutStart(
+	if c.reader == nil {
+		c.reader = NewOpenAIWSIngressClientReader(c.conn)
+	}
+	msgType, payload, err := c.reader.read(
 		controlCtx,
-		c.conn,
+		ctx,
 		c.interTurnIdleTimeout,
 		coderws.StatusNormalClosure,
 		"websocket idle timeout",
@@ -986,6 +990,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		rewriteModelsETag: func(payload []byte) []byte {
 			return rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), payload)
 		},
+	}
+	if hooks != nil {
+		clientFrameConn.reader = hooks.ClientReader
 	}
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
 		inner: clientFrameConn,
