@@ -3347,10 +3347,11 @@ func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayOptInKeepsFastAndUltraf
 				APIKey: &APIKey{ID: 1025},
 				User:   &User{ID: 2025},
 				Account: &Account{
-					ID:       3025,
-					Platform: PlatformOpenAI,
-					Type:     AccountTypeAPIKey,
-					Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+					ID:          3025,
+					Platform:    PlatformOpenAI,
+					Type:        AccountTypeAPIKey,
+					Credentials: map[string]any{"base_url": "https://relay.example/v1"},
+					Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 				},
 			})
 
@@ -3414,10 +3415,11 @@ func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayOptInPreservesFreeOpenA
 			},
 			User: &User{ID: 2026},
 			Account: &Account{
-				ID:       3026,
-				Platform: PlatformOpenAI,
-				Type:     AccountTypeAPIKey,
-				Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+				ID:          3026,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Credentials: map[string]any{"base_url": "https://relay.example/v1"},
+				Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 			},
 		})
 
@@ -3454,10 +3456,11 @@ func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayOptInPreservesFreeOpenA
 			APIKey: &APIKey{ID: 1027},
 			User:   &User{ID: 2027},
 			Account: &Account{
-				ID:       3027,
-				Platform: PlatformOpenAI,
-				Type:     AccountTypeAPIKey,
-				Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+				ID:          3027,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Credentials: map[string]any{"base_url": "https://relay.example/v1"},
+				Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 			},
 		})
 

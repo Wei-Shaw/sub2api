@@ -2560,6 +2560,30 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     oauthWrapper.unmount()
   })
 
+  it('切回官方地址时停用并清除中转档位设置', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'openai' as const,
+      type: 'apikey' as const,
+      credentials: { api_key: 'sk-test', base_url: 'https://relay.example/v1' },
+      extra: { openai_ignore_default_service_tier_downgrade: true }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://api.openai.com/v1')
+    expect(toggle.attributes('disabled')).toBeDefined()
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty(
+      'openai_ignore_default_service_tier_downgrade'
+    )
+    wrapper.unmount()
+  })
+
   it('resyncs openai_ignore_default_service_tier_downgrade when switching account prop while mounted', async () => {
     const enabledAccount = {
       ...buildAccount(),

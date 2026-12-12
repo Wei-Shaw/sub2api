@@ -683,7 +683,7 @@ export default {
           'Disabled by default. Enable only when this account\'s upstream charges OpenAI API long-context rates above the model threshold.',
         ignoreDefaultServiceTierDowngrade: 'Ignore upstream default service tier downgrade',
         ignoreDefaultServiceTierDowngradeDesc:
-          'Disabled by default. Enable for API-key accounts backed by a self-hosted or third-party Codex relay whose terminal response always echoes service_tier=default: preserves outbound Fast / Ultrafast billing instead of downgrading to default, while keeping explicit flex downgrades and no-promotion rules intact. Keep disabled for the official OpenAI API.',
+          'Off by default. Only applies to custom URLs. For Codex relays that always return service_tier=default, retain outbound Fast / Ultrafast billing. Explicit flex downgrades and no-promotion rules still apply. Direct OpenAI API requests always honor actual downgrades.',
         ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
           'Custom Base URL detected: if this upstream is backed by a self-hosted or third-party Codex pool, enable this option to prevent Fast / Ultrafast requests from being billed as Standard.',
         responsesWebsocketsV2: 'Responses WebSocket v2',

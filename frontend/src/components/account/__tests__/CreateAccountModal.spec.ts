@@ -1383,6 +1383,7 @@ describe('CreateAccountModal OpenAI ignore default service_tier downgrade', () =
     await selectButtonByText(wrapper, 'API Key')
 
     const toggle = wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]')
+    expect(toggle.attributes('disabled')).toBeDefined()
     expect(toggle.attributes('aria-checked')).toBe('false')
     expect(
       wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-custom-base-url-hint"]').exists()
@@ -1441,6 +1442,7 @@ describe('CreateAccountModal OpenAI ignore default service_tier downgrade', () =
     ).toBe(false)
 
     await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://relay.example/v1')
     await wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').trigger('click')
     expect(
       wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').attributes('aria-checked')
@@ -1462,6 +1464,7 @@ describe('CreateAccountModal OpenAI ignore default service_tier downgrade', () =
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://relay.example/v1')
     await wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').trigger('click')
     expect(
       wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').attributes('aria-checked')

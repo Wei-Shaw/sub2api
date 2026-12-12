@@ -56,9 +56,10 @@ func TestAccountOpenAIIgnoreDefaultServiceTierDowngrade(t *testing.T) {
 		{
 			name: "openai apikey explicit true enables opt-in",
 			account: &Account{
-				Platform: PlatformOpenAI,
-				Type:     AccountTypeAPIKey,
-				Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+				Credentials: map[string]any{"base_url": "https://relay.example/v1"},
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 			},
 			wantFlag:    true,
 			wantIgnores: true,

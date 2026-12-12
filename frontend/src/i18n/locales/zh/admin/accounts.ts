@@ -812,7 +812,7 @@ export default {
         longContextBillingDesc: '默认关闭。仅当该账号的上游会按模型阈值收取 OpenAI API 长上下文费率时开启。',
         ignoreDefaultServiceTierDowngrade: '忽略上游 default 档位降级',
         ignoreDefaultServiceTierDowngradeDesc:
-          '默认关闭。适用于接入自建或第三方 Codex 中转上游（响应体恒回显 service_tier=default）：开启后保留出站的 Fast / Ultrafast 计费档位，不再按 default 降级；显式 flex 降级与“不升档”规则保持不变。直连 OpenAI 官方 API 请保持关闭。',
+          '默认关闭。仅对自定义地址生效。若 Codex 中转始终回显 service_tier=default，开启后按出站 Fast / Ultrafast 档位计费。仍接受显式 flex 降级，不会升档。直连 OpenAI 官方 API 时始终按实际档位结算。',
         ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
           '检测到自定义 Base URL：如果该上游后端为第三方或自建 Codex 账号池，建议开启此开关，避免 Fast / Ultrafast 请求被降级按 Standard 计费。',
         responsesWebsocketsV2: 'Responses WebSocket v2',
