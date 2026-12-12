@@ -54,7 +54,7 @@ func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
 	_, _, bodies := upstream.snapshot()
 	require.Len(t, bodies, 1)
 	require.Equal(t, "medium", gjson.GetBytes(bodies[0], "reasoning.effort").String())
-	require.JSONEq(t, input, gjson.GetBytes(bodies[0], "input").Raw)
+	require.JSONEq(t, `[{"type":"message","role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":"high"}}]`, gjson.GetBytes(bodies[0], "input").Raw)
 	require.Len(t, usageRepo.created, 1)
 	log := dto.UsageLogFromService(<-usageRepo.created)
 	require.NotNil(t, log.ReasoningEffort)
