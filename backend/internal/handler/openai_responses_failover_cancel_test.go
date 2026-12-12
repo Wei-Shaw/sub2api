@@ -51,7 +51,11 @@ func (u *openAIResponsesFailoverCancelUpstream) calls() []int64 {
 
 func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
 	t.Helper()
-	accounts := []service.Account{
+	return newOpenAIResponsesFailoverTestHandlerWithAccounts(t, upstream, &config.Config{RunMode: config.RunModeSimple}, openAIResponsesFailoverTestAccounts())
+}
+
+func openAIResponsesFailoverTestAccounts() []service.Account {
+	return []service.Account{
 		{
 			ID:          1,
 			Name:        "responses-account-1",
@@ -75,8 +79,11 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 			Credentials: map[string]any{"access_token": "token-2"},
 		},
 	}
+}
+
+func newOpenAIResponsesFailoverTestHandlerWithAccounts(t *testing.T, upstream service.HTTPUpstream, cfg *config.Config, accounts []service.Account) *OpenAIGatewayHandler {
+	t.Helper()
 	accountRepo := openAIImagesFailoverAccountRepo{accounts: accounts}
-	cfg := &config.Config{RunMode: config.RunModeSimple}
 	gatewayService := service.NewOpenAIGatewayService(
 		accountRepo,
 		nil,
