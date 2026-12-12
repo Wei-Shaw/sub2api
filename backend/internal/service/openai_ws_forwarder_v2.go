@@ -368,6 +368,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	imageCounter := newOpenAIImageOutputCounter()
 	var firstTokenMs *int
 	responseID := ""
+	// Upstream events pass through unchanged; the tracker only learns created_at
+	// so a synthesized response.failed matches the rest of the stream.
+	var createdAtTracker responsesCreatedAtStamper
 	var finalResponse []byte
 	wroteDownstream := false
 	needModelReplace := originalModel != mappedModel
@@ -626,6 +629,7 @@ readLoop:
 		if responseID == "" && eventResponseID != "" {
 			responseID = eventResponseID
 		}
+		createdAtTracker.Observe(message, eventType)
 
 		isTokenEvent := isOpenAIWSTokenEvent(eventType)
 		if isTokenEvent {
@@ -671,6 +675,22 @@ readLoop:
 
 		if eventType == "error" || eventType == "response.failed" {
 			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+			if clientPayload, creditFailure := sanitizeOpenAICreditExhaustedEventForClient(account, message); creditFailure {
+				lease.MarkBroken()
+				headers := lease.HandshakeHeaders()
+				upstreamMessage := extractOpenAISSEErrorMessage(message)
+				if !wroteDownstream && !clientDisconnected {
+					return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, headers.Get("x-request-id"), message, upstreamMessage, mappedModel, headers)
+				}
+				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, message, upstreamMessage, headers, mappedModel)
+				s.recordOpenAIStreamUpstreamError(c, account, false, headers.Get("x-request-id"), "stream_failed", message, upstreamMessage)
+				if eventType == "error" {
+					clientPayload = buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, createdAtTracker.Value(), clientPayload, openAIUpstreamAccessUnavailableClientMessage)
+				}
+				upstreamTerminalEvent = "response.failed"
+				emitStreamMessage(clientPayload, true)
+				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", openAIUpstreamAccessUnavailableClientMessage)
+			}
 		}
 
 		if eventType == "error" {

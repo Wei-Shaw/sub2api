@@ -677,7 +677,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
 		message := openAICompatFailedResponseMessage(finalResponse)
-		if openAIStreamFailedEventShouldFailover(payload, message) {
+		if openAIStreamFailedEventShouldFailover(account, payload, message) {
 			return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header)
 		}
 		message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payload, message)
@@ -1206,9 +1206,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				// Once Anthropic output has started, switching accounts would splice
 				// two model streams together. Surface a proper Anthropic error event
 				// instead of returning a failover error that the handler cannot retry.
-				shouldFailover := openAIStreamFailedEventShouldFailover(payloadBytes, message)
+				shouldFailover := openAIStreamFailedEventShouldFailover(account, payloadBytes, message)
 				if isBareErrorEvent {
-					shouldFailover = openAIStreamErrorEventShouldFailover(payloadBytes, message)
+					shouldFailover = openAIStreamErrorEventShouldFailover(account, payloadBytes, message)
 				}
 				if !clientOutputStarted && shouldFailover {
 					streamFailoverErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payloadBytes, message, upstreamModel, resp.Header)
@@ -1217,9 +1217,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payloadBytes, message, resp.Header, upstreamModel)
 				message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 				errStatus, errType, errMsg := http.StatusBadGateway, "api_error", message
-				// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
-				// 使按错误码配置的透传规则可命中。
-				if status, et, em, matched := applyOpenAIStreamFailedErrorPassthroughRule(
+				if isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, payloadBytes) {
+					errMsg = openAIUpstreamAccessUnavailableClientMessage
+				} else if status, et, em, matched := applyOpenAIStreamFailedErrorPassthroughRule(
 					c, account.Platform, payloadBytes, message,
 				); matched {
 					if em == "" {

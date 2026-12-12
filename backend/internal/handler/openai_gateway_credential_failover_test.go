@@ -87,6 +87,25 @@ func TestOpenAIAccessStateCredentialFailureUsesTypedSafeResponse(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
+func TestOpenAICreditExhaustedFailoverUsesUpstreamError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode:       http.StatusTooManyRequests,
+		Stage:            service.GatewayFailureStageAccountAuth,
+		Reason:           service.OpenAICreditBalanceExhaustedReason,
+		ClientStatusCode: http.StatusBadGateway,
+		ClientMessage:    "Upstream access is temporarily unavailable, please retry later",
+		ResponseHeaders:  http.Header{"Retry-After": []string{"60"}},
+		ResponseBody:     []byte(`{"error":{"code":"credit_balance_exhausted","message":"Add credits"}}`),
+	}, false)
+
+	require.Equal(t, http.StatusBadGateway, recorder.Code)
+	require.Empty(t, recorder.Header().Get("Retry-After"))
+	require.JSONEq(t, `{"error":{"type":"upstream_error","message":"Upstream access is temporarily unavailable, please retry later"}}`, recorder.Body.String())
+}
+
 func TestOpenAICapacityFailoverExhaustionPreservesMessageAsServerError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	message := "Our servers are currently overloaded. Please try again later."
