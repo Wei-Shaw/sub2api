@@ -212,9 +212,20 @@ func (a *Account) GetCodexFingerprintMode() codexFingerprintMode {
 // deriveStableUUIDv4 从种子确定性派生一个 UUIDv4 格式的字符串。
 // 同一种子永远返回同一值。
 func deriveStableUUIDv4(seed string) string {
+	return formatStableUUID(seed, 0x40)
+}
+
+// deriveStableUUIDv7 从种子确定性派生一个 UUIDv7。
+// Codex CLI 新建 session-id / thread-id 使用 UUIDv7。时间戳位取自种子，
+// 因此同一隔离会话跨请求保持同一个出站标识，不需要额外存储。
+func deriveStableUUIDv7(seed string) string {
+	return formatStableUUID(seed, 0x70)
+}
+
+func formatStableUUID(seed string, version byte) string {
 	h := sha256.Sum256([]byte(seed))
 	b := h[:16]
-	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[6] = (b[6] & 0x0f) | version
 	b[8] = (b[8] & 0x3f) | 0x80 // variant 1
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
 		binary.BigEndian.Uint32(b[0:4]),
@@ -240,21 +251,22 @@ func resolveConvergedInstallationID(account *Account, seed string) string {
 }
 
 // resolveConvergedSessionID 返回账号级恒定的 session_id。
+// 出站格式与 Codex CLI 的 SessionId 一致，为 UUIDv7。
 func resolveConvergedSessionID(seed string) string {
 	if seed == "" {
 		return ""
 	}
-	return deriveStableUUIDv4("sub2api:codex-session-id:v2:" + seed)
+	return deriveStableUUIDv7("sub2api:codex-session-id:v3:" + seed)
 }
 
 // resolveConvergedThreadID 按客户端原始 session-id 确定性派生 thread_id。
 // 每个真实 Codex 会话（不同客户端启动实例）获得一个独立线程，
-// 模拟正常用户 spawn 子代理或开多窗口的模式。
+// 模拟正常用户 spawn 子代理或开多窗口的模式。出站格式为 UUIDv7。
 func resolveConvergedThreadID(seed, clientSessionID string) string {
 	if seed == "" || clientSessionID == "" {
 		return ""
 	}
-	return deriveStableUUIDv4("sub2api:codex-thread-id:v2:" + seed + ":" + clientSessionID)
+	return deriveStableUUIDv7("sub2api:codex-thread-id:v3:" + seed + ":" + clientSessionID)
 }
 
 // codexFingerprintIDs 收敛后的完整 ID 集合。

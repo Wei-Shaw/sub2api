@@ -105,9 +105,17 @@ func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw 
 	if raw == "" || namespace == "" {
 		return raw
 	}
-	return deriveStableUUIDv4(fmt.Sprintf(
+	version := codexAccountIdentityNamespaceVersion
+	derive := deriveStableUUIDv4
+	if kind == "session" || kind == "thread" {
+		// Codex CLI outbound session-id / thread-id are UUIDv7. Other identity
+		// fields keep the existing UUIDv4 derivation and namespace version.
+		version = "v2"
+		derive = deriveStableUUIDv7
+	}
+	return derive(fmt.Sprintf(
 		"sub2api:codex-account-identity:%s:user:%d:account:%s:kind:%s:value:%s",
-		codexAccountIdentityNamespaceVersion,
+		version,
 		apiKeyID,
 		namespace,
 		kind,
