@@ -32,6 +32,15 @@ func DetachUpstreamContext(ctx context.Context, timeout ...time.Duration) contex
 	return context.WithValue(context.WithoutCancel(ctx), upstreamDrainKey{}, policy)
 }
 
+// UpstreamClientContext returns the original client context recorded by DetachUpstreamContext,
+// or ctx itself when it was not detached.
+func UpstreamClientContext(ctx context.Context) context.Context {
+	if policy, ok := ctx.Value(upstreamDrainKey{}).(upstreamDrainPolicy); ok {
+		return policy.client
+	}
+	return ctx
+}
+
 // NewUpstreamAttemptContext starts a total drain budget when the original client
 // context is cancelled. Incoming bytes do not extend this budget. Until then the
 // request may stream for arbitrarily long, and late usage remains readable
