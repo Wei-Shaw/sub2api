@@ -325,8 +325,9 @@ func TestOpenAIResponseFlush_KeepaliveDoesNotSplitOpenEvent(t *testing.T) {
 	const dataLine = `data: {"type":"response.output_text.delta","delta":"a"}`
 	// Filling the 16-slot scan queue proves the main loop processed data before the reader reaches the gated blank.
 	dataLines := make([]string, 17)
-	for i := range dataLines {
-		dataLines[i] = dataLine
+	dataLines[0] = dataLine
+	for i := 1; i < len(dataLines); i++ {
+		dataLines[i] = ": comment"
 	}
 	partialEvent := strings.Join(dataLines, "\n") + "\n"
 	completeEvent := partialEvent + "\n"
