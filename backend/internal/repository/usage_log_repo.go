@@ -139,9 +139,10 @@ func appendUsageLogModelQueryFilter(query string, args []any, model string, sour
 }
 
 type usageLogRepository struct {
-	client *dbent.Client
-	sql    sqlExecutor
-	db     *sql.DB
+	client   *dbent.Client
+	sql      sqlExecutor
+	db       *sql.DB
+	exportDB *UsageExportDB
 
 	createBatchOnce     sync.Once
 	createBatchCh       chan usageLogCreateRequest

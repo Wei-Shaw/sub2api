@@ -65,7 +65,16 @@ func enforceSessionBinding(
 	auditService *service.AuditLogService,
 	claims *service.JWTClaims,
 ) bool {
-	if settingService == nil || !settingService.IsSessionBindingEnabled(c.Request.Context()) {
+	if access := usageExportAccess(c.Request.Context()); access != nil {
+		enabled, err := usageExportSessionBindingEnabled(c, access)
+		if err != nil {
+			AbortWithError(c, 503, "USAGE_EXPORT_AUTH_UNAVAILABLE", "Usage export authentication unavailable")
+			return false
+		}
+		if !enabled {
+			return true
+		}
+	} else if settingService == nil || !settingService.IsSessionBindingEnabled(c.Request.Context()) {
 		return true
 	}
 	if claims == nil || claims.BindingHash == "" {
@@ -77,7 +86,11 @@ func enforceSessionBinding(
 		return true
 	}
 
-	if authService != nil {
+	if access := usageExportAccess(c.Request.Context()); access != nil {
+		if access.revoke != nil && claims.SessionID != "" {
+			_ = access.revoke(c.Request.Context(), claims.SessionID)
+		}
+	} else if authService != nil {
 		_ = authService.RevokeSessionFamily(c.Request.Context(), claims.SessionID)
 	}
 	if auditService != nil {

@@ -42,6 +42,8 @@
 | `openai.referrals.read` | 查询邀请资格与名额并刷新展示快照 |
 | `openai.referrals.invite` | 实际发送邀请；不由邀请查询权限附带授予 |
 
+`usage.read` 是**全站只读权限**：可用 [用量导出接口](admin-usage-export.md) 按时间与游标读取计费、客户端 IP 和密钥创建时间；导出不含任何密钥原值。
+
 `openai.tokens.refresh` 是独立的**全站权限**：仅刷新调用方提交的 OpenAI 令牌并返回新令牌，不读取服务器已有账户凭证。指定代理必须存在、启用且未过期；无效代理不会静默回退为直连。它与 `accounts.refresh`（刷新已保存的授权账户凭证）不同。
 
 账户列表接受 `group` 筛选，省略或 `group=` 表示不指定分组，`-1` 表示未分组；筛选不会扩大授权范围。分页返回 `items/total/page/page_size/pages`。周额度是当前快照（`codex_usage_updated_at`、`codex_7d_used_percent`、`codex_7d_reset_at`），不是历史事件记录；缺失不伪装为零用量。
