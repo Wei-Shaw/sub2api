@@ -202,6 +202,10 @@ Community projects that extend or integrate with Sub2API:
 | ~~[Sub2ApiPay](https://github.com/touwaeriol/sub2apipay)~~ | ~~Self-service payment system~~ | **Now Built-in** — Payment is now integrated into Sub2API, no separate deployment needed. See [Payment Configuration Guide](docs/PAYMENT.md) |
 | [sub2api-mobile](https://github.com/ckken/sub2api-mobile) | Mobile admin console | Cross-platform app (iOS/Android/Web) for user management, account management, monitoring dashboard, and multi-backend switching; built with Expo + React Native |
 
+### Community frontend themes
+
+Community frontend themes are independent frontend projects that consume the Sub2API HTTP API. They use the [`sub2api-theme`](https://github.com/topics/sub2api-theme) GitHub topic; they are maintained by their authors, not by the Sub2API team, and are not officially supported.
+
 ## Tech Stack
 
 | Component | Technology |

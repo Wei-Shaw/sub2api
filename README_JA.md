@@ -198,6 +198,10 @@ Sub2API を拡張・統合するコミュニティプロジェクト:
 | ~~[Sub2ApiPay](https://github.com/touwaeriol/sub2apipay)~~ | ~~セルフサービス決済システム~~ | **内蔵済み** — 決済機能は Sub2API に統合されました。別途デプロイは不要です。[決済設定ガイド](docs/PAYMENT.md)をご参照ください |
 | [sub2api-mobile](https://github.com/ckken/sub2api-mobile) | モバイル管理コンソール | ユーザー管理、アカウント管理、監視ダッシュボード、マルチバックエンド切り替えが可能なクロスプラットフォームアプリ（iOS/Android/Web）。Expo + React Native で構築 |
 
+### コミュニティフロントエンドテーマ
+
+コミュニティフロントエンドテーマは、Sub2API の HTTP API を利用する独立したフロントエンドプロジェクトです。GitHub の [`sub2api-theme`](https://github.com/topics/sub2api-theme) トピックを使用します。各作者が維持しており、Sub2API 公式のサポート対象ではありません。
+
 ## 技術スタック
 
 | コンポーネント | 技術 |
