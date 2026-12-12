@@ -50,7 +50,8 @@ type StreamingProcessor struct {
 	// visibleContent 表示已开始过 text 或 tool_use 块（思考块不算）。
 	visibleContent bool
 	// streamFailed 表示已发出 error 事件，之后不再输出任何事件。
-	streamFailed bool
+	streamFailed   bool
+	abnormalReason string
 }
 
 // NewStreamingProcessor 创建流式响应处理器
@@ -150,7 +151,7 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 		p.imageOutputTokens = geminiResp.UsageMetadata.ImageOutputTokens()
 	}
 
-	if p.streamFailed {
+	if p.streamFailed || p.abnormalReason != "" {
 		return result.Bytes()
 	}
 
@@ -199,21 +200,26 @@ func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
 		ImageOutputTokens:    p.imageOutputTokens,
 	}
 
-	if !p.messageStartSent {
+	if !p.messageStartSent || p.messageStopSent || p.abnormalReason != "" {
+		return nil, usage
+	}
+	// Grounding can supply text when the final event is generated.
+	if !p.visibleContent && len(p.webSearchQueries) == 0 && len(p.groundingChunks) == 0 {
+		p.abnormalReason = "upstream_stream_truncated"
 		return nil, usage
 	}
 
-	var result bytes.Buffer
-	if !p.messageStopSent {
-		_, _ = result.Write(p.emitFinish(""))
-	}
-
-	return result.Bytes(), usage
+	return p.emitFinish(""), usage
 }
 
 // MessageStartSent 报告流中是否已发出过 message_start 事件（即是否收到过有效的上游数据）
 func (p *StreamingProcessor) MessageStartSent() bool {
 	return p.messageStartSent
+}
+
+// AbnormalReason reports why the stream cannot be completed as a successful response.
+func (p *StreamingProcessor) AbnormalReason() string {
+	return p.abnormalReason
 }
 
 // HasContent reports whether any substantive text, thinking, or tool calls were emitted.

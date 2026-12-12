@@ -87,6 +87,8 @@ func (cw *antigravityClientWriter) Fprintf(format string, args ...any) bool {
 
 func (cw *antigravityClientWriter) Disconnected() bool { return cw.disconnected }
 
+func (cw *antigravityClientWriter) Written() bool { return cw.w.Written() }
+
 func (cw *antigravityClientWriter) prepareFirstWrite() {
 	if cw.beforeFirstWrite == nil {
 		return
@@ -99,6 +101,15 @@ func (cw *antigravityClientWriter) prepareFirstWrite() {
 func (cw *antigravityClientWriter) markDisconnected() {
 	cw.disconnected = true
 	logger.LegacyPrintf("service.antigravity_gateway", "Client disconnected during streaming (%s), continuing to drain upstream for billing", cw.prefix)
+}
+
+func antigravityAbnormalStreamFailoverError(reason string) *UpstreamFailoverError {
+	logger.LegacyPrintf("service.antigravity_gateway", "Antigravity stream ended abnormally (%s), triggering failover", reason)
+	return &UpstreamFailoverError{
+		StatusCode:             http.StatusBadGateway,
+		ResponseBody:           []byte(`{"error":"abnormal stream response from upstream"}`),
+		RetryableOnSameAccount: true,
+	}
 }
 
 // handleStreamReadError 处理上游读取错误的通用逻辑。
@@ -1118,8 +1129,10 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			return
 		}
 		errorEventSent = true
-		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
-		flusher.Flush()
+		cw.Fprintf("event: error\ndata: {\"error\":%q}\n\n", reason)
+		if cw.Written() {
+			MarkResponseCommitted(c)
+		}
 	}
 
 	// finishUsage 是获取 processor 最终 usage 的辅助函数
@@ -1137,6 +1150,13 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			if !ok {
 				// 上游完成，发送结束事件
 				finalEvents, agUsage := processor.Finish()
+				if reason := processor.AbnormalReason(); reason != "" && !cw.Disconnected() {
+					if !cw.Written() {
+						return nil, antigravityAbnormalStreamFailoverError(reason)
+					}
+					sendErrorEvent(reason)
+					return &antigravityStreamResult{usage: convertUsage(agUsage), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, fmt.Errorf("antigravity Claude stream ended abnormally: %s", reason)
+				}
 				if len(finalEvents) > 0 {
 					cw.Write(finalEvents)
 				} else if !processor.MessageStartSent() && !cw.Disconnected() {

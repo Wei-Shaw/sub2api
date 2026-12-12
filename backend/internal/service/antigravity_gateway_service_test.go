@@ -1767,6 +1767,51 @@ func TestHandleClaudeStreamingResponse_EmptyStream(t *testing.T) {
 	require.NotContains(t, body, "event: message_delta")
 }
 
+func TestHandleClaudeStreamingResponse_AbnormalEndSendsError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name    string
+		payload string
+		reason  string
+	}{
+		{
+			name:    "thinking only without finish reason",
+			payload: `{"response":{"candidates":[{"content":{"parts":[{"text":"planning","thought":true}]}}]}}`,
+			reason:  "upstream_stream_truncated",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newAntigravityTestService(&config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}})
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body: io.NopCloser(strings.NewReader("data: " + tc.payload + "\n\n" +
+					`data: {"response":{"usageMetadata":{"promptTokenCount":123,"candidatesTokenCount":7}}}` + "\n\n")),
+			}
+
+			result, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "gemini-3.1-pro")
+
+			require.Error(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, 123, result.usage.InputTokens)
+			require.Equal(t, 7, result.usage.OutputTokens)
+			var failoverErr *UpstreamFailoverError
+			require.NotErrorAs(t, err, &failoverErr)
+			require.True(t, IsResponseCommitted(c))
+			body := rec.Body.String()
+			require.Contains(t, body, "event: error")
+			require.Contains(t, body, tc.reason)
+			require.NotContains(t, body, "event: message_delta")
+			require.NotContains(t, body, "event: message_stop")
+		})
+	}
+}
+
 // TestHandleClaudeStreamingResponse_ContextCanceled
 // 验证：context 取消时不注入错误事件
 func TestHandleClaudeStreamingResponse_ContextCanceled(t *testing.T) {
