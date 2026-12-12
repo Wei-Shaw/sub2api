@@ -99,7 +99,7 @@ func stripOpenAIInvalidEncryptedContentItems(reqBody map[string]any, invalid map
 		if _, hit := invalid[openAIEncryptedContentDigest(encrypted)]; !hit {
 			return item, false, true
 		}
-		return sanitizeEncryptedReasoningInputItem(item)
+		return sanitizeEncryptedReasoningInputItem(item, true)
 	}
 	switch input := inputValue.(type) {
 	case []any:
@@ -217,7 +217,7 @@ func stripOpenAIInvalidEncryptedContentFromReplayItems(items []json.RawMessage, 
 			next = append(next, item)
 			continue
 		}
-		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(decoded)
+		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(decoded, true)
 		if !changed {
 			next = append(next, item)
 			continue
