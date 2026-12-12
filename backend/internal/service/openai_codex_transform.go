@@ -1810,7 +1810,7 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 			}
 		}
 
-		if !isCodexToolCallItemType(typ) {
+		if !isCodexToolCallItemType(typ) && !isCodexVerbatimCallIDItemType(typ) {
 			ensureCopy()
 			delete(newItem, "call_id")
 		}
@@ -1884,6 +1884,18 @@ func isCodexToolCallItemType(typ string) bool {
 		"mcp_tool_call_output",
 		"custom_tool_call_output",
 		"tool_search_output":
+		return true
+	default:
+		return false
+	}
+}
+
+// isCodexVerbatimCallIDItemType matches client-executed video_read items. The
+// upstream pairs the call and its output by the original call_id, so it is kept
+// as is: neither stripped nor rewritten to the fc_ prefix.
+func isCodexVerbatimCallIDItemType(typ string) bool {
+	switch typ {
+	case "video_read_call", "video_read_call_output":
 		return true
 	default:
 		return false
