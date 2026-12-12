@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { getPublicSettings } from '@/api/auth'
+import type { PublicSettings } from '@/types'
+import enDashboard from '@/i18n/locales/en/dashboard'
+import zhDashboard from '@/i18n/locales/zh/dashboard'
 
 const { copyToClipboardMock, saveAsMock } = vi.hoisted(() => ({
   copyToClipboardMock: vi.fn().mockResolvedValue(true),
   saveAsMock: vi.fn()
+}))
+
+vi.mock('@/api/auth', () => ({
+  getPublicSettings: vi.fn().mockResolvedValue({})
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -35,6 +43,29 @@ function readBlobAsText(blob: Blob): Promise<string> {
 }
 
 describe('UseKeyModal', () => {
+  it.each([enDashboard, zhDashboard])('keeps client compatibility separate from catalog source labels', (messages) => {
+    const catalog = messages.keys.useKeyModal.codexModelCatalog
+    expect(catalog.remote).not.toMatch(/\d+\.\d+\.\d+/)
+    expect(catalog.description).not.toMatch(/\d+\.\d+\.\d+/)
+  })
+
+  it('reads the effective gateway version on open and clears it on a failed refresh', async () => {
+    vi.mocked(getPublicSettings).mockResolvedValueOnce({ codex_client_version: '9.8.7' } as PublicSettings)
+    const wrapper = mount(UseKeyModal, {
+      props: { show: true, apiKey: 'sk-test', baseUrl: 'https://example.com', platform: 'openai' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const version = '[data-testid="codex-client-version"]'
+    expect(wrapper.get(version).text()).toContain('9.8.7')
+    await wrapper.setProps({ show: false })
+    vi.mocked(getPublicSettings).mockRejectedValueOnce(new Error('offline'))
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.find(version).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="codex-model-catalog-fetch"]').exists()).toBe(true)
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
     saveAsMock.mockClear()
@@ -911,6 +942,7 @@ describe('UseKeyModal', () => {
     expect(unixConfig).toContain('[model_providers.sub2api]\nname = "Sub2API Composite"\nbase_url = "https://example.com/v1"\nmodel_catalog_url = "https://example.com/v1/models"')
     expect(unixConfig).not.toContain('model_catalog_json')
     expect(unixConfig).toContain('env_key = "SUB2API_API_KEY"')
+    expect(wrapper.find('[data-testid="codex-catalog-models"]').exists()).toBe(false)
     expect(fetchMock).not.toHaveBeenCalled()
 
     await wrapper.get('[data-testid="codex-model-catalog-mode"]').setValue('file')
@@ -926,6 +958,10 @@ describe('UseKeyModal', () => {
     )
     expect(wrapper.get('[data-testid="codex-model-catalog"]').text())
       .toContain('keys.useKeyModal.codexModelCatalog.download')
+
+    const preview = wrapper.get('[data-testid="codex-catalog-models"]')
+    expect(preview.findAll('li').map(item => item.text())).toEqual(manifest.models.map(model => model.slug))
+    expect(preview.text()).not.toContain('Use the routed model.')
 
     const loadedUnixConfig = wrapper.findAll('pre code')
       .map((code) => code.text())

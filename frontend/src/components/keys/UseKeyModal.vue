@@ -185,6 +185,10 @@
               <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 {{ t('keys.useKeyModal.codexModelCatalog.description') }}
               </p>
+              <p v-if="codexClientVersion" data-testid="codex-client-version" class="mt-1 text-xs text-gray-700 dark:text-gray-300">
+                {{ t('keys.useKeyModal.codexModelCatalog.clientVersion') }}
+                <span class="font-mono">{{ codexClientVersion }}</span>
+              </p>
               <p class="mt-1 truncate font-mono text-xs text-gray-700 dark:text-gray-300">
                 {{ codexModelCatalogMode === 'remote' ? codexModelCatalogUrl : codexModelCatalogPath }}
               </p>
@@ -229,12 +233,18 @@
                 : t('keys.useKeyModal.codexModelCatalog.fetch') }}
             </button>
           </div>
-          <p
+          <div
             v-if="codexModelManifestState === 'ready'"
             class="border-t border-gray-200 px-4 py-2 text-xs text-emerald-700 dark:border-dark-700 dark:text-emerald-300"
           >
             {{ t('keys.useKeyModal.codexModelCatalog.modelsCount', { count: codexModelManifestModelCount }) }}
-          </p>
+            <details v-if="codexCatalogModelSlugs.length" data-testid="codex-catalog-models" class="mt-1">
+              <summary class="cursor-pointer">{{ t('keys.useKeyModal.codexModelCatalog.viewModels') }}</summary>
+              <ul class="mt-1 max-h-40 overflow-y-auto font-mono text-gray-700 dark:text-gray-300">
+                <li v-for="(slug, index) in codexCatalogModelSlugs" :key="index" class="break-all">{{ slug }}</li>
+              </ul>
+            </details>
+          </div>
           <p
             v-else-if="codexModelManifestState === 'error'"
             class="border-t border-red-200 px-4 py-2 text-xs text-red-700 dark:border-red-900 dark:text-red-300"
@@ -272,6 +282,7 @@ import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { getPublicSettings } from '@/api/auth'
 import { useClipboard } from '@/composables/useClipboard'
 import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
 import type { GroupPlatform } from '@/types'
@@ -339,6 +350,21 @@ const showCodexModelCatalog = computed(() =>
   (activeClientTab.value === 'codex' ||
     (props.platform === 'openai' && activeClientTab.value === 'codex-ws'))
 )
+
+const codexClientVersion = ref('')
+// Read the live gateway value on open. The HTML bootstrap can predate a sync.
+watch(showCodexModelCatalog, async (visible, _, onCleanup) => {
+  codexClientVersion.value = ''
+  if (!visible) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const settings = await getPublicSettings()
+    if (current) codexClientVersion.value = settings.codex_client_version?.trim() || ''
+  } catch {
+    // Version metadata is optional. Catalog fetch and download remain available.
+  }
+}, { immediate: true })
 
 const codexModelCatalogPath = computed(() => {
   const isWindows = activeTab.value === 'windows'
