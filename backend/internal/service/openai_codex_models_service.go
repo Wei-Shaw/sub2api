@@ -143,6 +143,20 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		return nil, false, nil
 	}
 
+	// Explicit mappings bypass scheduled upstream discovery, even in mixed groups.
+	local, discovered := s.discoverPassthroughModels(ctx, visible)
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if discovered != nil {
+		configuredModels = openAIConfiguredCodexModelIDsForGroup(local, group)
+		if len(configuredModels) == 0 && hasUnmappedOpenAIAccount(local) {
+			configuredModels = filterRetiredOpenAIModelIDs(local, openai.DefaultModelIDs())
+		}
+		// Adding remote IDs during the merge avoids decoding every account metadata snapshot for each upstream model.
+		discovered = dedupeAndSortModelIDs(discovered)
+	}
+
 	body, err := buildCodexModelsManifestForAccounts(
 		PlatformOpenAI,
 		configuredModels,
@@ -156,7 +170,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	}
 	body, _, err = mergeConfiguredCodexModelsManifest(
 		body,
-		nil,
+		discovered,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
 		false,
@@ -282,7 +296,7 @@ func openAIConfiguredCodexModelIDs(accounts []Account) []string {
 	models := make([]string, 0)
 	for i := range accounts {
 		account := &accounts[i]
-		if account.Platform != PlatformOpenAI {
+		if account.Platform != PlatformOpenAI || account.ignoresOpenAIModelMapping() {
 			continue
 		}
 		for modelID := range account.GetModelMapping() {
@@ -318,7 +332,7 @@ func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group) []s
 		}
 		for i := range accounts {
 			account := &accounts[i]
-			if account.Platform != PlatformOpenAI {
+			if account.Platform != PlatformOpenAI || account.ignoresOpenAIModelMapping() {
 				continue
 			}
 			mappedModel, matched := account.ResolveMappedModel(selectedModel)
@@ -1748,6 +1762,9 @@ const (
 	openAIModelsCacheStale
 )
 
+// Stale cache hits start independent background requests that outlive the discovery workers.
+var passthroughRefreshSlots = make(chan struct{}, passthroughDiscoveryConcurrency)
+
 type openAIModelsCache struct {
 	mu        sync.Mutex
 	entries   map[string]openAIModelsCacheEntry
@@ -2022,6 +2039,14 @@ func (s *OpenAIGatewayService) refreshCachedOpenAIModels(cacheKey string, reques
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), codexModelsManifestRequestTimeout)
 		defer cancel()
+		if request.credentialAccount.IsOpenAIPassthroughEnabled() {
+			select {
+			case passthroughRefreshSlots <- struct{}{}:
+				defer func() { <-passthroughRefreshSlots }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		ifNoneMatch := ""
 		if cached != nil {
 			ifNoneMatch = cached.upstreamETag

@@ -28,22 +28,22 @@ func GroupModelAllowlistFromDomain(cfg domain.GroupModelAllowlist) GroupModelAll
 	return GroupModelAllowlist{Enabled: cfg.Enabled, Models: cfg.Models}
 }
 
-// supplementUnmappedOpenAIModels ensures a partial mapping catalog does not
-// hide models from unmapped or unrestricted passthrough OpenAI accounts.
-// An empty catalog is left unchanged so callers retain their existing
-// discovery fallback.
-func supplementUnmappedOpenAIModels(accounts []Account, models []string) []string {
-	if len(models) == 0 {
-		return models
-	}
+func hasUnmappedOpenAIAccount(accounts []Account) bool {
 	for i := range accounts {
 		account := &accounts[i]
-		unrestrictedPassthrough := account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled()
-		if account.Platform == PlatformOpenAI && (unrestrictedPassthrough || len(account.GetModelMapping()) == 0) {
-			return dedupeAndSortModelIDs(slices.Concat(models, openai.DefaultModelIDs()))
+		if account.Platform == PlatformOpenAI && (account.ignoresOpenAIModelMapping() || len(account.GetModelMapping()) == 0) {
+			return true
 		}
 	}
-	return models
+	return false
+}
+
+// An empty configured catalog must fall through to scheduled Codex discovery.
+func supplementUnmappedOpenAIModels(accounts []Account, models []string) []string {
+	if len(models) == 0 || !hasUnmappedOpenAIAccount(accounts) {
+		return models
+	}
+	return dedupeAndSortModelIDs(slices.Concat(models, openai.DefaultModelIDs()))
 }
 
 // normalizeGroupModelAllowlist 归一化管理端提交的分组模型白名单：

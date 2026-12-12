@@ -5,13 +5,89 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/tidwall/gjson"
 )
+
+const passthroughDiscoveryConcurrency = 8
+
+func (a *Account) ignoresOpenAIModelMapping() bool {
+	return a.IsOpenAIPassthroughEnabled() && !a.IsOpenAIPassthroughModelFilterEnabled()
+}
+
+// A successful empty list is authoritative. Only accounts without a usable response need local mappings or defaults.
+func (s *OpenAIGatewayService) discoverPassthroughModels(ctx context.Context, accounts []Account) (local []Account, discovered []string) {
+	var candidates []int
+	for i := range accounts {
+		a := &accounts[i]
+		if !a.IsOpenAIPassthroughEnabled() {
+			continue
+		}
+		// The Chat Completions bridge still rewrites mapped aliases on filtered accounts.
+		if a.IsOpenAIPassthroughModelFilterEnabled() && shouldForwardOpenAIResponsesViaRawChatCompletions(a) && len(a.GetModelMapping()) > 0 {
+			continue
+		}
+		candidates = append(candidates, i)
+	}
+	if len(candidates) == 0 {
+		return accounts, nil
+	}
+
+	// Slow high-priority accounts must not monopolize every refresh window.
+	rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	catalogs := make([][]string, len(accounts))
+	var wg sync.WaitGroup
+	workers := min(passthroughDiscoveryConcurrency, len(candidates))
+	for worker := range workers {
+		wg.Go(func() {
+			for j := worker; j < len(candidates) && ctx.Err() == nil; j += workers {
+				i := candidates[j]
+				catalogs[i] = s.fetchPassthroughModelIDs(ctx, &accounts[i])
+			}
+		})
+	}
+	wg.Wait()
+	for i, ids := range catalogs {
+		if ids == nil {
+			local = append(local, accounts[i])
+		} else if discovered == nil {
+			discovered = ids
+		} else {
+			discovered = append(discovered, ids...)
+		}
+	}
+	return local, discovered
+}
+
+func (s *OpenAIGatewayService) fetchPassthroughModelIDs(ctx context.Context, account *Account) []string {
+	if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
+		return []string{}
+	}
+	// A background refresh may replace Agent Identity credentials after this call returns.
+	upstream := *account
+	response, err := s.FetchOpenAIModelsList(ctx, &upstream)
+	if err != nil {
+		return nil
+	}
+	entries := gjson.GetBytes(response.Body, "data.#.id").Array()
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if id := entry.String(); account.IsModelSupported(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
 
 // FetchOpenAIModelsList discovers a single account's raw public model catalog.
 // API keys use the standard endpoint; OAuth reuses the authenticated, cached
@@ -178,7 +254,7 @@ func projectAccountModelsBody(body []byte, account *Account, group *Group, codex
 // the shared response, and never synthesizes models absent from this account.
 func projectAccountModelAliases(body []byte, account *Account, group *Group, codex bool) ([]byte, error) {
 	passthrough := account.IsOpenAIPassthroughEnabled()
-	if (passthrough && !account.IsOpenAIPassthroughModelFilterEnabled()) || len(account.GetModelMapping()) == 0 {
+	if account.ignoresOpenAIModelMapping() || len(account.GetModelMapping()) == 0 {
 		return body, nil
 	}
 	field, idField := "data", "id"
