@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -177,7 +178,9 @@ func TestServerTimingConnectorRecordsDriverCallsWithoutRowLifetime(t *testing.T)
 	}
 
 	// Application work between row reads must remain app time.
+	gapStartedAt := time.Now()
 	time.Sleep(30 * time.Millisecond)
+	gap := time.Since(gapStartedAt)
 	if err := rows.Next(values); err != io.EOF {
 		t.Fatalf("rows.Next() = %v, want EOF", err)
 	}
@@ -192,8 +195,13 @@ func TestServerTimingConnectorRecordsDriverCallsWithoutRowLifetime(t *testing.T)
 	if strings.Contains(header, "sensitive") {
 		t.Fatalf("SQL text leaked into header: %q", header)
 	}
-	if app, db := metricDuration(t, header, "app"), metricDuration(t, header, "db"); app <= db {
-		t.Fatalf("row processing gap was counted as DB time: app=%.1fms db=%.1fms header=%q", app, db, header)
+	// The gap lies strictly between two recorded driver calls, so app time can
+	// only fall below it if part of the gap was attributed to the database.
+	// Comparing against the measured gap, rather than against DB time, keeps
+	// scheduler delays in the fake driver's short sleeps from failing the test.
+	minApp := math.Floor(float64(gap)/float64(100*time.Microsecond)) / 10
+	if app, db := metricDuration(t, header, "app"), metricDuration(t, header, "db"); app < minApp {
+		t.Fatalf("row processing gap was counted as DB time: app=%.1fms gap=%.1fms db=%.1fms header=%q", app, minApp, db, header)
 	}
 }
 
