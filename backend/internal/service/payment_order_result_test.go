@@ -9,7 +9,41 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/require"
 )
+
+func TestXunhuPaySubscriptionChargesCNYByPlanCurrency(t *testing.T) {
+	for _, tc := range []struct {
+		currency string
+		want     string
+	}{
+		{"CNY", "100.00"},
+		{"USD", "715.00"},
+		{"", "715.00"},
+	} {
+		rate, err := xunhuSubscriptionRate(tc.currency, 7.15)
+		require.NoError(t, err)
+		amount, _, err := calculateCreateOrderPayAmountForOrderType(100, 0, "CNY", payment.OrderTypeSubscription, rate)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, amount)
+	}
+	for _, currency := range []string{"USD", ""} {
+		_, err := xunhuSubscriptionRate(currency, 0)
+		require.Error(t, err)
+	}
+	for _, currency := range []string{"HKD", "EUR"} {
+		_, err := xunhuSubscriptionRate(currency, 7.15)
+		require.Error(t, err)
+	}
+}
+
+func TestXunhuPayRequiresOneChannelPerInstance(t *testing.T) {
+	for _, channel := range []string{payment.TypeXunhuPay, payment.TypeXunhuAlipay, payment.TypeXunhuWxpay} {
+		require.NoError(t, validateXunhuSupportedTypes(payment.TypeXunhuPay, channel))
+		require.Error(t, validateXunhuSupportedTypes(payment.TypeEasyPay, channel))
+	}
+	require.Error(t, validateXunhuSupportedTypes(payment.TypeXunhuPay, payment.TypeXunhuAlipay+","+payment.TypeXunhuWxpay))
+}
 
 func TestShouldUseAlipayMobilePrecreate(t *testing.T) {
 	t.Parallel()

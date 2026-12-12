@@ -721,6 +721,61 @@ func TestQueryAndFinalizeRefundUnsupportedProviderReturnsClearError(t *testing.T
 	require.Equal(t, "REFUND_QUERY_UNSUPPORTED", infraerrors.Reason(err))
 }
 
+func TestXunhuRefundUsesActualChargedAmountAndCompletesOnce(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createPendingRefundOrderWithDetailForTest(t, ctx, client, "xunhurefund", `{"refundID":"rf_test","deductionHeld":true}`)
+	instID, err := strconv.ParseInt(*order.ProviderInstanceID, 10, 64)
+	require.NoError(t, err)
+	_, err = client.PaymentProviderInstance.UpdateOneID(instID).
+		SetProviderKey(payment.TypeXunhuPay).SetSupportedTypes(payment.TypeXunhuWxpay).Save(ctx)
+	require.NoError(t, err)
+	order, err = client.PaymentOrder.UpdateOneID(order.ID).
+		SetPaymentType(payment.TypeXunhuWxpay).SetProviderKey(payment.TypeXunhuPay).
+		SetProviderSnapshot(map[string]any{"provider_instance_id": *order.ProviderInstanceID, "provider_key": payment.TypeXunhuPay,
+			"merchant_app_id": "merchant-1", "currency": "CNY"}).
+		SetAmount(14).SetPayAmount(100).SetStatus(OrderStatusCompleted).Save(ctx)
+	require.NoError(t, err)
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}}
+
+	_, _, err = svc.PrepareRefund(ctx, order.ID, 7, "", false, false)
+	require.Equal(t, "FULL_REFUND_REQUIRED", infraerrors.Reason(err))
+	plan, _, err := svc.PrepareRefund(ctx, order.ID, 14, "", false, false)
+	require.NoError(t, err)
+	require.Equal(t, float64(100), plan.GatewayAmount)
+
+	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefundPending).SetRefundAmount(14).Save(ctx)
+	require.NoError(t, err)
+	prov := &xunhuRefundQueryTestDouble{}
+	prov.refundResponse = &payment.RefundResponse{Status: payment.ProviderStatusPending}
+	defer replacePaymentProviderFactoryForTest(t, prov)()
+	result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Equal(t, "100.00", prov.lastQuery.Amount)
+
+	n := &payment.PaymentNotification{OrderID: order.OutTradeNo, TradeNo: order.PaymentTradeNo, Amount: 14,
+		Status: payment.NotificationStatusRefunded, Metadata: prov.MerchantIdentityMetadata()}
+	require.Error(t, svc.HandlePaymentNotification(ctx, n, payment.TypeXunhuPay))
+	n.Amount = 100
+	require.NoError(t, svc.HandlePaymentNotification(ctx, n, payment.TypeXunhuPay))
+	require.NoError(t, svc.HandlePaymentNotification(ctx, n, payment.TypeXunhuPay))
+	updated, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefunded, updated.Status)
+	count, err := client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+}
+
+type xunhuRefundQueryTestDouble struct{ refundQueryProviderTestDouble }
+
+func (*xunhuRefundQueryTestDouble) ProviderKey() string { return payment.TypeXunhuPay }
+
+func (*xunhuRefundQueryTestDouble) MerchantIdentityMetadata() map[string]string {
+	return map[string]string{"appid": "merchant-1", "currency": "CNY"}
+}
+
 func createPendingRefundOrderForTest(t *testing.T, ctx context.Context, client *dbent.Client, suffix string) *dbent.PaymentOrder {
 	t.Helper()
 	return createPendingRefundOrderWithDetailForTest(t, ctx, client, suffix, `{"refundID":"rf_test","deductionRollbackOK":true}`)

@@ -9,6 +9,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -27,13 +28,10 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 		Methods: make(map[string]MethodLimits, len(typeInstances)),
 	}
 	for pt, insts := range typeInstances {
-		currency, ok := s.pcAggregateMethodCurrency(insts)
+		ml, ok := s.pcMethodLimits(pt, insts)
 		if !ok {
 			continue
 		}
-		ml := pcAggregateMethodLimits(pt, insts)
-		ml.DisplayName = s.pcAggregateMethodDisplayName(pt, insts)
-		ml.Currency = currency
 		resp.Methods[ml.PaymentType] = ml
 	}
 	resp.GlobalMin, resp.GlobalMax = pcComputeGlobalRange(resp.Methods)
@@ -86,20 +84,45 @@ func (s *PaymentConfigService) GetMethodLimits(ctx context.Context, types []stri
 	for _, pt := range types {
 		var matching []*dbent.PaymentProviderInstance
 		for _, inst := range instances {
+			if payment.IsXunhuPayMethod(pt) && inst.ProviderKey != payment.TypeXunhuPay {
+				continue
+			}
 			if payment.InstanceSupportsType(inst.SupportedTypes, pt) {
 				matching = append(matching, inst)
 			}
 		}
-		currency, ok := s.pcAggregateMethodCurrency(matching)
+		ml, ok := s.pcMethodLimits(pt, matching)
 		if !ok {
 			continue
 		}
-		ml := pcAggregateMethodLimits(pt, matching)
-		ml.DisplayName = s.pcAggregateMethodDisplayName(pt, matching)
-		ml.Currency = currency
 		result = append(result, ml)
 	}
 	return result, nil
+}
+
+func (s *PaymentConfigService) pcMethodLimits(pt string, instances []*dbent.PaymentProviderInstance) (MethodLimits, bool) {
+	currency, ok := s.pcAggregateMethodCurrency(instances)
+	if !ok {
+		return MethodLimits{}, false
+	}
+	ml := pcAggregateMethodLimits(pt, instances)
+	ml.DisplayName = s.pcAggregateMethodDisplayName(pt, instances)
+	ml.Currency = currency
+	if payment.IsXunhuPayMethod(pt) {
+		for _, inst := range instances {
+			cfg, err := s.decryptConfig(inst.Config)
+			if err != nil || inst.ProviderKey != payment.TypeXunhuPay {
+				return MethodLimits{}, false
+			}
+			rate, err := provider.XunhuBalanceMultiplier(cfg)
+			if err != nil || (ml.BalanceRechargeMultiplier != 0 && ml.BalanceRechargeMultiplier != rate) {
+				return MethodLimits{}, false
+			}
+			ml.BalanceRechargeMultiplier = rate
+		}
+		return ml, ml.BalanceRechargeMultiplier > 0
+	}
+	return ml, true
 }
 
 func (s *PaymentConfigService) ValidateMethodCurrencyConsistency(ctx context.Context, paymentType string) (string, error) {

@@ -64,19 +64,41 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	orderAmount := req.Amount
 	limitAmount := req.Amount
 	bonusAmount := 0.0
+	quoteCfg := *cfg
+	subscriptionRate := cfg.SubscriptionUSDToCNYRate
+	isXunhuPay := payment.IsXunhuPayMethod(req.PaymentType)
+	if isXunhuPay {
+		methods, err := s.configService.GetMethodLimits(ctx, []string{req.PaymentType})
+		if err != nil {
+			return nil, err
+		}
+		if len(methods) != 1 {
+			return nil, infraerrors.ServiceUnavailable("PAYMENT_PROVIDER_MISCONFIGURED", "xunhupay requires enabled instances with the same balance multiplier")
+		}
+		quoteCfg.BalanceRechargeMultiplier = methods[0].BalanceRechargeMultiplier
+		if plan != nil {
+			subscriptionRate, err = xunhuSubscriptionRate(plan.Currency, subscriptionRate)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	if plan != nil {
 		orderAmount = plan.Price
 		limitAmount = plan.Price
 	} else if req.OrderType == payment.OrderTypeBalance {
 		// 阈值按支付金额命中。赠金模式：到账 = 基数 + 赠送；折扣模式：到账 = 基数，实付基数按折扣减少。
-		quote := quoteRechargeBonus(cfg, req.Amount, methodCurrency)
+		quote := quoteRechargeBonus(&quoteCfg, req.Amount, methodCurrency)
 		limitAmount = quote.PayBase
 		bonusAmount = quote.Bonus
 		orderAmount = quote.Credited
 	}
-	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, subscriptionRate)
 	if err != nil {
 		return nil, err
+	}
+	if isXunhuPay && payAmount <= 0 {
+		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "the converted XunhuPay payment amount must be at least 0.01 CNY")
 	}
 	sel, err := s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
 	if err != nil {
@@ -89,8 +111,14 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if sel != nil {
 		selectedCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
 	}
+	if isXunhuPay {
+		rate, err := provider.XunhuBalanceMultiplier(sel.Config)
+		if err != nil || sel.ProviderKey != payment.TypeXunhuPay || rate != quoteCfg.BalanceRechargeMultiplier {
+			return nil, infraerrors.ServiceUnavailable("PAYMENT_PROVIDER_MISCONFIGURED", "xunhupay payment settings changed, please retry")
+		}
+	}
 	if selectedCurrency != methodCurrency {
-		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, selectedCurrency, req.OrderType, subscriptionRate)
 		if err != nil {
 			return nil, err
 		}
@@ -174,6 +202,9 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	tm := cfg.OrderTimeoutMin
 	if tm <= 0 {
 		tm = defaultOrderTimeoutMin
+	}
+	if payment.IsXunhuPayMethod(req.PaymentType) && !req.IsMobile {
+		tm = min(tm, provider.XunhuQRCodeMinutes)
 	}
 	exp := time.Now().Add(time.Duration(tm) * time.Minute)
 	outTradeNo, err := s.allocateOutTradeNo(ctx, tx)
@@ -297,7 +328,7 @@ func buildPaymentOrderProviderSnapshot(sel *payment.InstanceSelection, req Creat
 		}
 		snapshot["currency"] = payment.DefaultPaymentCurrency
 	}
-	if providerKey == payment.TypeAlipay {
+	if providerKey == payment.TypeAlipay || providerKey == payment.TypeXunhuPay {
 		if merchantAppID := strings.TrimSpace(sel.Config["appId"]); merchantAppID != "" {
 			snapshot["merchant_app_id"] = merchantAppID
 		}
@@ -309,6 +340,9 @@ func buildPaymentOrderProviderSnapshot(sel *payment.InstanceSelection, req Creat
 	}
 	if providerKey == payment.TypeStripe {
 		snapshot["currency"] = paymentProviderConfigCurrency(providerKey, sel.Config)
+	}
+	if providerKey == payment.TypeXunhuPay {
+		snapshot["currency"] = payment.DefaultPaymentCurrency
 	}
 	if providerKey == payment.TypeAirwallex {
 		if accountID := strings.TrimSpace(sel.Config["accountId"]); accountID != "" {
@@ -362,7 +396,11 @@ func (s *PaymentService) selectCreateOrderInstance(ctx context.Context, req Crea
 	if err != nil {
 		return nil, err
 	}
-	sel, err := s.loadBalancer.SelectInstance(selectCtx, "", req.PaymentType, payment.Strategy(cfg.LoadBalanceStrategy), payAmount)
+	providerKey := ""
+	if payment.IsXunhuPayMethod(req.PaymentType) {
+		providerKey = payment.TypeXunhuPay
+	}
+	sel, err := s.loadBalancer.SelectInstance(selectCtx, providerKey, req.PaymentType, payment.Strategy(cfg.LoadBalanceStrategy), payAmount)
 	if err != nil {
 		return nil, infraerrors.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "method_not_configured").
 			WithMetadata(map[string]string{"payment_type": req.PaymentType})
@@ -446,7 +484,12 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 			}
 		}
 	}
-	providerReturnURL, err := buildPaymentReturnURL(canonicalReturnURL, order.ID, outTradeNo, resumeToken)
+	providerResumeToken := resumeToken
+	if sel.ProviderKey == payment.TypeXunhuPay {
+		// XunhuPay uses a short return_url. The result page can resolve order_id and out_trade_no directly.
+		providerResumeToken = ""
+	}
+	providerReturnURL, err := buildPaymentReturnURL(canonicalReturnURL, order.ID, outTradeNo, providerResumeToken)
 	if err != nil {
 		return nil, err
 	}
@@ -661,6 +704,20 @@ func calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate float64, cur
 		paymentAmount = calculateSubscriptionGatewayBaseAmount(limitAmount, usdToCnyRate, currency)
 	}
 	return calculateCreateOrderPayAmount(paymentAmount, feeRate, currency)
+}
+
+func xunhuSubscriptionRate(planCurrency string, usdRate float64) (float64, error) {
+	switch strings.ToUpper(strings.TrimSpace(planCurrency)) {
+	case payment.DefaultPaymentCurrency:
+		return 0, nil
+	case "", "USD":
+		if rate := normalizeSubscriptionUSDToCNYRate(usdRate); rate > 0 {
+			return rate, nil
+		}
+	default:
+		return 0, infraerrors.BadRequest("PAYMENT_PROVIDER_MISCONFIGURED", "xunhupay subscription checkout supports CNY and USD plans")
+	}
+	return 0, infraerrors.BadRequest("PAYMENT_PROVIDER_MISCONFIGURED", "no CNY conversion is configured for this XunhuPay subscription plan")
 }
 
 // calculateSubscriptionGatewayBaseAmount 计算订阅订单的网关扣款基数。

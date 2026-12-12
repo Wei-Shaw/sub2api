@@ -28,6 +28,7 @@
           />
         </div>
       </div>
+      <p v-if="form.provider_key === 'xunhupay'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.payment.xunhuChannelHint') }}</p>
 
       <!-- Toggles + Payment mode + Supported types (single row) -->
       <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
@@ -559,6 +560,10 @@ function isTypeSelected(type: string): boolean {
 }
 
 function toggleType(type: string) {
+  if (form.provider_key === 'xunhupay') {
+    form.supported_types = [type]
+    return
+  }
   if (form.supported_types.includes(type)) {
     form.supported_types = form.supported_types.filter(t => t !== type)
   } else {
@@ -589,7 +594,7 @@ function removeEasyPayCustomMethod(index: number) {
 }
 
 function onKeyChange() {
-  form.supported_types = [...(PROVIDER_SUPPORTED_TYPES[form.provider_key] || [])]
+  form.supported_types = form.provider_key === 'xunhupay' ? [] : [...(PROVIDER_SUPPORTED_TYPES[form.provider_key] || [])]
   form.payment_mode = defaultPaymentMode(form.provider_key)
   clearConfig()
   applyDefaults()
@@ -660,6 +665,10 @@ function handleSave() {
     emitValidationError(t('admin.settings.payment.validationNameRequired'))
     return
   }
+  if (form.provider_key === 'xunhupay' && form.supported_types.length !== 1) {
+    emitValidationError(t('admin.settings.payment.xunhuChannelRequired'))
+    return
+  }
   if (form.provider_key === 'easypay') {
     const validationError = validateEasyPayCustomMethods()
     if (validationError) {
@@ -720,7 +729,7 @@ function handleSave() {
     enabled: form.enabled,
     payment_mode: supportsPaymentMode.value ? form.payment_mode : '',
     refund_enabled: form.refund_enabled,
-    allow_user_refund: form.refund_enabled ? form.allow_user_refund : false,
+    allow_user_refund: form.refund_enabled && form.allow_user_refund,
     config: filteredConfig,
     limits: serializeLimits(),
   })
@@ -786,7 +795,7 @@ function emitValidationError(msg: string) {
 function reset(defaultKey: string) {
   form.name = ''
   form.provider_key = defaultKey
-  form.supported_types = [...(PROVIDER_SUPPORTED_TYPES[defaultKey] || [])]
+  form.supported_types = defaultKey === 'xunhupay' ? [] : [...(PROVIDER_SUPPORTED_TYPES[defaultKey] || [])]
   form.enabled = true
   form.payment_mode = defaultPaymentMode(defaultKey)
   form.refund_enabled = false

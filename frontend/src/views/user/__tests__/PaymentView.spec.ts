@@ -5,6 +5,7 @@ import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
+import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 import type { CheckoutInfoResponse, MethodLimit, SubscriptionPlan } from '@/types/payment'
@@ -412,6 +413,30 @@ describe('PaymentView recharge rate preview', () => {
 })
 
 describe('PaymentView subscription confirmation amounts', () => {
+  it('hides XunhuPay methods for HKD subscriptions and retains Stripe checkout', async () => {
+    const limits = { ...checkoutInfoFixture().data.methods.wxpay, currency: 'CNY' }
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: {
+        subscription_usd_to_cny_rate: 7.15,
+        methods: {
+          xunhupay_wxpay: limits,
+          xunhupay_alipay: limits,
+          xunhupay: limits,
+          stripe: { ...limits, currency: 'HKD' },
+        },
+      },
+      plan: { price: 100, currency: 'HKD' },
+    })
+
+    const selector = wrapper.getComponent(PaymentMethodSelector)
+    const methods = selector.props('methods').map(method => method.type)
+    expect(methods).toContain('stripe')
+    expect(methods.some(type => type.startsWith('xunhupay'))).toBe(false)
+    selector.vm.$emit('select', 'stripe')
+    await flushPromises()
+    expect(wrapper.text()).toContain(formatPaymentAmount(100, 'HKD'))
+  })
+
   it('shows converted CNY pay amount using the subscription rate, not the balance multiplier', async () => {
     const wrapper = await mountSubscriptionConfirm({
       checkout: {

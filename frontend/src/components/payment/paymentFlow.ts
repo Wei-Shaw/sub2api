@@ -16,9 +16,12 @@ const VISIBLE_METHOD_ALIASES = {
   wxpay_direct: 'wxpay',
   stripe: 'stripe',
   airwallex: 'airwallex',
+  xunhupay: 'xunhupay',
+  xunhupay_alipay: 'xunhupay_alipay',
+  xunhupay_wxpay: 'xunhupay_wxpay',
 } as const
 
-export type VisiblePaymentMethod = 'alipay' | 'wxpay' | 'stripe' | 'airwallex'
+export type VisiblePaymentMethod = typeof VISIBLE_METHOD_ALIASES[keyof typeof VISIBLE_METHOD_ALIASES]
 export type StripeVisibleMethod = 'alipay' | 'wechat_pay'
 export type PaymentLaunchKind =
   | 'qr_waiting'

@@ -38,6 +38,9 @@ type paymentFulfillmentLease struct {
 // --- Payment Notification & Fulfillment ---
 
 func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) error {
+	if pk == payment.TypeXunhuPay && n.Status == payment.NotificationStatusRefunded {
+		return s.handleXunhuRefundNotification(ctx, n)
+	}
 	if n.Status != payment.NotificationStatusSuccess {
 		return nil
 	}
@@ -137,7 +140,11 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		})
 		return fmt.Errorf("invalid paid amount from provider: %v", paid)
 	}
-	if math.Abs(paid-o.PayAmount) > paymentAmountToleranceForCurrency(PaymentOrderCurrency(o)) {
+	tolerance := paymentAmountToleranceForCurrency(PaymentOrderCurrency(o))
+	if pk == payment.TypeXunhuPay {
+		tolerance = 0.005
+	}
+	if math.Abs(paid-o.PayAmount) > tolerance {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_AMOUNT_MISMATCH", pk, map[string]any{"expected": o.PayAmount, "paid": paid, "tradeNo": tradeNo})
 		return fmt.Errorf("amount mismatch: expected %s, got %s", strconv.FormatFloat(o.PayAmount, 'f', -1, 64), strconv.FormatFloat(paid, 'f', -1, 64))
 	}

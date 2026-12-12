@@ -75,6 +75,8 @@ const METHOD_ICONS: Record<string, string> = {
   wxpay: wxpayIcon,
   stripe: stripeIcon,
   airwallex: airwallexIcon,
+  xunhupay_alipay: alipayIcon,
+  xunhupay_wxpay: wxpayIcon,
   credit_card: paymentIcon,
 }
 

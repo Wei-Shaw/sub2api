@@ -73,6 +73,25 @@ describe('PaymentStatusPanel', () => {
     vi.useRealTimers()
   })
 
+  it('displays the XunhuPay QR image directly', async () => {
+    const qrCode = 'https://pay.example.com/qr/image.png'
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 42,
+        qrCode,
+        expiresAt: '2099-01-01T12:30:00Z',
+        paymentType: 'xunhupay_wxpay',
+        orderType: 'subscription',
+      },
+      global: { stubs: { Icon: true } },
+    })
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toBe(qrCode)
+    expect(wrapper.text()).toContain('payment.qr.scanWxpay')
+    expect(toCanvas).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('treats RECHARGING as a successful terminal state', async () => {
     pollOrderStatus.mockResolvedValue(orderFactory('RECHARGING'))
 
