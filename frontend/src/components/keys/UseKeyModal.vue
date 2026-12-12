@@ -185,6 +185,10 @@
               <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 {{ t('keys.useKeyModal.codexModelCatalog.description') }}
               </p>
+              <p v-if="codexClientVersion" data-testid="codex-client-version" class="mt-1 text-xs text-gray-700 dark:text-gray-300">
+                {{ t('keys.useKeyModal.codexModelCatalog.clientVersion') }}
+                <span class="font-mono">{{ codexClientVersion }}</span>
+              </p>
               <p class="mt-1 truncate font-mono text-xs text-gray-700 dark:text-gray-300">
                 {{ codexModelCatalogMode === 'remote' ? codexModelCatalogUrl : codexModelCatalogPath }}
               </p>
@@ -278,6 +282,7 @@ import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { getPublicSettings } from '@/api/auth'
 import { useClipboard } from '@/composables/useClipboard'
 import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
 import type { GroupPlatform } from '@/types'
@@ -345,6 +350,21 @@ const showCodexModelCatalog = computed(() =>
   (activeClientTab.value === 'codex' ||
     (props.platform === 'openai' && activeClientTab.value === 'codex-ws'))
 )
+
+const codexClientVersion = ref('')
+// Read the live gateway value on open. The HTML bootstrap can predate a sync.
+watch(showCodexModelCatalog, async (visible, _, onCleanup) => {
+  codexClientVersion.value = ''
+  if (!visible) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const settings = await getPublicSettings()
+    if (current) codexClientVersion.value = settings.codex_client_version?.trim() || ''
+  } catch {
+    // Version metadata is optional. Catalog fetch and download remain available.
+  }
+}, { immediate: true })
 
 const codexModelCatalogPath = computed(() => {
   const isWindows = activeTab.value === 'windows'

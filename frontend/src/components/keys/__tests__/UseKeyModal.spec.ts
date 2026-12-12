@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { getPublicSettings } from '@/api/auth'
+import type { PublicSettings } from '@/types'
 import enDashboard from '@/i18n/locales/en/dashboard'
 import zhDashboard from '@/i18n/locales/zh/dashboard'
 
 const { copyToClipboardMock, saveAsMock } = vi.hoisted(() => ({
   copyToClipboardMock: vi.fn().mockResolvedValue(true),
   saveAsMock: vi.fn()
+}))
+
+vi.mock('@/api/auth', () => ({
+  getPublicSettings: vi.fn().mockResolvedValue({})
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -40,7 +46,24 @@ describe('UseKeyModal', () => {
   it.each([enDashboard, zhDashboard])('keeps client compatibility separate from catalog source labels', (messages) => {
     const catalog = messages.keys.useKeyModal.codexModelCatalog
     expect(catalog.remote).not.toMatch(/\d+\.\d+\.\d+/)
-    expect(catalog.description).toContain('0.156.0')
+    expect(catalog.description).not.toMatch(/\d+\.\d+\.\d+/)
+  })
+
+  it('reads the effective gateway version on open and clears it on a failed refresh', async () => {
+    vi.mocked(getPublicSettings).mockResolvedValueOnce({ codex_client_version: '9.8.7' } as PublicSettings)
+    const wrapper = mount(UseKeyModal, {
+      props: { show: true, apiKey: 'sk-test', baseUrl: 'https://example.com', platform: 'openai' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const version = '[data-testid="codex-client-version"]'
+    expect(wrapper.get(version).text()).toContain('9.8.7')
+    await wrapper.setProps({ show: false })
+    vi.mocked(getPublicSettings).mockRejectedValueOnce(new Error('offline'))
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.find(version).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="codex-model-catalog-fetch"]').exists()).toBe(true)
   })
 
   afterEach(() => {
