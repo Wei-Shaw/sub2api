@@ -754,6 +754,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatCurrency, formatDateTime } from '@/utils/format'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -2385,8 +2386,10 @@ function friendlyItemError(error: BatchImageItem['error']) {
 }
 
 function formatMoney(value: number | null | undefined) {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return '$0.00'
-  return `$${Number(value).toFixed(2)}`
+  const amount = Number(value) || 0
+  if (locale.value !== 'ru') return '$' + amount.toFixed(2)
+  const abs = Math.abs(amount)
+  return formatCurrency(amount, 'USD', { fractionDigits: abs > 0 && abs < 0.01 ? 10 : 2, locale: locale.value })
 }
 
 function terminalZeroCost(job: Pick<BatchImageJob, 'status' | 'actual_cost'>) {
@@ -2591,12 +2594,13 @@ function batchImageErrorMessage(error: any, fallback: string) {
 
 function formatDate(timestamp: number) {
   if (!timestamp) return ''
-  return new Date(timestamp * 1000).toLocaleString()
+  const date = new Date(timestamp * 1000)
+  return locale.value === 'ru' ? formatDateTime(date, undefined, locale.value) : date.toLocaleString()
 }
 
 function defaultTaskName(timestamp?: number) {
   const date = timestamp ? new Date(timestamp * 1000) : new Date()
-  return date.toLocaleString()
+  return locale.value === 'ru' ? formatDateTime(date, undefined, locale.value) : date.toLocaleString()
 }
 
 onMounted(() => {

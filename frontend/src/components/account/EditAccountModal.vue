@@ -381,6 +381,7 @@
               :refresh-failed="diagnosticsRefreshFailed"
               :can-sync="Boolean(account.id)"
               :syncing="isGrokCatalogSyncing"
+              :add-models="modelRestrictionMode === 'whitelist'"
               @sync="requestGrokCatalogSync"
             />
 
@@ -978,6 +979,7 @@
             :refresh-failed="diagnosticsRefreshFailed"
             :can-sync="Boolean(account.id)"
             :syncing="isGrokCatalogSyncing"
+            :add-models="modelRestrictionMode === 'whitelist'"
             @sync="requestGrokCatalogSync"
           />
 
@@ -1614,6 +1616,7 @@
               {{ isSyncingAntigravityUpstream ? t('admin.accounts.syncUpstreamModelsLoading') : t('admin.accounts.syncUpstreamModels') }}
             </button>
           </div>
+          <p class="input-hint mb-3">{{ t('admin.accounts.syncAntigravityUpstreamModelsHint') }}</p>
 
           <div v-if="antigravityModelMappings.length > 0" class="mb-3 space-y-2">
             <div
@@ -2183,8 +2186,8 @@
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="min-w-0 flex-1 basis-64 break-words">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.wsMode') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.wsModeDesc') }}
@@ -2192,9 +2195,12 @@
             <p v-if="openAIWSModeHintKey" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t(openAIWSModeHintKey) }}
             </p>
+            <p v-if="openaiPassthroughEnabled" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.responsesWebsocketsV2PassthroughHint') }}
+            </p>
           </div>
-          <div class="w-52">
-            <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" />
+          <div class="w-full min-w-0 sm:w-64">
+            <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" :aria-label="t('admin.accounts.openai.wsMode')" />
           </div>
         </div>
       </div>
@@ -5867,7 +5873,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
       })
       return
     }
-    appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.failedToUpdate')))
   } finally {
     submitting.value = false
   }

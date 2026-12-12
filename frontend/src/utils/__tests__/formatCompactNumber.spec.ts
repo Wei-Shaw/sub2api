@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { formatBytes, formatCompactNumber, formatCostFixed, formatCurrency, formatNumber, formatNumberLocaleString, formatTokensK } from '../format'
+import { formatBytes, formatCompactNumber, formatCostFixed, formatCurrency, formatNumber, formatNumberLocaleString, formatPercent, formatTokensK } from '../format'
 import { formatCacheTokens } from '../formatters'
 
 const { locale } = vi.hoisted(() => ({ locale: { value: 'en' } }))
@@ -36,6 +36,8 @@ describe('formatCompactNumber', () => {
       expect(formatCostFixed(1234.5, 2)).toBe('1 234,50')
       expect(formatCurrency(0.005)).toBe('0,005000 $')
       expect(formatCurrency(null)).toBe('0,00 $')
+      expect(formatPercent(0.6518, 2)).toBe('65,18 %')
+      expect(formatPercent(0, 0)).toBe('0 %')
       expect(formatBytes(1536)).toBe('1,5 КБ')
     } finally {
       locale.value = 'en'

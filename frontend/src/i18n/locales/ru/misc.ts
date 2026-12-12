@@ -1,16 +1,16 @@
 export default {
   "subscriptionProgress": {
     "title": "Мои подписки",
-    "viewDetails": "Посмотреть детали подписки",
+    "viewDetails": "Подробнее о подписках",
     "activeCount": "{count} активная подписка | {count} активные подписки | {count} активных подписок",
     "daily": "Ежедневно",
     "weekly": "Еженедельно",
     "monthly": "Ежемесячно",
-    "daysRemaining": "Осталось {days} день | Осталось {days} дня | Осталось {days} дней",
+    "daysRemaining": "Остался {days} день | Осталось {days} дня | Осталось {days} дней",
     "expired": "Истекла",
     "expiresToday": "Истекает сегодня",
     "expiresTomorrow": "Истекает завтра",
-    "viewAll": "Посмотреть все подписки",
+    "viewAll": "Все подписки",
     "noSubscriptions": "Нет активных подписок",
     "unlimited": "Без ограничений"
   },
@@ -100,28 +100,28 @@ export default {
   },
   "userSubscriptions": {
     "title": "Мои подписки",
-    "description": "Просмотр ваших тарифных планов и использования",
-    "noActiveSubscriptions": "Нет активных подписок",
-    "noActiveSubscriptionsDesc": "У вас нет активных подписок. Обратитесь к администратору, чтобы получить подписку.",
+    "description": "Расход и сроки действия подписок",
+    "noActiveSubscriptions": "Подписок пока нет",
+    "noActiveSubscriptionsDesc": "Чтобы получить подписку, обратитесь к администратору.",
     "failedToLoad": "Не удалось загрузить подписки",
     "status": {
       "active": "Активна",
       "expired": "Истекла",
       "revoked": "Отозвана"
     },
-    "usage": "Использование",
+    "usage": "Расход квоты",
     "expires": "Истекает",
     "noExpiration": "Без срока действия",
     "unlimited": "Без ограничений",
-    "unlimitedDesc": "На эту подписку нет ограничений использования",
+    "unlimitedDesc": "У этой подписки нет лимитов расхода",
     "daily": "Ежедневно",
     "weekly": "Еженедельно",
     "monthly": "Ежемесячно",
-    "daysRemaining": "Осталось {days} день | Осталось {days} дня | Осталось {days} дней",
+    "daysRemaining": "Остался {days} день | Осталось {days} дня | Осталось {days} дней",
     "expiresOn": "Истекает {date}",
     "resetIn": "Сброс через {time}",
-    "quotaEndsIn": "Квота закончится через {time}",
-    "windowNotActive": "Ожидание первого использования",
+    "quotaEndsIn": "Квота истечёт через {time}",
+    "windowNotActive": "Период учёта не действует",
     "usageOf": "{used} из {limit}"
   },
   "onboarding": {
@@ -139,13 +139,13 @@ export default {
     "admin": {
       "welcome": {
         "title": "👋 Добро пожаловать в Sub2API",
-        "description": "<div style=\"line-height: 1.8;\"><p style=\"margin-bottom: 16px;\">Sub2API — мощная платформа-шлюз для AI-сервисов, которая помогает легко управлять AI-сервисами и распределять их.</p><p style=\"margin-bottom: 12px;\"><b>🎯 Основные возможности:</b></p><ul style=\"margin-left: 20px; margin-bottom: 16px;\"><li>📦 <b>Управление группами</b> — создание уровней обслуживания (VIP, бесплатный пробный период и т. д.)</li><li>🔗 <b>Пул аккаунтов</b> — подключение нескольких аккаунтов вышестоящих AI-сервисов</li><li>🔑 <b>Выдача ключей</b> — генерация отдельных API-ключей для пользователей</li><li>💰 <b>Управление биллингом</b> — гибкое управление тарифами и квотами</li></ul><p style=\"color: #10b981; font-weight: 600;\">Давайте завершим начальную настройку за 3 минуты →</p></div>",
+        "description": "<div style=\"line-height: 1.8;\"><p style=\"margin-bottom: 16px;\">Sub2API — шлюз, который даёт пользователям единый доступ к сервисам ИИ.</p><p style=\"margin-bottom: 12px;\"><b>🎯 Основные возможности:</b></p><ul style=\"margin-left: 20px; margin-bottom: 16px;\"><li>📦 <b>Управление группами</b> — создание уровней обслуживания (VIP, бесплатный пробный период и т. д.)</li><li>🔗 <b>Пул аккаунтов</b> — подключение нескольких аккаунтов провайдеров</li><li>🔑 <b>Выдача ключей</b> — отдельные API-ключи для пользователей</li><li>💰 <b>Тарификация</b> — настройка тарифов и квот</li></ul><p style=\"color: #10b981; font-weight: 600;\">Начальная настройка за 3 минуты →</p></div>",
         "nextBtn": "Начать настройку 🚀",
         "prevBtn": "Пропустить"
       },
       "groupManage": {
         "title": "📦 Шаг 1: Управление группами",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\"><b>Что такое группа?</b></p><p style=\"margin-bottom: 12px;\">Группы — это основная концепция Sub2API, что-то вроде «пакета услуг»:</p><ul style=\"margin-left: 20px; margin-bottom: 12px; font-size: 13px;\"><li>🎯 Каждая группа может содержать несколько вышестоящих аккаунтов</li><li>💰 У каждой группы свой коэффициент биллинга</li><li>👥 Можно сделать группу публичной или эксклюзивной</li></ul><p style=\"margin-top: 12px; padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Пример:</b> можно создать группы «VIP Premium» (высокий тариф) и «Free Trial» (низкий тариф)</p><p style=\"margin-top: 16px; color: #10b981; font-weight: 600;\">👉 Нажмите «Управление группами» на левой боковой панели</p></div>"
+        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\"><b>Что такое группа?</b></p><p style=\"margin-bottom: 12px;\">Группа задаёт условия доступа к моделям:</p><ul style=\"margin-left: 20px; margin-bottom: 12px; font-size: 13px;\"><li>🎯 В группу можно добавить несколько аккаунтов провайдеров</li><li>💰 У каждой группы свой коэффициент тарификации</li><li>👥 Можно сделать группу публичной или эксклюзивной</li></ul><p style=\"margin-top: 12px; padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Пример:</b> можно создать группы «VIP Premium» (высокий тариф) и «Free Trial» (низкий тариф)</p><p style=\"margin-top: 16px; color: #10b981; font-weight: 600;\">👉 Откройте «Группы» в боковом меню</p></div>"
       },
       "createGroup": {
         "title": "➕ Создать новую группу",
@@ -158,12 +158,12 @@ export default {
       },
       "groupPlatform": {
         "title": "🤖 2. Выберите платформу",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Выберите AI-платформу, которую поддерживает эта группа.</p><div style=\"padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>📌 Справка по платформам:</b><ul style=\"margin: 8px 0 0 16px;\"><li><b>Anthropic</b> — модели Claude</li><li><b>OpenAI</b> — модели GPT</li><li><b>Google</b> — модели Gemini</li></ul></div><p style=\"font-size: 13px; color: #6b7280;\">У одной группы может быть только одна платформа</p></div>",
+        "description": "<div style=\"line-height: 1.7;\"><p>Обычная группа работает с одной платформой. Составная объединяет несколько платформ и доступна в полном режиме.</p><p>Выберите платформу в списке. Например, Anthropic для моделей Claude, OpenAI для GPT или Google для Gemini.</p></div>",
         "nextBtn": "Далее"
       },
       "groupMultiplier": {
         "title": "💰 3. Коэффициент тарификации",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Задайте коэффициент биллинга, чтобы управлять списаниями с пользователей.</p><div style=\"padding: 8px 12px; background: #fef3c7; border-left: 3px solid #f59e0b; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>⚙️ Правила биллинга:</b><ul style=\"margin: 8px 0 0 16px;\"><li><b>1.0</b> — исходная цена (себестоимость)</li><li><b>1.5</b> — пользователь расходует $1, списывается $1.5</li><li><b>2.0</b> — пользователь расходует $1, списывается $2</li><li><b>0.8</b> — режим субсидии (убыточный)</li></ul></div><p style=\"font-size: 13px; color: #6b7280;\">Для тестовой группы рекомендуем установить 1.0</p></div>",
+        "description": "<div style=\"line-height: 1.7;\"><p>Коэффициент группы влияет на сумму списания с пользователя. Расход по аккаунту провайдера рассчитывается отдельно.</p><p>При прочих равных запрос с базовой ценой 1 $ обойдётся пользователю в 1,50 $ с коэффициентом 1,5 и в 0,80 $ с коэффициентом 0,8.</p><p>Для тестовой группы укажите 1 в поле коэффициента.</p></div>",
         "nextBtn": "Далее"
       },
       "groupExclusive": {
@@ -173,15 +173,15 @@ export default {
       },
       "groupSubmit": {
         "title": "✅ Сохранить группу",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Проверьте информацию и нажмите «Создать», чтобы сохранить группу.</p><p style=\"padding: 8px 12px; background: #fef3c7; border-left: 3px solid #f59e0b; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>⚠️ Примечание:</b> тип платформы нельзя изменить после создания, но остальные настройки можно редактировать в любое время</p><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>📌 Следующий шаг:</b> после создания мы добавим в эту группу вышестоящие аккаунты</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Создать»</p></div>"
+        "description": "<div style=\"line-height: 1.7;\"><p>Проверьте настройки группы. После создания платформу и способ оплаты изменить нельзя. Остальные доступные настройки можно изменить позднее.</p><p>Нажмите «Создать», затем добавьте в группу аккаунты провайдеров.</p></div>",
       },
       "accountManage": {
         "title": "🔗 Шаг 2: Добавление аккаунта",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\"><b>Отлично! Группа успешно создана 🎉</b></p><p style=\"margin-bottom: 12px;\">Теперь добавьте аккаунты вышестоящих AI-сервисов, чтобы обеспечить фактическое предоставление услуг.</p><div style=\"padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>🔑 Назначение аккаунта:</b><ul style=\"margin: 8px 0 0 16px;\"><li>Подключение к вышестоящим AI-сервисам (Claude, GPT и т. д.)</li><li>Одна группа может содержать несколько аккаунтов (балансировка нагрузки)</li><li>Поддерживаются методы OAuth и Session Key</li></ul></div><p style=\"margin-top: 16px; color: #10b981; font-weight: 600;\">👉 Нажмите «Управление аккаунтами» на левой боковой панели</p></div>"
+        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\"><b>Группа создана</b></p><p style=\"margin-bottom: 12px;\">Добавьте аккаунты провайдеров, чтобы группа могла принимать запросы.</p><div style=\"padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px;\"><b>🔑 Назначение аккаунта:</b><ul style=\"margin: 8px 0 0 16px;\"><li>Аккаунты подключают сервисы Claude, GPT и другие</li><li>Между несколькими аккаунтами в группе можно распределять нагрузку</li><li>Поддерживаются методы OAuth и Session Key</li></ul></div><p style=\"margin-top: 16px; color: #10b981; font-weight: 600;\">👉 Откройте «Аккаунты» в боковом меню</p></div>"
       },
       "createAccount": {
         "title": "➕ Добавить новый аккаунт",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Нажмите кнопку, чтобы начать добавление первого вышестоящего аккаунта.</p><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Совет:</b> рекомендуем использовать метод OAuth — он безопаснее и не требует ручного извлечения ключа</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Добавить аккаунт»</p></div>"
+        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Подключите первый аккаунт провайдера.</p><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Совет:</b> используйте OAuth: это безопаснее и не требует вручную извлекать ключ.</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Добавить аккаунт»</p></div>"
       },
       "accountName": {
         "title": "✏️ 1. Название аккаунта",
@@ -278,7 +278,7 @@ export default {
       "amountLabelWithPercent": "Бонус (+{percent}%)",
       "discountLabelWithPercent": "Скидка ({percent}%)"
     },
-    "quickAmounts": "Быстрые суммы",
+    "quickAmounts": "Готовые суммы пополнения",
     "customAmount": "Своя сумма",
     "enterAmount": "Введите сумму",
     "paymentMethod": "Способ оплаты",
@@ -448,8 +448,8 @@ export default {
     "selectPlan": "Выберите план",
     "planFeatures": "Возможности",
     "planCard": {
-      "rate": "Курс",
-      "peakRate": "Пиковый курс",
+      "rate": "Коэффициент тарификации",
+      "peakRate": "Коэффициент в часы пик",
       "dailyLimit": "В день",
       "weeklyLimit": "В неделю",
       "monthlyLimit": "В месяц",
@@ -592,7 +592,7 @@ export default {
       "groupMissing": "Отсутствует",
       "groupInfo": "Информация о группе",
       "platform": "Платформа",
-      "rateMultiplierLabel": "Курс",
+      "rateMultiplierLabel": "Коэффициент тарификации",
       "dailyLimit": "Дневной лимит",
       "weeklyLimit": "Недельный лимит",
       "monthlyLimit": "Месячный лимит",

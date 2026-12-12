@@ -11,10 +11,10 @@
           </div>
           <p class="text-sm font-medium text-primary-100">{{ t('redeem.currentBalance') }}</p>
           <p class="mt-2 text-4xl font-bold text-white">
-            ${{ user?.balance?.toFixed(2) || '0.00' }}
+            {{ formatAmount(user?.balance ?? 0) }}
           </p>
           <p class="mt-2 text-sm text-primary-100">
-            {{ t('redeem.concurrency') }}: {{ user?.concurrency || 0 }} {{ t('redeem.requests') }}
+            {{ t('redeem.concurrency') }}: {{ formatRequests(user?.concurrency ?? 0) }}
           </p>
         </div>
       </div>
@@ -99,29 +99,28 @@
                   <p>{{ redeemResult.message }}</p>
                   <div class="mt-3 space-y-1">
                     <p v-if="redeemResult.type === 'balance'" class="font-medium">
-                      {{ t('redeem.added') }}: ${{ redeemResult.value.toFixed(2) }}
+                      {{ t('redeem.added') }}: {{ formatAmount(redeemResult.value) }}
                     </p>
                     <p v-else-if="redeemResult.type === 'concurrency'" class="font-medium">
-                      {{ t('redeem.added') }}: {{ redeemResult.value }}
-                      {{ t('redeem.concurrentRequests') }}
+                      {{ t('redeem.concurrencyIncreased', { value: formatNumberLocaleString(redeemResult.value) }) }}
                     </p>
                     <p v-else-if="redeemResult.type === 'subscription'" class="font-medium">
                       {{ t('redeem.subscriptionAssigned') }}
                       <span v-if="redeemResult.group_name"> - {{ redeemResult.group_name }}</span>
                       <span v-if="redeemResult.validity_days">
                         ({{
-                          t('redeem.subscriptionDays', { days: redeemResult.validity_days })
+                          formatDays(redeemResult.validity_days, 'redeem.subscriptionDays')
                         }})</span
                       >
                     </p>
                     <p v-if="redeemResult.new_balance !== undefined">
                       {{ t('redeem.newBalance') }}:
-                      <span class="font-semibold">${{ redeemResult.new_balance.toFixed(2) }}</span>
+                      <span class="font-semibold">{{ formatAmount(redeemResult.new_balance) }}</span>
                     </p>
                     <p v-if="redeemResult.new_concurrency !== undefined">
                       {{ t('redeem.newConcurrency') }}:
                       <span class="font-semibold"
-                        >{{ redeemResult.new_concurrency }} {{ t('redeem.requests') }}</span
+                        >{{ formatRequests(redeemResult.new_concurrency) }}</span
                       >
                     </p>
                   </div>
@@ -375,7 +374,8 @@ import { useSubscriptionStore } from '@/stores/subscriptions'
 import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { formatDateTime } from '@/utils/format'
+import { getLocale } from '@/i18n'
+import { formatCurrency, formatDateTime, formatNumberLocaleString } from '@/utils/format'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -435,18 +435,32 @@ const getHistoryItemTitle = (item: RedeemHistoryItem) => {
   return t('common.unknown')
 }
 
+const formatAmount = (value: number) => {
+  const locale = getLocale()
+  if (locale !== 'ru') return '$' + value.toFixed(2)
+  const abs = Math.abs(value)
+  return formatCurrency(value, 'USD', { fractionDigits: abs > 0 && abs < 0.01 ? 8 : 2, locale })
+}
+
+const formatRequests = (count: number, sign = '') =>
+  t('redeem.requests', { value: sign + formatNumberLocaleString(count) }, Math.abs(count))
+
+const formatDays = (days: number, key = 'redeem.days') =>
+  t(key, { days: formatNumberLocaleString(days) }, Math.abs(days))
+
 const formatHistoryValue = (item: RedeemHistoryItem) => {
   if (isBalanceType(item.type)) {
     const sign = item.value >= 0 ? '+' : ''
-    return `${sign}$${item.value.toFixed(2)}`
+    return sign + formatAmount(item.value)
   } else if (isSubscriptionType(item.type)) {
     // 订阅类型显示有效天数和分组名称
     const days = item.validity_days || Math.round(item.value)
     const groupName = item.group?.name || ''
-    return groupName ? `${days}${t('redeem.days')} - ${groupName}` : `${days}${t('redeem.days')}`
+    const duration = formatDays(days)
+    return groupName ? `${duration} - ${groupName}` : duration
   } else {
     const sign = item.value >= 0 ? '+' : ''
-    return `${sign}${item.value} ${t('redeem.requests')}`
+    return formatRequests(item.value, sign)
   }
 }
 

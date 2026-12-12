@@ -1060,7 +1060,7 @@
     <ConfirmDialog
       :show="showResetQuotaDialog"
       :title="t('keys.resetQuotaTitle')"
-      :message="t('keys.resetQuotaConfirmMessage', { name: selectedKey?.name, used: selectedKey?.quota_used?.toFixed(4) })"
+      :message="t('keys.resetQuotaConfirmMessage', { name: selectedKey?.name, used: formatKeyCost(selectedKey?.quota_used, 4) })"
       :confirm-text="t('keys.reset')"
       :cancel-text="t('common.cancel')"
       :danger="true"
@@ -1230,6 +1230,7 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatCurrency, formatDateTime } from '@/utils/format'
+import { getRemainingDurationParts } from '@/utils/subscriptionQuota'
 import { maskApiKey } from '@/utils/maskApiKey'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformBadgeLightClass } from '@/utils/platformColors'
@@ -1240,10 +1241,13 @@ import {
   type CcSwitchClientType
 } from '@/utils/ccswitchImport'
 
-// Helper to format date for datetime-local input
-const formatKeyCost = (amount: number | null | undefined, fractionDigits: number) => locale.value === 'ru'
-  ? formatCurrency(amount ?? 0, 'USD', { fractionDigits })
-  : `$${(amount ?? 0).toFixed(fractionDigits)}`
+const formatKeyCost = (amount: number | null | undefined, fractionDigits: number) => {
+  const value = amount ?? 0
+  if (locale.value !== 'ru') return `$${value.toFixed(fractionDigits)}`
+  const abs = Math.abs(value)
+  const digits = abs > 0 && abs < 0.01 ? 8 : fractionDigits
+  return formatCurrency(value, 'USD', { fractionDigits: digits, locale: locale.value })
+}
 
 const formatDateTimeLocal = (isoDate: string): string => {
   const date = new Date(isoDate)
@@ -2089,14 +2093,14 @@ const closeCcsClientSelect = () => {
 
 function formatResetTime(resetAt: string | null): string {
   if (!resetAt) return ''
-  const diff = new Date(resetAt).getTime() - now.value.getTime()
-  if (diff <= 0) return t('keys.resetNow')
-  const days = Math.floor(diff / 86400000)
-  const hours = Math.floor((diff % 86400000) / 3600000)
-  const mins = Math.floor((diff % 3600000) / 60000)
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${mins}m`
-  return `${mins}m`
+  const target = new Date(resetAt)
+  if (target <= now.value) return t('keys.resetNow')
+  const parts = getRemainingDurationParts(target, now.value)
+  if (!parts) return ''
+  const { days, hours, minutes } = parts
+  if (days > 0) return t('common.time.countdown.daysHours', { d: days, h: hours })
+  if (hours > 0) return t('common.time.countdown.hoursMinutes', { h: hours, m: minutes })
+  return t('common.time.countdown.minutes', { m: minutes })
 }
 
 onMounted(() => {

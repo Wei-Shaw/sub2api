@@ -105,6 +105,7 @@ export default {
         secretAccessKey: 'Secret Access Key',
         secretConfigured: '已配置，留空保持不变',
         forcePathStyle: '强制路径风格',
+        forcePathStyleHint: '使用路径样式时，存储桶名称在 URL 路径中，例如 https://s3.example.com/bucket/object。',
         testConnection: '测试连接',
         testSuccess: 'S3 连接测试成功',
         testFailed: 'S3 连接测试失败',
@@ -119,7 +120,7 @@ export default {
         bucketInherited: '留空则沿用备份存储桶',
         prefix: 'Key 前缀',
         publicBaseUrl: '公开访问域名',
-        publicBaseUrlPlaceholder: '留空则返回预签名临时链接',
+        publicBaseUrlHint: '留空则返回预签名临时链接',
         presignExpiryHours: '预签名链接有效期（小时）',
         saved: '异步生图对象存储配置已保存'
       },

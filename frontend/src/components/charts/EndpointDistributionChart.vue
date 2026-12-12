@@ -111,7 +111,7 @@
                   {{ formatCost(item.actual_cost) }}
                 </td>
                 <td v-if="showAccountCost" class="px-1 py-1.5 text-right text-orange-500 dark:text-orange-400">
-                  ${{ formatCost(item.account_cost ?? 0) }}
+                  {{ formatCost(item.account_cost ?? 0) }}
                 </td>
                 <td class="px-1 py-1.5 text-right text-gray-400 dark:text-gray-500">
                   {{ formatCost(item.cost) }}
@@ -146,7 +146,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import type { EndpointStat, UserBreakdownItem } from '@/types'
 import { getUserBreakdown } from '@/api/admin/dashboard'
-import { formatCompactNumber, formatCurrency, formatNumberLocaleString } from '@/utils/format'
+import { formatCompactNumber, formatCurrency, formatNumberLocaleString, formatPercent } from '@/utils/format'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -275,11 +275,11 @@ const doughnutOptions = computed(() => ({
         label: (context: any) => {
           const value = context.raw as number
           const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0)
-          const percentage = total > 0 ? ((value / total) * 100).toFixed(1) : '0.0'
+          const percentage = formatPercent(total > 0 ? value / total : 0, 1, locale.value)
           const formattedValue = props.metric === 'actual_cost'
             ? formatCost(value)
             : formatTokens(value)
-          return `${context.label}: ${formattedValue} (${percentage}%)`
+          return `${context.label}: ${formattedValue} (${percentage})`
         }
       }
     }

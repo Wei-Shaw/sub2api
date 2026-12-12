@@ -38,11 +38,14 @@ export default {
         cacheWrite1hPrice: 'Cache Write (1h)',
         cacheWrite12hPrice: 'Cache Write (12h)',
         cacheReadPrice: 'Cache Read',
+        imageInputPrice: 'Image Input Tokens',
         imageOutputPrice: 'Image Output',
+        imagePrice: 'Image Price',
         perRequestPrice: 'Per Request',
         intervals: 'Tiered Pricing',
         unitPerMillion: '/ 1M tokens',
-        unitPerRequest: '/ request'
+        unitPerRequest: '/ request',
+        unitPerImage: '/ image'
       }
     },
 
@@ -186,7 +189,10 @@ export default {
         noTiersYet: 'No tiers yet. Click add to configure per-request pricing.',
         noPricingRules: 'No pricing rules yet. Click "Add" to create one.',
         perRequestPrice: 'Price per Request',
+        perImagePrice: 'Price per Image',
+        perSecondVideoPrice: 'Price per Second of Video',
         perRequestPriceRequired: 'Per-request price or billing tiers required for per-request/image billing mode',
+        perImagePriceRequired: 'Set a price per image or add billing tiers.',
         tierLabel: 'Tier',
         resolution: 'Resolution',
         modelMapping: 'Model Mapping',

@@ -43,7 +43,7 @@
         <!-- 5h Window -->
         <UsageProgressBar
           v-if="usageInfo.five_hour"
-          label="5h"
+          :label="t('admin.accounts.usageWindow.windowHours', { count: 5 })"
           :utilization="usageInfo.five_hour.utilization"
           :resets-at="usageInfo.five_hour.resets_at"
           :window-stats="usageInfo.five_hour.window_stats"
@@ -54,7 +54,7 @@
         <!-- 7d Window (OAuth or Setup Token with passive samples) -->
         <UsageProgressBar
           v-if="usageInfo.seven_day"
-          label="7d"
+          :label="t('admin.accounts.usageWindow.windowDays', { count: 7 })"
           :utilization="usageInfo.seven_day.utilization"
           :resets-at="usageInfo.seven_day.resets_at"
           :window-stats="usageInfo.seven_day.window_stats"
@@ -65,7 +65,7 @@
         <!-- 7d Sonnet Window (OAuth only) -->
         <UsageProgressBar
           v-if="usageInfo.seven_day_sonnet"
-          label="7d S"
+          :label="t('admin.accounts.usageWindow.windowDays', { count: 7 }) + ' S'"
           :utilization="usageInfo.seven_day_sonnet.utilization"
           :resets-at="usageInfo.seven_day_sonnet.resets_at"
           color="purple"
@@ -74,7 +74,7 @@
         <!-- 7d Fable Window (7d_oi) -->
         <UsageProgressBar
           v-if="usageInfo.seven_day_fable"
-          label="7d F"
+          :label="t('admin.accounts.usageWindow.windowDays', { count: 7 }) + ' F'"
           :utilization="usageInfo.seven_day_fable.utilization"
           :resets-at="usageInfo.seven_day_fable.resets_at"
           color="amber"
@@ -139,7 +139,7 @@
       <div v-if="hasOpenAIUsageFallback" class="space-y-1">
         <UsageProgressBar
           v-if="usageInfo?.five_hour"
-          label="5h"
+          :label="t('admin.accounts.usageWindow.windowHours', { count: 5 })"
           :utilization="usageInfo.five_hour.utilization"
           :utilization-unknown="usageInfo.five_hour.utilization_unknown"
           :resets-at="usageInfo.five_hour.resets_at"
@@ -149,7 +149,7 @@
         />
         <UsageProgressBar
           v-if="usageInfo?.seven_day"
-          label="7d"
+          :label="t('admin.accounts.usageWindow.windowDays', { count: 7 })"
           :utilization="usageInfo.seven_day.utilization"
           :utilization-unknown="usageInfo.seven_day.utilization_unknown"
           :resets-at="usageInfo.seven_day.resets_at"
@@ -447,7 +447,7 @@
         <template v-if="grokIsFree">
           <UsageProgressBar
             v-if="grokFreeTokenBar"
-            label="24h"
+            :label="t('admin.accounts.usageWindow.windowHours', { count: 24 })"
             :title="t('admin.accounts.usageWindow.grokFreeQuota24hHint', { limit: formatCompactNumber(grokFreeTokenBar.limit) })"
             :utilization="grokFreeTokenBar.utilization"
             :window-stats="grokFreeQuotaUsage"
@@ -461,7 +461,7 @@
         <template v-else>
           <UsageProgressBar
             v-if="grokWeeklyBillingBar"
-            label="7d"
+            :label="t('admin.accounts.usageWindow.windowDays', { count: 7 })"
             :utilization="grokWeeklyBillingBar.utilization"
             :resets-at="grokWeeklyBillingBar.resetsAt"
             :window-stats="grokWeeklyBillingBar.windowStats"
@@ -470,7 +470,7 @@
           />
           <UsageProgressBar
             v-if="grokMonthlyBillingBar"
-            label="30d"
+            :label="t('admin.accounts.usageWindow.windowDays', { count: 30 })"
             :utilization="grokMonthlyBillingBar.utilization"
             :resets-at="grokMonthlyBillingBar.resetsAt"
             :window-stats="grokMonthlyBillingBar.windowStats"
@@ -486,7 +486,7 @@
               class="rounded bg-emerald-50 px-1 py-0.5 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
               :title="t('admin.accounts.usageWindow.grokPrepaid')"
             >
-              {{ t('admin.accounts.usageWindow.grokPrepaid') }} ${{ grokPrepaidMoneyLine.prepaid }}
+              {{ t('admin.accounts.usageWindow.grokPrepaid') }} {{ grokPrepaidMoneyLine.prepaid }}
             </span>
             <span
               v-if="grokPrepaidMoneyLine.showUsedLimit"
@@ -636,14 +636,14 @@
         <template v-if="isGeminiVertex">
           <UsageProgressBar
             v-if="quotaDailyBar"
-            label="1d"
+            :label="t('admin.accounts.usageWindow.windowDays', { count: 1 })"
             :utilization="quotaDailyBar.utilization"
             :resets-at="quotaDailyBar.resetsAt"
             color="indigo"
           />
           <UsageProgressBar
             v-if="quotaWeeklyBar"
-            label="7d"
+            :label="t('admin.accounts.usageWindow.windowDays', { count: 7 })"
             :utilization="quotaWeeklyBar.utilization"
             :resets-at="quotaWeeklyBar.resetsAt"
             color="emerald"
@@ -751,14 +751,14 @@
       <!-- API Key accounts with quota limits: show progress bars -->
       <UsageProgressBar
         v-if="quotaDailyBar"
-        label="1d"
+        :label="t('admin.accounts.usageWindow.windowDays', { count: 1 })"
         :utilization="quotaDailyBar.utilization"
         :resets-at="quotaDailyBar.resetsAt"
         color="indigo"
       />
       <UsageProgressBar
         v-if="quotaWeeklyBar"
-        label="7d"
+        :label="t('admin.accounts.usageWindow.windowDays', { count: 7 })"
         :utilization="quotaWeeklyBar.utilization"
         :resets-at="quotaWeeklyBar.resetsAt"
         color="emerald"
@@ -786,7 +786,7 @@ import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
 import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
-import { formatCompactNumber, formatCurrency, formatDateTime } from '@/utils/format'
+import { formatCompactNumber, formatCostFixed, formatCurrency, formatDateTime } from '@/utils/format'
 import { getLocale } from '@/i18n'
 import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import { supportsAccountQuota } from '@/utils/accountQuota'
@@ -1307,7 +1307,7 @@ const geminiUsageBars = computed(() => {
     if (sharedDaily) {
       bars.push({
         key: 'shared_daily',
-        label: '1d',
+        label: t('admin.accounts.usageWindow.windowDays', { count: 1 }),
         utilization: sharedDaily.utilization,
         resetsAt: sharedDaily.resets_at,
         windowStats: sharedDaily.window_stats,
@@ -1396,9 +1396,7 @@ const grokMonthlyBillingBar = computed((): GrokQuotaBarInfo | null => {
 const formatGrokMoney = (value?: number | null) => {
   if (value == null || Number.isNaN(value)) return '0'
   if (value >= 1000) return formatCompactNumber(value)
-  if (value >= 100) return value.toFixed(0)
-  if (value >= 10) return value.toFixed(1)
-  return value.toFixed(2)
+  return formatCostFixed(value, value >= 100 ? 0 : value >= 10 ? 1 : 2)
 }
 // Prepaid chip only when there is a positive prepaid balance.
 // Used/limit only when monthly limit is a positive number (0 means unlimited / unset).
@@ -1421,10 +1419,11 @@ const grokPrepaidMoneyLine = computed(() => {
       : billing.used_cents != null
         ? billing.used_cents / 100
         : 0
+  const prepaidText = showPrepaid ? formatGrokMoney(prepaid) : null
   return {
     showPrepaid,
     showUsedLimit,
-    prepaid: showPrepaid ? formatGrokMoney(prepaid) : null,
+    prepaid: prepaidText == null ? null : getLocale() === 'ru' ? `${prepaidText}\u00a0$` : `$${prepaidText}`,
     used: showUsedLimit ? formatGrokMoney(used) : null,
     limit: showUsedLimit ? formatGrokMoney(limitRaw) : null
   }
@@ -1479,9 +1478,8 @@ const grokQuotaUnknownLabel = computed(() => {
 const grokRetryAfterLabel = computed(() => {
   const seconds = usageInfo.value?.grok_retry_after_seconds
   if (seconds == null || seconds <= 0) return null
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.ceil(seconds / 60)
-  return `${minutes}m`
+  if (seconds < 60) return t('admin.accounts.durationSeconds', { s: seconds })
+  return t('common.time.countdown.minutes', { m: Math.ceil(seconds / 60) })
 })
 
 // 账户类型显示标签

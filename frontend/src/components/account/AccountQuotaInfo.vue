@@ -151,13 +151,14 @@ const resetCountdown = computed(() => {
   const diffMinutes = Math.floor(diffSeconds / 60)
   const diffHours = Math.floor(diffMinutes / 60)
 
-  if (diffMinutes < 1) return `${diffSeconds}s`
+  if (diffMinutes < 1) return t('admin.accounts.durationSeconds', { s: diffSeconds })
   if (diffHours < 1) {
-    const secs = diffSeconds % 60
-    return `${diffMinutes}m ${secs}s`
+    return t('admin.accounts.durationMinutesSeconds', { m: diffMinutes, s: diffSeconds % 60 })
   }
-  const mins = diffMinutes % 60
-  return `${diffHours}h ${mins}m`
+  if (diffHours >= 24) {
+    return t('common.time.countdown.daysHours', { d: Math.floor(diffHours / 24), h: diffHours % 24 })
+  }
+  return t('common.time.countdown.hoursMinutes', { h: diffHours, m: diffMinutes % 60 })
 })
 
 // 是否紧急（< 1分钟）

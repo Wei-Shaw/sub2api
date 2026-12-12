@@ -9,6 +9,15 @@ export function getDisplayLocale(locale: string = getLocale()): string {
   return locale === 'ru' ? 'ru-RU' : locale
 }
 
+/** Format a ratio, e.g. 0.42 as 42%. */
+export function formatPercent(ratio: number, fractionDigits: number, locale: string = getLocale()): string {
+  return ratio.toLocaleString(getDisplayLocale(locale), {
+    style: 'percent',
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits
+  })
+}
+
 /**
  * 格式化相对时间
  * @param date 日期字符串或 Date 对象
@@ -65,7 +74,7 @@ export function formatNumber(num: number | null | undefined): string {
 export function formatCurrency(
   amount: number | null | undefined,
   currency: string = 'USD',
-  options?: { fractionDigits?: number; locale?: string }
+  options?: { fractionDigits?: number; minimumFractionDigits?: number; locale?: string }
 ): string {
   const locale = getDisplayLocale(options?.locale)
   if (amount == null && locale !== 'ru-RU') return '$0.00'
@@ -77,7 +86,7 @@ export function formatCurrency(
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency: currency,
-    minimumFractionDigits: fractionDigits,
+    minimumFractionDigits: options?.minimumFractionDigits ?? fractionDigits,
     maximumFractionDigits: fractionDigits
   }).format(value)
 }

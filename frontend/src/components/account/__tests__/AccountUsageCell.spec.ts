@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AccountUsageCell from '../AccountUsageCell.vue'
 import en from '@/i18n/locales/en/dashboard'
+import enAccounts from '@/i18n/locales/en/admin/accounts'
 import type { Account, AccountUsageInfo } from '@/types'
 
 const { getUsage } = vi.hoisted(() => ({
@@ -22,6 +23,13 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string, params?: Record<string, string>) => {
+        const windows = enAccounts.accounts.usageWindow
+        if (key === 'admin.accounts.usageWindow.windowHours') {
+          return windows.windowHours.replace('{count}', String(params?.count))
+        }
+        if (key === 'admin.accounts.usageWindow.windowDays') {
+          return windows.windowDays.replace('{count}', String(params?.count))
+        }
         const prefix = 'usage.metricBadge.'
         if (!key.startsWith(prefix)) return key
         const metric = key.slice(prefix.length) as keyof typeof en.usage.metricBadge

@@ -34,7 +34,7 @@
             {{ t('subscriptionProgress.title') }}
           </h3>
           <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
-            {{ t('subscriptionProgress.activeCount', { count: activeSubscriptions.length }) }}
+            {{ t('subscriptionProgress.activeCount', { count: activeSubscriptions.length }, activeSubscriptions.length) }}
           </p>
         </div>
 
@@ -185,8 +185,9 @@ import { useSubscriptionStore } from '@/stores'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import type { UserSubscription } from '@/types'
 import { getExpirationDateRelation } from '@/utils/subscriptionQuota'
+import { formatCurrency } from '@/utils/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const subscriptionStore = useSubscriptionStore()
 
@@ -256,6 +257,10 @@ function getProgressWidth(used: number | undefined, limit: number | null | undef
 }
 
 function formatUsage(used: number | undefined, limit: number | null | undefined): string {
+  if (locale.value === 'ru') {
+    const amount = (value: number) => formatCurrency(value, 'USD', { fractionDigits: 2, locale: locale.value })
+    return `${amount(used ?? 0)} / ${limit == null ? '∞' : amount(limit)}`
+  }
   const usedValue = (used || 0).toFixed(2)
   const limitValue = limit?.toFixed(2) || '∞'
   return `$${usedValue}/$${limitValue}`

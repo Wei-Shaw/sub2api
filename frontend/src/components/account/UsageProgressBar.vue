@@ -220,11 +220,11 @@ const formatResetTime = computed(() => {
 
   if (diffHours >= 24) {
     const days = Math.floor(diffHours / 24)
-    return `${days}d ${diffHours % 24}h`
+    return t('common.time.countdown.daysHours', { d: days, h: diffHours % 24 })
   } else if (diffHours > 0) {
-    return `${diffHours}h ${diffMins}m`
+    return t('common.time.countdown.hoursMinutes', { h: diffHours, m: diffMins })
   } else {
-    return `${diffMins}m`
+    return t('common.time.countdown.minutes', { m: diffMins })
   }
 })
 

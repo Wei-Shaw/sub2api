@@ -39,10 +39,13 @@
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.s3.secretAccessKey') }}</label>
             <input v-model="s3Form.secret_access_key" type="password" class="input w-full" :placeholder="s3SecretConfigured ? t('admin.backup.s3.secretConfigured') : ''" />
           </div>
-          <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 md:col-span-2">
-            <input v-model="s3Form.force_path_style" type="checkbox" />
-            <span>{{ t('admin.backup.s3.forcePathStyle') }}</span>
-          </label>
+          <div class="min-w-0 md:col-span-2">
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="s3Form.force_path_style" type="checkbox" aria-describedby="backup-s3-path-style-hint" />
+              <span>{{ t('admin.backup.s3.forcePathStyle') }}</span>
+            </label>
+            <p id="backup-s3-path-style-hint" class="input-hint break-words">{{ t('admin.backup.s3.forcePathStyleHint') }}</p>
+          </div>
         </div>
         <div class="mt-4 flex flex-wrap gap-2">
           <button type="button" class="btn btn-secondary btn-sm" :disabled="testingS3" @click="testS3">
@@ -103,15 +106,29 @@
               <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.s3.secretAccessKey') }}</label>
               <input v-model="imageStorageForm.secret_access_key" type="password" class="input w-full" :placeholder="imageStorageSecretConfigured ? t('admin.backup.s3.secretConfigured') : ''" />
             </div>
-            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 md:col-span-2">
-              <input v-model="imageStorageForm.force_path_style" type="checkbox" />
-              <span>{{ t('admin.backup.s3.forcePathStyle') }}</span>
-            </label>
+            <div class="min-w-0 md:col-span-2">
+              <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                <input v-model="imageStorageForm.force_path_style" type="checkbox" aria-describedby="image-storage-path-style-hint" />
+                <span>{{ t('admin.backup.s3.forcePathStyle') }}</span>
+              </label>
+              <p id="image-storage-path-style-hint" class="input-hint break-words">{{ t('admin.backup.s3.forcePathStyleHint') }}</p>
+            </div>
           </template>
 
-          <div>
-            <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.publicBaseUrl') }}</label>
-            <input v-model="imageStorageForm.public_base_url" class="input w-full" :placeholder="t('admin.backup.imageStorage.publicBaseUrlPlaceholder')" />
+          <div class="min-w-0">
+            <label for="image-storage-public-base-url" class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
+              {{ t('admin.backup.imageStorage.publicBaseUrl') }}
+            </label>
+            <input
+              id="image-storage-public-base-url"
+              v-model="imageStorageForm.public_base_url"
+              class="input w-full"
+              placeholder="https://images.example.com"
+              aria-describedby="image-storage-public-base-url-hint"
+            />
+            <p id="image-storage-public-base-url-hint" class="input-hint">
+              {{ t('admin.backup.imageStorage.publicBaseUrlHint') }}
+            </p>
           </div>
           <div>
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.presignExpiryHours') }}</label>
@@ -648,8 +665,8 @@ const r2ConfigRows = computed(() => [
   { field: t('admin.backup.s3.region'), value: 'auto' },
   { field: t('admin.backup.s3.bucket'), value: t('admin.backup.r2Guide.step4.bucketValue') },
   { field: t('admin.backup.s3.prefix'), value: 'backups/' },
-  { field: 'Access Key ID', value: t('admin.backup.r2Guide.step4.fromStep2') },
-  { field: 'Secret Access Key', value: t('admin.backup.r2Guide.step4.fromStep2') },
+  { field: t('admin.backup.s3.accessKeyId'), value: t('admin.backup.r2Guide.step4.fromStep2') },
+  { field: t('admin.backup.s3.secretAccessKey'), value: t('admin.backup.r2Guide.step4.fromStep2') },
   { field: t('admin.backup.s3.forcePathStyle'), value: t('admin.backup.r2Guide.step4.unchecked') },
 ])
 

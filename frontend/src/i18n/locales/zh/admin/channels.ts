@@ -38,11 +38,14 @@ export default {
         cacheWrite1hPrice: '缓存写入（1h）',
         cacheWrite12hPrice: '缓存写入（12h）',
         cacheReadPrice: '缓存读取',
+        imageInputPrice: '图片输入 Token',
         imageOutputPrice: '图片输出',
+        imagePrice: '图片单价',
         perRequestPrice: '每次请求',
         intervals: '阶梯定价',
         unitPerMillion: '/ 1M token',
-        unitPerRequest: '/ 次'
+        unitPerRequest: '/ 次',
+        unitPerImage: '/ 张'
       }
     },
 
@@ -186,7 +189,10 @@ export default {
         noTiersYet: '暂无层级，点击添加配置按次计费价格',
         noPricingRules: '暂无定价规则，点击"添加"创建',
         perRequestPrice: '单次价格',
+        perImagePrice: '每张图片价格',
+        perSecondVideoPrice: '视频每秒价格',
         perRequestPriceRequired: '按次/图片计费模式必须设置默认价格或至少一个计费层级',
+        perImagePriceRequired: '请设置每张图片的价格或添加计费层级。',
         tierLabel: '层级',
         resolution: '分辨率',
         modelMapping: '模型映射',

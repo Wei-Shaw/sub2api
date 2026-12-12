@@ -55,6 +55,35 @@ describe('locale selection', () => {
 })
 
 describe('Russian count forms', () => {
+  it('inflects request limits and subscription days without losing signs', async () => {
+    localStorage.setItem(localeKey, 'ru')
+    const { i18n, initI18n } = await import('../index')
+    await initI18n()
+    for (const [count, requests, days] of [
+      [1, 'запрос', 'день'], [2, 'запроса', 'дня'], [11, 'запросов', 'дней'],
+      [21, 'запрос', 'день'], [22, 'запроса', 'дня'], [25, 'запросов', 'дней']
+    ] as const) {
+      expect(i18n.global.t('redeem.requests', { value: '+' + count }, count)).toBe('+' + count + ' ' + requests)
+      for (const key of ['redeem.days', 'redeem.subscriptionDays']) {
+        expect(i18n.global.t(key, { days: String(count) }, count)).toBe(count + ' ' + days)
+      }
+    }
+  })
+  it('inflects account counts in groups, proxies and the group selector', async () => {
+    localStorage.setItem(localeKey, 'ru')
+    const { i18n, initI18n } = await import('../index')
+    await initI18n()
+    const forms = [
+      [0, 'аккаунтов'], [1, 'аккаунт'], [2, 'аккаунта'], [5, 'аккаунтов'],
+      [11, 'аккаунтов'], [14, 'аккаунтов'], [21, 'аккаунт'], [22, 'аккаунта'], [25, 'аккаунтов']
+    ] as const
+    for (const [count, unit] of forms) {
+      expect(i18n.global.t('admin.groups.accountsUnit', count)).toBe(unit)
+      expect(i18n.global.t('admin.groups.accountsCount', { count })).toBe(`${count} ${unit}`)
+      expect(i18n.global.t('admin.groups.rateAndAccounts', { rate: 1.5, count }))
+        .toBe(`множитель 1.5x · ${count} ${unit}`)
+    }
+  })
   it.each([
     [0, '0 моделей'], [1, '1 модель'], [2, '2 модели'], [4, '4 модели'],
     [5, '5 моделей'], [11, '11 моделей'], [21, '21 модель'],
@@ -65,5 +94,43 @@ describe('Russian count forms', () => {
     const { i18n, initI18n } = await import('../index')
     await initI18n()
     expect(i18n.global.t('admin.accounts.modelCount', { count: count.toLocaleString('ru-RU') }, count)).toBe(expected)
+  })
+
+  it('uses the right form for image counts in the request history', async () => {
+    localStorage.setItem(localeKey, 'ru')
+    // The i18n module reads the saved locale at import time.
+    const { i18n, initI18n } = await import('../index')
+    await initI18n()
+    const forms = [
+      [0, 'изображений'], [1, 'изображение'], [2, 'изображения'], [5, 'изображений'],
+      [11, 'изображений'], [21, 'изображение'], [22, 'изображения'], [25, 'изображений'],
+    ] as const
+    expect(forms.map(([count]) => i18n.global.t('usage.imageQuantity', { count }, count)))
+      .toEqual(forms.map(([count, unit]) => `${count} ${unit}`))
+  })
+})
+
+describe('OpenAI account copy', () => {
+  it.each(['en', 'zh', 'ru'] as const)('renders new account controls and hints in %s', async (locale) => {
+    localStorage.setItem(localeKey, locale)
+    // Load after setting the saved locale so initialization starts in that locale.
+    const { i18n, initI18n } = await import('../index')
+    await initI18n()
+
+    for (const key of [
+      'openai.ignoreDefaultServiceTierDowngrade',
+      'openai.ignoreDefaultServiceTierDowngradeDesc',
+      'openai.ignoreDefaultServiceTierDowngradeCustomBaseUrlHint',
+      'autoResetCredit.condition5h',
+      'autoResetCredit.condition7d',
+      'autoResetCredit.conditionRequired',
+      'autoResetCredit.thresholdHint',
+    ]) {
+      const path = `admin.accounts.${key}`
+      expect(i18n.global.te(path, locale), path).toBe(true)
+      const message = i18n.global.t(path)
+      expect(message.trim(), path).not.toBe('')
+      expect(message, path).not.toBe(path)
+    }
   })
 })
