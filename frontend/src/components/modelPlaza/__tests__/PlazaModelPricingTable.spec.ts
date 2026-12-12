@@ -805,4 +805,50 @@ describe('PlazaModelPricingTable 分时计价', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.find('[title*="modelPlaza.table.timePricingRowHint"]').exists()).toBe(false)
   })
+
+  it('视频按秒计费模型(固定价与分辨率档位)显示按秒标签与 / 秒单位', () => {
+    const tieredVideo: PlazaModel = {
+      name: 'grok-imagine-video-1.5',
+      platform: 'openai',
+      pricing: {
+        billing_mode: 'video',
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: null,
+        intervals: [
+          { min_tokens: 0, max_tokens: null, tier_label: '480p', input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 0.05 },
+          { min_tokens: 0, max_tokens: null, tier_label: '720p', input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 0.1 }
+        ]
+      }
+    }
+    const fixedVideo: PlazaModel = {
+      name: 'video-fixed',
+      platform: 'openai',
+      pricing: {
+        billing_mode: 'video',
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: 0.08,
+        intervals: []
+      }
+    }
+    const wrapper = mountTable([tieredVideo, fixedVideo], 1)
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      const text = row.text()
+      expect(text).toContain('modelPlaza.table.perVideo')
+      expect(text).toContain('modelPlaza.table.perUnitVideo')
+      expect(text).not.toContain('modelPlaza.table.perRequest')
+      expect(text).not.toContain('modelPlaza.table.perUnitRequest')
+    }
+  })
 })
