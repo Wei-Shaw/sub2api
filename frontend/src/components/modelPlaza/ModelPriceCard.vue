@@ -148,7 +148,7 @@
         -->
         <div class="flex items-baseline justify-between gap-1 px-0.5 pb-1">
           <span class="whitespace-nowrap text-[11px] font-semibold leading-3 text-emerald-600 dark:text-emerald-400">本站售价</span>
-          <span class="whitespace-nowrap text-[11px] leading-3 text-gray-400 dark:text-dark-500" data-testid="price-unit">每 1M tokens</span>
+          <span class="whitespace-nowrap text-[11px] leading-3 text-gray-400 dark:text-dark-500" data-testid="price-unit">{{ priceUnitLabel }}</span>
         </div>
         <div class="grid grid-cols-2 gap-1">
           <div class="rounded-md border border-gray-100 bg-white px-1.5 py-1 dark:border-dark-700 dark:bg-dark-800">
@@ -395,6 +395,21 @@ const props = withDefaults(
     altGroups?: GroupChip[]
     /** Ultra Fast 倍率，没有就不显示那一行 */
     ultraFastRatio?: number
+    /**
+     * 「本站售价」框右上角那行单位。
+     *
+     * token 计费固定「每 1M tokens」；生图卡传「每 次」——它那一格摆的是**每次实付**
+     * （2026-12-12 主人：输入 = 实际的按次收费），单位还写 1M tokens 就是两套口径混着说。
+     */
+    priceUnitLabel?: string
+    /**
+     * 倍率要不要由卡片按「本站输入 ÷ 官方输入」自己算。
+     *
+     * 生图卡传 false：它的「输入」格摆的是每次实付（$0.0045 这种），官方那个数是
+     * 官方 token 单价（$5 / 1M）——两者不同量纲，相除会得出 0.001x 这种假倍率。
+     * 关掉推导就直接显示调用方传进来的 ratio（分组/模型级生效倍率）。
+     */
+    ratioFromPrices?: boolean
   }>(),
   {
     groupName: '',
@@ -420,7 +435,9 @@ const props = withDefaults(
     // 这里不能写 undefined —— withDefaults 会把 undefined 当成「默认值是函数式写法」，类型对不上。
     probes: null,
     altGroups: () => ([] as GroupChip[]),
-    ultraFastRatio: undefined
+    ultraFastRatio: undefined,
+    priceUnitLabel: '每 1M tokens',
+    ratioFromPrices: true
   }
 )
 
@@ -465,6 +482,9 @@ function formatRatio(value: number): string {
  *     不管哪种，在倍率上写 0 都比留兜底值更容易被误读。
  */
 const effectiveRatio = computed(() => {
+  // 生图卡（ratioFromPrices=false）：输入格是「每次实付」，和官方 token 单价不同量纲，
+  // 相除只会算出假倍率，所以直接用外面传进来的生效倍率。
+  if (!props.ratioFromPrices) return props.ratio
   const oursInput = props.ours.input
   const officialInput = props.official.input
   if (typeof oursInput !== 'number' || !Number.isFinite(oursInput) || oursInput <= 0) return props.ratio

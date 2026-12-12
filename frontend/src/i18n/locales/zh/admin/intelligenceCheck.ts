@@ -61,7 +61,22 @@ export default {
       reviewedNoTime: '已完成评审',
       // 记录里的账号不在当前账号列表（已删或不在第一页）时，如实说清楚，不编名字。
       accountMissing: '账号 #{id}',
-      sourceBytes: '代码 {bytes} 字节'
+      sourceBytes: '代码 {bytes} 字节',
+      // 失败原因（2026-12-12 主人：「出问题之后把报错发给管理员即可」）：
+      // 以前卡片只有一个「执行失败」徽章，上游到底报了什么只有去库里翻。
+      errorPrefix: '失败原因：',
+      errorMore: '（截断，悬停看全文）'
+    },
+    // 后端 error_code → 人话。代码在 backend/internal/service/intelligence_check_types.go:33-42，
+    // 认不出来的码原样显示，绝不吞掉（吞掉等于把唯一的排查线索弄丢）。
+    errorCode: {
+      PELICAN_TIMEOUT: '上游超时',
+      PELICAN_STREAM_INCOMPLETE: '上游流式中断 / 返回错误',
+      PELICAN_RESPONSE_TOO_LARGE: '作品超出大小上限',
+      PELICAN_UNSUPPORTED_ACCOUNT: '该账号不支持这条跑测',
+      PELICAN_NO_MODEL: '没有配置跑测模型',
+      PELICAN_NO_HTML: '没拿到作品（无 HTML 或作品不完整）',
+      PELICAN_INTERRUPTED: '跑测被中断'
     },
     reviewSubmitted: '已提交评审：{verdict}',
     reviewSubmittedSynced: '已提交评审：{verdict}（已联动账号状态）',

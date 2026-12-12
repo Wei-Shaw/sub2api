@@ -257,9 +257,16 @@ function supportingGroupChipsOf(occurrences: readonly ModelOccurrence[]): GroupC
 function chipsFor(model: PlazaModel, occurrences: readonly ModelOccurrence[]): GroupChip[] {
   const given = model.supporting_groups
   if (Array.isArray(given) && given.length) {
+    // 倍率改取**这个模型在该分组的生效倍率**（2026-12-12）：
+    // 后端 supporting_groups 带的是分组统一倍率（它自己的注释写着「要精确到模型的价钱，
+    // 看卡片自己的 rate_multiplier」）。卡片现在按倍率拆开了，胶囊再写分组统一倍率就会自相矛盾 ——
+    // 线上实例：gpt-6.2-astra 在「codex-官方0.1折」组的生效倍率是 0.03（逐模型倍率覆盖了分组 0.01），
+    // 胶囊却写 0.01x，看起来就像「有两个价、数据被覆盖了」。
+    const localRate = new Map<string, number>()
+    for (const item of occurrences) localRate.set(item.group.name, item.rate)
     return given.map((item) => ({
       name: item.name,
-      ratio: item.rate_multiplier,
+      ratio: localRate.has(item.name) ? (localRate.get(item.name) as number) : item.rate_multiplier,
       // 和推导路径保持同一种写法：只有真的是订阅型才带上这个键（可选字段，undefined = 不是）
       ...(item.subscription === true ? { subscription: true } : {}),
     }))
@@ -298,17 +305,18 @@ export function isProHiddenModel(model: PlazaModel | null | undefined): boolean 
 /**
  * 广场分组 → 厂商 → 该厂商的模型行。
  *
- * ⚠️ **同一个模型只留一行**：codex 有 3 个分组（0.1 / 0.3 / 0.5 折），14 个模型在 3 个分组里
- * 各有一份 —— 直接按 (模型, 分组) 出卡会变成 42 张重复卡。这里按**模型名**去重，保留
- * **生效倍率最小**（= 折扣最大、价格最低）的那一份，卡片上显示的就是这个分组的名字与倍率
- * （卡片本来就有「最低价」角标，语义一致）。倍率相同时保留**先出现**的那个分组
- * （后端已按 sort_order 排好），保证同一份输入下结果稳定。
+ * 出卡规则（2026-12-12 主人改过一次，别照旧注释理解）：
+ *  **一行 = 一个模型的一个生效倍率**。同一个模型在 0.1 折和 0.3 折两个分组里各有一份时，
+ * 出**两张卡**（价格不同，本来就该分开卖），而不是只留最便宜那张；同倍率的多分组仍只出一张。
+ * 旧规则是「一个模型只留最便宜那份」（2026-11-24），后来主人发现「我开了 0.01 和 0.03 的同一个模型，
+ * 广场里只有一个卡片」，被读成「数据互相覆盖」，于是改成按倍率拆卡。
+ * 倍率相同的时候保留**先出现**的那个分组（后端已按 sort_order 排好），保证同一份输入下结果稳定。
  *
  * 顺带把「也支持它的分组」算好挂在行上（见 PlazaVendorModel.altGroups：
  * 非专属的全列，含头部那个），视图直接传给卡片，不需要再算一遍倍率。
  *
  * 生图模型（gpt-image-* / 按图片计费）在这里被跳过：它们归「生图」页签
- * （判据见 isProHiddenModel，取数见 buildImageModels），所以 codex 那一档是 14 个文字模型。
+ * （判据见 isProHiddenModel，取数见 buildImageModels），所以 codex 那一档是文字模型。
  *
  * @param groups 广场分组（接口原样，未排序）
  */
@@ -335,24 +343,39 @@ export function buildVendorModels(
     }
   }
 
-  // 第二趟：每个模型挑出最便宜的那份出卡（头部显示它），非专属分组打包成底部胶囊。
+  // 第二趟：**按「模型 + 渠道（分组）」出卡**（2026-12-12 主人：「同一个模型在三个渠道，
+  // 那就显示三个渠道的探测情况」）。
+  //
+  // 一路改过来的规则，别照旧注释理解：
+  //   · 2026-11-24：一个模型只留最便宜那一份 → codex 14 个模型只出 14 张卡；
+  //   · 2026-12-12 上半天：按「模型 + 生效倍率」拆 → 同倍率的两个渠道被并成一张；
+  //   · 2026-12-12 下午**定稿**：按「模型 + 分组」拆 —— 一个分组就是一个渠道，
+  //     卡片上那条健康条是**这个渠道自己**的探测结果（后端按 (分组, 模型) 贴，
+  //     见 model_plaza_channel_health_attach.go:30）。按倍率拆会把「两个渠道同价」
+  //     并成一张卡，那一张卡只能显示其中一条渠道的探测，主人要的是每个渠道各一条。
   const result = new Map<PlazaVendor, PlazaVendorModel[]>()
   for (const [vendor, byName] of occurrences) {
     const rows: PlazaVendorModel[] = []
     for (const list of byName.values()) {
-      let best = list[0]
+      const byGroup = new Map<number, ModelOccurrence>()
       for (const item of list) {
-        // 严格小于才换人：倍率相同时保留先出现的那个分组（后端已按 sort_order 排好）。
-        if (compareRate(item.rate, best.rate) < 0) best = item
+        // 同一个分组里出现两条同名模型是脏数据：留先出现的那条即可。
+        if (!byGroup.has(item.group.id)) byGroup.set(item.group.id, item)
       }
-      rows.push({
-        vendor,
-        model: best.model,
-        group: best.group,
-        rate: best.rate,
-        altGroups: chipsFor(best.model, list)
-      })
+      for (const best of byGroup.values()) {
+        rows.push({
+          vendor,
+          model: best.model,
+          group: best.group,
+          rate: best.rate,
+          // 胶囊列的是**这个模型能用的全部分组**（含别的渠道），所以传整份 list 而不是本组。
+          altGroups: chipsFor(best.model, list)
+        })
+      }
     }
+    // 先按「倍率升序 + 分组 id」排一遍，再过「发布时间降序」的稳定排序：
+    // 同一个模型的几张卡按「便宜 → 贵」挨在一起，模型之间仍按版本号由新到旧。
+    rows.sort((a, b) => compareRate(a.rate, b.rate) || a.group.id - b.group.id)
     // 顺序：**按发布时间由最近到往后**（主人 2026-12-10 定）。
     // 以前用的是官方价格表那套（token 计费在前 → 官方输出价降序），那一套在 Pro 页
     // 有一个致命问题：官方输出价一改（比如降价），卡片位置就跟着变，同一份数据刷新两次

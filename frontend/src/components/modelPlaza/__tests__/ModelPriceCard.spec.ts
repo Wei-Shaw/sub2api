@@ -375,4 +375,26 @@ describe('ModelPriceCard —— 分档输出 / 生图卡（2026-12-10 主人要�
     // 它必须在本站售价那个框里，不能又飘回头部
     expect(wrapper.get('[data-testid="price-ours"]').text()).toContain('每 1M tokens')
   })
+
+  /*
+    2026-12-12 主人改生图卡：
+      · 计费方式胶囊「按图片计费」→「按次计费」（由 Pro 页传 billingLabel，卡片只负责显示）；
+      · 「本站售价」的单位跟着格子里的数走 —— 生图那一格是每次实付，不是每 1M tokens；
+      · 倍率不再从「本站输入 ÷ 官方输入」推（输入是每次实付、官方是 token 单价，量纲不同）。
+    这三条钉的是卡片的**通用能力**（传什么显示什么），生图的具体取值在 Pro 页用例里钉。
+  */
+  it('priceUnitLabel 可换单位；ratioFromPrices=false 时倍率用传进来的值，不自己除', () => {
+    const wrapper = mount(ModelPriceCard, {
+      props: {
+        ...props,
+        ratio: 0.03,
+        showOfficial: false,
+        priceUnitLabel: '每 次',
+        ratioFromPrices: false
+      }
+    })
+    expect(wrapper.get('[data-testid="price-unit"]').text()).toBe('每 次')
+    // 0.96 ÷ 1.25 会算出 0.768x，这条必须拦住它
+    expect(wrapper.get('[data-testid="model-ratio"]').text()).toBe('0.03x')
+  })
 })

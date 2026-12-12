@@ -60,7 +60,22 @@ export default {
       reviewed: 'Reviewed {time}',
       reviewedNoTime: 'Reviewed',
       accountMissing: 'Account #{id}',
-      sourceBytes: '{bytes} bytes of code'
+      sourceBytes: '{bytes} bytes of code',
+      // Failure reason (2026-12-12): the card used to show only a "Failed" badge,
+      // so the actual upstream error was only visible in the database.
+      errorPrefix: 'Failure reason: ',
+      errorMore: ' (truncated, hover for the full text)'
+    },
+    // Backend error_code → plain language. Unknown codes are shown as-is on purpose:
+    // hiding them would throw away the only debugging clue.
+    errorCode: {
+      PELICAN_TIMEOUT: 'Upstream timed out',
+      PELICAN_STREAM_INCOMPLETE: 'Upstream stream broke / returned an error',
+      PELICAN_RESPONSE_TOO_LARGE: 'Artwork exceeded the size limit',
+      PELICAN_UNSUPPORTED_ACCOUNT: 'This account does not support the check',
+      PELICAN_NO_MODEL: 'No check model configured',
+      PELICAN_NO_HTML: 'No artwork (missing or incomplete HTML)',
+      PELICAN_INTERRUPTED: 'Check was interrupted'
     },
     reviewSubmitted: 'Review submitted: {verdict}',
     reviewSubmittedSynced: 'Review submitted: {verdict} (account status synced)',

@@ -344,4 +344,54 @@ describe('管理端 7 天竖线时间轴（页面渲染）', () => {
 
     wrapper.unmount()
   })
+
+  /*
+    2026-12-12 主人：「出问题之后把报错发给管理员即可」。
+    error_code / error_message 早在迁移 243 就入库、管理接口也一直在下发，但页面从来没渲染过，
+    于是「执行失败」背后到底是超时、截断还是没配模型，只能去库里翻。这条钉的就是那一行。
+  */
+  it('失败记录把后端报错显示在卡面上（人话 + 原文摘要，悬停看全文）', async () => {
+    authState.isAdmin = true
+    listAccounts.mockResolvedValue({
+      items: [accountA],
+      total: 1,
+      page: 1,
+      page_size: 200,
+      pages: 1
+    })
+    const failed = {
+      ...baseRun,
+      id: 21,
+      account_id: 37,
+      status: 'failed',
+      verdict: 'fail',
+      has_html: false,
+      html_bytes: 0,
+      error_code: 'PELICAN_TIMEOUT',
+      error_message: 'API returned 503: {"error":{"type":"smart_route_no_active_candidate"}}',
+      created_at: localIso(0, 7, 0)
+    }
+    listRuns.mockResolvedValue({ items: [failed], total: 1, page: 1, page_size: 200, pages: 1 })
+    getArtifact.mockResolvedValue('')
+
+    const wrapper = await mountView()
+
+    const line = wrapper.get('[data-testid="intelligence-check-error"]')
+    expect(line.text()).toContain('失败原因')
+    // 错误码翻成人话（不是直接把 PELICAN_TIMEOUT 甩给管理员）
+    expect(line.text()).toContain('上游超时')
+    // 上游原文摘要也在，截断不截掉关键信息
+    expect(line.text()).toContain('smart_route_no_active_candidate')
+    // 悬停给全文与原码，排查要用
+    expect(line.attributes('title')).toContain('PELICAN_TIMEOUT')
+    expect(line.attributes('title')).toContain('API returned 503')
+
+    wrapper.unmount()
+  })
+
+  it('成功的记录不渲染失败原因那一行', async () => {
+    const wrapper = await mountAdminView()
+    expect(wrapper.find('[data-testid="intelligence-check-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

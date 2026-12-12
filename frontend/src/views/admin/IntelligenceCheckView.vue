@@ -200,6 +200,18 @@
                       <p v-if="card.reviewNote" class="truncate text-xs" :class="card.reviewNoteClass">
                         {{ card.reviewNote }}
                       </p>
+                      <!--
+                        失败原因（2026-12-12）：以前「执行失败」背后是什么只有去库里翻。
+                        一行摘要 + 悬停全文；成功的卡没有这一行。
+                      -->
+                      <p
+                        v-if="card.errorText"
+                        data-testid="intelligence-check-error"
+                        class="break-words text-xs leading-4 text-rose-600 dark:text-rose-400"
+                        :title="card.errorTitle"
+                      >
+                        {{ card.errorText }}
+                      </p>
                       <p
                         v-if="card.byteLabel"
                         data-testid="intelligence-check-bytes"
@@ -514,6 +526,18 @@ interface CheckCard {
   /** 评审状态提示行（待评审 / 已完成评审）；无话可说时为空串，整行不渲染。 */
   reviewNote: string
   reviewNoteClass: string
+  /**
+   * 失败原因（2026-12-12 主人：「出问题之后把报错发给管理员即可」）。
+   *
+   * 之前失败卡片只有一个「执行失败」徽章，`error_code` / `error_message` 明明已经入库
+   * （迁移 243 的两个字段、管理接口也一直在下发），页面上却一个字都不显示 ——
+   * 要查为什么失败只能连数据库。这里把「人话 + 上游原文摘要」摆到卡面上，
+   * 全文放 title（悬停可看），不占版面。
+   * 空串 = 这次没有错误（成功 / 跑测中 / 未跑），整行不渲染。
+   */
+  errorText: string
+  /** 悬停看全文的失败原因（含 error_code 原文）。 */
+  errorTitle: string
   latestRunId: number | null
   /** 普通用户侧的作品地址（由公开接口下发，run id 从中解析）；管理员侧为空串。 */
   artifactUrl: string
@@ -689,6 +713,51 @@ const byteLabelFor = (run: IntelligenceCheckRun | undefined) =>
     ? t('admin.intelligenceCheck.card.sourceBytes', { bytes: run.html_bytes })
     : ''
 
+/**
+ * 失败原因（2026-12-12 主人：「出问题之后把报错发给管理员即可」）。
+ *
+ * 数据一直都在：`intelligence_check_runs.error_code` / `error_message`（迁移 243 就建了，
+ * 管理接口一直在下发），只是页面从来没渲染过 —— 于是「执行失败」四个字背后到底是上游 503、
+ * 输出被截断、还是没配模型，只能在库里查。这里把它摆到卡面上：
+ *   · 卡面那行：中文人话（error_code 翻译）+ 上游原文摘要（最多 120 字）；
+ *   · title 悬停：`error_code` 原码 + 完整原文（上游常把整段 JSON 塞进错误串）。
+ *
+ * 返回空串 = 这次没有错误（成功 / 跑测中），卡片整行不渲染。
+ */
+const ERROR_TEXT_MAX = 120
+// vue-i18n 缺 key 时会把 key 原样返回：这时宁可显示后端原码，也不要显示一串 i18n 路径。
+const errorCodeLabel = (code: string): string => {
+  const raw = code.trim()
+  if (!raw) return ''
+  const key = `admin.intelligenceCheck.errorCode.${raw.toUpperCase()}`
+  const label = t(key)
+  return label === key ? raw : label
+}
+/** 卡面上那行：`失败原因：<人话> · <原文摘要>`。 */
+const errorTextFor = (run: IntelligenceCheckRun | undefined): string => {
+  if (!run) return ''
+  const code = String(run.error_code ?? '').trim()
+  const message = String(run.error_message ?? '').trim()
+  if (!code && !message) return ''
+  const brief =
+    message.length > ERROR_TEXT_MAX ? `${message.slice(0, ERROR_TEXT_MAX)}…` : message
+  return (
+    t('admin.intelligenceCheck.card.errorPrefix') +
+    [errorCodeLabel(code), brief, message.length > ERROR_TEXT_MAX
+      ? t('admin.intelligenceCheck.card.errorMore')
+      : '']
+      .filter(Boolean)
+      .join(' · ')
+  )
+}
+/** 悬停全文：原码 + 完整报错（不做截断，排查要用原文）。 */
+const errorTitleFor = (run: IntelligenceCheckRun | undefined): string => {
+  if (!run) return ''
+  const code = String(run.error_code ?? '').trim()
+  const message = String(run.error_message ?? '').trim()
+  return [code, message].filter(Boolean).join('\n')
+}
+
 // 公开接口只给 artifact_url（…/runs/123/artifact），run id 从末尾解析；解析不出返回 null。
 const runIdFromArtifactUrl = (url: string) => {
   const matched = url.match(/(\d+)(?=[^\d]*$)/)
@@ -844,6 +913,9 @@ const adminCardFor = (run: IntelligenceCheckRunWithReview, isToday: boolean): Ch
     reviewNote: reviewNoteFor(verdict, reviewedAt),
     reviewNoteClass:
       verdict === 'unknown' ? REVIEW_NOTE_CLASSES.pending : REVIEW_NOTE_CLASSES.done,
+    // 失败原因照后端原样搬上来（error_code 翻人话 + error_message 摘要），全文放 title。
+    errorText: errorTextFor(run),
+    errorTitle: errorTitleFor(run),
     latestRunId: run.id,
     // 管理员侧作品按 run id 取，用不到公开地址。
     artifactUrl: '',
@@ -914,6 +986,9 @@ const publicCardFor = (card: IntelligenceCheckPublicCard, isToday: boolean): Che
     isToday,
     reviewNote: '',
     reviewNoteClass: REVIEW_NOTE_CLASSES.done,
+    // 公众墙只展示「真有作品」的记录（失败的上不了墙），所以这里永远没有失败原因。
+    errorText: '',
+    errorTitle: '',
     latestRunId: null,
     artifactUrl: card.artifact_url ?? '',
     // 公开接口既不返回字节数，也不保证给模型名：这里如实留空，不编造一个 0 或假名字。
@@ -1346,3 +1421,4 @@ onBeforeUnmount(() => {
   if (noticeTimer) clearTimeout(noticeTimer)
 })
 </script>
+

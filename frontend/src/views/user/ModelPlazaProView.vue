@@ -140,6 +140,8 @@
           :tier-tooltip="item.tierTooltip"
           :tier-rows="item.tierRows"
           :show-official="item.showOfficial"
+          :price-unit-label="item.priceUnitLabel || undefined"
+          :ratio-from-prices="item.ratioFromPrices"
           :tier-title-label="t('modelPlazaPro.tiers.title')"
           :tier-in-label="t('modelPlazaPro.tiers.in')"
           :tier-out-label="t('modelPlazaPro.tiers.out')"
@@ -173,8 +175,9 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatPeakRateWindow, hasPeakRate, serverTimezoneLabel } from '@/utils/peak-rate'
 import { getModelPlaza } from '@/api/modelPlaza'
-import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
+import type { ModelPlazaGroup, ModelPlazaResponse, PlazaModel } from '@/api/modelPlaza'
 import type { GroupChip, PriceTier } from '@/components/modelPlaza/types'
+import { BILLING_MODE_IMAGE } from '@/constants/channel'
 import {
   cardHealthAttrs,
   isChannelHealthEnabled,
@@ -374,6 +377,26 @@ interface ProPriceCard {
   tierRows: PlazaTierRow[]
   /** 要不要画官方售价那个灰框（生图卡不画） */
   showOfficial: boolean
+  /** 「本站售价」框右上角的单位：token 卡 = 每 1M tokens，生图卡 = 每 次 */
+  priceUnitLabel: string
+  /** 倍率是否由卡片「本站输入 ÷ 官方输入」推导（生图卡 false：两个数不同量纲） */
+  ratioFromPrices: boolean
+}
+
+/**
+ * 生图卡「输入」格里那个数 = **一次（一张）实付多少钱**（2026-12-12 主人：
+ * 「输入则是实际的按次收费的辰数实际收费」）。
+ *
+ * 取价顺序与后端实收口径一致（`plazaImageDisplayPricing` / `getImageUnitPrice`）：
+ *   分组配的 1K/2K/4K 图片价（后端已合成分档）> 渠道默认按次价。
+ * 两者都没有就返回 null —— 卡片显示「—」，**绝不拿 token 单价顶上**（那正是这次要修的错）。
+ */
+function perCallUnitPrice(model: PlazaModel): number | null {
+  const pricing = model.pricing
+  if (!pricing) return null
+  const tier = (pricing.intervals ?? []).find((iv) => iv.per_request_price != null)
+  if (tier?.per_request_price != null) return tier.per_request_price
+  return pricing.per_request_price ?? null
 }
 
 /**
@@ -411,8 +434,27 @@ function toPriceCard(row: PlazaVendorModel, imageOnly = false): ProPriceCard {
   // 挂上「共 N 档 · 按上下文长度」会说错话（与普通广场同一条判据）。
   const summary = isTokenBilling(model) ? tierSummary(model.pricing, rate) : null
   const timePricing = timePricingSummary(model)
+  const tokenTier = toPriceTier(model.pricing, rate)
+  /**
+   * 生图卡（2026-12-12 主人）：三件事一起改 ——
+   *   ① 计费方式胶囊从「按图片计费」改成「按次计费」；
+   *   ② 「输入」格摆**每次实付**（按次单价 × 生效倍率），不再摆 token 单价；
+   *   ③ 「缓存输入」写 0（生图不读缓存，摆 token 缓存价是假指标）。
+   * 其余格子（缓存创建 / 缓存创建 12h / 输出）保持原样，主人这次没让动。
+   */
+  const imageCard = imageOnly && mode === BILLING_MODE_IMAGE
+  const perCallPrice = imageCard ? perCallUnitPrice(model) : null
+  const ours: PriceTier = imageCard
+    ? {
+        ...tokenTier,
+        input: perCallPrice == null ? null : perCallPrice * rate,
+        cacheRead: 0,
+      }
+    : tokenTier
   return {
-    key: `${row.vendor}:${model.platform}:${model.name}`,
+    // v-for 的 key 必须带倍率：同一个模型现在会按倍率拆成多张卡（2026-12-12），
+    // 只用「厂商:平台:模型名」会让两条卡撞 key，切页签/刷新时会复用错 DOM。
+    key: `${row.vendor}:${model.platform}:${model.name}:${row.rate}`,
     model: model.name,
     // 徽章显示**厂商官方名**（主人 2026-11-26：「Claude 显示 Anthropic、codex 显示 OpenAI」），
     // 既不是平台名（6 家全是 openai），也不是按钮上的产品线叫法；「其他」那一档用翻译文案。
@@ -422,12 +464,13 @@ function toPriceCard(row: PlazaVendorModel, imageOnly = false): ProPriceCard {
         : PLAZA_VENDOR_BADGES[row.vendor],
     groupName: group.name,
     ratio: rate,
-    ours: toPriceTier(model.pricing, rate),
+    ours,
     official: toOfficialPriceTier(model.official_pricing),
     tierCount: summary?.count ?? 0,
     tierTooltip: summary?.hint ?? '',
     // 计费方式胶囊：按次 / 按图模型五个价目格全是「—」，必须有一句话说明「不按 token 算」。
-    billingLabel: billingKey ? t(billingKey) : '',
+    // 生图卡统一说「按次计费」（主人 2026-12-12：原来的「按图片计费」改成按次）。
+    billingLabel: imageCard ? t('modelPlaza.table.perRequest') : billingKey ? t(billingKey) : '',
     timePricingLabel: timePricing
       ? t('modelPlazaPro.pricing.timePricingChip', { count: timePricing.count })
       : '',
@@ -463,6 +506,10 @@ function toPriceCard(row: PlazaVendorModel, imageOnly = false): ProPriceCard {
     tierRows: !imageOnly && isTokenBilling(model) ? tierRows(model.pricing, rate) : [],
     // 生图卡不画官方售价（主人明确要求）。
     showOfficial: !imageOnly,
+    // 单位跟着格子里的数走：生图卡的输入是「每次实付」，不能还写「每 1M tokens」。
+    priceUnitLabel: imageCard ? t('modelPlazaPro.pricing.perCallUnit') : '',
+    // 生图卡的倍率直接用分组/模型级生效倍率，不从「本站输入 ÷ 官方输入」推（量纲不同）。
+    ratioFromPrices: !imageCard,
   }
 }
 

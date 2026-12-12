@@ -763,7 +763,10 @@ export default {
       pointCount: 'Last {count} probes'
     },
     pricing: {
-      timePricingChip: 'Time-based rates · {count} windows'
+      timePricingChip: 'Time-based rates · {count} windows',
+      // Unit shown on the "our price" box of image cards: the input cell holds the per-call price,
+      // so "per 1M tokens" would be the wrong unit.
+      perCallUnit: 'per request'
     }
   },
 

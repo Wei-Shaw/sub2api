@@ -156,9 +156,16 @@ describe('plazaModelRate —— 生效倍率（模型级 > 用户专属 > 分组
   })
 })
 
-describe('buildVendorModels —— 一个模型只留一张卡（取折扣最大的分组）', () => {
-  it('同一模型在 3 个 codex 分组里各有一份时，只留倍率最小的那份', () => {
-    // 三个分组的顺序刻意打乱：证明不是「谁最后来谁赢」，而是真的在比倍率。
+describe('buildVendorModels —— 一个模型 × 一个渠道（分组）= 一张卡（2026-12-12 定稿）', () => {
+  /*
+    ⚠️ 这条规则被主人改过两次，别再按旧注释理解：
+    旧（2026-11-24）：一个模型只留最便宜那一份 → codex 14 个模型 3 个分组只出 14 张卡。
+    中（2026-12-12 上午）：按「模型 + 生效倍率」拆 → 同倍率的两个渠道被并成一张卡。
+    今（2026-12-12 下午 15:50）：「同一个模型在三个渠道，那就显示三个渠道的探测情况」
+        → 按「模型 + 分组」拆。一个分组 = 一条渠道，卡片上那条健康条就是这个渠道自己的探测。
+  */
+  it('同一模型在 3 个 codex 分组里各有一份时，出 3 张卡（倍率从便宜到贵）', () => {
+    // 三个分组的顺序刻意打乱：证明不是「谁最后来谁赢」，而是真的在按倍率排。
     const groups = [
       group(1, 'codex-官方0.3折', [model('gpt-5'), model('codex-mini-latest')], {
         rate_multiplier: 0.3,
@@ -171,14 +178,18 @@ describe('buildVendorModels —— 一个模型只留一张卡（取折扣最大
       }),
     ]
     const rows = buildVendorModels(groups).get('codex') ?? []
-    expect(rows).toHaveLength(2)
-    for (const row of rows) {
-      expect(row.rate).toBe(0.1)
-      expect(row.group.name).toBe('codex-官方0.1折')
-    }
+    expect(rows).toHaveLength(6)
+    // 同一个模型的三张卡按倍率升序挨在一起，最便宜的在最前
+    const gpt5 = rows.filter((row) => row.model.name === 'gpt-5')
+    expect(gpt5.map((row) => row.rate)).toEqual([0.1, 0.3, 0.5])
+    expect(gpt5.map((row) => row.group.name)).toEqual([
+      'codex-官方0.1折',
+      'codex-官方0.3折',
+      'codex-官方0.5折',
+    ])
   })
 
-  it('14 个模型 × 3 个分组 → 只有 14 行（不是 42 行）', () => {
+  it('14 个模型 × 3 个不同倍率 → 42 张卡（不再是 14 张）', () => {
     const names = Array.from({ length: 14 }, (_, i) => `gpt-5.${i}-codex`)
     const groups = [0.1, 0.3, 0.5].map((rate, index) =>
       group(index + 1, `codex-官方${rate}折`, names.map((name) => model(name)), {
@@ -186,36 +197,44 @@ describe('buildVendorModels —— 一个模型只留一张卡（取折扣最大
       }),
     )
     const rows = buildVendorModels(groups).get('codex') ?? []
-    expect(rows).toHaveLength(14)
+    expect(rows).toHaveLength(42)
     expect(new Set(rows.map((row) => row.model.name)).size).toBe(14)
-    // 每一行都来自 0.1 折那个分组。
-    expect(rows.every((row) => row.group.name === 'codex-官方0.1折')).toBe(true)
+    expect(new Set(rows.map((row) => row.rate))).toEqual(new Set([0.1, 0.3, 0.5]))
   })
 
-  it('倍率相同时保留先出现的分组（后端已按 sort_order 排好，顺序要稳定）', () => {
+  it('同一个模型在两个分组里**倍率一样**也要出 2 张卡（两个渠道各自一条探测）', () => {
     const groups = [
       group(1, '先出现的', [model('gpt-5')], { rate_multiplier: 0.5 }),
       group(2, '后出现的', [model('gpt-5')], { rate_multiplier: 0.5 }),
     ]
-    expect(buildVendorModels(groups).get('codex')?.[0].group.name).toBe('先出现的')
+    const rows = buildVendorModels(groups).get('codex') ?? []
+    expect(rows).toHaveLength(2)
+    // 同价时按分组 id 稳定排序，先出现的那个排前面
+    expect(rows.map((row) => row.group.name)).toEqual(['先出现的', '后出现的'])
   })
 
-  it('比的是**生效**倍率：模型级倍率也算进去', () => {
+  it('比的是**生效**倍率：模型级倍率也算进去（同组 0.01 覆盖成 0.03 就按 0.03 出一张）', () => {
     const groups = [
-      // 分组倍率 1，但这个模型自己有 0.2 的模型级倍率 → 实际更便宜，应该赢。
+      // 分组倍率 1，但这个模型自己有 0.2 的模型级倍率 → 实际更便宜，卡片排前面。
       group(1, '模型级便宜', [model('gpt-5', { rate_multiplier: 0.2 })], { rate_multiplier: 1 }),
       group(2, '分组便宜', [model('gpt-5')], { rate_multiplier: 0.5 }),
     ]
-    const row = buildVendorModels(groups).get('codex')?.[0]
-    expect(row?.rate).toBe(0.2)
-    expect(row?.group.name).toBe('模型级便宜')
+    const rows = buildVendorModels(groups).get('codex') ?? []
+    expect(rows.map((row) => row.rate)).toEqual([0.2, 0.5])
+    expect(rows[0].group.name).toBe('模型级便宜')
   })
 
-  it('倍率缺失 / NaN 的分组不会被评为「最便宜」', () => {
+  it('倍率缺失 / NaN 的分组不会被评为「最便宜」，且排在最后', () => {
     const nanGroup = group(1, 'NaN 分组', [model('gpt-5')], { rate_multiplier: Number.NaN })
     const okGroup = group(2, '正常分组', [model('gpt-5')], { rate_multiplier: 2 })
     expect(buildVendorModels([nanGroup, okGroup]).get('codex')?.[0].group.name).toBe('正常分组')
     expect(buildVendorModels([okGroup, nanGroup]).get('codex')?.[0].group.name).toBe('正常分组')
+    // NaN 那一档仍然单独成卡，但排在正常倍率后面（归一成无穷大）
+    expect(
+      buildVendorModels([okGroup, nanGroup])
+        .get('codex')
+        ?.map((row) => row.group.name)
+    ).toEqual(['正常分组', 'NaN 分组'])
   })
 
   it('按厂商分档：每个厂商各自一组，认不出的进 other', () => {
@@ -358,6 +377,29 @@ describe('buildVendorModels —— 优先用后端的 supporting_groups，缺失
     expect(buildVendorModels(groups).get('codex')?.[0].altGroups).toEqual([
       { name: '月卡-引流-$10', ratio: 1, subscription: true },
       { name: 'codex-官方0.3折', ratio: 0.3 },
+      { name: '全部分组', ratio: 1 },
+    ])
+  })
+
+  it('胶囊倍率取「这个模型在该分组的生效倍率」（逐模型倍率覆盖分组倍率时写覆盖后的值）', () => {
+    /*
+      2026-12-12 主人问「是不是数据相互覆盖了」的真正原因就在这里：
+      gpt-6.2-astra 在「codex-官方0.1折」组的生效倍率是 0.03（逐模型倍率覆盖了分组统一 0.01），
+      卡片头部写 0.03、底部胶囊却写 0.01x —— 同一张卡上两个价，看着就像「被覆盖了」。
+      现在胶囊也按模型的生效倍率走；只有本地推不出来的分组（月卡/全部分组）才用后端给的倍率。
+    */
+    const withOverride = model('gpt-6.2-astra', {
+      rate_multiplier: 0.03,
+      supporting_groups: [
+        { name: 'codex-官方0.1折', rate_multiplier: 0.01, subscription: false },
+        { name: '全部分组', rate_multiplier: 1, subscription: false },
+      ],
+    })
+    const groups = [group(10, 'codex-官方0.1折', [withOverride], { rate_multiplier: 0.01 })]
+    const row = buildVendorModels(groups).get('codex')?.[0]
+    expect(row?.rate).toBe(0.03)
+    expect(row?.altGroups).toEqual([
+      { name: 'codex-官方0.1折', ratio: 0.03 },
       { name: '全部分组', ratio: 1 },
     ])
   })

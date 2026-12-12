@@ -768,7 +768,9 @@ export default {
     },
     pricing: {
       // 卡片上的「分时价 · N 段」小胶囊（每一段的时段与倍率在悬停提示里）。
-      timePricingChip: '分时价 · {count} 段'
+      timePricingChip: '分时价 · {count} 段',
+      // 生图卡「本站售价」框右上角的单位（2026-12-12：输入格摆的是每次实付，不是 1M token）。
+      perCallUnit: '每 次'
     }
   },
 

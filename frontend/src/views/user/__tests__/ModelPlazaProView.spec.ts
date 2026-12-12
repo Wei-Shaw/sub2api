@@ -59,6 +59,7 @@ vi.mock('vue-i18n', async () => {
     useI18n: () => ({
       t: (key: string, params?: Record<string, unknown>) => {
         if (key === 'modelPlazaPro.pricing.timePricingChip') return `分时价 · ${params?.count} 段`
+        if (key === 'modelPlazaPro.pricing.perCallUnit') return '每 次'
         if (key === 'modelPlaza.table.perImage') return '按图片计费'
         if (key === 'modelPlaza.table.perRequest') return '按次计费'
         if (key === 'modelPlaza.table.timePricingRowHintPeak') {
@@ -272,21 +273,23 @@ describe('ModelPlazaProView —— 顶部厂商按钮 + 点哪个出哪个厂商
     expect(cardModels(wrapper)).toEqual(['o3-mini'])
   })
 
-  it('codex 的同一模型在 3 个分组里各有一份 → 只出 14 张卡（不是 42 张）', async () => {
+  it('codex 的同一模型在 3 个不同倍率的分组里 → 出 42 张卡（2026-12-12 主人：不同倍率各一张）', async () => {
     getModelPlaza.mockResolvedValue(codexTriple())
     wrapper = mountView()
     await flushPromises()
 
     const cards = wrapper.findAll('[data-testid="model-price-card"]')
-    expect(cards).toHaveLength(14)
+    // 旧规则是 14 张（一个模型只留最便宜那份）；主人 2026-12-12 要求「不同倍率各一张卡」
+    expect(cards).toHaveLength(42)
     expect(new Set(cardModels(wrapper)).size).toBe(14)
 
-    // 取折扣最大的分组（0.1 折）：卡片上的分组名与实付价都来自它。
-    // 实付 = 5e-6 × 0.1 × 1_000_000 = $0.5；官方仍是 $5。
-    const card = cards[0]
-    expect(card.text()).toContain('codex-官方0.1折')
-    expect(card.get('[data-testid="price-ours-input"]').text()).toBe('$0.5')
-    expect(card.get('[data-testid="price-official-input"]').text()).toBe('$5')
+    // 每个模型三张卡，按倍率从便宜到贵连在一起：0.1 折在前、0.5 折在后。
+    // 实付 = 5e-6 × 倍率 × 1_000_000 → 0.1 折 $0.5、0.3 折 $1.5、0.5 折 $2.5；官方仍是 $5。
+    expect(cards[0].text()).toContain('codex-官方0.1折')
+    expect(cards[0].get('[data-testid="price-ours-input"]').text()).toBe('$0.5')
+    expect(cards[0].get('[data-testid="price-official-input"]').text()).toBe('$5')
+    expect(cards[2].text()).toContain('codex-官方0.5折')
+    expect(cards[2].get('[data-testid="price-ours-input"]').text()).toBe('$2.5')
   })
 
   /*
@@ -595,7 +598,9 @@ describe('ModelPlazaProView —— 顶部厂商按钮 + 点哪个出哪个厂商
       supporting_groups: [
         // 故意把月卡放在第一个（倍率 1，不是最低）：前端要是自己排过，它就会被挪到后面
         { name: '月卡-引流-$10', rate_multiplier: 1, subscription: true },
-        { name: 'codex-官方0.5折', rate_multiplier: 0.5, subscription: false },
+        // 这个分组没挂在当前响应的 groups[].models 里（线上就是「只绑账号、没挂渠道」那种），
+        // 所以它的倍率只能信后端给的 0.5 —— 前端没有本地依据去覆盖它。
+        { name: 'codex-官方0.5折B', rate_multiplier: 0.5, subscription: false },
         { name: '全部分组', rate_multiplier: 1, subscription: false },
       ],
     }))
@@ -607,7 +612,7 @@ describe('ModelPlazaProView —— 顶部厂商按钮 + 点哪个出哪个厂商
     const chips = card.findAll('[data-testid="alt-group-chip"]')
     expect(chips).toHaveLength(3)
     expect(chips[0].text()).toContain('月卡-引流-$10 · 1x')
-    expect(chips[1].text()).toContain('codex-官方0.5折 · 0.5x')
+    expect(chips[1].text()).toContain('codex-官方0.5折B · 0.5x')
     expect(chips[2].text()).toContain('全部分组 · 1x')
     // 订阅型有视觉区分（小签），另外两枚没有
     expect(chips.map((chip) => chip.find('[data-testid="alt-group-chip-subscription"]').exists())).toEqual([
@@ -810,5 +815,55 @@ describe('ModelPlazaProView —— 生图单独一个页签', () => {
     wrapper = mountView()
     await flushPromises()
     expect(vendorButtons(wrapper)).not.toContain('image')
+  })
+
+  /*
+    2026-12-12 主人对生图卡的三条要求（原话：「'按图片计费'改为按次计费；缓存输入改为 0；
+    输入则是实际的按次收费的辰数实际收费」）。
+
+    取值口径与线上实收一致（已用 usage_logs 核对：gpt-image-2.6-flare 一次 = $0.004470939
+    = 渠道按次价 0.1490313 × 分组倍率 0.03），所以这里就用这两个真实数字钉死：
+      · 输入 = 0.1490313 × 0.03 = $0.0045（不是 token 单价 $0.15）；
+      · 缓存输入 = $0；
+      · 胶囊文案 = 按次计费；单位 = 每 次；倍率仍是 0.03x（不从两个不同量纲的数相除）。
+  */
+  it('生图卡：按次计费 + 输入摆每次实付 + 缓存输入 0 + 单位「每 次」', async () => {
+    const imageGroup = plazaGroup(20, '生图-0.03/张', [], 0.03)
+    const priced = imageModel('gpt-image-2.6-flare')
+    priced.pricing = {
+      ...priced.pricing!,
+      input_price: 5e-6,
+      output_price: 0,
+      cache_read_price: 1.25e-6,
+      per_request_price: 0.1490313,
+    }
+    priced.rate_multiplier = 0.03
+    imageGroup.models = [priced]
+    getModelPlaza.mockResolvedValue({ description: '', groups: [imageGroup] })
+
+    wrapper = mountView()
+    await flushPromises()
+
+    const card = wrapper.get('[data-testid="model-price-card"][data-model="gpt-image-2.6-flare"]')
+    expect(card.get('[data-testid="billing-mode-chip"]').text()).toBe('按次计费')
+    // token 单价 5e-6 × 0.03 × 1M = $0.15 是**错的**展示（这次要修的就是它）
+    expect(card.get('[data-testid="price-ours-input"]').text()).toBe('$0.0045')
+    expect(card.get('[data-testid="price-ours-cache-read"]').text()).toBe('$0')
+    expect(card.get('[data-testid="price-unit"]').text()).toBe('每 次')
+    expect(card.get('[data-testid="model-ratio"]').text()).toBe('0.03x')
+  })
+
+  it('生图卡没有按次价时「输入」显示「—」，绝不拿 token 单价顶上', async () => {
+    getModelPlaza.mockResolvedValue(responseWithImage())
+    wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-vendor="image"]').trigger('click')
+    await flushPromises()
+
+    const card = wrapper.get('[data-testid="model-price-card"]')
+    // 夹具里 per_request_price / intervals 都是空的：不知道一次多少钱，就不能编一个
+    expect(card.get('[data-testid="price-ours-input"]').text()).toBe('—')
+    expect(card.get('[data-testid="price-ours-cache-read"]').text()).toBe('$0')
   })
 })
