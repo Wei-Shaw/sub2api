@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
+	"github.com/Wei-Shaw/sub2api/internal/platform/liveattestation"
 	"github.com/spf13/viper"
 	"golang.org/x/net/http/httpguts"
 )
@@ -69,6 +70,8 @@ const DefaultUpstreamResponseReadMaxBytes int64 = 128 * 1024 * 1024
 const DefaultModelsListReadMaxBytes int64 = 8 * 1024 * 1024
 
 type Config struct {
+	remoteLiveAttestation liveattestation.Provider
+
 	Server                  ServerConfig                  `mapstructure:"server"`
 	Log                     LogConfig                     `mapstructure:"log"`
 	CORS                    CORSConfig                    `mapstructure:"cors"`
@@ -1134,6 +1137,8 @@ type GatewayConfig struct {
 	OpenAIWS GatewayOpenAIWSConfig `mapstructure:"openai_ws"`
 	// Live: ChatGPT Frameless Live 会话配置。
 	Live GatewayLiveConfig `mapstructure:"live"`
+	// LiveAttestation: 可选的远端 ChatGPT DeviceCheck 签名服务。
+	LiveAttestation GatewayLiveAttestationConfig `mapstructure:"live_attestation"`
 	// OpenAIScheduler: OpenAI 高级调度器粘性逃逸配置
 	OpenAIScheduler GatewayOpenAISchedulerConfig `mapstructure:"openai_scheduler"`
 	// OpenAIHTTP2: OpenAI HTTP 上游协议策略（默认启用 HTTP/2，可按代理能力回退 HTTP/1.1）
@@ -1978,6 +1983,9 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	trustedProxiesConfigured := viper.InConfig("server.trusted_proxies") ||
 		viper.IsSet("server.trusted_proxies") || trustedProxiesEnvConfigured
 
+	if err := validateLiveAttestationInput(); err != nil {
+		return nil, err
+	}
 	var cfg Config
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config error: %w", err)
@@ -2120,6 +2128,13 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validate config error: %w", err)
+	}
+	if cfg.Gateway.LiveAttestation.RemoteURL != "" {
+		provider, err := cfg.Gateway.LiveAttestation.newRemoteProvider()
+		if err != nil {
+			return nil, err
+		}
+		cfg.remoteLiveAttestation = provider
 	}
 
 	if allowMissingJWTSecret && originalJWTSecret == "" {
@@ -2575,6 +2590,13 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_passthrough_allow_timeout_headers", false)
 	viper.SetDefault("gateway.openai_compact_model", "gpt-5.5")
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)
+	viper.SetDefault("gateway.live_attestation.remote_url", "")
+	viper.SetDefault("gateway.live_attestation.auth_token", "")
+	viper.SetDefault("gateway.live_attestation.tls_ca_file", "")
+	viper.SetDefault("gateway.live_attestation.tls_cert_file", "")
+	viper.SetDefault("gateway.live_attestation.tls_key_file", "")
+	viper.SetDefault("gateway.live_attestation.timeout_seconds", liveattestation.DefaultRemoteTimeoutSeconds)
+	viper.SetDefault("gateway.live_attestation.allow_insecure_loopback", false)
 	// OpenAI Responses WebSocket（默认开启；可通过 force_http 紧急回滚）
 	viper.SetDefault("gateway.openai_ws.enabled", true)
 	viper.SetDefault("gateway.openai_ws.mode_router_v2_enabled", false)
@@ -2854,6 +2876,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if err := c.Gateway.LiveAttestation.remoteOptions().Validate(); err != nil {
+		return fmt.Errorf("gateway.live_attestation: %w", err)
+	}
 	if c.Gateway.MinOutputTokens < 16 {
 		return fmt.Errorf("gateway.min_output_tokens must be at least 16")
 	}

@@ -370,6 +370,22 @@ gateway:
   # ChatGPT Frameless Live 单会话硬上限（秒）。
   live:
     max_session_duration_seconds: 3600
+  # 可选的远端 Live 签名服务。各字段对应 GATEWAY_LIVE_ATTESTATION_* 环境变量。
+  # 留空 remote_url 时，macOS 使用本机签名，Linux/Windows 保持不可用。
+  live_attestation:
+    # 签名服务的 HTTPS 地址，例如 https://signer.example.net:18443。
+    remote_url: ""
+    # 可选 Bearer 凭证。建议通过 GATEWAY_LIVE_ATTESTATION_AUTH_TOKEN 注入。
+    auth_token: ""
+    # 自定义签名服务 CA。留空时使用系统信任根。
+    tls_ca_file: ""
+    # 启用 mTLS 时，客户端证书与私钥必须成对配置。
+    tls_cert_file: ""
+    tls_key_file: ""
+    # 单次请求总超时（秒），范围 1–120。
+    timeout_seconds: 15
+    # 仅本地测试可启用，HTTP 地址必须使用回环 IP，例如 127.0.0.1。
+    allow_insecure_loopback: false
   # OpenAI Responses WebSocket 配置（默认开启，可按需回滚到 HTTP）
   openai_ws:
     # 新版 WS mode 路由（默认关闭）。关闭时忽略账号级 WS mode（包括 http_bridge），保持 legacy ctx_pool 行为。
