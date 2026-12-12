@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -307,6 +308,71 @@ func TestGPT63CompatHTTPRejectsDisabledReasoning(t *testing.T) {
 				require.Equal(t, http.StatusBadRequest, recorder.Code)
 			})
 		}
+	}
+}
+
+func TestGPT63PinnedUpstreamModel(t *testing.T) {
+	const dated = "gpt-6.3-astra-2026-12-11"
+	for _, accountType := range []string{AccountTypeOAuth, AccountTypeAPIKey} {
+		account := &Account{Platform: PlatformOpenAI, Type: accountType, Credentials: map[string]any{
+			"model_mapping": map[string]any{"public": dated},
+		}}
+		billing, upstream := resolveOpenAIForwardMappedModels(account, "public", false)
+		require.Equal(t, dated, billing, accountType)
+		require.Equal(t, dated, upstream, accountType)
+		require.Equal(t, dated, normalizeOpenAIModelForUpstream(account, dated), accountType)
+	}
+}
+
+func TestGPT63RawChatSampling(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		model    string
+		fallback bool
+		keep     bool
+	}{
+		{name: "direct", model: "gpt-6.3-astra"},
+		{name: "fallback", model: "gpt-6.3-astra-2026-12-11", fallback: true},
+		{name: "unrelated", model: "gpt-4o", keep: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			body := []byte(`{"model":"public","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high","temperature":0.3,"top_p":0.8,"logprobs":true,"top_logprobs":2}`)
+			account := rawChatCompletionsTestAccount()
+			account.Credentials["model_mapping"] = map[string]any{"public": testCase.model}
+			captured := &httpUpstreamRecorder{}
+			if testCase.fallback {
+				captured.responses = append(captured.responses, &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"not found"}}`)),
+				})
+			}
+			captured.responses = append(captured.responses, &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"chatcmpl_1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`)),
+			})
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: captured}
+			request := adaptiveProtocolTestContext("/v1/chat/completions", body)
+			var err error
+			if testCase.fallback {
+				_, err = svc.ForwardAsChatCompletions(context.Background(), request, account, body, "", "")
+				require.Len(t, captured.requests, 2)
+				require.Equal(t, "/v1/responses", captured.requests[0].URL.Path)
+			} else {
+				_, err = svc.forwardAsRawChatCompletions(context.Background(), request, account, body, "")
+			}
+			require.NoError(t, err)
+			require.Equal(t, "/v1/chat/completions", captured.lastReq.URL.Path)
+			var outbound map[string]any
+			require.NoError(t, json.Unmarshal(captured.lastBody, &outbound))
+			require.Equal(t, testCase.model, outbound["model"])
+			require.Equal(t, "high", outbound["reasoning_effort"])
+			for _, key := range []string{"temperature", "top_p", "logprobs", "top_logprobs"} {
+				_, present := outbound[key]
+				require.Equal(t, testCase.keep, present, key)
+			}
+		})
 	}
 }
 
