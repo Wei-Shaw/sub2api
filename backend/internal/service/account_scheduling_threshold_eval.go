@@ -434,6 +434,7 @@ func ollamaCloudThresholdCandidates(account *Account) []*accountSchedulingThresh
 	return []*accountSchedulingThresholdCandidate{
 		ollamaCloudThresholdCandidate(snapshot.Data.FiveHour, "5h"),
 		ollamaCloudThresholdCandidate(snapshot.Data.SevenDay, "weekly"),
+		ollamaCloudThresholdCandidate(snapshot.Data.Monthly, "monthly"),
 	}
 }
 

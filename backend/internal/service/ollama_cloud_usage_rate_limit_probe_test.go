@@ -493,3 +493,34 @@ func TestOllamaCloudUsageProbeNewestSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestOllamaCloudUsageRateLimitProbeFallsBackToAPIUsageWhenNoSession(t *testing.T) {
+	fixedNow := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
+	account := ollamaProbeAccount(51)
+	account.Extra = map[string]any{}
+	base := &ollamaUsageTestRepo{upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{
+		accounts: map[int64]*Account{account.ID: account},
+	}}
+	repo := &ollamaFallbackTestRepo{ollamaUsageTestRepo: base}
+	apiUpstream := &multiResponseHTTPStub{
+		bodies: map[string]string{
+			"/api/balance": legacyBalanceBody(0, 50, ollamaCloudProbeReset(t, fixedNow).Format(time.RFC3339), fixedNow.Add(48*time.Hour).Format(time.RFC3339)),
+			"/api/usage":   `{"totals":{"request_count":100}}`,
+		},
+	}
+	svc := ollamaCloudProbeFixture(t, base, &ollamaUsageHTTPStub{}, fixedNow)
+	svc.SetOllamaUsageProber(NewOllamaUsageService(repo, apiUpstream, nil))
+
+	called := make(chan time.Time, 1)
+	require.True(t, svc.ScheduleOllamaCloudUsageRateLimitProbe(account.ID, func(_ int64, reset time.Time) {
+		called <- reset
+	}))
+
+	select {
+	case reset := <-called:
+		require.True(t, reset.Equal(ollamaCloudProbeReset(t, fixedNow)))
+	case <-time.After(5 * time.Second):
+		t.Fatal("rate limit probe API fallback did not fire recovery callback")
+	}
+	require.Equal(t, int64(1), repo.probeWrites.Load())
+}

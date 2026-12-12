@@ -672,3 +672,27 @@ func TestEvaluateAccountSchedulingThreshold_OllamaCloudPicksLatestResetWindow(t 
 	require.NotNil(t, decision.Until)
 	require.True(t, sevenDayReset.Equal(*decision.Until))
 }
+
+func TestEvaluateAccountSchedulingThreshold_OllamaCloudMonthlyWindow(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 6, 3, 12, 0, 0, 0, time.UTC)
+	monthlyReset := now.Add(14 * 24 * time.Hour)
+	account := &Account{
+		Platform: PlatformOllamaCloud,
+		Type:     AccountTypeAPIKey,
+		Extra: ollamaCloudSnapshotExtra(OllamaCloudUsageStatusOK, map[string]any{
+			"monthly": ollamaCloudUsageWindowFixture(85, monthlyReset),
+		}),
+	}
+
+	decision := EvaluateAccountSchedulingThreshold(account, map[string]int{
+		PlatformOllamaCloud: 80,
+	}, now)
+
+	require.True(t, decision.ShouldPause)
+	require.Equal(t, "monthly", decision.Window)
+	require.Equal(t, PlatformOllamaCloud, decision.Scope)
+	require.NotNil(t, decision.Until)
+	require.True(t, monthlyReset.Equal(*decision.Until))
+}

@@ -1150,7 +1150,7 @@ export interface UpstreamBillingRatesResponse {
   page_size: number
 }
 
-export type OllamaCloudUsageStatus = 'ok' | 'unauthorized' | 'failed'
+export type OllamaCloudUsageStatus = 'ok' | 'unauthorized' | 'failed' | 'no_plan'
 
 export interface OllamaCloudUsageWindow {
   used_percent: number
@@ -1168,7 +1168,9 @@ export interface OllamaCloudUsageData {
   plan?: string
   five_hour?: OllamaCloudUsageWindow
   seven_day?: OllamaCloudUsageWindow
+  monthly?: OllamaCloudUsageWindow
   balance?: string
+  request_count?: number
   models?: OllamaCloudUsageModel[]
 }
 

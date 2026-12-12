@@ -43,6 +43,7 @@ func ollamaCloudUsageExhaustionResetAt(
 	for _, window := range []*OllamaCloudUsageWindow{
 		snapshot.Data.FiveHour,
 		snapshot.Data.SevenDay,
+		snapshot.Data.Monthly,
 	} {
 		if window == nil || window.UsedPercent < 100 {
 			// Not exhausted: must not influence the recovery decision.

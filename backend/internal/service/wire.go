@@ -332,6 +332,7 @@ func ProvideCNProviderBalanceCheckService(
 	accountRepo AccountRepository,
 	balanceService *CNProviderBalanceService,
 	quotaService *CNProviderQuotaService,
+	ollamaUsage *OllamaUsageService,
 	cfg *config.Config,
 ) *CNProviderBalanceCheckService {
 	minutes := 10
@@ -339,6 +340,7 @@ func ProvideCNProviderBalanceCheckService(
 		minutes = cfg.Gateway.CNProviders.BalanceCheckIntervalMinutes
 	}
 	svc := NewCNProviderBalanceCheckService(accountRepo, balanceService, quotaService, cfg, time.Duration(minutes)*time.Minute)
+	svc.SetOllamaUsageProber(ollamaUsage)
 	svc.Start()
 	return svc
 }
@@ -926,6 +928,7 @@ var ProviderSet = wire.NewSet(
 	ProvideAccountTestService,
 	ProvideUpstreamBillingProbeService,
 	ProvideOllamaCloudUsageService,
+	ProvideOllamaUsageService,
 	ProvideOpenCodeGoUsageService,
 	ProvideSettingService,
 	NewDataManagementService,
