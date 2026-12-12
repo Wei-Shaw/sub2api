@@ -1027,6 +1027,22 @@ func TestOpenAIWSRawPayloadHasToolCallOutput(t *testing.T) {
 		payload := []byte(`{"input":[{"type":"input_text","text":"hello"}]}`)
 		require.False(t, openAIWSRawPayloadHasToolCallOutput(payload))
 	})
+
+	t.Run("standalone_named_delegation_output_ignored", func(t *testing.T) {
+		t.Parallel()
+		payload := []byte(`{"input":[{"type":"function_call_output","name":"create_thread","output":"delegated"}]}`)
+		require.False(t, openAIWSRawPayloadHasToolCallOutput(payload))
+		items := []json.RawMessage{
+			json.RawMessage(`{"type":"function_call_output","name":"create_thread","output":"delegated"}`),
+		}
+		require.False(t, openAIWSRawItemsHasFunctionCallOutput(items))
+		pairedItems := []json.RawMessage{
+			json.RawMessage(`{"type":"function_call_output","name":"create_thread","output":"delegated"}`),
+			json.RawMessage(`{"type":"function_call","call_id":"call_1","name":"exec","arguments":"{}"}`),
+			json.RawMessage(`{"type":"function_call_output","call_id":"call_1","output":"ok"}`),
+		}
+		require.True(t, openAIWSRawItemsHaveToolCallContextForOutputs(pairedItems))
+	})
 }
 
 func TestSetOpenAIWSPayloadInputSequence(t *testing.T) {

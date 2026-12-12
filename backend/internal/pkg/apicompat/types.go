@@ -33,6 +33,7 @@ type AnthropicRequest struct {
 	// user_id，进而导致请求被归类为第三方 app。
 	Metadata     json.RawMessage        `json:"metadata,omitempty"`
 	OutputConfig *AnthropicOutputConfig `json:"output_config,omitempty"`
+	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
 }
 
 // AnthropicOutputConfig controls output generation parameters.
@@ -113,9 +114,10 @@ func (b AnthropicContentBlock) MarshalJSON() ([]byte, error) {
 
 // AnthropicImageSource describes the source data for an image content block.
 type AnthropicImageSource struct {
-	Type      string `json:"type"` // "base64"
+	Type      string `json:"type"` // "base64" or "url"
 	MediaType string `json:"media_type"`
 	Data      string `json:"data"`
+	URL       string `json:"url,omitempty"`
 }
 
 // AnthropicTool describes a tool available to the model.
@@ -205,6 +207,11 @@ type AnthropicCacheCreation struct {
 	Ephemeral1hInputTokens *int `json:"ephemeral_1h_input_tokens,omitempty"`
 }
 
+// AnthropicOutputTokensDetails is Anthropic's usage.output_tokens_details.
+type AnthropicOutputTokensDetails struct {
+	ThinkingTokens int `json:"thinking_tokens"`
+}
+
 // AnthropicUsage holds token counts in Anthropic format.
 type AnthropicUsage struct {
 	InputTokens              int                     `json:"input_tokens"`
@@ -212,6 +219,9 @@ type AnthropicUsage struct {
 	CacheCreationInputTokens int                     `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int                     `json:"cache_read_input_tokens"`
 	CacheCreation            *AnthropicCacheCreation `json:"cache_creation,omitempty"`
+	// OutputTokensDetails breaks output_tokens down. thinking_tokens is a
+	// subset of output_tokens, which stays the billed total.
+	OutputTokensDetails *AnthropicOutputTokensDetails `json:"output_tokens_details,omitempty"`
 	// Anthropic-compatible providers can also expose their native OpenAI-style
 	// total/cache fields. Preserve them so callers can normalize provider totals
 	// into Anthropic's mutually-exclusive billing buckets.
@@ -393,13 +403,20 @@ func (i *ResponsesInputItem) UnmarshalJSON(data []byte) error {
 	type alias ResponsesInputItem
 	var wire struct {
 		*alias
-		Output json.RawMessage `json:"output"`
+		Arguments json.RawMessage `json:"arguments"`
+		Output    json.RawMessage `json:"output"`
 	}
 
 	*i = ResponsesInputItem{}
 	wire.alias = (*alias)(i)
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
+	}
+
+	if args := bytes.TrimSpace(wire.Arguments); len(args) > 0 && !bytes.Equal(args, []byte("null")) {
+		if err := json.Unmarshal(args, &i.Arguments); err != nil {
+			i.Arguments = string(args)
+		}
 	}
 
 	output := bytes.TrimSpace(wire.Output)
@@ -415,13 +432,24 @@ func (i *ResponsesInputItem) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ResponsesAnnotation describes an inline annotation (such as a URL citation)
+// attached to an output_text content part in the Responses API.
+type ResponsesAnnotation struct {
+	Type       string `json:"type"` // "url_citation"
+	URL        string `json:"url,omitempty"`
+	Title      string `json:"title,omitempty"`
+	StartIndex int    `json:"start_index"`
+	EndIndex   int    `json:"end_index"`
+}
+
 // ResponsesContentPart is a typed content part in a Responses message.
 type ResponsesContentPart struct {
-	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
-	Type                  string          `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file"
-	Text                  string          `json:"text,omitempty"`
-	Refusal               string          `json:"refusal,omitempty"`   // type=refusal
-	ImageURL              string          `json:"image_url,omitempty"` // data URI for input_image
+	PromptCacheBreakpoint json.RawMessage       `json:"prompt_cache_breakpoint,omitempty"`
+	Type                  string                `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file"
+	Text                  string                `json:"text,omitempty"`
+	Refusal               string                `json:"refusal,omitempty"`   // type=refusal
+	ImageURL              string                `json:"image_url,omitempty"` // data URI for input_image
+	Annotations           []ResponsesAnnotation `json:"annotations,omitempty"`
 
 	// input_file fields.
 	Filename string `json:"filename,omitempty"`
@@ -604,8 +632,9 @@ func (o *ResponsesOutput) UnmarshalJSON(data []byte) error {
 
 // WebSearchAction describes the search action in a web_search_call output item.
 type WebSearchAction struct {
-	Type  string `json:"type,omitempty"`  // "search"
-	Query string `json:"query,omitempty"` // primary search query
+	Type    string   `json:"type,omitempty"`    // "search"
+	Query   string   `json:"query,omitempty"`   // primary search query
+	Queries []string `json:"queries,omitempty"` // all search queries executed
 	// URL and Sources stay raw: a strictly typed value of an unexpected shape
 	// would fail decoding the whole terminal event that carries this call.
 	URL     json.RawMessage `json:"url,omitempty"` // open_page / find_in_page target
@@ -759,6 +788,10 @@ type ResponsesStreamEvent struct {
 	// response.reasoning_summary_part.added / done
 	Part *ResponsesContentPart `json:"part,omitempty"`
 
+	// response.output_text.annotation.added
+	AnnotationIndex int                  `json:"annotation_index,omitempty"`
+	Annotation      *ResponsesAnnotation `json:"annotation,omitempty"`
+
 	// error event fields
 	Code  string `json:"code,omitempty"`
 	Param string `json:"param,omitempty"`
@@ -793,6 +826,7 @@ type ChatCompletionsRequest struct {
 	ServiceTier         string             `json:"service_tier,omitempty"`
 	Stop                json.RawMessage    `json:"stop,omitempty"` // string or []string
 	ResponseFormat      json.RawMessage    `json:"response_format,omitempty"`
+	WebSearchOptions    json.RawMessage    `json:"web_search_options,omitempty"`
 
 	// Legacy function calling (deprecated but still supported)
 	Functions    []ChatFunction  `json:"functions,omitempty"`
@@ -804,16 +838,31 @@ type ChatStreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 }
 
+// ChatAnnotation describes an inline citation annotation in Chat Completions responses.
+type ChatAnnotation struct {
+	Type        string           `json:"type"` // "url_citation"
+	URLCitation *ChatURLCitation `json:"url_citation,omitempty"`
+}
+
+// ChatURLCitation holds the URL citation payload of a ChatAnnotation.
+type ChatURLCitation struct {
+	URL        string `json:"url"`
+	Title      string `json:"title,omitempty"`
+	StartIndex int    `json:"start_index"`
+	EndIndex   int    `json:"end_index"`
+}
+
 // ChatMessage is a single message in the Chat Completions conversation.
 type ChatMessage struct {
-	Role             string          `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
-	Content          json.RawMessage `json:"content,omitempty"`
-	Refusal          string          `json:"refusal,omitempty"`
-	ReasoningContent string          `json:"reasoning_content,omitempty"`
-	Reasoning        string          `json:"reasoning,omitempty"`
-	Name             string          `json:"name,omitempty"`
-	ToolCalls        []ChatToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID       string          `json:"tool_call_id,omitempty"`
+	Role             string           `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
+	Content          json.RawMessage  `json:"content,omitempty"`
+	Refusal          string           `json:"refusal,omitempty"`
+	ReasoningContent string           `json:"reasoning_content,omitempty"`
+	Reasoning        string           `json:"reasoning,omitempty"`
+	Name             string           `json:"name,omitempty"`
+	ToolCalls        []ChatToolCall   `json:"tool_calls,omitempty"`
+	ToolCallID       string           `json:"tool_call_id,omitempty"`
+	Annotations      []ChatAnnotation `json:"annotations,omitempty"`
 
 	// Legacy function calling
 	FunctionCall *ChatFunctionCall `json:"function_call,omitempty"`
@@ -989,12 +1038,13 @@ type ChatChunkChoice struct {
 
 // ChatDelta carries incremental content in a streaming chunk.
 type ChatDelta struct {
-	Role             string         `json:"role,omitempty"`
-	Content          *string        `json:"content,omitempty"` // pointer: omit when not present, null vs "" matters
-	Refusal          *string        `json:"refusal,omitempty"`
-	ReasoningContent *string        `json:"reasoning_content,omitempty"`
-	Reasoning        *string        `json:"reasoning,omitempty"`
-	ToolCalls        []ChatToolCall `json:"tool_calls,omitempty"`
+	Role             string           `json:"role,omitempty"`
+	Content          *string          `json:"content,omitempty"` // pointer: omit when not present, null vs "" matters
+	Refusal          *string          `json:"refusal,omitempty"`
+	ReasoningContent *string          `json:"reasoning_content,omitempty"`
+	Reasoning        *string          `json:"reasoning,omitempty"`
+	ToolCalls        []ChatToolCall   `json:"tool_calls,omitempty"`
+	Annotations      []ChatAnnotation `json:"annotations,omitempty"`
 }
 
 func (m ChatMessage) reasoningText() string {

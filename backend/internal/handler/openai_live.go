@@ -139,8 +139,19 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 	// The exact user member is transferred into the Live lease; it is never
 	// counted alongside a second Live allowance.
 	identity.UserRequestID = userResult.RequestID
-	created, err := h.gatewayService.CreateLiveCall(c.Request.Context(), request, identity, subject.Concurrency)
+	liveCtx := service.WithAccountModerationHook(c.Request.Context(), func(accountID int64) error {
+		if d := checkSelectedAccountModeration(c, accountID); d != nil && !d.AllowNextStage {
+			return &accountModerationBlockedError{decision: d}
+		}
+		return nil
+	})
+	created, err := h.gatewayService.CreateLiveCall(liveCtx, request, identity, subject.Concurrency)
 	if err != nil {
+		var modBlocked *accountModerationBlockedError
+		if errors.As(err, &modBlocked) && modBlocked.decision != nil {
+			h.openAISecurityAuditError(c, modBlocked.decision)
+			return
+		}
 		h.writeLiveCreateError(c, err)
 		return
 	}
