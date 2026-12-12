@@ -95,8 +95,31 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	transformOpts := s.getClaudeTransformOptions(ctx)
 	transformOpts.EnableIdentityPatch = true // 强制启用，Antigravity 上游必需
 
+	// gemini-* 模型与 Chat/Responses 兼容入口走同一条 Gemini 转换链，响应按 Vertex 账号 /v1/messages 的选项渲染；
+	// 转换器读 Anthropic 请求体，降级重试时由改写后的 ClaudeRequest 重新序列化。
+	geminiConverter := isAntigravityGeminiConverterModel(mappedModel)
+	renderOpts := antigravity.ResponseTransformOptions{}
+	if geminiConverter {
+		renderOpts = geminiVertexResponseOptions
+	}
+	buildGeminiBody := func(claudeBody []byte, req *antigravity.ClaudeRequest, opts antigravity.TransformOptions) ([]byte, error) {
+		if !geminiConverter {
+			return antigravity.TransformClaudeToGeminiWithOptions(req, projectID, mappedModel, opts)
+		}
+		var err error
+		if claudeBody == nil {
+			if claudeBody, err = json.Marshal(req); err != nil {
+				return nil, err
+			}
+		}
+		if claudeBody, err = neutralizeClaudeSystemIdentity(claudeBody); err != nil {
+			return nil, err
+		}
+		return s.buildAntigravityGeminiConverterBody(claudeBody, req, projectID, mappedModel, true)
+	}
+
 	// 转换 Claude 请求为 Gemini 格式
-	geminiBody, err := antigravity.TransformClaudeToGeminiWithOptions(&claudeReq, projectID, mappedModel, transformOpts)
+	geminiBody, err := buildGeminiBody(body, &claudeReq, transformOpts)
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", "Invalid request")
 	}
@@ -185,7 +208,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 
 				logger.LegacyPrintf("service.antigravity_gateway", "Antigravity account %d: detected signature-related 400, retrying once (%s)", account.ID, stage.name)
 
-				retryGeminiBody, txErr := antigravity.TransformClaudeToGeminiWithOptions(&retryClaudeReq, projectID, mappedModel, s.getClaudeTransformOptions(ctx))
+				retryGeminiBody, txErr := buildGeminiBody(nil, &retryClaudeReq, s.getClaudeTransformOptions(ctx))
 				if txErr != nil {
 					continue
 				}
@@ -320,7 +343,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 
 					logger.LegacyPrintf("service.antigravity_gateway", "Antigravity account %d: detected budget_tokens constraint error, retrying with rectified budget (budget_tokens=%d, max_tokens=%d)", account.ID, BudgetRectifyBudgetTokens, BudgetRectifyMaxTokens)
 
-					retryGeminiBody, txErr := antigravity.TransformClaudeToGeminiWithOptions(&retryClaudeReq, projectID, mappedModel, transformOpts)
+					retryGeminiBody, txErr := buildGeminiBody(nil, &retryClaudeReq, transformOpts)
 					if txErr == nil {
 						retryResult, retryErr := s.antigravityRetryLoop(antigravityRetryLoopParams{
 							ctx:             ctx,
@@ -455,7 +478,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	var clientDisconnect bool
 	if claudeReq.Stream {
 		// 客户端要求流式，直接透传转换
-		streamRes, err := s.handleClaudeStreamingResponse(c, resp, startTime, originalModel)
+		streamRes, err := s.handleClaudeStreamingResponse(c, resp, startTime, originalModel, renderOpts)
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
 			return nil, err
@@ -465,7 +488,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		clientDisconnect = streamRes.clientDisconnect
 	} else {
 		// 客户端要求非流式，收集流式响应后转换返回
-		streamRes, err := s.handleClaudeStreamToNonStreaming(c, resp, startTime, originalModel)
+		streamRes, err := s.handleClaudeStreamToNonStreaming(c, resp, startTime, originalModel, renderOpts)
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_collect_error error=%v", prefix, err)
 			return nil, err

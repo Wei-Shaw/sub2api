@@ -1,0 +1,203 @@
+{
+ "model": "gemini-4-neon",
+ "max_tokens": 32000,
+ "stream": true,
+ "thinking": {
+  "type": "adaptive",
+  "display": "summarized"
+ },
+ "output_config": {
+  "effort": "medium"
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Run the probe: read the files I name, then report."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "thinking",
+     "thinking": "probe thinking one",
+     "signature": "SIG_PROBE_1"
+    },
+    {
+     "type": "tool_use",
+     "id": "toolu_p1",
+     "name": "Read",
+     "input": {
+      "file_path": "/tmp/sub2api-gemini-eval/work/probe-a.txt"
+     },
+     "probe_extra": "X1",
+     "signature": "TOOLSIG_PROBE_1"
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "tool_use_id": "toolu_p1",
+     "type": "tool_result",
+     "content": "1\tPROBE_FILE_A contents\n2\t"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "thinking",
+     "thinking": "probe thinking two",
+     "signature": "SIG_PROBE_2"
+    },
+    {
+     "type": "text",
+     "text": "Reading two files."
+    },
+    {
+     "type": "tool_use",
+     "id": "toolu_p2a",
+     "name": "Read",
+     "input": {
+      "file_path": "/tmp/sub2api-gemini-eval/work/probe-b.txt"
+     }
+    },
+    {
+     "type": "tool_use",
+     "id": "toolu_p2b",
+     "name": "Read",
+     "input": {
+      "file_path": "/tmp/sub2api-gemini-eval/work/probe.pdf"
+     }
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "tool_use_id": "toolu_p2a",
+     "type": "tool_result",
+     "content": "1\tPROBE_FILE_B contents\n2\t"
+    },
+    {
+     "tool_use_id": "toolu_p2b",
+     "type": "tool_result",
+     "content": [
+      {
+       "type": "text",
+       "text": "PDF file read: /tmp/sub2api-gemini-eval/work/probe.pdf (589 bytes)"
+      },
+      {
+       "type": "document",
+       "source": {
+        "type": "base64",
+        "media_type": "application/pdf",
+        "data": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NSA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDcyIDcyMCBUZCAoUFJPQkUgUERGIFRFWFQpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwMzM2IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDA2CiUlRU9GCg=="
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "redacted_thinking",
+     "data": "REDACTED_PROBE_3"
+    },
+    {
+     "type": "tool_use",
+     "id": "toolu_p3a",
+     "name": "Read",
+     "input": {
+      "file_path": "/tmp/sub2api-gemini-eval/work/probe.png"
+     }
+    },
+    {
+     "type": "tool_use",
+     "id": "toolu_p3b",
+     "name": "Read",
+     "input": {
+      "file_path": "/tmp/sub2api-gemini-eval/work/missing.txt"
+     }
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "tool_result",
+     "content": "File does not exist. Note: your current working directory is /private/tmp/sub2api-gemini-eval/work.",
+     "is_error": true,
+     "tool_use_id": "toolu_p3b"
+    },
+    {
+     "tool_use_id": "toolu_p3a",
+     "type": "tool_result",
+     "content": [
+      {
+       "type": "image",
+       "source": {
+        "type": "base64",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC",
+        "media_type": "image/png"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "thinking",
+     "thinking": "probe thinking four",
+     "signature": "SIG_PROBE_4"
+    },
+    {
+     "type": "tool_use",
+     "id": "toolu_p4",
+     "name": "ToolSearch",
+     "input": {
+      "query": "select:mcp__ask__ask_user_question",
+      "max_results": 5
+     }
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "tool_result",
+     "tool_use_id": "toolu_p4",
+     "content": [
+      {
+       "type": "tool_reference",
+       "tool_name": "mcp__ask__ask_user_question"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": "Tool loaded.",
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "1h"
+     }
+    }
+   ]
+  }
+ ]
+}
