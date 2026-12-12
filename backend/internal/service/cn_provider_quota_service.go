@@ -166,11 +166,10 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		authHeader = "Bearer " + apiKey
 	case PlatformZhipu:
 		targetURL = zhipuQuotaURL(baseURL)
-		authHeader = apiKey // 智谱额度端点鉴权不加 Bearer 前缀
-		// 团队版 GLM Coding Plan：额度端点需 ?type=2 + 组织/项目请求头，
-		// 否则官方 API 回「当前用户不存在coding plan」。组织 ID 存在即视为
-		// 团队版（个人版凭据不含该字段，走原个人版查询路径）。
-		zhipuOrg = strings.TrimSpace(account.GetCredential("zhipu_organization"))
+		authHeader = apiKey // Zhipu quota endpoint uses the raw API key without a Bearer prefix.
+		// Team GLM Coding Plan requires ?type=2 plus BigModel organization/project headers.
+		// Presence of zhipu_organization selects the team endpoint; personal plans leave it empty.
+		zhipuOrg = normalizeZhipuOrganizationID(account.GetCredential("zhipu_organization"))
 		if zhipuOrg != "" {
 			targetURL += "?type=2"
 		}
@@ -201,7 +200,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		req.Header.Set("Accept-Language", "en-US,en")
 		if zhipuOrg != "" {
 			req.Header.Set("bigmodel-organization", zhipuOrg)
-			if project := strings.TrimSpace(account.GetCredential("zhipu_project")); project != "" {
+			if project := normalizeZhipuProjectID(account.GetCredential("zhipu_project")); project != "" {
 				req.Header.Set("bigmodel-project", project)
 			}
 		}
@@ -393,6 +392,32 @@ func zhipuQuotaHost(baseURL string) string {
 		// 国产优先：未知域名回落国内站（与前端 zhipu 预设一致）。
 		return "https://open.bigmodel.cn"
 	}
+}
+
+// normalizeZhipuPrefixedID ensures a BigModel team identifier carries its required
+// prefix (e.g. "org-" or "proj_"). BigModel silently returns HTTP 200 with an empty
+// `data: {}` payload when bare IDs without prefixes are sent in team quota headers.
+func normalizeZhipuPrefixedID(raw, prefix string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+		rest := trimmed[len(prefix):]
+		if rest == "" {
+			return ""
+		}
+		return prefix + rest
+	}
+	return prefix + trimmed
+}
+
+func normalizeZhipuOrganizationID(raw string) string {
+	return normalizeZhipuPrefixedID(raw, "org-")
+}
+
+func normalizeZhipuProjectID(raw string) string {
+	return normalizeZhipuPrefixedID(raw, "proj_")
 }
 
 // parseKimiUsageTiers 解析 Kimi For Coding 的 /usages 响应。
