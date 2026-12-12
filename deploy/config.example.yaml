@@ -545,6 +545,12 @@ gateway:
   # Stream data interval timeout (seconds), 0=disable
   # 流数据间隔超时（秒），0=禁用
   stream_data_interval_timeout: 180
+  # Non-streaming requests (Anthropic gateway): after the client disconnects, keep waiting
+  # for the upstream response up to this many seconds so usage is still billed; 0=cancel at once.
+  # The upstream response-header wait (response_header_timeout) still applies.
+  # 非流式请求（Anthropic 网关）客户端断开后继续等待上游并照常计费的上限（秒），0=断开即取消；
+  # 等待上游响应头仍受 response_header_timeout 约束。
+  non_stream_client_disconnect_timeout: 1800
   # Stream keepalive interval (seconds), 0=disable
   # 流式 keepalive 间隔（秒），0=禁用
   stream_keepalive_interval: 10
