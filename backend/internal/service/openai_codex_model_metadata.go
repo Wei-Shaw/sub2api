@@ -120,6 +120,8 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 		target := modelID
 		if isOpenAIGPT6AstraModel(target) {
 			target = "gpt-6-astra"
+		} else if base := openai.GPT63ModelID(target); base != "" {
+			target = base
 		}
 		_, disabled := apiKeyCodexModelsWithoutResponsesLite[target]
 		if disabled && bytes.Equal(capabilities["use_responses_lite"], []byte("true")) {
@@ -129,9 +131,8 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 	// Preserve declared tiers (including their provider-specific fields). An older
 	// OAuth snapshot can list only Fast even for a newly entitled subscription.
 	base := openai.GPT62ModelID(modelID)
-	gpt63Base := openai.GPT63ModelID(modelID)
 	planIncludesUltra := gpt62PlanIncludesUltrafast(account, base)
-	apiUltra := account.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(baseURL) && (gpt63Base != "" || base != "" || isOpenAIGPT6AstraModel(modelID))
+	apiUltra := account.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(baseURL) && (base != "" || isOpenAIGPT6AstraModel(modelID))
 	tiers := capabilities["service_tiers"]
 	if (apiUltra && len(tiers) == 0) || (planIncludesUltra && !gjson.GetBytes(tiers, `#(id=="ultrafast")`).Exists()) {
 		if len(tiers) == 0 {
@@ -293,6 +294,22 @@ func accountCodexModelSupportsAudioInput(account *Account, modelID string, modal
 	}
 	if len(modalities) > 0 {
 		return stringSliceContains(modalities, "audio")
+	}
+	// GPT-6.3 Astra natively supports audio input on OAuth subscriptions and
+	// official OpenAI API keys over Responses (unverified third-party relays
+	// remain fail-closed unless they explicitly declare audio in modalities).
+	if openai.GPT63ModelID(modelID) == "gpt-6.3-astra" {
+		if account.IsOpenAIOAuthLike() {
+			return true
+		}
+		if account.IsOpenAIApiKey() {
+			baseURL := strings.TrimSpace(account.GetCredential("base_url"))
+			if baseURL == "" {
+				baseURL = account.GetOpenAIBaseURL()
+			}
+			return isOfficialOpenAIModelsBaseURL(baseURL)
+		}
+		return false
 	}
 	// The bundled Codex subscription manifest declares audio for Sol. The
 	// public API model with the same slug has different input capabilities.
@@ -534,6 +551,8 @@ func configuredCodexReasoningLevelDescription(level string) string {
 		return "Maximum reasoning depth for complex tasks"
 	case "ultra":
 		return "Maximum reasoning with automatic task delegation"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	default:
 		return "Reasoning effort supported by the upstream model"
 	}

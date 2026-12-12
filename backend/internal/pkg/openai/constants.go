@@ -261,21 +261,51 @@ func IsGPT6SolOrLunaModelSpelling(model string) bool {
 	return false
 }
 
-// GPT63ModelID returns the published model ID for local effort and compact
-// spellings. Keep disabled effort suffixes identifiable for request validation.
+// GPT63ModelID returns the published model ID for GPT-6.3, including strict
+// YYYY-MM-DD dated snapshots and local effort/compact spellings. Keep disabled
+// effort suffixes identifiable for request validation.
 func GPT63ModelID(model string) string {
 	canonical := CanonicalizeOpenAIModelAliasSpelling(model)
 	if canonical == "gpt-6.3-astra" {
 		return "gpt-6.3-astra"
 	}
 	suffix, ok := strings.CutPrefix(canonical, "gpt-6.3-astra-")
-	if ok {
-		switch suffix {
-		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "openai-compact":
-			return "gpt-6.3-astra"
-		}
+	if !ok {
+		return ""
+	}
+	if isStrictDateSuffix(suffix) {
+		return "gpt-6.3-astra"
+	}
+	switch suffix {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "openai-compact":
+		return "gpt-6.3-astra"
 	}
 	return ""
+}
+
+// IsGPT63DatedSnapshot reports whether model names a pinned YYYY-MM-DD GPT-6.3
+// snapshot (e.g. "gpt-6.3-astra-2026-12-11").
+func IsGPT63DatedSnapshot(model string) bool {
+	canonical := CanonicalizeOpenAIModelAliasSpelling(model)
+	suffix, ok := strings.CutPrefix(canonical, "gpt-6.3-astra-")
+	return ok && isStrictDateSuffix(suffix)
+}
+
+func isStrictDateSuffix(suffix string) bool {
+	if len(suffix) != 10 || suffix[4] != '-' || suffix[7] != '-' {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	month := (suffix[5]-'0')*10 + (suffix[6] - '0')
+	day := (suffix[8]-'0')*10 + (suffix[9] - '0')
+	return month >= 1 && month <= 12 && day >= 1 && day <= 31
 }
 
 // GPT62ModelID returns the published model ID for local effort and compact
@@ -382,7 +412,7 @@ func ValidateGPT63ReasoningEffort(model, effort string) error {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "none", "minimal":
 		if base := GPT63ModelID(model); base != "" {
-			return fmt.Errorf("%s does not support reasoning effort %q; use low, medium, high, xhigh, max, ultra or persistent", base, effort)
+			return fmt.Errorf("%s does not support reasoning effort %q; use low, medium, high, xhigh or max", base, effort)
 		}
 	}
 	return nil

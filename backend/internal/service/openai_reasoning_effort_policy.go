@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -557,6 +558,13 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 				}
 				effective = canonicalMax
 			}
+		} else if hasMax && path == "reasoning.effort" && strings.EqualFold(effective, "disabled") && openai.GPT63ModelID(requestModel) != "" {
+			// GPT-6.3 Persistent mode uses reasoning.effort="disabled" on the Responses wire.
+			// Treat it as exceeding any configured group max_reasoning_effort ceiling.
+			if deny {
+				return body, false, &ReasoningEffortOverLimitError{Requested: "disabled", Max: canonicalMax}
+			}
+			effective = canonicalMax
 		}
 		if effective == original {
 			continue
