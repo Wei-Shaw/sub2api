@@ -392,15 +392,40 @@
     @apply fixed inset-0 z-50;
     @apply bg-black/50 backdrop-blur-sm;
     @apply flex items-center justify-center p-2 sm:p-4;
+    --dialog-gap: 0.5rem;
+    top: var(--dialog-viewport-top, 0px);
+    left: var(--dialog-viewport-left, 0px);
+    right: auto;
+    bottom: auto;
+    width: var(--dialog-viewport-width, 100%);
+    height: 100vh;
+    height: var(--dialog-viewport-height, 100dvh);
+    padding-top: max(var(--dialog-gap), env(safe-area-inset-top, 0px));
+    padding-bottom: max(var(--dialog-gap), env(safe-area-inset-bottom, 0px));
+    padding-left: max(var(--dialog-gap), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--dialog-gap), env(safe-area-inset-right, 0px));
+  }
+
+  @media (min-width: 640px) {
+    .modal-overlay {
+      --dialog-gap: 1rem;
+    }
   }
 
   .modal-content {
     @apply w-full;
-    @apply max-h-[95vh] sm:max-h-[90vh];
+    @apply min-h-0 overflow-hidden;
+    max-height: min(95vh, 100%);
     @apply bg-white dark:bg-dark-800;
     @apply rounded-2xl shadow-2xl;
     @apply border border-gray-200 dark:border-dark-700;
     @apply flex flex-col;
+  }
+
+  @media (min-width: 640px) {
+    .modal-content {
+      max-height: min(90vh, 100%);
+    }
   }
 
   .modal-header {
@@ -411,19 +436,19 @@
   }
 
   .modal-title {
-    @apply text-lg font-semibold text-gray-900 dark:text-white;
+    @apply min-w-0 break-words text-lg font-semibold text-gray-900 dark:text-white;
   }
 
   .modal-body {
     @apply px-4 py-3;
     @apply sm:px-6 sm:py-4;
-    @apply flex-1 overflow-y-auto;
+    @apply min-h-0 flex-1 overflow-y-auto overscroll-contain;
   }
 
   .modal-footer {
     @apply border-t border-gray-200 px-4 py-3 dark:border-dark-700;
     @apply sm:px-6 sm:py-4;
-    @apply flex items-center justify-end gap-3;
+    @apply flex flex-wrap items-center justify-end gap-3;
     @apply flex-shrink-0;
   }
 
