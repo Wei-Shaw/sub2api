@@ -251,4 +251,54 @@ describe('AccountStatusIndicator', () => {
     // AICredits 积分耗尽状态应显示
     expect(wrapper.text()).toContain('admin.accounts.status.creditsExhausted')
   })
+
+  it('OpenAI 高阶模型降智隔离 scope 显示可点击徽标并触发 show-model-fingerprint', async () => {
+    const account = makeAccount({
+      id: 68,
+      name: 'yeyinokkbsz@163.com',
+      platform: 'openai',
+      extra: {
+        model_rate_limits: {
+          'openai:downgrade_above:gpt-5.6-luna': {
+            rate_limited_at: '2026-12-06T03:20:00Z',
+            rate_limit_reset_at: '2099-12-06T04:20:00Z'
+          }
+        }
+      }
+    })
+    const wrapper = mount(AccountStatusIndicator, {
+      props: { account },
+      global: { stubs: { Icon: true } }
+    })
+
+    const badge = wrapper.get('[data-testid="model-downgrade-badge"]')
+    expect(badge.text()).toContain('admin.accounts.modelFingerprint.badgeDowngraded')
+    await badge.trigger('click')
+    expect(wrapper.emitted('show-model-fingerprint')).toEqual([[account]])
+  })
+
+  it('仅监控降智（无 model_rate_limits 隔离）时显示可点击的已降智徽标', async () => {
+    const account = makeAccount({
+      id: 191,
+      name: 'f1713903942@gmail.com',
+      platform: 'openai',
+      extra: {
+        openai_model_fingerprint: {
+          status: 'downgraded',
+          downgraded: true,
+          detected_model: 'gpt-5.6-luna',
+          checked_at: '2026-12-06T18:00:00Z'
+        }
+      }
+    })
+    const wrapper = mount(AccountStatusIndicator, {
+      props: { account },
+      global: { stubs: { Icon: true } }
+    })
+
+    const badge = wrapper.get('[data-testid="model-downgrade-observe-badge"]')
+    expect(badge.text()).toContain('admin.accounts.modelFingerprint.badgeDowngradedObserve')
+    await badge.trigger('click')
+    expect(wrapper.emitted('show-model-fingerprint')).toEqual([[account]])
+  })
 })
