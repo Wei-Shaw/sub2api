@@ -4886,28 +4886,6 @@ func blockedModelAllowlistCandidate(group *service.Group, candidates []string) s
 // the default Codex stream idle timeout of five minutes.
 var openAIWSUserSlotWait = 60 * time.Second
 
-// acquireOpenAIWSUserSlot waits for a user concurrency slot for a WebSocket
-// turn instead of rejecting it at once. By the time a turn needs a slot, the
-// client has already uploaded the full request, and clients such as Codex
-// switch the session to HTTP after repeated rejections, which then resends the
-// whole context on every turn.
-//
-// acquired is false without an error when the wait timed out, the wait queue
-// is full or the connection context ended; callers close the connection with
-// StatusTryAgainLater as before.
-func (h *OpenAIGatewayHandler) acquireOpenAIWSUserSlot(ctx context.Context, subject middleware2.AuthSubject, apiKeyID int64) (func(), bool, error) {
-	releaseFunc, err := h.concurrencyHelper.AcquireUserSlotForAPIKeyWithWait(ctx, subject.UserID, subject.Concurrency, apiKeyID, openAIWSUserSlotWait)
-	if err == nil {
-		return releaseFunc, true, nil
-	}
-	var concurrencyErr *ConcurrencyError
-	var queueFullErr *WaitQueueFullError
-	if errors.As(err, &concurrencyErr) || errors.As(err, &queueFullErr) || ctx.Err() != nil {
-		return nil, false, nil
-	}
-	return nil, false, err
-}
-
 func closeOpenAIClientWS(conn *coderws.Conn, status coderws.StatusCode, reason string) {
 	if conn == nil {
 		return
