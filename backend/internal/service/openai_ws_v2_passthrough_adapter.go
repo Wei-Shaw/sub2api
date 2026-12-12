@@ -1263,6 +1263,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					ResponseHeaders:               cloneHeader(handshakeHeaders),
 					Duration:                      turn.Duration,
 					FirstTokenMs:                  turn.FirstTokenMs,
+					wsScheduleFirstTokenMs:        turn.NonTerminalFirstTokenMs,
 				}
 				logOpenAIWSV2Passthrough(
 					"relay_turn_completed account_id=%d turn=%d request_id=%s terminal_event=%s turn_requested_model=%s turn_upstream_model=%s duration_ms=%d first_token_ms=%d input_tokens=%d output_tokens=%d cache_read_tokens=%d",
@@ -1405,6 +1406,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		ResponseHeaders:               cloneHeader(handshakeHeaders),
 		Duration:                      relayResult.Duration,
 		FirstTokenMs:                  relayResult.FirstTokenMs,
+		wsScheduleFirstTokenMs:        relayResult.NonTerminalFirstTokenMs,
 	}
 
 	turnCount := int(completedTurns.Load())
@@ -1613,11 +1615,26 @@ func relayErrorText(err error) string {
 // codex.* frames are WebSocket-only out-of-band events, not model output.
 func openAIWSFirstTokenEventFunc(mode string) func(eventType string, message []byte) bool {
 	return func(eventType string, message []byte) bool {
-		if strings.HasPrefix(strings.TrimSpace(eventType), "codex.") {
+		eventType = strings.TrimSpace(eventType)
+		if eventType == "" || strings.HasPrefix(eventType, "codex.") {
 			return false
 		}
-		return openAIStreamDataStartsTTFT(string(message), eventType, false, mode)
+		return openAIStreamDataStartsTTFT(string(message), eventType, openAIWSFailedEventReachesClient(eventType, message), mode)
 	}
+}
+
+// openAIWSFailedEventReachesClient mirrors the Responses SSE handler, which
+// force-flushes a response.failed that does not fail over and counts it as the
+// first semantic event. WebSocket paths forward the same frame to the client.
+func openAIWSFailedEventReachesClient(eventType string, message []byte) bool {
+	if eventType != "response.failed" {
+		return false
+	}
+	failedMessage := extractOpenAISSEErrorMessage(message)
+	if failedMessage == "" {
+		failedMessage = "Upstream response failed"
+	}
+	return !openAIStreamFailedEventShouldFailover(message, failedMessage)
 }
 
 func openAIWSFirstTokenMsForLog(firstTokenMs *int) int {

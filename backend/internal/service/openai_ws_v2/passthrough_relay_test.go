@@ -1628,7 +1628,10 @@ func TestRelay_IsFirstTokenEventDecidesEveryTurnFirstToken(t *testing.T) {
 	sendUpstream(secondTurnAt.Add(100*time.Millisecond), `{"type":"response.created","response":{"id":"resp_second"}}`)
 	sendUpstream(secondTurnAt.Add(2*time.Second), `{"type":"response.completed","response":{"id":"resp_second","usage":{"input_tokens":1,"output_tokens":0}}}`)
 	secondTurn := waitTurn("resp_second")
-	require.Nil(t, secondTurn.FirstTokenMs, "terminal events never mark the first token")
+	require.NotNil(t, secondTurn.FirstTokenMs)
+	require.Equal(t, 2000, *secondTurn.FirstTokenMs, "the injected rule also handles terminal events")
+	require.Nil(t, secondTurn.NonTerminalFirstTokenMs)
+	require.Equal(t, firstTurn.FirstTokenMs, firstTurn.NonTerminalFirstTokenMs)
 
 	cancel()
 	select {
