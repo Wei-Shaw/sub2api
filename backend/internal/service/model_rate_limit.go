@@ -16,6 +16,7 @@ const (
 	antigravityArgonModelRateLimitKey  = "antigravity:gemini:argon"
 	openAIImageGenerationRateLimitKey  = "openai:image_generation"
 	openAICodexSparkRateLimitReason    = "openai_codex_spark_rate_limit"
+	openAIAPIKeyRateLimitReason        = "openai_api_key_rate_limit"
 	// anthropicFableRateLimitKey 是 Anthropic 7d_oi（Fable 专属 7d 窗口）限流的
 	// 家族级 scope：命中后所有 Fable 变体（含 [1m] 等后缀）都不再调度到该账号。
 	anthropicFableRateLimitKey = "claude-fable-5"
@@ -117,6 +118,7 @@ var modelRateLimitDiagnosticReasonPrefixes = []string{
 	upstreamModelNotFound401Reason,
 	upstreamCodexPlanGatedModelReason,
 	openAICodexSparkRateLimitReason,
+	openAIAPIKeyRateLimitReason,
 	openAIImageRateLimitReason,
 	openAIImageCapabilityLossReason,
 	openAIImagesBalanceRateLimitReason,

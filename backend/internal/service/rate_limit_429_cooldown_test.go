@@ -97,6 +97,44 @@ func TestHandle429_FallbackDisabledSkipsLocalMark(t *testing.T) {
 	require.Zero(t, accountRepo.rateLimitCalls)
 }
 
+func TestHandle429_OpenAIAPIKeyRateLimitUsesModelScope(t *testing.T) {
+	repo := &modelNotFoundAccountRepoStub{}
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	account := &Account{ID: 46, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	headers := http.Header{}
+	headers.Set("x-ratelimit-reset-requests", "2s")
+
+	before := time.Now()
+	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, []byte(`{"error":{"type":"requests","code":"rate_limit_exceeded"}}`), "gpt-5.4")
+	after := time.Now()
+
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope)
+	require.Equal(t, openAIAPIKeyRateLimitReason, repo.modelRateLimitCalls[0].reason)
+	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(2*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(2*time.Second)))
+}
+
+func TestHandle429_OpenAIAPIKeyRateLimitWithoutModelKeepsAccountScope(t *testing.T) {
+	repo := &rateLimit429AccountRepoStub{}
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	account := &Account{ID: 47, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	svc.handle429(context.Background(), account, http.Header{"x-ratelimit-remaining-requests": []string{"0"}}, []byte(`{"error":{"type":"tokens","code":"rate_limit_exceeded"}}`))
+
+	require.Equal(t, 1, repo.rateLimitCalls)
+}
+
+func TestHandle429_OpenAIOAuthQuotaRemainsAccountScoped(t *testing.T) {
+	repo := &rateLimit429AccountRepoStub{}
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	account := &Account{ID: 48, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	headers := http.Header{}
+
+	svc.handle429(context.Background(), account, headers, []byte(`{"error":{"type":"usage_limit_reached","code":"rate_limit_exceeded"}}`), "gpt-5.4")
+
+	require.Equal(t, 1, repo.rateLimitCalls)
+}
+
 // Anthropic 无 reset 头的 429（如 Extra usage required）也应走兜底冷却，
 // 否则账号永不冷却，调度器会让每个请求反复撞同一批 429 账号（旋转木马）。
 func TestHandle429_AnthropicNoResetTimeUsesFallbackCooldown(t *testing.T) {
