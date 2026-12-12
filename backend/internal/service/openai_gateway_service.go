@@ -470,6 +470,7 @@ type OpenAIGatewayService struct {
 	pluginManager         *PluginManager
 	deferredService       *DeferredService
 	openAITokenProvider   *OpenAITokenProvider
+	grokForbiddenChecks   sync.Map // account IDs with an in-flight independent account test
 	grokTokenProvider     *GrokTokenProvider
 	toolCorrector         *CodexToolCorrector
 	openaiWSResolver      OpenAIWSProtocolResolver
