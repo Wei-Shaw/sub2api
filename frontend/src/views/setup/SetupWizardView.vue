@@ -3,6 +3,9 @@
     class="flex min-h-screen items-center justify-center bg-gradient-to-br from-gray-50 to-gray-100 p-4 dark:from-dark-900 dark:to-dark-800"
   >
     <div class="w-full max-w-2xl">
+      <div class="mb-2 flex justify-end">
+        <LocaleSwitcher />
+      </div>
       <!-- Logo & Title -->
       <div class="mb-8 text-center">
         <div
@@ -91,17 +94,6 @@
             </div>
           </div>
 
-          <div class="flex items-center justify-between rounded-xl border border-gray-200 p-3 dark:border-dark-700">
-            <div>
-              <p class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ t("setup.redis.enableTls") }}
-              </p>
-              <p class="text-xs text-gray-500 dark:text-dark-400">
-                {{ t("setup.redis.enableTlsHint") }}
-              </p>
-            </div>
-            <Toggle v-model="formData.redis.enable_tls" />
-          </div>
 
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
@@ -505,6 +497,7 @@ import { testDatabase, testRedis, install, type InstallRequest } from '@/api/set
 import { buildGatewayUrl } from '@/api/client'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
@@ -595,7 +588,7 @@ async function testDatabaseConnection() {
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
-      err.response?.data?.detail || err.response?.data?.message || err.message || 'Connection failed'
+      err.response?.data?.detail || err.response?.data?.message || err.message || t('setup.status.connectionFailed')
   } finally {
     testingDb.value = false
   }
@@ -612,7 +605,7 @@ async function testRedisConnection() {
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
-      err.response?.data?.detail || err.response?.data?.message || err.message || 'Connection failed'
+      err.response?.data?.detail || err.response?.data?.message || err.message || t('setup.status.connectionFailed')
   } finally {
     testingRedis.value = false
   }
@@ -637,7 +630,7 @@ async function performInstall() {
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
-      err.response?.data?.detail || err.response?.data?.message || err.message || 'Installation failed'
+      err.response?.data?.detail || err.response?.data?.message || err.message || t('setup.status.installFailed')
   } finally {
     installing.value = false
   }

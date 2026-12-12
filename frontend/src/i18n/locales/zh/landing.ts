@@ -5,6 +5,9 @@ export default {
   },
   // Home Page
   home: {
+    title: "首页",
+    gatewaySubtitle: "AI API 网关平台",
+    subscriptionSubtitle: "订阅转 API 平台",
     viewOnGithub: '在 GitHub 上查看',
     viewDocs: '查看文档',
     docs: '文档',
@@ -116,6 +119,13 @@ export default {
 
   // Key Usage Query Page
   keyUsage: {
+    quotaWindow: {
+      fiveHours: "5H",
+      day: "日",
+      sevenDays: "7D",
+      week: "周",
+      month: "月"
+    },
     title: 'API Key 用量查询',
     subtitle: '输入您的 API Key 以查看实时消费金额与使用状态',
     placeholder: 'sk-ant-mirror-xxxxxxxxxxxx',
@@ -242,6 +252,8 @@ export default {
       adminEmail: '管理员邮箱'
     },
     status: {
+      connectionFailed: "连接失败",
+      installFailed: "安装失败",
       testing: '测试中...',
       success: '连接成功',
       testConnection: '测试连接',

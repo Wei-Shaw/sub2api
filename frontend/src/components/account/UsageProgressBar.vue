@@ -5,22 +5,22 @@
       v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)"
       class="mb-0.5 flex items-center"
     >
-      <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+      <div class="flex flex-wrap items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
         <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-          {{ formatRequests }} req
+          {{ t('usage.metricBadge.requests', { count: formatRequests }) }}
         </span>
         <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
           {{ formatTokens }}
         </span>
         <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-          A ${{ formatAccountCost }}
+          {{ t('usage.metricBadge.accountCost', { cost: formatAccountCost }) }}
         </span>
         <span
           v-if="windowStats?.user_cost != null"
           class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
           :title="t('usage.userBilled')"
         >
-          U ${{ formatUserCost }}
+          {{ t('usage.metricBadge.userCost', { cost: formatUserCost }) }}
         </span>
         <span
           v-if="estimatedTotalCost != null"
@@ -66,7 +66,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { WindowStats } from '@/types'
-import { formatCompactNumber } from '@/utils/format'
+import { formatCompactNumber, formatCurrency } from '@/utils/format'
+import { getLocale } from '@/i18n'
 
 const props = withDefaults(
   defineProps<{
@@ -238,14 +239,11 @@ const formatTokens = computed(() => {
   return formatCompactNumber(props.windowStats.tokens)
 })
 
-const formatAccountCost = computed(() => {
-  if (!props.windowStats) return '0.00'
-  return props.windowStats.cost.toFixed(2)
-})
+const formatBadgeCost = (amount: number) => getLocale() === 'ru'
+  ? formatCurrency(amount, 'USD', { fractionDigits: 2 })
+  : `$${amount.toFixed(2)}`
 
-const formatUserCost = computed(() => {
-  if (!props.windowStats || props.windowStats.user_cost == null) return '0.00'
-  return props.windowStats.user_cost.toFixed(2)
-})
+const formatAccountCost = computed(() => formatBadgeCost(props.windowStats?.cost ?? 0))
+const formatUserCost = computed(() => formatBadgeCost(props.windowStats?.user_cost ?? 0))
 
 </script>

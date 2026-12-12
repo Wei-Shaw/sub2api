@@ -5,6 +5,9 @@ export default {
   },
   // Home Page
   home: {
+    title: "Home",
+    gatewaySubtitle: "AI API Gateway Platform",
+    subscriptionSubtitle: "Subscription to API Conversion Platform",
     viewOnGithub: 'View on GitHub',
     viewDocs: 'View Documentation',
     docs: 'Docs',
@@ -116,6 +119,13 @@ export default {
 
   // Key Usage Query Page
   keyUsage: {
+    quotaWindow: {
+      fiveHours: "5H",
+      day: "D",
+      sevenDays: "7D",
+      week: "W",
+      month: "M"
+    },
     title: 'API Key Usage',
     subtitle: 'Enter your API Key to view real-time spending and usage status',
     placeholder: 'sk-ant-mirror-xxxxxxxxxxxx',
@@ -242,6 +252,8 @@ export default {
       adminEmail: 'Admin Email'
     },
     status: {
+      connectionFailed: "Connection failed",
+      installFailed: "Installation failed",
       testing: 'Testing...',
       success: 'Connection Successful',
       testConnection: 'Test Connection',

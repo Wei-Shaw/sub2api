@@ -27,13 +27,7 @@
       <!-- Desktop pagination info -->
       <div class="flex items-center space-x-4">
         <p class="text-sm text-gray-700 dark:text-gray-300">
-          {{ t('pagination.showing') }}
-          <span class="font-medium">{{ fromItem }}</span>
-          {{ t('pagination.to') }}
-          <span class="font-medium">{{ toItem }}</span>
-          {{ t('pagination.of') }}
-          <span class="font-medium">{{ total }}</span>
-          {{ t('pagination.results') }}
+          {{ t('pagination.rangeSummary', { start: fromItem, end: toItem, total }) }}
         </p>
 
         <!-- Page size selector -->
@@ -70,7 +64,7 @@
       <!-- Desktop pagination buttons -->
       <nav
         class="relative z-0 inline-flex -space-x-px rounded-md shadow-sm"
-        aria-label="Pagination"
+        :aria-label="t('pagination.label')"
       >
         <!-- Previous button -->
         <button

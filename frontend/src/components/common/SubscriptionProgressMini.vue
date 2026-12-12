@@ -270,7 +270,7 @@ function formatDaysRemaining(expiresAt: string): string {
   if (relation === 'today') return t('subscriptionProgress.expiresToday')
   if (relation === 'tomorrow') return t('subscriptionProgress.expiresTomorrow')
   const days = Math.ceil(diff / (1000 * 60 * 60 * 24))
-  return t('subscriptionProgress.daysRemaining', { days })
+  return t('subscriptionProgress.daysRemaining', { days }, days)
 }
 
 function getDaysRemainingClass(expiresAt: string): string {

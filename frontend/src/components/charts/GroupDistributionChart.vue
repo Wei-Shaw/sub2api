@@ -33,7 +33,7 @@
     <div v-if="loading" class="flex h-48 items-center justify-center">
       <LoadingSpinner />
     </div>
-    <div v-else-if="displayGroupStats.length > 0 && chartData" class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6">
+    <div v-else-if="displayGroupStats.length > 0 && chartData" class="flex flex-col items-center gap-4">
       <div class="h-48 w-48 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
@@ -42,11 +42,11 @@
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
               <th class="pb-2 text-left">{{ t('admin.dashboard.group') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
-              <th v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
+              <th class="px-1 pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
+              <th class="px-1 pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
+              <th class="px-1 pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
+              <th v-if="showAccountCost" class="px-1 pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
+              <th class="px-1 pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -67,20 +67,20 @@
                     {{ group.group_name || t('admin.dashboard.noGroup') }}
                   </span>
                 </td>
-                <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
+                <td class="px-1 py-1.5 text-right text-gray-600 dark:text-gray-400">
                   {{ formatNumber(group.requests) }}
                 </td>
-                <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
+                <td class="px-1 py-1.5 text-right text-gray-600 dark:text-gray-400">
                   {{ formatTokens(group.total_tokens) }}
                 </td>
-                <td class="py-1.5 text-right text-green-600 dark:text-green-400">
-                  ${{ formatCost(group.actual_cost) }}
+                <td class="px-1 py-1.5 text-right text-green-600 dark:text-green-400">
+                  {{ formatCost(group.actual_cost) }}
                 </td>
-                <td v-if="showAccountCost" class="py-1.5 text-right text-orange-500 dark:text-orange-400">
-                  ${{ formatCost(group.account_cost) }}
+                <td v-if="showAccountCost" class="px-1 py-1.5 text-right text-orange-500 dark:text-orange-400">
+                  {{ formatCost(group.account_cost) }}
                 </td>
-                <td class="py-1.5 text-right text-gray-400 dark:text-gray-500">
-                  ${{ formatCost(group.cost) }}
+                <td class="px-1 py-1.5 text-right text-gray-400 dark:text-gray-500">
+                  {{ formatCost(group.cost) }}
                 </td>
               </tr>
               <!-- User breakdown sub-rows -->
@@ -116,10 +116,11 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import type { GroupStat, UserBreakdownItem } from '@/types'
 import { getUserBreakdown } from '@/api/admin/dashboard'
+import { formatCompactNumber, formatCurrency, formatNumberLocaleString } from '@/utils/format'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 type DistributionMetric = 'tokens' | 'actual_cost'
 
@@ -224,7 +225,7 @@ const doughnutOptions = computed(() => ({
           const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0)
           const percentage = total > 0 ? ((value / total) * 100).toFixed(1) : '0.0'
           const formattedValue = props.metric === 'actual_cost'
-            ? `$${formatCost(value)}`
+            ? formatCost(value)
             : formatTokens(value)
           return `${context.label}: ${formattedValue} (${percentage}%)`
         }
@@ -234,6 +235,7 @@ const doughnutOptions = computed(() => ({
 }))
 
 const formatTokens = (value: number): string => {
+  if (locale.value === 'ru') return formatCompactNumber(value, { fractionDigits: 2, locale: locale.value })
   if (value >= 1_000_000_000) {
     return `${(value / 1_000_000_000).toFixed(2)}B`
   } else if (value >= 1_000_000) {
@@ -245,7 +247,7 @@ const formatTokens = (value: number): string => {
 }
 
 const formatNumber = (value: number): string => {
-  return toFiniteNumber(value).toLocaleString()
+  return formatNumberLocaleString(toFiniteNumber(value), locale.value)
 }
 
 const toFiniteNumber = (value: unknown): number => {
@@ -255,13 +257,8 @@ const toFiniteNumber = (value: unknown): number => {
 
 const formatCost = (value: number | null | undefined): string => {
   const safeValue = toFiniteNumber(value)
-  if (safeValue >= 1000) {
-    return (safeValue / 1000).toFixed(2) + 'K'
-  } else if (safeValue >= 1) {
-    return safeValue.toFixed(2)
-  } else if (safeValue >= 0.01) {
-    return safeValue.toFixed(3)
-  }
-  return safeValue.toFixed(4)
+  const fractionDigits = safeValue >= 1 ? 2 : safeValue >= 0.01 ? 3 : 4
+  if (locale.value === 'ru') return formatCurrency(safeValue, 'USD', { fractionDigits, locale: locale.value })
+  return safeValue >= 1000 ? `$${(safeValue / 1000).toFixed(2)}K` : `$${safeValue.toFixed(fractionDigits)}`
 }
 </script>

@@ -6,7 +6,7 @@
       </div>
       <div>
         <p class="text-xs font-medium text-gray-500">{{ t('usage.totalRequests') }}</p>
-        <p class="text-xl font-bold">{{ stats?.total_requests?.toLocaleString() || '0' }}</p>
+        <p class="text-xl font-bold">{{ formatNumberLocaleString(stats?.total_requests ?? 0, locale) }}</p>
         <p class="text-xs text-gray-400">{{ t('usage.inSelectedRange') }}</p>
       </div>
     </div>
@@ -63,16 +63,16 @@
       <div class="min-w-0 flex-1">
         <p class="text-xs font-medium text-gray-500">{{ t('usage.totalCost') }}</p>
         <p class="text-xl font-bold text-green-600">
-          ${{ (stats?.total_actual_cost || 0).toFixed(4) }}
+          {{ formatCost(stats?.total_actual_cost || 0) }}
         </p>
         <p class="text-xs text-gray-400">
           <template v-if="showAccountCost && totalAccountCost != null">
-            <span class="text-orange-500">{{ t('usage.accountCost') }} ${{ totalAccountCost.toFixed(4) }}</span>
+            <span class="text-orange-500">{{ t('usage.accountCost') }} {{ formatCost(totalAccountCost) }}</span>
             <span> · </span>
           </template>
           <span>
             {{ t('usage.standardCost') }}
-            <span :class="{ 'line-through': strikeStandardCost }">${{ (stats?.total_cost || 0).toFixed(4) }}</span>
+            <span :class="{ 'line-through': strikeStandardCost }">{{ formatCost(stats?.total_cost || 0) }}</span>
           </span>
         </p>
       </div>
@@ -92,6 +92,7 @@ import { useI18n } from 'vue-i18n'
 import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import type { UsageStatsResponse } from '@/types'
 import Icon from '@/components/icons/Icon.vue'
+import { formatCompactNumber, formatCurrency, formatNumberLocaleString, getDisplayLocale } from '@/utils/format'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 
 const props = withDefaults(defineProps<{
@@ -103,7 +104,7 @@ const props = withDefaults(defineProps<{
   strikeStandardCost: false,
 })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const totalAccountCost = computed(() => {
   const stats = props.stats as (AdminUsageStatsResponse & { total_account_cost?: number }) | null
@@ -112,10 +113,24 @@ const totalAccountCost = computed(() => {
 const showAccountCost = computed(() => props.showAccountCost)
 const strikeStandardCost = computed(() => props.strikeStandardCost)
 
-const formatDuration = (ms: number) =>
-  ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(2)}s`
+const formatDuration = (ms: number) => {
+  if (locale.value === 'ru') {
+    if (ms < 1000) return t('admin.dashboard.durationMilliseconds', { count: formatNumberLocaleString(Math.round(ms), locale.value) })
+    const count = (ms / 1000).toLocaleString(getDisplayLocale(locale.value), {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })
+    return t('admin.dashboard.durationSeconds', { count })
+  }
+  return ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(2)}s`
+}
+
+const formatCost = (amount: number) => locale.value === 'ru'
+  ? formatCurrency(amount, 'USD', { fractionDigits: 4, locale: locale.value })
+  : `$${amount.toFixed(4)}`
 
 const formatTokens = (value: number) => {
+  if (locale.value === 'ru') return formatCompactNumber(value, { fractionDigits: 2, locale: locale.value })
   if (value >= 1e9) return (value / 1e9).toFixed(2) + 'B'
   if (value >= 1e6) return (value / 1e6).toFixed(2) + 'M'
   if (value >= 1e3) return (value / 1e3).toFixed(2) + 'K'

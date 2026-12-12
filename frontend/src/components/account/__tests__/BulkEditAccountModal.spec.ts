@@ -4,11 +4,12 @@ import { nextTick } from 'vue'
 import BulkEditAccountModal from '../BulkEditAccountModal.vue'
 import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
 import { adminAPI } from '@/api/admin'
+import ruAccounts from '@/i18n/locales/ru/admin/accounts'
 
 const { showError, showSuccess, translate } = vi.hoisted(() => ({
   showError: vi.fn(),
   showSuccess: vi.fn(),
-  translate: vi.fn((key: string) => key)
+  translate: vi.fn((key: string, _params?: { model?: string }) => key)
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -137,14 +138,20 @@ describe('BulkEditAccountModal', () => {
     expect(wrapper.text()).not.toContain('gpt-5.3-codex')
   })
 
-  it('antigravity 映射预设包含图片映射并过滤 OpenAI 预设', async () => {
+  it('shows Antigravity image mapping presets in Russian without mixing in OpenAI presets', async () => {
+    translate.mockImplementation((key, params) =>
+      key === 'admin.accounts.passthroughPreset'
+        ? ruAccounts.accounts.passthroughPreset.replace('{model}', params?.model ?? '')
+        : key
+    )
     const wrapper = mountModal()
 
     const mappingTab = wrapper.findAll('button').find((btn) => btn.text().includes('admin.accounts.modelMapping'))
     expect(mappingTab).toBeTruthy()
     await mappingTab!.trigger('click')
 
-    expect(wrapper.text()).toContain('3.1-Flash-Image透传')
+    expect(wrapper.text()).toContain('3.1-Flash-Image без замены')
+    expect(wrapper.text()).not.toMatch(/\p{Script=Han}/u)
     expect(wrapper.text()).toContain('3-Pro-Image→3.1')
     expect(wrapper.text()).not.toContain('GPT-5.3 Codex Spark')
   })

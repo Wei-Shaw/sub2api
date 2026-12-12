@@ -1,5 +1,10 @@
 export default {
   common: {
+    closeDialog: "Close modal",
+    closeNotification: "Close notification",
+    loadingPage: "Loading",
+    clearSelection: "Clear selection",
+    pageLoadFailed: "Failed to load page",
     loading: 'Loading...',
     submitting: 'Submitting...',
     justNow: 'just now',
@@ -365,6 +370,7 @@ export default {
       completeRegistrationFailed: 'Registration failed. Please check your invitation code and try again.'
     },
     oauthFlow: {
+      wechatNativeAppOnly: "This site only has WeChat mobile app login configured. Continue from the native app through the WeChat SDK.",
       profileDetailsTitle: 'Use {providerName} profile details',
       profileDetailsDescription: 'Choose whether to apply the nickname or avatar from {providerName} to this account.',
       useDisplayName: 'Use display name',

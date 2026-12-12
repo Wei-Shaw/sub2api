@@ -11,6 +11,8 @@ const { showInfo, showSuccess, showError, fetchPublicSettings } = vi.hoisted(() 
   fetchPublicSettings: vi.fn(),
 }))
 
+const localeState = { value: 'en' }
+
 const messages: Record<string, string> = {
   'keyUsage.title': 'API Key Usage',
   'keyUsage.subtitle': 'Usage status',
@@ -79,7 +81,7 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string) => messages[key] ?? key,
-      locale: { value: 'en' },
+      locale: localeState,
     }),
   }
 })
@@ -169,6 +171,7 @@ describe('KeyUsageView daily detail', () => {
   })
 
   afterEach(() => {
+    localeState.value = 'en'
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
@@ -214,7 +217,8 @@ describe('KeyUsageView daily detail', () => {
     wrapper.unmount()
   })
 
-  it('queries the current local calendar date near midnight', async () => {
+  it('shows Russian display formats and queries the same local calendar dates near midnight', async () => {
+    localeState.value = 'ru'
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 6, 13, 0, 30))
 
@@ -235,6 +239,10 @@ describe('KeyUsageView daily detail', () => {
     const requestUrl = String(vi.mocked(fetch).mock.calls[0][0])
     expect(requestUrl).toContain('start_date=2026-07-13')
     expect(requestUrl).toContain('end_date=2026-07-13')
+
+    const row = wrapper.get('tbody tr').text()
+    expect(row).toContain('19.05.2026')
+    expect(row).toContain('0,12 $')
 
     wrapper.unmount()
   })

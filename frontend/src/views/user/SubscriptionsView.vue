@@ -339,7 +339,7 @@ function formatExpirationDate(expiresAt: string): string {
     return `${dateStr} (${t('common.tomorrow')})`
   }
 
-  return t('userSubscriptions.daysRemaining', { days }) + ` (${dateStr})`
+  return t('userSubscriptions.daysRemaining', { days }, days) + ` (${dateStr})`
 }
 
 function getExpirationClass(expiresAt: string): string {
