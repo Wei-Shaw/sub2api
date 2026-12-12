@@ -144,7 +144,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	}
 
 	// Explicit mappings bypass scheduled upstream discovery, even in mixed groups.
-	local, discovered := s.discoverPassthroughModels(ctx, visible)
+	local, discovered, _ := s.discoverPassthroughModels(ctx, visible)
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}

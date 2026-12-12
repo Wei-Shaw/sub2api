@@ -64,6 +64,7 @@ IMPORTANT: You must NEVER generate or guess URLs for the user unless you are con
 
 	defaultUserGroupRateCacheTTL           = 30 * time.Second
 	defaultModelsListCacheTTL              = 15 * time.Second
+	modelsListIncompleteCacheTTL           = 5 * time.Second
 	postUsageBillingTimeout                = 15 * time.Second
 	claudeCodeNoopDeltaKeepaliveMinVersion = "2.1.193"
 	debugGatewayBodyEnv                    = "SUB2API_DEBUG_GATEWAY_BODY"
@@ -604,6 +605,13 @@ func modelsListCacheKey(groupID *int64, platform string) string {
 	return fmt.Sprintf("%d|%s", derefGroupID(groupID), strings.TrimSpace(platform))
 }
 
+const modelsListDiscoveryCacheSuffix = "|discovery"
+
+// Upstream discovery and local claim listings must not share a cache entry.
+func modelsListDiscoveryCacheKey(groupID *int64, platform string) string {
+	return modelsListCacheKey(groupID, platform) + modelsListDiscoveryCacheSuffix
+}
+
 func compositeModelOwnershipCacheKey(groupID int64, model string) string {
 	return fmt.Sprintf("%s%d|%s", compositeModelOwnershipCachePrefix, groupID, strings.TrimSpace(model))
 }
@@ -907,6 +915,8 @@ type GatewayService struct {
 	userGroupRateSF       singleflight.Group
 	modelsListCache       *gocache.Cache
 	modelsListCacheTTL    time.Duration
+	anthropicModelsCache  *gocache.Cache
+	anthropicModelsSF     singleflight.Group
 
 	modelAvailabilityDiagCache modelAvailabilityDiagnosisCache
 
@@ -983,6 +993,7 @@ func NewGatewayService(
 		settingService:        settingService,
 		modelsListCache:       gocache.New(modelsListTTL, time.Minute),
 		modelsListCacheTTL:    modelsListTTL,
+		anthropicModelsCache:  gocache.New(passthroughModelCacheTTL, time.Minute),
 		responseHeaderFilter:  compileResponseHeaderFilter(cfg),
 		tlsFPProfileService:   tlsFPProfileService,
 		channelService:        channelService,
@@ -1541,11 +1552,18 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
 	// Composite routing only recognizes local claims and must not import arbitrary upstream IDs.
-	return s.DiscoverAvailableModels(ctx, groupID, platform, nil)
+	return s.availableModels(ctx, groupID, platform, nil, false)
 }
 
 func (s *GatewayService) DiscoverAvailableModels(ctx context.Context, groupID *int64, platform string, openAI *OpenAIGatewayService) []string {
+	return s.availableModels(ctx, groupID, platform, openAI, true)
+}
+
+func (s *GatewayService) availableModels(ctx context.Context, groupID *int64, platform string, openAI *OpenAIGatewayService, discoverUpstream bool) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
+	if discoverUpstream {
+		cacheKey = modelsListDiscoveryCacheKey(groupID, platform)
+	}
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
@@ -1577,11 +1595,17 @@ func (s *GatewayService) DiscoverAvailableModels(ctx context.Context, groupID *i
 
 	localAccounts := accounts
 	var discovered []string
-	if platform == PlatformOpenAI && groupID != nil && openAI != nil {
-		localAccounts, discovered = openAI.discoverPassthroughModels(ctx, accounts)
-		if ctx.Err() != nil {
-			return nil
+	discoveryComplete := true
+	if discoverUpstream && groupID != nil {
+		switch {
+		case platform == PlatformOpenAI && openAI != nil:
+			localAccounts, discovered, discoveryComplete = openAI.discoverPassthroughModels(ctx, accounts)
+		case platform == PlatformAnthropic:
+			localAccounts, discovered, discoveryComplete = s.discoverAnthropicPassthroughModels(ctx, accounts)
 		}
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 
 	// Collect unique models from all accounts
@@ -1618,11 +1642,17 @@ func (s *GatewayService) DiscoverAvailableModels(ctx context.Context, groupID *i
 	}
 
 	var models []string
-	if len(modelSet) > 0 || (discovered != nil && !hasUnmappedOpenAIAccount(localAccounts)) {
+	if len(modelSet) > 0 || (discovered != nil && (platform == PlatformAnthropic || !hasUnmappedOpenAIAccount(localAccounts))) {
 		models = slices.Sorted(maps.Keys(modelSet))
+		if platform == PlatformAnthropic && models == nil {
+			models = []string{}
+		}
 		if platform == PlatformOpenAI {
 			models = supplementUnmappedOpenAIModels(localAccounts, models)
 			models = filterRetiredOpenAIModelIDs(accounts, models)
+		}
+		if platform == PlatformAnthropic && discovered != nil {
+			models = supplementUnmappedAnthropicModels(localAccounts, models)
 		}
 	} else if platform == PlatformOpenAI {
 		filtered := filterRetiredOpenAIModelIDs(accounts, openai.DefaultModelIDs())
@@ -1632,7 +1662,12 @@ func (s *GatewayService) DiscoverAvailableModels(ctx context.Context, groupID *i
 	}
 
 	if s.modelsListCache != nil {
-		s.modelsListCache.Set(cacheKey, slices.Clone(models), s.modelsListCacheTTL)
+		// A partial discovery must not pin a degraded catalog for the whole TTL.
+		ttl := s.modelsListCacheTTL
+		if !discoveryComplete {
+			ttl = min(ttl, modelsListIncompleteCacheTTL)
+		}
+		s.modelsListCache.Set(cacheKey, slices.Clone(models), ttl)
 		modelsListCacheStoreTotal.Add(1)
 	}
 	return models
@@ -1797,6 +1832,7 @@ func (s *GatewayService) InvalidateAvailableModelsCache(groupID *int64, platform
 	// 完整匹配时精准失效；否则按维度批量失效。
 	if groupID != nil && normalizedPlatform != "" {
 		s.modelsListCache.Delete(modelsListCacheKey(groupID, normalizedPlatform))
+		s.modelsListCache.Delete(modelsListDiscoveryCacheKey(groupID, normalizedPlatform))
 		return
 	}
 
@@ -1813,7 +1849,7 @@ func (s *GatewayService) InvalidateAvailableModelsCache(groupID *int64, platform
 		if groupID != nil && groupPart != targetGroup {
 			continue
 		}
-		if normalizedPlatform != "" && parts[1] != normalizedPlatform {
+		if normalizedPlatform != "" && strings.TrimSuffix(parts[1], modelsListDiscoveryCacheSuffix) != normalizedPlatform {
 			continue
 		}
 		s.modelsListCache.Delete(key)

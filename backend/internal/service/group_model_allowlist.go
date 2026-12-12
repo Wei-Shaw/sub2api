@@ -46,6 +46,24 @@ func supplementUnmappedOpenAIModels(accounts []Account, models []string) []strin
 	return dedupeAndSortModelIDs(slices.Concat(models, openai.DefaultModelIDs()))
 }
 
+func hasUnmappedAnthropicAccount(accounts []Account) bool {
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform == PlatformAnthropic && len(account.GetModelMapping()) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// An unmapped Anthropic account serves the built-in catalog alongside discovered upstream models.
+func supplementUnmappedAnthropicModels(accounts []Account, models []string) []string {
+	if !hasUnmappedAnthropicAccount(accounts) {
+		return models
+	}
+	return dedupeAndSortModelIDs(slices.Concat(models, claude.DefaultModelIDs()))
+}
+
 // normalizeGroupModelAllowlist 归一化管理端提交的分组模型白名单：
 // 条目 TrimSpace、按小写去重保序；`*` 可出现在任意位置；
 // enabled=true 且列表为空视为配置错误，返回 400 而不是运行时静默放行/拒绝。
