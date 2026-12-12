@@ -23,6 +23,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGPT63PublicPersistentReasoning(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	body := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"clock"}],"reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`)
+	const capped = `{"model":"gpt-6.3-astra","tools":[{"type":"clock"}],"reasoning":{"summary":"auto","effort":"high"}}`
+	unbounded, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "", nil, ReasoningEffortOverLimitDeny)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, body, unbounded)
+
+	denied, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "max", nil, ReasoningEffortOverLimitDeny)
+	require.True(t, IsReasoningEffortPolicyDenied(err))
+	require.False(t, changed)
+	require.Equal(t, body, denied)
+
+	result, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "high", nil, ReasoningEffortOverLimitDowngrade)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.JSONEq(t, capped, string(result))
+	again, changed, err := ApplyOpenAIReasoningEffortPolicy(result, "high", nil, ReasoningEffortOverLimitDowngrade)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, result, again)
+
+	frame := []byte(`{"type":"response.create","reasoning":{"experimental":{"persistent":{"deadline":"24h"},"other":true}}}`)
+	hooks := &OpenAIWSIngressHooks{MaxReasoningEffort: "high", MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDowngrade}
+	got, err := enforceOpenAIWSGPT63PersistentCeiling(frame, model, hooks)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"high","experimental":{"other":true}}}`, string(got))
+	unchanged, err := enforceOpenAIWSGPT63PersistentCeiling(frame, "gpt-6.2-astra", hooks)
+	require.NoError(t, err)
+	require.Equal(t, frame, unchanged)
+}
+
 func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
 	const base = "gpt-6.3-astra"
 	require.Contains(t, openai.DefaultModelIDs(), base)
