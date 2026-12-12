@@ -2768,6 +2768,26 @@ func writeOpenAIFastPolicyBlockedResponse(c *gin.Context, err *OpenAIFastBlocked
 	})
 }
 
+// writeOpenAIReasoningEffortPolicyDeniedResponse writes a 403 JSON response
+// (or compact SSE failure event when compact keepalive already committed HTTP
+// 200 headers) for a request denied by the group reasoning effort policy.
+func writeOpenAIReasoningEffortPolicyDeniedResponse(c *gin.Context, err error) {
+	if c == nil || err == nil {
+		return
+	}
+	MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	if StopOpenAICompactSSEKeepaliveCommitted(c) {
+		writeOpenAICompactSSEFailureMessage(c, http.StatusForbidden, "permission_error", err.Error())
+		return
+	}
+	c.JSON(http.StatusForbidden, gin.H{
+		"error": gin.H{
+			"type":    "permission_error",
+			"message": err.Error(),
+		},
+	})
+}
+
 // applyOpenAIFastPolicyToWSResponseCreate evaluates the OpenAI fast policy
 // against a single client→upstream WebSocket frame whose top-level
 // "type"=="response.create". It mirrors the HTTP-side

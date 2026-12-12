@@ -20,7 +20,7 @@ func NormalizeOpenAICompatRequestedModel(model string) string {
 	if base := openai.GPT63ModelID(model); base != "" {
 		canonical := openai.CanonicalizeOpenAIModelAliasSpelling(model)
 		if suffix, ok := strings.CutPrefix(canonical, base+"-"); ok && !isOpenAIGPT6EffortSuffix(suffix) && suffix != "openai-compact" {
-			return strings.TrimSpace(model)
+			return canonical
 		}
 		return base
 	}
