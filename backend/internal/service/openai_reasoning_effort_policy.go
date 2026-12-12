@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -549,7 +550,14 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 			}
 			return body, false, &ReasoningEffortMappingDeniedError{Requested: requested}
 		}
-		if currentRank, recognized := reasoningEffortRank(effective); recognized {
+		if isGPT63PersistentEffort(requestModel, effective) {
+			if hasMax {
+				if deny {
+					return body, false, &ReasoningEffortOverLimitError{Requested: "disabled", Max: canonicalMax}
+				}
+				effective = canonicalMax
+			}
+		} else if currentRank, recognized := reasoningEffortRank(effective); recognized {
 			effective = NormalizeMaxReasoningEffort(effective)
 			if hasMax && currentRank > maxRank {
 				if deny {
@@ -589,4 +597,10 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 // ApplyOpenAIReasoningEffortPolicy is retained for OpenAI forwarding callers.
 func ApplyOpenAIReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
 	return ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+}
+
+// isGPT63PersistentEffort reports Codex CLI's wire value ("disabled") for
+// GPT-6.3 Persistent mode, which runs beyond fixed reasoning ceilings.
+func isGPT63PersistentEffort(model, effort string) bool {
+	return openai.GPT63ModelID(model) != "" && strings.EqualFold(strings.TrimSpace(effort), "disabled")
 }
