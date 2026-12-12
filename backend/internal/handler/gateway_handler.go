@@ -321,6 +321,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		platform = apiKey.Group.Platform
 	}
 	sessionKey := sessionHash
+	pricingForwardModel := reqModel
+	if channelMapping.Mapped && platform != service.PlatformGemini {
+		pricingForwardModel = channelMapping.MappedModel
+	}
+	c.Request = c.Request.WithContext(service.WithGatewayUpstreamPricingRoute(
+		c.Request.Context(), clientRequestedModel(c, reqModel), pricingForwardModel, channelMapping, platform == service.PlatformGemini,
+	))
 	if platform == service.PlatformGemini && sessionHash != "" {
 		sessionKey = "gemini:" + sessionHash
 	}
@@ -356,7 +363,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), apiKey.GroupID))
 
 		for {
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
+			selectionCtx := c.Request.Context()
+			if fs.ForceCacheBilling {
+				selectionCtx = service.WithForceCacheBilling(selectionCtx)
+			}
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectionCtx, apiKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
@@ -726,6 +737,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if maskedCtx, ok := compositePoolSelectionRetryContext(selectCtx, poolDenials); ok {
 					selectCtx = maskedCtx
 				}
+			}
+			if fs.ForceCacheBilling {
+				selectCtx = service.WithForceCacheBilling(selectCtx)
 			}
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, schedReqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
@@ -1255,12 +1269,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						// 兜底重试按"直接请求兜底分组"处理：清除强制平台与原分组的 composite 路由/池上下文，允许按兜底分组调度
 						ctx := service.WithoutCompositeRouteContext(context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, ""))
-						c.Request = c.Request.WithContext(ctx)
+						ctx = service.WithGatewayTokenRequestBillingGroup(ctx, fallbackGroup)
 						currentAPIKey = fallbackAPIKey
 						currentSubscription = nil
 						isPoolRequest = false
 						poolDenials = newCompositePoolPlatformDenials()
-						channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), currentAPIKey.GroupID, reqModel)
+						channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, currentAPIKey.GroupID, reqModel)
+						ctx = service.WithGatewayUpstreamPricingRoute(ctx, clientRequestedModel(c, reqModel), openAIChannelForwardModel(channelMapping, reqModel), channelMapping, false)
+						c.Request = c.Request.WithContext(ctx)
 						fallbackUsed = true
 						retryWithFallback = true
 						// 原分组账号已确定性失败（prompt too long），先释放其会话注册再走兜底分组

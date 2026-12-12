@@ -140,6 +140,7 @@ type AccountDuplicateRepository interface {
 // Omitted fields retain the values in the locked row.
 type AccountBillingSettingsUpdate struct {
 	ProbeEnabled, RateSyncEnabled, GroupSyncEnabled *bool
+	ModelPricingSyncEnabled                         *bool
 	RateMultiplier                                  *float64
 	SetName, SetNotes                               bool
 }
