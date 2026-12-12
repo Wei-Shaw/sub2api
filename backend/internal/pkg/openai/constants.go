@@ -184,7 +184,8 @@ func CanonicalizeOpenAIModelAliasSpelling(model string) string {
 }
 
 // CodexBaseInstructionsForModel returns the bundled official Codex base prompt
-// matching the model family (synced from openai/codex rust-v0.172.0):
+// matching the model family (synced from openai/codex):
+//   - gpt-6.3-astra -> GPT-6.3 instructions_template (rust-v0.177.3)
 //   - gpt-6.2-sol / gpt-6.2-astra -> GPT-6.2 instructions_template
 //   - gpt-6.1-sol / gpt-6.1-terra -> GPT-6.1 instructions_template
 //   - gpt-6-sol / gpt-6-luna -> GPT-6 Sol / Luna prompt

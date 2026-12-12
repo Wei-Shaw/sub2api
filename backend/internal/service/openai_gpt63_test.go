@@ -169,4 +169,34 @@ func TestGPT63PricingAndDescriptor(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.InDelta(t, standard.TotalCost*6, ultrafast.TotalCost, 1e-12)
+
+	// Catalog fallback through PricingService and ModelPricingResolver.
+	catalogSvc := NewBillingService(nil, newStubPricingServiceFromJSON(t, `{"other":{"input_cost_per_token":1}}`))
+	catalogCost, err := catalogSvc.CalculateCostUnified(CostInput{
+		Model:                     model,
+		Tokens:                    tokens,
+		RateMultiplier:            1,
+		Resolver:                  NewModelPricingResolver(nil, catalogSvc),
+		LongContextBillingEnabled: &enabled,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, standard.TotalCost, catalogCost.TotalCost, 1e-12)
+
+	// Subscription long-context exemption and effort suffix derivation.
+	oauthAccount := &Account{ID: 10, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	require.True(t, openAISubscriptionLongContextExempt(oauthAccount, &OpenAIForwardResult{UpstreamModel: model}))
+	require.Equal(t, "ultra", deriveOpenAIReasoningEffortFromModel("gpt-6.3-astra-ultra"))
+	require.Equal(t, "persistent", deriveOpenAIReasoningEffortFromModel("gpt-6.3-astra-persistent"))
+
+	// Tool capabilities: official API key disables responses_lite and advertises 6x Ultrafast;
+	// OAuth defaults to code_mode_only + responses_lite.
+	apiKeyAccount := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	apiCaps := accountCodexToolCapabilities(apiKeyAccount, model)
+	require.Equal(t, "false", string(apiCaps["use_responses_lite"]))
+	require.Contains(t, string(apiCaps["service_tiers"]), `"id":"ultrafast"`)
+	require.Contains(t, string(apiCaps["service_tiers"]), "6x Standard")
+
+	oauthCaps := accountCodexToolCapabilities(oauthAccount, model)
+	require.Equal(t, "true", string(oauthCaps["use_responses_lite"]))
+	require.Equal(t, `"code_mode_only"`, string(oauthCaps["tool_mode"]))
 }
