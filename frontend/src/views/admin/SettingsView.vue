@@ -614,6 +614,28 @@
                     />
                   </div>
 
+                  <div class="flex items-center justify-between gap-4">
+                    <div>
+                      <label
+                        for="thinking-session-rectifier"
+                        class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                      >
+                        {{ t("admin.settings.rectifier.thinkingSession") }}
+                      </label>
+                      <p
+                        id="thinking-session-rectifier-hint"
+                        class="text-xs text-gray-500 dark:text-gray-400"
+                      >
+                        {{ t("admin.settings.rectifier.thinkingSessionHint") }}
+                      </p>
+                    </div>
+                    <Toggle
+                      id="thinking-session-rectifier"
+                      v-model="rectifierForm.thinking_session_enabled"
+                      aria-describedby="thinking-session-rectifier-hint"
+                    />
+                  </div>
+
                   <!-- Thinking Budget Rectifier -->
                   <div class="flex items-center justify-between">
                     <div>
@@ -9220,6 +9242,7 @@ const rectifierSaving = ref(false);
 const rectifierForm = reactive({
   enabled: true,
   thinking_signature_enabled: true,
+  thinking_session_enabled: false,
   thinking_budget_enabled: true,
   apikey_signature_enabled: false,
   apikey_signature_patterns: [] as string[],
@@ -12307,6 +12330,7 @@ async function saveRectifierSettings() {
     const updated = await adminAPI.settings.updateRectifierSettings({
       enabled: rectifierForm.enabled,
       thinking_signature_enabled: rectifierForm.thinking_signature_enabled,
+      thinking_session_enabled: rectifierForm.thinking_session_enabled,
       thinking_budget_enabled: rectifierForm.thinking_budget_enabled,
       apikey_signature_enabled: rectifierForm.apikey_signature_enabled,
       apikey_signature_patterns: rectifierForm.apikey_signature_patterns.filter(
