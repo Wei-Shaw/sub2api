@@ -82,8 +82,18 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToR
 
 	// An explicit thinking disable takes precedence over output_config.effort.
 	effort := anthropicReasoningEffort(req)
-	if (openai.GPT62ModelID(req.Model) != "" || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) && req.OutputConfig != nil && req.OutputConfig.Effort == "max" && effort != "none" {
-		effort = "max"
+	if req.OutputConfig != nil && effort != "none" {
+		outputEffort := strings.ToLower(strings.TrimSpace(req.OutputConfig.Effort))
+		switch outputEffort {
+		case "max":
+			if openai.GPT63ModelID(req.Model) != "" || openai.GPT62ModelID(req.Model) != "" || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model) {
+				effort = "max"
+			}
+		case "ultra", "persistent":
+			if openai.GPT63ModelID(req.Model) != "" {
+				effort = outputEffort
+			}
+		}
 	}
 	out.Reasoning = &ResponsesReasoning{
 		Effort: effort,
