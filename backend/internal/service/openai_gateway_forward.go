@@ -25,6 +25,27 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
 	}
+	if account.IsOpenAI() {
+		requested := gjson.GetBytes(body, "model").String()
+		compact := isOpenAIResponsesCompactPath(c) && !shouldForwardOpenAIResponsesViaRawChatCompletions(account)
+		model := resolveOpenAIAccountUpstreamModelForRequest(account, requested, compact)
+		if compact {
+			if fallback := s.resolveOpenAICompactFallbackModel(account, requested); fallback != "" {
+				model = fallback
+			}
+		}
+		normalized, err := normalizeGPT63ResponsesRequest(body, model)
+		if err != nil {
+			if StopOpenAICompactSSEKeepaliveCommitted(c) || (c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
+				MarkResponseCommitted(c)
+				writeOpenAICompactSSEFailureMessage(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			} else {
+				writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			}
+			return nil, err
+		}
+		body = normalized
+	}
 	filteredBody, filterErr := filterOpenAIResponsesNoneReasoningEffortForAccount(account, body)
 	if filterErr != nil {
 		return nil, filterErr
