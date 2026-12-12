@@ -3020,6 +3020,36 @@
           </div>
         </div>
         <p class="input-hint">{{ t('admin.accounts.autoResetCredit.thresholdHint') }}</p>
+        <div>
+          <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input
+              v-model="autoResetCreditExpirySelected"
+              type="checkbox"
+              class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+              :disabled="!autoResetCreditEnabled"
+              data-testid="auto-reset-credit-expiry-condition"
+            />
+            {{ t('admin.accounts.autoResetCredit.conditionExpiry') }}
+          </label>
+          <div v-if="autoResetCreditExpirySelected">
+            <label for="auto-reset-credit-expiry-minutes" class="input-label">
+              {{ t('admin.accounts.autoResetCredit.expiryMinutes') }}
+            </label>
+            <input
+              id="auto-reset-credit-expiry-minutes"
+              v-model.number="autoResetCreditExpiryMinutes"
+              type="number"
+              min="1"
+              max="1440"
+              step="1"
+              class="input"
+              :disabled="!autoResetCreditEnabled"
+              aria-describedby="auto-reset-credit-expiry-hint"
+              data-testid="auto-reset-credit-expiry-minutes"
+            />
+            <p id="auto-reset-credit-expiry-hint" class="input-hint">{{ t('admin.accounts.autoResetCredit.expiryHint') }}</p>
+          </div>
+        </div>
       </div>
 
       <!-- 配额控制 (Anthropic OAuth/SetupToken: 亲和 + 窗口费用 + 会话 + RPM 等) -->
@@ -4250,6 +4280,11 @@ const autoResetCredit5hSelected = ref(true)
 const autoResetCredit7dSelected = ref(true)
 const autoResetCredit5hThreshold = ref(100)
 const autoResetCredit7dThreshold = ref(100)
+const defaultAutoResetCreditExpiryMinutes = 10
+const autoResetCreditExpirySelected = ref(false)
+const autoResetCreditExpiryMinutes = ref<number | ''>(defaultAutoResetCreditExpiryMinutes)
+const isValidAutoResetExpiryMinutes = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1440
 const isValidAutoResetThreshold = (value: number) => Number.isFinite(value) && value >= 0.1 && value <= 100
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
@@ -4844,6 +4879,11 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoResetCreditEnabled.value = extra?.auto_reset_credit_enabled === true
 	autoResetCredit5hSelected.value = extra?.auto_reset_credit_5h_disabled !== true
 	autoResetCredit7dSelected.value = extra?.auto_reset_credit_7d_disabled !== true
+	const expiryMinutes = extra?.auto_reset_credit_expiry_minutes
+	autoResetCreditExpirySelected.value = isValidAutoResetExpiryMinutes(expiryMinutes)
+	autoResetCreditExpiryMinutes.value = isValidAutoResetExpiryMinutes(expiryMinutes)
+		? expiryMinutes
+		: defaultAutoResetCreditExpiryMinutes
 	autoResetCredit5hThreshold.value =
 		typeof extra?.auto_reset_credit_5h_threshold === 'number' ? extra.auto_reset_credit_5h_threshold * 100 : 100
 	autoResetCredit7dThreshold.value =
@@ -5887,7 +5927,7 @@ const handleSubmit = async () => {
     !isSparkShadow.value &&
     autoResetCreditEnabled.value
   ) {
-    if (!autoResetCredit5hSelected.value && !autoResetCredit7dSelected.value) {
+    if (!autoResetCredit5hSelected.value && !autoResetCredit7dSelected.value && !autoResetCreditExpirySelected.value) {
       appStore.showError(t('admin.accounts.autoResetCredit.conditionRequired'))
       return
     }
@@ -5896,6 +5936,10 @@ const handleSubmit = async () => {
       (autoResetCredit7dSelected.value && !isValidAutoResetThreshold(autoResetCredit7dThreshold.value))
     ) {
       appStore.showError(t('admin.accounts.autoResetCredit.thresholdInvalid'))
+      return
+    }
+    if (autoResetCreditExpirySelected.value && !isValidAutoResetExpiryMinutes(autoResetCreditExpiryMinutes.value)) {
+      appStore.showError(t('admin.accounts.autoResetCredit.expiryMinutesInvalid'))
       return
     }
   }
@@ -6572,6 +6616,14 @@ const handleSubmit = async () => {
 			}
 			assignAutoResetThreshold('auto_reset_credit_5h_threshold', autoResetCredit5hThreshold.value)
 			assignAutoResetThreshold('auto_reset_credit_7d_threshold', autoResetCredit7dThreshold.value)
+			const expiryMinutes = autoResetCreditEnabled.value
+				? autoResetCreditExpiryMinutes.value
+				: props.account.extra?.auto_reset_credit_expiry_minutes
+			if (autoResetCreditExpirySelected.value && isValidAutoResetExpiryMinutes(expiryMinutes)) {
+				newExtra.auto_reset_credit_expiry_minutes = expiryMinutes
+			} else {
+				delete newExtra.auto_reset_credit_expiry_minutes
+			}
 		}
 		// 运行态只允许后端服务更新，账号编辑不得回写旧状态。
 		delete newExtra.codex_auto_reset_credit_state
@@ -6721,6 +6773,7 @@ const handleSubmit = async () => {
       delete sanitizedExtra.auto_reset_credit_7d_disabled
       delete sanitizedExtra.auto_reset_credit_5h_threshold
       delete sanitizedExtra.auto_reset_credit_7d_threshold
+      delete sanitizedExtra.auto_reset_credit_expiry_minutes
       delete sanitizedExtra.codex_auto_reset_credit_state
     }
 

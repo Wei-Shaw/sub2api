@@ -1119,9 +1119,13 @@ export default {
 	  },
       autoResetCredit: {
 	    title: 'Automatically use reset credits',
-	    hint: 'Uses the earliest-expiring available credit only when actual usage reaches a threshold. Off by default; the account remains paused if no credit is available or reset fails.',
+	    hint: 'Uses the earliest-expiring eligible credit when any selected condition is met. Off by default; the account remains paused if no credit is available or reset fails.',
 	    condition5h: 'Trigger on 5h',
 	    condition7d: 'Trigger on 7d',
+	    conditionExpiry: 'Trigger before a credit expires',
+	    expiryMinutes: 'Minutes before expiry',
+	    expiryHint: 'Checks every minute for a credit expiring within this many minutes. Enter a whole number from 1 to 1440.',
+	    expiryMinutesInvalid: 'Minutes before expiry must be a whole number from 1 to 1440.',
 	    conditionRequired: 'Select at least one automatic reset condition.',
 	    threshold5h: '5h auto-reset threshold (%)',
 	    threshold7d: '7d auto-reset threshold (%)',
@@ -1868,6 +1872,7 @@ export default {
         resetAccountRecoveryFailed: 'The window was reset, but account state recovery failed. Recover the account state manually.',
         resetAccountRefreshFailed: 'The window, account state, and reset-credit cache were updated, but the latest account display could not be loaded.',
         refreshCachePersistFailed: 'Showing the live count, but its expiration details were unavailable, so the cached details were kept.',
+        autoTriggerExpiry: 'Before expiry',
         autoStatus: {
           checking: 'Checking',
           available: 'Credit available',
