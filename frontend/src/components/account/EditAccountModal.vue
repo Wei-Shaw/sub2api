@@ -2607,6 +2607,54 @@
         </div>
       </div>
 
+      <!-- OpenAI API Key 忽略上游 default 档位降级开关 -->
+      <div
+        v-if="account?.platform === 'openai' && account?.type === 'apikey'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <div>
+            <label
+              id="edit-openai-ignore-default-service-tier-downgrade-label"
+              class="input-label mb-0"
+            >
+              {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="openai-ignore-default-service-tier-downgrade-toggle"
+            role="switch"
+            aria-labelledby="edit-openai-ignore-default-service-tier-downgrade-label"
+            :disabled="!isCustomOpenAIBaseUrl(editBaseUrl)"
+            :aria-checked="ignoreDefaultTierDowngrade"
+            @click="openAIIgnoreDefaultServiceTierDowngradeEnabled = !openAIIgnoreDefaultServiceTierDowngradeEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              'disabled:cursor-not-allowed disabled:opacity-50',
+              ignoreDefaultTierDowngrade ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                ignoreDefaultTierDowngrade ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <p
+          v-if="isCustomOpenAIBaseUrl(editBaseUrl) && !openAIIgnoreDefaultServiceTierDowngradeEnabled"
+          class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+          data-testid="openai-ignore-default-service-tier-downgrade-custom-base-url-hint"
+        >
+          {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeCustomBaseUrlHint') }}
+        </p>
+      </div>
+
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
@@ -2925,6 +2973,16 @@
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="autoResetCredit5hSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!autoResetCreditEnabled"
+                data-testid="auto-reset-credit-5h-condition"
+              />
+              {{ t('admin.accounts.autoResetCredit.condition5h') }}
+            </label>
             <label class="input-label">{{ t('admin.accounts.autoResetCredit.threshold5h') }}</label>
             <input
               v-model.number="autoResetCredit5hThreshold"
@@ -2933,11 +2991,21 @@
               max="100"
               step="0.1"
               class="input"
-              :disabled="!autoResetCreditEnabled"
+              :disabled="!autoResetCreditEnabled || !autoResetCredit5hSelected"
               data-testid="auto-reset-credit-5h-threshold"
             />
           </div>
           <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="autoResetCredit7dSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!autoResetCreditEnabled"
+                data-testid="auto-reset-credit-7d-condition"
+              />
+              {{ t('admin.accounts.autoResetCredit.condition7d') }}
+            </label>
             <label class="input-label">{{ t('admin.accounts.autoResetCredit.threshold7d') }}</label>
             <input
               v-model.number="autoResetCredit7dThreshold"
@@ -2946,7 +3014,7 @@
               max="100"
               step="0.1"
               class="input"
-              :disabled="!autoResetCreditEnabled"
+              :disabled="!autoResetCreditEnabled || !autoResetCredit7dSelected"
               data-testid="auto-reset-credit-7d-threshold"
             />
           </div>
@@ -3554,6 +3622,10 @@ import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
 import { allSelectedGroupsEnableLongContextPricing } from '@/components/account/longContextBilling'
+import {
+  OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY,
+  isCustomOpenAIBaseUrl
+} from '@/components/account/openaiServiceTierBilling'
 import { VERTEX_LOCATION_OPTIONS } from '@/constants/account'
 import {
   OPENAI_WS_MODE_CTX_POOL,
@@ -4174,8 +4246,11 @@ const autoPause7dThreshold = ref<number | null>(null)
 const autoPause5hDisabled = ref(false)
 const autoPause7dDisabled = ref(false)
 const autoResetCreditEnabled = ref(false)
+const autoResetCredit5hSelected = ref(true)
+const autoResetCredit7dSelected = ref(true)
 const autoResetCredit5hThreshold = ref(100)
 const autoResetCredit7dThreshold = ref(100)
+const isValidAutoResetThreshold = (value: number) => Number.isFinite(value) && value >= 0.1 && value <= 100
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -4249,6 +4324,13 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
+watch(editBaseUrl, () => {
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
+}, { flush: 'sync' })
+const ignoreDefaultTierDowngrade = computed<boolean>(() =>
+  isCustomOpenAIBaseUrl(editBaseUrl.value) && openAIIgnoreDefaultServiceTierDowngradeEnabled.value
+)
 // OpenAI 订阅档位（Plus / Pro 20x / Pro 5x / Business Standard / Business Premium / Free）手动覆盖值,
 // 存于 credentials.plan_type;'' 表示清空/自动识别
 const editPlanType = ref<string>('')
@@ -4760,6 +4842,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoPause5hDisabled.value = extra?.auto_pause_5h_disabled === true
 	autoPause7dDisabled.value = extra?.auto_pause_7d_disabled === true
 	autoResetCreditEnabled.value = extra?.auto_reset_credit_enabled === true
+	autoResetCredit5hSelected.value = extra?.auto_reset_credit_5h_disabled !== true
+	autoResetCredit7dSelected.value = extra?.auto_reset_credit_7d_disabled !== true
 	autoResetCredit5hThreshold.value =
 		typeof extra?.auto_reset_credit_5h_threshold === 'number' ? extra.auto_reset_credit_5h_threshold * 100 : 100
 	autoResetCredit7dThreshold.value =
@@ -4775,6 +4859,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiPassthroughModelFilterEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   editPlanType.value = ''
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
@@ -5171,6 +5256,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     selectedErrorCodes.value = []
   }
   editApiKey.value = ''
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value =
+    newAccount.platform === 'openai' && newAccount.type === 'apikey' &&
+    isCustomOpenAIBaseUrl(editBaseUrl.value) && extra?.[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] === true
   savedBillingBaseUrl.value = billingBaseUrl.value
 }
 
@@ -5793,13 +5881,24 @@ const handleSubmit = async () => {
     appStore.showError(t('admin.accounts.pleaseSelectStatus'))
     return
   }
-	if (autoResetCreditEnabled.value) {
-		const thresholds = [autoResetCredit5hThreshold.value, autoResetCredit7dThreshold.value]
-		if (thresholds.some((value) => !Number.isFinite(value) || value < 0.1 || value > 100)) {
-			appStore.showError(t('admin.accounts.autoResetCredit.thresholdInvalid'))
-			return
-		}
-	}
+  if (
+    props.account.platform === 'openai' &&
+    props.account.type === 'oauth' &&
+    !isSparkShadow.value &&
+    autoResetCreditEnabled.value
+  ) {
+    if (!autoResetCredit5hSelected.value && !autoResetCredit7dSelected.value) {
+      appStore.showError(t('admin.accounts.autoResetCredit.conditionRequired'))
+      return
+    }
+    if (
+      (autoResetCredit5hSelected.value && !isValidAutoResetThreshold(autoResetCredit5hThreshold.value)) ||
+      (autoResetCredit7dSelected.value && !isValidAutoResetThreshold(autoResetCredit7dThreshold.value))
+    ) {
+      appStore.showError(t('admin.accounts.autoResetCredit.thresholdInvalid'))
+      return
+    }
+  }
 
   const ollamaMonthlyCreditUsd = isOllamaCreditsAccount.value
     ? parseOllamaMonthlyCreditUsd(editOllamaMonthlyCreditUsd.value)
@@ -6406,6 +6505,11 @@ const handleSubmit = async () => {
       } else {
         newExtra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
       }
+      if (props.account.type === 'apikey' && ignoreDefaultTierDowngrade.value) {
+        newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
+      } else {
+        delete newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
+      }
       if (openAICompactMode.value === 'auto') {
         delete newExtra.openai_compact_mode
       } else {
@@ -6451,8 +6555,23 @@ const handleSubmit = async () => {
 		}
 		if (props.account.type === 'oauth' && !isSparkShadow.value) {
 			newExtra.auto_reset_credit_enabled = autoResetCreditEnabled.value
-			newExtra.auto_reset_credit_5h_threshold = autoResetCredit5hThreshold.value / 100
-			newExtra.auto_reset_credit_7d_threshold = autoResetCredit7dThreshold.value / 100
+			newExtra.auto_reset_credit_5h_disabled = !autoResetCredit5hSelected.value
+			newExtra.auto_reset_credit_7d_disabled = !autoResetCredit7dSelected.value
+			const assignAutoResetThreshold = (
+				key: 'auto_reset_credit_5h_threshold' | 'auto_reset_credit_7d_threshold',
+				draft: number
+			) => {
+				const saved = props.account?.extra?.[key]
+				if (isValidAutoResetThreshold(draft)) {
+					newExtra[key] = draft / 100
+				} else if (typeof saved === 'number' && isValidAutoResetThreshold(saved * 100)) {
+					newExtra[key] = saved
+				} else {
+					delete newExtra[key]
+				}
+			}
+			assignAutoResetThreshold('auto_reset_credit_5h_threshold', autoResetCredit5hThreshold.value)
+			assignAutoResetThreshold('auto_reset_credit_7d_threshold', autoResetCredit7dThreshold.value)
 		}
 		// 运行态只允许后端服务更新，账号编辑不得回写旧状态。
 		delete newExtra.codex_auto_reset_credit_state
@@ -6589,6 +6708,20 @@ const handleSubmit = async () => {
         delete newExtra.upstream_request_id_header
       }
       updatePayload.extra = newExtra
+    }
+
+    if (
+      updatePayload.extra &&
+      typeof updatePayload.extra === 'object' &&
+      !(props.account.platform === 'openai' && props.account.type === 'oauth' && !isSparkShadow.value)
+    ) {
+      const sanitizedExtra = updatePayload.extra as Record<string, unknown>
+      delete sanitizedExtra.auto_reset_credit_enabled
+      delete sanitizedExtra.auto_reset_credit_5h_disabled
+      delete sanitizedExtra.auto_reset_credit_7d_disabled
+      delete sanitizedExtra.auto_reset_credit_5h_threshold
+      delete sanitizedExtra.auto_reset_credit_7d_threshold
+      delete sanitizedExtra.codex_auto_reset_credit_state
     }
 
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
