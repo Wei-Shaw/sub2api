@@ -203,6 +203,7 @@ Sub2API 是一个 AI API 网关平台，用于分发和管理 AI 产品订阅的
 |------|------|------|
 | ~~[Sub2ApiPay](https://github.com/touwaeriol/sub2apipay)~~ | ~~自助支付系统~~ | **已内置** — 支付功能已集成到 Sub2API 中，无需独立部署。详见 [支付配置指南](docs/PAYMENT_CN.md) |
 | [sub2api-mobile](https://github.com/ckken/sub2api-mobile) | 移动端管理控制台 | 跨平台应用（iOS/Android/Web），支持用户管理、账号管理、监控看板、多后端切换；基于 Expo + React Native 构建 |
+| [RatioWatch](https://github.com/origincoder-org/ratiowatch) | 分组倍率波动监控工具 | 开源（MIT）免 API Key 监控工具，探测 Sub2API 与 New API 公开倍率接口，支持每日快照对比、30 天趋势曲线、多渠道告警（企微/钉钉/Telegram/飞书/邮件）与 Docker 单容器自托管 |
 
 ## 技术栈
 
