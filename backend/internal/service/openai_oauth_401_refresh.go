@@ -231,50 +231,67 @@ func (p *OpenAITokenProvider) dropCachedToken(ctx context.Context, account *Acco
 	}
 }
 
-// refreshFailed classifies a failed attempt once, for every caller that shares it. A
-// terminal error is written to the account; a token an administrator refresh stored in the
-// meantime is returned for the resend instead.
-func (p *OpenAITokenProvider) refreshFailed(ctx context.Context, account *Account, proxyID *int64, rejected string, err error) (string, error) {
-	terminal := isNonRetryableRefreshError(err) && !isSharedProviderRefreshError(err)
-	fields := []any{"account_id", account.ID, "error", logredact.RedactText(err.Error())}
-	if terminal {
-		if token := p.storedReplacement(ctx, account.ID, proxyID, rejected); token != "" {
-			return token, nil
-		}
-		if p.runtimeBlocker != nil {
-			p.runtimeBlocker.BlockAccountScheduling(account, time.Time{}, "token_refresh_non_retryable")
-		}
+type openAI401ErrorRepository interface {
+	SetOpenAIOAuthRefreshErrorIfUnchanged(ctx context.Context, expected *Account, message string) (bool, error)
+}
+
+// refreshFailed classifies the shared attempt once. Only an upstream failure comes
+// with the credential snapshot taken under the refresh lock.
+func (p *OpenAITokenProvider) refreshFailed(ctx context.Context, accountID int64, result *OAuthRefreshResult, proxyID *int64, rejected string, err error) (string, error) {
+	var token string
+	var setErr error
+	if result != nil && result.Account != nil && isNonRetryableRefreshError(err) && !isSharedProviderRefreshError(err) {
 		message := nonRetryableRefreshErrorPrefix + logredact.RedactText(err.Error())
-		if setErr := p.accountRepo.SetError(context.WithoutCancel(ctx), account.ID, message); setErr != nil {
-			fields = append(fields, "set_error_failed", setErr)
-		} else {
-			p.dropCachedToken(ctx, account)
-			// A worker that stored a new token after the read above leaves a good credential
-			// behind the error just written.
-			if latest, getErr := p.accountRepo.GetByID(ctx, account.ID); getErr == nil && latest != nil && oauth401SameProxy(latest.ProxyID, proxyID) {
-				if token := strings.TrimSpace(latest.GetOpenAIAccessToken()); token != "" && token != rejected {
-					p.undoAccountError(ctx, account)
-					return token, nil
-				}
-			}
-		}
+		token, setErr = p.recordRejectedGrant(ctx, result.Account, proxyID, rejected, message)
 	}
-	slog.Warn("openai_oauth_401_refresh_failed", fields...)
+	if token == "" || setErr != nil {
+		fields := []any{"account_id", accountID, "error", logredact.RedactText(err.Error())}
+		if setErr != nil {
+			fields = append(fields, "set_error_failed", setErr)
+		}
+		slog.Warn("openai_oauth_401_refresh_failed", fields...)
+	}
+	if token != "" {
+		return token, nil
+	}
 	return "", err
 }
 
-// undoAccountError reverts the account error and scheduling block of a terminal failure.
-func (p *OpenAITokenProvider) undoAccountError(ctx context.Context, account *Account) {
-	ctx = context.WithoutCancel(ctx)
-	if err := p.accountRepo.ClearError(ctx, account.ID); err != nil {
-		slog.Warn("openai_oauth_401_clear_error_failed", "account_id", account.ID, "error", err)
+func (p *OpenAITokenProvider) recordRejectedGrant(ctx context.Context, attempted *Account, proxyID *int64, rejected, message string) (string, error) {
+	repo, ok := p.accountRepo.(openAI401ErrorRepository)
+	if !ok {
+		return "", errors.New("OpenAI OAuth conditional error repository is not configured")
 	}
-	if err := p.accountRepo.SetSchedulable(ctx, account.ID, true); err != nil {
-		slog.Warn("openai_oauth_401_set_schedulable_failed", "account_id", account.ID, "error", err)
+	if !attempted.IsActive() || attempted.ErrorMessage != "" {
+		return "", nil
 	}
-	if p.runtimeBlocker != nil {
-		p.runtimeBlocker.ClearAccountSchedulingBlock(account.ID)
+	p.dropCachedToken(ctx, attempted)
+	disabled, setErr := repo.SetOpenAIOAuthRefreshErrorIfUnchanged(ctx, attempted, message)
+	latest, readErr := p.accountRepo.GetByID(ctx, attempted.ID)
+	if disabled && setErr == nil && (readErr != nil || latest == nil || (latest.Status == StatusError && latest.ErrorMessage == message)) {
+		if p.runtimeBlocker != nil {
+			p.runtimeBlocker.BlockAccountScheduling(attempted, time.Time{}, "token_refresh_non_retryable")
+		}
 	}
+	if readErr != nil || latest == nil || latest.ID != attempted.ID {
+		return "", errors.Join(setErr, readErr)
+	}
+	token := strings.TrimSpace(latest.GetOpenAIAccessToken())
+	if token == "" || token == rejected {
+		return "", setErr
+	}
+	p.dropCachedToken(ctx, latest)
+	if !oauth401CanResend(attempted, latest, proxyID) || ((disabled || setErr != nil) && !latest.IsSchedulable()) {
+		return "", setErr
+	}
+	return token, setErr
+}
+
+func oauth401CanResend(previous, current *Account, proxyID *int64) bool {
+	return current != nil && current.ID == previous.ID && current.IsActive() &&
+		(!previous.Schedulable || current.Schedulable) && oauth401SameProxy(current.ProxyID, proxyID) &&
+		current.IsOpenAIOAuth() && !current.IsCredentialShadow() &&
+		!current.IsOpenAIPersonalAccessToken() && !current.IsOpenAIAgentIdentity()
 }
 
 // refreshRejectedAccessToken refreshes the rejected token and returns the token to resend
@@ -291,17 +308,18 @@ func (p *OpenAITokenProvider) refreshRejectedAccessToken(ctx context.Context, ac
 	}
 	result, err := p.refreshAPI.RefreshIfNeeded(ctx, account, executor, 0)
 	if err != nil {
-		return p.refreshFailed(ctx, account, proxyID, rejected, err)
+		return p.refreshFailed(ctx, account.ID, result, proxyID, rejected, err)
 	}
 	if result != nil && result.Account != nil {
-		if !oauth401SameProxy(result.Account.ProxyID, proxyID) {
-			return "", errOpenAIAccessTokenNotReplaced
-		}
 		if token := strings.TrimSpace(result.Account.GetOpenAIAccessToken()); token != "" && token != rejected {
+			if !result.Refreshed {
+				p.dropCachedToken(ctx, account)
+			}
+			if !oauth401CanResend(account, result.Account, proxyID) {
+				return "", errOpenAIAccessTokenNotReplaced
+			}
 			if result.Refreshed {
 				p.mintedAccessTokens.Store(account.ID, token)
-			} else {
-				p.dropCachedToken(ctx, account)
 			}
 			return token, nil
 		}

@@ -184,6 +184,33 @@ func TestAccountRepository_SetGrokOAuthErrorIfCredentialsUnchanged_AppliedWrites
 	require.Contains(t, normalized, "SELECT $8, updated.id, NULL, NULL FROM updated")
 }
 
+func TestAccountRepository_SetOpenAIOAuthRefreshErrorIfUnchanged(t *testing.T) {
+	exec := &recordingSQLExecutor{result: rowsAffectedResult(0)}
+	repo := newAccountRepositoryWithSQL(nil, exec, nil)
+	expected := &service.Account{
+		ID: 42, Status: service.StatusActive, Schedulable: true,
+		Credentials: map[string]any{"_token_version": int64(9)},
+	}
+
+	applied, err := repo.SetOpenAIOAuthRefreshErrorIfUnchanged(context.Background(), expected, "invalid_grant")
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.Len(t, exec.execQueries, 1)
+	query := normalizeSQLWhitespace(exec.execQueries[0])
+	require.Contains(t, query, "UPDATE accounts AS a SET status = $1, error_message = $2, schedulable = FALSE")
+	require.Contains(t, query, "WHERE a.id = $3 AND a.deleted_at IS NULL")
+	require.Contains(t, query, "a.platform = $4 AND a.type = $5 AND a.parent_account_id IS NULL")
+	require.Contains(t, query, "a.credentials = $6::jsonb AND a.proxy_id IS NOT DISTINCT FROM $7")
+	require.Contains(t, query, "a.status = $8 AND COALESCE(a.error_message, '') = ''")
+	require.Contains(t, query, "a.schedulable = $9")
+	require.Contains(t, query, "RETURNING a.id ) INSERT INTO scheduler_outbox")
+	require.Contains(t, query, "SELECT $10, updated.id, NULL, NULL FROM updated")
+	require.Equal(t, []any{
+		service.StatusError, "invalid_grant", expected.ID, service.PlatformOpenAI, service.AccountTypeOAuth,
+		`{"_token_version":9}`, expected.ProxyID, service.StatusActive, true, service.SchedulerOutboxEventAccountChanged,
+	}, exec.execArgs[0])
+}
+
 func TestAccountRepository_SetGrokOAuthRefreshErrorIfCredentialsUnchanged_UsesAttemptCredentialsAndProxy(t *testing.T) {
 	exec := &recordingSQLExecutor{result: rowsAffectedResult(0)}
 	repo := newAccountRepositoryWithSQL(nil, exec, nil)

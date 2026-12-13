@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,15 +74,14 @@ type oauth401Repo struct {
 	// beforeGetByID, when set, runs once before the next read.
 	beforeGetByID func()
 	// onGetByID, when set, runs before every read.
-	onGetByID func()
+	onGetByID      func()
+	beforeSetError func()
 	// onSetError, when set, runs on every error write.
 	onSetError func()
 	// setErr, when set, fails every error write.
 	setErr error
 	// cooldowns records the account IDs that were cooled down.
 	cooldowns []int64
-	// stateWrites records the status and schedulable writes that undo an account error.
-	stateWrites []string
 	// extraAccounts, when set, answers reads for these IDs before the primary account.
 	extraAccounts map[int64]*Account
 }
@@ -129,30 +129,32 @@ func (r *oauth401Repo) UpdateOpenAIOAuthCredentialsIfUnchanged(
 	return r.refreshAPIAccountRepo.UpdateOpenAIOAuthCredentialsIfUnchanged(ctx, id, expectedCredentials, expectedProxyID, credentials)
 }
 
-func (r *oauth401Repo) SetError(_ context.Context, id int64, message string) error {
-	r.mu.Lock()
-	r.setErrors = append(r.setErrors, message)
-	r.setErrIDs = append(r.setErrIDs, id)
-	hook := r.onSetError
-	r.mu.Unlock()
-	if hook != nil {
-		hook()
+func (r *oauth401Repo) SetOpenAIOAuthRefreshErrorIfUnchanged(_ context.Context, expected *Account, message string) (bool, error) {
+	if r.beforeSetError != nil {
+		r.beforeSetError()
 	}
-	return r.setErr
-}
-
-func (r *oauth401Repo) ClearError(_ context.Context, id int64) error {
+	var hook func()
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.stateWrites = append(r.stateWrites, fmt.Sprintf("clear_error:%d", id))
-	return nil
-}
-
-func (r *oauth401Repo) SetSchedulable(_ context.Context, id int64, schedulable bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.stateWrites = append(r.stateWrites, fmt.Sprintf("schedulable:%d:%t", id, schedulable))
-	return nil
+	defer func() {
+		r.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}()
+	a := r.account
+	if r.setErr == nil && (a.ID != expected.ID || !a.IsOpenAIOAuth() || a.IsShadow() || !a.IsActive() || a.ErrorMessage != "" ||
+		a.Schedulable != expected.Schedulable || !reflect.DeepEqual(a.Credentials, expected.Credentials) ||
+		!oauth401SameProxy(a.ProxyID, expected.ProxyID)) {
+		return false, nil
+	}
+	hook = r.onSetError
+	r.setErrors = append(r.setErrors, message)
+	r.setErrIDs = append(r.setErrIDs, a.ID)
+	if r.setErr != nil {
+		return false, r.setErr
+	}
+	a.Status, a.ErrorMessage, a.Schedulable = StatusError, message, false
+	return true, nil
 }
 
 func (r *oauth401Repo) SetTempUnschedulable(_ context.Context, id int64, until time.Time, _ string) error {
@@ -398,17 +400,36 @@ func (b *oauth401RecordingBlocker) ClearAccountSchedulingBlock(accountID int64) 
 	b.log.add(fmt.Sprintf("unblock:%d", accountID))
 }
 
+type oauth401RefillCache struct {
+	*openAITokenCacheStub
+	beforeSet func()
+}
+
+func (c *oauth401RefillCache) SetAccessToken(ctx context.Context, key, token string, ttl time.Duration) error {
+	if hook := c.beforeSet; hook != nil {
+		c.beforeSet = nil
+		hook()
+	}
+	return c.openAITokenCacheStub.SetAccessToken(ctx, key, token, ttl)
+}
+
 // oauth401RecordingCache records cache deletions, and acquires the refresh lock normally.
 type oauth401RecordingCache struct {
 	refreshAPICacheStub
 	mu  sync.Mutex
 	log *oauth401EventLog
+
+	onDelete func()
 	// deleteErr, when set, fails every deletion.
 	deleteErr error
 }
 
 func (c *oauth401RecordingCache) DeleteAccessToken(ctx context.Context, key string) error {
 	c.log.add("delete:" + key)
+	if hook := c.onDelete; hook != nil {
+		c.onDelete = nil
+		hook()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.refreshAPICacheStub.DeleteAccessToken(ctx, key); err != nil {
