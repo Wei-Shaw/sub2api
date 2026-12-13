@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -139,13 +140,50 @@ func TestGrokUnclassifiedForbiddenResponsesKeepsAccountAndStopsRotation(t *testi
 				require.Contains(t, string(upstream.bodies[0]), "original user input")
 				require.JSONEq(t, `{"model":"grok-4.6","input":"hi","stream":true}`, string(upstream.bodies[1]))
 				require.Equal(t, upstream.requests[0].Header.Get("Authorization"), upstream.requests[1].Header.Get("Authorization"))
-				require.Equal(t, http.StatusForbidden, recorder.Code)
+				require.Equal(t, http.StatusBadRequest, recorder.Code)
 				require.JSONEq(t, `{"error":{"type":"invalid_request_error","code":"invalid_request","message":"Request rejected by upstream"}}`, recorder.Body.String())
 				if quotaHeaders {
 					require.Equal(t, 1, repo.updateCalls, "quota snapshot stays available for observation")
 				}
 			})
 		}
+	}
+}
+
+func TestGrokForbiddenDiagnostics(t *testing.T) {
+	tests := []struct {
+		name, body, detail string
+		enabled            bool
+		limit              int
+	}{
+		{"flat policy", `{"code":"permission-denied","error":"Content violates usage guidelines. private text"}`, "permission-denied: Request blocked by upstream content policy", true, 2048},
+		{"nested policy", `{"error":{"code":"content_filter","message":"private text"}}`, "content_filter: Request blocked by upstream content policy", true, 0},
+		{"ordinary refusal", grokUnclassifiedForbiddenBodies[1].body, "permission-denied: Request rejected by upstream", true, 2048},
+		{"account", `{"code":"permission-denied","error":"Access to the chat endpoint is denied. private text"}`, "permission-denied: Account access denied", true, 2048},
+		{"spending", `{"code":"personal-team-blocked:spending-limit","error":"private text"}`, "personal-team-blocked:spending-limit: Spending limit reached", true, 2048},
+		{"empty", "", "Unrecognized refusal; body bytes read: 0", true, 2048},
+		{"unknown", strings.Repeat("界", 2049), "Unrecognized refusal; body bytes read: 6147", true, 2048},
+		{"small limit", `{"code":"private text","error":"private text"}`, "Unrecognized", true, 12},
+		{"disabled", grokUnclassifiedForbiddenBodies[1].body, "", false, 2048},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := []byte(`{"model":"grok","messages":[{"role":"user","content":"hi"}],"stream":false}`)
+			c, _ := newGrokForbiddenContext(grokChatRawEndpoint, body)
+			account := grokChatBridgeTestAccount(8102)
+			account.Credentials["expires_at"] = time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+			svc, _ := newGrokForbiddenTestService(account, grokForbiddenUpstream(tt.body, nil))
+			svc.cfg = &config.Config{}
+			svc.cfg.Gateway.LogUpstreamErrorBody = tt.enabled
+			svc.cfg.Gateway.LogUpstreamErrorBodyMaxBytes = tt.limit
+			_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+			require.Error(t, err)
+			events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+			require.Len(t, events, 1)
+			require.Equal(t, tt.detail, events[0].Detail)
+			require.Equal(t, tt.detail, c.GetString(OpsUpstreamErrorDetailKey))
+			require.Equal(t, http.StatusForbidden, events[0].UpstreamStatusCode)
+		})
 	}
 }
 
@@ -166,7 +204,7 @@ func TestGrokForbiddenAccountTestDenialRemovesAccountFromScheduling(t *testing.T
 	c, recorder := newGrokForbiddenContext("/v1/responses", body)
 	_, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", false, time.Now())
 	requireNotGrokFailover(t, err)
-	require.Equal(t, http.StatusForbidden, recorder.Code)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
 	waitForGrokForbiddenCheck(t, svc, account.ID)
 	require.Len(t, upstream.requests, 2)
 	require.Equal(t, 1, repo.tempUnschedCalls)
@@ -197,7 +235,8 @@ func TestGrokUnclassifiedForbiddenChatCompletionsKeepsAccountAndStopsRotation(t 
 				requireNotGrokFailover(t, err)
 				requireGrokAccountUntouched(t, svc, repo, account)
 				require.Len(t, upstream.requests, 1)
-				require.GreaterOrEqual(t, recorder.Code, http.StatusBadRequest, "client must see the failure")
+				require.Equal(t, http.StatusBadRequest, recorder.Code)
+				require.JSONEq(t, `{"error":{"type":"invalid_request_error","code":"invalid_request","message":"Request rejected by upstream"}}`, recorder.Body.String())
 			})
 		}
 	}

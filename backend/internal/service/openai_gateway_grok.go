@@ -159,57 +159,9 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		respBody := s.readUpstreamErrorBody(resp)
-		resp.Body = io.NopCloser(bytes.NewReader(respBody))
-		upstreamMsg := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody))
-		if upstreamMsg == "" {
-			upstreamMsg = fmt.Sprintf("xAI upstream returned status %d", resp.StatusCode)
-		}
-		kind := "http_error"
-		if s.shouldFailoverGrokUpstreamError(account, resp.StatusCode, respBody) {
-			kind = "failover"
-		}
-		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-			ProxyID:            opsUpstreamProxyID(account),
-			ProxyName:          opsUpstreamProxyName(account),
-			Platform:           account.Platform,
-			AccountID:          account.ID,
-			AccountName:        account.Name,
-			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
-			Kind:               kind,
-			Message:            upstreamMsg,
-		})
-		errCtx := withGrokTeamRateLimitModel(ctx, upstreamModel)
-		s.handleGrokAccountUpstreamError(errCtx, account, resp.StatusCode, resp.Header, respBody)
-		// Quota/rate-limit responses stamp the team+model overlay. Capacity is
-		// request pressure and must not hide sibling accounts.
-		if shouldMarkGrokTeamModelRateLimit(resp.StatusCode, respBody) {
-			markGrokTeamModelRateLimit(account, upstreamModel, resolveGrokTeamRateLimitUntil(time.Now().Add(grokTeamRateLimitDefaultTTL), time.Now()))
-		}
-		if s.shouldFailoverGrokUpstreamError(account, resp.StatusCode, respBody) {
-			retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, respBody)
-			return nil, &UpstreamFailoverError{
-				StatusCode:               resp.StatusCode,
-				ResponseBody:             respBody,
-				ResponseHeaders:          resp.Header.Clone(),
-				RetryableOnSameAccount:   retryable,
-				RequestScopedTransient:   retryable && resp.StatusCode == http.StatusTooManyRequests,
-				SameAccountRetryDelay:    retryDelay,
-				SameAccountRetryDeadline: retryDeadline,
-				SameAccountRetryMax:      retryMax,
-			}
-		}
-		if isGrokAccountNeutralForbidden(account, resp.StatusCode, respBody) {
-			s.verifyGrokForbiddenAccount(account.ID, upstreamModel)
-			const message = "Request rejected by upstream"
-			setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
-			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-			MarkResponseCommitted(c)
-			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{
-				"type": "invalid_request_error", "code": "invalid_request", "message": message,
-			}})
-			return nil, fmt.Errorf("grok responses: %s (403)", message)
+		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		if err := s.handleGrokTextUpstreamError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, true); err != nil {
+			return nil, err
 		}
 		return s.handleErrorResponse(ctx, resp, c, account, patchedBody, upstreamModel)
 	}
@@ -2019,6 +1971,83 @@ func persistGrokTransientModelCooldown(account *Account, decision GrokUpstreamFa
 	}
 	markGrokModelTransientBlock(account.ID, model, time.Now().Add(cooldown))
 	return true
+}
+
+// Both public text endpoints can receive the same refusal in one client turn.
+func (s *OpenAIGatewayService) handleGrokTextUpstreamError(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, respBody []byte, upstreamMsg, upstreamModel string, nativeResponses bool) error {
+	failover := s.shouldFailoverGrokUpstreamError(account, resp.StatusCode, respBody)
+	detail := ""
+	policy := false
+	if resp.StatusCode == http.StatusForbidden {
+		policy = isGrokContentPolicyRejection(resp.StatusCode, respBody)
+		upstreamMsg = "xAI upstream returned status 403"
+		if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
+			maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
+			if maxBytes <= 0 {
+				maxBytes = 2048
+			}
+			detail = truncateString(grokForbiddenDetail(respBody, policy), maxBytes)
+		}
+		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, detail)
+	} else if upstreamMsg == "" {
+		upstreamMsg = fmt.Sprintf("xAI upstream returned status %d", resp.StatusCode)
+	}
+	kind := "http_error"
+	if failover {
+		kind = "failover"
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		UpstreamStatusCode: resp.StatusCode,
+		UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
+		Kind:               kind,
+		Message:            upstreamMsg,
+		Detail:             detail,
+	})
+	errCtx := withGrokTeamRateLimitModel(ctx, upstreamModel)
+	s.handleGrokAccountUpstreamError(errCtx, account, resp.StatusCode, resp.Header, respBody)
+	// Quota/rate-limit responses stamp the team+model overlay. Capacity is
+	// request pressure and must not hide sibling accounts.
+	if nativeResponses && shouldMarkGrokTeamModelRateLimit(resp.StatusCode, respBody) {
+		markGrokTeamModelRateLimit(account, upstreamModel, resolveGrokTeamRateLimitUntil(time.Now().Add(grokTeamRateLimitDefaultTTL), time.Now()))
+	}
+	if failover {
+		retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, respBody)
+		return &UpstreamFailoverError{
+			StatusCode:               resp.StatusCode,
+			ResponseBody:             respBody,
+			ResponseHeaders:          resp.Header.Clone(),
+			RetryableOnSameAccount:   retryable,
+			RequestScopedTransient:   retryable && resp.StatusCode == http.StatusTooManyRequests,
+			SameAccountRetryDelay:    retryDelay,
+			SameAccountRetryDeadline: retryDeadline,
+			SameAccountRetryMax:      retryMax,
+		}
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		return nil
+	}
+	status, code, message := http.StatusBadRequest, "invalid_request", "Request rejected by upstream"
+	if policy {
+		status, code, message = http.StatusForbidden, "content_policy_violation", "Request blocked by upstream content policy"
+		if hit, cyberCode, _ := detectOpenAICyberPolicy(respBody); hit {
+			MarkOpsCyberPolicy(c, CyberPolicyMark{Code: cyberCode, Message: message, UpstreamStatus: resp.StatusCode})
+		}
+	} else if isGrokAccountNeutralForbidden(account, resp.StatusCode, respBody) {
+		if nativeResponses {
+			s.verifyGrokForbiddenAccount(account.ID, upstreamModel)
+		}
+	} else {
+		return nil
+	}
+	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	MarkResponseCommitted(c)
+	c.JSON(status, gin.H{"error": gin.H{"type": "invalid_request_error", "code": code, "message": message}})
+	return fmt.Errorf("grok: %s (upstream 403)", message)
 }
 
 func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte) {

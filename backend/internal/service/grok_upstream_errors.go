@@ -194,6 +194,34 @@ func grokContentPolicyClientMessage(responseBody []byte) string {
 	return message
 }
 
+// An upstream message or unrecognized code can echo user input. Only store
+// known codes and fixed descriptions; byte counts describe the bounded read.
+func grokForbiddenDetail(body []byte, policy bool) string {
+	code := grokUpstreamErrorCode(body)
+	message := grokUpstreamErrorMessage(body)
+	var reason string
+	switch {
+	case isGrokSpendingLimitError(body):
+		reason = "Spending limit reached"
+	case grokCredentialDenialMessage(message), grokAccountAccessMessage(message), isGrokAccountAccessCode(code):
+		reason = "Account access denied"
+	case code == string(GrokFailureFreeUsage), code == "insufficient_quota":
+		reason = "Account quota exhausted"
+	case policy:
+		reason = "Request blocked by upstream content policy"
+	case code == "permission-denied" && strings.TrimSpace(message) == "I'm sorry, I can't help with that request.":
+		reason = "Request rejected by upstream"
+	default:
+		return "Unrecognized refusal; body bytes read: " + strconv.Itoa(len(body))
+	}
+	if code == "permission-denied" || code == "personal-team-blocked:spending-limit" ||
+		code == string(GrokFailureFreeUsage) || code == "insufficient_quota" ||
+		isGrokContentPolicyCode(code) || isGrokAccountAccessCode(code) {
+		return code + ": " + reason
+	}
+	return reason
+}
+
 // grokUpstreamErrorMessage extends the shared extractor with xAI's flat error
 // body {"code":"...","error":"..."}. It is Grok-only on purpose: the shared
 // extractUpstreamErrorMessage feeds failover, model-not-found and account
