@@ -1164,3 +1164,31 @@ func TestWSSameAccountRetryRetainsBoundedRequestScopedCapacityRetry(t *testing.T
 		require.True(t, wsSameAccountRetryAllowed(account, rateLimit, 0))
 	})
 }
+
+// gateway.openai_capacity_shed_same_account_retries 产生的错误：按配置次数与固定间隔
+// 同号重试，且不超过账号级同号重试预算。
+func TestConfiguredCapacityShedSameAccountRetryBudget(t *testing.T) {
+	account := &service.Account{ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}
+	err := &service.UpstreamFailoverError{
+		StatusCode:             http.StatusServiceUnavailable,
+		RetryableOnSameAccount: true,
+		RequestScopedTransient: true,
+		SameAccountRetryMax:    2,
+		SameAccountRetryDelay:  1500 * time.Millisecond,
+		UpstreamRetryAfter:     343 * time.Second,
+	}
+
+	limit := effectiveSameAccountRetryLimit(err, account)
+	require.Equal(t, 2, limit)
+	require.True(t, sameAccountRetryAllowed(err, 0, limit))
+	require.True(t, sameAccountRetryAllowed(err, 1, limit))
+	require.False(t, sameAccountRetryAllowed(err, 2, limit))
+	require.Equal(t, 1500*time.Millisecond, sameAccountRetryDelayFor(err, 1))
+	require.Equal(t, 1500*time.Millisecond, sameAccountRetryDelayFor(err, 2))
+
+	// 配置高于账号预算（非池模式默认 3）时以账号预算为准。
+	err.SameAccountRetryMax = 10
+	limit = effectiveSameAccountRetryLimit(err, account)
+	require.Equal(t, account.GetPoolModeRetryCount(), limit)
+	require.False(t, sameAccountRetryAllowed(err, limit, limit))
+}

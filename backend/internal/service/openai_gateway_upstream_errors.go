@@ -434,7 +434,31 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		failoverErr.SameAccountRetryDeadline = s.openAIOAuth429RetryDeadline(account)
 		failoverErr.SameAccountRetryDelay = openAIOAuth429SameAccountRetryDelay(responseHeaders, failoverErr.SameAccountRetryDeadline)
 	}
+	s.applyOpenAICapacityShedSameAccountRetry(account, shouldDisable, failoverErr)
 	return failoverErr
+}
+
+// applyOpenAICapacityShedSameAccountRetry 在内置策略放弃同号重试时（上游容量降载且
+// Retry-After 超过 openAIRequestScopedRetryMaxDelay），按 gateway.openai_capacity_shed_same_account_retries
+// 配置补充有界的同号重放：忽略上游分钟级 Retry-After，按固定短间隔重试。
+//
+// 只作用于 failover 阶段（客户端尚未收到语义输出）；流中途失败不会构造可重放的
+// failover 错误，因此不受影响。配置为 0（默认）时保持原有行为。
+func (s *OpenAIGatewayService) applyOpenAICapacityShedSameAccountRetry(account *Account, shouldDisable bool, failoverErr *UpstreamFailoverError) {
+	if s == nil || s.cfg == nil || failoverErr == nil || account == nil || shouldDisable {
+		return
+	}
+	retries := s.cfg.Gateway.OpenAICapacityShedSameAccountRetries
+	if retries <= 0 || account.Platform != PlatformOpenAI {
+		return
+	}
+	// 已由内置策略（短 Retry-After 或 OAuth 429 窗口）放行的错误保持原有预算。
+	if failoverErr.RetryableOnSameAccount || !failoverErr.IsOpenAICapacityShed() {
+		return
+	}
+	failoverErr.RetryableOnSameAccount = true
+	failoverErr.SameAccountRetryMax = retries
+	failoverErr.SameAccountRetryDelay = time.Duration(s.cfg.Gateway.OpenAICapacityShedRetryDelayMS) * time.Millisecond
 }
 
 const (
