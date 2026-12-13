@@ -431,10 +431,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	}
 
 	// 7. Send request
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
+	proxyURL := AccountProxyURLFailClosed(account)
 	// Codex transform 等可能在初始映射后再归一模型；发送前记录最终 slug
 	// （端点已在步骤 6 前按实际分流记录），失败路径的错误日志保留真实模型。
 	SetOpsUpstreamModel(c, upstreamModel)
