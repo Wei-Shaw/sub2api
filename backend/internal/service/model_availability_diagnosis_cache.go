@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -166,9 +167,28 @@ func modelAvailabilityDiagnosisContextKey(ctx context.Context) string {
 		_, _ = b.WriteString(";public_model=")
 		_, _ = b.WriteString(model)
 	}
+	if required, ok := ctx.Value(ctxkey.CompositeRequiredClaimStrength).(CompositeClaimStrength); ok {
+		_, _ = b.WriteString(";claim_tier=")
+		_, _ = b.WriteString(strconv.Itoa(int(required)))
+	}
 	if enabled, ok := ThinkingEnabledFromContext(ctx); ok {
 		_, _ = b.WriteString(";thinking=")
 		_, _ = b.WriteString(strconv.FormatBool(enabled))
 	}
 	return b.String()
+}
+
+func activeCompositePoolPlatformsForDiagnosis(ctx context.Context) []string {
+	candidates := CompositeCandidatePlatformsFromContext(ctx)
+	if len(candidates) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(candidates))
+	for _, platform := range candidates {
+		if compositePoolPlatformDenied(ctx, platform) {
+			continue
+		}
+		out = append(out, platform)
+	}
+	return out
 }

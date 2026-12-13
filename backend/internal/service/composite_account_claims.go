@@ -3,9 +3,32 @@ package service
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 )
+
+type cachedGrokNativeMapping struct {
+	defaultText string
+	mapping     map[string]string
+}
+
+var grokCompositeNativeMappingCache atomic.Value
+
+func grokNativeDefaultModelMapping() map[string]string {
+	opts := xai.RuntimeModelMappingOptions()
+	opts.EnableCrossClientMap = false
+	if cached, ok := grokCompositeNativeMappingCache.Load().(cachedGrokNativeMapping); ok && cached.defaultText == opts.DefaultText {
+		return cached.mapping
+	}
+	built := xai.ModelMappingWithOptions(opts)
+	grokCompositeNativeMappingCache.Store(cachedGrokNativeMapping{
+		defaultText: opts.DefaultText,
+		mapping:     built,
+	})
+	return built
+}
 
 // CompositeClaimStrength 表达账号对某模型的声明强度。ownership 据此分层：
 // 存在强声明平台时池/单平台仅由强声明平台构成，完全无强声明才回退通配命中
@@ -51,6 +74,16 @@ func CompositeAccountClaimStrength(account *Account, model string) CompositeClai
 		// 「anthropic + 混合调度 antigravity」会被静默改成账号池，antigravity 按自身
 		// 平台计配额，绕过 anthropic 配额。
 		mapping = stringMappingFromRaw(account.Credentials["model_mapping"])
+	} else if account.Platform == PlatformGrok {
+		// grok 空 mapping 时保留原生 Grok 模型目录，但剔除全局 grok_cross_client_model_map_enabled
+		// 默认开启所注入的跨客户端桥接通配（gpt-* / claude-* / codex-* / o1* / o3* / o4*）：
+		// 避免空映射 grok 账号在 composite 组内劫持混合调度 Antigravity 或故障期 Claude/GPT 流量。
+		// 管理员在账号 credentials.model_mapping 上显式配置的通配仍原样保留。
+		if raw := stringMappingFromRaw(account.Credentials["model_mapping"]); len(raw) > 0 {
+			mapping = raw
+		} else {
+			mapping = grokNativeDefaultModelMapping()
+		}
 	}
 	if len(mapping) == 0 {
 		if account.IsOllamaCloud() {

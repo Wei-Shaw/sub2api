@@ -427,6 +427,60 @@ func TestCompositeLiveRouteDispatchesBySessionModelNotTopLevelAlias(t *testing.T
 	require.Equal(t, http.StatusNoContent, w.Code)
 }
 
+func TestCompositeGeminiTargetPlatformMiddlewareIgnoresForeignWildcardAndNarrowsAntigravityPool(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	runCase := func(t *testing.T, ownership service.CompositeModelOwnership, wantPlatform string) {
+		t.Helper()
+		resolver := service.NewCompositeRouteResolver(nil)
+		resolver.SetModelOwnershipResolver(func(context.Context, int64, string) (service.CompositeModelOwnership, error) {
+			return ownership, nil
+		})
+		router := gin.New()
+		router.Use(gin.HandlerFunc(servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			groupID := int64(1)
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+			})
+			c.Next()
+		})))
+		router.Use(compositeGeminiTargetPlatformMiddleware(resolver))
+		router.POST("/v1beta/models/*modelAction", func(c *gin.Context) {
+			platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+			require.True(t, ok)
+			require.Equal(t, wantPlatform, platform)
+			if source, hasSource := service.CompositeRouteSourceFromContext(c.Request.Context()); hasSource {
+				require.Equal(t, service.CompositeRouteSourceAccount, source,
+					"pool narrowed to single target must downgrade source to account_model so claim tier stays enforced")
+			}
+			c.Status(http.StatusNoContent)
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNoContent, w.Code)
+	}
+
+	t.Run("foreign_wildcard_does_not_override_gemini_v1beta_default", func(t *testing.T) {
+		runCase(t, service.CompositeModelOwnership{
+			Matched:               true,
+			TargetPlatform:        service.PlatformDeepseek,
+			RequiredClaimStrength: service.CompositeClaimWildcard,
+		}, service.PlatformGemini)
+	})
+
+	t.Run("antigravity_plus_openai_pool_narrows_to_antigravity", func(t *testing.T) {
+		runCase(t, service.CompositeModelOwnership{
+			Matched:               true,
+			CandidatePlatforms:    []string{service.PlatformAntigravity, service.PlatformOpenAI},
+			RequiredClaimStrength: service.CompositeClaimExplicit,
+		}, service.PlatformAntigravity)
+	})
+}
+
 // A route that rewrites the model to a Claude 5.5 model also rewrites a
 // thinking mode that model rejects into the nearest one it accepts; a route
 // that keeps the client's model leaves thinking as the client sent it.

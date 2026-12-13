@@ -987,11 +987,12 @@ func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *AP
 	billingModel = s.billableModelWithFallback(ctx, apiKey, billingModel, result.UpstreamModel, result.Model)
 	if hostedModels {
 		// 与 OpenAI 链 filterCNProviderBillingModelCandidates 一致：claude-* 名不会被
-		// 托管上游真正服务，未显式定价时不得按 Claude 价计费；候选全部落空则走零成本告警。
+		// 托管上游真正服务，未显式配置分组/渠道单价（含带单价的 "*" 卡，排除纯倍率卡）时
+		// 不得落入全局 Claude 价卡；候选全部落空则走零成本告警。
 		billingModel = firstUsageBillingModel(dropUnpricedClaudeBillingCandidates(
 			usageBillingModelCandidates(billingModel, concreteBillingModel),
 			func(model string) bool {
-				return compositeAliasHasExplicitChannelPrice(s.resolveChannelPricing(ctx, model, apiKey), model)
+				return hasExplicitChannelOrGroupRate(s.resolveChannelPricing(ctx, model, apiKey))
 			},
 		))
 	}
@@ -1170,17 +1171,24 @@ func channelModelPricingHasExplicitRate(chPricing *ChannelModelPricing) bool {
 	return false
 }
 
+// hasExplicitChannelOrGroupRate 判断解析到的定价是否来自显式填写了单价（含按次价与区间单价、
+// 排除纯倍率卡）的分组或渠道定价卡。用于托管模型上游对 claude-* 的门禁：只要分组/渠道显式给了
+// 单价（包括带单价的 "*" 统一计价卡），计费就走该卡而不会落入全局 Claude 目录价。
+func hasExplicitChannelOrGroupRate(resolved *ResolvedPricing) bool {
+	if resolved == nil || (resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel) {
+		return false
+	}
+	return channelModelPricingHasExplicitRate(resolved.channelPricing)
+}
+
 // compositeAliasHasExplicitChannelPrice 判断公开别名是否具备针对该模型显式配置的渠道/分组定价
 // （排除裸 "*" 全局通配卡片与无单价的纯倍率卡片，避免 "*" 卡片把别名误留作计费模型）。
 // 与 lookupChannelPricingNormalized 对齐：同时支持字面名、Codex 归一化名与剥 ":tag" 名。
 func compositeAliasHasExplicitChannelPrice(resolved *ResolvedPricing, model string) bool {
-	if resolved == nil || (resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel) {
+	if !hasExplicitChannelOrGroupRate(resolved) {
 		return false
 	}
 	chPricing := resolved.channelPricing
-	if !channelModelPricingHasExplicitRate(chPricing) {
-		return false
-	}
 	targets := make([]string, 0, 3)
 	appendTarget := func(name string) {
 		normalized := normalizeChannelPricingModelName(name)
