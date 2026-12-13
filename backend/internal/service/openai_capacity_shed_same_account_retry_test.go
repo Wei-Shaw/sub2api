@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 const capacityShedOverloadedMessage = "Our servers are currently overloaded. Please try again later."
@@ -136,5 +138,67 @@ func TestOpenAIStreamCapacityShedConfiguredSameAccountRetry(t *testing.T) {
 				require.Empty(t, rec.Body.String())
 			})
 		}
+	}
+}
+
+// 合成的 response.failed 帧也会写给客户端：容量降载码必须改写为可重试码，
+// 并剥离分钟级 retry-after；其他错误码保持原样。
+func TestBuildOpenAIResponseFailedSSESanitizesCapacityShedCode(t *testing.T) {
+	for _, code := range []string{"server_is_overloaded", "slow_down"} {
+		frame := buildOpenAIResponseFailedSSE("resp_1", "gpt-5.5", 1700000000,
+			[]byte(`{"type":"error","sequence_number":3,"error":{"type":"service_unavailable_error","code":"`+code+`","message":"`+capacityShedOverloadedMessage+`","headers":{"retry-after":"343"}}}`), "")
+		event := sseDataPayloads(frame)[0]
+		require.Equal(t, openAICapacityShedRetryableClientCode, gjson.Get(event, "response.error.code").String(), code)
+		require.Equal(t, capacityShedOverloadedMessage, gjson.Get(event, "response.error.message").String())
+		require.EqualValues(t, 3, gjson.Get(event, "sequence_number").Int())
+		require.NotContains(t, frame, code)
+		require.NotContains(t, frame, "retry-after")
+	}
+
+	frame := buildOpenAIResponseFailedSSE("resp_1", "", 0,
+		[]byte(`{"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"limited"}}`), "")
+	require.Equal(t, "rate_limit_exceeded", gjson.Get(sseDataPayloads(frame)[0], "response.error.code").String())
+}
+
+// 已有输出后上游推裸 error 帧（无 response.failed）：网关合成的终止帧不得泄漏降载码。
+func TestOpenAIStreamBareCapacityShedAfterOutputDoesNotLeakCode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stream := strings.Join([]string{
+		"event: response.created",
+		`data: {"type":"response.created","response":{"id":"resp_leak"}}`,
+		"",
+		"event: response.output_text.delta",
+		`data: {"type":"response.output_text.delta","delta":"partial"}`,
+		"",
+		"event: error",
+		`data: {"type":"error","sequence_number":3,"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"` + capacityShedOverloadedMessage + `","headers":{"retry-after":"343"}}}`,
+		"",
+	}, "\n")
+	for _, passthrough := range []bool{false, true} {
+		t.Run(fmt.Sprintf("passthrough=%t", passthrough), func(t *testing.T) {
+			svc := newCapacityShedRetryTestService(2, 1500)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}
+			account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Name: "acc"}
+
+			var err error
+			if passthrough {
+				_, err = svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), "model", "model")
+			} else {
+				_, err = svc.handleStreamingResponse(c.Request.Context(), resp, c, account, time.Now(), "model", "model")
+			}
+			require.Error(t, err)
+			var failoverErr *UpstreamFailoverError
+			require.False(t, errors.As(err, &failoverErr), "post-output failures must not fail over")
+
+			body := rec.Body.String()
+			require.Contains(t, body, "partial")
+			require.Equal(t, 1, strings.Count(body, "event: response.failed"))
+			require.NotContains(t, body, "server_is_overloaded")
+			require.NotContains(t, body, "retry-after")
+			require.Contains(t, body, `"code":"`+openAICapacityShedRetryableClientCode+`"`)
+		})
 	}
 }

@@ -2111,6 +2111,12 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	if responseID == "" {
 		responseID = "resp_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
+	// 合成的 failed 帧同样写给客户端：容量降载码（server_is_overloaded / slow_down）
+	// 会被 Codex 判为致命，须与透传路径一样改写为可重试码。调用方保留原始
+	// bareErrorPayload 用于监控与账号状态判定，这里只影响下发内容。
+	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(source); changed {
+		source = rewritten
+	}
 	errorType := strings.TrimSpace(gjson.GetBytes(source, "error.type").String())
 	if errorType == "" {
 		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
