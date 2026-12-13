@@ -2179,7 +2179,7 @@ func (s *OpenAIGatewayService) verifyGrokForbiddenAccount(accountID int64, model
 		if err != nil {
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		switch resp.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			body := s.readUpstreamErrorBody(resp)
