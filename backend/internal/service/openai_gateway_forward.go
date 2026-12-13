@@ -899,6 +899,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		agentTaskRecoveryTried := false
 		wsPrevResponseRecoveryTried := false
 		wsInvalidEncryptedContentRecoveryTried := false
+		dropPreviousResponseID := func() {
+			delete(wsReqBody, "previous_response_id")
+			if account.UsesOpenAICodexProtocol() && !isCompactRequest {
+				// Dropping previous_response_id turns the retry into a fresh session,
+				// so re-run Codex instruction migration that was skipped on continuation.
+				moveCodexInstructionsToInput(wsReqBody, codexOutboundBasePrompt(account, firstNonEmptyString(wsReqBody["model"])))
+			}
+		}
 		recoverPrevResponseNotFound := func(attempt int) bool {
 			if wsPrevResponseRecoveryTried {
 				return false
@@ -920,7 +928,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				return false
 			}
-			delete(wsReqBody, "previous_response_id")
+			dropPreviousResponseID()
 			wsPrevResponseRecoveryTried = true
 			logOpenAIWSModeInfo(
 				"reconnect_prev_response_recovery account_id=%d attempt=%d action=drop_previous_response_id retry=1 previous_response_id=%s previous_response_id_kind=%s",
@@ -957,7 +965,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			previousResponseID := openAIWSPayloadString(wsReqBody, "previous_response_id")
 			hasFunctionCallOutput := HasFunctionCallOutput(wsReqBody)
 			if previousResponseID != "" && !hasFunctionCallOutput {
-				delete(wsReqBody, "previous_response_id")
+				dropPreviousResponseID()
 			}
 			wsInvalidEncryptedContentRecoveryTried = true
 			logOpenAIWSModeInfo(
