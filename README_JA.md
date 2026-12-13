@@ -197,6 +197,7 @@ Sub2API を拡張・統合するコミュニティプロジェクト:
 |---------|-------------|----------|
 | ~~[Sub2ApiPay](https://github.com/touwaeriol/sub2apipay)~~ | ~~セルフサービス決済システム~~ | **内蔵済み** — 決済機能は Sub2API に統合されました。別途デプロイは不要です。[決済設定ガイド](docs/PAYMENT.md)をご参照ください |
 | [sub2api-mobile](https://github.com/ckken/sub2api-mobile) | モバイル管理コンソール | ユーザー管理、アカウント管理、監視ダッシュボード、マルチバックエンド切り替えが可能なクロスプラットフォームアプリ（iOS/Android/Web）。Expo + React Native で構築 |
+| [RatioWatch](https://github.com/origincoder-org/ratiowatch) | グループ倍率変動監視ツール | API キー不要で Sub2API / New API の公開倍率エンドポイントを監視するオープンソース（MIT）ツール。日次差分比較、30日間トレンド推移、マルチチャネル通知（WeCom/DingTalk/Telegram/Feishu/Email）、Docker 単一コンテナでのセルフホストに対応 |
 
 ## 技術スタック
 
