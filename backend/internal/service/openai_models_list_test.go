@@ -383,3 +383,147 @@ func TestApplyCodexModelsMappingPreservesUnchangedBodyAndETag(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchOpenAIModelsListOAuthPreservesContextWindowMetadata(t *testing.T) {
+	_, calls := newCodexModelsOAuthCacheServer(t, `{"models":[
+		{"slug":"gpt-6.3-astra","display_name":"GPT-6.3 Astra","context_window":1050000,"max_context_window":1050000,"description":"manifest only","instructions":"secret"},
+		{"slug":"gpt-6.2-sol","display_name":"GPT-6.2 Sol","context_window":272000,"max_context_window":0},
+		{"slug":"gpt-invalid-meta","context_window":-100,"max_context_window":"invalid"}
+	]}`)
+	s := &OpenAIGatewayService{}
+	account := newCodexModelsTestAccount()
+	response, err := s.FetchOpenAIModelsList(context.Background(), account)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"object":"list","data":[
+		{"id":"gpt-6.3-astra","object":"model","owned_by":"openai","created":0,"display_name":"GPT-6.3 Astra","context_window":1050000,"max_context_window":1050000},
+		{"id":"gpt-6.2-sol","object":"model","owned_by":"openai","created":0,"display_name":"GPT-6.2 Sol","context_window":272000},
+		{"id":"gpt-invalid-meta","object":"model","owned_by":"openai","created":0}
+	]}`, string(response.Body))
+	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestPinnedOpenAIModelsListOAuthSupplementsImageModelsWhenAllowed(t *testing.T) {
+	_, _ = newCodexModelsOAuthCacheServer(t, `{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3 Astra","context_window":1050000},{"slug":"gpt-reserve"}]}`)
+	var apiCalls atomic.Int32
+	s := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		apiCalls.Add(1)
+		return ordinaryModelsUpstreamResponse(`{"data":[{"id":"gpt-6.3-astra","owned_by":"api-provider"},{"id":"gpt-image-2","owned_by":"api-provider"}]}`), nil
+	}})
+
+	oauthAccount := newCodexModelsTestAccount()
+	oauthAccount.Status, oauthAccount.Schedulable = StatusActive, true
+	oauthAccount.Extra = map[string]any{"openai_passthrough": true}
+
+	mappedOAuth := newCodexModelsTestAccount()
+	mappedOAuth.ID = 3
+	mappedOAuth.Status, mappedOAuth.Schedulable = StatusActive, true
+	mappedOAuth.Credentials["model_mapping"] = map[string]any{
+		"gpt-6.3-astra":  "gpt-6.3-astra",
+		"custom-img":     "gpt-image-2",
+		"gpt-image-fake": "absent-text-model",
+	}
+
+	apiAccount := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	apiAccount.Status, apiAccount.Schedulable = StatusActive, true
+
+	s.accountRepo = splitCodexModelsAccountRepo{all: map[int64][]Account{
+		20: {*oauthAccount},
+		21: {*oauthAccount},
+		22: {*oauthAccount},
+		23: {*mappedOAuth},
+		24: {*apiAccount},
+		25: {*apiAccount, *oauthAccount},
+	}}
+
+	listIDsAndMap := func(body []byte) ([]string, map[string]map[string]any) {
+		var catalog struct {
+			Data []map[string]any `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(body, &catalog))
+		ids := make([]string, 0, len(catalog.Data))
+		byID := make(map[string]map[string]any, len(catalog.Data))
+		for _, item := range catalog.Data {
+			id, _ := item["id"].(string)
+			ids = append(ids, id)
+			byID[id] = item
+		}
+		return ids, byID
+	}
+
+	t.Run("oauth with image generation enabled appends default image models and preserves context window", func(t *testing.T) {
+		group := &Group{
+			ID: 20, Platform: PlatformOpenAI, AllowImageGeneration: true,
+			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{1}},
+		}
+		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "")
+		require.NoError(t, err)
+		ids, byID := listIDsAndMap(resp.Body)
+		require.Contains(t, ids, "gpt-6.3-astra")
+		require.Contains(t, ids, "gpt-reserve")
+		require.Contains(t, ids, "gpt-image-2")
+		require.Contains(t, ids, "gpt-image-2.6-flare")
+		require.EqualValues(t, 1050000, byID["gpt-6.3-astra"]["context_window"])
+	})
+
+	t.Run("oauth with image generation disabled does not append image models", func(t *testing.T) {
+		group := &Group{
+			ID: 21, Platform: PlatformOpenAI, AllowImageGeneration: false,
+			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{1}},
+		}
+		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "")
+		require.NoError(t, err)
+		ids, _ := listIDsAndMap(resp.Body)
+		require.Equal(t, []string{"gpt-6.3-astra", "gpt-reserve"}, ids)
+	})
+
+	t.Run("group model allowlist filters and orders supplemented image models", func(t *testing.T) {
+		group := &Group{
+			ID: 22, Platform: PlatformOpenAI, AllowImageGeneration: true,
+			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{1}},
+			ModelAllowlist:            GroupModelAllowlist{Enabled: true, Models: []string{"gpt-image-2.6-flare", "gpt-6.3-astra"}},
+		}
+		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "")
+		require.NoError(t, err)
+		ids, _ := listIDsAndMap(resp.Body)
+		require.Equal(t, []string{"gpt-image-2.6-flare", "gpt-6.3-astra"}, ids)
+	})
+
+	t.Run("mapped oauth account exposes image aliases and ignores text-target lookalikes", func(t *testing.T) {
+		group := &Group{
+			ID: 23, Platform: PlatformOpenAI, AllowImageGeneration: true,
+			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{3}},
+		}
+		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "")
+		require.NoError(t, err)
+		ids, _ := listIDsAndMap(resp.Body)
+		require.Contains(t, ids, "gpt-6.3-astra")
+		require.Contains(t, ids, "custom-img")
+		require.NotContains(t, ids, "gpt-image-fake")
+		require.NotContains(t, ids, "gpt-image-1")
+	})
+
+	t.Run("api-key only pinned group keeps upstream list authoritative", func(t *testing.T) {
+		group := &Group{
+			ID: 24, Platform: PlatformOpenAI, AllowImageGeneration: true,
+			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{2}},
+		}
+		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "")
+		require.NoError(t, err)
+		ids, _ := listIDsAndMap(resp.Body)
+		require.Equal(t, []string{"gpt-6.3-astra", "gpt-image-2"}, ids)
+	})
+
+	t.Run("mixed api-key and oauth preserves api-key image entry while supplementing missing oauth images", func(t *testing.T) {
+		group := &Group{
+			ID: 25, Platform: PlatformOpenAI, AllowImageGeneration: true,
+			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{2, 1}},
+		}
+		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "")
+		require.NoError(t, err)
+		ids, byID := listIDsAndMap(resp.Body)
+		require.Contains(t, ids, "gpt-image-2")
+		require.Contains(t, ids, "gpt-image-2.6-flare")
+		require.Equal(t, "api-provider", byID["gpt-image-2"]["owned_by"])
+	})
+	require.EqualValues(t, 1, apiCalls.Load())
+}
