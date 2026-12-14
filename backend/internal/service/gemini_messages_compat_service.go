@@ -1900,6 +1900,7 @@ func sleepGeminiBackoff(attempt int) {
 var (
 	sensitiveQueryParamRegex = regexp.MustCompile(`(?i)([?&](?:key|client_secret|access_token|refresh_token)=)[^&"\s]+`)
 	retryInRegex             = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
+	geminiSubsecondRetryRE   = regexp.MustCompile(`Please retry in ([0-9.]+(?:ms|us|µs|μs|ns))[.,]?(?:\s|$)`)
 )
 
 func sanitizeUpstreamErrorMessage(msg string) string {
@@ -3328,6 +3329,9 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 	isCodeAssist := account.IsGeminiCodeAssist()
 
 	resetAt := ParseGeminiRateLimitResetTime(body)
+	if resetAt == nil && account.IsGemini() && account.Type == AccountTypeAPIKey {
+		resetAt = parseGeminiSubsecondRetryResetTime(body)
+	}
 	if resetAt == nil {
 		// 根据账号类型使用不同的默认重置时间
 		var ra time.Time
@@ -3424,6 +3428,24 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 		}
 	}
 	return parseGeminiRetryDelayResetTime(body)
+}
+
+func parseGeminiSubsecondRetryResetTime(body []byte) *int64 {
+	msg := gjson.GetBytes(body, "error.message")
+	match := geminiSubsecondRetryRE.FindStringSubmatch(msg.Str)
+	if match == nil {
+		return nil
+	}
+	dur, err := time.ParseDuration(match[1])
+	if err != nil || dur <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
+	ts := deadline.Unix()
+	if deadline.Nanosecond() != 0 {
+		ts++
+	}
+	return &ts
 }
 
 // parseGeminiRetryDelayResetTime 只解析响应里显式给出的重试时长，返回重置时间的 Unix 时间戳。
