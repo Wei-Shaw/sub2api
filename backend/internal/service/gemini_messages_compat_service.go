@@ -496,7 +496,7 @@ func (s *GeminiMessagesCompatService) validateUpstreamBaseURL(raw string) (strin
 	return normalized, nil
 }
 
-// AntigravityGeminiModelIDs returns the effective Gemini mappings of schedulable
+// AntigravityGeminiModelIDs lists the public Gemini names of schedulable
 // Antigravity accounts. Mixed routes must additionally respect the account opt-in.
 func (s *GeminiMessagesCompatService) AntigravityGeminiModelIDs(ctx context.Context, groupID *int64, requireMixed bool) ([]string, error) {
 	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformAntigravity, false)
@@ -508,7 +508,12 @@ func (s *GeminiMessagesCompatService) AntigravityGeminiModelIDs(ctx context.Cont
 		if account.Platform != PlatformAntigravity || (requireMixed && !account.IsMixedSchedulingEnabled()) {
 			continue
 		}
-		for model := range account.GetModelMapping() {
+		for model, target := range account.GetModelMapping() {
+			// Compatibility passthroughs keep older accounts working, but are
+			// not part of an administrator's explicit model catalog.
+			if account.isAntigravityInjectedDefaultPassthrough(model, target) {
+				continue
+			}
 			if isAntigravityGeminiModel(model) {
 				seen[model] = struct{}{}
 			}

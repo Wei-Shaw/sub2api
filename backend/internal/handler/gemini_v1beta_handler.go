@@ -279,7 +279,18 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 		return
 	}
 
-	// 强制 antigravity 模式或 composite 路由到 antigravity：返回 antigravity 模型信息
+	// The dedicated Antigravity route lists accounts without requiring mixed scheduling.
+	if forcePlatform == service.PlatformAntigravity {
+		ids, err := h.geminiCompatService.AntigravityGeminiModelIDs(c.Request.Context(), apiKey.GroupID, false)
+		if err != nil {
+			googleError(c, http.StatusServiceUnavailable, "Unable to list Antigravity models")
+			return
+		}
+		if !service.DeclaredModelsCover(ids, modelName) {
+			googleError(c, http.StatusNotFound, "models/"+modelName+" is not found")
+			return
+		}
+	}
 	if forcePlatform == service.PlatformAntigravity || effectivePlatform == service.PlatformAntigravity {
 		c.JSON(http.StatusOK, antigravity.FallbackGeminiModel(modelName))
 		return
@@ -299,10 +310,13 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 
 	account, err := h.geminiCompatService.SelectAccountForModelsEndpoints(c.Request.Context(), apiKey.GroupID)
 	if err != nil {
-		// 没有 gemini 账户，检查是否有 antigravity 账户可用
-		hasAntigravity, _ := h.geminiCompatService.HasAntigravityAccounts(c.Request.Context(), apiKey.GroupID)
-		if hasAntigravity {
-			// antigravity 账户使用静态模型信息
+		// Only accounts opted into mixed scheduling contribute to this fallback.
+		ids, agErr := h.geminiCompatService.AntigravityGeminiModelIDs(c.Request.Context(), apiKey.GroupID, true)
+		if agErr == nil && len(ids) > 0 {
+			if !service.DeclaredModelsCover(ids, modelName) {
+				googleError(c, http.StatusNotFound, "models/"+modelName+" is not found")
+				return
+			}
 			c.JSON(http.StatusOK, gemini.FallbackModel(modelName))
 			return
 		}
