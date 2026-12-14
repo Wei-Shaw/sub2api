@@ -125,13 +125,33 @@ func (s *ProxyRepoSuite) TestListWithFilters_Status() {
 }
 
 func (s *ProxyRepoSuite) TestListWithFilters_Search() {
-	s.mustCreateProxy(&service.Proxy{Name: "production-proxy", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: service.StatusActive})
-	s.mustCreateProxy(&service.Proxy{Name: "dev-proxy", Protocol: "http", Host: "127.0.0.1", Port: 8081, Status: service.StatusActive})
+	s.mustCreateProxy(&service.Proxy{Name: "production-proxy", Protocol: "http", Host: "10.20.30.40", Port: 8080, Status: service.StatusActive})
+	s.mustCreateProxy(&service.Proxy{Name: "dev-proxy", Protocol: "http", Host: "Proxy.Example.COM", Port: 8081, Status: service.StatusActive})
 
 	proxies, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "prod")
 	s.Require().NoError(err)
 	s.Require().Len(proxies, 1)
 	s.Require().Contains(proxies[0].Name, "production")
+
+	proxiesByIP, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "20.30")
+	s.Require().NoError(err)
+	s.Require().Len(proxiesByIP, 1)
+	s.Require().Equal("production-proxy", proxiesByIP[0].Name)
+
+	proxiesByHostFold, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "example.com")
+	s.Require().NoError(err)
+	s.Require().Len(proxiesByHostFold, 1)
+	s.Require().Equal("dev-proxy", proxiesByHostFold[0].Name)
+
+	withCounts, _, err := s.repo.ListWithFiltersAndAccountCount(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "10.20.30.40")
+	s.Require().NoError(err)
+	s.Require().Len(withCounts, 1)
+	s.Require().Equal("production-proxy", withCounts[0].Name)
+
+	withCountsByName, _, err := s.repo.ListWithFiltersAndAccountCount(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "DEV")
+	s.Require().NoError(err)
+	s.Require().Len(withCountsByName, 1)
+	s.Require().Equal("dev-proxy", withCountsByName[0].Name)
 }
 
 // --- ListActive ---

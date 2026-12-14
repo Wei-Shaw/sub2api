@@ -82,6 +82,12 @@ func IsExplicitImageGenerationIntent(endpoint string, requestedModel string, bod
 	return openAIImageGenerationIntent(endpoint, requestedModel, body, true, true)
 }
 
+// IsExplicitImageGenerationIntentValidated 与 IsExplicitImageGenerationIntent 语义一致，
+// 要求调用方已确认 body 是合法 JSON，跳过重复的 gjson.ValidBytes 全量校验。
+func IsExplicitImageGenerationIntentValidated(endpoint string, requestedModel string, body []byte) bool {
+	return openAIImageGenerationIntent(endpoint, requestedModel, body, true, false)
+}
+
 // IsImageGenerationIntentForPlatform applies platform-specific intent rules.
 //
 // Codex advertises the image_gen namespace on ordinary Responses requests so
@@ -303,9 +309,10 @@ func openAIRequestBodyHasImageGenerationDeclaration(body []byte) bool {
 	if len(body) == 0 || !openAIBodyMayDeclareImageGeneration(body) || !gjson.ValidBytes(body) {
 		return false
 	}
-	return openAIJSONToolsContainImageGeneration(gjson.GetBytes(body, "tools")) ||
-		openAIJSONInputContainsImageGenTool(gjson.GetBytes(body, "input")) ||
-		openAIJSONToolChoiceSelectsImageGeneration(gjson.GetBytes(body, "tool_choice"))
+	root := parseRawJSONView(body)
+	return openAIJSONToolsContainImageGeneration(root.Get("tools")) ||
+		openAIJSONInputContainsImageGenTool(root.Get("input")) ||
+		openAIJSONToolChoiceSelectsImageGeneration(root.Get("tool_choice"))
 }
 
 func openAIRequestBodyImageGenerationToolNeedsNormalization(body []byte) bool {

@@ -104,6 +104,9 @@ simple_mode:
   # 仅控制简易模式启动时补齐默认分组；false 不删除已有分组，不改变运行时自动绑定或管理员并发设置。
   # 环境变量：SIMPLE_MODE_AUTO_CREATE_DEFAULT_GROUPS
   auto_create_default_groups: true
+  # 简易模式按 API Key 分组选账号。开启后，未绑定分组的 Key 只可使用未分组账号。
+  # Set SIMPLE_MODE_GROUP_ISOLATION=true to opt into group-scoped scheduling.
+  group_isolation: false
 
 # Enforce API-key 5h/1d/7d spending windows in simple mode; other billing stays disabled.
 simple_mode_key_rate_limit_enabled: false
@@ -236,10 +239,15 @@ gateway:
   # Timeout for waiting upstream response headers (seconds)
   # 等待上游响应头超时时间（秒）
   response_header_timeout: 600
+  # Upstream hosts whose replayable JSON request bodies are gzip-compressed.
+  # Empty disables the feature. Exact hosts and "*.example.com" wildcards are supported.
+  # 需要 gzip 压缩上游 JSON 请求体的主机白名单（空=关闭）。
+  # 支持精确主机名和 "*.example.com" 通配。
+  upstream_gzip_request_hosts: []
   # OpenAI/Codex upstream response header timeout (seconds, 0=disabled)
   # OpenAI/Codex 等待上游响应头超时时间（秒，0=禁用本地响应头超时）
   openai_response_header_timeout: 0
-  # Opt out of the fixed 10-minute account cooldown for persistent OpenAI transport failures (DNS/proxy/network).
+  # Opt out of OpenAI gateway transport cooldowns (30 seconds for network reachability, 10 minutes for rejected proxy credentials).
   # Env: GATEWAY_DISABLE_OPENAI_TRANSPORT_ERROR_COOLDOWN=true; default false retains protection.
   # Errors/Ops and bounded request failover remain; HTTP 401/403/429, quota/model limits,
   # stream timeouts and token-refresh cooldowns are unchanged. Existing cooldowns and admin pauses are not cleared.
@@ -269,6 +277,8 @@ gateway:
   # request_body_memory_budget_bytes: 1073741824
   # Individual socket read/write idle deadlines, not the entire SSE lifetime; 0 disables.
   # 上传单次读取、下游单次写入/flush 超时（秒），不会限制正常长流的总时长；0 禁用。
+  # Keep below the reverse proxy's `client_body_timeout` so the application's structured 408 is the one the client sees.
+  # 需低于反向代理的 `client_body_timeout`，确保客户端看到的是应用返回的结构化 408。
   request_body_read_timeout_seconds: 120
   downstream_write_timeout_seconds: 120
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
@@ -523,6 +533,15 @@ gateway:
   # Concurrency slot expiration time (minutes)
   # 并发槽位过期时间（分钟）
   concurrency_slot_ttl_minutes: 30
+  # On Antigravity Gemini Chat Completions and Responses streams, let the upstream decide
+  # whether to return thought summaries. Long silent thinking periods may hit the stream timeout.
+  # 让上游决定是否返回思考摘要。长时间没有数据的思考阶段可能触发流超时。
+  # Env: GATEWAY_ANTIGRAVITY_GEMINI_OMIT_INCLUDE_THOUGHTS
+  antigravity_gemini_omit_include_thoughts: false
+  # Antigravity cooldown (minutes) after a 429 that carries no reset time.
+  # GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS, when set to a positive value, overrides it in seconds.
+  # Antigravity 上游 429 未带重置时间时的冷却分钟数；环境变量 GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS 为正数时按秒覆盖。
+  antigravity_fallback_cooldown_minutes: 1
   # Stream data interval timeout (seconds), 0=disable
   # 流数据间隔超时（秒），0=禁用
   stream_data_interval_timeout: 180
@@ -572,6 +591,9 @@ gateway:
   # Max bytes to log from upstream error body
   # 记录上游错误响应体的最大字节数
   log_upstream_error_body_max_bytes: 2048
+  # Cap for the downstream Retry-After header in seconds (default: 300)
+  # 下发 Retry-After 的最大秒数，避免客户端按超长上游恢复时间长时间挂起（默认：300）
+  retry_after_max_seconds: 300
   # Auto inject anthropic-beta header for API-key accounts when needed (default: off)
   # 需要时自动为 API-key 账户注入 anthropic-beta 头（默认：关闭）
   inject_beta_for_apikey: false

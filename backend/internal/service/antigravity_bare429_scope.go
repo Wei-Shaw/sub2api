@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
@@ -19,14 +20,38 @@ const antigravityBare429CooledAccountKey = "antigravity_bare429_cooled_account_i
 // 1.8 MB request got it on four accounts in a row while those accounts kept
 // serving other requests). A 429 that names a reason or a reset time is
 // Google's statement about the account and is not bare.
-func isBareAntigravity429(statusCode int, body []byte) bool {
+func isBareAntigravity429(statusCode int, headers http.Header, body []byte) bool {
 	if statusCode != http.StatusTooManyRequests {
 		return false
 	}
 	if gjson.GetBytes(body, "error.details").Exists() {
 		return false
 	}
-	return ParseGeminiRateLimitResetTime(body) == nil
+	return ParseGeminiRateLimitResetTime(body) == nil && antigravity429RetryAt(statusCode, headers, nil).IsZero()
+}
+
+// antigravity429RetryAt uses an explicit Retry-After and a later reset from
+// the response body when present. A response without a usable header follows
+// the existing body-only retry rules.
+func antigravity429RetryAt(statusCode int, headers http.Header, body []byte) time.Time {
+	if statusCode != http.StatusTooManyRequests {
+		return time.Time{}
+	}
+	now := time.Now()
+	retryAt := parseRetryAfterResetTime(headers, now)
+	if retryAt == nil || !retryAt.After(now) {
+		return time.Time{}
+	}
+	if bodyReset := ParseGeminiRateLimitResetTime(body); bodyReset != nil {
+		if bodyDeadline := time.Unix(*bodyReset, 0); bodyDeadline.After(*retryAt) {
+			return bodyDeadline
+		}
+	}
+	// Model cooldowns are stored at second precision. Preserve the full delay.
+	if retryAt.Nanosecond() != 0 {
+		return retryAt.Truncate(time.Second).Add(time.Second)
+	}
+	return *retryAt
 }
 
 // claimBare429Cooldown reports whether this request may cool accountID for a
@@ -59,7 +84,7 @@ func (s *AntigravityGatewayService) handleUpstreamErrorAfterRetryLoop(
 	requestedModel string,
 	groupID int64, sessionHash string, isStickySession bool,
 ) *handleModelRateLimitResult {
-	if isBareAntigravity429(statusCode, body) && !claimBare429Cooldown(c, account.ID) {
+	if isBareAntigravity429(statusCode, headers, body) && !claimBare429Cooldown(c, account.ID) {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d bare_429_cooldown_skipped account=%d (after retry loop)", prefix, statusCode, account.ID)
 		return nil
 	}
