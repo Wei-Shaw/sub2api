@@ -555,6 +555,7 @@ default:
 - `security.url_allowlist.allow_insecure_http` - バリデーション無効時に HTTP URL を許可
 - `security.url_allowlist.allow_private_hosts` - プライベート/ローカル IP アドレスを許可
 - `security.response_headers.enabled` - 設定可能なレスポンスヘッダーフィルタリングを有効化（無効時はデフォルトの許可リストを使用）
+- `security.response_headers.additional_allowed` / `force_remove` - 完全一致名または末尾ワイルドカードのプレフィックス（例: `anthropic-ratelimit-unified-*`、環境変数 `SECURITY_RESPONSE_HEADERS_ADDITIONAL_ALLOWED` はカンマ区切り）を指定可能。`force_remove` が常に優先され、裸の `*`、4 文字未満、または認証系ヘッダー（`set-cookie`、`authorization`、`x-api-key` など）と重なる許可プレフィックスは起動時に拒否
 - `security.csp` - Content-Security-Policy ヘッダーの制御
 - `billing.circuit_breaker` - 課金エラー時にフェイルクローズ
 - `security.trust_forwarded_ip_for_api_key_acl` - 従来の生転送ヘッダーによる上書きを制御（アップグレード互換性のため既定で有効）。無効にすると `server.trusted_proxies` を厳格に使用し、Sub2API に直接接続するプロキシの正確な CIDR のみを指定

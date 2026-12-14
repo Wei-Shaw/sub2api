@@ -192,11 +192,15 @@ security:
     # Enable configurable response header filtering (default: true)
     # 启用可配置的响应头过滤（默认启用，过滤上游敏感响应头）
     enabled: true
-    # Extra allowed response headers from upstream
-    # 额外允许的上游响应头
+    # Extra allowed response headers from upstream. Entries are exact names or
+    # trailing-wildcard prefixes, e.g. ["x-foo", "anthropic-ratelimit-unified-*", "x-codex-*"].
+    # Prefix rules must have at least 4 characters before "*" and must not overlap
+    # credential headers (set-cookie, authorization, x-api-key, ...); bare "*" is rejected.
+    # 额外允许的上游响应头：支持精确名称或尾部通配前缀（如 "anthropic-ratelimit-unified-*"）；
+    # 前缀至少 4 个字符，且不能覆盖 set-cookie/authorization/x-api-key 等凭据类响应头，禁止裸 "*"
     additional_allowed: []
-    # Force-remove response headers from upstream
-    # 强制移除的上游响应头
+    # Force-remove response headers from upstream (exact names or "prefix-*"; always wins over allow rules)
+    # 强制移除的上游响应头（支持精确名称或 "前缀-*"，优先级始终高于放行规则）
     force_remove: []
   csp:
     # Enable Content-Security-Policy header

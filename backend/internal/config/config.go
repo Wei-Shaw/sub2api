@@ -915,9 +915,87 @@ type URLAllowlistConfig struct {
 }
 
 type ResponseHeaderConfig struct {
-	Enabled           bool     `mapstructure:"enabled"`
+	Enabled bool `mapstructure:"enabled"`
+	// AdditionalAllowed lists extra upstream response headers to pass through.
+	// An entry is either an exact header name ("x-foo") or a trailing-wildcard
+	// prefix rule ("anthropic-ratelimit-unified-*"). See ParseResponseHeaderRule.
 	AdditionalAllowed []string `mapstructure:"additional_allowed"`
-	ForceRemove       []string `mapstructure:"force_remove"`
+	// ForceRemove lists upstream response headers that are always dropped. It
+	// accepts the same exact/prefix syntax and always wins over AdditionalAllowed.
+	ForceRemove []string `mapstructure:"force_remove"`
+}
+
+// MinResponseHeaderAllowPrefixLen is the minimum length of the prefix part of
+// an additional_allowed wildcard rule, so broad rules such as "x-*" are rejected.
+const MinResponseHeaderAllowPrefixLen = 4
+
+// sensitiveResponseHeaders are credential- or session-bearing header names that
+// an additional_allowed wildcard rule must never be able to match.
+var sensitiveResponseHeaders = []string{
+	"authorization",
+	"proxy-authorization",
+	"proxy-authenticate",
+	"cookie",
+	"set-cookie",
+	"set-cookie2",
+	"api-key",
+	"x-api-key",
+	"x-goog-api-key",
+}
+
+// ResponseHeaderRule is one parsed security.response_headers entry.
+type ResponseHeaderRule struct {
+	// Name is the lowercased header name, or the lowercased prefix when Prefix is true.
+	Name string
+	// Prefix reports whether the entry was written as a trailing-wildcard rule ("name-*").
+	Prefix bool
+}
+
+// ParseResponseHeaderRule parses one additional_allowed (allow=true) or
+// force_remove (allow=false) entry. Entries without "*" keep the legacy exact
+// match semantics. A single trailing "*" turns the entry into a prefix rule;
+// "*" anywhere else, a bare "*", or an invalid header token is rejected.
+// Allow prefix rules must also be at least MinResponseHeaderAllowPrefixLen
+// characters and must not overlap a sensitive header such as set-cookie or
+// authorization, so a wildcard can never start leaking credentials.
+func ParseResponseHeaderRule(raw string, allow bool) (ResponseHeaderRule, error) {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	if normalized == "" {
+		return ResponseHeaderRule{}, fmt.Errorf("empty header name")
+	}
+	if !strings.Contains(normalized, "*") {
+		return ResponseHeaderRule{Name: normalized}, nil
+	}
+	prefix := strings.TrimSuffix(normalized, "*")
+	if prefix == "" {
+		return ResponseHeaderRule{}, fmt.Errorf("bare wildcard %q is not allowed", raw)
+	}
+	if strings.Contains(prefix, "*") {
+		return ResponseHeaderRule{}, fmt.Errorf("wildcard is only supported as a single trailing \"*\": %q", raw)
+	}
+	if !httpguts.ValidHeaderFieldName(prefix) {
+		return ResponseHeaderRule{}, fmt.Errorf("invalid header name prefix %q", raw)
+	}
+	if allow {
+		if len(prefix) < MinResponseHeaderAllowPrefixLen {
+			return ResponseHeaderRule{}, fmt.Errorf("wildcard prefix %q is too broad; use at least %d characters before \"*\"", raw, MinResponseHeaderAllowPrefixLen)
+		}
+		for _, sensitive := range sensitiveResponseHeaders {
+			if strings.HasPrefix(sensitive, prefix) || strings.HasPrefix(prefix, sensitive) {
+				return ResponseHeaderRule{}, fmt.Errorf("wildcard prefix %q would match sensitive header %q", raw, sensitive)
+			}
+		}
+	}
+	return ResponseHeaderRule{Name: prefix, Prefix: true}, nil
+}
+
+func validateResponseHeaderRules(entries []string, allow bool) error {
+	for _, entry := range entries {
+		if _, err := ParseResponseHeaderRule(entry, allow); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type CSPConfig struct {
@@ -3079,6 +3157,12 @@ func (c *Config) Validate() error {
 	}
 	if c.JWT.RefreshWindowMinutes < 0 {
 		return fmt.Errorf("jwt.refresh_window_minutes must be non-negative")
+	}
+	if err := validateResponseHeaderRules(c.Security.ResponseHeaders.AdditionalAllowed, true); err != nil {
+		return fmt.Errorf("security.response_headers.additional_allowed: %w", err)
+	}
+	if err := validateResponseHeaderRules(c.Security.ResponseHeaders.ForceRemove, false); err != nil {
+		return fmt.Errorf("security.response_headers.force_remove: %w", err)
 	}
 	if c.Security.CSP.Enabled && strings.TrimSpace(c.Security.CSP.Policy) == "" {
 		return fmt.Errorf("security.csp.policy is required when CSP is enabled")
