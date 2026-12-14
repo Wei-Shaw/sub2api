@@ -43,6 +43,7 @@ func TestCalculateOpenAIRecordUsageCost_SearchNotScaledByGroupRate(t *testing.T)
 		UsageTokens{InputTokens: 1000, OutputTokens: 500},
 		"",
 		boolPtr(false),
+		false, // modelLongContextExempt：本用例不涉及长上下文计费
 		time.Time{},
 	)
 	require.NoError(t, err)

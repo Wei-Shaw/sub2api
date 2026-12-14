@@ -685,7 +685,9 @@ describe('user KeysView column settings', () => {
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await getButtonByText(wrapper, 'common.edit').trigger('click')
       expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(false)
-      expect(optionIds(wrapper)).toHaveLength(12)
+      // 编辑弹窗与新建共用同一份 formGroupOptions（见 KeysView.vue 的 formGroupOptions），
+      // 所以这里同样是 11 个，不会因为"编辑"多出第 12 个。
+      expect(optionIds(wrapper)).toHaveLength(11)
     })
   })
 

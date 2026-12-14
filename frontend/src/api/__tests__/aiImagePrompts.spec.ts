@@ -68,11 +68,15 @@ describe('PRODUCT_LOCK（商品一致性锁定）', () => {
     expect(text).toContain('reshape')
   })
 
-  it('只许改背景/光线/排版/文字', () => {
-    expect(PRODUCT_LOCK).toContain('background')
-    expect(PRODUCT_LOCK).toContain('lighting')
-    expect(PRODUCT_LOCK).toContain('layout')
-    expect(PRODUCT_LOCK).toContain('text')
+  it('只许改商品以外的东西，且由本张正文决定（不是写死"背景/光线/版式/文字"）', () => {
+    // 【2026-12-14 对齐线上实现】原断言要求出现 background / lighting / layout / text 四个词。
+    // 2026-11-18 的「去冲突」改动把这句改成了「Only what is around it may change, as this
+    // card asks.」——因为写死"只许改背景"会和第 3 张「加模特」、第 4~6 张「加水滴/布」打架。
+    // 商品锁定本身一点没放松（形状/颜色/材质/比例/占比仍然一个像素都不许改）。
+    expect(PRODUCT_LOCK).toContain('Only what is around it may change')
+    expect(PRODUCT_LOCK).toContain('as this card asks')
+    // 商品本身的锁定项必须仍在，不能被"放宽"顺手删掉
+    expect(PRODUCT_LOCK).toContain('Do NOT reshape, distort, redesign, recolor or restyle')
   })
 
   it('仍然保持精简（没有把原文那 330 字符整段搬回来）', () => {
