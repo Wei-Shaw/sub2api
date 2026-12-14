@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -1430,6 +1431,46 @@ func extractPromptLikeInstructionsFromInput(reqBody map[string]any) string {
 		}
 	}
 	return strings.Join(texts, "\n\n")
+}
+
+// applyCacheableCodexDefault handles missing instructions on full Responses
+// requests. Keep the OAuth compatibility field empty. A continuation already
+// has its prefix upstream.
+func applyCacheableCodexDefault(body map[string]any, model string) {
+	body["instructions"] = ""
+	if strings.TrimSpace(firstNonEmptyString(body["previous_response_id"])) != "" {
+		return
+	}
+	var input []any
+	switch v := body["input"].(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return
+		}
+		input = []any{map[string]any{"type": "message", "role": "user", "content": v}}
+	case []any:
+		input = v
+	default:
+		return
+	}
+	// Keep additional_tools in front. New clients supply their own developer
+	// prefix. System messages are handled by extractSystemMessagesFromInput.
+	pos := 0
+	for ; pos < len(input); pos++ {
+		item, _ := input[pos].(map[string]any)
+		if item["type"] != "additional_tools" {
+			break
+		}
+	}
+	if pos == len(input) {
+		return
+	}
+	first, _ := input[pos].(map[string]any)
+	if first["role"] != "user" {
+		return
+	}
+	prefix := map[string]any{"type": "message", "role": "developer", "content": []any{map[string]any{"type": "input_text", "text": defaultCodexSynthInstructions(model)}}}
+	body["input"] = slices.Insert(input, pos, any(prefix))
 }
 
 // defaultCodexSynthInstructions 返回合成路径在 instructions 为空时应填入的默认提示词。

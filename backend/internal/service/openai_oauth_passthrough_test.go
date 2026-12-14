@@ -2877,3 +2877,54 @@ func TestOpenAIGatewayService_OAuthLegacy_GroupForceOpenAIUltrafast(t *testing.T
 		require.Nil(t, upstream.lastReq)
 	})
 }
+
+func TestResponsesCacheableCodexDefaults(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, model, fields, wantRole, wantText, wantInstructions string
+		count                                                     int
+	}{
+		{"ordinary", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"}]`, "developer", "base", "", 2},
+		{"string", "gpt-6.2-sol", `"input":"hi"`, "developer", "base", "", 2},
+		{"client base", "gpt-6.3-astra", `"input":[{"role":"developer","content":[{"type":"input_text","text":"custom"}]},{"role":"user","content":"hi"}]`, "developer", "custom", "", 2},
+		{"append", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"},{"role":"assistant","content":"OK"},{"role":"user","content":"again"}]`, "developer", "base", "", 4},
+		{"explicit", "gpt-6.3-astra", `"instructions":"current turn","input":"hi"`, "user", "hi", "current turn", 1},
+		{"legacy", "gpt-6.1-sol", `"input":"hi"`, "user", "hi", "base", 1},
+		{"system", "gpt-6.2-astra", `"input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, "user", "hi", "custom", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\ndata: [DONE]\n\n")),
+			}}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := &Account{
+				ID: 123, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+				Credentials: map[string]any{"access_token": "test"},
+				Extra:       map[string]any{"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModeOff},
+			}
+			_, err := svc.Forward(context.Background(), c, account, []byte(fmt.Sprintf(`{"model":%q,"stream":true,"prompt_cache_key":"stable",%s}`, tc.model, tc.fields)))
+			require.NoError(t, err)
+			out := gjson.ParseBytes(upstream.lastBody)
+			base := defaultCodexSynthInstructions(tc.model)
+			if tc.wantInstructions == "base" {
+				tc.wantInstructions = base
+			}
+			if tc.wantText == "base" {
+				tc.wantText = base
+			}
+			require.True(t, out.Get("instructions").String() == tc.wantInstructions, "unexpected top-level instructions (%d bytes)", len(out.Get("instructions").String()))
+			require.Len(t, out.Get("input").Array(), tc.count)
+			require.Equal(t, tc.wantRole, out.Get("input.0.role").String())
+			content := out.Get("input.0.content")
+			if content.IsArray() {
+				content = content.Get("0.text")
+			}
+			require.True(t, tc.wantText == content.String())
+			require.Equal(t, "stable", out.Get("prompt_cache_key").String())
+		})
+	}
+}
