@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import type { AdminUsageQueryParams } from '@/api/admin/usage'
 import UsageCleanupDialog from '../UsageCleanupDialog.vue'
 
 const { createCleanupTask } = vi.hoisted(() => ({ createCleanupTask: vi.fn() }))
@@ -65,5 +66,39 @@ it('shows the active cleanup scope on open, after edits and on confirmation', as
   expect(createCleanupTask).toHaveBeenNthCalledWith(2, {
     start_date: '2026-08-31', end_date: '2026-09-03', timezone: 'Europe/Paris',
     user_id: 55, api_key_id: 66
+  })
+})
+
+const sync = ' · usage.type: usage.sync'
+const stream = ' · usage.type: usage.stream'
+const balance = ' · admin.usage.billingType: admin.usage.billingTypeBalance'
+const subscription = ' · admin.usage.billingType: admin.usage.billingTypeSubscription'
+
+it.each<[AdminUsageQueryParams, string, boolean?]>([
+  [{}, ''],
+  [{ request_type: 'sync', billing_type: 0 }, sync + balance, false],
+  [{ request_type: 'sync', billing_type: 1 }, sync + subscription, false],
+  [{ request_type: 'stream', billing_type: 0 }, stream + balance, true],
+  [{ request_type: 'stream', billing_type: 1 }, stream + subscription, true],
+  [{ stream: false }, sync],
+  [{ stream: true }, stream]
+])('previews and submits cleanup filters %j', async (types, suffix, legacyStream) => {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const filters = { model: 'test-model', user_id: 11, group_id: 44, ...types }
+  const wrapper = mount(UsageCleanupDialog, {
+    props: { show: false, startDate: '2026-09-01', endDate: '2026-09-02', filters },
+    global: { stubs: { teleport: true } }
+  })
+  await wrapper.setProps({ show: true })
+  const scope = `admin.usage.cleanup.range: 2026-09-01 – 2026-09-02 (${timezone})` +
+    ' · usage.model: test-model · admin.usage.userFilter #11 · admin.usage.group #44' + suffix
+  await wrapper.get('button.btn-danger').trigger('click')
+  const confirmation = wrapper.findAll('[role="dialog"]')[1]
+  expect(confirmation.get('p.break-words').text()).toBe(scope)
+  expect(wrapper.get('p.break-words').text()).toBe(scope)
+  await confirmation.findAll('button').find(button => button.text() === 'admin.usage.cleanup.confirmSubmit')!.trigger('click')
+  expect(createCleanupTask).toHaveBeenLastCalledWith({
+    start_date: '2026-09-01', end_date: '2026-09-02', timezone, ...filters,
+    ...(legacyStream === undefined ? {} : { stream: legacyStream })
   })
 })
