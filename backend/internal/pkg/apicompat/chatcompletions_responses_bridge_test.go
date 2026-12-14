@@ -255,19 +255,45 @@ func TestChatToResponsesStreamsRefusal(t *testing.T) {
 	}, state)...)
 	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
 
+	var types []string
 	var deltas []string
-	for _, event := range events {
-		if event.Type == "response.refusal.delta" {
-			deltas = append(deltas, event.Delta)
+	require.NotEmpty(t, events)
+	terminal := events[len(events)-1]
+	require.NotNil(t, terminal.Response)
+	require.Len(t, terminal.Response.Output, 1)
+	message := terminal.Response.Output[0]
+	require.NotEmpty(t, message.ID)
+
+	for i, event := range events {
+		types = append(types, event.Type)
+		require.Equal(t, i, event.SequenceNumber)
+		switch event.Type {
+		case "response.refusal.delta", "response.refusal.done":
+			require.Equal(t, message.ID, event.ItemID)
 			wire, err := json.Marshal(event)
 			require.NoError(t, err)
 			require.Contains(t, string(wire), `"content_index":0`)
 			require.Contains(t, string(wire), `"output_index":0`)
+			if event.Type == "response.refusal.delta" {
+				deltas = append(deltas, event.Delta)
+			} else {
+				require.Contains(t, string(wire), `"refusal":"The request was declined."`)
+			}
 		}
 	}
+	require.Equal(t, []string{
+		"response.created",
+		"response.output_item.added",
+		"response.content_part.added",
+		"response.refusal.delta",
+		"response.refusal.delta",
+		"response.refusal.done",
+		"response.content_part.done",
+		"response.output_item.done",
+		"response.incomplete",
+	}, types)
 	require.Equal(t, []string{first, rest}, deltas)
-	terminal := events[len(events)-1]
-	require.Equal(t, "response.incomplete", terminal.Type)
+	require.NotNil(t, terminal.Response.IncompleteDetails)
 	require.Equal(t, "content_filter", terminal.Response.IncompleteDetails.Reason)
-	require.Equal(t, []ResponsesContentPart{{Type: "refusal", Refusal: first + rest}}, terminal.Response.Output[0].Content)
+	require.Equal(t, []ResponsesContentPart{{Type: "refusal", Refusal: first + rest}}, message.Content)
 }
