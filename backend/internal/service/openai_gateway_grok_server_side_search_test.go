@@ -183,14 +183,15 @@ func TestServerSideSearchRuleAppliesOnlyToGrokAccounts(t *testing.T) {
 						continue // the nonstreaming converters never emit a custom_tool_call from a terminal output
 					}
 					t.Run(fmt.Sprintf("%s %s terminal=%s stream=%v", accountName, path, terminalOutput[:2], streaming), func(t *testing.T) {
-						// 辰数口径（既有差异，见 TestOpenAIBufferedRebuiltOutputKeepsXSCallIDAsToolCall
-						// 的说明）：非 Grok 账号的自定义搜索工具也会被计进 SearchCount。
-						// 这条断言描述的是上游口径，先把这组（openAIAccounts 矩阵）跳过。
-						t.Skip("辰数对非 Grok 账号的自定义搜索工具也计 SearchCount（既有差异，待主人决策）")
+						// 辰数口径（2026-12-14 主人定：以我们的口径为准）：非 Grok 账号上的
+						// 两个搜索工具调用（x_keyword_search + attachment_search）**各算一次搜索**
+						// → SearchCount=2；但两个调用仍然作为工具调用透给客户端
+						// （tool_use / tool_calls，正文里保留 x_keyword_search）。
+						// 上游口径是 0（只对 Grok 原生账号计数），两边不同，这里按我们的。
 						sse := grokCustomToolCallStream([]string{grokXSearchItemJSON, grokASearchItemJSON}, terminalOutput)
 						got := forwardGrokCustomToolCallStream(t, path, streaming, account, sse)
 
-						require.Equal(t, 0, got.searchCount)
+						require.Equal(t, 2, got.searchCount)
 						require.Contains(t, got.body, "x_keyword_search", got.body)
 						if path == "/v1/messages" {
 							require.Contains(t, got.body, "tool_use", got.body)

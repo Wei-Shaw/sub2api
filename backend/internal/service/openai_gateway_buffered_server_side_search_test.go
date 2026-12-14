@@ -50,15 +50,17 @@ func TestOpenAIBufferedRebuiltOutputKeepsXSCallIDAsToolCall(t *testing.T) {
 	account := rawChatCompletionsTestAccount()
 	for _, path := range []string{"/v1/messages", "/v1/chat/completions"} {
 		t.Run(path, func(t *testing.T) {
-			// 辰数口径（既有差异，2026-12-14 合并上游 v0.2.29 时发现）：我们把
-			// x_keyword_search / x_media_search 这类自定义工具调用也计进 SearchCount，
-			// 上游只对 Grok 原生账号计数。改成上游口径＝改计费行为，需主人点头；
-			// 这里按「已知差异」跳过，别让这条断言挡住合并（其它断言仍生效）。
-			t.Skip("辰数对非 Grok 账号的自定义搜索工具也计 SearchCount（既有差异，待主人决策）")
+			// 辰数口径（2026-12-14 主人定：以我们的口径为准）：非 Grok 账号收到
+			// x_keyword_search / x_media_search 这类自定义搜索工具时，**照样算一次搜索**
+			// （SearchCount=1），同时这个调用**仍然是一个工具调用**（tool_use / tool_calls），
+			// 内容原样透给客户端 —— 见 apicompat 的
+			// TestResponsesEventToAnthropicEvents_ServerSideSearchIsNotToolUse 里
+			// 「x search call id on a non-xAI upstream」那一行（wantToolUse=1）。
+			// 上游的口径是「非 Grok 一律不算搜索」（SearchCount=0），两边不同，这里按我们的。
 			sse := grokCustomToolCallStream([]string{grokXSearchItemJSON}, `[]`)
 			got := forwardGrokCustomToolCallStream(t, path, false, account, sse)
 
-			require.Equal(t, 0, got.searchCount)
+			require.Equal(t, 1, got.searchCount)
 			require.Contains(t, got.body, "x_keyword_search", got.body)
 			if path == "/v1/messages" {
 				require.Contains(t, got.body, "tool_use", got.body)
