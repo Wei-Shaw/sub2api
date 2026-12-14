@@ -175,6 +175,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			break
 		}
 
+		if rejectSelectedAccountIfModerated(c, selected.Account.ID, selectionReleaseFunc(selected), webSearchSecurityAuditError) {
+			return
+		}
+
 		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected)
 		if !acquireOK {
 			// First hop: surface concurrency errors; later hops try another account.

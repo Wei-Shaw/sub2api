@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -21,6 +24,11 @@ var (
 	ErrSchedulerFallbackLimited         = errors.New("scheduler db fallback limited")
 	ErrSchedulerGroupLifecycleLeaseBusy = errors.New("scheduler group lifecycle lease busy")
 	ErrSchedulerBucketRebuildBusy       = errors.New("scheduler bucket rebuild busy")
+)
+
+const (
+	// schedulerSharedFallbackTimeout 是合并回源在未配置 db_fallback_timeout_seconds 时的时长上限；合并回源不随单个调用方取消。
+	schedulerSharedFallbackTimeout = 30 * time.Second
 )
 
 const (
@@ -144,6 +152,9 @@ type SchedulerSnapshotService struct {
 	fullRebuildRequested uint64
 	fullRebuildCompleted uint64
 	fullRebuildLastErr   error
+
+	// fallbackLoads 合并同一 bucket 的并发数据库回源。
+	fallbackLoads singleflight.Group
 }
 
 func NewSchedulerSnapshotService(
@@ -212,26 +223,97 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	useMixed := (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform
 	mode := s.resolveMode(platform, hasForcePlatform)
 	bucket := s.bucketFor(groupID, platform, mode)
-	var writeToken SchedulerBucketWriteToken
-	canPublish := false
 	if err := ctx.Err(); err != nil {
 		return nil, useMixed, err
 	}
 
 	if s.cache != nil {
-		cached, hit, err := s.cache.GetSnapshot(ctx, bucket)
+		cached, hit, err := s.readSnapshotAccounts(ctx, bucket)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, useMixed, ctxErr
 		}
 		if err != nil {
 			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache read failed: bucket=%s err=%v", bucket.String(), err)
 		} else if hit {
-			return derefAccounts(cached), useMixed, nil
+			// A shared-mode instance may have populated this bucket before the
+			// operator enabled isolation. Snapshot rows retain group membership.
+			if s.cfg.SimpleModeGroupIsolationEnabled() {
+				cached = slices.DeleteFunc(cached, func(a Account) bool { return !a.matchesSchedulingGroup(groupID) })
+			}
+			return cached, useMixed, nil
 		}
+	}
+
+	accounts, err := s.loadFallbackAccounts(ctx, bucket, useMixed)
+	if err != nil {
+		return nil, useMixed, err
+	}
+	return accounts, useMixed, nil
+}
+
+// readSnapshotAccounts 读取 bucket 快照，只返回当前可调度的账号；缓存实现能直接返回值切片时直接使用该切片。
+// 快照缓存的是配置的账号池，限流、过载、临时不可调度等限时封禁在每次读取时判定，到期无需写入或 outbox 事件。
+func (s *SchedulerSnapshotService) readSnapshotAccounts(ctx context.Context, bucket SchedulerBucket) ([]Account, bool, error) {
+	if reader, ok := s.cache.(schedulerSnapshotValuesReader); ok {
+		accounts, hit, err := reader.GetSnapshotValues(ctx, bucket)
+		if err != nil || !hit {
+			return nil, false, err
+		}
+		// GetSnapshotValues 返回的切片由本次调用独占，可以原地压缩。
+		return compactSchedulableAccounts(accounts), true, nil
+	}
+	cached, hit, err := s.cache.GetSnapshot(ctx, bucket)
+	if err != nil || !hit {
+		return nil, false, err
+	}
+	return derefSchedulableAccounts(cached), true, nil
+}
+
+// loadFallbackAccounts 回源数据库读取 bucket 的账号，取得发布令牌时尽力回写快照。
+// 同一 bucket 的并发回源合并为一次：合并回源与回写不随单个调用方取消，各调用方按自身 ctx 等待结果，
+// 并各自得到一份只含当前可调度账号的独占切片；账号的 map、切片底层数组与指针指向的值在调用方之间共享，不得原地修改。
+func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
+	loadCtx := context.WithoutCancel(ctx)
+	results := s.fallbackLoads.DoChan(bucket.String(), func() (result any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("scheduler db fallback panicked", "bucket", bucket.String(), "panic", recovered, "stack", string(debug.Stack()))
+				result, err = nil, fmt.Errorf("scheduler db fallback panicked: %v", recovered)
+			}
+		}()
+		return s.loadAndPublishFallback(loadCtx, bucket, useMixed)
+	})
+	select {
+	case result := <-results:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		shared, _ := result.Val.([]Account)
+		if shared == nil {
+			return nil, nil
+		}
+		accounts := make([]Account, 0, len(shared))
+		for i := range shared {
+			if shared[i].IsSchedulable() {
+				accounts = append(accounts, shared[i])
+			}
+		}
+		return accounts, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// loadAndPublishFallback 先取发布令牌再读数据库：令牌之后发生的 Retire 会拦下这次回写。
+// 取令牌、读库与回写共用 withSharedFallbackTimeout 的时限。
+func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
+	ctx, cancel := s.withSharedFallbackTimeout(ctx)
+	defer cancel()
+
+	var writeToken SchedulerBucketWriteToken
+	canPublish := false
+	if s.cache != nil {
 		token, err := s.cache.CaptureBucketWriteToken(ctx, bucket)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, useMixed, ctxErr
-		}
 		if err != nil {
 			if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 				slog.Debug("[Scheduler] cache publish fenced", "bucket", bucket.String())
@@ -245,22 +327,16 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	}
 
 	if err := s.guardFallback(ctx); err != nil {
-		return nil, useMixed, err
+		return nil, err
 	}
 
-	fallbackCtx, cancel := s.withFallbackTimeout(ctx)
-	defer cancel()
-
-	accounts, err := s.loadAccountsFromDB(fallbackCtx, bucket, useMixed)
+	accounts, err := s.loadAccountsFromDB(ctx, bucket, useMixed)
 	if err != nil {
-		return nil, useMixed, err
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, useMixed, ctxErr
+		return nil, err
 	}
 
 	if s.cache != nil && canPublish {
-		if err := s.cache.SetSnapshot(fallbackCtx, bucket, writeToken, accounts); err != nil {
+		if err := s.cache.SetSnapshot(ctx, bucket, writeToken, accounts); err != nil {
 			if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 				slog.Debug("[Scheduler] cache publish fenced", "bucket", bucket.String())
 			} else {
@@ -269,7 +345,26 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		}
 	}
 
-	return accounts, useMixed, nil
+	// 回写与共享结果保留完整的配置池；限时封禁在各调用方读取时按 IsSchedulable 判定（见 loadFallbackAccounts）。
+	return accounts, nil
+}
+
+// hydrateSelectedAccount checks the full account before handing it to the forwarder.
+func (s *SchedulerSnapshotService) hydrateSelectedAccount(ctx context.Context, groupID *int64, account *Account) (*Account, error) {
+	if s == nil || account == nil {
+		return account, nil
+	}
+	hydrated, err := s.GetAccount(ctx, account.ID)
+	if err != nil {
+		return nil, err
+	}
+	if hydrated == nil {
+		return nil, fmt.Errorf("selected account %d not found during hydration", account.ID)
+	}
+	if s.cfg.SimpleModeGroupIsolationEnabled() && !hydrated.matchesSchedulingGroup(groupID) {
+		return nil, ErrNoAvailableAccounts
+	}
+	return hydrated, nil
 }
 
 func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int64) (*Account, error) {
@@ -687,7 +782,7 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 }
 
 func (s *SchedulerSnapshotService) handleGroupEvent(ctx context.Context, groupID *int64, seen map[batchSeenKey]struct{}) error {
-	if groupID == nil || *groupID <= 0 || s.isRunModeSimple() {
+	if groupID == nil || *groupID <= 0 || s.cfg.UsesSharedSimpleModePool() {
 		return nil
 	}
 	if seen != nil {
@@ -719,7 +814,7 @@ func (s *SchedulerSnapshotService) reconcileGroupLifecycle(ctx context.Context, 
 // active 仅 Reopen canonical bucket；missing/inactive 同时 Retire canonical 与已登记历史 bucket；
 // group event 路径只有在权威决策和后续重建全部成功后才会标记 seen。
 func (s *SchedulerSnapshotService) prepareGroupLifecycle(ctx context.Context, groupID int64, knownHistorical []SchedulerBucket) (plan schedulerGroupLifecyclePlan, retErr error) {
-	if groupID <= 0 || s.isRunModeSimple() {
+	if groupID <= 0 || s.cfg.UsesSharedSimpleModePool() {
 		return schedulerGroupLifecyclePlan{}, nil
 	}
 	if s.cache == nil || s.groupRepo == nil {
@@ -1048,16 +1143,15 @@ func (s *SchedulerSnapshotService) rebuildFullSnapshot(ctx context.Context, reas
 		return ErrSchedulerCacheNotReady
 	}
 
-	// 当前模式所需的全局读取必须先成功：桶注册表始终必需，standard 还需活跃分组 ID；
-	// 失败时不执行 Capture/Retire/Reopen 或 DB 查询。
-	// simple 模式不获取分组生命周期权威；standard 的 stale candidate 仍须在租约内 fresh 确认后才能退休。
+	// 所有模式均依赖桶注册表。按分组调度时还要读取活跃分组 ID，
+	// 并在租约内确认分组状态后才可退休历史桶。
 	registered, err := s.cache.ListBuckets(ctx)
 	if err != nil {
 		return err
 	}
 	registered = dedupeBuckets(registered)
 
-	if s.isRunModeSimple() {
+	if s.cfg.UsesSharedSimpleModePool() {
 		canonical := schedulerCanonicalBuckets(0)
 		captured, err := s.captureFullRebuildCanonicalTasks(ctx, canonical)
 		if err != nil {
@@ -1472,42 +1566,28 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 	if s.accountRepo == nil {
 		return nil, ErrSchedulerCacheNotReady
 	}
-	groupID := bucket.GroupID
-	if s.isRunModeSimple() {
-		groupID = 0
+	var groupID *int64
+	if !s.cfg.UsesSharedSimpleModePool() && bucket.GroupID > 0 {
+		groupID = &bucket.GroupID
 	}
-
+	platforms := []string{bucket.Platform}
 	if useMixed {
-		platforms := []string{bucket.Platform, PlatformAntigravity}
-		var accounts []Account
-		var err error
-		if groupID > 0 {
-			accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatforms(ctx, groupID, platforms)
-		} else if s.isRunModeSimple() {
-			accounts, err = s.accountRepo.ListSchedulableByPlatforms(ctx, platforms)
-		} else {
-			accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, platforms)
-		}
-		if err != nil {
-			return nil, err
-		}
-		filtered := make([]Account, 0, len(accounts))
-		for _, acc := range accounts {
-			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
-				continue
-			}
-			filtered = append(filtered, acc)
-		}
-		return filtered, nil
+		platforms = append(platforms, PlatformAntigravity)
 	}
-
-	if groupID > 0 {
-		return s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, groupID, bucket.Platform)
+	// Cache the configured pool, as model availability does. Time-based blocks
+	// must be checked on each read so expiry needs no write or outbox event.
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, platforms, s.cfg.UsesSharedSimpleModePool())
+	if err != nil || !useMixed {
+		return accounts, err
 	}
-	if s.isRunModeSimple() {
-		return s.accountRepo.ListSchedulableByPlatform(ctx, bucket.Platform)
+	filtered := make([]Account, 0, len(accounts))
+	for _, acc := range accounts {
+		if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+			continue
+		}
+		filtered = append(filtered, acc)
 	}
-	return s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, bucket.Platform)
+	return filtered, nil
 }
 
 func (s *SchedulerSnapshotService) loadAccountsForRebuild(
@@ -1543,7 +1623,7 @@ func (s *SchedulerSnapshotService) bucketFor(groupID *int64, platform string, mo
 }
 
 func (s *SchedulerSnapshotService) normalizeGroupID(groupID *int64) int64 {
-	if s.isRunModeSimple() {
+	if s.cfg.UsesSharedSimpleModePool() {
 		return 0
 	}
 	if groupID == nil || *groupID <= 0 {
@@ -1553,7 +1633,7 @@ func (s *SchedulerSnapshotService) normalizeGroupID(groupID *int64) int64 {
 }
 
 func (s *SchedulerSnapshotService) normalizeGroupIDs(groupIDs []int64) []int64 {
-	if s.isRunModeSimple() {
+	if s.cfg.UsesSharedSimpleModePool() {
 		return []int64{0}
 	}
 	if len(groupIDs) == 0 {
@@ -1614,8 +1694,13 @@ func (s *SchedulerSnapshotService) withFallbackTimeout(ctx context.Context) (con
 	return context.WithTimeout(ctx, timeout)
 }
 
-func (s *SchedulerSnapshotService) isRunModeSimple() bool {
-	return s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
+// withSharedFallbackTimeout 为合并回源设置时长上限：db_fallback_timeout_seconds 为正时取该值，否则取 schedulerSharedFallbackTimeout。
+func (s *SchedulerSnapshotService) withSharedFallbackTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	timeout := schedulerSharedFallbackTimeout
+	if s.cfg != nil && s.cfg.Gateway.Scheduling.DbFallbackTimeoutSeconds > 0 {
+		timeout = time.Duration(s.cfg.Gateway.Scheduling.DbFallbackTimeoutSeconds) * time.Second
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
 func (s *SchedulerSnapshotService) outboxPollInterval() time.Duration {
@@ -1654,13 +1739,25 @@ func dedupeBuckets(in []SchedulerBucket) []SchedulerBucket {
 	return out
 }
 
-func derefAccounts(accounts []*Account) []Account {
+// compactSchedulableAccounts 原地保留当前可调度的账号；accounts 必须由调用方独占。
+func compactSchedulableAccounts(accounts []Account) []Account {
+	out := accounts[:0]
+	for i := range accounts {
+		if accounts[i].IsSchedulable() {
+			out = append(out, accounts[i])
+		}
+	}
+	clear(accounts[len(out):])
+	return out
+}
+
+func derefSchedulableAccounts(accounts []*Account) []Account {
 	if len(accounts) == 0 {
 		return []Account{}
 	}
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
-		if account == nil {
+		if account == nil || !account.IsSchedulable() {
 			continue
 		}
 		out = append(out, *account)

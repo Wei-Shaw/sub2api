@@ -51,6 +51,22 @@ func TestOpenAICompatibleTextTargetAllowsCompositeProviders(t *testing.T) {
 	}
 }
 
+// ollama_cloud 目标不会经 DetectModelPlatform 的模型名前缀产生（无 ollama 前缀，
+// fail closed），只能来自 composite 路由已解析的 context；这里预置解析结果后
+// 断言文本目标白名单放行 ollama_cloud。
+func TestOpenAICompatibleTextTargetAllowsOllamaCloudResolvedRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses", "/v1/responses/input_tokens", "/v1/messages/count_tokens"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", path, nil)
+		c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformOllamaCloud))
+		apiKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformComposite}}
+
+		require.True(t, openAICompatibleTextTargetAllowed(c, apiKey, "gpt-oss:20b"), "path=%s", path)
+	}
+}
+
 // WS ingress 对 CN 账号既过不了 transport 过滤、HTTP 桥也没有 Responses 转换，
 // 放行只会把明确的策略拒绝换成 "no available account"，因此 WS 白名单保持 openai+grok。
 func TestResponsesWebSocketCompositePlatformGuardKeepsOpenAIAndGrokOnly(t *testing.T) {
@@ -133,14 +149,34 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	require.True(t, changed)
 	require.JSONEq(t, `{"reasoning":{"effort":"medium"}}`, string(bound))
 
-	omittedCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	omittedCtx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
-	omittedCtx.Request = omittedCtx.Request.WithContext(service.WithResolvedTargetPlatform(omittedCtx.Request.Context(), service.PlatformOpenAI))
-	bindOpenAIReasoningEffortPolicyForMessagesRequest(omittedCtx, apiKey, []byte(`{"model":"gpt-5"}`))
-	omitted, changed, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(omittedCtx.Request.Context(), body)
-	require.NoError(t, err)
-	require.False(t, changed)
-	require.Equal(t, body, omitted)
+	synthesizedGroup := &service.Group{
+		Platform: service.PlatformComposite,
+		ReasoningEffortMappings: []service.ReasoningEffortMapping{
+			{From: "medium", To: "low"},
+			{From: "none", To: "low"},
+		},
+	}
+	synthesizedAPIKey := &service.APIKey{Group: synthesizedGroup}
+	for _, tc := range []struct {
+		name     string
+		request  string
+		response string
+		want     string
+	}{
+		{name: "default medium", request: `{"model":"gpt-5"}`, response: `{"reasoning":{"effort":"medium"}}`, want: "medium"},
+		{name: "disabled thinking none", request: `{"model":"gpt-5","thinking":{"type":"disabled"}}`, response: `{"reasoning":{"effort":"none"}}`, want: "low"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			omittedCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			omittedCtx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			omittedCtx.Request = omittedCtx.Request.WithContext(service.WithResolvedTargetPlatform(omittedCtx.Request.Context(), service.PlatformOpenAI))
+			bindOpenAIReasoningEffortPolicyForMessagesRequest(omittedCtx, synthesizedAPIKey, []byte(tc.request))
+			got, changed, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(omittedCtx.Request.Context(), []byte(tc.response))
+			require.NoError(t, err)
+			require.Equal(t, tc.want != "medium", changed)
+			require.Equal(t, tc.want, gjson.GetBytes(got, "reasoning.effort").String())
+		})
+	}
 
 	denyGroup := *group
 	denyGroup.MaxReasoningEffortOverLimit = service.ReasoningEffortOverLimitDeny

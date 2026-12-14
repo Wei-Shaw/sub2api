@@ -15,8 +15,12 @@ response. Healthy generations can remain open while an upstream is thinking.
   image, video, and batch-image endpoints.
 - `gateway.text_max_body_size: 33554432` limits the known pure-text
   `/embeddings` and `/alpha/search` endpoints to 32 MiB.
-- `gateway.request_body_memory_budget_bytes: 1073741824` shares a 1 GiB
-  buffering budget across gateway routes and aliases. Chunk allocations, the
+- `gateway.request_body_memory_budget_bytes` shares one buffering budget
+  across gateway routes and aliases. When it is set in neither the config file
+  nor `GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES`, startup sizes it to a quarter
+  of the process memory limit (the smallest of physical memory, the cgroup
+  limit and `GOMEMLIMIT`), never below 1 GiB, and logs the chosen value. Any
+  explicit value is used as-is (`0` disables the budget). Chunk allocations, the
   contiguous body copy, decompressed output, JSON normalization, and a Zstd
   decoder reservation are charged before allocation. Each phase releases the
   intermediate allocations it no longer references: chunks after assembly,
@@ -104,10 +108,12 @@ to reclaim that unreachable memory immediately.
 
 For example, 200 long-lived streams retaining 4 MiB each account for about
 800 MiB before new uploads and decoding. Another 32 concurrent Zstd decoders
-can reserve 256 MiB of window space alone, exceeding the default 1 GiB budget
-before their input/output buffers are counted. Increase the budget for such a
-workload only with sufficient instance memory, or reduce concurrency/request
-sizes. Leave separate memory headroom for SSE frames (which may be larger than
+can reserve 256 MiB of window space alone, exceeding a 1 GiB budget (the
+auto-sized value on instances with 4 GiB or less) before their input/output
+buffers are counted. Increase the budget for such a workload only with
+sufficient instance memory, or reduce concurrency/request sizes. Deployments
+that copied the old example config pin `request_body_memory_budget_bytes:
+1073741824`; remove that line to use auto-sizing. Leave separate memory headroom for SSE frames (which may be larger than
 the queue budget), conversion state, caches, connections and GC. Setting the
 budget to `0` disables ingress memory admission rather than limiting RSS.
 
@@ -185,6 +191,7 @@ server {
     server_name api.example.com;
 
     client_header_timeout 10s;
+    client_body_timeout 150s;
     client_max_body_size 256m;
     large_client_header_buffers 4 16k;
     limit_conn sub2api_conn 40;
@@ -217,6 +224,14 @@ server {
     }
 }
 ```
+
+`client_body_timeout` bounds the gap between two successive reads from the
+client body, not the total duration of an upload. Keep it above
+`gateway.request_body_read_timeout_seconds` (120 seconds by default) so the
+application reaches its own read deadline first and returns the structured 408.
+A deployment that deliberately sets a shorter proxy timeout will not reach
+that response: the edge proxy closes the request first and may return an
+opaque error to the client.
 
 If Nginx gzip is enabled in the `http` block, keep `text/event-stream` out of
 `gzip_types` and do not use `gzip_types *` for Sub2API. The

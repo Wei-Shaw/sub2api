@@ -318,6 +318,9 @@ func TestProcessOpenAINonStream_EmitsSameEventShape(t *testing.T) {
 func TestProcessOpenAINonStream_SurfacesError(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
+	// 失败路径会写 account_test.failed 日志（读 c.Request），真实调用里一定有请求，
+	// 这里补一个，避免测试环境 c.Request 为 nil 时空指针。
+	c.Request = httptest.NewRequest(http.MethodPost, "/internal/intelligence-check", nil)
 
 	body := `{"error":{"message":"upstream overloaded","type":"server_error"}}`
 	require.Error(t, (&AccountTestService{}).processOpenAINonStream(c, strings.NewReader(body)))

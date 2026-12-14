@@ -346,8 +346,10 @@ func (s *OpenAIQuotaService) queryResetCreditDetails(ctx context.Context, client
 }
 
 // ResetCredit consumes one rate_limit_reset_credit for the given OpenAI account.
-// The redeem_request_id is auto-generated (uuid-like) — upstream uses it for
-// idempotency. Returns the consumed credit metadata so the UI can refresh.
+// It targets the credit that expires first when the credit details name it,
+// and otherwise lets upstream choose. The redeem_request_id is auto-generated
+// (uuid-like) — upstream uses it for idempotency. Returns the consumed credit
+// metadata so the UI can refresh.
 func (s *OpenAIQuotaService) ResetCredit(ctx context.Context, accountID int64) (*OpenAIQuotaResetResult, error) {
 	redeemRequestID, err := generateRedeemRequestID()
 	if err != nil {
@@ -403,6 +405,10 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 	callCtx, cancel := context.WithTimeout(ctx, openaiQuotaUpstreamTimeout)
 	defer cancel()
 	agentIdentity := s.isAgentIdentityAccount(ctx, accountID)
+	if !targeted {
+		// A manual reset spends the credit that expires first, like the automatic reset.
+		creditID = earliestOpenAIResetCreditID(s.queryResetCreditDetails(callCtx, client, accessToken, chatGPTAccountID, fedRAMP, accountID))
+	}
 
 	var payload OpenAIQuotaResetResult
 	for recovered := false; ; {
@@ -412,7 +418,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 		}
 		headers["content-type"] = "application/json"
 		body := map[string]string{"redeem_request_id": redeemRequestID}
-		if targeted {
+		if creditID != "" {
 			body["credit_id"] = creditID
 		}
 		resp, err := client.R().

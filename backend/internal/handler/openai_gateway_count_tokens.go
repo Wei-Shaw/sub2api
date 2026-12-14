@@ -84,6 +84,9 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	}
 
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	if compositePoolAttemptPolicyApplies(c, apiKey) {
+		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
+	}
 	routingModel := reqModel
 	forwardBody := body
 	if channelMapping.Mapped {
@@ -123,7 +126,17 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 		return
 	}
 
+	if rejectSelectedAccountIfModerated(c, account.ID, nil, h.openAISecurityAuditError) {
+		return
+	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
+	if compositePoolAttemptPolicyApplies(c, apiKey) {
+		attemptMapping := h.gatewayService.CompositePoolAttemptChannelMapping(
+			compositePoolAttemptContext(c.Request.Context(), account), apiKey.GroupID, reqModel)
+		if attemptMapping.Mapped {
+			forwardBody = h.gatewayService.ReplaceModelInBody(body, attemptMapping.MappedModel)
+		}
+	}
 	if err := h.gatewayService.ForwardResponsesInputTokens(c.Request.Context(), c, account, forwardBody); err != nil {
 		reqLog.Error("openai_input_tokens.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	}
@@ -233,8 +246,8 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 
 	reqModel := parsedReq.Model
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
-	// composite+grok 在路由层已分流到 GrokCountTokens，这里可达的目标平台是
-	// openai 与 CN 供应商；CN 账号由 ForwardCountTokensAsAnthropic 本地估算。
+	// 单目标 composite+grok 在路由层已分流到 GrokCountTokens；兼容族账号池仍可能
+	// 选中 grok 账号，与 CN 账号一样由 ForwardCountTokensAsAnthropic 本地估算。
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
@@ -247,6 +260,9 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(false, false)))
 
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	if compositePoolAttemptPolicyApplies(c, apiKey) {
+		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
+	}
 	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
@@ -297,8 +313,16 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 		return
 	}
 
+	if rejectSelectedAccountIfModerated(c, account.ID, nil, h.anthropicSecurityAuditError) {
+		return
+	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
-	forwardBody := mappedBodyForMessages(channelMapping.Mapped, channelMapping.MappedModel)
+	attemptMapping := channelMapping
+	if compositePoolAttemptPolicyApplies(c, apiKey) {
+		attemptMapping = h.gatewayService.CompositePoolAttemptChannelMapping(
+			compositePoolAttemptContext(c.Request.Context(), account), apiKey.GroupID, reqModel)
+	}
+	forwardBody := mappedBodyForMessages(attemptMapping.Mapped, attemptMapping.MappedModel)
 	defaultMappedModel := preferredMappedModel
 
 	if err := h.gatewayService.ForwardCountTokensAsAnthropic(c.Request.Context(), c, account, forwardBody, defaultMappedModel); err != nil {

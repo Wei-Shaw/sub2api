@@ -194,6 +194,9 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			ttlRejectedLimit = max(ttlRejectedLimit, account.GeminiExplicitCacheUpstreamMaxTTL())
 			continue
 		}
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
+			return
+		}
 		accountReleaseFunc, ok := h.acquireGeminiCachedContentAccountSlot(c, reqLog, geminiConcurrency, selection)
 		if !ok {
 			return
@@ -275,6 +278,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			Result: &service.ForwardResult{
 				Model: modelName, UpstreamModel: mappedModel,
 				Usage: service.ClaudeUsage{InputTokens: int(tokens)}, CacheStorageTokenHours: storageTokenHours,
+				UpstreamPriceMultiplier: service.VertexUpstreamPriceMultiplier(account, mappedModel, ""),
 			},
 			APIKey: apiKey, User: apiKey.User, Subscription: subscription, PricingAt: pricingAt, ChannelUsageFields: usageFields,
 		})
@@ -674,15 +678,17 @@ func (h *GatewayHandler) submitGeminiCachedContentUsage(
 	if inputTokens <= 0 && storageTokenHours <= 0 {
 		return
 	}
+	priceMultiplier := service.VertexUpstreamPriceMultiplier(account, upstreamModel, "")
 	if upstreamModel == model {
 		upstreamModel = ""
 	}
 	result := &service.ForwardResult{
-		RequestID:              requestID,
-		Model:                  model,
-		UpstreamModel:          upstreamModel,
-		Usage:                  service.ClaudeUsage{InputTokens: inputTokens},
-		CacheStorageTokenHours: storageTokenHours,
+		RequestID:               requestID,
+		Model:                   model,
+		UpstreamModel:           upstreamModel,
+		Usage:                   service.ClaudeUsage{InputTokens: inputTokens},
+		CacheStorageTokenHours:  storageTokenHours,
+		UpstreamPriceMultiplier: priceMultiplier,
 	}
 	inboundEndpoint := GetInboundEndpoint(c)
 	upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
