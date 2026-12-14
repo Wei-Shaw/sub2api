@@ -377,3 +377,16 @@ func TestConflictingFieldMultipartPreambleAndMalformedParts(t *testing.T) {
 	_, conflict = ConflictingField(contentType, body)
 	require.False(t, conflict, "filename* must not be treated as an extended field name")
 }
+
+func TestConflictingFieldAllowsQuotedFilename(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	file, err := writer.CreateFormFile("image", "illustration; name* notes.png")
+	require.NoError(t, err)
+	_, err = file.Write([]byte("synthetic image bytes"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	field, conflict := ConflictingField(writer.FormDataContentType(), body.Bytes())
+	require.False(t, conflict, field)
+}
