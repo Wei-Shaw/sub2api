@@ -521,8 +521,10 @@ func (n *opsFeishuNotifier) enqueue(ctx context.Context, entries []*OpsInsertErr
 // opsFeishuIsModelUnavailable 判断这条错误是不是「这个模型没有任何账号能服务」。
 //
 // 两种文案都算（它们由不同代码路径产生）：
-//   No available accounts: no available accounts supporting model: xxx   ← 派单时没有账号
-//   All available accounts exhausted                                     ← 有账号但全部失败
+//
+//	No available accounts: no available accounts supporting model: xxx   ← 派单时没有账号
+//	All available accounts exhausted                                     ← 有账号但全部失败
+//
 // 后者严格说是「都试过且失败」，但对管理员是同一件事：这个模型现在卖不出去。
 func opsFeishuIsModelUnavailable(entry *OpsInsertErrorLogInput) bool {
 	if entry == nil {
@@ -572,11 +574,11 @@ func (n *opsFeishuNotifier) recordModelUnavailableLocked(entries []*OpsInsertErr
 	n.modelUnavailable = make(map[string]time.Time)
 
 	var sb strings.Builder
-	sb.WriteString("⚠️ 有模型当前没有账号能服务（客户调用会直接 503）\n")
-	sb.WriteString("涉及模型：")
-	sb.WriteString(opsFeishuTruncate(strings.Join(models, "、"), opsFeishuErrorDetailMaxRunes))
-	sb.WriteString("\n常见原因：该模型没挂到任何账号上、账号被分组/渠道定价限制挡住、或账号全部被限流禁用。\n")
-	sb.WriteString("处理：到「分组管理」确认该模型已加到有账号的分组；账号侧看是否被禁用/余额不足。")
+	_, _ = sb.WriteString("⚠️ 有模型当前没有账号能服务（客户调用会直接 503）\n")
+	_, _ = sb.WriteString("涉及模型：")
+	_, _ = sb.WriteString(opsFeishuTruncate(strings.Join(models, "、"), opsFeishuErrorDetailMaxRunes))
+	_, _ = sb.WriteString("\n常见原因：该模型没挂到任何账号上、账号被分组/渠道定价限制挡住、或账号全部被限流禁用。\n")
+	_, _ = sb.WriteString("处理：到「分组管理」确认该模型已加到有账号的分组；账号侧看是否被禁用/余额不足。")
 	return sb.String()
 }
 

@@ -46,8 +46,9 @@ func newUserGroupRateResolver(repo UserGroupRateRepository, cache *gocache.Cache
 // 【2026-11-17 修】原来缓存的是"算好的倍率"，可那个值里含**逐模型倍率**（同一分组、不同模型不一样）。
 // 于是同一用户几秒内先调 A 模型、再调 B 模型，第二条会命中缓存沿用 A 的倍率（实测：先 fable 0.15，
 // 后 sonnet 也被记成 0.15，应为 0.02）。现在缓存只表达"用户有没有专属倍率"：
-//   · 有专属 → 用它（与模型无关，缓存正确）
-//   · 没有   → 每次都用调用方给的默认值（含逐模型倍率），不再被上一次的模型污染
+//
+//	· 有专属 → 用它（与模型无关，缓存正确）
+//	· 没有   → 每次都用调用方给的默认值（含逐模型倍率），不再被上一次的模型污染
 type userGroupRateCacheEntry struct {
 	hasOverride bool
 	multiplier  float64

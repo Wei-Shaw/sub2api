@@ -108,8 +108,8 @@ type IntelligenceCheckRunFilter struct {
 	// 也不能让用户看到」—— 跑完但没抓到 HTML 的记录，卡片上就是一张「暂无作品」的空框，
 	// 摆在公众墙上既没信息量、又像我们在漏数据。管理员端不受影响（那里要看失败原因）。
 	OnlyWithArtifact bool
-	Limit           int
-	Offset          int
+	Limit            int
+	Offset           int
 }
 
 // IntelligenceCheckRunRepository 是跑测记录与作品原文的仓储接口。

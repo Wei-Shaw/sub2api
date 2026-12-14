@@ -240,10 +240,10 @@ type SystemSettings struct {
 	SubscriptionEnabled bool `json:"subscription_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
-	ModelPlazaProEnabled    bool   `json:"model_plaza_pro_enabled"`
-	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string `json:"model_plaza_description"`
+	ModelPlazaEnabled     bool   `json:"model_plaza_enabled"`
+	ModelPlazaProEnabled  bool   `json:"model_plaza_pro_enabled"`
+	ModelPlazaRequireAuth bool   `json:"model_plaza_require_auth"`
+	ModelPlazaDescription string `json:"model_plaza_description"`
 	// ModelPlazaChannelHealthEnabled 广场价格卡上要不要显示渠道健康条（默认关）。
 	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
 	PluginManagementEnabled        bool `json:"plugin_management_enabled"`
@@ -433,9 +433,9 @@ type PublicSettings struct {
 	SubscriptionEnabled bool `json:"subscription_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
-	ModelPlazaProEnabled    bool `json:"model_plaza_pro_enabled"`
-	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
+	ModelPlazaEnabled     bool `json:"model_plaza_enabled"`
+	ModelPlazaProEnabled  bool `json:"model_plaza_pro_enabled"`
+	ModelPlazaRequireAuth bool `json:"model_plaza_require_auth"`
 	// ModelPlazaChannelHealthEnabled 广场价格卡上那条渠道健康条的开关（默认关）。
 	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
 	PluginManagementEnabled        bool `json:"plugin_management_enabled"`

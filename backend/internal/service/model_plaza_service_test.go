@@ -620,4 +620,3 @@ func TestListGroups_ModelRateMultiplierSetBeforeScheduleEarlyReturn(t *testing.T
 	require.InDelta(t, 1e-6, *m.Pricing.InputPrice, 1e-15, "分组价卡优先：说明走的是阶梯表命中分支")
 	require.InDelta(t, 0.15, m.RateMultiplier, 1e-12, "阶梯表命中提前返回也不能漏掉行倍率")
 }
-

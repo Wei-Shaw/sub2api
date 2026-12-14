@@ -11,7 +11,8 @@ import (
 // 2026-11-26 线上真事：service 层已经放行 body_override_mode="reply"，
 // 但 handler 的 gin binding 标签还写着 \`oneof=off merge replace\`，
 // 于是「只要求回复」在保存渠道时被 400 挡下来，报
-//   Key: 'channelMonitorUpdateRequest.BodyOverrideMode' ... failed on the 'oneof' tag
+//
+//	Key: 'channelMonitorUpdateRequest.BodyOverrideMode' ... failed on the 'oneof' tag
 //
 // 这一组用例把四个请求体的绑定标签钉死：三个老值继续能过，新值 reply 也必须能过，
 // 拼错的值仍然要被拒（别为了修这个把校验放没了）。

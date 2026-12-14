@@ -90,10 +90,10 @@ func (r *channelMonitorRepository) ListModelProbes(ctx context.Context, monitorI
 	}
 	for _, row := range rows {
 		out[row.MonitorID] = append(out[row.MonitorID], service.ModelProbe{
-			Model:           row.Model,
-			Provider:        row.Provider,
-			Endpoint:        row.Endpoint,
-			APIKey:          row.APIKeyEncrypted, // 仍为密文
+			Model:            row.Model,
+			Provider:         row.Provider,
+			Endpoint:         row.Endpoint,
+			APIKey:           row.APIKeyEncrypted, // 仍为密文
 			ReasoningEffort:  row.ReasoningEffort,
 			StreamMode:       row.StreamMode,
 			BodyOverrideMode: row.BodyOverrideMode,

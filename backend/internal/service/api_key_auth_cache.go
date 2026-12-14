@@ -65,16 +65,16 @@ type APIKeyAuthUserSnapshot struct {
 
 // APIKeyAuthGroupSnapshot 分组快照
 type APIKeyAuthGroupSnapshot struct {
-	ID                              int64                         `json:"id"`
-	Name                            string                        `json:"name"`
-	Platform                        string                        `json:"platform"`
-	IsExclusive                     bool                          `json:"is_exclusive"`
-	Status                          string                        `json:"status"`
-	SubscriptionType                string                        `json:"subscription_type"`
-	RateMultiplier                  float64                       `json:"rate_multiplier"`
+	ID               int64   `json:"id"`
+	Name             string  `json:"name"`
+	Platform         string  `json:"platform"`
+	IsExclusive      bool    `json:"is_exclusive"`
+	Status           string  `json:"status"`
+	SubscriptionType string  `json:"subscription_type"`
+	RateMultiplier   float64 `json:"rate_multiplier"`
 	// 逐模型倍率必须进快照：网关扣费时只拿得到 apiKey.Group（来自这份缓存），
 	// 漏了它就会静默退回统一倍率、把配好的模型折扣丢掉（与 peak 字段同一个坑）。
-	ModelRateMultipliers            map[string]float64            `json:"model_rate_multipliers,omitempty"`
+	ModelRateMultipliers map[string]float64 `json:"model_rate_multipliers,omitempty"`
 	// 是否系统托管的「全部分组」：网关要靠它决定"这把钥匙要自己挑成员分组"，
 	// 漏了它会把全部分组当成普通 composite 分组去调度（有专门用例锁这条）。
 	IsSystemDefault                 bool                          `json:"is_system_default,omitempty"`

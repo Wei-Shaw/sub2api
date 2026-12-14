@@ -206,14 +206,14 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 	}
 
 	svcReq := service.CreateAPIKeyRequest{
-		Name:           req.Name,
-		GroupID:        req.GroupID,
-		CustomKey:      req.CustomKey,
-		IPWhitelist:    req.IPWhitelist,
-		IPBlacklist:    req.IPBlacklist,
-		ExpiresInDays:  req.ExpiresInDays,
-		SmartSwitch:    req.SmartSwitch,
-		GroupStrategy:  req.GroupStrategy,
+		Name:          req.Name,
+		GroupID:       req.GroupID,
+		CustomKey:     req.CustomKey,
+		IPWhitelist:   req.IPWhitelist,
+		IPBlacklist:   req.IPBlacklist,
+		ExpiresInDays: req.ExpiresInDays,
+		SmartSwitch:   req.SmartSwitch,
+		GroupStrategy: req.GroupStrategy,
 	}
 	if req.Quota != nil {
 		svcReq.Quota = *req.Quota

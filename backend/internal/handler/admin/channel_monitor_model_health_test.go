@@ -292,8 +292,8 @@ func TestParseModelHealthWindow(t *testing.T) {
 		{"", service.MonitorModelHealthDefaultWindow},
 		{"24h", 24 * time.Hour},
 		{"7d", 7 * 24 * time.Hour},
-		{"5m", 15 * time.Minute},           // 小于下限 15 分钟被抬到 15 分钟
-		{"100d", 30 * 24 * time.Hour},     // 超过上限 30 天被压到 30 天
+		{"5m", 15 * time.Minute},      // 小于下限 15 分钟被抬到 15 分钟
+		{"100d", 30 * 24 * time.Hour}, // 超过上限 30 天被压到 30 天
 		{"garbage", service.MonitorModelHealthDefaultWindow},
 	}
 	for _, c := range cases {

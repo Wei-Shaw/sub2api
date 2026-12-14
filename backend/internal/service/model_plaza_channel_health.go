@@ -261,30 +261,6 @@ func plazaChannelHealthUpstream(endpoint string) string {
 	return host
 }
 
-// plazaChannelHealthModels 把一条监控「管哪些模型」列出来：primary_model + extra_models。
-//
-// 返回值去重并保持原顺序；空名字直接丢掉（历史数据里有手滑存空串的）。
-func plazaChannelHealthModels(primary string, extra []string) []string {
-	seen := make(map[string]struct{}, len(extra)+1)
-	out := make([]string, 0, len(extra)+1)
-	add := func(name string) {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			return
-		}
-		if _, ok := seen[name]; ok {
-			return
-		}
-		seen[name] = struct{}{}
-		out = append(out, name)
-	}
-	add(primary)
-	for _, m := range extra {
-		add(m)
-	}
-	return out
-}
-
 // buildPlazaChannelHealthSnapshot 把原始行按「分组 + 模型」折成一张表。
 //
 // 匹配规则（与任务书的约定一致）：
@@ -358,33 +334,6 @@ func plazaChannelHealthCandidateBetter(candidate, existing PlazaChannelHealth, c
 	}
 	// 到这里两边打平；由于遍历顺序不保证，用 monitorID 兜一个确定性（越小越优先）。
 	return candidateID < existingID
-}
-
-// plazaChannelHealthPlatformMatches 判断监控平台和模型平台算不算同一个。
-//
-// 监控侧（迁移 257）用的是「平台大类」写法（openai / anthropic / google / xai …），
-// 广场侧沿用渠道自己的平台枚举（gemini / grok …），两边对不上名。这里只做最小映射，
-// 不认识的平台一律放行（宁可多显示一条，也不要因为改写名字把健康条整条弄丢）。
-func plazaChannelHealthPlatformMatches(monitorPlatform, modelPlatform string) bool {
-	monitorPlatform = strings.ToLower(strings.TrimSpace(monitorPlatform))
-	modelPlatform = strings.ToLower(strings.TrimSpace(modelPlatform))
-	if monitorPlatform == "" || modelPlatform == "" {
-		return true
-	}
-	if monitorPlatform == modelPlatform {
-		return true
-	}
-	switch monitorPlatform {
-	case "google":
-		return modelPlatform == PlatformGemini
-	case "xai":
-		return modelPlatform == PlatformGrok
-	case PlatformGrok:
-		return modelPlatform == "xai"
-	case PlatformGemini:
-		return modelPlatform == "google"
-	}
-	return false
 }
 
 // ---- 缓存与刷新 ----

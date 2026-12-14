@@ -125,4 +125,3 @@ func TestUserGroupRateResolverResolve_UserOverrideStillCachedAndModelAgnostic(t 
 	require.InDelta(t, 0.5, resolver.Resolve(ctx, 7, 9, 0.02), 1e-9, "专属倍率与模型无关，两个模型都该用 0.5")
 	require.Equal(t, 1, repo.calls, "第二次应命中缓存，不再查库")
 }
-

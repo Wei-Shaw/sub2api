@@ -687,6 +687,7 @@ func normalizePlazaHealthModels(models []string, monitor *ChannelMonitor) []stri
 	// 永远返回非 nil：nil 会被 repo 当成「不更新」，语义就变了。
 	return out
 }
+
 // validateMonitorModeFields 校验 check_mode 与其它字段的组合约束
 // （在 provider/check_mode/account_id/endpoint 全部应用后调用）：
 //   - quota / quota_probe 必须关联账号

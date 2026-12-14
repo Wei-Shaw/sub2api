@@ -10,8 +10,9 @@ import (
 )
 
 // 「全部分组」的路由解析（主人 2026-11-14 口径）：
-//   候选 = 余额计费 + 公开 + 启用；倍率取"该模型在该分组的实际倍率"；
-//   默认低倍率优先；智能切换关掉时只试第一个；非全部分组一律返回 nil。
+//
+//	候选 = 余额计费 + 公开 + 启用；倍率取"该模型在该分组的实际倍率"；
+//	默认低倍率优先；智能切换关掉时只试第一个；非全部分组一律返回 nil。
 func TestResolveSystemDefaultRoute(t *testing.T) {
 	umbrella := Group{ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true, RateMultiplier: 1, Status: StatusActive}
 	cheap := Group{

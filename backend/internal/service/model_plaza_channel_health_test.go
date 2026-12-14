@@ -77,14 +77,6 @@ func TestPlazaChannelHealthUpstream_OnlyHost(t *testing.T) {
 	require.NotContains(t, got, "/v1")
 }
 
-func TestPlazaChannelHealthPlatformMatches(t *testing.T) {
-	require.True(t, plazaChannelHealthPlatformMatches("openai", "openai"))
-	require.True(t, plazaChannelHealthPlatformMatches("Google", "gemini"), "监控侧叫 google，广场侧叫 gemini")
-	require.True(t, plazaChannelHealthPlatformMatches("xai", "grok"), "监控侧叫 xai，广场侧叫 grok")
-	require.True(t, plazaChannelHealthPlatformMatches("", "anthropic"), "平台空着就放行（provider 兜底时可能为空）")
-	require.False(t, plazaChannelHealthPlatformMatches("openai", "anthropic"), "不同平台不该互相背书")
-}
-
 // buildPlazaChannelHealthSnapshot：多监控覆盖同一模型时取成功率最高的。
 func TestBuildPlazaChannelHealthSnapshot_PicksBestSuccessRate(t *testing.T) {
 	gid := int64(7)

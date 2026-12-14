@@ -12,7 +12,9 @@ import (
 )
 
 // 「全部分组」的计费口径（主人 2026-11-14 原话："全部分组的倍率先调为 1，再乘一层"）：
-//   最终倍率 = 成员分组该模型的倍率 × 全部分组自己的倍率
+//
+//	最终倍率 = 成员分组该模型的倍率 × 全部分组自己的倍率
+//
 // 这条用例走真实的 RecordUsage 路径，断言使用记录里落下来的倍率。
 func TestOpenAIRecordUsage_SystemDefaultUmbrellaMultipliesMemberRate(t *testing.T) {
 	groupID := int64(44)
@@ -51,10 +53,10 @@ func TestOpenAIRecordUsage_SystemDefaultUmbrellaMultipliesMemberRate(t *testing.
 		reqCtx := preloadedCtx(member, umbrella)
 
 		err := svc.RecordUsage(reqCtx, &OpenAIRecordUsageInput{
-			Result: &OpenAIForwardResult{RequestID: "resp_umbrella_1", Usage: usage, Model: "claude-fable-5-2", Duration: time.Second},
-			APIKey: &APIKey{ID: 9101, GroupID: &groupID, Group: umbrella},
-			User:   &User{ID: 9201},
-			Account: &Account{ID: 9301},
+			Result:             &OpenAIForwardResult{RequestID: "resp_umbrella_1", Usage: usage, Model: "claude-fable-5-2", Duration: time.Second},
+			APIKey:             &APIKey{ID: 9101, GroupID: &groupID, Group: umbrella},
+			User:               &User{ID: 9201},
+			Account:            &Account{ID: 9301},
 			ChannelUsageFields: ChannelUsageFields{OriginalModel: "claude-fable-5-2"},
 		})
 		require.NoError(t, err)
@@ -70,10 +72,10 @@ func TestOpenAIRecordUsage_SystemDefaultUmbrellaMultipliesMemberRate(t *testing.
 		reqCtx := preloadedCtx(member, umbrella)
 
 		err := svc.RecordUsage(reqCtx, &OpenAIRecordUsageInput{
-			Result: &OpenAIForwardResult{RequestID: "resp_umbrella_2", Usage: usage, Model: "claude-opus-5", Duration: time.Second},
-			APIKey: &APIKey{ID: 9102, GroupID: &groupID, Group: umbrella},
-			User:   &User{ID: 9202},
-			Account: &Account{ID: 9302},
+			Result:             &OpenAIForwardResult{RequestID: "resp_umbrella_2", Usage: usage, Model: "claude-opus-5", Duration: time.Second},
+			APIKey:             &APIKey{ID: 9102, GroupID: &groupID, Group: umbrella},
+			User:               &User{ID: 9202},
+			Account:            &Account{ID: 9302},
 			ChannelUsageFields: ChannelUsageFields{OriginalModel: "claude-opus-5"},
 		})
 		require.NoError(t, err)
@@ -89,10 +91,10 @@ func TestOpenAIRecordUsage_SystemDefaultUmbrellaMultipliesMemberRate(t *testing.
 		reqCtx := context.WithValue(context.Background(), ctxkey.Group, other)
 
 		err := svc.RecordUsage(reqCtx, &OpenAIRecordUsageInput{
-			Result: &OpenAIForwardResult{RequestID: "resp_ordinary", Usage: usage, Model: "gpt-6.1-sol", Duration: time.Second},
-			APIKey: &APIKey{ID: 9103, GroupID: ptrInt64(7), Group: ordinary},
-			User:   &User{ID: 9203},
-			Account: &Account{ID: 9303},
+			Result:             &OpenAIForwardResult{RequestID: "resp_ordinary", Usage: usage, Model: "gpt-6.1-sol", Duration: time.Second},
+			APIKey:             &APIKey{ID: 9103, GroupID: ptrInt64(7), Group: ordinary},
+			User:               &User{ID: 9203},
+			Account:            &Account{ID: 9303},
 			ChannelUsageFields: ChannelUsageFields{OriginalModel: "gpt-6.1-sol"},
 		})
 		require.NoError(t, err)

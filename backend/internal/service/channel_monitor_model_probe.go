@@ -405,14 +405,3 @@ func successRatePercent(ok, total int) *float64 {
 	rate := float64(ok) * 100.0 / float64(total)
 	return &rate
 }
-
-// monitorIDsFromList 从监控列表里抽出 ID（保持顺序）。
-func monitorIDsFromList(monitors []*ChannelMonitor) []int64 {
-	ids := make([]int64, 0, len(monitors))
-	for _, m := range monitors {
-		if m != nil {
-			ids = append(ids, m.ID)
-		}
-	}
-	return ids
-}

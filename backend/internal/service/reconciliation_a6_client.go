@@ -1167,14 +1167,6 @@ func a6AnySlice(v any) []any {
 	return nil
 }
 
-// postJSON 发一次 POST（无请求体，参数走 query），仅 2xx 视为成功。
-//
-// 刻意**不重试**：拉黑是有副作用的写操作，若第一次其实已经成功、只是响应丢失，
-// 重试就会重复调用；而且管理员正盯着页面等结果，失败直接回报比悄悄重试更可控。
-func (c *A6Client) postJSON(ctx context.Context, cfg ReconciliationA6Config, path string, params url.Values) error {
-	return c.postJSONWithBody(ctx, cfg, path, params, nil)
-}
-
 // postJSONWithBody 发一次带 JSON 请求体的 POST。
 //
 // 为什么拉黑必须走这个而不是 query：2026-11-04 实测发现 A6 把 reason 加成了

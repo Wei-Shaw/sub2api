@@ -34,10 +34,10 @@ const (
 // DiagnoseOpsError 把一条错误记录翻译成「谁的问题 + 为什么 + 怎么办」。
 //
 // 判定顺序刻意从「最具体的原文特征」走到「最粗的类型 + 状态码」：
-//   1. 先认 message 里那些一眼能对的原文（缺 model、余额不足、路由池空…）；
-//   2. 再按 error_type + status_code 归类；
-//   3. 都不认识就给一个诚实的「未分类」，并提示去看 error_body 原文 ——
-//      宁可说不知道，也不编一个看起来合理的解释。
+//  1. 先认 message 里那些一眼能对的原文（缺 model、余额不足、路由池空…）；
+//  2. 再按 error_type + status_code 归类；
+//  3. 都不认识就给一个诚实的「未分类」，并提示去看 error_body 原文 ——
+//     宁可说不知道，也不编一个看起来合理的解释。
 func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	if detail == nil {
 		return OpsErrorDiagnosis{Key: "unknown", Owner: opsOwnerUnknown, Title: "未知错误",
@@ -96,8 +96,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	if strings.Contains(haystack, "access forbidden") || strings.Contains(haystack, "please contact administrator") {
 		return OpsErrorDiagnosis{
 			Key: "upstream_forbidden", Owner: opsOwnerUpstream, Severity: "critical",
-			Title: "上游拒绝我们的账号访问",
-			Cause: "上游网关判定这把 key 无权访问（被封禁、套餐过期、或该模型未授权）。",
+			Title:  "上游拒绝我们的账号访问",
+			Cause:  "上游网关判定这把 key 无权访问（被封禁、套餐过期、或该模型未授权）。",
 			Action: "联系上游或换一把 key；临时把该账号从调度里禁用。",
 		}
 	}
@@ -107,8 +107,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 		strings.Contains(haystack, "候选均请求失败") {
 		return OpsErrorDiagnosis{
 			Key: "upstream_pool_empty", Owner: opsOwnerUpstream, Severity: "warning",
-			Title: "上游没有可用商家（熔断/池空）",
-			Cause: "上游的「智能路由池」里候选商家全部失败或已被熔断保护挡下。供给侧的问题，不是我们发错。",
+			Title:  "上游没有可用商家（熔断/池空）",
+			Cause:  "上游的「智能路由池」里候选商家全部失败或已被熔断保护挡下。供给侧的问题，不是我们发错。",
 			Action: "短时不用管；持续 10 分钟以上就把该渠道权重调低或临时禁用。",
 		}
 	}
@@ -117,8 +117,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	if strings.Contains(haystack, "流式响应") && strings.Contains(haystack, "中途失败") {
 		return OpsErrorDiagnosis{
 			Key: "upstream_stream_broken", Owner: opsOwnerUpstream, Severity: "warning",
-			Title: "上游流式中途断开",
-			Cause: "流式响应开始后商家中断。流式一旦开始就无法切换商家，只能让客户端重试。",
+			Title:  "上游流式中途断开",
+			Cause:  "流式响应开始后商家中断。流式一旦开始就无法切换商家，只能让客户端重试。",
 			Action: "不用处理（客户端重试即可）；同模型一天几十次就换渠道。",
 		}
 	}
@@ -127,8 +127,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	if strings.Contains(haystack, "failed to read request body") {
 		return OpsErrorDiagnosis{
 			Key: "client_body_read_failed", Owner: opsOwnerClient, Severity: "info",
-			Title: "客户端的请求体没传完",
-			Cause: "请求体在传输中断开（客户端超时、断网、代理截断）。我们连 body 都没读全，请求根本没发到上游。",
+			Title:  "客户端的请求体没传完",
+			Cause:  "请求体在传输中断开（客户端超时、断网、代理截断）。我们连 body 都没读全，请求根本没发到上游。",
 			Action: "不用处理。同一个 IP 反复出现就让客户检查超时设置。",
 		}
 	}
@@ -138,8 +138,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 		(strings.Contains(haystack, "model") && strings.Contains(haystack, "not found")) {
 		return OpsErrorDiagnosis{
 			Key: "model_not_configured", Owner: opsOwnerClient, Severity: "info",
-			Title: "请求的模型没有配置",
-			Cause: "客户端点名的模型在平台上不存在，或者没有任何账号能提供它。",
+			Title:  "请求的模型没有配置",
+			Cause:  "客户端点名的模型在平台上不存在，或者没有任何账号能提供它。",
 			Action: "不用处理；想卖这个模型就在对应分组里开启，并把账号挂进去。",
 		}
 	}
@@ -148,8 +148,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	if strings.Contains(haystack, "requires an image model") {
 		return OpsErrorDiagnosis{
 			Key: "wrong_model_for_image_api", Owner: opsOwnerClient, Severity: "info",
-			Title: "生图接口用了非生图模型",
-			Cause: "客户端调 `/v1/images/**` 却传了一个文本模型。",
+			Title:  "生图接口用了非生图模型",
+			Cause:  "客户端调 `/v1/images/**` 却传了一个文本模型。",
 			Action: "不用处理；让客户换成生图模型。",
 		}
 	}
@@ -158,8 +158,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	if strings.Contains(haystack, "returned 2xx with empty text") {
 		return OpsErrorDiagnosis{
 			Key: "probe_empty_text", Owner: opsOwnerUpstream, Severity: "info",
-			Title: "探针收到 200 但正文为空",
-			Cause: "上游回了 2xx，却一个字都没写（内容可能全在 reasoning/thinking，或上游回了空 choices）。",
+			Title:  "探针收到 200 但正文为空",
+			Cause:  "上游回了 2xx，却一个字都没写（内容可能全在 reasoning/thinking，或上游回了空 choices）。",
 			Action: "观察；某模型长期如此说明它在这条渠道上不产出内容，应摘掉。",
 		}
 	}
@@ -182,16 +182,16 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	if strings.Contains(haystack, "all available accounts exhausted") {
 		return OpsErrorDiagnosis{
 			Key: "accounts_exhausted", Owner: opsOwnerPlatform, Severity: "warning",
-			Title: "所有账号都试过了，全失败",
-			Cause: "不是没账号，而是每个账号请求都失败（上游限流/超时/封禁）。",
+			Title:  "所有账号都试过了，全失败",
+			Cause:  "不是没账号，而是每个账号请求都失败（上游限流/超时/封禁）。",
 			Action: "配合上游 429/502 一起看；给该分组补充账号或降低权重。",
 		}
 	}
 	if strings.Contains(haystack, "failed to resolve composite model route") {
 		return OpsErrorDiagnosis{
 			Key: "composite_route_failed", Owner: opsOwnerPlatform, Severity: "error",
-			Title: "「全部分组」找不到能派单的成员",
-			Cause: "复合分组的成员分组里，没有任何一个提供该模型（模型没挂到成员，或成员都被渠道定价限制挡掉）。",
+			Title:  "「全部分组」找不到能派单的成员",
+			Cause:  "复合分组的成员分组里，没有任何一个提供该模型（模型没挂到成员，或成员都被渠道定价限制挡掉）。",
 			Action: "检查该模型在成员分组里的挂载情况；临时可从具体分组直接调用。",
 		}
 	}
@@ -202,57 +202,57 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	case errType == "probe_failed" && strings.Contains(haystack, "timeout"):
 		return OpsErrorDiagnosis{
 			Key: "upstream_timeout", Owner: opsOwnerUpstream, Severity: "warning",
-			Title: "上游超时（连上了但不回响应头）",
-			Cause: "请求已发出，上游接了连接却迟迟不开始回包。同一渠道的其他模型往往正常，说明是某个模型在这条线上不可用。",
+			Title:  "上游超时（连上了但不回响应头）",
+			Cause:  "请求已发出，上游接了连接却迟迟不开始回包。同一渠道的其他模型往往正常，说明是某个模型在这条线上不可用。",
 			Action: "偶发忽略；同一模型连续 3 轮以上超时就从该渠道的模型清单里摘掉。",
 		}
 	case status == 429:
 		return OpsErrorDiagnosis{
 			Key: "rate_limited", Owner: opsOwnerUpstream, Severity: "info",
-			Title: "被限流",
-			Cause: "上游（或我们自己的频率限制）判定请求太快。",
+			Title:  "被限流",
+			Cause:  "上游（或我们自己的频率限制）判定请求太快。",
 			Action: "降速/加大探测间隔即可；持续出现说明该渠道配额紧。",
 		}
 	case status == 402:
 		return OpsErrorDiagnosis{
 			Key: "upstream_payment_required", Owner: opsOwnerUpstream, Severity: "critical",
-			Title: "上游要求付费",
-			Cause: "上游账户额度耗尽。",
+			Title:  "上游要求付费",
+			Cause:  "上游账户额度耗尽。",
 			Action: "充值或换上游。",
 		}
 	case status == 499:
 		return OpsErrorDiagnosis{
 			Key: "client_closed", Owner: opsOwnerClient, Severity: "info",
-			Title: "客户端主动断开",
-			Cause: "客户端在响应回来之前就关了连接（关页面、取消请求）。",
+			Title:  "客户端主动断开",
+			Cause:  "客户端在响应回来之前就关了连接（关页面、取消请求）。",
 			Action: "不用处理。",
 		}
 	case status == 502 || status == 504:
 		return OpsErrorDiagnosis{
 			Key: "upstream_gateway_error", Owner: opsOwnerUpstream, Severity: "warning",
-			Title: "上游网关错误",
-			Cause: "上游 502/504：它的网关或商家侧出错（含 Cloudflare/Nginx 的错误页）。",
+			Title:  "上游网关错误",
+			Cause:  "上游 502/504：它的网关或商家侧出错（含 Cloudflare/Nginx 的错误页）。",
 			Action: "不用处理（重试）；持续出现就换渠道。",
 		}
 	case status == 503:
 		return OpsErrorDiagnosis{
 			Key: "service_unavailable", Owner: opsOwnerPlatform, Severity: "warning",
-			Title: "服务暂时不可用",
-			Cause: "两种可能：① 我们刚发版重启容器（15 秒窗口内进来的请求会 503）；② 上游整体不可用。",
+			Title:  "服务暂时不可用",
+			Cause:  "两种可能：① 我们刚发版重启容器（15 秒窗口内进来的请求会 503）；② 上游整体不可用。",
 			Action: "看时间点是不是刚发过版；不是就查上游。",
 		}
 	case status >= 400 && status < 500:
 		return OpsErrorDiagnosis{
 			Key: "request_rejected", Owner: opsOwnerClient, Severity: "info",
-			Title: "请求被拒绝（4xx）",
-			Cause: "请求本身不合法（参数、权限、路径）。具体原因看下方上游/平台返回。",
+			Title:  "请求被拒绝（4xx）",
+			Cause:  "请求本身不合法（参数、权限、路径）。具体原因看下方上游/平台返回。",
 			Action: "按返回里的提示改请求。",
 		}
 	case status >= 500:
 		return OpsErrorDiagnosis{
 			Key: "server_error", Owner: opsOwnerPlatform, Severity: "warning",
-			Title: "服务端错误（5xx）",
-			Cause: "我们或上游内部报错。",
+			Title:  "服务端错误（5xx）",
+			Cause:  "我们或上游内部报错。",
 			Action: "看 error_body 原文与日志；持续出现需排查。",
 		}
 	}
@@ -260,8 +260,8 @@ func DiagnoseOpsError(detail *OpsErrorLogDetail) OpsErrorDiagnosis {
 	// ==== 4. 认不出来就诚实说认不出来 ====
 	return OpsErrorDiagnosis{
 		Key: "unclassified", Owner: opsOwnerUnknown, Severity: "info",
-		Title: "未分类",
-		Cause: "这类报错还没被纳入诊断规则（新出现上游文案或新代码路径）。",
+		Title:  "未分类",
+		Cause:  "这类报错还没被纳入诊断规则（新出现上游文案或新代码路径）。",
 		Action: "把这条的「上游原始返回」发给我，我把它加进规则；期间可以按原始报错判断。",
 	}
 }

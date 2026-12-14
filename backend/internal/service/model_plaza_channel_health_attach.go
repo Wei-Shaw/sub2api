@@ -2,10 +2,7 @@ package service
 
 import (
 	"context"
-	"log/slog"
 	"sort"
-	"strings"
-	"time"
 )
 
 // 这个文件负责把渠道健康「贴」到广场模型上：先查缓存快照，再按 (分组, 模型) 查表。
@@ -31,81 +28,6 @@ func (s *ModelPlazaService) attachChannelHealth(ctx context.Context, groups []Pl
 			g.Models[mi].ChannelHealth = &health
 		}
 	}
-}
-
-// stampObservedPlatforms 给快照里的每个模型记下「它实际看到过的平台」。
-//
-// 为什么要这一步：监控侧的行是按 (分组, 模型) 出的，同一分组里同一个模型名
-// 理论上只会属于一个平台；但为了以后接别名/跨平台同名模型时不误配，
-// 这里按平台再核一次，对不上的行直接丢，不让 openai 的监控给 anthropic 模型背书。
-func stampObservedPlatforms(rows []PlazaChannelHealthSourceRow, platformByGroupModel map[plazaChannelHealthKey]string) []PlazaChannelHealthSourceRow {
-	if len(platformByGroupModel) == 0 {
-		return rows
-	}
-	out := make([]PlazaChannelHealthSourceRow, 0, len(rows))
-	for _, row := range rows {
-		if row.GroupID == nil {
-			out = append(out, row)
-			continue
-		}
-		key := plazaChannelHealthKey{GroupID: *row.GroupID, Model: strings.TrimSpace(row.Model)}
-		modelPlatform, ok := platformByGroupModel[key]
-		if !ok {
-			// 广场上没有这个 (分组, 模型)，留着也没用。
-			continue
-		}
-		if !plazaChannelHealthPlatformMatches(row.Platform, modelPlatform) {
-			continue
-		}
-		out = append(out, row)
-	}
-	return out
-}
-
-// collectGroupModelPlatforms 把广场当前展示的 (分组, 模型) 收成一张表：值是该模型的平台。
-func collectGroupModelPlatforms(groups []PlazaGroup) map[plazaChannelHealthKey]string {
-	out := make(map[plazaChannelHealthKey]string)
-	for gi := range groups {
-		g := &groups[gi]
-		for mi := range g.Models {
-			out[plazaChannelHealthKey{GroupID: g.ID, Model: g.Models[mi].Name}] = g.Models[mi].Platform
-		}
-	}
-	return out
-}
-
-// sortedChannelHealthKeys 把快照里的键排序（日志和排查用，保证输出稳定）。
-func sortedChannelHealthKeys(items map[plazaChannelHealthKey]PlazaChannelHealth) []plazaChannelHealthKey {
-	keys := make([]plazaChannelHealthKey, 0, len(items))
-	for k := range items {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].GroupID != keys[j].GroupID {
-			return keys[i].GroupID < keys[j].GroupID
-		}
-		return keys[i].Model < keys[j].Model
-	})
-	return keys
-}
-
-// logChannelHealthRefresh 刷新成功后打一条 info，便于线上确认「广场健康条到底有没有数据」。
-func logChannelHealthRefresh(snapshot *PlazaChannelHealthSnapshot, rows int) {
-	if snapshot == nil {
-		return
-	}
-	known := 0
-	for _, h := range snapshot.items {
-		if h.State != PlazaChannelHealthStateUnknown {
-			known++
-		}
-	}
-	slog.Info("model_plaza_channel_health_refreshed",
-		"rows", rows,
-		"entries", len(snapshot.items),
-		"with_samples", known,
-		"loaded_at", snapshot.LoadedAt.Format(time.RFC3339),
-	)
 }
 
 // plazaChannelHealthProbeTargets 从整理好的快照里挑出「需要取脉冲序列的 (监控, 模型)」。

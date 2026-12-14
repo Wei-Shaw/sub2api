@@ -231,10 +231,10 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeySubscriptionEnabled: "true",
 
 		// Model plaza feature (default disabled; opt-in, public unless require_auth)
-		SettingKeyModelPlazaEnabled:       "false",
-		SettingKeyModelPlazaProEnabled:    "false",
-		SettingKeyModelPlazaRequireAuth:   "false",
-		SettingKeyModelPlazaDescription:   "",
+		SettingKeyModelPlazaEnabled:     "false",
+		SettingKeyModelPlazaProEnabled:  "false",
+		SettingKeyModelPlazaRequireAuth: "false",
+		SettingKeyModelPlazaDescription: "",
 		// 广场价格卡上的「渠道健康条」：默认关，确认数据对得上再开。
 		SettingKeyModelPlazaChannelHealthEnabled: "false",
 		SettingKeyPluginManagementEnabled:        "false",

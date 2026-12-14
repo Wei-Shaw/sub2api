@@ -146,7 +146,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			})
 			c.Set(string(ContextKeyUserRole), apiKey.User.Role)
 			setGroupContext(c, apiKey.Group)
-		setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
+			setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
 			setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
 			_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 			c.Next()

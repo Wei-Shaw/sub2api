@@ -395,7 +395,14 @@ func TestOllamaProbeCallback_StaleLongDoesNotOverrideNewShort(t *testing.T) {
 	require.Equal(t, 1, scheduler.count())
 
 	// An admin / newer policy re-arms the account to a fresh SHORT cooldown.
-	newShort := time.Now().Add(5 * time.Second)
+	//
+	// 【Windows 时钟粒度的坑，2026-12-14】这里原来写 now+5s，正好等于
+	// defaultRateLimit429CooldownSeconds（5s）——而 Windows 上两次 time.Now() 在同一个
+	// 计时器 tick 内可能返回**完全相同**的时间，于是「调度时捕获的短冷却」与「这里新设的
+	// 短冷却」逐纳秒相等，CAS 的 resetMatch 判定通过，旧的长冷却就盖掉了新的短冷却，
+	// 用例随机红（Linux CI 时钟精度高，几乎不会撞上）。改成 90s：同样是"短冷却"，
+	// 但一定与 5s 兜底值不同，用例在任何平台上都稳定。
+	newShort := time.Now().Add(90 * time.Second)
 	repo.mutate(acct.ID, func(a *Account) { a.RateLimitResetAt = ollama429TimePtr(newShort) })
 
 	// The old async result reports a long 7d reset; it must not override.

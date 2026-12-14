@@ -376,9 +376,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 		SubscriptionEnabled: !isFalseSettingValue(settings[SettingKeySubscriptionEnabled]),
 
-		ModelPlazaEnabled:       settings[SettingKeyModelPlazaEnabled] == "true",
-		ModelPlazaProEnabled:    settings[SettingKeyModelPlazaProEnabled] == "true",
-		ModelPlazaRequireAuth:   settings[SettingKeyModelPlazaRequireAuth] == "true",
+		ModelPlazaEnabled:     settings[SettingKeyModelPlazaEnabled] == "true",
+		ModelPlazaProEnabled:  settings[SettingKeyModelPlazaProEnabled] == "true",
+		ModelPlazaRequireAuth: settings[SettingKeyModelPlazaRequireAuth] == "true",
 		// 广场渠道健康条开关（默认关，严格 true 才开）
 		ModelPlazaChannelHealthEnabled: settings[SettingKeyModelPlazaChannelHealthEnabled] == "true",
 		PluginManagementEnabled:        settings[SettingKeyPluginManagementEnabled] == "true",
@@ -809,9 +809,9 @@ type PublicSettingsInjectionPayload struct {
 	// 前端读 appStore.cachedPublicSettings.model_plaza_channel_health_enabled。
 	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
 	PluginManagementEnabled        bool `json:"plugin_management_enabled"`
-	AffiliateEnabled              bool `json:"affiliate_enabled"`
-	RiskControlEnabled            bool `json:"risk_control_enabled"`
-	AllowUserViewErrorRequests    bool `json:"allow_user_view_error_requests"`
+	AffiliateEnabled               bool `json:"affiliate_enabled"`
+	RiskControlEnabled             bool `json:"risk_control_enabled"`
+	AllowUserViewErrorRequests     bool `json:"allow_user_view_error_requests"`
 }
 
 // GetPublicSettingsForInjection returns public settings in a format suitable for HTML injection.

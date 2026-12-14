@@ -8,11 +8,12 @@ import (
 )
 
 // reply 模式（2026-11-26 主人要求）：
-//   「现在的渠道探测只需要回复信息就判定渠道健康，就需要设置一个模板可以在每个探测渠道里选这个模板」
+//
+//	「现在的渠道探测只需要回复信息就判定渠道健康，就需要设置一个模板可以在每个探测渠道里选这个模板」
 //
 // 这一组用例钉住两件事：
-//  1) 模板校验层接受 reply，**且不要求填 body_override**（它用的是 adapter 默认请求体）；
-//  2) 请求模板保存后快照到渠道上，运行时真的会走「不做题」那条分支 ——
+//  1. 模板校验层接受 reply，**且不要求填 body_override**（它用的是 adapter 默认请求体）；
+//  2. 请求模板保存后快照到渠道上，运行时真的会走「不做题」那条分支 ——
 //     也就是 checker 里 mode == reply 时跳过 validateChallenge。
 func TestValidateBodyModeParams_ReplyNeedsNoBody(t *testing.T) {
 	if err := validateBodyModeParams(MonitorBodyOverrideModeReply, nil); err != nil {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
@@ -176,6 +175,7 @@ func resolveSystemDefaultRouteFrom(
 
 	return &SystemDefaultMemberRoute{Members: picked, Strategy: strategy, SmartSwitch: smartSwitch}, nil
 }
+
 // filterSystemDefaultMembersByChannelRestriction 把"渠道明确限制了这个模型"的成员筛掉。
 //
 // restricted(groupID) = true 表示这个分组所在的渠道不提供该模型（调度会直接拒绝）。
@@ -197,6 +197,7 @@ func filterSystemDefaultMembersByChannelRestriction(members []Group, restricted 
 	}
 	return allowed
 }
+
 // narrowSystemDefaultMembersByPlatform 按模型所属平台收窄成员列表。
 //
 // 判不出来（模型名生僻、或平台不是已知的那几个）就原样返回 —— 宁可多试几个，
@@ -292,6 +293,7 @@ func attemptSystemDefaultMembers[T any](
 	}
 	return zero, lastErr
 }
+
 // WithSystemDefaultMemberContext 把"这次请求实际用哪个成员分组"钉进 ctx。
 //
 // 给**不在 GatewayService 里**的调度入口用（例如图片走的 OpenAIGatewayService：
@@ -340,43 +342,6 @@ func SystemDefaultUmbrellaMultiplier(umbrella *Group) float64 {
 		return 1
 	}
 	return umbrella.RateMultiplier
-}
-
-// systemDefaultModelForRouting 取"这次请求的模型名"，用于挑成员分组。
-// 优先用客户端原始请求名（与逐模型倍率、使用记录口径一致），拿不到再退到转发模型。
-func systemDefaultModelForRouting(original, forwarded string) string {
-	if value := strings.TrimSpace(original); value != "" {
-		return value
-	}
-	return strings.TrimSpace(forwarded)
-}
-
-// systemDefaultMemberGroupForBilling 计费时确定"这次请求实际由哪个成员分组服务"。
-//
-// 为什么计费要自己再解析一次：调度阶段虽然把成员分组写进了 ctx，但那个 ctx 只活在
-// 调度调用内部；回到 handler 记用量时用的还是**原始请求 ctx**（ctx 不能反向传值）。
-// 所以这里按同一个模型再解析一次 —— 输入相同（ctx 里预加载的成员列表 + 策略），结果也相同。
-//
-// 快路径：ctx 里已经是成员分组（图片链路就是这么钉的，见 WithSystemDefaultMemberContext）。
-func (s *GatewayService) systemDefaultMemberGroupForBilling(ctx context.Context, umbrella *Group, model string) *Group {
-	if umbrella == nil || !umbrella.IsSystemDefault {
-		return nil
-	}
-	// ① 首选：调度阶段写下的「这次实际服务的成员分组」（2026-12-10）。
-	//    这是唯一能与真实服务分组对上的一条 —— 前面的候选失败、换成下一个时才不会记错倍率。
-	if served := systemDefaultServedMemberFromContext(ctx); served != nil {
-		return served
-	}
-	// ② 其次：ctx 里已经钉成成员分组（图片链路就是这么做的，见 WithSystemDefaultMemberContext）。
-	if member, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(member) && !member.IsSystemDefault {
-		return member
-	}
-	route, err := s.ResolveSystemDefaultRoute(ctx, umbrella, SystemDefaultRoutingOptionsFromContext(ctx), model)
-	if err != nil || route == nil || len(route.Members) == 0 {
-		return nil
-	}
-	member := route.Members[0]
-	return &member
 }
 
 // systemDefaultMemberGroupForBillingForAccount 计费时确定「这次请求实际由哪个成员分组服务」——
@@ -545,23 +510,4 @@ func (s *OpenAIGatewayService) systemDefaultMemberGroupForBillingForAccount(
 	ctx context.Context, umbrella *Group, model string, account *Account,
 ) *Group {
 	return systemDefaultMemberForBilling(ctx, umbrella, model, account, s.ResolveSystemDefaultRoute, nil)
-}
-
-func (s *OpenAIGatewayService) systemDefaultMemberGroupForBilling(ctx context.Context, umbrella *Group, model string) *Group {
-	if umbrella == nil || !umbrella.IsSystemDefault {
-		return nil
-	}
-	// 与 GatewayService 同一条：优先用调度阶段记下的「实际服务的成员分组」（2026-12-10）。
-	if served := systemDefaultServedMemberFromContext(ctx); served != nil {
-		return served
-	}
-	if member, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(member) && !member.IsSystemDefault {
-		return member
-	}
-	route, err := s.ResolveSystemDefaultRoute(ctx, umbrella, SystemDefaultRoutingOptionsFromContext(ctx), model)
-	if err != nil || route == nil || len(route.Members) == 0 {
-		return nil
-	}
-	member := route.Members[0]
-	return &member
 }

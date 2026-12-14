@@ -1155,7 +1155,7 @@ func monitorStreamContent(kind int, data string) (string, bool) {
 		var b strings.Builder
 		for _, cand := range chunk.Candidates {
 			for _, part := range cand.Content.Parts {
-				b.WriteString(part.Text)
+				_, _ = b.WriteString(part.Text)
 			}
 		}
 		return b.String(), false

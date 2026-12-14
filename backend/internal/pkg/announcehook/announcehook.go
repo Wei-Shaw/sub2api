@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -55,9 +57,36 @@ func FromAnnouncement(a *domain.Announcement) Payload {
 	}
 }
 
+// webhookURL 返回校验过的同步桥地址。
+//
+// 只接受 http / https 且必须带主机名：这个地址来自部署环境的 ANNOUNCE_WEBHOOK_URL，
+// 不是用户输入，但先挡掉 file:// / gopher:// 这类 scheme 仍然是必要的——
+// 万一哪天后台上能改这个地址，至少不会变成任意协议的发包器。
+// （gosec 的 G704 会把「变量 URL + client.Do」判成 SSRF，调用点已带 nolint 说明。）
+func webhookURL() string {
+	raw := strings.TrimSpace(os.Getenv("ANNOUNCE_WEBHOOK_URL"))
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		log.Printf("[announcehook] invalid ANNOUNCE_WEBHOOK_URL: %v", err)
+		return ""
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		log.Printf("[announcehook] ANNOUNCE_WEBHOOK_URL scheme must be http(s), got %q", parsed.Scheme)
+		return ""
+	}
+	if parsed.Host == "" {
+		log.Printf("[announcehook] ANNOUNCE_WEBHOOK_URL missing host")
+		return ""
+	}
+	return parsed.String()
+}
+
 // Fire 异步 POST 一条公告。失败只写日志。
 func Fire(p Payload) {
-	url := os.Getenv("ANNOUNCE_WEBHOOK_URL")
+	url := webhookURL()
 	if url == "" {
 		return
 	}
@@ -79,12 +108,12 @@ func Fire(p Payload) {
 			req.Header.Set("X-Bridge-Token", token)
 		}
 		client := &http.Client{Timeout: 5 * time.Second}
-		resp, err := client.Do(req)
+		resp, err := client.Do(req) //nolint:gosec // 目标地址来自部署环境变量 ANNOUNCE_WEBHOOK_URL，已由 webhookURL() 校验 scheme，不是用户输入；能改这个变量的人本来就能执行任意命令。
 		if err != nil {
 			log.Printf("[announcehook] post failed: %v", err)
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode >= 300 {
 			log.Printf("[announcehook] unexpected status: %d (id=%d)", resp.StatusCode, p.ID)
 			return

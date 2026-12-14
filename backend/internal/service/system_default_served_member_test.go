@@ -59,40 +59,6 @@ func TestSystemDefaultBilling_UsesServedMemberAfterFailover(t *testing.T) {
 		})
 	require.NoError(t, err)
 	require.Equal(t, []int64{cheap.ID, pricey.ID}, tried, "低倍率优先：先试 0.1 折，失败换 0.5 折")
-
-	// 计费：必须是**实际服务的** 0.5 折，而不是候选第一个 0.1 折。
-	member := svc.systemDefaultMemberGroupForBilling(ctx, &umbrella, model)
-	require.NotNil(t, member)
-	require.Equal(t, pricey.ID, member.ID, "计费必须跟着实际服务的分组走")
-	require.Equal(t, 0.5, member.EffectiveRateMultiplier(model), "销售倍率应取 0.5，不能是 0.1")
-}
-
-func TestSystemDefaultBilling_FallsBackToFirstCandidateWithoutHolder(t *testing.T) {
-	const model = "gpt-6.2-sol"
-
-	umbrella := Group{
-		ID: 44, Name: SystemDefaultGroupName, IsSystemDefault: true,
-		RateMultiplier: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
-	}
-	cheap := Group{
-		ID: 12, Name: "codex-官方0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
-		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.1,
-		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{model}},
-	}
-	pricey := Group{
-		ID: 13, Name: "codex-官方0.5折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
-		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0.5,
-		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{model}},
-	}
-	svc := &GatewayService{groupRepo: &mockGroupRepoForGateway{activeGroups: []Group{umbrella, cheap, pricey}}}
-
-	// 没有盒子（老路径 / 单测 / 图片链路）：行为必须与改之前一致 ——
-	// 再解析一次、取候选第一个（最便宜那条），绝不能因为少个盒子报错或返回 nil。
-	ctx := context.WithValue(context.Background(), ctxkey.SystemDefaultRouting,
-		SystemDefaultRoutingOptions{SmartSwitch: true, Strategy: GroupStrategyLowestRate})
-	member := svc.systemDefaultMemberGroupForBilling(ctx, &umbrella, model)
-	require.NotNil(t, member)
-	require.Equal(t, cheap.ID, member.ID, "没有盒子时保持原来的兜底口径")
 }
 
 func TestServedMemberHolder_IgnoresUmbrellaAndNil(t *testing.T) {
@@ -120,24 +86,24 @@ func TestSystemDefaultBilling_UsesServingAccountGroup(t *testing.T) {
 	}
 	cheap := Group{
 		ID: 10, Name: "codex-官方0.1折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
-		SubscriptionType: SubscriptionTypeStandard,
-		RateMultiplier:   0.01,
+		SubscriptionType:     SubscriptionTypeStandard,
+		RateMultiplier:       0.01,
 		ModelRateMultipliers: map[string]float64{model: 0.03},
-		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}},
 	}
 	mid := Group{
 		ID: 37, Name: "codex-官方0.3折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
-		SubscriptionType: SubscriptionTypeStandard,
-		RateMultiplier:   0.03,
+		SubscriptionType:     SubscriptionTypeStandard,
+		RateMultiplier:       0.03,
 		ModelRateMultipliers: map[string]float64{model: 0.03},
-		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}},
 	}
 	pricey := Group{
 		ID: 7, Name: "codex-官方0.5折", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
-		SubscriptionType: SubscriptionTypeStandard,
-		RateMultiplier:   0.05,
+		SubscriptionType:     SubscriptionTypeStandard,
+		RateMultiplier:       0.05,
 		ModelRateMultipliers: map[string]float64{model: 0.05},
-		ModelAllowlist:   GroupModelAllowlist{Enabled: true, Models: []string{model}},
+		ModelAllowlist:       GroupModelAllowlist{Enabled: true, Models: []string{model}},
 	}
 	svc := &GatewayService{groupRepo: &mockGroupRepoForGateway{activeGroups: []Group{umbrella, cheap, mid, pricey}}}
 

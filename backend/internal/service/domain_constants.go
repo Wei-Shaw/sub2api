@@ -423,7 +423,7 @@ const (
 	SettingKeyIntelligenceCheckStatusSyncEnabled    = "intelligence_check_status_sync_enabled"  // 评审结论是否联动账号状态
 	SettingKeyIntelligenceCheckStreamEnabled        = "intelligence_check_stream_enabled"       // 跑测是否以流式发起（默认流式）
 	// 2026-12-14 主人要求：把「原本由模型默认发给上游的内容」开放给管理员调。
-	SettingKeyIntelligenceCheckPrompt = "intelligence_check_prompt" // 题面（留空 = 内置默认题面）
+	SettingKeyIntelligenceCheckPrompt       = "intelligence_check_prompt"        // 题面（留空 = 内置默认题面）
 	SettingKeyIntelligenceCheckSystemPrompt = "intelligence_check_system_prompt" // 系统提示词（留空 = 沿用各协议默认 system/instructions）
 	SettingKeyIntelligenceCheckBodyOverride = "intelligence_check_body_override" // 额外请求体（JSON 对象，深度合并进最终请求体；模型名强制写回）
 
@@ -575,9 +575,9 @@ const (
 	// 「一条渠道里最多同时探几个模型」（2026-12-11 主人要求）。
 	// 上面的 WorkerConcurrency 管的是「同时跑几条渠道」，管不到渠道内部的并发 ——
 	// 14 个模型同时打上游就是被这一点咬到的（gpt-6-sol / 6.1-sol 30 秒全挂）。
-	ChannelMonitorModelConcurrencyMin     = 1
-	ChannelMonitorModelConcurrencyMax     = 20
-	ChannelMonitorModelConcurrencyDefault = 3
+	ChannelMonitorModelConcurrencyMin      = 1
+	ChannelMonitorModelConcurrencyMax      = 20
+	ChannelMonitorModelConcurrencyDefault  = 3
 	ChannelMonitorResponseHeaderTimeoutMin = 5
 	ChannelMonitorResponseHeaderTimeoutMax = 300
 	// ChannelMonitorResponseHeaderTimeoutDefault 与历史硬编码值保持一致，避免升级后行为漂移。

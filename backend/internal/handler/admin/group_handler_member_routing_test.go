@@ -77,7 +77,9 @@ func TestGroupHandler_MemberRoutingPreview(t *testing.T) {
 		require.True(t, ok)
 		out := make([]map[string]any, 0, len(raw))
 		for _, item := range raw {
-			out = append(out, item.(map[string]any))
+			entry, ok := item.(map[string]any)
+			require.True(t, ok, "每个成员都是对象")
+			out = append(out, entry)
 		}
 		return out
 	}
@@ -92,8 +94,11 @@ func TestGroupHandler_MemberRoutingPreview(t *testing.T) {
 	// 成员（先按"余额计费+公开+启用"筛，再按模型平台收窄）= 便宜线 + 贵线。
 	// 「只卖 opus」那个是 openai 平台、白名单也没点名 fable → 被平台收窄掉了。
 	require.Equal(t, float64(2), data["member_count"])
-	for _, candidate := range data["candidates"].([]any) {
-		item := candidate.(map[string]any)
+	candidates, ok := data["candidates"].([]any)
+	require.True(t, ok, "candidates 必须是数组")
+	for _, candidate := range candidates {
+		item, ok := candidate.(map[string]any)
+		require.True(t, ok, "每个候选都是对象")
 		require.NotEqual(t, float64(15), item["GroupID"], "只卖 opus 的分组不该出现在 claude-fable-5-2 的候选里")
 	}
 
