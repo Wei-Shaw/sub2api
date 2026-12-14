@@ -72,7 +72,7 @@ export default {
       modelLabel: 'Vision model',
       // Hint the owner explicitly asked for: pick a model the Gemini channel serves.
       modelHint:
-        'Pick a model the Gemini channel serves (gemini-3.5-flash / gemini-3.8-flash / gemini-3.1-pro-preview, …). Vision and image models live in different groups — the right model with a key from the wrong group still cannot be routed.',
+        'Pick a model the Gemini channel serves (gemini-4-argon / gemini-3.8-flash / gemini-3.1-pro-preview, …). Vision and image models live in different groups — the right model with a key from the wrong group still cannot be routed.',
       needed: 'Please fill in the "Vision model key" first — selling-point extraction and hot-style breakdown need it.',
       failedRouting:
         'Vision call failed: the group this key belongs to cannot reach a vision model (the request was rejected at the platform routing stage and never reached the upstream). Switch to a key whose group includes a vision model such as Gemini — changing the model or retrying later will not help.',
@@ -131,7 +131,7 @@ export default {
       noResult: 'None of these images produced a layout. Try different images, or check the vision model.',
       oneFailed: 'One image failed and was skipped (the rest continued): {reason}',
       step1: 'Step 1: add the competitor bestseller images, then dissect them',
-      // Bestseller clone also needs a vision-model picker: the default gemini-3.5-flash sometimes fails.
+      // Bestseller clone also needs a vision-model picker: the default model sometimes fails (gemini-4-argon since 2026-12-09).
       visionModelHint: 'If the default model cannot read the images, switch to another one (shared with "Image set").',
       // Replace the competitor brand with ours (leave blank to keep it empty, never invent)
       brandName: 'Our brand (optional)',

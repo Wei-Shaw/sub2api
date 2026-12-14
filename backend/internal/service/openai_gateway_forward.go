@@ -1468,10 +1468,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			forwardResult.ImageOutputSizes = imageOutputSizes
 			forwardResult.BillingModel = imageBillingModel
 		}
-		// Grok-native web_search / x_search / tool_search tool invocations (per-1k pricing).
-		// Token cost still applies separately when usage is present; search is additive only
-		// when search_price_per_1k is configured (nil price → $0 from CalculateSearchCost).
-		if searchCount > 0 && account != nil && account.IsGrok() {
+		// Native web_search / x_search / tool_search tool invocations (per-1k pricing).
+		// 2026-11-19 主人要求「计费按管理员设置去收」：不再只对 Grok 账号计费。
+		// 上游（含 A6 的 OpenAI 渠道）会为每次搜索单独收费，之前这里用 account.IsGrok()
+		// 把非 Grok 的搜索次数丢掉了 → 搜索费记 0、平台自己承担上游成本。
+		// 现在一律带上次数，价格仍由分组配置决定（groupSearchPricePer1kFromAPIKey：
+		// 未配置 → 平台默认价；显式 0 → 免费；>0 → 该价），token 费用照旧另算。
+		if searchCount > 0 && account != nil {
 			forwardResult.SearchCount = searchCount
 		}
 		stampOpenAIResponsesUpstreamEndpoint(c, forwardResult)

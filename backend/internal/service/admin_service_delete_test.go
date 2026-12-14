@@ -5,9 +5,11 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
@@ -248,6 +250,10 @@ type groupRepoStub struct {
 	deleteErr       error
 	deleteCalls     []int64
 	guardedCalls    []int64
+	// groupByIDLite 供「全部分组」删除保护那次轻量查询使用。
+	// 默认 nil = 查不到 → 走原来的删除流程，历史用例行为不变。
+	groupByIDLite   *Group
+	liteLookupCalls []int64
 }
 
 func (s *groupRepoStub) Create(ctx context.Context, group *Group) error {
@@ -259,7 +265,11 @@ func (s *groupRepoStub) GetByID(ctx context.Context, id int64) (*Group, error) {
 }
 
 func (s *groupRepoStub) GetByIDLite(ctx context.Context, id int64) (*Group, error) {
-	panic("unexpected GetByIDLite call")
+	s.liteLookupCalls = append(s.liteLookupCalls, id)
+	if s.groupByIDLite != nil {
+		return s.groupByIDLite, nil
+	}
+	return nil, ErrGroupNotFound
 }
 
 func (s *groupRepoStub) Update(ctx context.Context, group *Group) error {
@@ -690,6 +700,39 @@ func TestAdminService_DeleteGroup_InvalidatesAuthCacheForBoundKeys(t *testing.T)
 	require.Equal(t, []int64{5}, repo.deleteCalls)
 	require.Equal(t, []int64{5}, apiKeyRepo.listGroupIDs)
 	require.Equal(t, []string{"k1", "k2"}, invalidator.keys)
+}
+
+// 2026-11-13 主人要求：「全部分组」是底层默认分组，别的分组都删了它也要在。
+// 这条用例锁住"删不掉"—— 任何删除入口（普通删除 / 只删空分组）都必须被挡。
+func TestAdminService_DeleteGroup_RefusesSystemDefaultGroup(t *testing.T) {
+	repo := &groupRepoStub{
+		groupByIDLite: &Group{ID: 7, Name: SystemDefaultGroupName, IsSystemDefault: true, Status: StatusActive},
+	}
+	svc := &adminServiceImpl{groupRepo: repo}
+
+	err := svc.DeleteGroup(context.Background(), 7)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
+	require.Empty(t, repo.deleteCalls, "系统默认分组绝不能被删掉")
+	require.Empty(t, repo.guardedCalls)
+
+	err = svc.DeleteGroupIfEmpty(context.Background(), 7)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
+	require.Empty(t, repo.deleteCalls)
+	require.Empty(t, repo.guardedCalls)
+}
+
+// 反向保护：普通分组照样能删（别把保护写宽了，那会让后台删不掉任何分组）。
+func TestAdminService_DeleteGroup_AllowsOrdinaryGroup(t *testing.T) {
+	repo := &groupRepoStub{
+		groupByIDLite:   &Group{ID: 8, Name: "普通分组", Status: StatusActive},
+		affectedUserIDs: []int64{},
+	}
+	svc := &adminServiceImpl{groupRepo: repo}
+
+	require.NoError(t, svc.DeleteGroup(context.Background(), 8))
+	require.Equal(t, []int64{8}, repo.deleteCalls)
 }
 
 func TestAdminService_DeleteGroup_NotFound(t *testing.T) {

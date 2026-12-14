@@ -47,8 +47,26 @@ export default {
         timeoutSecondsHint: 'Defaults to 180 seconds. The artwork is animated, so a short timeout causes frequent failures.',
         maxTokens: 'Max output tokens',
         maxTokensHint: 'Defaults to 32000. Too small truncates the artwork in half and looks like "the model failed".',
-        maxRunsPerAccount: 'Runs kept per account',
-        maxRunsPerAccountHint: 'Defaults to 20; older runs and their artworks are pruned automatically.',
+        maxRunsPerAccount: 'Runs kept per account (fallback)',
+        maxRunsPerAccountHint:
+          'Since 2026-11-26 the server keeps 10 days: nothing inside the last 10 days is ever pruned (the Intelligence Check page shows the last 7 days; the extra 3 days are for looking back). This field is only a fallback and is applied with a floor of 800.',
+        // 2026-12-14: expose what the check actually sends upstream.
+        payloadTitle: 'Pelican check request body (advanced)',
+        payloadHint:
+          'Change what the check actually sends upstream. Leave all three empty to keep today\'s behaviour. Saving applies from the next run (scheduled or manual re-run). The model name is always forced back by the platform and cannot be changed here.',
+        promptLabel: 'Prompt (user message)',
+        promptPlaceholder:
+          'Empty = built-in default: ask for a single self-contained HTML file (inline SVG + CSS animation) drawing a pelican riding a bicycle.',
+        promptHint:
+          'This is the user message sent to the model. Replacing the task entirely is allowed, but then old runs are no longer comparable.',
+        systemPromptLabel: 'System prompt',
+        systemPromptPlaceholder:
+          'Empty = each protocol\'s default (Claude Code system for Claude, default instructions for OpenAI Responses, no system message for Chat Completions).',
+        systemPromptHint:
+          'The platform converts plain text into the right shape per protocol: a system block array for Claude, `instructions` for Responses, a system message for Chat Completions.',
+        bodyOverrideLabel: 'Extra request body (JSON object, deep merged)',
+        bodyOverrideHint:
+          'Merged last, so it overrides max_tokens / reasoning effort / stream above. "model" is forced back by the platform. Invalid JSON is rejected on save. Empty = no merge.',
         statusSyncEnabled: 'Sync review verdict with account status',
         statusSyncEnabledHint:
           'When on, a "failed" review marks the account as errored and a "passed" review restores it to normal. Off by default.',
@@ -1539,3 +1557,4 @@ export default {
       deleteFailed: 'Failed to delete profile'
     }
 }
+

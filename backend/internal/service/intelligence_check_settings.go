@@ -64,11 +64,11 @@ type IntelligenceCheckGlobalSettings struct {
 	// 评审为 fail 时把账号置为 error，评审为 pass 时恢复 active。
 	// 默认关闭——联动会改动账号可用性，必须由管理员显式开启。
 	StatusSyncEnabled bool
-	// StreamEnabled 决定跑测以流式还是非流式发起。
-	// 默认开启流式：上游网关（nginx 的 proxy_read_timeout 之类）按「整体响应」计时，
-	// 非流式必须等作品整份生成完才返回，长思考时极易撞上网关超时；
-	// 流式下每个增量到达都会重置读计时，因此默认走流式。
-	StreamEnabled bool
+	StreamEnabled     bool
+	// 2026-12-14：题面 / 系统提示词 / 额外请求体（空 = 完全沿用原行为）。
+	Prompt       string
+	SystemPrompt string
+	BodyOverride string
 }
 
 // Interval 返回全局跑测间隔。
@@ -114,6 +114,9 @@ func DefaultIntelligenceCheckGlobalSettings() IntelligenceCheckGlobalSettings {
 		MaxRunsPerAccount:           IntelligenceCheckDefaultMaxRunsPerAccount,
 		StatusSyncEnabled:           false,
 		StreamEnabled:               true,
+		Prompt:                      "",
+		SystemPrompt:                "",
+		BodyOverride:                "",
 	}
 }
 
@@ -179,6 +182,9 @@ func IntelligenceCheckGlobalSettingsFrom(settings *SystemSettings) IntelligenceC
 	)
 	resolved.StatusSyncEnabled = settings.IntelligenceCheckStatusSyncEnabled
 	resolved.StreamEnabled = settings.IntelligenceCheckStreamEnabled
+	resolved.Prompt = strings.TrimSpace(settings.IntelligenceCheckPrompt)
+	resolved.SystemPrompt = strings.TrimSpace(settings.IntelligenceCheckSystemPrompt)
+	resolved.BodyOverride = strings.TrimSpace(settings.IntelligenceCheckBodyOverride)
 	return resolved
 }
 

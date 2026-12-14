@@ -164,6 +164,18 @@
         <p class="mt-1 text-xs text-gray-400">{{ t('admin.channelMonitor.form.groupBindHint') }}</p>
       </div>
 
+      <!-- 分组下面的「每个模型一行」。整块抽在 MonitorModelProbeList 里：这个弹窗已经
+           959 行，不能再往里堆；只在探活模式下有意义（配额模式不探模型）。 -->
+      <MonitorModelProbeList
+        v-if="usesProbePart"
+        :monitor="editing"
+        :group-id="form.group_id"
+        :own-models="formOwnModels"
+        :own-channel-name="editing?.name || form.name.trim()"
+        :default-provider="form.provider"
+        @probe-state="probeState = $event"
+      />
+
       <div>
         <label class="input-label">{{ t('admin.channelMonitor.form.groupName') }}</label>
         <input v-model="form.group_name" type="text" class="input" :placeholder="t('admin.channelMonitor.form.groupNamePlaceholder')" />
@@ -281,6 +293,8 @@ import ModelTagInput from '@/components/admin/channel/ModelTagInput.vue'
 import { getPlatformTextClass } from '@/components/admin/channel/types'
 import MonitorKeyPickerDialog from '@/components/admin/monitor/MonitorKeyPickerDialog.vue'
 import MonitorAdvancedRequestConfig from '@/components/admin/monitor/MonitorAdvancedRequestConfig.vue'
+import MonitorModelProbeList from '@/components/admin/monitor/MonitorModelProbeList.vue'
+import type { ModelProbeGroupState } from '@/components/admin/monitor/modelProbePayload'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import {
@@ -302,14 +316,10 @@ import {
   CHECK_MODE_QUOTA_PROBE,
   DEFAULT_GROK_ENDPOINT,
   DEFAULT_GROK_MODEL,
-  DEFAULT_KIMI_ENDPOINT,
-  DEFAULT_ZHIPU_ENDPOINT,
-  DEFAULT_DEEPSEEK_ENDPOINT,
-  DEFAULT_MINIMAX_ENDPOINT,
-  DEFAULT_OPENCODE_GO_ENDPOINT,
-  DEFAULT_OLLAMA_CLOUD_ENDPOINT,
+  PROVIDER_DEFAULT_ENDPOINTS,
   DEFAULT_INTERVAL_SECONDS,
 } from '@/constants/channelMonitor'
+import { isChannelMonitorDemo } from '@/features/channel-monitor-demo/mock'
 
 const props = defineProps<{
   show: boolean
@@ -336,6 +346,10 @@ const systemDefaultInterval = computed<number>(() => {
 const editing = computed<ChannelMonitor | null>(() => props.monitor)
 
 const submitting = ref(false)
+
+// 「绑定分组」下面那份每模型探针的产出。payload = null 表示用户没动过，保存时别碰
+// model_probes —— 后端是整份覆盖，乱发一份空数组会把渠道上已配好的探针清光。
+const probeState = ref<ModelProbeGroupState>({ payload: null, invalidModels: [] })
 
 // API key picker
 const showKeyPicker = ref(false)
@@ -392,6 +406,15 @@ const form = reactive<MonitorForm>({
 // quota / quota_probe 需要关联账号；probe / quota_probe 需要探活字段。
 const usesQuotaMode = computed(() => form.check_mode !== CHECK_MODE_PROBE)
 const usesProbePart = computed(() => form.check_mode !== CHECK_MODE_QUOTA)
+
+// 本渠道自己要探的模型 = 表单里填好的主模型 + 扩展模型。
+// 新建态还没有渠道记录，只能靠它告诉子组件「分组下面哪几行归你管」；
+// 'quota' 是配额模式的占位符、不是模型名，过滤掉。
+const formOwnModels = computed<string[]>(() =>
+  [form.primary_model, ...form.extra_models]
+    .map((model) => model.trim())
+    .filter((model) => model !== '' && model !== 'quota'),
+)
 
 // jitter 上限与后端校验一致：interval - jitter 不得低于最小检测间隔 15 秒。
 const maxJitterSeconds = computed<number>(() => Math.max(0, (form.interval_seconds || 0) - 15))
@@ -478,9 +501,19 @@ async function loadGroups() {
   }
 }
 
+// 演示模式（?demo=1）没有后端：分组接口一定失败、下拉里空空如也，那「选好分组 →
+// 下面列出这个分组的每个模型」在本地预览里根本走不到，主人就看不到这次的新界面。
+// 补一个假分组让它可点；id 用正数 —— 本表单里 0 专门表示「不绑定」。
+const demoGroupOptions = computed(() => (
+  isChannelMonitorDemo() && groupsCache.value.length === 0
+    ? [{ value: '9101', label: t('channelMonitorV2.modelProbeGroup.demoGroup') }]
+    : []
+))
+
 const groupOptions = computed(() => [
   { value: '', label: t('admin.channelMonitor.form.groupBindNone') },
   ...groupsCache.value.map((g) => ({ value: String(g.id), label: g.name })),
+  ...demoGroupOptions.value,
 ])
 
 // Select 组件只接受 string，需要与 number | null 互转（与 template 下拉同构）。
@@ -557,14 +590,8 @@ const providerOptions = computed<ProviderOption[]>(() => [
 ])
 
 // 国产 provider 预填的官方 endpoint（仅探活侧；配额模式 endpoint 可留空）。
-const PROVIDER_DEFAULT_ENDPOINTS: Partial<Record<Provider, string>> = {
-  [PROVIDER_KIMI]: DEFAULT_KIMI_ENDPOINT,
-  [PROVIDER_ZHIPU]: DEFAULT_ZHIPU_ENDPOINT,
-  [PROVIDER_DEEPSEEK]: DEFAULT_DEEPSEEK_ENDPOINT,
-  [PROVIDER_MINIMAX]: DEFAULT_MINIMAX_ENDPOINT,
-  [PROVIDER_OPENCODE_GO]: DEFAULT_OPENCODE_GO_ENDPOINT,
-  [PROVIDER_OLLAMA_CLOUD]: DEFAULT_OLLAMA_CLOUD_ENDPOINT,
-}
+// 表本体已抽到 constants/channelMonitor.ts，与「每模型探针」弹窗共用一份，
+// 免得两边各维护一份、改了这边忘了那边。
 
 interface CheckModeOption {
   value: CheckMode
@@ -855,6 +882,9 @@ watch(
   () => [props.show, props.monitor] as const,
   ([show, m]) => {
     if (!show) return
+    // 每次打开都把上一次的每模型探针产出清空：不清的话，上次改到一半的 payload
+    // 会被这一次保存顺手发出去（整份覆盖，发错一次就抹掉别人已配好的探针）。
+    probeState.value = { payload: null, invalidModels: [] }
     void loadTemplates()
     void loadGroups()
     if (m) loadFromMonitor(m)
@@ -938,6 +968,14 @@ async function handleSubmit() {
     appStore.showError(t('admin.channelMonitor.primaryModelRequired'))
     return
   }
+  // 展开的行填了一半（关掉「跟随渠道」却没填网址 / key）：先拦下来，
+  // 否则会把半成品探针写进库里，之后每次探测都失败还查不出原因。
+  if (usesProbePart.value && probeState.value.invalidModels.length > 0) {
+    appStore.showError(t('channelMonitorV2.modelProbeGroup.invalidRow', {
+      model: probeState.value.invalidModels[0],
+    }))
+    return
+  }
 
   submitting.value = true
   try {
@@ -955,10 +993,18 @@ async function handleSubmit() {
       // account_id 同理：probe 模式不带账号，update 发 0 显式解绑存量关联
       // （后端 0=清空、null=不动）。仅 update——create 发 0 会落 &0 触发 FK 违约。
       if (!usesQuotaMode.value) req.account_id = 0
+      // 只有用户真在「分组下面的每模型一行」里动过才带上（null = 别碰已存的）。
+      if (probeState.value.payload) req.model_probes = probeState.value.payload
       await adminAPI.channelMonitor.update(target.id, req)
       appStore.showSuccess(t('admin.channelMonitor.updateSuccess'))
     } else {
-      await adminAPI.channelMonitor.create(buildPayload())
+      const created = await adminAPI.channelMonitor.create(buildPayload())
+      // CreateParams 里没有 model_probes（只有 UpdateParams 有）：新建时如果已经配了
+      // 专属探针，就建好之后立刻补一次 PUT。不补的话「新建也能设每模型探针」就是句空话
+      // —— 界面让人填了、保存却直接丢掉，也就是主人说的「新建时少了东西」。
+      if (probeState.value.payload) {
+        await adminAPI.channelMonitor.update(created.id, { model_probes: probeState.value.payload })
+      }
       appStore.showSuccess(t('admin.channelMonitor.createSuccess'))
     }
     emit('saved')

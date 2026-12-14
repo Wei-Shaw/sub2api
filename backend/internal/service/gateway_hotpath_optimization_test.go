@@ -315,7 +315,9 @@ func TestGetUserGroupRateMultiplier_CacheHitAndNilRepo(t *testing.T) {
 		userGroupRateCache: gocache.New(time.Minute, time.Minute),
 	}
 	key := "101:202"
-	svc.userGroupRateCache.Set(key, 2.3, time.Minute)
+	// 【2026-11-17】缓存里现在存的是"用户专属倍率"（userGroupRateCacheEntry）而不是算好的最终值；
+	// 这样"没有专属"的分组每次都用调用方给的默认值。这里模拟"用户有 2.3 的专属倍率"。
+	svc.userGroupRateCache.Set(key, userGroupRateCacheEntry{hasOverride: true, multiplier: 2.3}, time.Minute)
 
 	got := svc.getUserGroupRateMultiplier(context.Background(), 101, 202, 1.1)
 	require.Equal(t, 2.3, got)
@@ -331,8 +333,11 @@ func TestGetUserGroupRateMultiplier_CacheHitAndNilRepo(t *testing.T) {
 	svc2 := &GatewayService{
 		userGroupRateCache: gocache.New(time.Minute, time.Minute),
 	}
-	svc2.userGroupRateCache.Set(key, 1.9, time.Minute)
+	svc2.userGroupRateCache.Set(key, userGroupRateCacheEntry{hasOverride: true, multiplier: 1.9}, time.Minute)
 	require.Equal(t, 1.9, svc2.getUserGroupRateMultiplier(context.Background(), 101, 202, 1.4))
+	// 缓存里是"没有专属倍率"的标记时 → 用调用方给的默认值（不再被上一次的模型污染）
+	svc2.userGroupRateCache.Set("101:203", userGroupRateCacheEntry{}, time.Minute)
+	require.Equal(t, 0.02, svc2.getUserGroupRateMultiplier(context.Background(), 101, 203, 0.02))
 	require.Equal(t, 1.4, svc2.getUserGroupRateMultiplier(context.Background(), 0, 202, 1.4))
 	svc2.userGroupRateCache.Delete(key)
 	require.Equal(t, 1.4, svc2.getUserGroupRateMultiplier(context.Background(), 101, 202, 1.4))

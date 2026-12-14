@@ -9,7 +9,13 @@ import { apiClient } from './client'
 
 /** 脱敏后的作品墙卡片。 */
 export interface IntelligenceCheckPublicCard {
-  /** 展示序号，从 1 开始 */
+  /** 这条跑测记录的主键：前端当列表键与缩略图缓存键用（作品地址里本来就带它）。 */
+  id: number
+  /**
+   * 展示序号（按**账号**固定，跨天不变）。
+   * 公开接口刻意不带 account_id，前端靠这个号区分「不同的账号」；
+   * 同一账号在今天与昨天的卡片上拿到的是同一个号。后端认不出这个账号时为 0。
+   */
   index: number
   status: string
   verdict: string
@@ -27,13 +33,30 @@ export interface IntelligenceCheckPublicCard {
 export interface IntelligenceCheckPublicWall {
   items: IntelligenceCheckPublicCard[]
   total: number
+  page?: number
+  page_size?: number
+  pages?: number
+}
+
+/** 作品墙查询参数：since 是时间窗口下界，语义与 admin 侧完全一致。 */
+export interface IntelligenceCheckPublicQuery {
+  since?: string
+  page?: number
+  page_size?: number
 }
 
 /**
- * 取脱敏作品墙：每个参与过跑测的账号一张卡片，按展示序号升序。
+ * 取脱敏作品墙：窗口内的**全部**跑测记录（不再是每个账号只取最新一条）。
+ *
+ * 2026-12-01 主人要求：用户端也要「按天」展示，所以服务端按 since 过滤 + 分页返回，
+ * 由前端按本地自然日分格，一格里只放那一天的记录，绝不跨天凑数。
  */
-export async function listPublicRuns(): Promise<IntelligenceCheckPublicWall> {
-  const { data } = await apiClient.get<IntelligenceCheckPublicWall>('/intelligence-check/runs')
+export async function listPublicRuns(
+  params: IntelligenceCheckPublicQuery = {}
+): Promise<IntelligenceCheckPublicWall> {
+  const { data } = await apiClient.get<IntelligenceCheckPublicWall>('/intelligence-check/runs', {
+    params
+  })
   return data
 }
 

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,12 @@ const intelligenceCheckOverrideContextKey = "sub2api_intelligence_check_override
 type intelligenceCheckOverride struct {
 	Prompt    string
 	MaxTokens int
+	// SystemPrompt 覆盖各协议默认的 system / instructions（2026-12-14）。
+	// 空串 = 沿用官方默认，绝不凭空塞一个上游不认的字段。
+	SystemPrompt string
+	// BodyOverride 是管理员写的 JSON 对象原文，深度合并进最终请求体（2026-12-14）。
+	// 解析失败时忽略（保存时已校验过一次，这里只防脏数据），模型名永远由我们写回。
+	BodyOverride string
 	// ReasoningEffort 是思考强度（low / medium / high / xhigh / max 等，走上游自己的取值）。
 	// 留空表示不干预，payload 保持官方原样——绝不能凭空塞一个上游不认的字段。
 	ReasoningEffort string
@@ -38,10 +45,13 @@ func withIntelligenceCheckOverride(c *gin.Context, override intelligenceCheckOve
 	clean := intelligenceCheckOverride{
 		Prompt:          strings.TrimSpace(override.Prompt),
 		MaxTokens:       override.MaxTokens,
+		SystemPrompt:    strings.TrimSpace(override.SystemPrompt),
+		BodyOverride:    strings.TrimSpace(override.BodyOverride),
 		ReasoningEffort: strings.TrimSpace(override.ReasoningEffort),
 		DisableStream:   override.DisableStream,
 	}
-	if clean.Prompt == "" && clean.MaxTokens <= 0 && clean.ReasoningEffort == "" && !clean.DisableStream {
+	if clean.Prompt == "" && clean.MaxTokens <= 0 && clean.SystemPrompt == "" &&
+		clean.BodyOverride == "" && clean.ReasoningEffort == "" && !clean.DisableStream {
 		return
 	}
 	c.Set(intelligenceCheckOverrideContextKey, clean)
@@ -60,7 +70,8 @@ func intelligenceCheckOverrideFrom(c *gin.Context) (intelligenceCheckOverride, b
 	if !ok {
 		return intelligenceCheckOverride{}, false
 	}
-	if override.Prompt == "" && override.MaxTokens <= 0 && override.ReasoningEffort == "" && !override.DisableStream {
+	if override.Prompt == "" && override.MaxTokens <= 0 && override.SystemPrompt == "" &&
+		override.BodyOverride == "" && override.ReasoningEffort == "" && !override.DisableStream {
 		return intelligenceCheckOverride{}, false
 	}
 	return override, true
@@ -76,6 +87,12 @@ func createClaudeTestPayloadForIntelligenceCheck(c *gin.Context, modelID string)
 		applyNestedTextOverride(payload, "messages", override)
 		applyMaxTokensOverride(payload, "max_tokens", override.MaxTokens)
 		applyClaudeThinkingOverride(payload, override)
+		// Claude 的 system 是「块数组」形态（Claude Code 就是这么发的），
+		// 管理员覆盖时按同一形态写回，别混成纯字符串。
+		if sp := strings.TrimSpace(override.SystemPrompt); sp != "" {
+			payload["system"] = []map[string]any{{"type": "text", "text": sp}}
+		}
+		applyBodyOverride(payload, override.BodyOverride, modelID)
 	}
 	return payload, nil
 }
@@ -91,6 +108,11 @@ func createOpenAIResponsesPayloadForIntelligenceCheck(c *gin.Context, modelID st
 		applyMaxTokensOverride(payload, "max_output_tokens", override.MaxTokens)
 		applyOpenAIResponsesReasoningOverride(payload, override)
 		applyStreamOverride(payload, override)
+		// Responses 的系统提示词字段叫 instructions。
+		if sp := strings.TrimSpace(override.SystemPrompt); sp != "" {
+			payload["instructions"] = sp
+		}
+		applyBodyOverride(payload, override.BodyOverride, modelID)
 	}
 	return payload
 }
@@ -102,8 +124,68 @@ func createOpenAIChatPayloadForIntelligenceCheck(c *gin.Context, modelID string,
 	if override, ok := intelligenceCheckOverrideFrom(c); ok {
 		applyMaxTokensOverride(payload, "max_tokens", override.MaxTokens)
 		applyStringOverride(payload, "reasoning_effort", override.ReasoningEffort)
+		applyChatSystemPromptOverride(payload, override.SystemPrompt)
+		applyBodyOverride(payload, override.BodyOverride, modelID)
 	}
 	return payload
+}
+
+// applyChatSystemPromptOverride 给 Chat Completions 补一条 system 消息。
+//
+// Chat Completions 没有顶层 system 字段，系统提示词只能作为 messages[0]。
+// 已经有 system 开头的就不再插第二条（上游对多条 system 的处理各不相同，别赌）。
+func applyChatSystemPromptOverride(payload map[string]any, systemPrompt string) {
+	sp := strings.TrimSpace(systemPrompt)
+	if payload == nil || sp == "" {
+		return
+	}
+	messages, ok := payload["messages"].([]map[string]any)
+	if !ok {
+		return
+	}
+	if len(messages) > 0 {
+		if role, _ := messages[0]["role"].(string); role == "system" {
+			messages[0]["content"] = sp
+			return
+		}
+	}
+	payload["messages"] = append([]map[string]any{{"role": "system", "content": sp}}, messages...)
+}
+
+// applyBodyOverride 把管理员写的 JSON 对象深度合并进请求体。
+//
+// 为什么放在最后一步：它代表「管理员明确要的最终形态」，前面那些按协议写的
+// max_tokens / thinking / system 都可以被它盖掉（这正是调试的用途）。
+// 但 **model 永远由我们写回**，否则一次手滑就能把跑测成本模型换成别的。
+func applyBodyOverride(payload map[string]any, raw string, modelID string) {
+	if payload == nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var override map[string]any
+	if err := json.Unmarshal([]byte(raw), &override); err != nil || len(override) == 0 {
+		// 保存时已校验；这里再挡一次脏数据，宁可不生效也不要发出半截非法请求体。
+		return
+	}
+	mergePayloadMap(payload, override)
+	if strings.TrimSpace(modelID) != "" {
+		payload["model"] = modelID
+	}
+}
+
+// mergePayloadMap 递归合并：对象逐键合并，其余类型（数组 / 标量 / null）整体替换。
+func mergePayloadMap(dst, src map[string]any) {
+	for key, value := range src {
+		if key == "" {
+			continue
+		}
+		srcMap, srcIsMap := value.(map[string]any)
+		dstMap, dstIsMap := dst[key].(map[string]any)
+		if srcIsMap && dstIsMap {
+			mergePayloadMap(dstMap, srcMap)
+			continue
+		}
+		dst[key] = value
+	}
 }
 
 // applyNestedTextOverride 把 payload[listKey][0].content[0].text 换成覆盖题面。

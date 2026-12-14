@@ -18,7 +18,14 @@ export type Provider =
   | 'opencode_go'
   | 'ollama_cloud'
 export type MonitorStatus = 'operational' | 'degraded' | 'failed' | 'error'
-export type BodyOverrideMode = 'off' | 'merge' | 'replace'
+/**
+ * 探针请求体处理模式（后端 channel_monitor_types.go 的同名常量）。
+ *
+ * 2026-11-26 新增 `reply`：主人要求「渠道探测只需要回复信息就判定渠道健康」。
+ * 它仍然用 adapter 默认请求体（模型名是真的），只是不要求模型答对数学题 ——
+ * 上游回 2xx 且有文字就算这条渠道通。
+ */
+export type BodyOverrideMode = 'off' | 'merge' | 'replace' | 'reply'
 export type APIMode = 'chat_completions' | 'responses'
 /**
  * probe = LLM 探活（默认）；quota = 仅查关联账号用量（零 LLM 成本）；
@@ -114,12 +121,111 @@ export interface ChannelMonitor {
   group_id: number | null
   /** 主模型最近一次配额快照（配额模式；无历史时为 null） */
   latest_quota?: MonitorQuotaSnapshot | null
+  /**
+   * 每个模型各自的探针配置（列表接口只回配置，**绝不回明文 key**）。
+   *
+   * 后端字段待实现：缺席时前端按「全部跟随渠道」处理，页面照常渲染 —— 所以这里
+   * 是可选字段，不做强制校验，老接口/老数据都能优雅降级。
+   */
+  model_probes?: ModelProbe[]
+  /**
+   * 要在「模型广场」卡片上显示健康度的模型名清单（2026-12-10 主人要求）。
+   *
+   * 空数组（或缺席）= 这个渠道一个模型都不展示；管理员在「模型探针」那张表里逐个打开。
+   * 后端老版本没有这个字段时按空数组处理 —— 也就是「不展示」，与后端默认一致。
+   */
+  plaza_health_models?: string[]
+  /**
+   * 每个模型的近期健康数据（健康条 / 最近状态 / 延迟 / 成功率）。
+   * 同样是可选字段：缺席时展开面板显示「未采集」而不是报错。
+   */
+  model_health?: ModelHealthItem[]
+  /**
+   * 平台分类（openai / anthropic / gemini / grok / deepseek / kimi / zhipu / minimax ...）。
+   *
+   * 主人要的是「创建时先按平台分一个大类，比如 codex、deepseek、Google」，
+   * 所以后端单独给了这一列给「按平台分组」用；缺省时前端退回 provider 兜底
+   * （provider 的取值跟平台名基本一致，回退不会分错）。
+   */
+  platform?: string
 }
 
 export interface ExtraModelStatus {
   model: string
   status: MonitorStatus | ''
   latency_ms: number | null
+}
+
+/**
+ * 单个模型的独立探针配置。
+ *
+ * 语义：
+ * - follow_channel = true 时，provider/endpoint/api_key 三个字段**全部忽略**，
+ *   直接复用渠道监控自身的配置（后端也不该记住任何专属值）；
+ * - follow_channel = false 时才是「专属探针」：这个模型单独打自己的上游，
+ *   不影响同渠道的其他模型。
+ */
+export interface ModelProbe {
+  model: string
+  /** 跟随渠道时不发（或发渠道值都行，后端以 follow_channel 为准） */
+  provider?: Provider
+  /** 上游 base URL；跟随渠道时留空 */
+  endpoint?: string
+  /**
+   * 明文 key —— **只在保存时上行**，任何列表/详情接口都不会返回它。
+   * 前端回显只认 api_key_masked。
+   */
+  api_key?: string
+  /** 只读回显用：后端把专属 key 打码后回给前端 */
+  api_key_masked?: string
+  /** 已存在但无法解密（加密密钥换过），需要主人重新填一次 */
+  api_key_decrypt_failed?: boolean
+  follow_channel: boolean
+  /**
+   * 这个模型单独的思考强度（2026-12-11 主人要求）。
+   * 空串/未设置 = 跟随渠道（渠道 body_override 里怎么写就怎么发）。
+   */
+  reasoning_effort?: ReasoningEffort | ''
+  /** 这个模型单独的流式设置；空串/未设置 = 跟随渠道。 */
+  stream_mode?: StreamMode | ''
+  /**
+   * 这个模型单独的请求体处理方式（2026-12-11）。
+   * 空串 = 跟随渠道；off/merge/replace/reply 与渠道级同义。
+   */
+  body_override_mode?: BodyOverrideMode | ''
+  /** 这个模型单独的请求体 JSON；null/未设置 = 跟随渠道。 */
+  body_override?: Record<string, unknown> | null
+}
+
+/** 思考强度可选项：与上游 reasoning.effort 取值一致。 */
+export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+/** 流式设置：stream = 流式，non_stream = 非流式。 */
+export type StreamMode = 'stream' | 'non_stream'
+
+/**
+ * PUT /admin/channel-monitors/{id} 里携带的 model_probes 条目。
+ *
+ * 单独定义成「请求体」类型，是为了让“明文 key 只走保存”这件事在类型上看得见：
+ * 所有读取路径用的都是 ModelProbe（key 是 masked），只有这里能带 api_key。
+ */
+export interface ModelProbePayload extends ModelProbe {
+  api_key: string
+}
+
+/** 单个模型的健康统计（探针结果聚合；后端字段待实现）。 */
+export interface ModelHealthItem {
+  model: string
+  /** 所属平台；缺席时按渠道平台兜底 */
+  provider?: Provider
+  status: MonitorStatus | ''
+  latency_ms: number | null
+  /** 近期成功率百分比 0-100；null = 未采集 */
+  success_rate: number | null
+  /** 近期样本数；0 = 未采集 */
+  sample_count: number
+  last_checked_at: string | null
+  /** 该模型是否在用专属探针（与 model_probes 互为冗余，方便列表直接渲染） */
+  probe_source?: 'channel' | 'custom'
 }
 
 export interface ListParams {
@@ -177,6 +283,21 @@ export interface CreateParams {
 // account_id=0 显式解绑关联账号（null = 不动，见 CreateParams 注释）
 export type UpdateParams = Partial<CreateParams> & {
   clear_template?: boolean
+  /**
+   * 广场健康度白名单：**整份覆盖**，不发 = 不动。
+   *
+   * 开关是在「模型探针」那张表里逐个点的，每次点完把整份清单发上去 ——
+   * 用整份覆盖而不是「加一个/删一个」两个接口，前端不用区分新增还是取消。
+   */
+  plaza_health_models?: string[]
+  /**
+   * 每模型探针配置（后端字段待实现）。
+   *
+   * 约定：**整份覆盖**，不是增量合并 —— 发了哪几条就以哪几条为准。
+   * 所以前端在弹窗里保存时，是把「渠道上已有的其他模型探针 + 刚改的这一条」一起发，
+   * 避免把别的模型的配置顺手抹掉。
+   */
+  model_probes?: ModelProbePayload[]
 }
 
 export interface CheckResult {
@@ -249,6 +370,8 @@ export async function get(id: number): Promise<ChannelMonitor> {
  */
 export interface MonitorTuning {
   worker_concurrency: number
+  /** 一条渠道里最多同时探测几个模型（2026-12-11） */
+  model_concurrency: number
   response_header_timeout_seconds: number
   idle_conn_timeout_seconds: number
   max_idle_conns_per_host: number

@@ -51,6 +51,18 @@ type ChannelMonitorRepository interface {
 	// 返回的 entry 已按 checked_at DESC 排序（最新在前），不含 message 字段。
 	ListRecentHistoryForMonitors(ctx context.Context, ids []int64, primaryModels map[int64]string, perMonitorLimit int) (map[int64][]*ChannelMonitorHistoryEntry, error)
 
+	// ---------- 平台大类 + 每模型探针 ----------
+
+	// ListModelProbes 批量取多个渠道的专属探针，按 monitor_id 分组。
+	// 返回的 ModelProbe.APIKey 是**密文**，解密由 service 负责。
+	ListModelProbes(ctx context.Context, monitorIDs []int64) (map[int64][]ModelProbe, error)
+	// ReplaceModelProbes 用 probes 整体替换某个渠道的专属探针（一个事务内先删后插）。
+	// probes 里的 APIKey 必须是**密文**：加密由 service 负责，repo 只管存取。
+	ReplaceModelProbes(ctx context.Context, monitorID int64, probes []ModelProbe) error
+	// AggregateModelHealth 一次批量聚合多个渠道「每个模型」在窗口内的最近状态与探测次数。
+	// 窗口起点由 repository 侧按 time.Now()-window 算；成功率等派生值由 service 算。
+	AggregateModelHealth(ctx context.Context, monitorIDs []int64, window time.Duration) (map[int64][]ModelHealthAggregate, error)
+
 	// ---------- 聚合维护（OpsCleanupService 调用） ----------
 
 	// UpsertDailyRollupsFor 把 targetDate 当天的明细按 (monitor_id, model, bucket_date)
@@ -142,6 +154,9 @@ func (s *ChannelMonitorService) List(ctx context.Context, params ChannelMonitorL
 	for _, it := range items {
 		s.decryptInPlace(it)
 	}
+	// 专属探针一次批量带出（列表页几十条渠道，逐个查就是 N+1）。
+	// 取失败只记日志、按「没有专属探针」展示，不影响渠道列表本身。
+	s.attachModelProbes(ctx, items)
 	return items, total, nil
 }
 
@@ -152,6 +167,7 @@ func (s *ChannelMonitorService) Get(ctx context.Context, id int64) (*ChannelMoni
 		return nil, err
 	}
 	s.decryptInPlace(m)
+	s.attachModelProbes(ctx, []*ChannelMonitor{m})
 	return m, nil
 }
 
@@ -170,13 +186,27 @@ func (s *ChannelMonitorService) Create(ctx context.Context, p ChannelMonitorCrea
 		return nil, err
 	}
 	checkMode := defaultCheckMode(p.CheckMode)
+	// 每模型探针先清洗再校验：要用「归一化之后的模型列表」去比，
+	// 否则用户填了带空格的模型名会被误判成「模型不在这个渠道里」。
+	probes := normalizeModelProbes(p.ModelProbes)
+	if err := validateModelProbes(p.Provider,
+		normalizeMonitorPrimaryModel(p.Provider, checkMode, p.PrimaryModel),
+		normalizeModels(p.ExtraModels), probes); err != nil {
+		return nil, err
+	}
 	encrypted, err := s.encryptor.Encrypt(p.APIKey)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt api key: %w", err)
 	}
+	encryptedProbes, err := s.encryptModelProbes(probes)
+	if err != nil {
+		return nil, err
+	}
 	m := &ChannelMonitor{
-		Name:             strings.TrimSpace(p.Name),
-		Provider:         p.Provider,
+		Name:     strings.TrimSpace(p.Name),
+		Provider: p.Provider,
+		// 平台留空按 provider 走（与迁移 257 回填口径一致）。
+		Platform:         defaultPlatformForProvider(p.Provider, p.Platform),
 		APIMode:          defaultAPIMode(p.APIMode),
 		Endpoint:         normalizeEndpoint(p.Endpoint),
 		APIKey:           encrypted, // 注意：传入 repository 时该字段为密文
@@ -195,10 +225,27 @@ func (s *ChannelMonitorService) Create(ctx context.Context, p ChannelMonitorCrea
 		CheckMode:        checkMode,
 		AccountID:        cloneInt64Pointer(p.AccountID),
 		GroupID:          normalizeMonitorGroupID(p.GroupID),
+		// 探针表挂在渠道 ID 上，只能等 Create 拿到自增 ID 之后再写。
+		ModelProbes: encryptedProbes,
 	}
+	// 广场健康度白名单：与更新走同一个裁剪函数，保证「创建」和「编辑」口径一致。
+	m.PlazaHealthModels = normalizePlazaHealthModels(p.PlazaHealthModels, m)
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, fmt.Errorf("create channel monitor: %w", err)
 	}
+	// 探针写失败时把刚建好的渠道删掉再报错：宁可让用户重试一次，
+	// 也不要在库里留一条「渠道建好了但探针全丢」的半成品。
+	if len(encryptedProbes) > 0 {
+		if err := s.repo.ReplaceModelProbes(ctx, m.ID, encryptedProbes); err != nil {
+			if delErr := s.repo.Delete(ctx, m.ID); delErr != nil {
+				slog.Error("channel_monitor: rollback create after model probes failure failed",
+					"monitor_id", m.ID, "error", delErr)
+			}
+			return nil, fmt.Errorf("create channel monitor model probes: %w", err)
+		}
+	}
+	// 交给 handler 的探针必须是明文：handler 只拿它做脱敏，绝不原样序列化。
+	m.ModelProbes = probes
 	// 不再调 s.Get 重走解密链：已知刚加密的明文，直接构造响应。
 	// 这样可避免 SecretEncryptor 解密失败时 APIKey 被静默清空的问题（见 Fix 4）。
 	m.APIKey = strings.TrimSpace(p.APIKey)
@@ -462,6 +509,8 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 	if err != nil {
 		return nil, err
 	}
+	// 「这次是不是把总开关从关打开了」——必须在 applyMonitorUpdate 之前记，之后就被覆盖了。
+	enabledTurnedOn := p.Enabled != nil && *p.Enabled && !existing.Enabled
 	if err := applyMonitorUpdate(existing, p); err != nil {
 		return nil, err
 	}
@@ -473,14 +522,44 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 	if err := s.validateProbeAPIKey(existing, newPlainAPIKey); err != nil {
 		return nil, err
 	}
+	// 探针要在渠道字段（provider / primary_model / extra_models）都应用完之后再校验，
+	// 否则「同一个请求里改模型 + 改探针」会被误判成模型不在渠道里。
+	// 这一步只校验不落库，渠道本身也还没写，失败时不会留下半更新的数据。
+	probesToSave := p.ModelProbes
+	if probesToSave != nil {
+		normalized := normalizeModelProbes(*probesToSave)
+		if err := validateModelProbes(existing.Provider, existing.PrimaryModel, existing.ExtraModels, normalized); err != nil {
+			return nil, err
+		}
+		probesToSave = &normalized
+	}
 	if p.Provider != nil || p.CheckMode != nil || p.AccountID != nil {
 		if err := s.revalidateLinkedAccount(ctx, existing); err != nil {
 			return nil, err
 		}
 	}
 
+	// 广场健康度的模型白名单要在「渠道模型清单 + 每模型探针」都定稿之后再裁剪：
+	// 同一次请求里可能既改模型、又改开关，先裁会把新加的模型误判成「不在渠道里」。
+	if p.PlazaHealthModels != nil {
+		existing.PlazaHealthModels = normalizePlazaHealthModels(*p.PlazaHealthModels, existing)
+	}
+
+	// 总开关从「关」变「开」时（2026-12-11 主人要求）：
+	// 把**跟随渠道**的模型自动加进「启用」列表（专属探针的模型不自动加 —— 那是单独管的），
+	// 然后立刻探一次，省得管理员还要等一个 interval。
+	//
+	// 为什么放后端：前端可能从别处（表格/批量操作）改这个开关，逻辑只能有一份。
+	if enabledTurnedOn && p.PlazaHealthModels == nil {
+		existing.PlazaHealthModels = autoEnableFollowChannelModels(existing)
+	}
+
 	if err := s.repo.Update(ctx, existing); err != nil {
 		return nil, fmt.Errorf("update channel monitor: %w", err)
+	}
+	// nil = 这次更新不动探针；非 nil（含空切片）= 整体替换。
+	if err := s.saveModelProbesForUpdate(ctx, existing, probesToSave); err != nil {
+		return nil, fmt.Errorf("update channel monitor model probes: %w", err)
 	}
 
 	// 不再调 s.Get 重走解密链：避免二次解密带来的"密文被静默清空"风险（与 Create 一致）。
@@ -494,9 +573,120 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 		// IntervalSeconds 变化也会被自然吸收（旧 task 取消 + 新 task 用新 interval）。
 		s.scheduler.Schedule(existing)
 	}
+	// 打开总开关时立刻探一轮（2026-12-11 主人要求：「打开之后…发一次探测」）。
+	// 异步跑：一次探针可能 30 秒，不能让保存接口等它。
+	if enabledTurnedOn {
+		go func(id int64) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if _, err := s.RunCheck(ctx, id); err != nil {
+				slog.Warn("channel_monitor: probe on enable failed", "monitor_id", id, "error", err)
+			}
+		}(existing.ID)
+	}
 	return existing, nil
 }
 
+// autoEnableFollowChannelModels 打开渠道总开关时要自动启用的模型清单（2026-12-11）。
+//
+// 规则（主人原话）：「总按钮打开之后里面的所有模型都自动打开，对于一些设置为专属的模型
+// 则不用打开、同样也不会去探测；只有跟随渠道的模型才会去一同打开」。
+//
+// 所以 = 主模型 + 附加模型 − 配了专属探针的模型，并保留列表里已经有的（可能是管理员
+// 之前单独打开过的），顺序按渠道的模型顺序，去重。
+func autoEnableFollowChannelModels(m *ChannelMonitor) []string {
+	if m == nil {
+		return []string{}
+	}
+	custom := make(map[string]struct{}, len(m.ModelProbes))
+	for _, p := range m.ModelProbes {
+		custom[strings.TrimSpace(p.Model)] = struct{}{}
+	}
+	out := make([]string, 0, 2+len(m.ExtraModels))
+	seen := make(map[string]struct{}, 2+len(m.ExtraModels))
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, ok := custom[name]; ok {
+			return // 专属探针的模型不自动开
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	add(m.PrimaryModel)
+	for _, name := range m.ExtraModels {
+		add(name)
+	}
+	// 已经在列表里的（管理员手动开过的）也要保留，哪怕它现在配了专属探针。
+	for _, name := range m.PlazaHealthModels {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
+// normalizePlazaHealthModels 把「广场健康度白名单」裁剪到这条渠道**真的有的模型**上。
+//
+// 三条规矩：
+//  1. 去首尾空格、丢掉空串、去重，保持入参顺序（界面上那排开关的顺序不会乱跳）；
+//  2. 不在「主模型 / 附加模型 / 每模型探针」里的名字**直接丢掉**：
+//     模型从渠道上删掉之后，白名单里残留的那条不该继续对外展示一份过期健康度，
+//     也不该因为一个脏名字让整次保存失败（这个字段只是展示开关，不值得报 400）；
+//  3. 一个都不剩就是空数组 = 该渠道不展示任何模型（默认状态）。
+//
+// 为什么不返回 error：白名单是展示层的开关，脏名字最多是「这一条不生效」，
+// 让整次渠道保存失败（用户在弹窗里改的是探针）反而是更糟的体验。
+func normalizePlazaHealthModels(models []string, monitor *ChannelMonitor) []string {
+	if monitor == nil || len(models) == 0 {
+		return []string{}
+	}
+	allowed := make(map[string]struct{}, 2+len(monitor.ExtraModels)+len(monitor.ModelProbes))
+	addAllowed := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		allowed[name] = struct{}{}
+	}
+	addAllowed(monitor.PrimaryModel)
+	for _, name := range monitor.ExtraModels {
+		addAllowed(name)
+	}
+	for _, probe := range monitor.ModelProbes {
+		addAllowed(probe.Model)
+	}
+
+	out := make([]string, 0, len(models))
+	seen := make(map[string]struct{}, len(models))
+	for _, raw := range models {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, ok := allowed[name]; !ok {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	// 永远返回非 nil：nil 会被 repo 当成「不更新」，语义就变了。
+	return out
+}
 // validateMonitorModeFields 校验 check_mode 与其它字段的组合约束
 // （在 provider/check_mode/account_id/endpoint 全部应用后调用）：
 //   - quota / quota_probe 必须关联账号
@@ -759,6 +949,28 @@ func (s *ChannelMonitorService) persistCheckResults(ctx context.Context, m *Chan
 // errgroup 仅用于等待，不传播错误（每个 model 失败都已打包进 CheckResult）。
 func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *ChannelMonitor, probeUsage *monitorProbeUsage) []*CheckResult {
 	models := append([]string{m.PrimaryModel}, m.ExtraModels...)
+	// 「每个模型的启用开关」（2026-12-11 主人要求，列名从「广场健康度」改成「启用」）：
+	// 打开＝这个模型参与探测并把结果放到广场；关掉＝不探测也不显示。
+	//
+	// 两个边界：
+	//   · 列表为空 = 老数据/老渠道 → 保持「全部模型都探」的旧行为，不让升级把探测弄停；
+	//   · 渠道总开关关着但列表里有模型 → 只探列表里的（这就是「总开关关掉、单独开一个模型」）。
+	if len(m.PlazaHealthModels) > 0 {
+		enabled := make(map[string]struct{}, len(m.PlazaHealthModels))
+		for _, name := range m.PlazaHealthModels {
+			enabled[strings.TrimSpace(name)] = struct{}{}
+		}
+		filtered := make([]string, 0, len(models))
+		for _, model := range models {
+			if _, ok := enabled[strings.TrimSpace(model)]; ok {
+				filtered = append(filtered, model)
+			}
+		}
+		models = filtered
+	}
+	if len(models) == 0 {
+		return []*CheckResult{}
+	}
 	results := make([]*CheckResult, len(models))
 
 	// ping 共享一次，所有模型记录同一个 ping 延迟。
@@ -775,12 +987,63 @@ func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *Chan
 		opts.UpstreamRequestIDHeader = probeUsage.requestIDHeader
 	}
 
+	// 每模型覆盖项（2026-12-11 主人要求）：同一条渠道里允许
+	// 「gpt-5.5 用 low + 非流式、gpt-6.1-sol 用 high + 流式」。
+	// 没配覆盖的模型继续用渠道那份 body_override（空串 = 跟随）。
+	probeOverrides := make(map[string]ModelProbe, len(m.ModelProbes))
+	for _, p := range m.ModelProbes {
+		if strings.TrimSpace(p.ReasoningEffort) == "" &&
+			strings.TrimSpace(p.StreamMode) == "" &&
+			strings.TrimSpace(p.BodyOverrideMode) == "" &&
+			p.BodyOverride == nil {
+			continue
+		}
+		probeOverrides[strings.TrimSpace(p.Model)] = p
+	}
+
+	// 「每条渠道一轮最多同时探几个模型」（2026-12-11 主人要求）。
+	//
+	// 为什么需要：WorkerConcurrency 管的是「同时跑几条渠道」，管不到渠道内部 ——
+	// 一条渠道 14 个模型会同时打上游，把 A6 压出 30 秒超时（gpt-6-sol / 6.1-sol 就是这样全挂的）。
+	// 这里用信号量把渠道内部的并发压到配置值，默认 3，可在「探测调优」里改。
+	modelConcurrency := ChannelMonitorModelConcurrencyDefault
+	if rt := s.probeRuntime(ctx); rt.ModelConcurrency > 0 {
+		modelConcurrency = rt.ModelConcurrency
+	}
+	sem := make(chan struct{}, modelConcurrency)
+
 	var eg errgroup.Group
 	var mu sync.Mutex
 	for i, model := range models {
 		i, model := i, model
+		// 先占一个名额再起 goroutine：名额满时这里会阻塞，天然就是「排队」。
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			// ctx 已经结束就别再起新任务了，剩下的模型直接跳过（这一轮会被整体丢弃）。
+			continue
+		}
 		eg.Go(func() error {
-			r := runCheckForModel(ctx, m.Provider, m.Endpoint, m.APIKey, model, opts)
+			defer func() { <-sem }()
+			optsForModel := opts
+			if p, ok := probeOverrides[strings.TrimSpace(model)]; ok {
+				// 复制一份再改：多个模型共用同一个 opts 指针，直接改会串味。
+				clone := *opts
+				clone.ReasoningEffort = p.ReasoningEffort
+				clone.StreamMode = p.StreamMode
+				// 请求体处理方式 / JSON 也按模型覆盖（2026-12-11 主人要求）：
+				// 空串 / nil 仍然是「跟随渠道」，只在真的配了才盖。
+				// mode 和 body 必须**成对**生效：只改 mode 不改 body（或反过来）会让
+				// 「跟随渠道」的模型继续带着上一份 JSON 去探测（2026-12-11 线上问题）。
+				if mode := strings.TrimSpace(p.BodyOverrideMode); mode != "" {
+					clone.BodyOverrideMode = mode
+					if p.BodyOverride != nil {
+						clone.BodyOverride = p.BodyOverride
+					}
+				}
+				optsForModel = &clone
+			}
+			r := runCheckForModel(ctx, m.Provider, m.Endpoint, m.APIKey, model, optsForModel)
 			r.PingLatencyMs = pingMs
 			mu.Lock()
 			results[i] = r
@@ -1029,6 +1292,11 @@ func applyMonitorUpdate(existing *ChannelMonitor, p ChannelMonitorUpdateParams) 
 	}
 	if p.ExtraModels != nil {
 		existing.ExtraModels = normalizeModels(*p.ExtraModels)
+	}
+	// 平台：nil = 不更新；指向空串 = 退回跟着 provider 走（不是存空串，
+	// 存空串会让列表页按平台过滤时落进一个空分组）。
+	if p.Platform != nil {
+		existing.Platform = defaultPlatformForProvider(existing.Provider, *p.Platform)
 	}
 	if p.GroupName != nil {
 		existing.GroupName = strings.TrimSpace(*p.GroupName)

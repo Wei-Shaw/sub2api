@@ -37,6 +37,19 @@ func (ChannelMonitor) Fields() []ent.Field {
 		field.Enum("provider").
 			Values("openai", "anthropic", "gemini", "grok",
 				"antigravity", "kimi", "zhipu", "deepseek", "minimax", "opencode_go", "ollama_cloud"),
+		// platform: 这条渠道属于哪个「平台大类」，后台按它给渠道分组展示
+		// （openai / anthropic / google / deepseek / xai / kimi / zhipu / minimax …）。
+		//
+		// 为什么单独加一列而不直接用 provider：
+		//   provider 是探针代码里的枚举（gemini、grok 这种写法），而后台展示和
+		//   模型广场的价格卡用的是「平台」口径（google、xai），两边名字对不上；
+		//   以后再接一家「同一平台、不同协议」的上游时，也只是多一个 provider，
+		//   platform 仍然指向同一个大类，分组不会散掉。
+		// 存量行由迁移 257 用 provider 回填，所以这里给空串默认值而不是 NotEmpty。
+		field.String("platform").
+			Default("").
+			MaxLen(50).
+			Comment("平台大类（openai/anthropic/google/deepseek/xai…）；空串表示沿用 provider"),
 		// check_mode: 'probe' | 'quota' | 'quota_probe'
 		//   probe       - LLM 探活（默认，原有行为）
 		//   quota       - 仅查关联账号的用量/余额（零 LLM 成本；endpoint/api_key 可空）
@@ -118,6 +131,7 @@ func (ChannelMonitor) Fields() []ent.Field {
 		field.JSON("extra_headers", map[string]string{}).
 			Default(map[string]string{}),
 		// body_override_mode: 同 ChannelMonitorRequestTemplate.body_override_mode
+		// （off / merge / replace / reply；reply = 只要求有回复，不做数学题）
 		field.String("body_override_mode").
 			Default("off").
 			MaxLen(10),
@@ -132,6 +146,9 @@ func (ChannelMonitor) Edges() []ent.Edge {
 		edge.To("history", ChannelMonitorHistory.Type).
 			Annotations(entsql.OnDelete(entsql.Cascade)),
 		edge.To("daily_rollups", ChannelMonitorDailyRollup.Type).
+			Annotations(entsql.OnDelete(entsql.Cascade)),
+		// 每模型专属探针：渠道删除时由迁移里的 ON DELETE CASCADE 一起清掉。
+		edge.To("model_probes", ChannelMonitorModelProbe.Type).
 			Annotations(entsql.OnDelete(entsql.Cascade)),
 		// 关联请求模板：模板被删除时 template_id 自动置空，
 		// 监控本身保留（继续用快照字段跑）。

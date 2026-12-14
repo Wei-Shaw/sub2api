@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -419,6 +420,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if err != nil {
 		return nil, err
 	}
+	modelRateMultipliers, err := normalizeGroupModelRateMultipliers(input.ModelRateMultipliers)
+	if err != nil {
+		return nil, err
+	}
 	maxReasoningEffort, err := normalizeMaxReasoningEffortForPlatform(platform, input.MaxReasoningEffort)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_MAX_REASONING_EFFORT", "%v", err)
@@ -592,6 +597,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		MonthlyLimitUSD:                 monthlyLimit,
 		LongContextPricingEnabled:       input.LongContextPricingEnabled,
 		ModelPricing:                    modelPricing,
+		ModelRateMultipliers:            modelRateMultipliers,
 		AllowImageGeneration:            allowImageGeneration,
 		AllowBatchImageGeneration:       allowBatchImageGeneration,
 		ImageCountBilling:               imageCountBilling,
@@ -826,6 +832,13 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			return nil, normalizeErr
 		}
 		group.ModelPricing = modelPricing
+	}
+	if input.ModelRateMultipliers != nil {
+		modelRateMultipliers, normalizeErr := normalizeGroupModelRateMultipliers(*input.ModelRateMultipliers)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		group.ModelRateMultipliers = modelRateMultipliers
 	}
 
 	// 订阅相关字段
@@ -1205,6 +1218,30 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 	return out, nil
 }
 
+// normalizeGroupModelRateMultipliers 校验并规范化「逐模型倍率」。
+//
+// 为什么要在服务层挡：
+//   - 倍率是钱。负数会让请求倒赚钱，NaN/Inf 会把成本算成 NaN 再污染整张使用记录；
+//   - 空模型名永远匹配不上，属于"配了等于没配"的幽灵配置，直接拒掉比静默忽略好；
+//   - 0 是合法值（免费模型、引流模型），所以只能拦 < 0，不能拦 <= 0。
+func normalizeGroupModelRateMultipliers(in map[string]float64) (map[string]float64, error) {
+	out := make(map[string]float64, len(in))
+	for model, multiplier := range in {
+		name := strings.TrimSpace(model)
+		if name == "" {
+			return nil, infraerrors.BadRequest("GROUP_MODEL_RATE_MODEL_REQUIRED", "model rate multiplier requires a model name")
+		}
+		if math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
+			return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_GROUP_MODEL_RATE", "model rate multiplier for %q must be a finite number", name)
+		}
+		if multiplier < 0 {
+			return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_GROUP_MODEL_RATE", "model rate multiplier for %q must be >= 0", name)
+		}
+		out[name] = multiplier
+	}
+	return out, nil
+}
+
 func (s *adminServiceImpl) DeleteGroup(ctx context.Context, id int64) error {
 	return s.deleteGroup(ctx, id, false)
 }
@@ -1214,6 +1251,18 @@ func (s *adminServiceImpl) DeleteGroupIfEmpty(ctx context.Context, id int64) err
 }
 
 func (s *adminServiceImpl) deleteGroup(ctx context.Context, id int64, requireEmpty bool) error {
+	// 「全部分组」是底层默认分组：主人 2026-11-13 明确要求它删不掉
+	//（"也就是当别的分组都被删掉的话这个分组依然是在的"）。
+	// 必须先挡在级联删除之前 —— 一旦删掉，用它建的密钥会同时失去归属，
+	// 而且用户看到的是"分组不见了"，很难联想到是管理员点错。
+	if group, err := s.groupRepo.GetByIDLite(ctx, id); err == nil && group != nil && group.IsSystemDefault {
+		return infraerrors.New(
+			http.StatusBadRequest,
+			"SYSTEM_DEFAULT_GROUP_PROTECTED",
+			"the system default group cannot be deleted",
+		)
+	}
+
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		group, err := s.groupRepo.GetByIDLite(ctx, id)
 		if err != nil {

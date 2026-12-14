@@ -10,7 +10,32 @@ export default {
     empty: 'No accounts yet. Add one under Account Management first.',
     noEnabledAccounts: 'No account has the intelligence check enabled yet. Go to Account Management → edit an account → Intelligence check and switch it on.',
     previewNotice: 'The artwork is AI-generated. Its scripts run inside an isolated sandbox, so previewing is safe.',
+    // "Source" is the model output read as plain text: copy and download hand back exactly the
+    // bytes stored on the server, with no rewriting in between.
+    source: {
+      tabPreview: 'Preview',
+      tabSource: 'Source',
+      notice: 'Below is the HTML source exactly as the model returned it, shown as plain text and never executed. You can copy it or download it as an .html file.',
+      copy: 'Copy',
+      copied: 'Source copied to clipboard',
+      copyFailed: 'Copy failed — select the source and copy it manually',
+      download: 'Download .html',
+      downloadFailed: 'Download failed, please try again'
+    },
     accountLabel: 'Account {index}',
+    // Admin-only 7-day vertical timeline (date on the left, line + dot in the middle,
+    // that day's results on the right).
+    timeline: {
+      today: 'Today',
+      emptyDay: 'No check run on this day',
+      weekdaySun: 'Sun',
+      weekdayMon: 'Mon',
+      weekdayTue: 'Tue',
+      weekdayWed: 'Wed',
+      weekdayThu: 'Thu',
+      weekdayFri: 'Fri',
+      weekdaySat: 'Sat'
+    },
     badge: {
       pass: 'Passed',
       fail: 'Not passed',
@@ -33,7 +58,24 @@ export default {
       reject: 'Reject',
       reviewHint: 'Pending review: inspect the artwork and decide',
       reviewed: 'Reviewed {time}',
-      reviewedNoTime: 'Reviewed'
+      reviewedNoTime: 'Reviewed',
+      accountMissing: 'Account #{id}',
+      sourceBytes: '{bytes} bytes of code',
+      // Failure reason (2026-12-12): the card used to show only a "Failed" badge,
+      // so the actual upstream error was only visible in the database.
+      errorPrefix: 'Failure reason: ',
+      errorMore: ' (truncated, hover for the full text)'
+    },
+    // Backend error_code → plain language. Unknown codes are shown as-is on purpose:
+    // hiding them would throw away the only debugging clue.
+    errorCode: {
+      PELICAN_TIMEOUT: 'Upstream timed out',
+      PELICAN_STREAM_INCOMPLETE: 'Upstream stream broke / returned an error',
+      PELICAN_RESPONSE_TOO_LARGE: 'Artwork exceeded the size limit',
+      PELICAN_UNSUPPORTED_ACCOUNT: 'This account does not support the check',
+      PELICAN_NO_MODEL: 'No check model configured',
+      PELICAN_NO_HTML: 'No artwork (missing or incomplete HTML)',
+      PELICAN_INTERRUPTED: 'Check was interrupted'
     },
     reviewSubmitted: 'Review submitted: {verdict}',
     reviewSubmittedSynced: 'Review submitted: {verdict} (account status synced)',

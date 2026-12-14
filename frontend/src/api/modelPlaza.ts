@@ -44,16 +44,73 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+/** 渠道健康档位：绿 / 黄 / 红 / 灰（灰 = 还没采到样本）。 */
+export type PlazaChannelHealthState = 'healthy' | 'warning' | 'critical' | 'unknown'
+
+/**
+ * 广场模型上的渠道健康（后端白名单字段，只给用户看这几项）。
+ * 开关 model_plaza_channel_health_enabled 关着时**整个字段不返回**，
+ * 所以前端就是「有就画、没有就不画」。
+ */
+export interface PlazaModelChannelHealth {
+  /** 健康档位。后端 DTO 的 json tag 是 `state`（见 backend model_plaza_handler.go）。 */
+  state?: PlazaChannelHealthState
+  /**
+   * 同 `state` 的别名。
+   * 为什么两个都留：任务书里写的是 `healthy`，后端实际发的是 `state`，
+   * 两边都认就不会因为记错字段名导致健康条整条不显示。
+   */
+  healthy?: PlazaChannelHealthState
+  /** 窗口内成功率 0~100；没样本是 null（不是 0 —— 0 会被读成「全挂了」）。 */
+  success_rate: number | null
+  /** 窗口内探测次数；没样本是 0。 */
+  sample_count: number
+  /** 最近一次探测时间（RFC3339）；没样本是 null。 */
+  checked_at: string | null
+  /** 数据来自哪条渠道监控。 */
+  channel_name: string
+  /** 上游站点域名，拿不到是空串。 */
+  upstream: string
+}
+
+/**
+ * 「能把这个模型跑起来的分组」的一项（对应接口的 supporting_groups）。
+ *
+ * 与分组列表里的 models 的区别：那里**只包含挂了渠道的分组**，而这里连
+ * 「只绑了账号、没挂渠道」的分组也算 —— 线上就是月卡各档与「全部分组」这 4 个
+ * （它们确实能调用这些模型，只是广场的分组列表里不出现）。
+ */
+export interface PlazaSupportingGroup {
+  name: string
+  /** 生效倍率（越小越便宜）；订阅型分组一般是 1。 */
+  rate_multiplier: number
+  /** 订阅型（月卡）：要先买套餐才能用，不是按量付费的那种折扣通道。 */
+  subscription: boolean
+}
+
 export interface PlazaModel {
   name: string
   platform: string
   /** 实收口径的展示定价：档位可提供绝对单价或相对基础价倍率；均为标准时段价。 */
   pricing: UserSupportedModelPricing | null
+  /**
+   * 本行生效倍率，与记账链路同源：用户专属 > 分组逐模型倍率 > 分组统一倍率。
+   * 后端未带该字段（老响应）时前端回落分组的 rate_multiplier / user_rate_multiplier。
+   */
+  rate_multiplier?: number
   official_pricing: PlazaOfficialPricing | null
   /** 仅多档模型返回。 */
   long_context_basis?: PlazaLongContextBasis
   /** 仅配置了分时倍率的模型返回。 */
   time_pricing?: PlazaTimePricing
+  /** 渠道健康条（价格上方那一行）；总开关关着时后端不返回这个字段。 */
+  channel_health?: PlazaModelChannelHealth | null
+  /**
+   * 所有能跑这个模型的分组（含只有账号、没挂渠道的月卡 / 全部分组），后端已按倍率升序排好。
+   * **可选**：后端这个字段上线之前前端拿不到它，卡片会回退到「按分组出现记录推导」
+   * （见 components/modelPlaza/vendorTabs.ts 的 chipsFor），所以不会因为后端没上就变成空白。
+   */
+  supporting_groups?: PlazaSupportingGroup[]
 }
 
 export interface ModelPlazaGroup {

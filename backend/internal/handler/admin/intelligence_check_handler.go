@@ -110,6 +110,17 @@ func (h *IntelligenceCheckHandler) ListRuns(c *gin.Context) {
 		}
 		filter.AccountIDs = []int64{accountID}
 	}
+	// since 是可选的时间下界（只看这个时间点之后创建的记录）。
+	// 管理端页面只展示最近 7 天，所以由前端算好「本地今天 00:00 往前推 6 天」再传上来；
+	// 解析失败必须报 400：静默忽略会让页面悄悄拿到超出窗口的历史记录。
+	if raw := strings.TrimSpace(c.Query("since")); raw != "" {
+		since, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			response.BadRequest(c, "invalid since, expected RFC3339 time such as 2026-11-19T00:00:00Z")
+			return
+		}
+		filter.Since = &since
+	}
 
 	runs, total, err := h.intelligenceCheckSvc.ListRuns(c.Request.Context(), filter)
 	if err != nil {

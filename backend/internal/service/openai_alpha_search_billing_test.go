@@ -47,15 +47,15 @@ func TestCalculateOpenAIRecordUsageCostWebSearchPerCall(t *testing.T) {
 	svc := &OpenAIGatewayService{billingService: &BillingService{}}
 	groupID := int64(11)
 
-	// 分组未配置单价：默认 0.01。按次搜索使用不含高峰因子的基础倍率（第 4 个倍率参数 2.0），
-	// 即使 token 倍率（含高峰，3.0）更高也不采用。
+	// 分组未配置单价：默认 0.01。**2026-11-19 主人定：搜索费不乘分组倍率**，
+	// 所以第 4 个倍率参数（这里故意传 2.0）不再影响搜索金额，总价 = 实付 = 0.01。
 	apiKey := &APIKey{ID: 1, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI}}
 	result := &OpenAIForwardResult{Model: "gpt-5.6-sol", UpstreamModel: "gpt-5.6-sol", WebSearchCalls: 1}
 	cost, err := svc.calculateOpenAIRecordUsageCost(context.Background(), result, apiKey, []string{"gpt-5.6-sol"}, 3.0, 1.0, 1.0, 2.0, UsageTokens{}, "", boolPtr(false), false, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, string(BillingModePerRequest), cost.BillingMode)
 	require.InDelta(t, 0.01, cost.TotalCost, 1e-12)
-	require.InDelta(t, 0.02, cost.ActualCost, 1e-12)
+	require.InDelta(t, 0.01, cost.ActualCost, 1e-12)
 
 	// 分组配置单价 0.005
 	apiKey.Group.WebSearchPricePerCall = float64Ptr(0.005)

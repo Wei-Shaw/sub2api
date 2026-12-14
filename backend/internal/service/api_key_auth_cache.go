@@ -26,6 +26,11 @@ type APIKeyAuthSnapshot struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+
+	// 智能切换 + 分组策略：必须进快照 —— 网关将来接「全部分组」路由时只拿得到这份缓存，
+	// 漏了它就会静默按默认策略走（与逐模型倍率、peak 字段同一个坑）。
+	SmartSwitch   bool   `json:"smart_switch"`
+	GroupStrategy string `json:"group_strategy,omitempty"`
 }
 
 // APIKeyAuthUserSnapshot 用户快照
@@ -67,6 +72,12 @@ type APIKeyAuthGroupSnapshot struct {
 	Status                          string                        `json:"status"`
 	SubscriptionType                string                        `json:"subscription_type"`
 	RateMultiplier                  float64                       `json:"rate_multiplier"`
+	// 逐模型倍率必须进快照：网关扣费时只拿得到 apiKey.Group（来自这份缓存），
+	// 漏了它就会静默退回统一倍率、把配好的模型折扣丢掉（与 peak 字段同一个坑）。
+	ModelRateMultipliers            map[string]float64            `json:"model_rate_multipliers,omitempty"`
+	// 是否系统托管的「全部分组」：网关要靠它决定"这把钥匙要自己挑成员分组"，
+	// 漏了它会把全部分组当成普通 composite 分组去调度（有专门用例锁这条）。
+	IsSystemDefault                 bool                          `json:"is_system_default,omitempty"`
 	DailyLimitUSD                   *float64                      `json:"daily_limit_usd,omitempty"`
 	WeeklyLimitUSD                  *float64                      `json:"weekly_limit_usd,omitempty"`
 	MonthlyLimitUSD                 *float64                      `json:"monthly_limit_usd,omitempty"`

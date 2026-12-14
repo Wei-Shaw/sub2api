@@ -62,6 +62,12 @@ declare module 'vue-router' {
     requiresSubscription?: boolean
 
     /**
+     * 是否要求智力检测（鹈鹕测试）总开关（intelligence_check_enabled，opt-in）未被显式关闭
+     * @default false
+     */
+    requiresIntelligenceCheck?: boolean
+
+    /**
      * i18n key for the page title
      */
     titleKey?: string

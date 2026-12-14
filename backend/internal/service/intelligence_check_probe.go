@@ -90,6 +90,8 @@ func (s *AccountTestService) RunIntelligenceCheckProbe(
 	maxTokens int,
 	reasoningEffort string,
 	disableStream bool,
+	systemPrompt string,
+	bodyOverride string,
 ) (*IntelligenceCheckProbeResult, error) {
 	startedAt := time.Now()
 
@@ -98,6 +100,8 @@ func (s *AccountTestService) RunIntelligenceCheckProbe(
 	ginCtx.Request = (&http.Request{}).WithContext(ctx)
 	withIntelligenceCheckOverride(ginCtx, intelligenceCheckOverride{
 		Prompt:          prompt,
+		SystemPrompt:    systemPrompt,
+		BodyOverride:    bodyOverride,
 		MaxTokens:       maxTokens,
 		ReasoningEffort: reasoningEffort,
 		// 默认流式（disableStream=false）。非流式虽然能一次拿到完整响应，

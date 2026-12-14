@@ -114,6 +114,10 @@ func buildChannelMonitorErrorEntry(m *ChannelMonitor, res *CheckResult, index in
 		ErrorMessage:    strings.TrimSpace(res.Message),
 		CreatedAt:       createdAt,
 	}
+	// 上游原始响应体（2026-12-11）：详情页要能一眼看到上游到底说什么。
+	if body := strings.TrimSpace(res.UpstreamBody); body != "" {
+		entry.ErrorBody = body
+	}
 	// 上游确实返回了 HTTP 错误码时，用网关同一套语义（upstream_error + 真实状态码），
 	// 这类记录天然能通过「错误请求」页的 status>=400 守卫。
 	//

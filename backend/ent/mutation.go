@@ -25,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitor"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitordailyrollup"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitorhistory"
+	"github.com/Wei-Shaw/sub2api/ent/channelmonitormodelprobe"
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitorrequesttemplate"
 	"github.com/Wei-Shaw/sub2api/ent/compositemodelroute"
 	"github.com/Wei-Shaw/sub2api/ent/errorpassthroughrule"
@@ -78,6 +79,7 @@ const (
 	TypeChannelMonitor                = "ChannelMonitor"
 	TypeChannelMonitorDailyRollup     = "ChannelMonitorDailyRollup"
 	TypeChannelMonitorHistory         = "ChannelMonitorHistory"
+	TypeChannelMonitorModelProbe      = "ChannelMonitorModelProbe"
 	TypeChannelMonitorRequestTemplate = "ChannelMonitorRequestTemplate"
 	TypeCompositeModelRoute           = "CompositeModelRoute"
 	TypeErrorPassthroughRule          = "ErrorPassthroughRule"
@@ -118,6 +120,8 @@ type APIKeyMutation struct {
 	deleted_at         *time.Time
 	key                *string
 	name               *string
+	smart_switch       *bool
+	group_strategy     *string
 	status             *string
 	last_used_at       *time.Time
 	ip_whitelist       *[]string
@@ -482,6 +486,78 @@ func (m *APIKeyMutation) OldName(ctx context.Context) (v string, err error) {
 // ResetName resets all changes to the "name" field.
 func (m *APIKeyMutation) ResetName() {
 	m.name = nil
+}
+
+// SetSmartSwitch sets the "smart_switch" field.
+func (m *APIKeyMutation) SetSmartSwitch(b bool) {
+	m.smart_switch = &b
+}
+
+// SmartSwitch returns the value of the "smart_switch" field in the mutation.
+func (m *APIKeyMutation) SmartSwitch() (r bool, exists bool) {
+	v := m.smart_switch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSmartSwitch returns the old "smart_switch" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldSmartSwitch(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSmartSwitch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSmartSwitch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSmartSwitch: %w", err)
+	}
+	return oldValue.SmartSwitch, nil
+}
+
+// ResetSmartSwitch resets all changes to the "smart_switch" field.
+func (m *APIKeyMutation) ResetSmartSwitch() {
+	m.smart_switch = nil
+}
+
+// SetGroupStrategy sets the "group_strategy" field.
+func (m *APIKeyMutation) SetGroupStrategy(s string) {
+	m.group_strategy = &s
+}
+
+// GroupStrategy returns the value of the "group_strategy" field in the mutation.
+func (m *APIKeyMutation) GroupStrategy() (r string, exists bool) {
+	v := m.group_strategy
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupStrategy returns the old "group_strategy" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldGroupStrategy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupStrategy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupStrategy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupStrategy: %w", err)
+	}
+	return oldValue.GroupStrategy, nil
+}
+
+// ResetGroupStrategy resets all changes to the "group_strategy" field.
+func (m *APIKeyMutation) ResetGroupStrategy() {
+	m.group_strategy = nil
 }
 
 // SetGroupID sets the "group_id" field.
@@ -1534,7 +1610,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 25)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1552,6 +1628,12 @@ func (m *APIKeyMutation) Fields() []string {
 	}
 	if m.name != nil {
 		fields = append(fields, apikey.FieldName)
+	}
+	if m.smart_switch != nil {
+		fields = append(fields, apikey.FieldSmartSwitch)
+	}
+	if m.group_strategy != nil {
+		fields = append(fields, apikey.FieldGroupStrategy)
 	}
 	if m.group != nil {
 		fields = append(fields, apikey.FieldGroupID)
@@ -1624,6 +1706,10 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.Key()
 	case apikey.FieldName:
 		return m.Name()
+	case apikey.FieldSmartSwitch:
+		return m.SmartSwitch()
+	case apikey.FieldGroupStrategy:
+		return m.GroupStrategy()
 	case apikey.FieldGroupID:
 		return m.GroupID()
 	case apikey.FieldStatus:
@@ -1679,6 +1765,10 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldKey(ctx)
 	case apikey.FieldName:
 		return m.OldName(ctx)
+	case apikey.FieldSmartSwitch:
+		return m.OldSmartSwitch(ctx)
+	case apikey.FieldGroupStrategy:
+		return m.OldGroupStrategy(ctx)
 	case apikey.FieldGroupID:
 		return m.OldGroupID(ctx)
 	case apikey.FieldStatus:
@@ -1763,6 +1853,20 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetName(v)
+		return nil
+	case apikey.FieldSmartSwitch:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSmartSwitch(v)
+		return nil
+	case apikey.FieldGroupStrategy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupStrategy(v)
 		return nil
 	case apikey.FieldGroupID:
 		v, ok := value.(int64)
@@ -2105,6 +2209,12 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldName:
 		m.ResetName()
+		return nil
+	case apikey.FieldSmartSwitch:
+		m.ResetSmartSwitch()
+		return nil
+	case apikey.FieldGroupStrategy:
+		m.ResetGroupStrategy()
 		return nil
 	case apikey.FieldGroupID:
 		m.ResetGroupID()
@@ -14610,6 +14720,7 @@ type ChannelMonitorMutation struct {
 	updated_at              *time.Time
 	name                    *string
 	provider                *channelmonitor.Provider
+	platform                *string
 	check_mode              *string
 	account_id              *int64
 	addaccount_id           *int64
@@ -14642,6 +14753,9 @@ type ChannelMonitorMutation struct {
 	daily_rollups           map[int64]struct{}
 	removeddaily_rollups    map[int64]struct{}
 	cleareddaily_rollups    bool
+	model_probes            map[int64]struct{}
+	removedmodel_probes     map[int64]struct{}
+	clearedmodel_probes     bool
 	request_template        *int64
 	clearedrequest_template bool
 	done                    bool
@@ -14889,6 +15003,42 @@ func (m *ChannelMonitorMutation) OldProvider(ctx context.Context) (v channelmoni
 // ResetProvider resets all changes to the "provider" field.
 func (m *ChannelMonitorMutation) ResetProvider() {
 	m.provider = nil
+}
+
+// SetPlatform sets the "platform" field.
+func (m *ChannelMonitorMutation) SetPlatform(s string) {
+	m.platform = &s
+}
+
+// Platform returns the value of the "platform" field in the mutation.
+func (m *ChannelMonitorMutation) Platform() (r string, exists bool) {
+	v := m.platform
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPlatform returns the old "platform" field's value of the ChannelMonitor entity.
+// If the ChannelMonitor object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorMutation) OldPlatform(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPlatform is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPlatform requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPlatform: %w", err)
+	}
+	return oldValue.Platform, nil
+}
+
+// ResetPlatform resets all changes to the "platform" field.
+func (m *ChannelMonitorMutation) ResetPlatform() {
+	m.platform = nil
 }
 
 // SetCheckMode sets the "check_mode" field.
@@ -15898,6 +16048,60 @@ func (m *ChannelMonitorMutation) ResetDailyRollups() {
 	m.removeddaily_rollups = nil
 }
 
+// AddModelProbeIDs adds the "model_probes" edge to the ChannelMonitorModelProbe entity by ids.
+func (m *ChannelMonitorMutation) AddModelProbeIDs(ids ...int64) {
+	if m.model_probes == nil {
+		m.model_probes = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.model_probes[ids[i]] = struct{}{}
+	}
+}
+
+// ClearModelProbes clears the "model_probes" edge to the ChannelMonitorModelProbe entity.
+func (m *ChannelMonitorMutation) ClearModelProbes() {
+	m.clearedmodel_probes = true
+}
+
+// ModelProbesCleared reports if the "model_probes" edge to the ChannelMonitorModelProbe entity was cleared.
+func (m *ChannelMonitorMutation) ModelProbesCleared() bool {
+	return m.clearedmodel_probes
+}
+
+// RemoveModelProbeIDs removes the "model_probes" edge to the ChannelMonitorModelProbe entity by IDs.
+func (m *ChannelMonitorMutation) RemoveModelProbeIDs(ids ...int64) {
+	if m.removedmodel_probes == nil {
+		m.removedmodel_probes = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.model_probes, ids[i])
+		m.removedmodel_probes[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedModelProbes returns the removed IDs of the "model_probes" edge to the ChannelMonitorModelProbe entity.
+func (m *ChannelMonitorMutation) RemovedModelProbesIDs() (ids []int64) {
+	for id := range m.removedmodel_probes {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ModelProbesIDs returns the "model_probes" edge IDs in the mutation.
+func (m *ChannelMonitorMutation) ModelProbesIDs() (ids []int64) {
+	for id := range m.model_probes {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetModelProbes resets all changes to the "model_probes" edge.
+func (m *ChannelMonitorMutation) ResetModelProbes() {
+	m.model_probes = nil
+	m.clearedmodel_probes = false
+	m.removedmodel_probes = nil
+}
+
 // SetRequestTemplateID sets the "request_template" edge to the ChannelMonitorRequestTemplate entity by id.
 func (m *ChannelMonitorMutation) SetRequestTemplateID(id int64) {
 	m.request_template = &id
@@ -15972,7 +16176,7 @@ func (m *ChannelMonitorMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ChannelMonitorMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 24)
 	if m.created_at != nil {
 		fields = append(fields, channelmonitor.FieldCreatedAt)
 	}
@@ -15984,6 +16188,9 @@ func (m *ChannelMonitorMutation) Fields() []string {
 	}
 	if m.provider != nil {
 		fields = append(fields, channelmonitor.FieldProvider)
+	}
+	if m.platform != nil {
+		fields = append(fields, channelmonitor.FieldPlatform)
 	}
 	if m.check_mode != nil {
 		fields = append(fields, channelmonitor.FieldCheckMode)
@@ -16058,6 +16265,8 @@ func (m *ChannelMonitorMutation) Field(name string) (ent.Value, bool) {
 		return m.Name()
 	case channelmonitor.FieldProvider:
 		return m.Provider()
+	case channelmonitor.FieldPlatform:
+		return m.Platform()
 	case channelmonitor.FieldCheckMode:
 		return m.CheckMode()
 	case channelmonitor.FieldAccountID:
@@ -16113,6 +16322,8 @@ func (m *ChannelMonitorMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldName(ctx)
 	case channelmonitor.FieldProvider:
 		return m.OldProvider(ctx)
+	case channelmonitor.FieldPlatform:
+		return m.OldPlatform(ctx)
 	case channelmonitor.FieldCheckMode:
 		return m.OldCheckMode(ctx)
 	case channelmonitor.FieldAccountID:
@@ -16187,6 +16398,13 @@ func (m *ChannelMonitorMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetProvider(v)
+		return nil
+	case channelmonitor.FieldPlatform:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPlatform(v)
 		return nil
 	case channelmonitor.FieldCheckMode:
 		v, ok := value.(string)
@@ -16496,6 +16714,9 @@ func (m *ChannelMonitorMutation) ResetField(name string) error {
 	case channelmonitor.FieldProvider:
 		m.ResetProvider()
 		return nil
+	case channelmonitor.FieldPlatform:
+		m.ResetPlatform()
+		return nil
 	case channelmonitor.FieldCheckMode:
 		m.ResetCheckMode()
 		return nil
@@ -16559,12 +16780,15 @@ func (m *ChannelMonitorMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ChannelMonitorMutation) AddedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.history != nil {
 		edges = append(edges, channelmonitor.EdgeHistory)
 	}
 	if m.daily_rollups != nil {
 		edges = append(edges, channelmonitor.EdgeDailyRollups)
+	}
+	if m.model_probes != nil {
+		edges = append(edges, channelmonitor.EdgeModelProbes)
 	}
 	if m.request_template != nil {
 		edges = append(edges, channelmonitor.EdgeRequestTemplate)
@@ -16588,6 +16812,12 @@ func (m *ChannelMonitorMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case channelmonitor.EdgeModelProbes:
+		ids := make([]ent.Value, 0, len(m.model_probes))
+		for id := range m.model_probes {
+			ids = append(ids, id)
+		}
+		return ids
 	case channelmonitor.EdgeRequestTemplate:
 		if id := m.request_template; id != nil {
 			return []ent.Value{*id}
@@ -16598,12 +16828,15 @@ func (m *ChannelMonitorMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ChannelMonitorMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.removedhistory != nil {
 		edges = append(edges, channelmonitor.EdgeHistory)
 	}
 	if m.removeddaily_rollups != nil {
 		edges = append(edges, channelmonitor.EdgeDailyRollups)
+	}
+	if m.removedmodel_probes != nil {
+		edges = append(edges, channelmonitor.EdgeModelProbes)
 	}
 	return edges
 }
@@ -16624,18 +16857,27 @@ func (m *ChannelMonitorMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case channelmonitor.EdgeModelProbes:
+		ids := make([]ent.Value, 0, len(m.removedmodel_probes))
+		for id := range m.removedmodel_probes {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ChannelMonitorMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.clearedhistory {
 		edges = append(edges, channelmonitor.EdgeHistory)
 	}
 	if m.cleareddaily_rollups {
 		edges = append(edges, channelmonitor.EdgeDailyRollups)
+	}
+	if m.clearedmodel_probes {
+		edges = append(edges, channelmonitor.EdgeModelProbes)
 	}
 	if m.clearedrequest_template {
 		edges = append(edges, channelmonitor.EdgeRequestTemplate)
@@ -16651,6 +16893,8 @@ func (m *ChannelMonitorMutation) EdgeCleared(name string) bool {
 		return m.clearedhistory
 	case channelmonitor.EdgeDailyRollups:
 		return m.cleareddaily_rollups
+	case channelmonitor.EdgeModelProbes:
+		return m.clearedmodel_probes
 	case channelmonitor.EdgeRequestTemplate:
 		return m.clearedrequest_template
 	}
@@ -16677,6 +16921,9 @@ func (m *ChannelMonitorMutation) ResetEdge(name string) error {
 		return nil
 	case channelmonitor.EdgeDailyRollups:
 		m.ResetDailyRollups()
+		return nil
+	case channelmonitor.EdgeModelProbes:
+		m.ResetModelProbes()
 		return nil
 	case channelmonitor.EdgeRequestTemplate:
 		m.ResetRequestTemplate()
@@ -19006,6 +19253,951 @@ func (m *ChannelMonitorHistoryMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown ChannelMonitorHistory edge %s", name)
+}
+
+// ChannelMonitorModelProbeMutation represents an operation that mutates the ChannelMonitorModelProbe nodes in the graph.
+type ChannelMonitorModelProbeMutation struct {
+	config
+	op                 Op
+	typ                string
+	id                 *int64
+	created_at         *time.Time
+	updated_at         *time.Time
+	model              *string
+	provider           *string
+	endpoint           *string
+	api_key_encrypted  *string
+	reasoning_effort   *string
+	stream_mode        *string
+	body_override_mode *string
+	body_override      *map[string]interface{}
+	clearedFields      map[string]struct{}
+	monitor            *int64
+	clearedmonitor     bool
+	done               bool
+	oldValue           func(context.Context) (*ChannelMonitorModelProbe, error)
+	predicates         []predicate.ChannelMonitorModelProbe
+}
+
+var _ ent.Mutation = (*ChannelMonitorModelProbeMutation)(nil)
+
+// channelmonitormodelprobeOption allows management of the mutation configuration using functional options.
+type channelmonitormodelprobeOption func(*ChannelMonitorModelProbeMutation)
+
+// newChannelMonitorModelProbeMutation creates new mutation for the ChannelMonitorModelProbe entity.
+func newChannelMonitorModelProbeMutation(c config, op Op, opts ...channelmonitormodelprobeOption) *ChannelMonitorModelProbeMutation {
+	m := &ChannelMonitorModelProbeMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeChannelMonitorModelProbe,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withChannelMonitorModelProbeID sets the ID field of the mutation.
+func withChannelMonitorModelProbeID(id int64) channelmonitormodelprobeOption {
+	return func(m *ChannelMonitorModelProbeMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ChannelMonitorModelProbe
+		)
+		m.oldValue = func(ctx context.Context) (*ChannelMonitorModelProbe, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ChannelMonitorModelProbe.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withChannelMonitorModelProbe sets the old ChannelMonitorModelProbe of the mutation.
+func withChannelMonitorModelProbe(node *ChannelMonitorModelProbe) channelmonitormodelprobeOption {
+	return func(m *ChannelMonitorModelProbeMutation) {
+		m.oldValue = func(context.Context) (*ChannelMonitorModelProbe, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ChannelMonitorModelProbeMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ChannelMonitorModelProbeMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ChannelMonitorModelProbeMutation) ID() (id int64, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ChannelMonitorModelProbeMutation) IDs(ctx context.Context) ([]int64, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int64{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ChannelMonitorModelProbe.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *ChannelMonitorModelProbeMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *ChannelMonitorModelProbeMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *ChannelMonitorModelProbeMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *ChannelMonitorModelProbeMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetMonitorID sets the "monitor_id" field.
+func (m *ChannelMonitorModelProbeMutation) SetMonitorID(i int64) {
+	m.monitor = &i
+}
+
+// MonitorID returns the value of the "monitor_id" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) MonitorID() (r int64, exists bool) {
+	v := m.monitor
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMonitorID returns the old "monitor_id" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldMonitorID(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMonitorID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMonitorID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMonitorID: %w", err)
+	}
+	return oldValue.MonitorID, nil
+}
+
+// ResetMonitorID resets all changes to the "monitor_id" field.
+func (m *ChannelMonitorModelProbeMutation) ResetMonitorID() {
+	m.monitor = nil
+}
+
+// SetModel sets the "model" field.
+func (m *ChannelMonitorModelProbeMutation) SetModel(s string) {
+	m.model = &s
+}
+
+// Model returns the value of the "model" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) Model() (r string, exists bool) {
+	v := m.model
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModel returns the old "model" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldModel(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModel is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModel requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModel: %w", err)
+	}
+	return oldValue.Model, nil
+}
+
+// ResetModel resets all changes to the "model" field.
+func (m *ChannelMonitorModelProbeMutation) ResetModel() {
+	m.model = nil
+}
+
+// SetProvider sets the "provider" field.
+func (m *ChannelMonitorModelProbeMutation) SetProvider(s string) {
+	m.provider = &s
+}
+
+// Provider returns the value of the "provider" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) Provider() (r string, exists bool) {
+	v := m.provider
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProvider returns the old "provider" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldProvider(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProvider is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProvider requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProvider: %w", err)
+	}
+	return oldValue.Provider, nil
+}
+
+// ResetProvider resets all changes to the "provider" field.
+func (m *ChannelMonitorModelProbeMutation) ResetProvider() {
+	m.provider = nil
+}
+
+// SetEndpoint sets the "endpoint" field.
+func (m *ChannelMonitorModelProbeMutation) SetEndpoint(s string) {
+	m.endpoint = &s
+}
+
+// Endpoint returns the value of the "endpoint" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) Endpoint() (r string, exists bool) {
+	v := m.endpoint
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEndpoint returns the old "endpoint" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldEndpoint(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEndpoint is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEndpoint requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEndpoint: %w", err)
+	}
+	return oldValue.Endpoint, nil
+}
+
+// ResetEndpoint resets all changes to the "endpoint" field.
+func (m *ChannelMonitorModelProbeMutation) ResetEndpoint() {
+	m.endpoint = nil
+}
+
+// SetAPIKeyEncrypted sets the "api_key_encrypted" field.
+func (m *ChannelMonitorModelProbeMutation) SetAPIKeyEncrypted(s string) {
+	m.api_key_encrypted = &s
+}
+
+// APIKeyEncrypted returns the value of the "api_key_encrypted" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) APIKeyEncrypted() (r string, exists bool) {
+	v := m.api_key_encrypted
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAPIKeyEncrypted returns the old "api_key_encrypted" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldAPIKeyEncrypted(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAPIKeyEncrypted is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAPIKeyEncrypted requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAPIKeyEncrypted: %w", err)
+	}
+	return oldValue.APIKeyEncrypted, nil
+}
+
+// ResetAPIKeyEncrypted resets all changes to the "api_key_encrypted" field.
+func (m *ChannelMonitorModelProbeMutation) ResetAPIKeyEncrypted() {
+	m.api_key_encrypted = nil
+}
+
+// SetReasoningEffort sets the "reasoning_effort" field.
+func (m *ChannelMonitorModelProbeMutation) SetReasoningEffort(s string) {
+	m.reasoning_effort = &s
+}
+
+// ReasoningEffort returns the value of the "reasoning_effort" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) ReasoningEffort() (r string, exists bool) {
+	v := m.reasoning_effort
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReasoningEffort returns the old "reasoning_effort" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldReasoningEffort(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReasoningEffort is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReasoningEffort requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReasoningEffort: %w", err)
+	}
+	return oldValue.ReasoningEffort, nil
+}
+
+// ResetReasoningEffort resets all changes to the "reasoning_effort" field.
+func (m *ChannelMonitorModelProbeMutation) ResetReasoningEffort() {
+	m.reasoning_effort = nil
+}
+
+// SetStreamMode sets the "stream_mode" field.
+func (m *ChannelMonitorModelProbeMutation) SetStreamMode(s string) {
+	m.stream_mode = &s
+}
+
+// StreamMode returns the value of the "stream_mode" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) StreamMode() (r string, exists bool) {
+	v := m.stream_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStreamMode returns the old "stream_mode" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldStreamMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStreamMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStreamMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStreamMode: %w", err)
+	}
+	return oldValue.StreamMode, nil
+}
+
+// ResetStreamMode resets all changes to the "stream_mode" field.
+func (m *ChannelMonitorModelProbeMutation) ResetStreamMode() {
+	m.stream_mode = nil
+}
+
+// SetBodyOverrideMode sets the "body_override_mode" field.
+func (m *ChannelMonitorModelProbeMutation) SetBodyOverrideMode(s string) {
+	m.body_override_mode = &s
+}
+
+// BodyOverrideMode returns the value of the "body_override_mode" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) BodyOverrideMode() (r string, exists bool) {
+	v := m.body_override_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBodyOverrideMode returns the old "body_override_mode" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldBodyOverrideMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBodyOverrideMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBodyOverrideMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBodyOverrideMode: %w", err)
+	}
+	return oldValue.BodyOverrideMode, nil
+}
+
+// ResetBodyOverrideMode resets all changes to the "body_override_mode" field.
+func (m *ChannelMonitorModelProbeMutation) ResetBodyOverrideMode() {
+	m.body_override_mode = nil
+}
+
+// SetBodyOverride sets the "body_override" field.
+func (m *ChannelMonitorModelProbeMutation) SetBodyOverride(value map[string]interface{}) {
+	m.body_override = &value
+}
+
+// BodyOverride returns the value of the "body_override" field in the mutation.
+func (m *ChannelMonitorModelProbeMutation) BodyOverride() (r map[string]interface{}, exists bool) {
+	v := m.body_override
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBodyOverride returns the old "body_override" field's value of the ChannelMonitorModelProbe entity.
+// If the ChannelMonitorModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMonitorModelProbeMutation) OldBodyOverride(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBodyOverride is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBodyOverride requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBodyOverride: %w", err)
+	}
+	return oldValue.BodyOverride, nil
+}
+
+// ClearBodyOverride clears the value of the "body_override" field.
+func (m *ChannelMonitorModelProbeMutation) ClearBodyOverride() {
+	m.body_override = nil
+	m.clearedFields[channelmonitormodelprobe.FieldBodyOverride] = struct{}{}
+}
+
+// BodyOverrideCleared returns if the "body_override" field was cleared in this mutation.
+func (m *ChannelMonitorModelProbeMutation) BodyOverrideCleared() bool {
+	_, ok := m.clearedFields[channelmonitormodelprobe.FieldBodyOverride]
+	return ok
+}
+
+// ResetBodyOverride resets all changes to the "body_override" field.
+func (m *ChannelMonitorModelProbeMutation) ResetBodyOverride() {
+	m.body_override = nil
+	delete(m.clearedFields, channelmonitormodelprobe.FieldBodyOverride)
+}
+
+// ClearMonitor clears the "monitor" edge to the ChannelMonitor entity.
+func (m *ChannelMonitorModelProbeMutation) ClearMonitor() {
+	m.clearedmonitor = true
+	m.clearedFields[channelmonitormodelprobe.FieldMonitorID] = struct{}{}
+}
+
+// MonitorCleared reports if the "monitor" edge to the ChannelMonitor entity was cleared.
+func (m *ChannelMonitorModelProbeMutation) MonitorCleared() bool {
+	return m.clearedmonitor
+}
+
+// MonitorIDs returns the "monitor" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// MonitorID instead. It exists only for internal usage by the builders.
+func (m *ChannelMonitorModelProbeMutation) MonitorIDs() (ids []int64) {
+	if id := m.monitor; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetMonitor resets all changes to the "monitor" edge.
+func (m *ChannelMonitorModelProbeMutation) ResetMonitor() {
+	m.monitor = nil
+	m.clearedmonitor = false
+}
+
+// Where appends a list predicates to the ChannelMonitorModelProbeMutation builder.
+func (m *ChannelMonitorModelProbeMutation) Where(ps ...predicate.ChannelMonitorModelProbe) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ChannelMonitorModelProbeMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ChannelMonitorModelProbeMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ChannelMonitorModelProbe, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ChannelMonitorModelProbeMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ChannelMonitorModelProbeMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ChannelMonitorModelProbe).
+func (m *ChannelMonitorModelProbeMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ChannelMonitorModelProbeMutation) Fields() []string {
+	fields := make([]string, 0, 11)
+	if m.created_at != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldUpdatedAt)
+	}
+	if m.monitor != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldMonitorID)
+	}
+	if m.model != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldModel)
+	}
+	if m.provider != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldProvider)
+	}
+	if m.endpoint != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldEndpoint)
+	}
+	if m.api_key_encrypted != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldAPIKeyEncrypted)
+	}
+	if m.reasoning_effort != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldReasoningEffort)
+	}
+	if m.stream_mode != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldStreamMode)
+	}
+	if m.body_override_mode != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldBodyOverrideMode)
+	}
+	if m.body_override != nil {
+		fields = append(fields, channelmonitormodelprobe.FieldBodyOverride)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ChannelMonitorModelProbeMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case channelmonitormodelprobe.FieldCreatedAt:
+		return m.CreatedAt()
+	case channelmonitormodelprobe.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case channelmonitormodelprobe.FieldMonitorID:
+		return m.MonitorID()
+	case channelmonitormodelprobe.FieldModel:
+		return m.Model()
+	case channelmonitormodelprobe.FieldProvider:
+		return m.Provider()
+	case channelmonitormodelprobe.FieldEndpoint:
+		return m.Endpoint()
+	case channelmonitormodelprobe.FieldAPIKeyEncrypted:
+		return m.APIKeyEncrypted()
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		return m.ReasoningEffort()
+	case channelmonitormodelprobe.FieldStreamMode:
+		return m.StreamMode()
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		return m.BodyOverrideMode()
+	case channelmonitormodelprobe.FieldBodyOverride:
+		return m.BodyOverride()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ChannelMonitorModelProbeMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case channelmonitormodelprobe.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case channelmonitormodelprobe.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case channelmonitormodelprobe.FieldMonitorID:
+		return m.OldMonitorID(ctx)
+	case channelmonitormodelprobe.FieldModel:
+		return m.OldModel(ctx)
+	case channelmonitormodelprobe.FieldProvider:
+		return m.OldProvider(ctx)
+	case channelmonitormodelprobe.FieldEndpoint:
+		return m.OldEndpoint(ctx)
+	case channelmonitormodelprobe.FieldAPIKeyEncrypted:
+		return m.OldAPIKeyEncrypted(ctx)
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		return m.OldReasoningEffort(ctx)
+	case channelmonitormodelprobe.FieldStreamMode:
+		return m.OldStreamMode(ctx)
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		return m.OldBodyOverrideMode(ctx)
+	case channelmonitormodelprobe.FieldBodyOverride:
+		return m.OldBodyOverride(ctx)
+	}
+	return nil, fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ChannelMonitorModelProbeMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case channelmonitormodelprobe.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case channelmonitormodelprobe.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case channelmonitormodelprobe.FieldMonitorID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMonitorID(v)
+		return nil
+	case channelmonitormodelprobe.FieldModel:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModel(v)
+		return nil
+	case channelmonitormodelprobe.FieldProvider:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProvider(v)
+		return nil
+	case channelmonitormodelprobe.FieldEndpoint:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEndpoint(v)
+		return nil
+	case channelmonitormodelprobe.FieldAPIKeyEncrypted:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAPIKeyEncrypted(v)
+		return nil
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReasoningEffort(v)
+		return nil
+	case channelmonitormodelprobe.FieldStreamMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStreamMode(v)
+		return nil
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBodyOverrideMode(v)
+		return nil
+	case channelmonitormodelprobe.FieldBodyOverride:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBodyOverride(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ChannelMonitorModelProbeMutation) AddedFields() []string {
+	var fields []string
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ChannelMonitorModelProbeMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ChannelMonitorModelProbeMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown ChannelMonitorModelProbe numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ChannelMonitorModelProbeMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(channelmonitormodelprobe.FieldBodyOverride) {
+		fields = append(fields, channelmonitormodelprobe.FieldBodyOverride)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ChannelMonitorModelProbeMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ChannelMonitorModelProbeMutation) ClearField(name string) error {
+	switch name {
+	case channelmonitormodelprobe.FieldBodyOverride:
+		m.ClearBodyOverride()
+		return nil
+	}
+	return fmt.Errorf("unknown ChannelMonitorModelProbe nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ChannelMonitorModelProbeMutation) ResetField(name string) error {
+	switch name {
+	case channelmonitormodelprobe.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case channelmonitormodelprobe.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case channelmonitormodelprobe.FieldMonitorID:
+		m.ResetMonitorID()
+		return nil
+	case channelmonitormodelprobe.FieldModel:
+		m.ResetModel()
+		return nil
+	case channelmonitormodelprobe.FieldProvider:
+		m.ResetProvider()
+		return nil
+	case channelmonitormodelprobe.FieldEndpoint:
+		m.ResetEndpoint()
+		return nil
+	case channelmonitormodelprobe.FieldAPIKeyEncrypted:
+		m.ResetAPIKeyEncrypted()
+		return nil
+	case channelmonitormodelprobe.FieldReasoningEffort:
+		m.ResetReasoningEffort()
+		return nil
+	case channelmonitormodelprobe.FieldStreamMode:
+		m.ResetStreamMode()
+		return nil
+	case channelmonitormodelprobe.FieldBodyOverrideMode:
+		m.ResetBodyOverrideMode()
+		return nil
+	case channelmonitormodelprobe.FieldBodyOverride:
+		m.ResetBodyOverride()
+		return nil
+	}
+	return fmt.Errorf("unknown ChannelMonitorModelProbe field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ChannelMonitorModelProbeMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.monitor != nil {
+		edges = append(edges, channelmonitormodelprobe.EdgeMonitor)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ChannelMonitorModelProbeMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case channelmonitormodelprobe.EdgeMonitor:
+		if id := m.monitor; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ChannelMonitorModelProbeMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ChannelMonitorModelProbeMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ChannelMonitorModelProbeMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedmonitor {
+		edges = append(edges, channelmonitormodelprobe.EdgeMonitor)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ChannelMonitorModelProbeMutation) EdgeCleared(name string) bool {
+	switch name {
+	case channelmonitormodelprobe.EdgeMonitor:
+		return m.clearedmonitor
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ChannelMonitorModelProbeMutation) ClearEdge(name string) error {
+	switch name {
+	case channelmonitormodelprobe.EdgeMonitor:
+		m.ClearMonitor()
+		return nil
+	}
+	return fmt.Errorf("unknown ChannelMonitorModelProbe unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ChannelMonitorModelProbeMutation) ResetEdge(name string) error {
+	switch name {
+	case channelmonitormodelprobe.EdgeMonitor:
+		m.ResetMonitor()
+		return nil
+	}
+	return fmt.Errorf("unknown ChannelMonitorModelProbe edge %s", name)
 }
 
 // ChannelMonitorRequestTemplateMutation represents an operation that mutates the ChannelMonitorRequestTemplate nodes in the graph.
@@ -22285,12 +23477,14 @@ type GroupMutation struct {
 	i18n                                    *domain.GroupI18n
 	rate_multiplier                         *float64
 	addrate_multiplier                      *float64
+	model_rate_multipliers                  *map[string]float64
 	peak_rate_enabled                       *bool
 	peak_start                              *string
 	peak_end                                *string
 	peak_rate_multiplier                    *float64
 	addpeak_rate_multiplier                 *float64
 	is_exclusive                            *bool
+	is_system_default                       *bool
 	status                                  *string
 	duplicate_operation_id                  *string
 	platform                                *string
@@ -22796,6 +23990,55 @@ func (m *GroupMutation) ResetRateMultiplier() {
 	m.addrate_multiplier = nil
 }
 
+// SetModelRateMultipliers sets the "model_rate_multipliers" field.
+func (m *GroupMutation) SetModelRateMultipliers(value map[string]float64) {
+	m.model_rate_multipliers = &value
+}
+
+// ModelRateMultipliers returns the value of the "model_rate_multipliers" field in the mutation.
+func (m *GroupMutation) ModelRateMultipliers() (r map[string]float64, exists bool) {
+	v := m.model_rate_multipliers
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModelRateMultipliers returns the old "model_rate_multipliers" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldModelRateMultipliers(ctx context.Context) (v map[string]float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModelRateMultipliers is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModelRateMultipliers requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModelRateMultipliers: %w", err)
+	}
+	return oldValue.ModelRateMultipliers, nil
+}
+
+// ClearModelRateMultipliers clears the value of the "model_rate_multipliers" field.
+func (m *GroupMutation) ClearModelRateMultipliers() {
+	m.model_rate_multipliers = nil
+	m.clearedFields[group.FieldModelRateMultipliers] = struct{}{}
+}
+
+// ModelRateMultipliersCleared returns if the "model_rate_multipliers" field was cleared in this mutation.
+func (m *GroupMutation) ModelRateMultipliersCleared() bool {
+	_, ok := m.clearedFields[group.FieldModelRateMultipliers]
+	return ok
+}
+
+// ResetModelRateMultipliers resets all changes to the "model_rate_multipliers" field.
+func (m *GroupMutation) ResetModelRateMultipliers() {
+	m.model_rate_multipliers = nil
+	delete(m.clearedFields, group.FieldModelRateMultipliers)
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (m *GroupMutation) SetPeakRateEnabled(b bool) {
 	m.peak_rate_enabled = &b
@@ -22994,6 +24237,42 @@ func (m *GroupMutation) OldIsExclusive(ctx context.Context) (v bool, err error) 
 // ResetIsExclusive resets all changes to the "is_exclusive" field.
 func (m *GroupMutation) ResetIsExclusive() {
 	m.is_exclusive = nil
+}
+
+// SetIsSystemDefault sets the "is_system_default" field.
+func (m *GroupMutation) SetIsSystemDefault(b bool) {
+	m.is_system_default = &b
+}
+
+// IsSystemDefault returns the value of the "is_system_default" field in the mutation.
+func (m *GroupMutation) IsSystemDefault() (r bool, exists bool) {
+	v := m.is_system_default
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIsSystemDefault returns the old "is_system_default" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldIsSystemDefault(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIsSystemDefault is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIsSystemDefault requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIsSystemDefault: %w", err)
+	}
+	return oldValue.IsSystemDefault, nil
+}
+
+// ResetIsSystemDefault resets all changes to the "is_system_default" field.
+func (m *GroupMutation) ResetIsSystemDefault() {
+	m.is_system_default = nil
 }
 
 // SetStatus sets the "status" field.
@@ -26228,7 +27507,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 69)
+	fields := make([]string, 0, 71)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26250,6 +27529,9 @@ func (m *GroupMutation) Fields() []string {
 	if m.rate_multiplier != nil {
 		fields = append(fields, group.FieldRateMultiplier)
 	}
+	if m.model_rate_multipliers != nil {
+		fields = append(fields, group.FieldModelRateMultipliers)
+	}
 	if m.peak_rate_enabled != nil {
 		fields = append(fields, group.FieldPeakRateEnabled)
 	}
@@ -26264,6 +27546,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.is_exclusive != nil {
 		fields = append(fields, group.FieldIsExclusive)
+	}
+	if m.is_system_default != nil {
+		fields = append(fields, group.FieldIsSystemDefault)
 	}
 	if m.status != nil {
 		fields = append(fields, group.FieldStatus)
@@ -26458,6 +27743,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.I18n()
 	case group.FieldRateMultiplier:
 		return m.RateMultiplier()
+	case group.FieldModelRateMultipliers:
+		return m.ModelRateMultipliers()
 	case group.FieldPeakRateEnabled:
 		return m.PeakRateEnabled()
 	case group.FieldPeakStart:
@@ -26468,6 +27755,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.PeakRateMultiplier()
 	case group.FieldIsExclusive:
 		return m.IsExclusive()
+	case group.FieldIsSystemDefault:
+		return m.IsSystemDefault()
 	case group.FieldStatus:
 		return m.Status()
 	case group.FieldDuplicateOperationID:
@@ -26605,6 +27894,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldI18n(ctx)
 	case group.FieldRateMultiplier:
 		return m.OldRateMultiplier(ctx)
+	case group.FieldModelRateMultipliers:
+		return m.OldModelRateMultipliers(ctx)
 	case group.FieldPeakRateEnabled:
 		return m.OldPeakRateEnabled(ctx)
 	case group.FieldPeakStart:
@@ -26615,6 +27906,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldPeakRateMultiplier(ctx)
 	case group.FieldIsExclusive:
 		return m.OldIsExclusive(ctx)
+	case group.FieldIsSystemDefault:
+		return m.OldIsSystemDefault(ctx)
 	case group.FieldStatus:
 		return m.OldStatus(ctx)
 	case group.FieldDuplicateOperationID:
@@ -26787,6 +28080,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRateMultiplier(v)
 		return nil
+	case group.FieldModelRateMultipliers:
+		v, ok := value.(map[string]float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModelRateMultipliers(v)
+		return nil
 	case group.FieldPeakRateEnabled:
 		v, ok := value.(bool)
 		if !ok {
@@ -26821,6 +28121,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetIsExclusive(v)
+		return nil
+	case group.FieldIsSystemDefault:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIsSystemDefault(v)
 		return nil
 	case group.FieldStatus:
 		v, ok := value.(string)
@@ -27584,6 +28891,9 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldDescription) {
 		fields = append(fields, group.FieldDescription)
 	}
+	if m.FieldCleared(group.FieldModelRateMultipliers) {
+		fields = append(fields, group.FieldModelRateMultipliers)
+	}
 	if m.FieldCleared(group.FieldDuplicateOperationID) {
 		fields = append(fields, group.FieldDuplicateOperationID)
 	}
@@ -27663,6 +28973,9 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldDescription:
 		m.ClearDescription()
+		return nil
+	case group.FieldModelRateMultipliers:
+		m.ClearModelRateMultipliers()
 		return nil
 	case group.FieldDuplicateOperationID:
 		m.ClearDuplicateOperationID()
@@ -27753,6 +29066,9 @@ func (m *GroupMutation) ResetField(name string) error {
 	case group.FieldRateMultiplier:
 		m.ResetRateMultiplier()
 		return nil
+	case group.FieldModelRateMultipliers:
+		m.ResetModelRateMultipliers()
+		return nil
 	case group.FieldPeakRateEnabled:
 		m.ResetPeakRateEnabled()
 		return nil
@@ -27767,6 +29083,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldIsExclusive:
 		m.ResetIsExclusive()
+		return nil
+	case group.FieldIsSystemDefault:
+		m.ResetIsSystemDefault()
 		return nil
 	case group.FieldStatus:
 		m.ResetStatus()

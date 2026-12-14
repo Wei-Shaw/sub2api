@@ -29,6 +29,11 @@ const (
 	// 固定单一目标平台，选号期间不得被最终账号平台覆盖。
 	CompositeCandidatePlatforms Key = "ctx_composite_candidate_platforms"
 
+	// SystemDefaultRouting 是「全部分组」密钥的两个选项（智能切换 + 分组策略），
+	// 由 API Key 认证中间件写入：调度层要按它挑成员分组、决定要不要"换下一个"。
+	// 2026-11-14 加（主人要求：智能切换/低倍率优先）。
+	SystemDefaultRouting Key = "ctx_system_default_routing"
+
 	// RequestID 为服务端生成/透传的请求 ID。
 	RequestID Key = "ctx_request_id"
 

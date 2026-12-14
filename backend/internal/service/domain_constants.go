@@ -422,6 +422,10 @@ const (
 	SettingKeyIntelligenceCheckMaxRunsPerAccount    = "intelligence_check_max_runs_per_account" // 每账号保留的跑测记录条数
 	SettingKeyIntelligenceCheckStatusSyncEnabled    = "intelligence_check_status_sync_enabled"  // 评审结论是否联动账号状态
 	SettingKeyIntelligenceCheckStreamEnabled        = "intelligence_check_stream_enabled"       // 跑测是否以流式发起（默认流式）
+	// 2026-12-14 主人要求：把「原本由模型默认发给上游的内容」开放给管理员调。
+	SettingKeyIntelligenceCheckPrompt = "intelligence_check_prompt" // 题面（留空 = 内置默认题面）
+	SettingKeyIntelligenceCheckSystemPrompt = "intelligence_check_system_prompt" // 系统提示词（留空 = 沿用各协议默认 system/instructions）
+	SettingKeyIntelligenceCheckBodyOverride = "intelligence_check_body_override" // 额外请求体（JSON 对象，深度合并进最终请求体；模型名强制写回）
 
 	// 默认配置
 	SettingKeyDefaultConcurrency   = "default_concurrency"    // 新用户默认并发量
@@ -542,6 +546,8 @@ const (
 	// 提高可缩短一轮探测的墙钟时间，但过高会让上游限流、把排队的延迟误记成
 	// 渠道质量下降（实测该上游在并发 20 左右开始出现 p95 劣化）。Range: [1, 50]。
 	SettingKeyChannelMonitorWorkerConcurrency = "channel_monitor_worker_concurrency"
+	// SettingKeyChannelMonitorModelConcurrency 一条渠道里最多同时探测几个模型。
+	SettingKeyChannelMonitorModelConcurrency = "channel_monitor_model_concurrency"
 
 	// SettingKeyChannelMonitorResponseHeaderTimeoutSeconds 等待上游响应头的超时。
 	// 超过该值判定为 error（红）。默认 30 秒。Range: [5, 300]。
@@ -565,6 +571,13 @@ const (
 	ChannelMonitorWorkerConcurrencyMin     = 1
 	ChannelMonitorWorkerConcurrencyMax     = 50
 	ChannelMonitorWorkerConcurrencyDefault = 5
+
+	// 「一条渠道里最多同时探几个模型」（2026-12-11 主人要求）。
+	// 上面的 WorkerConcurrency 管的是「同时跑几条渠道」，管不到渠道内部的并发 ——
+	// 14 个模型同时打上游就是被这一点咬到的（gpt-6-sol / 6.1-sol 30 秒全挂）。
+	ChannelMonitorModelConcurrencyMin     = 1
+	ChannelMonitorModelConcurrencyMax     = 20
+	ChannelMonitorModelConcurrencyDefault = 3
 	ChannelMonitorResponseHeaderTimeoutMin = 5
 	ChannelMonitorResponseHeaderTimeoutMax = 300
 	// ChannelMonitorResponseHeaderTimeoutDefault 与历史硬编码值保持一致，避免升级后行为漂移。
@@ -643,6 +656,12 @@ const (
 	// SettingKeyModelPlazaDescription stores the Markdown blurb rendered at the top of
 	// the Model Plaza page (global pricing notes, exchange rate, promotions, ...).
 	SettingKeyModelPlazaDescription = "model_plaza_description"
+
+	// SettingKeyModelPlazaChannelHealthEnabled 控制模型广场的价格卡上要不要显示
+	// 「渠道健康条」（那个模型现在健不健康、成功率多少、来自哪条上游）。
+	// 默认 false（opt-in）：新功能先关着，确认数据对得上再开，避免一上线就
+	// 给所有用户看到半成品。关着时接口连 channel_health 这个字段都不返回。
+	SettingKeyModelPlazaChannelHealthEnabled = "model_plaza_channel_health_enabled"
 
 	// SettingKeyPluginManagementEnabled controls sidebar visibility only; it does
 	// not stop or otherwise change already loaded plugin runtimes.

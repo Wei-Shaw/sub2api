@@ -45,7 +45,9 @@ func TestHupijiaoCreateQueryAndNotification(t *testing.T) {
 			resp.Hash = hupijiaoHash(resp.rawFields(), secret)
 			_ = json.NewEncoder(w).Encode(resp)
 		case "/payment/query.html":
-			resp := hupijiaoQueryResponse{ErrCode: 0, ErrMsg: "success!", Data: hupijiaoQueryData{Status: hupijiaoStatusPaid, OpenOrderID: "hp-123", TransactionID: "tx-123", TotalFee: "2.00"}}
+			// The live query endpoint reports the paid amount in total_amount (see
+			// hupijiao_query_amount_test.go); total_fee is the notification field name.
+			resp := hupijiaoQueryResponse{ErrCode: 0, ErrMsg: "success!", Data: hupijiaoQueryData{Status: hupijiaoStatusPaid, OpenOrderID: "hp-123", TransactionID: "tx-123", TotalAmount: "2.00"}}
 			resp.Hash = hupijiaoHash(resp.rawFields(), secret)
 			_ = json.NewEncoder(w).Encode(resp)
 		case "/payment/refund.html":

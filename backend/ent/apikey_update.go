@@ -100,6 +100,34 @@ func (_u *APIKeyUpdate) SetNillableName(v *string) *APIKeyUpdate {
 	return _u
 }
 
+// SetSmartSwitch sets the "smart_switch" field.
+func (_u *APIKeyUpdate) SetSmartSwitch(v bool) *APIKeyUpdate {
+	_u.mutation.SetSmartSwitch(v)
+	return _u
+}
+
+// SetNillableSmartSwitch sets the "smart_switch" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableSmartSwitch(v *bool) *APIKeyUpdate {
+	if v != nil {
+		_u.SetSmartSwitch(*v)
+	}
+	return _u
+}
+
+// SetGroupStrategy sets the "group_strategy" field.
+func (_u *APIKeyUpdate) SetGroupStrategy(v string) *APIKeyUpdate {
+	_u.mutation.SetGroupStrategy(v)
+	return _u
+}
+
+// SetNillableGroupStrategy sets the "group_strategy" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableGroupStrategy(v *string) *APIKeyUpdate {
+	if v != nil {
+		_u.SetGroupStrategy(*v)
+	}
+	return _u
+}
+
 // SetGroupID sets the "group_id" field.
 func (_u *APIKeyUpdate) SetGroupID(v int64) *APIKeyUpdate {
 	_u.mutation.SetGroupID(v)
@@ -555,6 +583,11 @@ func (_u *APIKeyUpdate) check() error {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "APIKey.name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.GroupStrategy(); ok {
+		if err := apikey.GroupStrategyValidator(v); err != nil {
+			return &ValidationError{Name: "group_strategy", err: fmt.Errorf(`ent: validator failed for field "APIKey.group_strategy": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Status(); ok {
 		if err := apikey.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "APIKey.status": %w`, err)}
@@ -592,6 +625,12 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SmartSwitch(); ok {
+		_spec.SetField(apikey.FieldSmartSwitch, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.GroupStrategy(); ok {
+		_spec.SetField(apikey.FieldGroupStrategy, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
@@ -883,6 +922,34 @@ func (_u *APIKeyUpdateOne) SetName(v string) *APIKeyUpdateOne {
 func (_u *APIKeyUpdateOne) SetNillableName(v *string) *APIKeyUpdateOne {
 	if v != nil {
 		_u.SetName(*v)
+	}
+	return _u
+}
+
+// SetSmartSwitch sets the "smart_switch" field.
+func (_u *APIKeyUpdateOne) SetSmartSwitch(v bool) *APIKeyUpdateOne {
+	_u.mutation.SetSmartSwitch(v)
+	return _u
+}
+
+// SetNillableSmartSwitch sets the "smart_switch" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableSmartSwitch(v *bool) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetSmartSwitch(*v)
+	}
+	return _u
+}
+
+// SetGroupStrategy sets the "group_strategy" field.
+func (_u *APIKeyUpdateOne) SetGroupStrategy(v string) *APIKeyUpdateOne {
+	_u.mutation.SetGroupStrategy(v)
+	return _u
+}
+
+// SetNillableGroupStrategy sets the "group_strategy" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableGroupStrategy(v *string) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetGroupStrategy(*v)
 	}
 	return _u
 }
@@ -1355,6 +1422,11 @@ func (_u *APIKeyUpdateOne) check() error {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "APIKey.name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.GroupStrategy(); ok {
+		if err := apikey.GroupStrategyValidator(v); err != nil {
+			return &ValidationError{Name: "group_strategy", err: fmt.Errorf(`ent: validator failed for field "APIKey.group_strategy": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Status(); ok {
 		if err := apikey.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "APIKey.status": %w`, err)}
@@ -1409,6 +1481,12 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SmartSwitch(); ok {
+		_spec.SetField(apikey.FieldSmartSwitch, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.GroupStrategy(); ok {
+		_spec.SetField(apikey.FieldGroupStrategy, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)

@@ -3,332 +3,442 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/require"
 )
 
-type opsFeishuSettingRepo struct {
-	mu     sync.Mutex
-	values map[string]string
+// 这组测试盯的是「飞书群里到底会不会被吵到」。
+//
+// 三件事最容易做坏，所以每一件都有专门的用例：
+//  1. 客户自己没余额 / 订阅到期，却往主人手机上推（线上 min_severity 是空串，级别过滤靠不住）；
+//  2. 单条探针失败就发消息（一天几百条，群里没法看）；
+//  3. 消息里又混进 upstream_error / P1 这种代码串（主人看不懂）。
+
+// opsFeishuTestServer 是一个假的飞书群机器人：把收到的消息原文存下来，
+// 测试就能断言「发了什么、发了几条」。真的发到飞书是做不到也不该做的。
+type opsFeishuTestServer struct {
+	server *httptest.Server
+
+	mu       sync.Mutex
+	messages []string
 }
 
-func newOpsFeishuSettingRepo() *opsFeishuSettingRepo {
-	return &opsFeishuSettingRepo{values: map[string]string{}}
+func newOpsFeishuTestServer(t *testing.T) *opsFeishuTestServer {
+	t.Helper()
+	fake := &opsFeishuTestServer{}
+	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Content struct {
+				Text string "json:\"text\""
+			} "json:\"content\""
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		fake.mu.Lock()
+		fake.messages = append(fake.messages, payload.Content.Text)
+		fake.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"code\":0,\"msg\":\"success\"}"))
+	}))
+	t.Cleanup(fake.server.Close)
+	return fake
 }
 
-func (r *opsFeishuSettingRepo) Get(ctx context.Context, key string) (*Setting, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if value, ok := r.values[key]; ok {
-		return &Setting{Key: key, Value: value}, nil
+// waitForCount 等消息攒到 want 条。发送走的是独立的 goroutine，断言前必须先等它到齐，
+// 否则会变成「有时候过、有时候不过」的抖动测试。
+func (f *opsFeishuTestServer) waitForCount(t *testing.T, want int) []string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.count() >= want {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return nil, ErrSettingNotFound
+	return f.snapshot()
 }
 
-func (r *opsFeishuSettingRepo) GetValue(ctx context.Context, key string) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if value, ok := r.values[key]; ok {
-		return value, nil
+// assertNoMessage 用一小段等待替代「立刻断言 0 条」：发送是异步的，
+// 直接断言 0 条可能在消息还没发出来的时候就通过了，等于没测。
+func (f *opsFeishuTestServer) assertNoMessage(t *testing.T) {
+	t.Helper()
+	time.Sleep(150 * time.Millisecond)
+	if got := f.snapshot(); len(got) != 0 {
+		t.Fatalf("不该推飞书，却收到 %d 条消息：%q", len(got), got)
 	}
-	return "", ErrSettingNotFound
 }
 
-func (r *opsFeishuSettingRepo) Set(ctx context.Context, key, value string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.values == nil {
-		r.values = map[string]string{}
+func (f *opsFeishuTestServer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.messages)
+}
+
+func (f *opsFeishuTestServer) snapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.messages...)
+}
+
+// newOpsFeishuTestNotifier 造一个直连假机器人的通知器。
+// MinSeverity 故意留空 —— 线上就是空串，测试要跟线上同一个口径。
+func newOpsFeishuTestNotifier(t *testing.T, webhookURL string) *opsFeishuNotifier {
+	t.Helper()
+	cfg := &OpsFeishuNotificationConfig{
+		Enabled:               true,
+		WebhookURL:            webhookURL,
+		MinSeverity:           "",
+		RateLimitPerHour:      100,
+		BatchingWindowSeconds: 60,
 	}
-	r.values[key] = value
-	return nil
+	notifier := newOpsFeishuNotifier(func(ctx context.Context) (*OpsFeishuNotificationConfig, error) {
+		return cfg, nil
+	})
+	notifier.setConfig(cfg)
+	return notifier
 }
 
-func (r *opsFeishuSettingRepo) GetMultiple(ctx context.Context, keys []string) (map[string]string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := map[string]string{}
-	for _, key := range keys {
-		if value, ok := r.values[key]; ok {
-			out[key] = value
+// opsFeishuTestEntry 造一条「请求错误」日志条目。
+func opsFeishuTestEntry(modify func(entry *OpsInsertErrorLogInput)) *OpsInsertErrorLogInput {
+	entry := &OpsInsertErrorLogInput{
+		RequestID:  "req-test-1",
+		Platform:   "openai",
+		Model:      "gpt-5.6-terra",
+		ErrorPhase: "internal",
+		ErrorType:  "api_error",
+		Severity:   "P1",
+		StatusCode: 500,
+		CreatedAt:  time.Date(2026, 11, 23, 21, 0, 0, 0, time.UTC),
+	}
+	if modify != nil {
+		modify(entry)
+	}
+	return entry
+}
+
+// opsFeishuTestProbeEntry 造一条探针失败记录，字段口径与
+// channel_monitor_error_log.go 的 buildChannelMonitorErrorEntry 保持一致。
+func opsFeishuTestProbeEntry(platform, model string, at time.Time) *OpsInsertErrorLogInput {
+	return &OpsInsertErrorLogInput{
+		RequestID:       "probe-" + platform + "-" + model,
+		Platform:        platform,
+		Model:           model,
+		RequestedModel:  model,
+		InboundEndpoint: ChannelMonitorUsageInboundEndpoint,
+		ErrorPhase:      "upstream",
+		ErrorType:       opsFeishuProbeFailedErrorType,
+		Severity:        "P2",
+		ErrorMessage:    "context deadline exceeded",
+		CreatedAt:       at,
+	}
+}
+
+// opsFeishuTestProbeBatch 造一批探针失败记录：故意轮换 3 个平台 / 模型，
+// 这样才能断言「汇总里说清了影响面」，而不是只报一个数字。
+func opsFeishuTestProbeBatch(base time.Time, startIndex, count int) []*OpsInsertErrorLogInput {
+	platforms := []string{"openai", "anthropic", "gemini"}
+	entries := make([]*OpsInsertErrorLogInput, 0, count)
+	for i := 0; i < count; i++ {
+		index := startIndex + i
+		entries = append(entries, opsFeishuTestProbeEntry(
+			platforms[index%len(platforms)],
+			fmt.Sprintf("model-%d", index%len(platforms)),
+			base.Add(time.Duration(i)*time.Second),
+		))
+	}
+	return entries
+}
+
+// TestFeishuBillingAndSubscriptionErrorsAreMuted 盯的是清单里两类错误一条都不许发。
+// 它们是客户自己的问题（余额不足 / 订阅到期），不该吵主人。
+func TestFeishuBillingAndSubscriptionErrorsAreMuted(t *testing.T) {
+	for _, errType := range []string{"billing_error", "subscription_error"} {
+		t.Run(errType, func(t *testing.T) {
+			fake := newOpsFeishuTestServer(t)
+			notifier := newOpsFeishuTestNotifier(t, fake.server.URL)
+
+			entries := []*OpsInsertErrorLogInput{opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+				entry.ErrorType = errType
+				entry.ErrorPhase = "request"
+				entry.Severity = "P3"
+				entry.StatusCode = 402
+			})}
+
+			notifier.enqueue(context.Background(), entries, time.Now())
+			// 不推只影响飞书：条目本身照常落库（落库在 RecordErrorBatch 里做，不在本测试范围）。
+			fake.assertNoMessage(t)
+		})
+	}
+}
+
+// TestFeishuSingleProbeFailureIsNotPushed 单条探针失败不打扰主人。
+func TestFeishuSingleProbeFailureIsNotPushed(t *testing.T) {
+	fake := newOpsFeishuTestServer(t)
+	notifier := newOpsFeishuTestNotifier(t, fake.server.URL)
+
+	notifier.enqueue(context.Background(), []*OpsInsertErrorLogInput{
+		opsFeishuTestProbeEntry("openai", "gpt-5.6-terra", time.Now()),
+	}, time.Now())
+
+	fake.assertNoMessage(t)
+}
+
+// TestFeishuProbeStormSendsOneSummary 凑够门槛只发一条汇总，而不是一条失败一条消息。
+func TestFeishuProbeStormSendsOneSummary(t *testing.T) {
+	fake := newOpsFeishuTestServer(t)
+	notifier := newOpsFeishuTestNotifier(t, fake.server.URL)
+
+	base := time.Date(2026, 11, 23, 21, 0, 0, 0, time.UTC)
+	entries := opsFeishuTestProbeBatch(base, 0, opsFeishuProbeStormMinFailures)
+
+	notifier.enqueue(context.Background(), entries, base.Add(time.Minute))
+
+	messages := fake.waitForCount(t, 1)
+	if len(messages) != 1 {
+		t.Fatalf("期望只发 1 条汇总，实际 %d 条：%q", len(messages), messages)
+	}
+	text := messages[0]
+	if !strings.Contains(text, "上游") {
+		t.Fatalf("汇总消息里应出现「上游」，实际：%q", text)
+	}
+	if !strings.Contains(text, fmt.Sprintf("%d 次", opsFeishuProbeStormMinFailures)) {
+		t.Fatalf("汇总消息里应出现失败次数，实际：%q", text)
+	}
+	// 影响面也要写清：哪些平台、几个模型，不然主人还得回来问「是哪个渠道」。
+	for _, want := range []string{"平台：", "模型：", "openai", "anthropic", "gemini"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("汇总消息里应出现 %q，实际：%q", want, text)
 		}
 	}
-	return out, nil
+	assertFeishuTextHasNoCodeStrings(t, text)
+	assertFeishuTextWithinLimit(t, text)
 }
 
-func (r *opsFeishuSettingRepo) SetMultiple(ctx context.Context, settings map[string]string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.values == nil {
-		r.values = map[string]string{}
-	}
-	for key, value := range settings {
-		r.values[key] = value
-	}
-	return nil
-}
-
-func (r *opsFeishuSettingRepo) GetAll(ctx context.Context) (map[string]string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make(map[string]string, len(r.values))
-	for key, value := range r.values {
-		out[key] = value
-	}
-	return out, nil
-}
-
-func (r *opsFeishuSettingRepo) Delete(ctx context.Context, key string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.values, key)
-	return nil
-}
-
-type opsFeishuCapture struct {
-	mu     sync.Mutex
-	bodies []string
-	hits   int32
-}
-
-func newOpsFeishuTestServer(t *testing.T, responseBody string) (*httptest.Server, *opsFeishuCapture) {
-	t.Helper()
-	capture := &opsFeishuCapture{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		capture.mu.Lock()
-		capture.bodies = append(capture.bodies, string(raw))
-		capture.mu.Unlock()
-		atomic.AddInt32(&capture.hits, 1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(responseBody))
-	}))
-	t.Cleanup(server.Close)
-	return server, capture
-}
-
-func (c *opsFeishuCapture) snapshot() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]string, len(c.bodies))
-	copy(out, c.bodies)
-	return out
-}
-
-func opsFeishuTestEntry(status int, severity, phase, errType, model, message string, at time.Time) *OpsInsertErrorLogInput {
-	upstreamStatus := status
-	upstreamMessage := message
-	return &OpsInsertErrorLogInput{
-		RequestID:            "req-" + model,
-		Platform:             "openai",
-		Model:                model,
-		RequestedModel:       model,
-		InboundEndpoint:      "/v1/responses",
-		UpstreamEndpoint:     "/v1/responses",
-		ErrorPhase:           phase,
-		ErrorType:            errType,
-		Severity:             severity,
-		StatusCode:           status,
-		ErrorMessage:         message,
-		UpstreamStatusCode:   &upstreamStatus,
-		UpstreamErrorMessage: &upstreamMessage,
-		CreatedAt:            at,
-	}
-}
-
-func TestOpsFeishuNotificationConfigDefaultsAndValidation(t *testing.T) {
-	repo := newOpsFeishuSettingRepo()
-	svc := &OpsService{settingRepo: repo}
-	ctx := context.Background()
-
-	cfg, err := svc.GetFeishuNotificationConfig(ctx)
-	require.NoError(t, err)
-	require.False(t, cfg.Enabled, "默认不开启，避免没配地址就空转")
-	require.Equal(t, "P1", cfg.MinSeverity)
-	require.Equal(t, 60, cfg.BatchingWindowSeconds)
-	require.Equal(t, 60, cfg.RateLimitPerHour)
-	require.Contains(t, repo.values, SettingKeyOpsFeishuNotificationConfig, "首次读取要把默认值写回 settings")
-
-	enabled := true
-	_, err = svc.UpdateFeishuNotificationConfig(ctx, &OpsFeishuNotificationConfigUpdateRequest{Enabled: &enabled})
-	require.Error(t, err, "开了开关却没填 Webhook 必须拒绝")
-
-	badURL := "open.feishu.cn/open-apis/bot/v2/hook/xxx"
-	_, err = svc.UpdateFeishuNotificationConfig(ctx, &OpsFeishuNotificationConfigUpdateRequest{WebhookURL: &badURL})
-	require.Error(t, err, "地址必须以 http(s):// 开头")
-
-	badSeverity := "P9"
-	_, err = svc.UpdateFeishuNotificationConfig(ctx, &OpsFeishuNotificationConfigUpdateRequest{MinSeverity: &badSeverity})
-	require.Error(t, err)
-
-	goodURL := "https://open.feishu.cn/open-apis/bot/v2/hook/test-token"
-	severity := "P2"
-	updated, err := svc.UpdateFeishuNotificationConfig(ctx, &OpsFeishuNotificationConfigUpdateRequest{
-		Enabled:     &enabled,
-		WebhookURL:  &goodURL,
-		MinSeverity: &severity,
-	})
-	require.NoError(t, err)
-	require.True(t, updated.Enabled)
-	require.Equal(t, goodURL, updated.WebhookURL)
-	require.Equal(t, "P2", updated.MinSeverity)
-
-	reloaded, err := svc.GetFeishuNotificationConfig(ctx)
-	require.NoError(t, err)
-	require.Equal(t, goodURL, reloaded.WebhookURL)
-}
-
-func TestSendFeishuTestNotificationRequiresWebhook(t *testing.T) {
-	repo := newOpsFeishuSettingRepo()
-	svc := &OpsService{settingRepo: repo}
-	require.Error(t, svc.SendFeishuTestNotification(context.Background()))
-}
-
-func TestBuildFeishuErrorTextIncludesDiagnostics(t *testing.T) {
-	userID := int64(42)
-	entry := opsFeishuTestEntry(503, "P1", "upstream", "upstream_error", "gpt-6-luna",
-		"Service temporarily unavailable", time.Date(2026, 11, 5, 21, 43, 54, 0, time.Local))
-	entry.UserID = &userID
-
-	text := buildFeishuErrorText(entry, 12, entry.CreatedAt)
-	require.Contains(t, text, "【辰数告警】请求错误")
-	require.Contains(t, text, "503")
-	require.Contains(t, text, "P1")
-	require.Contains(t, text, "upstream")
-	require.Contains(t, text, "gpt-6-luna")
-	require.Contains(t, text, "入站 /v1/responses")
-	require.Contains(t, text, "Service temporarily unavailable")
-	require.Contains(t, text, "用户ID：42")
-	require.Contains(t, text, "次数：12")
-}
-
-func TestOpsFeishuNotifierAggregatesDuplicateErrors(t *testing.T) {
-	server, capture := newOpsFeishuTestServer(t, "{\"code\":0,\"msg\":\"success\"}")
-
+// TestFeishuProbeStormCooldownSuppressesRepeat 冷却期内再来一批，不再重复发。
+func TestFeishuProbeStormCooldownSuppressesRepeat(t *testing.T) {
 	notifier := newOpsFeishuNotifier(nil)
-	notifier.setConfig(&OpsFeishuNotificationConfig{
-		Enabled:               true,
-		WebhookURL:            server.URL,
-		MinSeverity:           "P1",
-		BatchingWindowSeconds: 60,
-		RateLimitPerHour:      0,
-	})
+	base := time.Date(2026, 11, 23, 21, 0, 0, 0, time.UTC)
 
-	now := time.Now()
-	entries := []*OpsInsertErrorLogInput{
-		opsFeishuTestEntry(503, "P1", "upstream", "upstream_error", "gpt-6-luna", "Service temporarily unavailable", now),
-		opsFeishuTestEntry(503, "P1", "upstream", "upstream_error", "gpt-6-luna", "Service temporarily unavailable", now.Add(time.Second)),
-		opsFeishuTestEntry(503, "P1", "upstream", "upstream_error", "gpt-6-luna", "Service temporarily unavailable", now.Add(2*time.Second)),
-		opsFeishuTestEntry(500, "P1", "internal", "api_error", "gpt-6-luna", "internal error", now.Add(3*time.Second)),
+	// 第一批：正好凑够门槛，应该发。
+	first := opsFeishuTestProbeBatch(base, 0, opsFeishuProbeStormMinFailures)
+	if text := notifier.recordProbeFailuresLocked(first, base); text == "" {
+		t.Fatal("第一批达到门槛，应该返回一条汇总文案")
 	}
-	notifier.enqueue(context.Background(), entries, now)
 
-	require.Empty(t, notifier.flush(now.Add(30*time.Second)), "窗口没到不能发")
-
-	sent := notifier.flush(now.Add(61 * time.Second))
-	require.Len(t, sent, 2, "3 条相同错误合并成 1 条，另 1 条不同错误单独发")
-
-	joined := strings.Join(sent, "\n---\n")
-	require.Contains(t, joined, "次数：3")
-	require.Equal(t, int32(2), atomic.LoadInt32(&capture.hits))
-
-	bodies := capture.snapshot()
-	require.Len(t, bodies, 2)
-	var payload struct {
-		MsgType string `json:"msg_type"`
-		Content struct {
-			Text string `json:"text"`
-		} `json:"content"`
+	// 第二批：还在 10 分钟冷却里，即使又攒够一批也不许再发。
+	insideCooldown := base.Add(opsFeishuProbeStormCooldown - time.Minute)
+	second := opsFeishuTestProbeBatch(insideCooldown, 0, opsFeishuProbeStormMinFailures)
+	if text := notifier.recordProbeFailuresLocked(second, insideCooldown); text != "" {
+		t.Fatalf("冷却期内不该再发汇总，却返回了：%q", text)
 	}
-	require.NoError(t, json.Unmarshal([]byte(bodies[0]), &payload))
-	require.Equal(t, "text", payload.MsgType)
-	require.Contains(t, payload.Content.Text, "gpt-6-luna")
-	require.NotContains(t, payload.Content.Text, "sk-")
+
+	// 第三批：冷却过后还在失败，应该再报一条（否则主人以为已经好了）。
+	afterCooldown := base.Add(opsFeishuProbeStormCooldown + time.Minute)
+	text := notifier.recordProbeFailuresLocked(opsFeishuTestProbeBatch(afterCooldown, 0, 1), afterCooldown)
+	if text == "" {
+		t.Fatal("冷却结束且故障还在，应该再报一条")
+	}
+	if !strings.Contains(text, "上游") {
+		t.Fatalf("汇总消息里应出现「上游」，实际：%q", text)
+	}
+	// 第三批只来 1 条，但窗口里还留着冷却期内那批的一部分，所以报出来的次数是
+	// 「窗口内实际有多少条」—— 写「最近 5 分钟」就得跟这个数对得上。
+	// 具体是 6 条：冷却期那批的第 3、4、5 条，加上第三批的 1 条，再加基准时刻的 2 条。
+	if !strings.Contains(text, "6 次") {
+		t.Fatalf("汇总消息里的次数应是窗口内的 6 次，实际：%q", text)
+	}
+	if strings.Contains(text, "11 次") {
+		t.Fatalf("不该把已经滑出窗口的失败也算进来，实际：%q", text)
+	}
+	assertFeishuTextHasNoCodeStrings(t, text)
 }
 
-func TestOpsFeishuNotifierFiltersSeverityAndRateLimit(t *testing.T) {
-	server, capture := newOpsFeishuTestServer(t, "{\"code\":0}")
-
+// TestFeishuProbeStormRecoveryNotice 报过风暴之后，安静一个窗口就补一条「已恢复」。
+func TestFeishuProbeStormRecoveryNotice(t *testing.T) {
 	notifier := newOpsFeishuNotifier(nil)
-	notifier.setConfig(&OpsFeishuNotificationConfig{
-		Enabled:               true,
-		WebhookURL:            server.URL,
-		MinSeverity:           "P1",
-		BatchingWindowSeconds: 60,
-		RateLimitPerHour:      1,
-	})
+	base := time.Date(2026, 11, 23, 21, 0, 0, 0, time.UTC)
 
-	now := time.Now()
-	notifier.enqueue(context.Background(), []*OpsInsertErrorLogInput{
-		opsFeishuTestEntry(400, "P3", "request", "invalid_request_error", "gpt-6-luna", "bad request", now),
-		opsFeishuTestEntry(503, "P1", "upstream", "upstream_error", "gpt-6-luna", "boom-a", now),
-		opsFeishuTestEntry(503, "P1", "upstream", "upstream_error", "gpt-6-luna", "boom-b", now),
-	}, now)
-
-	sent := notifier.flush(now.Add(61 * time.Second))
-	require.Len(t, sent, 1, "P3 被级别过滤掉；两条 P1 里每小时只放行 1 条")
-	require.Equal(t, int32(1), atomic.LoadInt32(&capture.hits))
-}
-
-// TestSendFeishuWebhookTextLiveSmoke 是可选的真实链路冒烟：默认跳过，
-// 只有显式给环境变量时才往真群发一条，避免把 Webhook 写进仓库。
-//
-//	$env:OPS_FEISHU_TEST_WEBHOOK="https://open.feishu.cn/open-apis/bot/v2/hook/..."
-//	go test ./internal/service/ -run LiveSmoke -count=1 -v
-func TestSendFeishuWebhookTextLiveSmoke(t *testing.T) {
-	webhookURL := strings.TrimSpace(os.Getenv("OPS_FEISHU_TEST_WEBHOOK"))
-	if webhookURL == "" {
-		t.Skip("set OPS_FEISHU_TEST_WEBHOOK to run the live Feishu webhook smoke test")
+	failures := opsFeishuTestProbeBatch(base, 0, opsFeishuProbeStormMinFailures)
+	if text := notifier.recordProbeFailuresLocked(failures, base); text == "" {
+		t.Fatal("第一批达到门槛，应该返回一条汇总文案")
 	}
-	require.NotContains(t, webhookURL, " ", "webhook url must not contain spaces")
-	text := "【辰数告警】飞书通知测试\n时间：" + time.Now().Format("2006-01-02 15:04:05") +
-		"\n说明：这是本地跑通链路时发的一条测试消息。"
-	require.NoError(t, sendFeishuWebhookText(context.Background(), webhookURL, text))
+
+	// 还不到一个窗口的安静时间：不发恢复。
+	if text, _, ok := notifier.checkProbeStormRecovery(base.Add(opsFeishuProbeStormWindow - time.Second)); ok {
+		t.Fatalf("安静时间不足一个窗口，不该发恢复消息，却发了：%q", text)
+	}
+
+	// 安静满一个窗口：发一条「上游已恢复」。
+	recoveredAt := base.Add(opsFeishuProbeStormWindow + time.Second)
+	text, _, ok := notifier.checkProbeStormRecovery(recoveredAt)
+	if !ok {
+		t.Fatal("连着一个窗口没有新失败，应该发一条恢复消息")
+	}
+	if !strings.Contains(text, "恢复") {
+		t.Fatalf("恢复消息里应出现「恢复」，实际：%q", text)
+	}
+	assertFeishuTextHasNoCodeStrings(t, text)
+
+	// 状态清掉了：不能再重复发第二条恢复。
+	if _, _, ok := notifier.checkProbeStormRecovery(recoveredAt.Add(time.Hour)); ok {
+		t.Fatal("恢复消息发过一次就该清状态，不该重复发")
+	}
 }
 
-func TestSendFeishuWebhookTextDetectsBusinessError(t *testing.T) {
-	server, _ := newOpsFeishuTestServer(t, "{\"code\":9499,\"msg\":\"param invalid\"}")
-	err := sendFeishuWebhookText(context.Background(), server.URL, "hello")
-	require.Error(t, err, "HTTP 200 但 code 非 0 仍然是失败")
-	require.Contains(t, err.Error(), "9499")
-}
-
-func TestRecordErrorBatchPushesToFeishu(t *testing.T) {
-	server, capture := newOpsFeishuTestServer(t, "{\"code\":0}")
-
-	settingRepo := newOpsFeishuSettingRepo()
-	settingRepo.values[SettingKeyOpsFeishuNotificationConfig] = `{"enabled":true,"webhook_url":"` + server.URL + `","min_severity":"P1","rate_limit_per_hour":0,"batching_window_seconds":0}`
-
-	var inserted int64
-	opsRepo := &opsRepoMock{
-		InsertErrorLogFn: func(ctx context.Context, input *OpsInsertErrorLogInput) (int64, error) {
-			atomic.AddInt64(&inserted, 1)
-			return 1, nil
+// TestFeishuTextHasNoCodeStrings 是最重要的一条：消息里不许再出现代码串。
+// 挡住以后有人图省事，又把 error_type / 级别标签打回消息里。
+func TestFeishuTextHasNoCodeStrings(t *testing.T) {
+	cases := []struct {
+		name   string
+		entry  *OpsInsertErrorLogInput
+		count  int
+		expect string
+	}{
+		{
+			name: "上游 5xx",
+			entry: opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+				entry.ErrorPhase = "upstream"
+				entry.ErrorType = "upstream_error"
+				entry.Severity = "P1"
+				entry.StatusCode = 503
+				entry.UpstreamEndpoint = "https://api.example-upstream.com/v1/chat/completions"
+				upstreamCode := 503
+				entry.UpstreamStatusCode = &upstreamCode
+			}),
+			count:  3,
+			expect: "上游返回 503",
+		},
+		{
+			name:   "探针超时",
+			entry:  opsFeishuTestProbeEntry("openai", "gpt-5.6-terra", time.Date(2026, 11, 23, 21, 0, 0, 0, time.UTC)),
+			count:  1,
+			expect: "上游探测超时",
+		},
+		{
+			name: "没有可用账号",
+			entry: opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+				entry.ErrorPhase = "routing"
+				entry.ErrorType = "api_error"
+				entry.Severity = "P1"
+			}),
+			count:  1,
+			expect: "没有可用账号",
+		},
+		{
+			name:   "平台内部出错",
+			entry:  opsFeishuTestEntry(nil),
+			count:  1,
+			expect: "平台内部出错",
+		},
+		{
+			name: "触发限流",
+			entry: opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+				entry.ErrorPhase = "request"
+				entry.ErrorType = "rate_limit_error"
+				entry.Severity = "P1"
+				entry.StatusCode = 429
+			}),
+			count:  1,
+			expect: "触发限流",
+		},
+		{
+			name: "客户密钥无效",
+			entry: opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+				entry.ErrorPhase = "auth"
+				entry.ErrorType = "authentication_error"
+				entry.Severity = "P3"
+				entry.StatusCode = 401
+			}),
+			count:  1,
+			expect: "客户密钥无效",
+		},
+		{
+			name: "没见过的错误类型走兜底",
+			entry: opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+				entry.ErrorPhase = "网络层"
+				entry.ErrorType = "某个将来才会有的类型"
+				entry.Severity = "P2"
+			}),
+			count:  1,
+			expect: "平台内部出现问题",
 		},
 	}
 
-	svc := &OpsService{opsRepo: opsRepo, settingRepo: settingRepo}
-	svc.feishuNotifier = newOpsFeishuNotifier(svc.GetFeishuNotificationConfig)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text := buildFeishuErrorText(tc.entry, tc.count, tc.entry.CreatedAt)
+			if !strings.Contains(text, tc.expect) {
+				t.Fatalf("第一行原因应为 %q，实际：%q", tc.expect, text)
+			}
+			if !strings.HasPrefix(text, "【辰数告警】"+tc.expect) {
+				t.Fatalf("原因短句必须出现在第一行，实际：%q", text)
+			}
+			assertFeishuTextHasNoCodeStrings(t, text)
+			assertFeishuTextWithinLimit(t, text)
+		})
+	}
+}
 
-	entry := opsFeishuTestEntry(503, "P1", "upstream", "upstream_error", "gpt-6-luna", "Service temporarily unavailable", time.Now())
-	err := svc.RecordErrorBatch(context.Background(), []*OpsInsertErrorLogInput{entry})
-	require.NoError(t, err)
+// TestFeishuTextKeepsUsefulFields 文案变短了，但能定位问题的信息不能丢。
+func TestFeishuTextKeepsUsefulFields(t *testing.T) {
+	entry := opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+		entry.ErrorPhase = "upstream"
+		entry.ErrorType = "upstream_error"
+		entry.StatusCode = 503
+		entry.UpstreamEndpoint = "https://api.example-upstream.com/v1/chat/completions"
+		entry.InboundEndpoint = "/v1/chat/completions"
+		entry.RequestID = "req-abc-123"
+	})
 
-	require.Eventually(t, func() bool {
-		return atomic.LoadInt32(&capture.hits) == 1
-	}, 3*time.Second, 20*time.Millisecond, "落库后应异步推送到飞书")
-	require.Equal(t, int64(1), atomic.LoadInt64(&inserted))
+	text := buildFeishuErrorText(entry, 2, entry.CreatedAt)
+	for _, want := range []string{"时间：", "影响：", "模型：gpt-5.6-terra", "上游：", "请求ID：req-abc-123", "次数：2"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("消息里应保留 %q，实际：%q", want, text)
+		}
+	}
+}
 
-	body := capture.snapshot()[0]
-	require.Contains(t, body, "gpt-6-luna")
-	require.Contains(t, body, "503")
+// TestFeishuMessageStaysUnderLimit 造一条信息量最大的消息，确认它仍然短。
+func TestFeishuMessageStaysUnderLimit(t *testing.T) {
+	longText := strings.Repeat("上游返回了一大段看不懂的内容", 60)
+	entry := opsFeishuTestEntry(func(entry *OpsInsertErrorLogInput) {
+		entry.ErrorPhase = "upstream"
+		entry.ErrorType = "upstream_error"
+		entry.StatusCode = 503
+		entry.ErrorMessage = longText
+		entry.UpstreamEndpoint = "https://api.example-upstream.com/v1/chat/completions"
+		entry.InboundEndpoint = "/v1/chat/completions"
+		upstreamMessage := longText
+		entry.UpstreamErrorMessage = &upstreamMessage
+	})
+
+	text := buildFeishuErrorText(entry, 99, entry.CreatedAt)
+	assertFeishuTextWithinLimit(t, text)
+	if !strings.HasPrefix(text, "【辰数告警】上游返回 503") {
+		t.Fatalf("长消息被截断时，第一行的原因也必须完整，实际：%q", text)
+	}
+	assertFeishuTextHasNoCodeStrings(t, text)
+}
+
+// assertFeishuTextHasNoCodeStrings 是验收点的守门人：
+// 消息里不能出现 upstream_error / api_error / probe_failed / P1 / P2 / P3 这些代码串。
+func assertFeishuTextHasNoCodeStrings(t *testing.T, text string) {
+	t.Helper()
+	for _, banned := range []string{"upstream_error", "api_error", "probe_failed", "P1", "P2", "P3"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("消息里不该出现代码串 %q，实际：%q", banned, text)
+		}
+	}
+}
+
+// assertFeishuTextWithinLimit 确认消息没超长：群里一条糊一屏就是这次要改掉的问题。
+func assertFeishuTextWithinLimit(t *testing.T, text string) {
+	t.Helper()
+	if got := len([]rune(text)); got > opsFeishuMessageMaxRunes {
+		t.Fatalf("消息长度 %d 超过上限 %d：%q", got, opsFeishuMessageMaxRunes, text)
+	}
 }

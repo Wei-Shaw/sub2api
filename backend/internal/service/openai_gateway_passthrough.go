@@ -2793,6 +2793,15 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 	}
 
 	usage := s.parseSSEUsageFromBody(bodyText)
+	// 2026-11-20 补：上游可能把**纯 JSON 响应标成 text/event-stream**（实测 A6 有渠道/模型这样）。
+	// 这种情况下上面的 SSE 解析拿不到任何用量，但 body 是合法 JSON 且自带 usage。
+	// 没有这一层兜底就会「客户正常拿到答案、我们按 0 记账」（漏收，而上游照扣）。
+	if !openAIUsageHasTokens(usage) {
+		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes([]byte(bodyText)); parsed {
+			*usage = parsedUsage
+			logOpenAIMislabeledSSEContentType(c, resp, account)
+		}
+	}
 	if ok {
 		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(finalResponse); parsed {
 			*usage = parsedUsage

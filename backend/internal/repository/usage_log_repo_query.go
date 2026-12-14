@@ -143,6 +143,9 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 				"COALESCE(upstream_request_id, '') <> ''")
 		}
 	}
+	// 「账号类型」筛选（真实用户 / 检测账号 / 管理员账户）。语义与识别依据见
+	// usage_log_repo_account_type.go 与本函数上方各条注释。
+	conditions, args = appendUsageLogAccountTypeCondition(conditions, args, filters.AccountType)
 	if filters.StartTime != nil {
 		conditions = append(conditions, fmt.Sprintf("created_at >= $%d", len(args)+1))
 		args = append(args, *filters.StartTime)

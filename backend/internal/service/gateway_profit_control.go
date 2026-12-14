@@ -37,10 +37,19 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 		}
 	}
 
-	downstream := billingGroup.RateMultiplier
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
-		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
+	// 与计费同源：先按请求模型取逐模型倍率，再让用户专属倍率覆盖它。
+	// 少这一步的后果是「按 0.15 卖、却按 1.0 的门槛放行」，亏损请求会被放进来。
+	rateModel := ""
+	if requested, ok := RequestedPublicModelFromContext(ctx); ok {
+		rateModel = requested
 	}
+	downstream := billingGroup.EffectiveRateMultiplier(rateModel)
+	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
+		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, downstream)
+	}
+	// 「全部分组」的请求：调度时已把成员分组的倍率当作基数，这里再乘上
+	// 「全部分组自己那层倍率」（主人 2026-11-14：再乘一层）。非全部分组请求该值为 1。
+	downstream *= systemDefaultUmbrellaMultiplierFromContext(ctx)
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 	threshold := clampProfitControlThreshold(downstream * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer))
 

@@ -357,6 +357,10 @@ type UpdateSettingsRequest struct {
 	IntelligenceCheckMaxRunsPerAccount           *int    `json:"intelligence_check_max_runs_per_account"`
 	IntelligenceCheckStatusSyncEnabled           *bool   `json:"intelligence_check_status_sync_enabled"`
 	IntelligenceCheckStreamEnabled               *bool   `json:"intelligence_check_stream_enabled"`
+	// 2026-12-14：题面 / 系统提示词 / 额外请求体（nil = 不改，空串 = 清空恢复默认）。
+	IntelligenceCheckPrompt       *string `json:"intelligence_check_prompt"`
+	IntelligenceCheckSystemPrompt *string `json:"intelligence_check_system_prompt"`
+	IntelligenceCheckBodyOverride *string `json:"intelligence_check_body_override"`
 
 	// Grok model mapping policy
 	GrokDefaultTextModel           *string `json:"grok_default_text_model"`
@@ -370,10 +374,12 @@ type UpdateSettingsRequest struct {
 	SubscriptionEnabled *bool `json:"subscription_enabled"`
 
 	// Model Plaza feature switches + description
-	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
-	ModelPlazaProEnabled  *bool   `json:"model_plaza_pro_enabled"`
-	ModelPlazaRequireAuth *bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription *string `json:"model_plaza_description"`
+	ModelPlazaEnabled     *bool `json:"model_plaza_enabled"`
+	ModelPlazaProEnabled  *bool `json:"model_plaza_pro_enabled"`
+	ModelPlazaRequireAuth *bool `json:"model_plaza_require_auth"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上那条渠道健康条的开关（默认关）。
+	ModelPlazaChannelHealthEnabled *bool   `json:"model_plaza_channel_health_enabled"`
+	ModelPlazaDescription          *string `json:"model_plaza_description"`
 
 	// Plugin management menu visibility switch; plugin runtime is unaffected.
 	PluginManagementEnabled *bool `json:"plugin_management_enabled"`
@@ -520,6 +526,19 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+
+	// 2026-12-14：智力检测的「额外请求体」必须是合法 JSON 对象 —— 界面上写着「非法 JSON 保存时会被拒」，
+	// 这里就得真的拒，而不是等跑测时静默忽略（那样管理员会以为改生效了）。
+	if req.IntelligenceCheckBodyOverride != nil {
+		raw := strings.TrimSpace(*req.IntelligenceCheckBodyOverride)
+		if raw != "" {
+			var probe map[string]any
+			if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+				response.BadRequest(c, "intelligence_check_body_override must be a JSON object: "+err.Error())
+				return
+			}
+		}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -2055,6 +2074,25 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.IntelligenceCheckStreamEnabled
 		}(),
+		// 题面 / 系统提示词 / 额外请求体：nil = 不动，空串 = 显式清空（恢复默认）。
+		IntelligenceCheckPrompt: func() string {
+			if req.IntelligenceCheckPrompt != nil {
+				return strings.TrimSpace(*req.IntelligenceCheckPrompt)
+			}
+			return previousSettings.IntelligenceCheckPrompt
+		}(),
+		IntelligenceCheckSystemPrompt: func() string {
+			if req.IntelligenceCheckSystemPrompt != nil {
+				return strings.TrimSpace(*req.IntelligenceCheckSystemPrompt)
+			}
+			return previousSettings.IntelligenceCheckSystemPrompt
+		}(),
+		IntelligenceCheckBodyOverride: func() string {
+			if req.IntelligenceCheckBodyOverride != nil {
+				return strings.TrimSpace(*req.IntelligenceCheckBodyOverride)
+			}
+			return previousSettings.IntelligenceCheckBodyOverride
+		}(),
 		GrokDefaultTextModel: func() string {
 			if req.GrokDefaultTextModel != nil {
 				return *req.GrokDefaultTextModel
@@ -2102,6 +2140,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return *req.ModelPlazaRequireAuth
 			}
 			return previousSettings.ModelPlazaRequireAuth
+		}(),
+		ModelPlazaChannelHealthEnabled: func() bool {
+			if req.ModelPlazaChannelHealthEnabled != nil {
+				return *req.ModelPlazaChannelHealthEnabled
+			}
+			return previousSettings.ModelPlazaChannelHealthEnabled
 		}(),
 		ModelPlazaDescription: func() string {
 			if req.ModelPlazaDescription != nil {
@@ -2557,6 +2601,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		IntelligenceCheckMaxRunsPerAccount:           updatedSettings.IntelligenceCheckMaxRunsPerAccount,
 		IntelligenceCheckStatusSyncEnabled:           updatedSettings.IntelligenceCheckStatusSyncEnabled,
 		IntelligenceCheckStreamEnabled:               updatedSettings.IntelligenceCheckStreamEnabled,
+		IntelligenceCheckPrompt:                      updatedSettings.IntelligenceCheckPrompt,
+		IntelligenceCheckSystemPrompt:                updatedSettings.IntelligenceCheckSystemPrompt,
+		IntelligenceCheckBodyOverride:                updatedSettings.IntelligenceCheckBodyOverride,
 
 		GrokDefaultTextModel:           updatedSettings.GrokDefaultTextModel,
 		GrokCrossClientModelMapEnabled: updatedSettings.GrokCrossClientModelMapEnabled,
@@ -2565,11 +2612,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
 
-		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
-		ModelPlazaProEnabled:    updatedSettings.ModelPlazaProEnabled,
-		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,
-		ModelPlazaDescription:   updatedSettings.ModelPlazaDescription,
-		PluginManagementEnabled: updatedSettings.PluginManagementEnabled,
+		ModelPlazaEnabled:              updatedSettings.ModelPlazaEnabled,
+		ModelPlazaProEnabled:           updatedSettings.ModelPlazaProEnabled,
+		ModelPlazaRequireAuth:          updatedSettings.ModelPlazaRequireAuth,
+		ModelPlazaChannelHealthEnabled: updatedSettings.ModelPlazaChannelHealthEnabled,
+		ModelPlazaDescription:          updatedSettings.ModelPlazaDescription,
+		PluginManagementEnabled:        updatedSettings.PluginManagementEnabled,
 
 		AffiliateEnabled: updatedSettings.AffiliateEnabled,
 

@@ -48,6 +48,52 @@ export default {
 
     // Channel Management
     channels: {
+      // Channels by platform (/admin/channels/by-platform). Kept under
+      // `channels` because it is the same parent menu as channel management.
+      byPlatform: {
+        title: 'Channel Health Overview',
+        description: 'Browse channels grouped by platform; open a channel to see per-model success rate, latency and probe source',
+        allPlatforms: 'All platforms',
+        unclassified: 'Unclassified',
+        loading: 'Loading channels…',
+        loadError: 'Failed to load channel monitors',
+        empty: 'No channels match this filter',
+        emptyHint: 'Try another platform filter, or create a monitor in Channel Monitor first',
+        refresh: 'Refresh',
+        demoOn: 'Demo data: on',
+        demoOff: 'Demo data: off',
+        demoToggleHint: 'Show built-in sample data without sending any request',
+        sectionSummary: '{channels} channels · {models} models',
+        modelCount: '{count} models',
+        lastChecked: 'Last success {time}',
+        never: 'never',
+        justNow: 'just now',
+        minutesAgo: '{count} min ago',
+        hoursAgo: '{count} h ago',
+        daysAgo: '{count} d ago',
+        windowLabel: 'last 24 hours',
+        noSample: 'No samples',
+        noModels: 'No models configured for this channel',
+        customProbeHint: 'Own probe: {host}',
+        configureProbe: 'Probe settings',
+        probePending: 'The probe settings dialog is still being built',
+        probeDisabledInDemo: 'Probe settings cannot be changed in demo mode',
+        health: {
+          healthy: 'Healthy',
+          warning: 'Warning',
+          critical: 'Critical',
+          unknown: 'No data'
+        },
+        columns: {
+          model: 'Model',
+          health: 'Health',
+          successRate: 'Success rate',
+          latency: 'Latency',
+          sellPrice: 'Our price (in / out)',
+          officialPrice: 'Official price (in / out)',
+          probe: 'Probe'
+        }
+      },
       title: 'Channel Management',
       description: 'Manage channels and custom model pricing',
       searchChannels: 'Search channels...',
@@ -667,9 +713,15 @@ export default {
         bodyModeOff: 'Default',
         bodyModeMerge: 'Merge',
         bodyModeReplace: 'Replace',
+        bodyModeReply: 'Reply only',
         bodyModeHintOff: 'Use the adapter default body (includes challenge validation).',
         bodyModeHintMerge: 'Shallow-merge with the default body; user fields win but model / messages / contents are protected (use Replace to change those).',
         bodyModeHintReplace: 'Use the JSON below as the complete body. Challenge validation is skipped; HTTP 2xx + non-empty response text is treated as operational.',
+        bodyModeHintReply:
+          'Reply only: the model is no longer asked to solve arithmetic — any 2xx with non-empty text counts as healthy. The JSON below is editable exactly like "Replace" (prompt, stream flag, extra params); only the model name is not yours to set — the model under test is injected automatically. Leave it empty to use the adapter default body.',
+        // 2026-12-10: reply mode is editable like replace; only the model is locked
+        bodyModelLockedHint:
+          'Model is locked: the model under test overwrites the JSON model field when the check runs.',
         bodyJson: 'Body JSON',
         bodyJsonFormat: 'Format',
         bodyJsonHint: 'Parsed on blur. Empty means no override.',
@@ -722,6 +774,9 @@ export default {
         effectiveHint: 'Note: connection keep-alive must be clearly longer than the probe interval, otherwise every probe rebuilds connections and upstream cold-start latency gets recorded as a channel fault. Excessively high concurrency makes the upstream rate-limit, mixing queueing delay into the measured quality — keep it at or below 10.',
         highConcurrencyWarning: 'Concurrency is above 10: the upstream may start rate-limiting, so measured latency now includes queueing we caused ourselves and no longer reflects true channel quality.',
         workerConcurrency: 'Probe concurrency',
+        modelConcurrency: 'Models per channel in parallel',
+        modelConcurrencyHint:
+          'How many models of one channel are probed at the same time (default 3). Lower is gentler on the upstream; higher finishes a round sooner.',
         workerConcurrencyHint: 'Number of probes running at once. Higher shortens a full round; too high triggers upstream rate limiting.',
         responseHeaderTimeout: 'Response header timeout',
         responseHeaderTimeoutHint: 'Upper bound for waiting on upstream response headers; exceeding it marks the probe as failed (red).',

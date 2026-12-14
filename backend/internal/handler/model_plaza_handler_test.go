@@ -156,6 +156,37 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	require.False(t, hasRate, "无专属倍率时 user_rate_multiplier 应 omitempty")
 }
 
+func TestToModelPlazaGroupDTO_ModelRateUserOverridePriority(t *testing.T) {
+	g := service.PlazaGroup{
+		ID: 2, Name: "vip", Platform: "anthropic", RateMultiplier: 0.02,
+		Models: []service.PlazaModel{
+			{Name: "claude-sonnet-5", RateMultiplier: 0.02},
+			{Name: "claude-fable-5-2", RateMultiplier: 0.1},
+		},
+	}
+
+	// 无登录态/无专属倍率:行倍率原样透出 service 层按 EffectiveRateMultiplier 算好的值
+	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	_, hasUserRate := decoded["user_rate_multiplier"]
+	require.False(t, hasUserRate, "无专属倍率时 user_rate_multiplier 应省略")
+	models := decoded["models"].([]any)
+	require.InDelta(t, 0.02, models[0].(map[string]any)["rate_multiplier"].(float64), 1e-12)
+	require.InDelta(t, 0.1, models[1].(map[string]any)["rate_multiplier"].(float64), 1e-12)
+
+	// 有用户专属倍率:用户专属优先于分组逐模型与统一倍率(与记账链路同优先级)
+	rawUser, err := json.Marshal(toModelPlazaGroupDTO(&g, map[int64]float64{2: 0.05}))
+	require.NoError(t, err)
+	var decodedUser map[string]any
+	require.NoError(t, json.Unmarshal(rawUser, &decodedUser))
+	require.InDelta(t, 0.05, decodedUser["user_rate_multiplier"].(float64), 1e-12)
+	for _, item := range decodedUser["models"].([]any) {
+		require.InDelta(t, 0.05, item.(map[string]any)["rate_multiplier"].(float64), 1e-12)
+	}
+}
+
 func TestToModelPlazaOfficialPricing_NilPassthrough(t *testing.T) {
 	require.Nil(t, toModelPlazaOfficialPricing(nil))
 }

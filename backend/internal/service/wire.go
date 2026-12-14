@@ -1014,6 +1014,8 @@ var ProviderSet = wire.NewSet(
 	NewChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),
 	NewModelPricingResolver,
+	// 广场「渠道健康条」的只读取数源（一条批量 SQL，走现成的 *sql.DB）。
+	NewPlazaChannelHealthSource,
 	NewModelPlazaService,
 	NewContentModerationService,
 	NewAffiliateService,

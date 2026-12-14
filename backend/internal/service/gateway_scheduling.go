@@ -53,6 +53,15 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		groupID = resolvedGroupID
 		ctx = s.withGroupContext(ctx, group)
 		platform = group.Platform
+		// 「全部分组」：按策略挑成员分组，智能切换打开时逐个试（见 system_default_gateway.go）。
+		// 没这一步，绑了全部分组的密钥会因为"它自己没有账号"而永远选不到账号。
+		if group.IsSystemDefault {
+			return attemptSystemDefaultMembers(s, ctx, group, requestedModel,
+				func(memberCtx context.Context, member *Group) (*Account, error) {
+					memberID := member.ID
+					return s.SelectAccountForModelWithExclusions(memberCtx, &memberID, sessionHash, requestedModel, excludedIDs)
+				})
+		}
 		if group.Platform == PlatformComposite {
 			decision, ok, err := s.resolveCompositeRouteDecision(ctx, group, requestedModel, CompositeRouteEndpointAny)
 			if err != nil {
@@ -136,6 +145,14 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		ctx = WithoutCompositeRouteContext(ctx)
 	}
 	ctx = s.withGroupContext(ctx, group)
+	// 「全部分组」：按策略挑成员分组，智能切换打开时逐个试（同 SelectAccountForModelWithExclusions）
+	if group != nil && group.IsSystemDefault {
+		return attemptSystemDefaultMembers(s, ctx, group, requestedModel,
+			func(memberCtx context.Context, member *Group) (*AccountSelectionResult, error) {
+				memberID := member.ID
+				return s.SelectAccountWithLoadAwareness(memberCtx, &memberID, sessionHash, requestedModel, excludedIDs, metadataUserID, sub2apiUserID)
+			})
+	}
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
 
 	ctx, platform, hasForcePlatform, err := s.resolvePlatform(ctx, groupID, group, requestedModel)

@@ -26,6 +26,21 @@ const (
 	intelligenceCheckRunnerMaxPerCycle = 20
 	// 单周期总超时：宁可让本轮被截断，也不要让一个卡死的上游拖住下一轮。
 	intelligenceCheckRunnerCycleTimeout = 30 * time.Minute
+
+	// intelligenceCheckRetentionDays 是**服务器**保留跑测记录的天数。
+	//
+	// 2026-11-26 主人定的口径：**服务器留 10 天，页面上展示 7 天**。
+	// 为什么要留得比展示多：页面只看 7 天，但多留 3 天是为了「昨天/前天出问题时回头核对」，
+	// 也避免时区/时钟差异把 7 天窗口的边界记录当成过期删掉。
+	// 以前这里传的是 time.Time{}（零值 = 永远不按天裁），于是只剩「每账号保留 N 条」那一刀，
+	// 条数一满就会把更早那几天整天裁掉，页面上那几天就成了「这天没有跑测记录」。
+	intelligenceCheckRetentionDays = 10
+	// intelligenceCheckMinKeepPerAccount 是「每账号保留条数」的兜底下限。
+	//
+	// 条数上限现在只当天数条件失效时（比如系统时钟异常把 before 算成零值）的保险，
+	// 所以下限抬到 800：按每账号每天最多 80 次跑测算，10 天也裁不到 800 条，
+	// 不会再把 7 天展示窗口里的数据削掉。
+	intelligenceCheckMinKeepPerAccount = 800
 )
 
 // intelligenceCheckDueAccount 是本轮判定为到期的账号，连同它解析后的配置与最近一次记录。
@@ -157,20 +172,34 @@ func (s *IntelligenceCheckRunnerService) runScheduled() {
 
 // recoverStaleRuns 回收被中断的僵尸跑测记录。
 //
-// 阈值取「跑测超时 × 3」：正常跑测最长就是超时时间，留三倍余量既不会把一条
-// 真在跑的记录误判成僵尸，又能让卡死的记录在十几分钟内自愈，无需人工清库。
+// 阈值口径（2026-12-14 修）：**必须覆盖一次跑测的最坏耗时**，即
+//
+//	超时 × (重试次数 + 1) + 重试间隔 × 重试次数 + 5 分钟余量
+//
+// 原来的「超时 × 3」在线上正好撞车：超时 1200s × 重试 3 次 = 最坏 62 分钟，
+// 而回收线是 1200s × 3 = 60 分钟 —— 最后一次重试几乎必被打断（12-14 那三条
+// 「跑测被中断（服务重启或部署）」就是这么来的，而当天容器 RestartCount=0）。
 func (s *IntelligenceCheckRunnerService) recoverStaleRuns(ctx context.Context, settings IntelligenceCheckGlobalSettings) {
 	if s == nil || s.checkSvc == nil {
 		return
 	}
-	deadline := time.Now().Add(-settings.Timeout() * 3)
+	retries := settings.RunRetryCount
+	if retries < 0 {
+		retries = 0
+	}
+	worstCase := settings.Timeout()*time.Duration(retries+1) +
+		settings.RunRetryInterval()*time.Duration(retries) +
+		5*time.Minute
+	deadline := time.Now().Add(-worstCase)
 	recovered, err := s.checkSvc.MarkStaleRunsInterrupted(ctx, deadline)
 	if err != nil {
 		logger.LegacyPrintf("service.intelligence_check_runner", "[IntelligenceCheckRunner] recover stale runs failed: %v", err)
 		return
 	}
 	if recovered > 0 {
-		logger.LegacyPrintf("service.intelligence_check_runner", "[IntelligenceCheckRunner] recovered %d stale run(s) as interrupted", recovered)
+		logger.LegacyPrintf("service.intelligence_check_runner",
+			"[IntelligenceCheckRunner] recovered %d stale run(s) as interrupted (deadline=%s)",
+			recovered, worstCase)
 	}
 }
 
@@ -232,7 +261,14 @@ func (s *IntelligenceCheckRunnerService) RunDue(ctx context.Context) error {
 	}
 
 	// 裁剪放在最后：即使本轮有账号失败，历史也不会无限增长。
-	if pruned, err := s.checkSvc.PruneRuns(ctx, settings.MaxRunsPerAccount, time.Time{}); err != nil {
+	// 口径（2026-11-26 主人确认）：**保 7 天**，7 天内的记录一条都不动；
+	// 设置里的「每账号保留条数」只作为兜底，且不允许低于 intelligenceCheckMinKeepPerAccount。
+	keepPerAccount := settings.MaxRunsPerAccount
+	if keepPerAccount < intelligenceCheckMinKeepPerAccount {
+		keepPerAccount = intelligenceCheckMinKeepPerAccount
+	}
+	before := time.Now().Add(-intelligenceCheckRetentionDays * 24 * time.Hour)
+	if pruned, err := s.checkSvc.PruneRuns(ctx, keepPerAccount, before); err != nil {
 		logger.LegacyPrintf("service.intelligence_check_runner", "prune_runs_failed: err=%v", err)
 	} else if pruned > 0 {
 		logger.LegacyPrintf("service.intelligence_check_runner", "pruned_runs: count=%d", pruned)

@@ -23,6 +23,8 @@ const (
 	FieldName = "name"
 	// FieldProvider holds the string denoting the provider field in the database.
 	FieldProvider = "provider"
+	// FieldPlatform holds the string denoting the platform field in the database.
+	FieldPlatform = "platform"
 	// FieldCheckMode holds the string denoting the check_mode field in the database.
 	FieldCheckMode = "check_mode"
 	// FieldAccountID holds the string denoting the account_id field in the database.
@@ -65,6 +67,8 @@ const (
 	EdgeHistory = "history"
 	// EdgeDailyRollups holds the string denoting the daily_rollups edge name in mutations.
 	EdgeDailyRollups = "daily_rollups"
+	// EdgeModelProbes holds the string denoting the model_probes edge name in mutations.
+	EdgeModelProbes = "model_probes"
 	// EdgeRequestTemplate holds the string denoting the request_template edge name in mutations.
 	EdgeRequestTemplate = "request_template"
 	// Table holds the table name of the channelmonitor in the database.
@@ -83,6 +87,13 @@ const (
 	DailyRollupsInverseTable = "channel_monitor_daily_rollups"
 	// DailyRollupsColumn is the table column denoting the daily_rollups relation/edge.
 	DailyRollupsColumn = "monitor_id"
+	// ModelProbesTable is the table that holds the model_probes relation/edge.
+	ModelProbesTable = "channel_monitor_model_probes"
+	// ModelProbesInverseTable is the table name for the ChannelMonitorModelProbe entity.
+	// It exists in this package in order to avoid circular dependency with the "channelmonitormodelprobe" package.
+	ModelProbesInverseTable = "channel_monitor_model_probes"
+	// ModelProbesColumn is the table column denoting the model_probes relation/edge.
+	ModelProbesColumn = "monitor_id"
 	// RequestTemplateTable is the table that holds the request_template relation/edge.
 	RequestTemplateTable = "channel_monitors"
 	// RequestTemplateInverseTable is the table name for the ChannelMonitorRequestTemplate entity.
@@ -99,6 +110,7 @@ var Columns = []string{
 	FieldUpdatedAt,
 	FieldName,
 	FieldProvider,
+	FieldPlatform,
 	FieldCheckMode,
 	FieldAccountID,
 	FieldGroupID,
@@ -139,6 +151,10 @@ var (
 	UpdateDefaultUpdatedAt func() time.Time
 	// NameValidator is a validator for the "name" field. It is called by the builders before save.
 	NameValidator func(string) error
+	// DefaultPlatform holds the default value on creation for the "platform" field.
+	DefaultPlatform string
+	// PlatformValidator is a validator for the "platform" field. It is called by the builders before save.
+	PlatformValidator func(string) error
 	// DefaultCheckMode holds the default value on creation for the "check_mode" field.
 	DefaultCheckMode string
 	// CheckModeValidator is a validator for the "check_mode" field. It is called by the builders before save.
@@ -235,6 +251,11 @@ func ByName(opts ...sql.OrderTermOption) OrderOption {
 // ByProvider orders the results by the provider field.
 func ByProvider(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldProvider, opts...).ToFunc()
+}
+
+// ByPlatform orders the results by the platform field.
+func ByPlatform(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPlatform, opts...).ToFunc()
 }
 
 // ByCheckMode orders the results by the check_mode field.
@@ -345,6 +366,20 @@ func ByDailyRollups(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	}
 }
 
+// ByModelProbesCount orders the results by model_probes count.
+func ByModelProbesCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newModelProbesStep(), opts...)
+	}
+}
+
+// ByModelProbes orders the results by model_probes terms.
+func ByModelProbes(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newModelProbesStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
 // ByRequestTemplateField orders the results by request_template field.
 func ByRequestTemplateField(field string, opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -363,6 +398,13 @@ func newDailyRollupsStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(DailyRollupsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, DailyRollupsTable, DailyRollupsColumn),
+	)
+}
+func newModelProbesStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(ModelProbesInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, ModelProbesTable, ModelProbesColumn),
 	)
 }
 func newRequestTemplateStep() *sqlgraph.Step {

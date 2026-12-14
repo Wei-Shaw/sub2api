@@ -2039,6 +2039,36 @@ func TestGetModelPricing_Fable51FallbackPricing(t *testing.T) {
 	require.Empty(t, pricing.ReasoningEffortMultipliers)
 }
 
+// getFallbackPricing 的分支顺序回归：Fable 5.2 必须命中自己的价卡，
+// 且 5.2 的判断不能把 5.1 吃掉。顺序写反时的两种症状：
+//   - 5.2 掉到通用 "fable-5" 兜底 → 变成 5.0 的 $10/$50/$1
+//   - 5.1 被 5.2 分支吃掉 → 变成 $8/$40/$0.2
+func TestGetFallbackPricing_Fable52AndFable51StaySeparate(t *testing.T) {
+	svc := newTestBillingService()
+
+	fable52 := svc.getFallbackPricing("claude-fable-5-2")
+	require.NotNil(t, fable52)
+	require.InDelta(t, 8e-6, fable52.InputPricePerToken, 1e-12)
+	require.InDelta(t, 4e-5, fable52.OutputPricePerToken, 1e-12)
+	require.InDelta(t, 2e-7, fable52.CacheReadPricePerToken, 1e-14)
+	require.InDelta(t, 1e-5, fable52.CacheCreation5mPrice, 1e-12)
+	require.InDelta(t, 1.6e-5, fable52.CacheCreation1hPrice, 1e-12)
+
+	fable51 := svc.getFallbackPricing("claude-fable-5-1")
+	require.NotNil(t, fable51)
+	require.InDelta(t, 1e-5, fable51.InputPricePerToken, 1e-12)
+	require.InDelta(t, 5e-5, fable51.OutputPricePerToken, 1e-12)
+	require.InDelta(t, 2.5e-7, fable51.CacheReadPricePerToken, 1e-14)
+
+	// 变体写法（点号 / [1m] 上下文后缀 / 大小写混写）同样必须命中 5.2，而不是 5.0 兜底。
+	for _, model := range []string{"claude-fable-5.2", "claude-fable-5-2[1m]", "Claude-Fable-5-2"} {
+		got := svc.getFallbackPricing(model)
+		require.NotNil(t, got, "no fallback pricing for %s", model)
+		require.InDelta(t, 8e-6, got.InputPricePerToken, 1e-12,
+			"%s must use the Fable 5.2 card, not the Fable 5.0 fallback", model)
+	}
+}
+
 func TestGetModelPricingWithChannel_CacheReadPriceAffectsPriority(t *testing.T) {
 	svc := newTestBillingService()
 

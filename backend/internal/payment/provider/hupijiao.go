@@ -207,7 +207,7 @@ func (h *Hupijiao) QueryOrder(ctx context.Context, tradeNo string) (*payment.Que
 	if responseTradeNo == "" {
 		responseTradeNo = tradeNo
 	}
-	amount, _ := strconv.ParseFloat(strings.TrimSpace(resp.Data.TotalFee), 64)
+	amount, _ := strconv.ParseFloat(strings.TrimSpace(resp.Data.TotalAmount), 64)
 	metadata := h.MerchantIdentityMetadata()
 	if metadata == nil {
 		metadata = map[string]string{}
@@ -334,7 +334,10 @@ type hupijiaoQueryData struct {
 	Status        string `json:"status"`
 	OpenOrderID   string `json:"open_order_id"`
 	TransactionID string `json:"transaction_id"`
-	TotalFee      string `json:"total_fee"`
+	// The query endpoint reports the amount as total_amount (verified live
+	// 2026-12-09); total_fee is the async notification field name.
+	TotalFee    string `json:"total_fee"`
+	TotalAmount string `json:"total_amount"`
 }
 
 type hupijiaoQueryResponse struct {

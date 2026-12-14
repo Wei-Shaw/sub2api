@@ -119,6 +119,48 @@ export async function getModelAllowlistCandidates(
   return data.models || []
 }
 
+/** 路由预览里的一条候选分组（倍率是该模型在这个分组的实际倍率）。 */
+export interface MemberRoutingCandidate {
+  GroupID: number
+  GroupName: string
+  Platform: string
+  RateMultiplier: number
+  /** 实际倍率是否来自逐模型倍率（false = 用的分组统一倍率）。 */
+  ModelRateOverride: boolean
+  /** 这个分组是否支持被预览的模型（白名单口径）。 */
+  SupportsModel: boolean
+}
+
+export interface MemberRoutingPreview {
+  group_id: number
+  group_name: string
+  model: string
+  strategy: string
+  member_count: number
+  /** 所有成员，含不支持该模型的（用于解释"为什么不选它"）。 */
+  candidates: MemberRoutingCandidate[]
+  /** 真正会依次尝试的顺序，只含支持该模型的分组。 */
+  order: MemberRoutingCandidate[]
+}
+
+/**
+ * 预览「全部分组」对某个模型的路由顺序（只读）。
+ *
+ * 分组成员是实时算出来的（新建分组、改计费类型都会变），所以这里不接受缓存，
+ * 每次点都重新问后端。
+ */
+export async function getMemberRoutingPreview(
+  id: number,
+  model: string,
+  strategy?: string
+): Promise<MemberRoutingPreview> {
+  const { data } = await apiClient.get<MemberRoutingPreview>(
+    `/admin/groups/${id}/member-routing-preview`,
+    { params: { model, ...(strategy ? { strategy } : {}) } }
+  )
+  return data
+}
+
 /**
  * Create new group
  * @param groupData - Group data
@@ -478,6 +520,7 @@ export const groupsAPI = {
   getLiveCapability,
   getById,
   getModelAllowlistCandidates,
+  getMemberRoutingPreview,
   create,
   duplicate,
   update,

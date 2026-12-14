@@ -299,7 +299,23 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		multiplier = s.cfg.Default.RateMultiplier
 	}
 	if apiKey.GroupID != nil && apiKey.Group != nil {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		rateGroup := apiKey.Group
+		rateGroupID := *apiKey.GroupID
+		umbrellaMultiplier := 1.0
+		if apiKey.Group.IsSystemDefault {
+			// 同 Anthropic 路径：按模型再解析一次成员分组，再乘「全部分组自己的倍率」一层。
+			rateModelForGroup := rateMultiplierModelFor(input.OriginalModel, result.BillingModel, result.Model, result.UpstreamModel)
+			if member := s.systemDefaultMemberGroupForBillingForAccount(ctx, apiKey.Group, rateModelForGroup, account); member != nil {
+				rateGroup = member
+				rateGroupID = member.ID
+				umbrellaMultiplier = SystemDefaultUmbrellaMultiplier(apiKey.Group)
+			}
+		}
+		// 分组默认倍率可能是「逐模型倍率」：命中该模型就用专属倍率，否则退回统一倍率。
+		groupDefault := rateGroup.EffectiveRateMultiplier(
+			rateMultiplierModelFor(input.OriginalModel, result.BillingModel, result.Model, result.UpstreamModel),
+		) * umbrellaMultiplier
+		multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, rateGroupID, groupDefault)
 	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。
 	// 高峰因子按请求级 PricingAt 现算（与利润门 D 同源同刻，跨峰谷请求不中途
@@ -309,6 +325,24 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	pricingAt := openAIUsagePricingAt(input)
 	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, pricingAt)
 	videoMultiplier := resolveVideoRateMultiplier(apiKey, baseMultiplier)
+
+	// 「全部分组」的请求：定价（token / 按次 / 按张 / 视频）一律按**实际服务的成员分组**算。
+	//
+	// 【2026-11-16】原来这里把 apiKey（= 全部分组）直接传给算钱函数，于是：
+	//   · 找不到成员分组的渠道价 → 退回目录价（实测图片按 $0.201/张 收）
+	//   · 成员分组自己配的图片价/渠道价完全不生效
+	// 传一个"分组被换成成员"的副本进去，四项定价同时归位；用量日志里的分组仍记全部分组本身。
+	pricingAPIKey := apiKey
+	if apiKey.Group != nil && apiKey.Group.IsSystemDefault {
+		pricingModel := rateMultiplierModelFor(input.OriginalModel, result.BillingModel, result.Model, result.UpstreamModel)
+		if member := s.systemDefaultMemberGroupForBillingForAccount(ctx, apiKey.Group, pricingModel, account); member != nil {
+			pricingClone := *apiKey
+			pricingClone.Group = member
+			memberID := member.ID
+			pricingClone.GroupID = &memberID
+			pricingAPIKey = &pricingClone
+		}
+	}
 
 	var cost *CostBreakdown
 	concreteBillingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
@@ -353,7 +387,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	cost, err = s.calculateOpenAIRecordUsageCost(
 		ctx,
 		result,
-		apiKey,
+		pricingAPIKey,
 		billingModels,
 		multiplier,
 		imageMultiplier,
@@ -400,7 +434,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(ctx, responseModel, apiKey); identified {
 			responseModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(responseModel))
 			responseCost, responseErr := s.calculateOpenAIRecordUsageCost(
-				ctx, result, apiKey, responseModels, multiplier, imageMultiplier,
+				ctx, result, pricingAPIKey, responseModels, multiplier, imageMultiplier,
 				videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, modelLongContextExempt, pricingAt,
 			)
 			// 基线定价源以 baselineBillingModel 为准：它正是 calculateOpenAIRecordUsageCost
@@ -423,7 +457,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		standardCost, standardErr := s.calculateOpenAIRecordUsageCost(
 			ctx,
 			result,
-			apiKey,
+			pricingAPIKey,
 			billingModels,
 			multiplier,
 			imageMultiplier,
@@ -707,9 +741,10 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	if result != nil && result.WebSearchCalls > 0 {
 		// Codex alpha/search 网页搜索按次计费：上游不返回 usage/token 字段，单价只取
 		// 分组覆盖价（nil 时默认 0.01 = 官方 $10/1000 次），不参与渠道级模型定价。
-		// 倍率与 image/video 按次口径一致：使用不含高峰因子的基础倍率
-		//（用户专属 > 分组 rate_multiplier > 系统默认），与分组表单的价格预览承诺一致。
-		return s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), webSearchMultiplier), nil
+		// 2026-11-19 主人定：搜索费**不乘分组倍率**（两条搜索链同一规则）——
+		// 客户每次搜索扣的就是分组配置的单次价（未配置则默认 0.01），与 A6 一致。
+		_ = webSearchMultiplier // 保留入参签名；搜索不再用它
+		return s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), 1), nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
@@ -783,7 +818,8 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				zap.Any("group_id", apiKey.GroupID),
 			)
 		}
-		searchCost = s.billingService.CalculateSearchCost(result.SearchCount, price, webSearchMultiplier)
+		// 2026-11-19 主人定：搜索费**不乘分组倍率**（与上面 alpha/search 那条同一规则）。
+		searchCost = s.billingService.CalculateSearchCost(result.SearchCount, price, 1)
 	}
 
 	tokenBillingAttempted := len(billingModels) > 0 && billingModel != ""

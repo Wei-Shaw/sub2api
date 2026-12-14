@@ -253,9 +253,15 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) {
 		billingGroup = ctxGroup
 	}
-	downstream := billingGroup.RateMultiplier
+	// 与计费同源：先按请求模型取逐模型倍率，再让用户专属倍率覆盖它。
+	// 少这一步的后果是「按 0.15 卖、却按 1.0 的门槛放行」，亏损请求会被放进来。
+	rateModel := ""
+	if requested, ok := RequestedPublicModelFromContext(ctx); ok {
+		rateModel = requested
+	}
+	downstream := billingGroup.EffectiveRateMultiplier(rateModel)
 	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
-		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
+		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, downstream)
 	}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 

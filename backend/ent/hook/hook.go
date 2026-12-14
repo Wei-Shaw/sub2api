@@ -165,6 +165,18 @@ func (f ChannelMonitorHistoryFunc) Mutate(ctx context.Context, m ent.Mutation) (
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChannelMonitorHistoryMutation", m)
 }
 
+// The ChannelMonitorModelProbeFunc type is an adapter to allow the use of ordinary
+// function as ChannelMonitorModelProbe mutator.
+type ChannelMonitorModelProbeFunc func(context.Context, *ent.ChannelMonitorModelProbeMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ChannelMonitorModelProbeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ChannelMonitorModelProbeMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChannelMonitorModelProbeMutation", m)
+}
+
 // The ChannelMonitorRequestTemplateFunc type is an adapter to allow the use of ordinary
 // function as ChannelMonitorRequestTemplate mutator.
 type ChannelMonitorRequestTemplateFunc func(context.Context, *ent.ChannelMonitorRequestTemplateMutation) (ent.Value, error)

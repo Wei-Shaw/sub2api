@@ -213,6 +213,10 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		// 非流式必须等作品整份生成完才返回，长思考时极易撞上网关超时；
 		// 流式下每个增量到达都会重置读计时，因此默认走流式。
 		SettingKeyIntelligenceCheckStreamEnabled: "true",
+		// 这三项留空 = 完全沿用原行为（内置题面 / 各协议默认 system / 不额外合并请求体）。
+		SettingKeyIntelligenceCheckPrompt:       "",
+		SettingKeyIntelligenceCheckSystemPrompt: "",
+		SettingKeyIntelligenceCheckBodyOverride: "",
 
 		// Grok compatibility defaults: cross-client mapping stays enabled unless
 		// operators explicitly disable it.
@@ -231,7 +235,9 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyModelPlazaProEnabled:    "false",
 		SettingKeyModelPlazaRequireAuth:   "false",
 		SettingKeyModelPlazaDescription:   "",
-		SettingKeyPluginManagementEnabled: "false",
+		// 广场价格卡上的「渠道健康条」：默认关，确认数据对得上再开。
+		SettingKeyModelPlazaChannelHealthEnabled: "false",
+		SettingKeyPluginManagementEnabled:        "false",
 
 		// Affiliate (邀请返利) feature (default disabled; opt-in)
 		SettingKeyAffiliateEnabled:              "false",
@@ -898,6 +904,11 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.IntelligenceCheckStatusSyncEnabled = isTrueSettingValue(settings[SettingKeyIntelligenceCheckStatusSyncEnabled])
 	// 流式开关：缺失/空值视为开启流式（与默认值一致），避免老库升级后行为漂移成非流式。
 	result.IntelligenceCheckStreamEnabled = isTrueSettingValueOrDefault(settings[SettingKeyIntelligenceCheckStreamEnabled], true)
+	// 题面 / 系统提示词 / 额外请求体：一律原样保留（含换行），只去掉首尾空白。
+	// 非法 JSON 在保存时就拒（见 setting_handler_update），这里不再兜底改写。
+	result.IntelligenceCheckPrompt = strings.TrimSpace(settings[SettingKeyIntelligenceCheckPrompt])
+	result.IntelligenceCheckSystemPrompt = strings.TrimSpace(settings[SettingKeyIntelligenceCheckSystemPrompt])
+	result.IntelligenceCheckBodyOverride = strings.TrimSpace(settings[SettingKeyIntelligenceCheckBodyOverride])
 
 	// Grok default mapping policy
 	result.GrokDefaultTextModel = strings.TrimSpace(settings[SettingKeyGrokDefaultTextModel])
@@ -920,6 +931,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.ModelPlazaProEnabled = settings[SettingKeyModelPlazaProEnabled] == "true"
 	result.ModelPlazaRequireAuth = settings[SettingKeyModelPlazaRequireAuth] == "true"
 	result.ModelPlazaDescription = settings[SettingKeyModelPlazaDescription]
+	// 广场渠道健康条（默认关闭；只有字面量 "true" 才算开）
+	result.ModelPlazaChannelHealthEnabled = settings[SettingKeyModelPlazaChannelHealthEnabled] == "true"
 	result.PluginManagementEnabled = settings[SettingKeyPluginManagementEnabled] == "true"
 
 	// Affiliate (邀请返利) feature (default: disabled; strict true)

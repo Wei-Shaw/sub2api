@@ -775,8 +775,9 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}
-	// Grok /v1/messages uses Responses upstream; count native search for surcharge.
-	if account != nil && account.IsGrok() && finalResponse != nil {
+	// /v1/messages 走 Responses 上游；统计原生 search 调用用于叠加计费。
+	// 2026-11-19：不再限定 Grok 账号（同 chat_completions / responses 两处）。
+	if account != nil && finalResponse != nil {
 		if body, err := json.Marshal(finalResponse); err == nil {
 			if n := countGrokNativeSearchCallsFromJSONBytes(body); n > 0 {
 				result.SearchCount = n
@@ -1112,7 +1113,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	terminalEventType := ""
 	searchCount := 0
 	streamSearchSeen := make(map[string]struct{})
-	countSearch := account != nil && account.IsGrok()
+	// 2026-11-19：不再限定 Grok 账号（同 chat_completions / responses 两处），
+	// 搜索次数一律统计，价格由分组配置决定。
+	countSearch := account != nil
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 

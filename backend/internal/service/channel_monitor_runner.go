@@ -182,7 +182,9 @@ func (r *ChannelMonitorRunner) Schedule(m *ChannelMonitor) {
 	if r == nil || m == nil {
 		return
 	}
-	if !m.Enabled || m.APIKeyDecryptFailed {
+	// 2026-12-11 主人要求：「未打开总按钮时，单独把某个模型的开关打开，这个模型也要探」。
+	// 所以「有启用模型」本身就足以让这条监控保持调度（渠道关着也照跑，但一轮只探启用的那些）。
+	if (!m.Enabled && len(m.PlazaHealthModels) == 0) || m.APIKeyDecryptFailed {
 		r.Unschedule(m.ID)
 		return
 	}

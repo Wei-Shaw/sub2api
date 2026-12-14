@@ -36,6 +36,22 @@ func (s *GatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, use
 	return s.getUserGroupRateMultiplier(ctx, userID, groupID, groupDefaultMultiplier)
 }
 
+// rateMultiplierModelFor 选出「查逐模型倍率时该看哪个模型名」。
+//
+// 为什么优先用请求名：倍率是**面向用户**的定价 —— 用户按他请求的模型名比价，
+// 我们也按模型名配置折扣；而计费模型可能已经被渠道或账号映射成上游名
+// （用户请求 claude-fable-5-2，实际转发 claude-fable-5-1）。用户请求的是 5.2，
+// 就该按 5.2 配的倍率收钱。
+// 请求名拿不到（内部调用、异步图片任务）时才依次退到计费模型与上游模型。
+func rateMultiplierModelFor(candidates ...string) string {
+	for _, candidate := range candidates {
+		if value := strings.TrimSpace(candidate); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 // RecordUsageInput 记录使用量的输入参数。
 // 异步 worker 只接收计费所需快照，不能持有 ParsedRequest/RequestBodyRef 这类大请求体引用。
 type RecordUsageInput struct {
@@ -833,7 +849,49 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		cacheTTLOverridden = (result.Usage.CacheCreation5mTokens + result.Usage.CacheCreation1hTokens) > 0
 	}
 
-	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, apiKey, user, input.PricingAt)
+	// ── 倍率：保留本家口径（合并上游时保留）──────────────────────────────
+	// 「全部分组」要按**实际服务的成员分组**算钱（2026-11-16 定：成员分组该模型的
+	// 倍率再乘「全部分组自己的倍率」一层），并且必须带逐模型倍率与高峰因子。
+	// 上游把这段抽成了 recordUsageMultipliers，但那一版只用分组统一倍率
+	// （apiKey.Group.RateMultiplier），会把「实跑 0.5 折、账按 0.1 折算」带回来，
+	// 所以这里保留我们的算法。
+	multiplier := 1.0
+	if s.cfg != nil {
+		multiplier = s.cfg.Default.RateMultiplier
+	}
+	if apiKey.GroupID != nil && apiKey.Group != nil {
+		rateGroup := apiKey.Group
+		rateGroupID := *apiKey.GroupID
+		umbrellaMultiplier := 1.0
+		if apiKey.Group.IsSystemDefault {
+			// 「全部分组」的密钥：按同一个模型再解析一次"实际由哪个成员分组服务"
+			// （调度阶段的 ctx 传不到这里，详见 systemDefaultMemberGroupForBilling 的说明）。
+			rateModelForGroup := rateMultiplierModelFor(input.OriginalModel, result.Model, result.UpstreamModel)
+			if member := s.systemDefaultMemberGroupForBillingForAccount(ctx, apiKey.Group, rateModelForGroup, account); member != nil {
+				rateGroup = member
+				rateGroupID = member.ID
+				umbrellaMultiplier = SystemDefaultUmbrellaMultiplier(apiKey.Group)
+			}
+		}
+		// 分组默认倍率可能是「逐模型倍率」：命中该模型就用专属倍率，否则退回统一倍率。
+		groupDefault := rateGroup.EffectiveRateMultiplier(
+			rateMultiplierModelFor(input.OriginalModel, result.Model, result.UpstreamModel),
+		) * umbrellaMultiplier
+		if user != nil {
+			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, rateGroupID, groupDefault)
+		} else {
+			multiplier = groupDefault
+		}
+	}
+	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。高峰因子按请求时刻现算，
+	// 不并入上面的 getUserGroupRateMultiplier，以免污染 user:group 倍率缓存。
+	pricingAt := input.PricingAt
+	if pricingAt.IsZero() {
+		pricingAt = timezone.Now()
+	}
+	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, multiplier, pricingAt)
+
+	// ── 计费模型：取上游的归一口径（含托管模型上游 / composite 别名 / 无价兜底）──
 	billingModel := s.recordUsageBillingModel(ctx, apiKey, account, result, input.ChannelUsageFields)
 	cacheStorageCost := s.cacheStorageCost(result, billingModel)
 
@@ -1135,7 +1193,10 @@ func (s *GatewayService) calculateRecordUsageCost(
 		if price != nil && *price == 0 {
 			logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, result.SearchCount)
 		}
-		searchCost := s.billingService.CalculateSearchCost(result.SearchCount, price, multiplier)
+		// 2026-11-19 主人定：搜索费**不乘分组倍率** —— 按次收，金额就是分组配置的
+		// 搜索价（未配置则默认价），与 A6 收我们的价保持一致。
+		// 所以这里显式传 1，而不是调用方那个 token 用的 multiplier。
+		searchCost := s.billingService.CalculateSearchCost(result.SearchCount, price, 1)
 		if searchCost != nil && (searchCost.TotalCost > 0 || searchCost.ActualCost > 0) {
 			if tokenCost == nil {
 				return searchCost

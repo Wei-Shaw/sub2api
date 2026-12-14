@@ -26,6 +26,18 @@ func (r *publicWallRepoStub) ListLatestPerAccount(_ context.Context, _ int) ([]*
 	return r.runs, nil
 }
 
+// List 按 since / 分页返回窗口内的记录。桩直接把预置的 runs 当成「窗口内的全部记录」。
+func (r *publicWallRepoStub) List(_ context.Context, filter service.IntelligenceCheckRunFilter) ([]*service.IntelligenceCheckRun, int64, error) {
+	valid := make([]*service.IntelligenceCheckRun, 0, len(r.runs))
+	for _, run := range r.runs {
+		if run == nil {
+			continue
+		}
+		valid = append(valid, run)
+	}
+	return valid, int64(len(valid)), nil
+}
+
 // publicWallResponse 是一次公开作品墙请求解出来的三份视图：
 // raw 用于断言「某个字符串根本没出现」，cards 用于断言字段取值，
 // rawItems 用于断言「某个键根本不存在」—— 脱敏边界正是靠后两者钉住的。
@@ -148,15 +160,38 @@ func TestIntelligenceCheckPublicWallOmitsMissingModelFields(t *testing.T) {
 	require.Empty(t, res.cards[0].ModelID)
 }
 
-// nil 记录（理论上的空洞）要被跳过，且展示序号不能因此断号。
+// nil 记录（理论上的空洞）要被跳过；序号按账号固定，不随记录条数变化。
 func TestIntelligenceCheckPublicWallSkipsNilRunsWithoutIndexGaps(t *testing.T) {
-	res := renderPublicWall(t, []*service.IntelligenceCheckRun{
-		publicWallRun(21), nil, publicWallRun(23),
-	})
+	first := publicWallRun(21)
+	first.AccountID = 1001
+	second := publicWallRun(23)
+	second.AccountID = 1002
+
+	res := renderPublicWall(t, []*service.IntelligenceCheckRun{first, nil, second})
 
 	require.Equal(t, 2, res.total)
 	require.Len(t, res.cards, 2)
 	require.Equal(t, 1, res.cards[0].Index)
 	require.Equal(t, 2, res.cards[1].Index)
 	require.Equal(t, "/api/v1/intelligence-check/runs/23/artifact", res.cards[1].ArtifactURL)
+}
+
+// 序号是「账号」的序号，不是记录的序号：同一账号两天的两条记录必须拿到同一个号，
+// 否则用户端时间轴上会出现「昨天账号 3、今天账号 5」这种假对应。
+func TestIntelligenceCheckPublicWallKeepsIndexStablePerAccount(t *testing.T) {
+	sameAccountToday := publicWallRun(31)
+	sameAccountToday.AccountID = 777
+	sameAccountYesterday := publicWallRun(32)
+	sameAccountYesterday.AccountID = 777
+	otherAccount := publicWallRun(33)
+	otherAccount.AccountID = 888
+
+	res := renderPublicWall(t, []*service.IntelligenceCheckRun{
+		sameAccountToday, sameAccountYesterday, otherAccount,
+	})
+
+	require.Len(t, res.cards, 3)
+	require.Equal(t, 1, res.cards[0].Index)
+	require.Equal(t, 1, res.cards[1].Index, "同一账号换一天仍是同一个号")
+	require.Equal(t, 2, res.cards[2].Index)
 }

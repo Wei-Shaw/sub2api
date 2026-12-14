@@ -26,6 +26,7 @@ const appStore = vi.hoisted(() => ({
     payment_enabled?: boolean
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
+    intelligence_check_enabled?: boolean
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -144,6 +145,7 @@ describe('feature route guard', () => {
     ['payment', { requiresPayment: true }, '/purchase'],
     ['risk control', { requiresRiskControl: true }, '/admin/risk-control'],
     ['subscription', { requiresSubscription: true }, '/subscriptions'],
+    ['intelligence check', { requiresIntelligenceCheck: true }, '/intelligence-check'],
   ])('does not treat a failed %s settings load as explicitly disabled', async (_name, meta, path) => {
     authStore.isAdmin = meta.requiresRiskControl === true
     appStore.fetchPublicSettings.mockResolvedValue(null)
@@ -165,6 +167,12 @@ describe('feature route guard', () => {
       '/admin/settings',
     ],
     ['subscription', { requiresSubscription: true }, { subscription_enabled: false }, '/dashboard'],
+    [
+      'intelligence check',
+      { requiresIntelligenceCheck: true },
+      { intelligence_check_enabled: false },
+      '/dashboard',
+    ],
   ])('redirects when loaded settings explicitly disable %s', async (_name, meta, settings, target) => {
     authStore.isAdmin = meta.requiresRiskControl === true
     appStore.cachedPublicSettings = settings
@@ -205,6 +213,41 @@ describe('subscription route guard (opt-out flag)', () => {
     appStore.cachedPublicSettings = { subscription_enabled: false }
 
     const { navigation, next } = runGuard({ requiresSubscription: true }, '/subscriptions')
+    await navigation
+
+    expect(next).toHaveBeenCalledWith('/admin/dashboard')
+  })
+})
+
+// 智力检测作品墙：菜单由 featureFlags 的 opt-in 开关隐藏，路由这层只拦「显式关闭」，
+// 两道一起才算「关掉开关后用户侧看不到，手敲地址也进不去」。
+describe('intelligence check route guard (opt-in flag)', () => {
+  beforeEach(() => {
+    authStore.isAuthenticated = true
+    authStore.isAdmin = false
+    authStore.isSimpleMode = false
+    appStore.publicSettingsLoaded = true
+    appStore.fetchPublicSettings.mockReset()
+  })
+
+  it.each([
+    ['missing key', {}],
+    ['explicit true', { intelligence_check_enabled: true }],
+  ])('lets /intelligence-check through when the flag is %s', async (_name, settings) => {
+    appStore.cachedPublicSettings = settings
+
+    const { navigation, next } = runGuard({ requiresIntelligenceCheck: true }, '/intelligence-check')
+    await navigation
+
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('sends admins to the admin dashboard when the master switch is off', async () => {
+    authStore.isAdmin = true
+    appStore.cachedPublicSettings = { intelligence_check_enabled: false }
+
+    const { navigation, next } = runGuard({ requiresIntelligenceCheck: true }, '/intelligence-check')
     await navigation
 
     expect(next).toHaveBeenCalledWith('/admin/dashboard')

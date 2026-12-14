@@ -761,6 +761,14 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	if filters.UpstreamModelMismatch != nil {
 		conditions = append(conditions, upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch))
 	}
+	// 「不计入账单」的用量整行摘掉：管理员账户 + 内部检测探针。
+	//
+	// 这里放在 WHERE 里是对的（与下面的盈亏排除名单不同）：这类用量本站一分钱都
+	// 没收过，收入与成本都不该出现在账单合计里；盈亏排除名单则要保住成本，只能
+	// 在聚合里给 actual_cost 加 FILTER，那是另一回事。
+	if filters.ExcludeNonBillingAccounts {
+		conditions, args = appendUsageLogNonBillingExclusionConditions(conditions, args)
+	}
 	if filters.StartTime != nil {
 		conditions = append(conditions, fmt.Sprintf("created_at >= $%d", len(args)+1))
 		args = append(args, *filters.StartTime)

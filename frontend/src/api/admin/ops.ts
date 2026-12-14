@@ -992,6 +992,19 @@ export interface OpsErrorDetail extends OpsErrorLog {
 
   // Bound (non-deleted) key prefix, snapshotted at error time
   api_key_prefix?: string | null
+
+  /** 人话诊断（2026-12-11）：谁的问题 / 为什么 / 怎么办。后端算好，前端只展示。 */
+  diagnosis?: OpsErrorDiagnosis
+}
+
+/** 后端 DiagnoseOpsError 的产物。 */
+export interface OpsErrorDiagnosis {
+  key: string
+  owner: 'client' | 'platform' | 'upstream' | 'unknown' | string
+  title: string
+  cause: string
+  action: string
+  severity: 'info' | 'warning' | 'critical' | string
 }
 
 export type OpsErrorLogsResponse = PaginatedResponse<OpsErrorLog>

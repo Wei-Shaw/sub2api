@@ -286,8 +286,9 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: false,
       title: 'Model Plaza Pro',
-      titleKey: 'nav.modelPlazaPro',
-      descriptionKey: 'modelPlazaPro.description'
+      // 2026-11-26 主人：「顶部的『按厂商分档看模型定价…』这句话不要」——
+      // 那句解释文案就是原来的 descriptionKey，删掉之后标题下面只剩自动刷新那一行。
+      titleKey: 'nav.modelPlazaPro'
     }
   },
   {
@@ -516,6 +517,20 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    // 按平台看渠道：新开一条独立路由，不动上面 /admin/channels → pricing 的老跳转。
+    // 注意别把它做成 /admin/channels 的子路由，那样会跟老跳转抢路径。
+    path: '/admin/channels/by-platform',
+    name: 'AdminChannelsByPlatform',
+    component: () => import('@/views/admin/ChannelsByPlatformView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Channel Health Overview',
+      titleKey: 'admin.channels.byPlatform.title',
+      descriptionKey: 'admin.channels.byPlatform.description'
+    }
+  },
+  {
     path: '/admin/channels/monitor',
     name: 'AdminChannelMonitor',
     component: () => import('@/views/admin/ChannelMonitorView.vue'),
@@ -541,12 +556,15 @@ const routes: RouteRecordRaw[] = [
   },
   {
     // 智力检测作品墙：普通登录用户可见（后端接口已脱敏），复用同一页面组件。
+    // requiresIntelligenceCheck 让「总开关关掉后入口消失」在直达 URL 时同样成立：
+    // 菜单只是隐藏，光藏菜单拦不住手敲地址（见下方 beforeEach 的守卫分支）。
     path: '/intelligence-check',
     name: 'IntelligenceCheck',
     component: () => import('@/views/admin/IntelligenceCheckView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
+      requiresIntelligenceCheck: true,
       title: 'Intelligence Check',
       titleKey: 'admin.intelligenceCheck.title',
       descriptionKey: 'admin.intelligenceCheck.description'
@@ -794,6 +812,48 @@ const routes: RouteRecordRaw[] = [
     }
   },
 
+  // ==================== 仅开发环境的预览页 ====================
+  // 模型价格卡风格预览（给主人拍板版式用）。只做了一半：这一条只在 dev 里存在，
+  // import.meta.env.DEV 在打包时是 false，路由数组里根本不会有它，生产环境访问
+  // /dev/monitor-style 会走下面的 404。也不挂菜单入口 —— 它不是功能，只是张对比稿。
+  ...(import.meta.env.DEV
+    ? [
+        {
+          path: '/dev/monitor-style',
+          name: 'DevMonitorStylePreview',
+          component: () => import('@/views/dev/MonitorStylePreviewView.vue'),
+          meta: {
+            // 守卫里 `to.meta.requiresAuth !== false` 就算是需要登录，所以必须显式写 false，
+            // 否则没登录时会被踢去 /login，主人就看不到预览页了。
+            requiresAuth: false,
+            title: '模型价格卡样式预览'
+          }
+        } satisfies RouteRecordRaw,
+        // 「渠道管理 · 按平台」与「渠道监控 · 每模型探针」这两屏是给主人**当场验收**用的，
+        // 但正式路由要登录 + 管理员，而本地没有后端根本登不进去，验收就无从谈起。
+        // 所以同样只在 dev 里挂两条公开入口，页面里用 ?demo=1 走 mock 数据，
+        // 生产打包时这两条不存在（import.meta.env.DEV 会被压成 false）。
+        {
+          path: '/dev/channels-by-platform',
+          name: 'DevChannelsByPlatform',
+          component: () => import('@/views/admin/ChannelsByPlatformView.vue'),
+          meta: {
+            requiresAuth: false,
+            title: '渠道管理 · 按平台（预览）'
+          }
+        } satisfies RouteRecordRaw,
+        {
+          path: '/dev/channel-monitor',
+          name: 'DevChannelMonitor',
+          component: () => import('@/views/admin/ChannelMonitorView.vue'),
+          meta: {
+            requiresAuth: false,
+            title: '渠道监控 · 每模型探针（预览）'
+          }
+        } satisfies RouteRecordRaw
+      ]
+    : []),
+
   // ==================== 404 Not Found ====================
   {
     path: '/:pathMatch(.*)*',
@@ -987,7 +1047,7 @@ router.beforeEach(async (to, _from, next) => {
   // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded) {
+  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresIntelligenceCheck) && !appStore.publicSettingsLoaded) {
     try {
       await appStore.fetchPublicSettings()
     } catch (error) {
@@ -1021,6 +1081,19 @@ router.beforeEach(async (to, _from, next) => {
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.subscription_enabled === false
   ) {
+    next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  // 智力检测作品墙是 opt-in 开关：只有显式 false 才拦住直达 URL。
+  // 与 payment / subscription 同口径——设置还没加载（未知）时不拦，交给后端 404 兜底，
+  // 否则一次瞬时加载失败就会把用户从正常页面踢走。
+  if (
+    to.meta.requiresIntelligenceCheck &&
+    appStore.publicSettingsLoaded &&
+    appStore.cachedPublicSettings?.intelligence_check_enabled === false
+  ) {
+    // 管理端自己的入口在 /admin/intelligence-check，不受这层拦截影响。
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return
   }

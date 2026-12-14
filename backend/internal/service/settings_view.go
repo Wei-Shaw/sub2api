@@ -220,6 +220,10 @@ type SystemSettings struct {
 	IntelligenceCheckMaxRunsPerAccount           int    `json:"intelligence_check_max_runs_per_account"`
 	IntelligenceCheckStatusSyncEnabled           bool   `json:"intelligence_check_status_sync_enabled"`
 	IntelligenceCheckStreamEnabled               bool   `json:"intelligence_check_stream_enabled"`
+	// 2026-12-14：把「原本默认发给上游的内容」开放给管理员调（留空 = 沿用原行为）。
+	IntelligenceCheckPrompt       string `json:"intelligence_check_prompt"`
+	IntelligenceCheckSystemPrompt string `json:"intelligence_check_system_prompt"`
+	IntelligenceCheckBodyOverride string `json:"intelligence_check_body_override"`
 
 	// Grok model mapping policy (admin settings; empty mapping falls back to these).
 	GrokDefaultTextModel           string `json:"grok_default_text_model"`
@@ -240,7 +244,9 @@ type SystemSettings struct {
 	ModelPlazaProEnabled    bool   `json:"model_plaza_pro_enabled"`
 	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
 	ModelPlazaDescription   string `json:"model_plaza_description"`
-	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上要不要显示渠道健康条（默认关）。
+	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
+	PluginManagementEnabled        bool `json:"plugin_management_enabled"`
 
 	// Claude Code version check
 	MinClaudeCodeVersion string
@@ -430,7 +436,9 @@ type PublicSettings struct {
 	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
 	ModelPlazaProEnabled    bool `json:"model_plaza_pro_enabled"`
 	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled bool `json:"plugin_management_enabled"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上那条渠道健康条的开关（默认关）。
+	ModelPlazaChannelHealthEnabled bool `json:"model_plaza_channel_health_enabled"`
+	PluginManagementEnabled        bool `json:"plugin_management_enabled"`
 
 	// Affiliate (邀请返利) feature toggle
 	AffiliateEnabled bool `json:"affiliate_enabled"`

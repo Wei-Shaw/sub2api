@@ -541,9 +541,22 @@ export default {
       supplierId: 'Supplier ID',
       supplierName: 'Supplier',
       upstreamChannel: 'A6 Channel',
-      // Column between "Account" and "Model": how expensive the channel this
-      // request actually used is (A6 realtime ratio, per channel+model).
-      channelMultiplier: 'Channel Ratio',
+      // Column between "Account" and "Model": how expensive the upstream channel
+      // this request actually used is (A6 realtime ratio, per channel+model).
+      // 2026-11-13: renamed from "Channel Ratio" to "Upstream Ratio" to match
+      // the neighbouring upstream-* columns.
+      channelMultiplier: 'Upstream Ratio',
+      // Tooltip on the "—" when upstream returned nothing (2026-12-01):
+      // during an upstream outage this column may be empty, but the reader must
+      // know the record itself is fine — not that the record is missing.
+      channelMultiplierMissing:
+        'Upstream did not return a ratio for this request; the record itself is fine, only this column has no value',
+      // "Sales Ratio": the multiplier actually charged to the customer for this
+      // request (the one used when the backend bills it), i.e. group ratio /
+      // user-specific ratio, or the dedicated image/video ratio when applicable.
+      // 2026-11-19: the owner asked for it to sit left of "Upstream Ratio"
+      // (what we sell for) next to what we buy it for.
+      salesMultiplier: 'Sales Ratio',
       upstreamTargetChannel: 'Target Channel',
       // Action column: dispose of a bad upstream supplier/channel right from here.
       // The two scopes differ (whole supplier vs one channel's one model), so the
@@ -551,6 +564,14 @@ export default {
       upstreamAction: 'Action',
       // Reconciliation-status filter: lets the admin see which rows still lack
       // an upstream cost lookup.
+      // Usage-log "account type" filter (2026-11-19): real users / detection
+      // accounts / admin accounts. The latter two never count toward the totals
+      // shown above the table, whichever option is selected.
+      accountTypeFilter: 'Account Type',
+      accountTypeAll: 'All accounts',
+      accountTypeReal: 'Real users',
+      accountTypeDetection: 'Detection accounts',
+      accountTypeAdmin: 'Admin accounts',
       upstreamReconciled: 'Reconciliation',
       allReconciled: 'All',
       reconciledOnly: 'Reconciled',

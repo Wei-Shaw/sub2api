@@ -399,6 +399,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		IntelligenceCheckMaxRunsPerAccount:           settings.IntelligenceCheckMaxRunsPerAccount,
 		IntelligenceCheckStatusSyncEnabled:           settings.IntelligenceCheckStatusSyncEnabled,
 		IntelligenceCheckStreamEnabled:               settings.IntelligenceCheckStreamEnabled,
+		IntelligenceCheckPrompt:                      settings.IntelligenceCheckPrompt,
+		IntelligenceCheckSystemPrompt:                settings.IntelligenceCheckSystemPrompt,
+		IntelligenceCheckBodyOverride:                settings.IntelligenceCheckBodyOverride,
 
 		GrokDefaultTextModel:           settings.GrokDefaultTextModel,
 		GrokCrossClientModelMapEnabled: settings.GrokCrossClientModelMapEnabled,
@@ -407,11 +410,12 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      settings.SubscriptionEnabled,
 
-		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
-		ModelPlazaProEnabled:    settings.ModelPlazaProEnabled,
-		ModelPlazaRequireAuth:   settings.ModelPlazaRequireAuth,
-		PluginManagementEnabled: settings.PluginManagementEnabled,
-		ModelPlazaDescription:   settings.ModelPlazaDescription,
+		ModelPlazaEnabled:              settings.ModelPlazaEnabled,
+		ModelPlazaProEnabled:           settings.ModelPlazaProEnabled,
+		ModelPlazaRequireAuth:          settings.ModelPlazaRequireAuth,
+		ModelPlazaChannelHealthEnabled: settings.ModelPlazaChannelHealthEnabled,
+		PluginManagementEnabled:        settings.PluginManagementEnabled,
+		ModelPlazaDescription:          settings.ModelPlazaDescription,
 
 		AffiliateEnabled: settings.AffiliateEnabled,
 

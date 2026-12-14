@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"github.com/sirupsen/logrus"
 
 	entsql "entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqljson"
@@ -30,6 +31,13 @@ import (
 type channelMonitorRepository struct {
 	client *dbent.Client
 	db     *sql.DB
+
+	// plazaHealthModelsColumn 迁移 259 那一列是否存在（nil = 还没探过）。
+	//
+	// 为什么要在代码里探而不是直接写死：这一列是 2026-12-10 才加的，而广场健康度是
+	// 「取不到就当没有」的展示功能 —— 老库（还没跑迁移）上如果直接 SELECT 它会整页报错，
+	// 那比不显示健康度严重得多。探到就缓存，只付一次查询成本。
+	plazaHealthModelsColumn *bool
 }
 
 // NewChannelMonitorRepository 创建仓储实例。
@@ -44,6 +52,7 @@ func (r *channelMonitorRepository) Create(ctx context.Context, m *service.Channe
 	builder := client.ChannelMonitor.Create().
 		SetName(m.Name).
 		SetProvider(channelmonitor.Provider(m.Provider)).
+		SetPlatform(strings.TrimSpace(m.Platform)).
 		SetAPIMode(defaultAPIModeRepo(m.APIMode)).
 		SetEndpoint(m.Endpoint).
 		SetAPIKeyEncrypted(m.APIKey). // 调用方传入的已是密文
@@ -112,7 +121,11 @@ func (r *channelMonitorRepository) GetByID(ctx context.Context, id int64) (*serv
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrChannelMonitorNotFound, nil)
 	}
-	return entToServiceMonitor(row), nil
+	out := entToServiceMonitor(row)
+	if loaded := r.loadPlazaHealthModels(ctx, []int64{id})[id]; loaded != nil {
+		out.PlazaHealthModels = loaded
+	}
+	return out, nil
 }
 
 func (r *channelMonitorRepository) Update(ctx context.Context, m *service.ChannelMonitor) error {
@@ -120,6 +133,7 @@ func (r *channelMonitorRepository) Update(ctx context.Context, m *service.Channe
 	updater := client.ChannelMonitor.UpdateOneID(m.ID).
 		SetName(m.Name).
 		SetProvider(channelmonitor.Provider(m.Provider)).
+		SetPlatform(strings.TrimSpace(m.Platform)).
 		SetAPIMode(defaultAPIModeRepo(m.APIMode)).
 		SetEndpoint(m.Endpoint).
 		SetAPIKeyEncrypted(m.APIKey).
@@ -160,7 +174,96 @@ func (r *channelMonitorRepository) Update(ctx context.Context, m *service.Channe
 		return translatePersistenceError(err, service.ErrChannelMonitorNotFound, nil)
 	}
 	m.UpdatedAt = updated.UpdatedAt
+	// plaza_health_models 是 TEXT[]，ent 那边没有对应字段（不为一个展示开关重新生成整包 ORM），
+	// 所以走一条原生 UPDATE。写失败不算致命：这是「展不展示健康度」的开关，
+	// 让它把整次渠道保存（用户刚改的探针/模型）一起回滚才是更糟的结果。
+	r.savePlazaHealthModels(ctx, m)
 	return nil
+}
+
+// savePlazaHealthModels 写「广场健康度模型白名单」那一列。
+//
+// 三条降级规则（都是故意的）：
+//  1. 老库没有这一列 → 直接跳过，不报错（迁移还没跑也能正常存别的字段）；
+//  2. 空清单 → 写 '{}'（= 这个渠道不展示任何模型），不是 NULL：
+//     读取侧只认数组，NULL 会让 `= ANY(...)` 退化成 NULL 判断；
+//  3. 写失败只记日志、不往上抛：这个字段只影响广场展示，不该连累探针/模型的保存。
+func (r *channelMonitorRepository) savePlazaHealthModels(ctx context.Context, m *service.ChannelMonitor) {
+	if r == nil || r.db == nil || m == nil || m.ID <= 0 {
+		return
+	}
+	if !r.hasPlazaHealthModelsColumn(ctx) {
+		return
+	}
+	models := m.PlazaHealthModels
+	if models == nil {
+		models = []string{}
+	}
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE channel_monitors SET plaza_health_models = $2 WHERE id = $1`,
+		m.ID, pq.Array(models),
+	); err != nil {
+		logrus.WithError(err).WithField("monitor_id", m.ID).
+			Warn("channel_monitor_plaza_health_models_save_failed")
+	}
+}
+
+// hasPlazaHealthModelsColumn 探测 plaza_health_models 列是否存在（结果缓存）。
+func (r *channelMonitorRepository) hasPlazaHealthModelsColumn(ctx context.Context) bool {
+	if r == nil || r.db == nil {
+		return false
+	}
+	if r.plazaHealthModelsColumn != nil {
+		return *r.plazaHealthModelsColumn
+	}
+	var exists bool
+	err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		    WHERE table_name = 'channel_monitors' AND column_name = 'plaza_health_models')`,
+	).Scan(&exists)
+	if err != nil {
+		return false // 不缓存失败：下次请求再试一次
+	}
+	r.plazaHealthModelsColumn = &exists
+	return exists
+}
+
+// loadPlazaHealthModels 一次批量读回多条渠道的白名单（List / GetByID 共用）。
+//
+// 为什么单独一条 SQL 而不是并进 ent 查询：ent 里没有这个字段（见 savePlazaHealthModels 的说明）。
+// 按 id 批量取，列表页也只多一次往返，不会退化成 N+1。
+func (r *channelMonitorRepository) loadPlazaHealthModels(ctx context.Context, ids []int64) map[int64][]string {
+	out := make(map[int64][]string, len(ids))
+	if r == nil || r.db == nil || len(ids) == 0 {
+		return out
+	}
+	if !r.hasPlazaHealthModelsColumn(ctx) {
+		return out
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, plaza_health_models FROM channel_monitors WHERE id = ANY($1)`,
+		pq.Array(ids),
+	)
+	if err != nil {
+		logrus.WithError(err).Warn("channel_monitor_plaza_health_models_load_failed")
+		return out
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var models []string
+		if scanErr := rows.Scan(&id, pq.Array(&models)); scanErr != nil {
+			continue
+		}
+		if models == nil {
+			models = []string{}
+		}
+		out[id] = models
+	}
+	if err := rows.Err(); err != nil {
+		logrus.WithError(err).Warn("channel_monitor_plaza_health_models_load_failed")
+	}
+	return out
 }
 
 func (r *channelMonitorRepository) Delete(ctx context.Context, id int64) error {
@@ -213,6 +316,23 @@ func (r *channelMonitorRepository) List(ctx context.Context, params service.Chan
 	out := make([]*service.ChannelMonitor, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, entToServiceMonitor(row))
+	}
+	// 广场健康度白名单（2026-12-10）这一列不在 ent 里，批量补一次（一页 20 条也只有一次往返）。
+	//
+	// ⚠️ 2026-12-10 21:0x 线上问题：这段一度被写进了下面那个 ListEnabled（调度器用的），
+	// 而管理端列表走的是本函数 —— 于是「打开某个模型的广场健康度」保存成功、PATCH 回包也对，
+	// 但刷新后列表里没有这个字段，开关就显示成关着的。**加列之后一定要挂在这里。**
+	if len(out) > 0 {
+		ids := make([]int64, 0, len(out))
+		for _, item := range out {
+			ids = append(ids, item.ID)
+		}
+		byID := r.loadPlazaHealthModels(ctx, ids)
+		for _, item := range out {
+			if models, ok := byID[item.ID]; ok && models != nil {
+				item.PlazaHealthModels = models
+			}
+		}
 	}
 	return out, int64(total), nil
 }
@@ -854,6 +974,7 @@ func entToServiceMonitor(row *dbent.ChannelMonitor) *service.ChannelMonitor {
 		ID:                   row.ID,
 		Name:                 row.Name,
 		Provider:             string(row.Provider),
+		Platform:             normalizePlatformRepo(row.Provider, row.Platform),
 		APIMode:              defaultAPIModeRepo(row.APIMode),
 		Endpoint:             row.Endpoint,
 		APIKey:               row.APIKeyEncrypted, // 仍为密文，service 层负责解密
@@ -931,6 +1052,21 @@ func defaultAPIModeRepo(apiMode string) string {
 }
 
 // defaultCheckModeRepo 空串归一为 probe（存量行有列默认值，这里兜底防御）。
+// normalizePlatformRepo 空串平台回落到 provider。
+//
+// 迁移 257 已经用 provider 回填过存量行，这里再兜一次是因为：
+//   - 迁移和代码可能不是同时上线的（先去库、后发版，或反过来）；
+//   - 手工改库、导入数据绕过了迁移，也可能留下空串。
+//
+// 读取侧不兜底的话，这些渠道在「按平台分组」的页面上会掉进一个空分组里。
+func normalizePlatformRepo(provider channelmonitor.Provider, platform string) string {
+	platform = strings.TrimSpace(platform)
+	if platform != "" {
+		return platform
+	}
+	return string(provider)
+}
+
 func defaultCheckModeRepo(checkMode string) string {
 	if checkMode == "" {
 		return "probe"

@@ -309,6 +309,9 @@ type mockGroupRepoForGateway struct {
 	groups           map[int64]*Group
 	getByIDCalls     int
 	getByIDLiteCalls int
+	// activeGroups 供 ListActive 返回（默认 nil = 老行为不变）。
+	// 2026-11-14 加：验证「全部分组」解析成员时只查启用分组。
+	activeGroups []Group
 }
 
 func (m *mockGroupRepoForGateway) GetByID(ctx context.Context, id int64) (*Group, error) {
@@ -340,7 +343,7 @@ func (m *mockGroupRepoForGateway) ListWithFilters(ctx context.Context, params pa
 	return nil, nil, nil
 }
 func (m *mockGroupRepoForGateway) ListActive(ctx context.Context) ([]Group, error) {
-	return nil, nil
+	return m.activeGroups, nil
 }
 func (m *mockGroupRepoForGateway) ListActiveByPlatform(ctx context.Context, platform string) ([]Group, error) {
 	return nil, nil

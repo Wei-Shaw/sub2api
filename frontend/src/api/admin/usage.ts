@@ -136,6 +136,16 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
   exact_total?: boolean
   billing_mode?: string
   upstream_model_mismatch?: boolean
+  /**
+   * 账号类型筛选（只作用于明细列表）：
+   * - 'real'      真实用户
+   * - 'detection' 检测账号（内部探针：智力检测 / 渠道监控）
+   * - 'admin'     管理员账户
+   *
+   * 不传/null = 不筛。注意上方的金额合计**恒定**排除 detection 与 admin 两类，
+   * 与本参数选哪一档无关（后端 /admin/usage/stats 不读它）。
+   */
+  account_type?: 'real' | 'detection' | 'admin' | null
   sort_by?: string
   sort_order?: 'asc' | 'desc'
   // 错误请求 tab 专属筛选(仅传给错误列表接口;共用同一 filters 对象)

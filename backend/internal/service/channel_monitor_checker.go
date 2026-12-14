@@ -138,6 +138,14 @@ type CheckOptions struct {
 	// UpstreamRequestIDHeader 是直连上游时要读取的响应头名（来自归属账号的
 	// extra.upstream_request_id_header）。为空表示这次不抓请求 ID。
 	UpstreamRequestIDHeader string
+
+	// ReasoningEffort / StreamMode 是**单个模型**的覆盖项（2026-12-11 主人要求）。
+	//
+	// 渠道级只有一份 body_override，所有模型共用；但线上需要
+	// 「gpt-5.5 用 low + 非流式、gpt-6.1-sol 用 high + 流式」，所以允许每个模型
+	// 单独把这两个值盖掉。空串 = 不覆盖（与 provider/endpoint/api_key 同一套约定）。
+	ReasoningEffort string
+	StreamMode      string
 }
 
 // runCheckForModel 对单个 (provider, model) 做一次完整检测。
@@ -151,11 +159,17 @@ func runCheckForModel(ctx context.Context, provider, endpoint, apiKey, model str
 		CheckedAt: time.Now(),
 	}
 
-	challenge := generateChallenge()
 	mode := bodyOverrideMode(opts)
+	// reply 模式不考数学题：prompt 换成一句「回个 OK 就行」，判定也改成「有文字就算通」。
+	// challenge 仍然生成（off / merge 两条老路径要用），只是 reply 时不把它发出去。
+	challenge := generateChallenge()
+	prompt := challenge.Prompt
+	if mode == MonitorBodyOverrideModeReply {
+		prompt = monitorReplyOnlyPrompt
+	}
 
 	start := time.Now()
-	call, err := callProvider(ctx, provider, endpoint, apiKey, model, challenge.Prompt, opts)
+	call, err := callProvider(ctx, provider, endpoint, apiKey, model, prompt, opts)
 	latency := time.Since(start)
 	latencyMs := int(latency / time.Millisecond)
 	res.LatencyMs = &latencyMs
@@ -182,16 +196,22 @@ func runCheckForModel(ctx context.Context, provider, endpoint, apiKey, model str
 		res.Status = MonitorStatusError
 		bodySnippet := truncateForErrorBody(call.RawBody)
 		res.Message = truncateMessage(sanitizeErrorMessage(fmt.Sprintf("upstream HTTP %d: %s", call.Status, bodySnippet)))
+		// 完整 body 单独留一份给错误详情（2026-12-11）：message 只保留 300 字用于列表，
+		// 详情页要看到上游到底说缺哪个字段，就必须有原文。
+		res.UpstreamBody = truncateForErrorBodyFull(call.RawBody)
 		return res
 	}
 
-	// Replace 模式：跳过 challenge 校验（用户 body 是静态的，challenge 没法嵌入）。
-	// 改用「HTTP 2xx + 响应文本（adapter.textPath 抽取）非空」作为 operational 判定。
-	// 响应文本为空则降级为 failed（视为上游回了 200 但没实际内容）。
-	if mode == MonitorBodyOverrideModeReplace {
+	// 两种「不做题」的模式共用这条判定：HTTP 2xx + 响应文本（adapter.textPath 抽取）非空
+	// 就算 operational，空文本降级为 failed（视为上游回了 200 但没实际内容）。
+	//   · replace —— 用户 body 是静态的，challenge 没法嵌入；
+	//   · reply   —— 2026-11-26 主人要求「只需要回复信息就判定渠道健康」，body 仍是默认的
+	//                （模型名是真的），只是不要求答对数学题。
+	if mode == MonitorBodyOverrideModeReplace || mode == MonitorBodyOverrideModeReply {
 		if strings.TrimSpace(respText) == "" {
 			res.Status = MonitorStatusFailed
-			res.Message = truncateMessage("replace-mode: upstream returned 2xx with empty text")
+			res.Message = truncateMessage(fmt.Sprintf("%s-mode: upstream returned 2xx with empty text", mode))
+			res.UpstreamBody = truncateForErrorBodyFull(call.RawBody)
 			return res
 		}
 		return finalizeOperationalOrDegraded(res, latency, latencyMs)
@@ -443,6 +463,22 @@ func callProvider(ctx context.Context, provider, endpoint, apiKey, model, prompt
 		return monitorCallResult{Status: status, Headers: respHeaders, Endpoint: path}, err
 	}
 	result := monitorCallResult{Status: status, Headers: respHeaders, RawBody: string(respBytes), Endpoint: path}
+	// 兜底（2026-12-14）：请求体写了 stream=true、但这个 provider 没有 SSE 解析器（或某个中转
+	// 自己把非流式请求回成流）时，整包读取拿到的是 `data: {...}` 片段，交给 gjson 抽正文必然为空，
+	// 上层就会报「2xx 但正文为空」——线上 Claude 那条监控 12 个模型全红就是这么来的。
+	// 只要响应体长得像 SSE，就按 SSE 再解一遍，让「流式 / 非流式」两种写法都能探通。
+	if status >= 200 && status < 300 && looksLikeMonitorSSE(respBytes) {
+		text, firstTokenMs, _, usage := readMonitorSSE(
+			bytes.NewReader(respBytes),
+			monitorStreamKindForFallback(provider, apiMode),
+			time.Now(),
+		)
+		result.Stream = true
+		result.Text = text
+		result.FirstTokenMs = firstTokenMs
+		result.Usage = usage
+		return result, nil
+	}
 	if provider == MonitorProviderOpenAI && apiMode == MonitorAPIModeResponses {
 		result.Text = extractOpenAIResponsesText(respBytes)
 	} else {
@@ -547,23 +583,39 @@ func mergeHeaders(base map[string]string, opts *CheckOptions) map[string]string 
 //   - merge:   adapter 默认 body 与 BodyOverride 浅合并；BodyOverride 中命中
 //     bodyMergeKeyDenyList[provider] 的 key 会被静默丢弃，避免破坏 challenge / model 路由
 //   - replace: 直接 marshal BodyOverride 作为完整 body
+//   - reply:   同 off（adapter 默认 body，prompt 已由调用方换成 monitorReplyOnlyPrompt），
+//     **不使用** BodyOverride —— 这个模式要的是「别做题」，不是「换请求体」
 //
 // 任何 mode 返回的 []byte 都已经是合法 JSON，可直接送入 postRawJSON。
 func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt string, opts *CheckOptions) ([]byte, error) {
 	mode := bodyOverrideMode(opts)
 
-	if mode == MonitorBodyOverrideModeReplace {
+	// replace：整份替换。
+	// reply  ：**带了 body_override 时也整份替换**（2026-12-10 主人：「希望在『回复』里管理员可以
+	//          修改提示词、修改是否是流式等内容，和覆盖的一致，只是对应的模型不可改」）；
+	//          没带就还是老样子走 adapter 默认请求体（历史配置与既有单测都不受影响）。
+	if mode == MonitorBodyOverrideModeReplace ||
+		(mode == MonitorBodyOverrideModeReply && opts != nil && len(opts.BodyOverride) > 0) {
 		if opts == nil || len(opts.BodyOverride) == 0 {
 			return nil, fmt.Errorf("replace mode: body_override is empty")
 		}
 		if err := validateReplaceRequestBody(provider, apiMode, opts.BodyOverride); err != nil {
 			return nil, err
 		}
-		body, err := json.Marshal(opts.BodyOverride)
+		// 「模型名由我们写」：reply **和** replace 两种整份替换模式都把当前模型名写回 body。
+		//
+		// 2026-12-11 线上问题：replace 模式以前不注入 model，管理员在「请求体处理=覆盖」里
+		// 贴了一份没写 model 的 JSON（大多数 Responses 请求体样例都不带 model），
+		// 上游直接 400「缺少必填字段」，而界面上只看到「探测失败」——排查了半小时。
+		// 现在 replace 也强制写回：JSON 里有 model 会被覆盖成当前模型（改名后也不会打错模型），
+		// 没有 model 就补上。gemini 例外（模型名在 URL 里，见 withForcedReplyModel）。
+		override := opts.BodyOverride
+		override = withForcedReplyModel(provider, override, model)
+		body, err := json.Marshal(override)
 		if err != nil {
-			return nil, fmt.Errorf("marshal body_override (replace): %w", err)
+			return nil, fmt.Errorf("marshal body_override (%s): %w", mode, err)
 		}
-		return body, nil
+		return applyModelProbeOverrides(provider, body, opts)
 	}
 
 	defaultBody, err := adapter.buildBody(model, prompt)
@@ -571,7 +623,7 @@ func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt 
 		return nil, fmt.Errorf("marshal default body: %w", err)
 	}
 	if mode != MonitorBodyOverrideModeMerge || opts == nil || len(opts.BodyOverride) == 0 {
-		return defaultBody, nil
+		return applyModelProbeOverrides(provider, defaultBody, opts)
 	}
 
 	var defaultMap map[string]any
@@ -589,7 +641,58 @@ func buildRequestBody(adapter providerAdapter, provider, apiMode, model, prompt 
 	if err != nil {
 		return nil, fmt.Errorf("marshal merged body: %w", err)
 	}
-	return merged, nil
+	return applyModelProbeOverrides(provider, merged, opts)
+}
+
+// applyModelProbeOverrides 把「这个模型自己的思考强度 / 流式」盖到已经构造好的请求体上。
+//
+// 为什么放在最后一步、而不是塞进各个 mode 的分支：off / merge / replace / reply 四条路
+// 最后都会产出合法 JSON，在这一处统一改两个键，四条路就都有了同一套语义 ——
+// 也避免以后再加一条 mode 时漏掉这个覆盖。
+//
+// 两条边界：
+//   - ReasoningEffort 只对 OpenAI 兼容协议生效（openai / grok / kimi / zhipu / deepseek /
+//     minimax …）：这些协议用 `reasoning.effort`。Anthropic 的思考是 `thinking` 结构，
+//     两边字段名不同，硬套会把请求打坏 —— 所以非 OpenAI 兼容协议直接忽略这一项；
+//   - StreamMode 对所有协议都套：这些上游的流式开关都叫 `stream`。
+//
+// 空串一律不覆盖（跟随渠道），与 provider/endpoint/api_key 的约定一致。
+func applyModelProbeOverrides(provider string, body []byte, opts *CheckOptions) ([]byte, error) {
+	if opts == nil || (opts.ReasoningEffort == "" && opts.StreamMode == "") {
+		return body, nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		// 解析不了就原样返回：宁可这次探针不用覆盖，也不能让整次探测失败。
+		return body, nil
+	}
+	changed := false
+	if effort := strings.ToLower(strings.TrimSpace(opts.ReasoningEffort)); effort != "" &&
+		isOpenAICompatibleChatProvider(provider) {
+		reasoning, _ := payload["reasoning"].(map[string]any)
+		if reasoning == nil {
+			reasoning = map[string]any{}
+		}
+		reasoning["effort"] = effort
+		payload["reasoning"] = reasoning
+		changed = true
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.StreamMode)) {
+	case "stream":
+		payload["stream"] = true
+		changed = true
+	case "non_stream":
+		payload["stream"] = false
+		changed = true
+	}
+	if !changed {
+		return body, nil
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return body, nil
+	}
+	return out, nil
 }
 
 // bodyMergeKeyDenyList 在 merge 模式下，禁止用户覆盖这些 provider-specific 的关键字段。
@@ -656,6 +759,27 @@ func validateReplaceRequestBody(provider, apiMode string, body map[string]any) e
 	return nil
 }
 
+// withForcedReplyModel 在 reply 模式下把请求体里的 model 强制写成「这次探活到底在测哪个模型」。
+//
+// 主人 2026-12-10 的原话：「和覆盖的一致，只是对应的模型不可改」——
+// 所以这里只动 model 一个键，管理员填的提示词、stream、max_tokens 全部原样保留。
+//
+// 为什么要复制一份再改：opts.BodyOverride 是配置里的 map，直接改会把「管理员填的原文」
+// 覆盖掉；下一次打开弹窗看到的就是被系统改过的 model，等于悄悄篡改了他的配置。
+//
+// 为什么 gemini 例外：Gemini 的模型名走在 URL 路径上（/v1beta/models/{model}:generateContent），
+// 请求体里本来就没有 model 这个键 —— 硬塞一个进去只会让上游报「未知字段」。
+func withForcedReplyModel(provider string, body map[string]any, model string) map[string]any {
+	if provider == MonitorProviderGemini || strings.TrimSpace(model) == "" {
+		return body
+	}
+	out := make(map[string]any, len(body)+1)
+	for key, value := range body {
+		out[key] = value
+	}
+	out["model"] = model
+	return out
+}
 func stringFromAny(v any) string {
 	s, _ := v.(string)
 	return s
@@ -778,7 +902,31 @@ func postRawJSON(ctx context.Context, fullURL string, payload []byte, headers ma
 const (
 	monitorStreamChat = iota + 1
 	monitorStreamResponses
+	// monitorStreamAnthropic：Claude Code / Claude 官方 Messages API 的 SSE 事件流
+	// （content_block_delta.delta.text 出正文，message_stop 结束）。2026-12-14 新增。
+	monitorStreamAnthropic
+	// monitorStreamGemini：generateContent 的流式回包
+	// （candidates[0].content.parts[].text 出正文）。只在「整包读取拿到的是流」时兜底用。
+	monitorStreamGemini
 )
+
+// monitorStreamKindForFallback 决定「整包读取拿到的 SSE」该按哪种事件形状解。
+//
+// 与 monitorStreamKind 的分工：那个回答「要不要主动用流式发起」，这个回答
+// 「已经拿到一段 SSE 了，按谁的形状读」。所以它对所有 provider 都给一个答案，
+// 不会因为「没有主动流式支持」就放弃解析。
+func monitorStreamKindForFallback(provider, apiMode string) int {
+	switch {
+	case provider == MonitorProviderAnthropic:
+		return monitorStreamAnthropic
+	case provider == MonitorProviderGemini:
+		return monitorStreamGemini
+	case provider == MonitorProviderOpenAI && defaultAPIMode(apiMode) == MonitorAPIModeResponses:
+		return monitorStreamResponses
+	default:
+		return monitorStreamChat
+	}
+}
 
 // monitorRequestBodyStreams 报告最终请求体是否显式声明了 stream=true。
 // 只看请求体、不看协议默认值：探针默认 body 恒为 stream=false，
@@ -794,8 +942,17 @@ func monitorRequestBodyStreams(body []byte) bool {
 }
 
 // monitorStreamKind 返回该 (provider, apiMode) 是否支持按 SSE 读取。
-// 只支持 OpenAI 系：其它 provider 的适配器没有对应的流式解析，维持整包读取。
+//
+// 2026-12-14：**把 anthropic 补进来了**。之前只认 OpenAI 系（openai/grok/kimi/zhipu/deepseek/minimax），
+// 而 anthropic 适配器打的是 /v1/messages（Claude Code 那套），管理员在「请求体」里写了
+// "stream": true 之后：monitorStreamKind 返回 false → 退化成整包读取 → 整段 SSE 被当成 JSON 交给
+// gjson 找 content[] → 找不到 → 上层判定「reply-mode: upstream returned 2xx with empty text」。
+// 线上 Claude 那条监控 12 个模型全红就是这个原因（不是渠道坏了）。
 func monitorStreamKind(provider, apiMode string) (int, bool) {
+	if provider == MonitorProviderAnthropic {
+		// anthropic 适配器无论 apiMode 都打 /v1/messages，事件流是 Anthropic 形状。
+		return monitorStreamAnthropic, true
+	}
 	if !isOpenAICompatibleChatProvider(provider) {
 		return 0, false
 	}
@@ -940,6 +1097,65 @@ func monitorStreamContent(kind int, data string) (string, bool) {
 			return "", false
 		}
 		return chunk.Choices[0].Delta.Content, false
+	case monitorStreamAnthropic:
+		// Anthropic Messages 事件流：
+		//   event: content_block_delta / data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}
+		//   event: message_stop        / data: {"type":"message_stop"}
+		// 另外容忍直接给 OpenAI 风格 choices[].delta.content 的中转（有的代理会混着发）。
+		var event struct {
+			Type  string `json:"type"`
+			Delta struct {
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Content string `json:"content"`
+			} `json:"delta"`
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			return "", false
+		}
+		switch event.Type {
+		case "content_block_delta":
+			if event.Delta.Text != "" {
+				return event.Delta.Text, false
+			}
+			// thinking_delta / signature_delta 之类不出正文，但也别当结束。
+			return event.Delta.Content, false
+		case "message_stop", "message_delta":
+			// message_delta 是 usage 收尾，正文已经收完；message_stop 是流结束。
+			return "", event.Type == "message_stop"
+		case "error":
+			return "", true
+		}
+		if len(event.Choices) > 0 {
+			return event.Choices[0].Delta.Content, false
+		}
+		return "", false
+	case monitorStreamGemini:
+		// Gemini generateContent 流式：data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}
+		var chunk struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return "", false
+		}
+		var b strings.Builder
+		for _, cand := range chunk.Candidates {
+			for _, part := range cand.Content.Parts {
+				b.WriteString(part.Text)
+			}
+		}
+		return b.String(), false
 	}
 	return "", false
 }
@@ -973,6 +1189,26 @@ func isZhipuOfficialHost(u *url.URL) bool {
 		}
 	}
 	return false
+}
+
+// looksLikeMonitorSSE 判断一段响应体是不是 SSE（而不是一个 JSON 对象）。
+//
+// 为什么需要它（2026-12-14）：探针是否走流式读取，取决于「请求体写了 stream=true」+
+// 「这个 provider 有没有 SSE 解析器」。只要有一边不满足（比如刚补上之前的 anthropic，
+// 或者某个中转代理自己把非流式请求回成流），就会走进「整包读取」分支，然后把一整段
+// `data: {...}` 当 JSON 去抽 content[] —— 抽不到，最终报「2xx 但正文为空」。
+// 有了这个判断，整包读取之后还能再兜一次：是 SSE 就按 SSE 解析。
+func looksLikeMonitorSSE(body []byte) bool {
+	trimmed := bytes.TrimLeft(body, " \t\r\n")
+	if len(trimmed) == 0 {
+		return false
+	}
+	// 正常 SSE 要么直接 "data:"，要么先给一行 "event:"。
+	if bytes.HasPrefix(trimmed, []byte("data:")) {
+		return true
+	}
+	return bytes.HasPrefix(trimmed, []byte("event:")) &&
+		bytes.Contains(trimmed[:min(len(trimmed), 512)], []byte("\ndata:"))
 }
 
 // joinURL 保留 base 的上游路径前缀，并避免重复追加已有的 API 路径前缀。
@@ -1081,6 +1317,24 @@ func truncateMessage(msg string) string {
 		cutoff--
 	}
 	return msg[:cutoff] + ellipsis
+}
+
+// truncateForErrorBodyFull 保留上游错误 body 的**完整**内容（上限 16KB），给错误详情用。
+//
+// 与 truncateForErrorBody 的区别：那个是给**列表里的 message** 用的（300 字，省地方），
+// 这个是给**详情页的 error_body** 用的 —— 上游报「参数不正确，缺必填字段」时，
+// 只有原文才能看出缺哪个字段（2026-12-11 血的教训）。
+func truncateForErrorBodyFull(body string) string {
+	body = strings.Join(strings.Fields(body), " ")
+	const maxBytes = 16 * 1024
+	if len(body) <= maxBytes {
+		return body
+	}
+	cutoff := maxBytes
+	for cutoff > 0 && !utf8.ValidString(body[:cutoff]) {
+		cutoff--
+	}
+	return body[:cutoff] + "...(body truncated at 16KB)"
 }
 
 // truncateForErrorBody 把上游错误响应 body 压到 monitorErrorBodySnippetMaxBytes 以内，

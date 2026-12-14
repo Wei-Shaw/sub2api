@@ -44,6 +44,15 @@ type IntelligenceCheckRequest struct {
 	// 零值 false 即流式——这正是期望的默认，所以不需要额外的「是否已指定」标记。
 	// 由全局设置 intelligence_check_stream_enabled 统一决定，见 resolveRequestDefaults。
 	DisableStream bool
+	// SystemPrompt 覆盖各协议默认的 system / instructions（2026-12-14）。
+	// 空串 = 沿用官方默认（Claude Code 的 system、OpenAI 的 instructions）。
+	SystemPrompt string
+	// BodyOverride 是管理员写的 JSON 对象，深度合并进最终请求体（2026-12-14）。
+	// 只在管理员显式配置时生效；模型名会被强制写回，避免改写跑测成本模型。
+	BodyOverride string
+	// PromptSource 记录本次题面来自哪里（default / global / account），
+	// 只用于日志与排查，不参与请求体。
+	PromptSource string
 }
 
 func (req IntelligenceCheckRequest) withDefaults() IntelligenceCheckRequest {
@@ -139,6 +148,19 @@ func (s *IntelligenceCheckService) resolveRequestDefaults(ctx context.Context, r
 	// 而这里的期望默认恰好就是流式，所以无条件以全局设置为准。
 	// 注意它必须在任何早返回之前执行，否则字段齐全的调用会绕过这个开关。
 	req.DisableStream = !settings.StreamEnabled
+
+	// 题面 / 系统提示词 / 额外请求体（2026-12-14）：同样是「字段为空才填」。
+	// 手工重跑只带 account_id 时，这三项必须从全局设置取到，否则管理员改的题面
+	// 只在定时调度那条路上生效，会出现「改了没效果」的错觉。
+	if strings.TrimSpace(req.Prompt) == "" {
+		req.Prompt = strings.TrimSpace(settings.Prompt)
+	}
+	if strings.TrimSpace(req.SystemPrompt) == "" {
+		req.SystemPrompt = strings.TrimSpace(settings.SystemPrompt)
+	}
+	if strings.TrimSpace(req.BodyOverride) == "" {
+		req.BodyOverride = strings.TrimSpace(settings.BodyOverride)
+	}
 
 	if !needModel && !needEffort && !needTokens && !needTimeout {
 		return req
@@ -250,6 +272,7 @@ func (s *IntelligenceCheckService) ExecuteRun(ctx context.Context, runID int64, 
 		execCtx, cancel := context.WithTimeout(ctx, req.Timeout)
 		probe, err = s.accountTest.RunIntelligenceCheckProbe(
 			execCtx, req.AccountID, req.ModelID, req.Prompt, req.MaxTokens, req.ReasoningEffort, req.DisableStream,
+			req.SystemPrompt, req.BodyOverride,
 		)
 		timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
 		cancel()
@@ -301,13 +324,25 @@ func (s *IntelligenceCheckService) ExecuteRun(ctx context.Context, runID int64, 
 		html = extractIntelligenceCheckHTML(probe.ResponseText)
 		switch {
 		case html == "":
-			fail(IntelligenceCheckErrNoHTML, "响应里没有找到可用的 HTML/SVG 作品")
+			fail(IntelligenceCheckErrNoHTML, "响应里没有找到可用的 HTML/SVG 作品"+probeUsageHint(probe))
+		// 「残缺作品」不算作品（2026-12-11 主人：「有的探测成功但没有画面」）。
+		// 现场：gemini 输出被上游截断，只剩 456 字节的裸 <svg> + 半个 <linearGradient>，
+		// 没有 </svg> —— 浏览器渲染出来就是一片空白，但 has_html 仍然是 true，
+		// 卡片上就成了「成功 + 空白」的幽灵作品。宁可判失败并写明原因。
+		case !isCompleteIntelligenceArtifact(html):
+			fail(IntelligenceCheckErrNoHTML, "作品不完整：缺少 </html> 或 </svg> 结束标签（上游输出被截断）"+probeUsageHint(probe))
 		case len(html) > req.MaxArtifactBytes:
 			fail(IntelligenceCheckErrResponseTooLarge,
 				fmt.Sprintf("作品体积 %d 字节，超过上限 %d 字节", len(html), req.MaxArtifactBytes))
 		default:
 			run.HasHTML = true
 			run.HTMLBytes = len(html)
+			// 清掉上一轮重试留下的错误（2026-12-14 线上实例：run 883 三次重试里前两次
+			// 「没拿到作品」失败、第三次成功，但成功这一轮没清 error_code，
+			// 卡片上就成了「待评审 + 红字失败原因」并存）。
+			// 同一个 run 行会被重试复用，所以「成功」必须显式把失败痕迹抹掉。
+			run.ErrorCode = ""
+			run.ErrorMessage = ""
 		}
 	}
 
@@ -331,6 +366,31 @@ func (s *IntelligenceCheckService) ExecuteRun(ctx context.Context, runID int64, 
 	// 记账本身是 best-effort——写使用记录失败绝不能反过来把一次成功的跑测判成失败。
 	s.recordRunUsage(ctx, run, req, probe)
 	return nil
+}
+
+// probeUsageHint 把这一轮上游的用量/耗时拼成一句后缀，贴在「没拿到作品」类失败原因后面。
+//
+// 为什么需要（2026-12-14）：只看「作品不完整」四个字，分不清是上游把流掐了、还是我们抽不出来。
+// 线上实例：glm-5.3 两次都是 300.7s / 26k 输出 tokens 就被掐断，而成功那次是 598s / 71663 tokens ——
+// 把这三个数摆出来，「上游有输出上限」这件事一眼就能看出来。
+func probeUsageHint(probe *IntelligenceCheckProbeResult) string {
+	if probe == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if probe.Usage.Output > 0 {
+		parts = append(parts, fmt.Sprintf("输出 %d tokens", probe.Usage.Output))
+	}
+	if probe.LatencyMs > 0 {
+		parts = append(parts, fmt.Sprintf("%.1fs", float64(probe.LatencyMs)/1000))
+	}
+	if probe.FirstTokenMs != nil {
+		parts = append(parts, fmt.Sprintf("首字 %dms", *probe.FirstTokenMs))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "（" + strings.Join(parts, " · ") + "）"
 }
 
 // IntelligenceCheckStatusSync 描述一次人工评审带来的账号状态联动结果。
@@ -453,6 +513,32 @@ func extractIntelligenceCheckHTML(responseText string) string {
 		return ""
 	}
 	return strings.TrimSpace(text[start:])
+}
+
+// isCompleteIntelligenceArtifact 判断抓到的作品是不是**完整的**文档/图形。
+//
+// 为什么需要（2026-12-11）：上游把输出截断时，我们仍然能抓到半截 `<svg>`，
+// 于是 has_html=true，卡片和预览都渲染成一片空白 —— 用户看到的是「探测成功但没有画面」。
+// 判定只有两条，宁可严一点：
+//
+//	· 完整页面（含 <!doctype 或 <html）→ 必须有 </html>
+//	· 纯图形（以 <svg 开头）          → 必须有 </svg>
+//
+// 两者都不是 → 不算作品。
+func isCompleteIntelligenceArtifact(html string) bool {
+	trimmed := strings.TrimSpace(html)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(lower, "<!doctype") || strings.Contains(lower, "<html"):
+		return strings.Contains(lower, "</html>")
+	case strings.HasPrefix(lower, "<svg"):
+		return strings.Contains(lower, "</svg>")
+	default:
+		return false
+	}
 }
 
 // extractFencedCodeBlock 取出第一个 markdown 代码块的内容；没有代码块时返回空串。

@@ -766,6 +766,11 @@ func (s *OpsService) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLo
 		}
 		return nil, infraerrors.InternalServer("OPS_ERROR_LOAD_FAILED", "Failed to load ops error log").WithCause(err)
 	}
+	if detail != nil {
+		// 诊断必须在返回前算好：规则要用到 error_body / upstream_error_message 原文，
+		// 前端拿不到全部字段，算出来只会更差。
+		detail.Diagnosis = DiagnoseOpsError(detail)
+	}
 	if detail != nil && strings.TrimSpace(detail.UpstreamErrors) != "" {
 		if normalized, normalizeErr := normalizeOpsUpstreamErrorsJSON(detail.UpstreamErrors); normalizeErr == nil {
 			detail.UpstreamErrors = normalized

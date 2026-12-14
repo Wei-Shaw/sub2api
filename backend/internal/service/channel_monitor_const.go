@@ -201,6 +201,25 @@ var (
 	ErrChannelMonitorAPIKeyDecryptFailed = infraerrors.InternalServer(
 		"CHANNEL_MONITOR_KEY_DECRYPT_FAILED", "api key decryption failed; please re-edit the monitor with a fresh key",
 	)
+
+	// ---- 每模型专属探针的校验错误（migration 257）----
+	// 都是 400：属于用户填错了，不是服务端故障。
+	ErrChannelMonitorModelProbeUnknownModel = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_UNKNOWN_MODEL",
+		"model probe refers to a model that is not in this monitor's primary_model or extra_models",
+	)
+	ErrChannelMonitorModelProbeInvalidModel = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_INVALID_MODEL", "model probe model name is too long",
+	)
+	ErrChannelMonitorModelProbeInvalidProvider = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_INVALID_PROVIDER", "model probe provider is not a supported provider",
+	)
+	ErrChannelMonitorModelProbeInvalidEndpoint = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_INVALID_ENDPOINT", "model probe endpoint must be a valid https URL without query/fragment",
+	)
+	ErrChannelMonitorModelProbeEndpointScheme = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_ENDPOINT_SCHEME", "model probe endpoint must use https scheme",
+	)
 )
 
 var (
