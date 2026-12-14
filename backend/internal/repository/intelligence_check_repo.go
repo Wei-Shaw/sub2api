@@ -108,7 +108,7 @@ func (r *intelligenceCheckRunRepository) MarkStaleRunsInterrupted(ctx context.Co
 	`, service.IntelligenceCheckStatusInterrupted,
 		service.IntelligenceCheckVerdictUnknown,
 		service.IntelligenceCheckErrInterrupted,
-		"跑测被中断（服务重启或部署），本次未产出作品，请重新跑测",
+		"跑测长时间未结束，已被系统回收（上游卡住或服务重启都可能），本次未产出作品，请重新跑测",
 		service.IntelligenceCheckStatusQueued,
 		service.IntelligenceCheckStatusRunning,
 		deadline,

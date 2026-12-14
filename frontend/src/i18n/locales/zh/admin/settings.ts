@@ -50,6 +50,23 @@ export default {
         maxRunsPerAccount: '每账号保留记录数（兜底）',
         maxRunsPerAccountHint:
           '2026-11-26 起以「服务器留 10 天」为准：10 天内的跑测记录一条都不会被裁（「智力检测」页只展示最近 7 天，多留 3 天用来回头核对）。这一项只当兜底，且最低按 800 条执行。',
+        // 2026-12-14：题面 / 系统提示词 / 额外请求体，把「原本默认发给上游的内容」开放出来调。
+        payloadTitle: '鹈鹕测试请求体（高级）',
+        payloadHint:
+          '这里可以改「跑测实际发给上游的内容」。三块全部留空 = 完全沿用现在的行为；改完点保存，下一次跑测（定时或手动重跑）就按新内容发。模型名由平台强制写回，不会被这里的 JSON 改掉。',
+        promptLabel: '题面（提示词）',
+        promptPlaceholder:
+          '留空 = 使用内置默认题面：要求模型只输出一个可独立运行的单文件 HTML（内联 SVG + CSS 动画，画一只骑自行车的鹈鹕）。',
+        promptHint:
+          '就是发给模型的「用户消息」。想换题型（比如换成开小汽车）就整段替换这里；换了题型建议同时在账号管理里把旧记录重新跑一遍，新旧记录手动区分。',
+        systemPromptLabel: '系统提示词',
+        systemPromptPlaceholder:
+          '留空 = 沿用各协议默认（Claude 用 Claude Code 的 system，OpenAI 用默认 instructions，Chat Completions 不加 system）。',
+        systemPromptHint:
+          'Claude 走 system 块数组、OpenAI Responses 走 instructions、Chat Completions 会插一条 system 消息 —— 三种协议平台会自动换形，这里只写纯文本。',
+        bodyOverrideLabel: '额外请求体（JSON 对象，深度合并）',
+        bodyOverrideHint:
+          '写在最后一步合并，能盖掉上面的 max_tokens / 思考强度 / 流式；「model」会被平台强制写回，改不动。非法 JSON 保存时会被拒。留空 = 不合并。',
         statusSyncEnabled: '评审结论联动账号状态',
         statusSyncEnabledHint:
           '开启后，评审为「不通过」会把账号状态置为异常，「通过」则恢复正常。默认关闭。',
@@ -1462,3 +1479,4 @@ export default {
       deleteFailed: '删除模板失败'
     }
 }
+

@@ -39,6 +39,105 @@ func TestMonitorStreamContent(t *testing.T) {
 	require.False(t, done)
 }
 
+/*
+2026-12-14：Anthropic 的流式探针。
+线上 Claude 那条监控（provider=anthropic，打 /v1/messages，管理员在请求体里开了 stream:true）
+12 个模型全报「reply-mode: upstream returned 2xx with empty text」—— 因为 monitorStreamKind
+当时只认 OpenAI 系，anthropic 退化成整包读取，一整段 SSE 被当 JSON 去抽 content[]。
+*/
+func TestMonitorStreamKindAnthropic(t *testing.T) {
+	kind, ok := monitorStreamKind(MonitorProviderAnthropic, MonitorAPIModeChatCompletions)
+	require.True(t, ok, "anthropic 必须支持按 SSE 读取")
+	require.Equal(t, monitorStreamAnthropic, kind)
+
+	// OpenAI 系的行为不能被动到
+	kind, ok = monitorStreamKind(MonitorProviderOpenAI, MonitorAPIModeChatCompletions)
+	require.True(t, ok)
+	require.Equal(t, monitorStreamChat, kind)
+	_, ok = monitorStreamKind(MonitorProviderGemini, MonitorAPIModeChatCompletions)
+	require.False(t, ok, "没写解析器的 provider 仍然走整包读取（由 looksLikeMonitorSSE 兜底）")
+}
+
+func TestMonitorStreamContentAnthropic(t *testing.T) {
+	text, done := monitorStreamContent(monitorStreamAnthropic,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`)
+	require.Equal(t, "ok", text)
+	require.False(t, done)
+
+	// thinking_delta 不出正文，也不能把流判成结束
+	text, done = monitorStreamContent(monitorStreamAnthropic,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"..."}}`)
+	require.Empty(t, text)
+	require.False(t, done)
+
+	// message_delta 只是 usage 收尾
+	_, done = monitorStreamContent(monitorStreamAnthropic, `{"type":"message_delta","usage":{"output_tokens":3}}`)
+	require.False(t, done)
+
+	_, done = monitorStreamContent(monitorStreamAnthropic, `{"type":"message_stop"}`)
+	require.True(t, done)
+
+	// 中转混发 OpenAI 风格 chunk 时也要能取到正文
+	text, _ = monitorStreamContent(monitorStreamAnthropic,
+		`{"choices":[{"delta":{"content":"ok2"}}]}`)
+	require.Equal(t, "ok2", text)
+}
+
+func TestReadMonitorSSEAnthropic(t *testing.T) {
+	body := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"usage":{"input_tokens":9}}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"o"}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"k"}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n")
+
+	text, firstTokenMs, _, _ := readMonitorSSE(strings.NewReader(body), monitorStreamAnthropic, time.Now())
+	require.Equal(t, "ok", text, "两段 text_delta 要拼起来")
+	require.NotNil(t, firstTokenMs)
+}
+
+/*
+兜底：请求体写了 stream:true、但这个 provider 没有 SSE 解析器（或者中转自己回了流），
+整包读取之后必须能认出「这是 SSE」并再解一遍，否则上层只会看到「2xx 但正文为空」。
+*/
+func TestLooksLikeMonitorSSE(t *testing.T) {
+	require.True(t, looksLikeMonitorSSE([]byte("data: {\"type\":\"message_stop\"}\n\n")))
+	require.True(t, looksLikeMonitorSSE([]byte("\n\nevent: content_block_delta\ndata: {\"x\":1}\n")))
+	require.False(t, looksLikeMonitorSSE([]byte(`{"content":[{"type":"text","text":"ok"}]}`)))
+	require.False(t, looksLikeMonitorSSE([]byte("   ")))
+	require.False(t, looksLikeMonitorSSE(nil))
+
+	// 非流式 JSON 不能被误判成 SSE（否则会把正常响应拆坏）
+	require.False(t, looksLikeMonitorSSE([]byte(`{"choices":[{"message":{"content":"ok"}}]}`)))
+}
+
+// 兜底分支要按 provider 选对事件形状：否则「拿到了流、但按错的形状解」还是空正文。
+func TestMonitorStreamKindForFallback(t *testing.T) {
+	require.Equal(t, monitorStreamAnthropic,
+		monitorStreamKindForFallback(MonitorProviderAnthropic, MonitorAPIModeChatCompletions))
+	require.Equal(t, monitorStreamGemini,
+		monitorStreamKindForFallback(MonitorProviderGemini, MonitorAPIModeChatCompletions))
+	require.Equal(t, monitorStreamResponses,
+		monitorStreamKindForFallback(MonitorProviderOpenAI, MonitorAPIModeResponses))
+	require.Equal(t, monitorStreamChat,
+		monitorStreamKindForFallback(MonitorProviderDeepseek, MonitorAPIModeChatCompletions))
+}
+
+func TestMonitorStreamContentGemini(t *testing.T) {
+	text, done := monitorStreamContent(monitorStreamGemini,
+		`{"candidates":[{"content":{"parts":[{"text":"o"},{"text":"k"}]}}]}`)
+	require.Equal(t, "ok", text)
+	require.False(t, done)
+}
+
 func TestReadMonitorSSEResponses(t *testing.T) {
 	body := strings.Join([]string{
 		"event: response.output_text.delta",

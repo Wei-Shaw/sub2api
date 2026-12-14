@@ -463,6 +463,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	))
 	updates[SettingKeyIntelligenceCheckStatusSyncEnabled] = strconv.FormatBool(settings.IntelligenceCheckStatusSyncEnabled)
 	updates[SettingKeyIntelligenceCheckStreamEnabled] = strconv.FormatBool(settings.IntelligenceCheckStreamEnabled)
+	// 题面 / 系统提示词 / 额外请求体：空串也要写（空 = 恢复默认，必须能保存"清空"）。
+	updates[SettingKeyIntelligenceCheckPrompt] = settings.IntelligenceCheckPrompt
+	updates[SettingKeyIntelligenceCheckSystemPrompt] = settings.IntelligenceCheckSystemPrompt
+	updates[SettingKeyIntelligenceCheckBodyOverride] = settings.IntelligenceCheckBodyOverride
 
 	// Grok model mapping policy
 	if v := strings.TrimSpace(settings.GrokDefaultTextModel); v != "" {

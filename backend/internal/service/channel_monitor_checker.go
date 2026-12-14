@@ -453,6 +453,22 @@ func callProvider(ctx context.Context, provider, endpoint, apiKey, model, prompt
 		return monitorCallResult{Status: status, Headers: respHeaders, Endpoint: path}, err
 	}
 	result := monitorCallResult{Status: status, Headers: respHeaders, RawBody: string(respBytes), Endpoint: path}
+	// 兜底（2026-12-14）：请求体写了 stream=true、但这个 provider 没有 SSE 解析器（或某个中转
+	// 自己把非流式请求回成流）时，整包读取拿到的是 `data: {...}` 片段，交给 gjson 抽正文必然为空，
+	// 上层就会报「2xx 但正文为空」——线上 Claude 那条监控 12 个模型全红就是这么来的。
+	// 只要响应体长得像 SSE，就按 SSE 再解一遍，让「流式 / 非流式」两种写法都能探通。
+	if status >= 200 && status < 300 && looksLikeMonitorSSE(respBytes) {
+		text, firstTokenMs, _, usage := readMonitorSSE(
+			bytes.NewReader(respBytes),
+			monitorStreamKindForFallback(provider, apiMode),
+			time.Now(),
+		)
+		result.Stream = true
+		result.Text = text
+		result.FirstTokenMs = firstTokenMs
+		result.Usage = usage
+		return result, nil
+	}
 	if provider == MonitorProviderOpenAI && apiMode == MonitorAPIModeResponses {
 		result.Text = extractOpenAIResponsesText(respBytes)
 	} else {
@@ -873,7 +889,31 @@ func postRawJSON(ctx context.Context, fullURL string, payload []byte, headers ma
 const (
 	monitorStreamChat = iota + 1
 	monitorStreamResponses
+	// monitorStreamAnthropic：Claude Code / Claude 官方 Messages API 的 SSE 事件流
+	// （content_block_delta.delta.text 出正文，message_stop 结束）。2026-12-14 新增。
+	monitorStreamAnthropic
+	// monitorStreamGemini：generateContent 的流式回包
+	// （candidates[0].content.parts[].text 出正文）。只在「整包读取拿到的是流」时兜底用。
+	monitorStreamGemini
 )
+
+// monitorStreamKindForFallback 决定「整包读取拿到的 SSE」该按哪种事件形状解。
+//
+// 与 monitorStreamKind 的分工：那个回答「要不要主动用流式发起」，这个回答
+// 「已经拿到一段 SSE 了，按谁的形状读」。所以它对所有 provider 都给一个答案，
+// 不会因为「没有主动流式支持」就放弃解析。
+func monitorStreamKindForFallback(provider, apiMode string) int {
+	switch {
+	case provider == MonitorProviderAnthropic:
+		return monitorStreamAnthropic
+	case provider == MonitorProviderGemini:
+		return monitorStreamGemini
+	case provider == MonitorProviderOpenAI && defaultAPIMode(apiMode) == MonitorAPIModeResponses:
+		return monitorStreamResponses
+	default:
+		return monitorStreamChat
+	}
+}
 
 // monitorRequestBodyStreams 报告最终请求体是否显式声明了 stream=true。
 // 只看请求体、不看协议默认值：探针默认 body 恒为 stream=false，
@@ -889,8 +929,17 @@ func monitorRequestBodyStreams(body []byte) bool {
 }
 
 // monitorStreamKind 返回该 (provider, apiMode) 是否支持按 SSE 读取。
-// 只支持 OpenAI 系：其它 provider 的适配器没有对应的流式解析，维持整包读取。
+//
+// 2026-12-14：**把 anthropic 补进来了**。之前只认 OpenAI 系（openai/grok/kimi/zhipu/deepseek/minimax），
+// 而 anthropic 适配器打的是 /v1/messages（Claude Code 那套），管理员在「请求体」里写了
+// "stream": true 之后：monitorStreamKind 返回 false → 退化成整包读取 → 整段 SSE 被当成 JSON 交给
+// gjson 找 content[] → 找不到 → 上层判定「reply-mode: upstream returned 2xx with empty text」。
+// 线上 Claude 那条监控 12 个模型全红就是这个原因（不是渠道坏了）。
 func monitorStreamKind(provider, apiMode string) (int, bool) {
+	if provider == MonitorProviderAnthropic {
+		// anthropic 适配器无论 apiMode 都打 /v1/messages，事件流是 Anthropic 形状。
+		return monitorStreamAnthropic, true
+	}
 	if !isOpenAICompatibleChatProvider(provider) {
 		return 0, false
 	}
@@ -1035,8 +1084,87 @@ func monitorStreamContent(kind int, data string) (string, bool) {
 			return "", false
 		}
 		return chunk.Choices[0].Delta.Content, false
+	case monitorStreamAnthropic:
+		// Anthropic Messages 事件流：
+		//   event: content_block_delta / data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}
+		//   event: message_stop        / data: {"type":"message_stop"}
+		// 另外容忍直接给 OpenAI 风格 choices[].delta.content 的中转（有的代理会混着发）。
+		var event struct {
+			Type  string `json:"type"`
+			Delta struct {
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Content string `json:"content"`
+			} `json:"delta"`
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			return "", false
+		}
+		switch event.Type {
+		case "content_block_delta":
+			if event.Delta.Text != "" {
+				return event.Delta.Text, false
+			}
+			// thinking_delta / signature_delta 之类不出正文，但也别当结束。
+			return event.Delta.Content, false
+		case "message_stop", "message_delta":
+			// message_delta 是 usage 收尾，正文已经收完；message_stop 是流结束。
+			return "", event.Type == "message_stop"
+		case "error":
+			return "", true
+		}
+		if len(event.Choices) > 0 {
+			return event.Choices[0].Delta.Content, false
+		}
+		return "", false
+	case monitorStreamGemini:
+		// Gemini generateContent 流式：data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}
+		var chunk struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return "", false
+		}
+		var b strings.Builder
+		for _, cand := range chunk.Candidates {
+			for _, part := range cand.Content.Parts {
+				b.WriteString(part.Text)
+			}
+		}
+		return b.String(), false
 	}
 	return "", false
+}
+
+// looksLikeMonitorSSE 判断一段响应体是不是 SSE（而不是一个 JSON 对象）。
+//
+// 为什么需要它（2026-12-14）：探针是否走流式读取，取决于「请求体写了 stream=true」+
+// 「这个 provider 有没有 SSE 解析器」。只要有一边不满足（比如刚补上之前的 anthropic，
+// 或者某个中转代理自己把非流式请求回成流），就会走进「整包读取」分支，然后把一整段
+// `data: {...}` 当 JSON 去抽 content[] —— 抽不到，最终报「2xx 但正文为空」。
+// 有了这个判断，整包读取之后还能再兜一次：是 SSE 就按 SSE 解析。
+func looksLikeMonitorSSE(body []byte) bool {
+	trimmed := bytes.TrimLeft(body, " \t\r\n")
+	if len(trimmed) == 0 {
+		return false
+	}
+	// 正常 SSE 要么直接 "data:"，要么先给一行 "event:"。
+	if bytes.HasPrefix(trimmed, []byte("data:")) {
+		return true
+	}
+	return bytes.HasPrefix(trimmed, []byte("event:")) &&
+		bytes.Contains(trimmed[:min(len(trimmed), 512)], []byte("\ndata:"))
 }
 
 // joinURL 保留 base 的上游路径前缀，并避免重复追加已有的 API 路径前缀。

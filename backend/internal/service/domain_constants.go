@@ -407,6 +407,10 @@ const (
 	SettingKeyIntelligenceCheckMaxRunsPerAccount    = "intelligence_check_max_runs_per_account" // 每账号保留的跑测记录条数
 	SettingKeyIntelligenceCheckStatusSyncEnabled    = "intelligence_check_status_sync_enabled"  // 评审结论是否联动账号状态
 	SettingKeyIntelligenceCheckStreamEnabled        = "intelligence_check_stream_enabled"       // 跑测是否以流式发起（默认流式）
+	// 2026-12-14 主人要求：把「原本由模型默认发给上游的内容」开放给管理员调。
+	SettingKeyIntelligenceCheckPrompt = "intelligence_check_prompt" // 题面（留空 = 内置默认题面）
+	SettingKeyIntelligenceCheckSystemPrompt = "intelligence_check_system_prompt" // 系统提示词（留空 = 沿用各协议默认 system/instructions）
+	SettingKeyIntelligenceCheckBodyOverride = "intelligence_check_body_override" // 额外请求体（JSON 对象，深度合并进最终请求体；模型名强制写回）
 
 	// 默认配置
 	SettingKeyDefaultConcurrency   = "default_concurrency"    // 新用户默认并发量

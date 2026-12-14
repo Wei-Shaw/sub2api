@@ -9221,6 +9221,66 @@
                 </div>
               </div>
             </div>
+
+            <!--
+              鹈鹕测试请求体（2026-12-14 主人：「把原本由模型默认发给上游的内容放到这里，
+              让管理员去调试」）。三块都留空 = 完全沿用原行为，不清空就不改变现有跑测。
+            -->
+            <div class="rounded-xl border border-gray-200 px-5 py-4 dark:border-dark-700">
+              <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.intelligenceCheck.payloadTitle") }}
+              </h3>
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.intelligenceCheck.payloadHint") }}
+              </p>
+
+              <div class="mt-4 space-y-4">
+                <div>
+                  <label class="input-label">
+                    {{ t("admin.settings.intelligenceCheck.promptLabel") }}
+                  </label>
+                  <textarea
+                    v-model="form.intelligence_check_prompt"
+                    rows="6"
+                    class="input font-mono text-xs leading-5"
+                    :placeholder="t('admin.settings.intelligenceCheck.promptPlaceholder')"
+                  />
+                  <p class="mt-1 text-xs text-gray-400">
+                    {{ t("admin.settings.intelligenceCheck.promptHint") }}
+                  </p>
+                </div>
+
+                <div>
+                  <label class="input-label">
+                    {{ t("admin.settings.intelligenceCheck.systemPromptLabel") }}
+                  </label>
+                  <textarea
+                    v-model="form.intelligence_check_system_prompt"
+                    rows="3"
+                    class="input font-mono text-xs leading-5"
+                    :placeholder="t('admin.settings.intelligenceCheck.systemPromptPlaceholder')"
+                  />
+                  <p class="mt-1 text-xs text-gray-400">
+                    {{ t("admin.settings.intelligenceCheck.systemPromptHint") }}
+                  </p>
+                </div>
+
+                <div>
+                  <label class="input-label">
+                    {{ t("admin.settings.intelligenceCheck.bodyOverrideLabel") }}
+                  </label>
+                  <textarea
+                    v-model="form.intelligence_check_body_override"
+                    rows="6"
+                    class="input font-mono text-xs leading-5"
+                    :placeholder="BODY_OVERRIDE_PLACEHOLDER"
+                  />
+                  <p class="mt-1 text-xs text-gray-400">
+                    {{ t("admin.settings.intelligenceCheck.bodyOverrideHint") }}
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
         <!-- /Tab: 智力检测 -->
@@ -10031,8 +10091,23 @@ interface DefaultSubscriptionGroupOption {
   [key: string]: unknown;
 }
 
-type SettingsForm = Omit<
-  SystemSettings,
+/**
+ * 「额外请求体」输入框的示例占位符。
+ *
+ * ⚠️ 为什么不走 i18n（2026-12-14 线上事故，别改回去）：这段是 JSON，带 `{` `}`；
+ * vue-i18n 会把 `{...}` 当成占位符语法解析，编译语言包时直接抛
+ * `SyntaxError: Invalid token in placeholder: '"temperature"'` ——
+ * 整个语言包加载失败 → 懒加载的 SettingsView 分块也加载失败 → 系统设置整页空白。
+ * 纯展示用的示例放在组件里最安全，以后谁再往 i18n 里塞大括号就会踩同一个坑。
+ */
+const BODY_OVERRIDE_PLACEHOLDER = `{
+  "temperature": 0.7,
+  "top_p": 0.9,
+  "thinking": { "type": "disabled" },
+  "stream": true
+}`
+
+type SettingsForm = Omit<  SystemSettings,
   | "wechat_connect_open_enabled"
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
@@ -10047,6 +10122,10 @@ type SettingsForm = Omit<
   intelligence_check_status_sync_enabled: boolean;
   /** 智力检测：跑测是否以流式发起。默认开启流式（详见设置项说明）。 */
   intelligence_check_stream_enabled: boolean;
+  /** 2026-12-14：题面 / 系统提示词 / 额外请求体（空 = 沿用默认）。 */
+  intelligence_check_prompt: string;
+  intelligence_check_system_prompt: string;
+  intelligence_check_body_override: string;
   smtp_password: string;
   turnstile_secret_key: string;
   tencent_captcha_app_secret_key: string;
@@ -10383,6 +10462,9 @@ const form = reactive<SettingsForm>({
   intelligence_check_max_runs_per_account: 20,
   intelligence_check_status_sync_enabled: false,
   intelligence_check_stream_enabled: true,
+  intelligence_check_prompt: '',
+  intelligence_check_system_prompt: '',
+  intelligence_check_body_override: '',
   // Available Channels feature switch
   available_channels_enabled: false,
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
@@ -11466,6 +11548,12 @@ async function loadSettings() {
       settings.intelligence_check_stream_enabled === undefined
         ? true
         : Boolean(settings.intelligence_check_stream_enabled);
+    // 2026-12-14：题面 / 系统提示词 / 额外请求体，缺键即空串（= 沿用后端默认）。
+    form.intelligence_check_prompt = settings.intelligence_check_prompt || "";
+    form.intelligence_check_system_prompt =
+      settings.intelligence_check_system_prompt || "";
+    form.intelligence_check_body_override =
+      settings.intelligence_check_body_override || "";
     form.login_agreement_updated_at =
       settings.login_agreement_updated_at || "2026-03-31";
     form.login_agreement_documents =
@@ -12226,6 +12314,14 @@ async function saveSettings() {
       intelligence_check_stream_enabled: Boolean(
         form.intelligence_check_stream_enabled
       ),
+      // 2026-12-14：题面 / 系统提示词 / 额外请求体（空串即恢复默认）。
+      intelligence_check_prompt: (form.intelligence_check_prompt || "").trim(),
+      intelligence_check_system_prompt: (
+        form.intelligence_check_system_prompt || ""
+      ).trim(),
+      intelligence_check_body_override: (
+        form.intelligence_check_body_override || ""
+      ).trim(),
       // Available Channels feature switch
       available_channels_enabled: form.available_channels_enabled,
       // Subscription feature switch
@@ -13869,3 +13965,4 @@ watch(
     0 1px 0 rgb(255 255 255 / 0.08) inset;
 }
 </style>
+

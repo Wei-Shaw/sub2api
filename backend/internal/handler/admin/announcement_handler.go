@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/announcehook"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -139,6 +140,9 @@ func (h *AnnouncementHandler) Create(c *gin.Context) {
 		return
 	}
 
+	// 新增：公告一发布就通知外部同步桥（QQ 群）。没配环境变量时是空操作。
+	announcehook.FireIfActive(created, time.Now())
+
 	response.Success(c, dto.AnnouncementFromService(created))
 }
 
@@ -199,6 +203,9 @@ func (h *AnnouncementHandler) Update(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+
+	// 新增：草稿改成「已发布」时也推一次。内容没变的话同步桥会自己跳过去重。
+	announcehook.FireIfActive(updated, time.Now())
 
 	response.Success(c, dto.AnnouncementFromService(updated))
 }

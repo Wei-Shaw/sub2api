@@ -328,6 +328,10 @@ type SystemSettings struct {
 	IntelligenceCheckMaxRunsPerAccount           int    `json:"intelligence_check_max_runs_per_account"`
 	IntelligenceCheckStatusSyncEnabled           bool   `json:"intelligence_check_status_sync_enabled"`
 	IntelligenceCheckStreamEnabled               bool   `json:"intelligence_check_stream_enabled"`
+	// 2026-12-14：题面 / 系统提示词 / 额外请求体（空 = 沿用默认）。
+	IntelligenceCheckPrompt       string `json:"intelligence_check_prompt"`
+	IntelligenceCheckSystemPrompt string `json:"intelligence_check_system_prompt"`
+	IntelligenceCheckBodyOverride string `json:"intelligence_check_body_override"`
 
 	// Grok model mapping policy (admin settings; empty account mapping falls back to these).
 	GrokDefaultTextModel           string `json:"grok_default_text_model"`

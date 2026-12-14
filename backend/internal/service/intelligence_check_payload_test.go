@@ -360,3 +360,91 @@ func TestIntelligenceCheckRequest_ZeroValueMeansStreaming(t *testing.T) {
 	payload := createOpenAIResponsesPayloadForIntelligenceCheck(c, "gpt-6-astra", false)
 	require.Equal(t, true, payload["stream"], "未开启 DisableStream 时必须保持官方流式请求体")
 }
+
+// 2026-12-14 主人要求：把「原本默认发给上游的内容」开放给管理员调（题面 / 系统提示词 / 额外请求体）。
+func TestApplyBodyOverride(t *testing.T) {
+	payload := map[string]any{
+		"model":      "gpt-6.2-astra",
+		"max_tokens": 1000,
+		"messages": []map[string]any{
+			{"role": "user", "content": "hi"},
+		},
+		"thinking": map[string]any{"type": "enabled", "budget_tokens": 4096},
+	}
+
+	applyBodyOverride(payload, `{
+		"model": "hacked-model",
+		"temperature": 0.2,
+		"thinking": {"budget_tokens": 8192},
+		"messages": [{"role": "user", "content": "rewritten"}]
+	}`, "gpt-6.2-astra")
+
+	// 模型名永远写回我们自己的：手滑也不能把跑测成本模型换掉
+	require.Equal(t, "gpt-6.2-astra", payload["model"])
+	require.EqualValues(t, 0.2, payload["temperature"])
+	// 对象是逐键合并（budget 被改、type 保留）
+	thinking := payload["thinking"].(map[string]any)
+	require.EqualValues(t, 8192, thinking["budget_tokens"])
+	require.Equal(t, "enabled", thinking["type"])
+	// 数组整体替换（不是逐元素合并）；JSON 反序列化后是 []any
+	messages, ok := payload["messages"].([]any)
+	require.True(t, ok)
+	require.Len(t, messages, 1)
+	require.Equal(t, "rewritten", messages[0].(map[string]any)["content"])
+	// 没提到的字段保持原样
+	require.EqualValues(t, 1000, payload["max_tokens"])
+}
+
+func TestApplyBodyOverrideIgnoresBrokenJSON(t *testing.T) {
+	payload := map[string]any{"model": "m", "stream": true}
+	applyBodyOverride(payload, `{"stream": false, oops`, "m")
+	// 非法 JSON 一律不生效：宁可不改，也不要发出半截非法请求体
+	require.Equal(t, true, payload["stream"])
+
+	// 空串 / 空对象同样不动
+	applyBodyOverride(payload, "", "m")
+	applyBodyOverride(payload, "{}", "m")
+	require.Equal(t, true, payload["stream"])
+}
+
+func TestApplyChatSystemPromptOverride(t *testing.T) {
+	// 没有 system 时插到最前面
+	payload := map[string]any{"messages": []map[string]any{{"role": "user", "content": "hi"}}}
+	applyChatSystemPromptOverride(payload, "You are Claude Code.")
+	messages := payload["messages"].([]map[string]any)
+	require.Len(t, messages, 2)
+	require.Equal(t, "system", messages[0]["role"])
+	require.Equal(t, "You are Claude Code.", messages[0]["content"])
+	require.Equal(t, "hi", messages[1]["content"])
+
+	// 已有 system 时改写它，不插第二条
+	payload2 := map[string]any{"messages": []map[string]any{
+		{"role": "system", "content": "old"},
+		{"role": "user", "content": "hi"},
+	}}
+	applyChatSystemPromptOverride(payload2, "new")
+	messages2 := payload2["messages"].([]map[string]any)
+	require.Len(t, messages2, 2)
+	require.Equal(t, "new", messages2[0]["content"])
+
+	// 空值不动
+	applyChatSystemPromptOverride(payload2, "   ")
+	require.Equal(t, "new", payload2["messages"].([]map[string]any)[0]["content"])
+}
+
+func TestIntelligenceCheckPayload_ClaudeSystemOverrideShape(t *testing.T) {
+	c := newIntelligenceCheckTestContext()
+	withIntelligenceCheckOverride(c, intelligenceCheckOverride{
+		Prompt:       "题面",
+		SystemPrompt: "你是测试助手",
+	})
+
+	payload, err := createClaudeTestPayloadForIntelligenceCheck(c, "claude-opus-5-5")
+	require.NoError(t, err)
+	// Claude 的 system 必须是「块数组」，不能是裸字符串
+	blocks, ok := payload["system"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, blocks, 1)
+	require.Equal(t, "text", blocks[0]["type"])
+	require.Equal(t, "你是测试助手", blocks[0]["text"])
+}

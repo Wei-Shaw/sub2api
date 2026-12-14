@@ -762,6 +762,10 @@ export interface SystemSettings {
   intelligence_check_status_sync_enabled: boolean;
   /** 跑测是否以流式发起。后端键缺失时按 true 兜底。 */
   intelligence_check_stream_enabled: boolean;
+  /** 2026-12-14：题面 / 系统提示词 / 额外请求体（空 = 沿用默认）。 */
+  intelligence_check_prompt: string;
+  intelligence_check_system_prompt: string;
+  intelligence_check_body_override: string;
 
   // Available Channels feature switch
   available_channels_enabled: boolean;
@@ -1088,6 +1092,9 @@ export interface UpdateSettingsRequest {
   intelligence_check_max_runs_per_account?: number;
   intelligence_check_status_sync_enabled?: boolean;
   intelligence_check_stream_enabled?: boolean;
+  intelligence_check_prompt?: string;
+  intelligence_check_system_prompt?: string;
+  intelligence_check_body_override?: string;
 
   // Available Channels feature switch
   available_channels_enabled?: boolean;
@@ -1658,3 +1665,4 @@ export const settingsAPI = {
 };
 
 export default settingsAPI;
+

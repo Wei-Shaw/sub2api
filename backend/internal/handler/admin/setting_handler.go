@@ -395,6 +395,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		IntelligenceCheckMaxRunsPerAccount:           settings.IntelligenceCheckMaxRunsPerAccount,
 		IntelligenceCheckStatusSyncEnabled:           settings.IntelligenceCheckStatusSyncEnabled,
 		IntelligenceCheckStreamEnabled:               settings.IntelligenceCheckStreamEnabled,
+		IntelligenceCheckPrompt:                      settings.IntelligenceCheckPrompt,
+		IntelligenceCheckSystemPrompt:                settings.IntelligenceCheckSystemPrompt,
+		IntelligenceCheckBodyOverride:                settings.IntelligenceCheckBodyOverride,
 
 		GrokDefaultTextModel:           settings.GrokDefaultTextModel,
 		GrokCrossClientModelMapEnabled: settings.GrokCrossClientModelMapEnabled,

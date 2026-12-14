@@ -172,20 +172,34 @@ func (s *IntelligenceCheckRunnerService) runScheduled() {
 
 // recoverStaleRuns 回收被中断的僵尸跑测记录。
 //
-// 阈值取「跑测超时 × 3」：正常跑测最长就是超时时间，留三倍余量既不会把一条
-// 真在跑的记录误判成僵尸，又能让卡死的记录在十几分钟内自愈，无需人工清库。
+// 阈值口径（2026-12-14 修）：**必须覆盖一次跑测的最坏耗时**，即
+//
+//	超时 × (重试次数 + 1) + 重试间隔 × 重试次数 + 5 分钟余量
+//
+// 原来的「超时 × 3」在线上正好撞车：超时 1200s × 重试 3 次 = 最坏 62 分钟，
+// 而回收线是 1200s × 3 = 60 分钟 —— 最后一次重试几乎必被打断（12-14 那三条
+// 「跑测被中断（服务重启或部署）」就是这么来的，而当天容器 RestartCount=0）。
 func (s *IntelligenceCheckRunnerService) recoverStaleRuns(ctx context.Context, settings IntelligenceCheckGlobalSettings) {
 	if s == nil || s.checkSvc == nil {
 		return
 	}
-	deadline := time.Now().Add(-settings.Timeout() * 3)
+	retries := settings.RunRetryCount
+	if retries < 0 {
+		retries = 0
+	}
+	worstCase := settings.Timeout()*time.Duration(retries+1) +
+		settings.RunRetryInterval()*time.Duration(retries) +
+		5*time.Minute
+	deadline := time.Now().Add(-worstCase)
 	recovered, err := s.checkSvc.MarkStaleRunsInterrupted(ctx, deadline)
 	if err != nil {
 		logger.LegacyPrintf("service.intelligence_check_runner", "[IntelligenceCheckRunner] recover stale runs failed: %v", err)
 		return
 	}
 	if recovered > 0 {
-		logger.LegacyPrintf("service.intelligence_check_runner", "[IntelligenceCheckRunner] recovered %d stale run(s) as interrupted", recovered)
+		logger.LegacyPrintf("service.intelligence_check_runner",
+			"[IntelligenceCheckRunner] recovered %d stale run(s) as interrupted (deadline=%s)",
+			recovered, worstCase)
 	}
 }
 
