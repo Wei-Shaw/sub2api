@@ -101,6 +101,7 @@ type Config struct {
 	UsageCleanup            UsageCleanupConfig            `mapstructure:"usage_cleanup"`
 	Concurrency             ConcurrencyConfig             `mapstructure:"concurrency"`
 	TokenRefresh            TokenRefreshConfig            `mapstructure:"token_refresh"`
+	ModelMappingAutoExtend  ModelMappingAutoExtendConfig  `mapstructure:"model_mapping_auto_extend"`
 	SimpleMode              SimpleModeConfig              `mapstructure:"simple_mode" yaml:"simple_mode"`
 	RunMode                 string                        `mapstructure:"run_mode" yaml:"run_mode"`
 	Timezone                string                        `mapstructure:"timezone"` // e.g. "Asia/Shanghai", "UTC"
@@ -720,6 +721,31 @@ func normalizeWeChatConnectConfig(cfg *WeChatConnectConfig) {
 	if cfg.FrontendRedirectURL == "" {
 		cfg.FrontendRedirectURL = defaultWeChatConnectFrontendRedirect
 	}
+}
+
+// ModelMappingAutoExtendConfig controls the background job that extends the
+// model_mapping of opted-in whitelist-mode accounts with new upstream models.
+// Each new model is probed on the account first and only added when the probe
+// succeeds. Accounts opt in through extra.model_mapping_auto_extend=true, so
+// enabling the job alone changes nothing.
+type ModelMappingAutoExtendConfig struct {
+	// Enabled turns the job on. Accounts must still opt in individually.
+	Enabled bool `mapstructure:"enabled"`
+	// IntervalMinutes is both the tick interval and the minimum time between two
+	// checks of the same account, so restarts do not re-probe.
+	IntervalMinutes int `mapstructure:"interval_minutes"`
+	// MaxProbesPerRun caps upstream probes in one run across all accounts.
+	MaxProbesPerRun int `mapstructure:"max_probes_per_run"`
+	// ProbeTimeoutSeconds bounds a single probe.
+	ProbeTimeoutSeconds int `mapstructure:"probe_timeout_seconds"`
+	// RejectedBackoffHours is the retry delay after the upstream rejects the
+	// model for this account (HTTP 400/404: plan-gated or not rolled out yet).
+	RejectedBackoffHours int `mapstructure:"rejected_backoff_hours"`
+	// FailedBackoffHours is the retry delay after any other failure
+	// (429 quota, 5xx, timeout).
+	FailedBackoffHours int `mapstructure:"failed_backoff_hours"`
+	// ExcludeModels lists model names never added. A trailing * matches a prefix.
+	ExcludeModels []string `mapstructure:"exclude_models"`
 }
 
 // TokenRefreshConfig OAuth token自动刷新配置
@@ -2745,6 +2771,15 @@ func setDefaults() {
 	viper.SetDefault("concurrency.ping_interval", 10)
 
 	// TokenRefresh
+	// ModelMappingAutoExtend
+	viper.SetDefault("model_mapping_auto_extend.enabled", true)
+	viper.SetDefault("model_mapping_auto_extend.interval_minutes", 1440)
+	viper.SetDefault("model_mapping_auto_extend.max_probes_per_run", 50)
+	viper.SetDefault("model_mapping_auto_extend.probe_timeout_seconds", 120)
+	viper.SetDefault("model_mapping_auto_extend.rejected_backoff_hours", 336)
+	viper.SetDefault("model_mapping_auto_extend.failed_backoff_hours", 12)
+	viper.SetDefault("model_mapping_auto_extend.exclude_models", []string{})
+
 	viper.SetDefault("token_refresh.enabled", true)
 	viper.SetDefault("token_refresh.check_interval_minutes", 5)        // 每5分钟检查一次
 	viper.SetDefault("token_refresh.refresh_before_expiry_hours", 0.5) // 提前30分钟刷新（适配Google 1小时token）

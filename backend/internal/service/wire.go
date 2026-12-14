@@ -676,6 +676,30 @@ func ProvideScheduledTestRunnerService(
 	return svc
 }
 
+// ProvideModelMappingAutoExtendService creates and starts the background job
+// that extends opted-in whitelist-mode accounts with probe-verified models.
+func ProvideModelMappingAutoExtendService(
+	accountRepo AccountRepository,
+	accountTestSvc *AccountTestService,
+	lockCache LeaderLockCache,
+	db *sql.DB,
+	cfg *config.Config,
+) *ModelMappingAutoExtendService {
+	var autoExtendCfg config.ModelMappingAutoExtendConfig
+	if cfg != nil {
+		autoExtendCfg = cfg.ModelMappingAutoExtend
+	}
+	writer, _ := accountRepo.(ModelMappingEntryAdder)
+	var prober modelMappingAutoExtendProber
+	if accountTestSvc != nil {
+		prober = accountTestSvc
+	}
+	svc := NewModelMappingAutoExtendService(accountRepo, writer, prober, autoExtendCfg)
+	svc.SetLeaderLock(lockCache, db)
+	svc.Start()
+	return svc
+}
+
 // ProvideOpsScheduledReportService creates and starts OpsScheduledReportService.
 func ProvideOpsScheduledReportService(
 	opsService *OpsService,
@@ -979,6 +1003,7 @@ var ProviderSet = wire.NewSet(
 	ProvideIdempotencyCleanupService,
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
+	ProvideModelMappingAutoExtendService,
 	NewGroupCapacityService,
 	NewChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),

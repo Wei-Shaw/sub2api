@@ -657,6 +657,10 @@ export default {
       apiKeyRequired: 'API Key *',
       apiKeyPlaceholder: 'sk-ant-api03-...',
       apiKeyHint: 'Your Claude Console API Key',
+      modelMappingAutoExtend: 'Auto-add new upstream models',
+      modelMappingAutoExtendDesc:
+        'Daily, probe models that are new upstream on this account and add an identity mapping only when the probe succeeds. Applies only when model restriction is a non-empty list (not passthrough). Failed models are retried later.',
+      modelMappingAutoExtendLastRun: 'Last checked {time}; added: {models}',
       upstreamRequestIdHeader: 'Upstream ID',
       upstreamRequestIdHeaderPlaceholder: 'Leave empty to record nothing',
       upstreamRequestIdHeaderHelp: {

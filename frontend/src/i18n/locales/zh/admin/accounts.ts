@@ -787,6 +787,10 @@ export default {
       apiKeyRequired: 'API Key *',
       apiKeyPlaceholder: 'sk-ant-api03-...',
       apiKeyHint: '您的 Claude Console API Key',
+      modelMappingAutoExtend: '自动补充上游新模型',
+      modelMappingAutoExtendDesc:
+        '每天在本账号上实测上游新出的模型，测试成功才追加同名映射。仅在模型限制为非空列表（非透传）时生效；测试失败的模型稍后重试。',
+      modelMappingAutoExtendLastRun: '上次检查 {time}；新增：{models}',
       upstreamRequestIdHeader: '上游ID',
       upstreamRequestIdHeaderPlaceholder: '留空不记录',
       upstreamRequestIdHeaderHelp: {
