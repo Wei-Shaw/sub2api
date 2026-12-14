@@ -473,9 +473,12 @@ func callProvider(ctx context.Context, provider, endpoint, apiKey, model, prompt
 			monitorStreamKindForFallback(provider, apiMode),
 			time.Now(),
 		)
-		result.Stream = true
+		// 这里**不改 Stream、也不记首字**：本次请求发出去的是 stream=false，
+		// 我们只是把「上游自作主张回成 SSE」的正文捞出来。
+		// 若把 Stream 标成 true，使用记录里这条探针会被记成流式；
+		// 首字耗时也失真（它是整包读完的时刻，不是首字节）。
+		_ = firstTokenMs
 		result.Text = text
-		result.FirstTokenMs = firstTokenMs
 		result.Usage = usage
 		return result, nil
 	}
