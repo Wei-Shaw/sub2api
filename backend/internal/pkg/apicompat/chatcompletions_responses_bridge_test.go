@@ -228,3 +228,46 @@ func chatMessageRoles(messages []ChatMessage) []string {
 	}
 	return roles
 }
+
+func TestChatToResponsesPreservesRefusal(t *testing.T) {
+	const refusal = "The request was declined."
+
+	result := ChatCompletionsResponseToResponses(&ChatCompletionsResponse{
+		Choices: []ChatChoice{{
+			Message:      ChatMessage{Role: "assistant", Refusal: refusal},
+			FinishReason: "content_filter",
+		}},
+	}, "example-model", nil, nil, false, nil)
+	require.Equal(t, "incomplete", result.Status)
+	require.Equal(t, "content_filter", result.IncompleteDetails.Reason)
+	require.Len(t, result.Output, 1)
+	require.Equal(t, []ResponsesContentPart{{Type: "refusal", Refusal: refusal}}, result.Output[0].Content)
+}
+
+func TestChatToResponsesStreamsRefusal(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("example-model")
+	first, rest, stop := "The request ", "was declined.", "content_filter"
+	events := ChatCompletionsChunkToResponsesEvents(&ChatCompletionsChunk{
+		Choices: []ChatChunkChoice{{Delta: ChatDelta{Refusal: &first}}},
+	}, state)
+	events = append(events, ChatCompletionsChunkToResponsesEvents(&ChatCompletionsChunk{
+		Choices: []ChatChunkChoice{{Delta: ChatDelta{Refusal: &rest}, FinishReason: &stop}},
+	}, state)...)
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+
+	var deltas []string
+	for _, event := range events {
+		if event.Type == "response.refusal.delta" {
+			deltas = append(deltas, event.Delta)
+			wire, err := json.Marshal(event)
+			require.NoError(t, err)
+			require.Contains(t, string(wire), `"content_index":0`)
+			require.Contains(t, string(wire), `"output_index":0`)
+		}
+	}
+	require.Equal(t, []string{first, rest}, deltas)
+	terminal := events[len(events)-1]
+	require.Equal(t, "response.incomplete", terminal.Type)
+	require.Equal(t, "content_filter", terminal.Response.IncompleteDetails.Reason)
+	require.Equal(t, []ResponsesContentPart{{Type: "refusal", Refusal: first + rest}}, terminal.Response.Output[0].Content)
+}
