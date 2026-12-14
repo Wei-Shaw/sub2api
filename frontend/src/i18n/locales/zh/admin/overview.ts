@@ -3,6 +3,7 @@ export default {
     dashboard: {
       topUsersTrend: "用量排名前 {count} 的用户趋势",
       activeCount: "活跃：{count}",
+      errorCount: "异常：{count}",
       activeUserCount: "{count} 位活跃用户",
       durationMilliseconds: "{count} 毫秒",
       durationSeconds: "{count} 秒",
@@ -658,7 +659,7 @@ export default {
         concurrencyPlaceholder: '0 表示不限制',
         concurrencyHint: '该用户的最大并发请求数，0 = 不限制',
         rpmLimitPlaceholder: '0 表示不限制',
-        rpmLimitHint: '该用户每分钟最大请求数，0 = 不限制；仅在所用分组未设置 rpm_limit 时作为兜底生效'
+        rpmLimitHint: '用户的每分钟请求总量限制与分组限制同时生效。设为 0 仅关闭用户总量限制。'
       },
       adjustBalance: '调整余额',
       adjustConcurrency: '调整并发数',
@@ -916,7 +917,7 @@ export default {
         rateMultiplierHint: '1.0 = 标准费率，0.5 = 半价，2.0 = 双倍',
         rpmLimit: '每分钟请求数 (RPM)',
         rpmLimitPlaceholder: '0 表示不限制',
-        rpmLimitHint: '每用户在本分组每分钟最大请求数，0 = 不限制；一旦设置即接管该用户的限流（覆盖用户级 rpm_limit）',
+        rpmLimitHint: '每个用户在此分组的每分钟请求上限。0 表示关闭分组限制。用户在该分组的专属限额优先，用户全局限额仍然生效。',
         maxReasoningEffort: '推理强度上限',
         maxReasoningEffortUnlimited: '不限制（跟随请求）',
         maxReasoningEffortHint: '仅限制客户端主动请求的 Anthropic/OpenAI 推理强度；Composite 分组按实际目标平台生效。不会为缺省请求主动开启推理。上限优先级高于推理强度映射。',
@@ -1005,7 +1006,7 @@ export default {
       exclusiveFilter: '专属',
       nonExclusive: '公开',
       public: '公开',
-      rateAndAccounts: '{rate}x 费率 · {count} 个账号',
+      rateAndAccounts: '{rate} 费率 · {count} 个账号',
       accountsCount: '{count} 个账号',
       rateLabel: '倍率',
       accountFilters: {

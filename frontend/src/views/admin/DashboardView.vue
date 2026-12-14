@@ -8,7 +8,7 @@
 
       <template v-else-if="stats">
         <!-- Row 1: Core Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="grid grid-cols-1 gap-4 [overflow-wrap:anywhere] sm:grid-cols-2 xl:grid-cols-4">
           <!-- Total API Keys -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -42,13 +42,11 @@
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
                   {{ stats.total_accounts }}
                 </p>
-                <p class="text-xs">
-                  <span class="text-green-600 dark:text-green-400"
-                    >{{ t('admin.dashboard.activeCount', { count: formatNumber(stats.normal_accounts) }) }}</span
-                  >
-                  <span v-if="stats.error_accounts > 0" class="ml-1 text-red-500"
-                    >{{ stats.error_accounts }} {{ t('common.error') }}</span
-                  >
+                <p class="text-xs text-green-600 dark:text-green-400">
+                  {{ t('admin.dashboard.activeCount', { count: formatNumber(stats.normal_accounts) }) }}
+                </p>
+                <p v-if="stats.error_accounts > 0" class="text-xs text-red-500">
+                  {{ t('admin.dashboard.errorCount', { count: formatNumber(stats.error_accounts) }) }}
                 </p>
               </div>
             </div>
@@ -96,7 +94,7 @@
         </div>
 
         <!-- Row 2: Token Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="grid grid-cols-1 gap-4 [overflow-wrap:anywhere] sm:grid-cols-2 xl:grid-cols-4">
           <!-- Today Tokens -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -179,13 +177,13 @@
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
                   {{ t('admin.dashboard.performance') }}
                 </p>
-                <div class="flex items-baseline gap-2">
+                <div class="flex flex-wrap items-baseline gap-x-2">
                   <p class="text-xl font-bold text-gray-900 dark:text-white">
                     {{ formatTokens(stats.rpm) }}
                   </p>
                   <span class="text-xs text-gray-500 dark:text-gray-400">RPM</span>
                 </div>
-                <div class="flex items-baseline gap-2">
+                <div class="flex flex-wrap items-baseline gap-x-2">
                   <p class="text-sm font-semibold text-violet-600 dark:text-violet-400">
                     {{ formatTokens(stats.tpm) }}
                   </p>

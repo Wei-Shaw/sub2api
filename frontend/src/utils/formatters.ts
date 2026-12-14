@@ -1,6 +1,16 @@
 import { getLocale } from '@/i18n'
 import { formatCompactNumber, formatNumberLocaleString } from './format'
 
+export function formatRateValue(rate: number): string {
+  return getLocale() === 'ru' ? String(rate).replace('.', ',') : String(rate)
+}
+
+/** Keep the full rate on group badges, including fractional discounts. */
+export function formatGroupRate(rate: number | null | undefined): string {
+  if (rate == null) return ''
+  return formatRateValue(rate) + (getLocale() === 'ru' ? '×' : 'x')
+}
+
 /**
  * 格式化缓存 token 数量（1K/1M 缩写）
  */

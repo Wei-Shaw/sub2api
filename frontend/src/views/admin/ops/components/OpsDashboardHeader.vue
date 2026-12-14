@@ -10,7 +10,7 @@ import { adminAPI } from '@/api'
 import { opsAPI, type OpsDashboardOverview, type OpsMetricThresholds, type OpsRealtimeTrafficSummary } from '@/api/admin/ops'
 import type { OpsRequestDetailsPreset } from './OpsRequestDetailsModal.vue'
 import { useAdminSettingsStore } from '@/stores'
-import { formatDateTime, formatDateTimeLocalInput, formatNumber, formatPercent } from '@/utils/format'
+import { formatCostFixed, formatDateTime, formatDateTimeLocalInput, formatNumber, formatPercent, formatTime } from '@/utils/format'
 import { formatMemorySizeMB } from '../utils/opsFormatters'
 
 type RealtimeWindow = '1min' | '5min' | '30min' | '1h'
@@ -646,10 +646,11 @@ const diagnosisReport = computed<DiagnosisItem[]>(() => {
 // --- System health (secondary) ---
 
 function formatTimeShort(ts?: string | null): string {
-  if (!ts) return '-'
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return '-'
-  return d.toLocaleTimeString()
+  return formatTime(ts) || '-'
+}
+
+function formatOutputTps(value?: number | null): string {
+  return value == null ? '—' : formatCostFixed(value, 1)
 }
 
 const cpuPercentValue = computed<number | null>(() => {
@@ -1444,14 +1445,14 @@ function handleToolbarRefresh() {
             <HelpTooltip v-if="!props.fullscreen" :content="t('admin.ops.tooltips.outputTps')" />
           </div>
           <div class="mt-2 flex flex-wrap items-baseline gap-2">
-            <div class="text-3xl font-black text-gray-900 dark:text-white" data-testid="output-tps-p50">{{ overview.output_tps?.p50?.toFixed(1) ?? '—' }}</div>
-            <span class="text-xs font-bold text-gray-400">tok/s (P50)</span>
+            <div class="text-3xl font-black text-gray-900 dark:text-white" data-testid="output-tps-p50">{{ formatOutputTps(overview.output_tps?.p50) }}</div>
+            <span class="text-xs font-bold text-gray-400">{{ t('admin.ops.outputTpsUnit') }} (P50)</span>
           </div>
-          <div class="mt-3 grid grid-cols-1 gap-x-3 gap-y-1 text-xs 2xl:grid-cols-2">
-            <div v-for="metric in ['p5', 'p10', 'avg'] as const" :key="metric" class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-gray-500">{{ metric === 'avg' ? 'Avg' : metric.toUpperCase() }}:</span>
-              <span class="font-bold text-gray-900 dark:text-white" :data-testid="`output-tps-${metric}`">{{ overview.output_tps?.[metric]?.toFixed(1) ?? '—' }}</span>
-              <span class="text-gray-400">tok/s</span>
+          <div class="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+            <div v-for="metric in ['p5', 'p10', 'avg'] as const" :key="metric" class="flex flex-wrap items-baseline gap-1">
+              <span class="text-gray-500">{{ metric === 'avg' ? t('admin.ops.outputTpsAverage') : metric.toUpperCase() }}:</span>
+              <span class="font-bold text-gray-900 dark:text-white" :data-testid="`output-tps-${metric}`">{{ formatOutputTps(overview.output_tps?.[metric]) }}</span>
+              <span class="text-gray-400">{{ t('admin.ops.outputTpsUnit') }}</span>
             </div>
           </div>
           <div class="mt-2 text-xs text-gray-500" data-testid="output-tps-samples">

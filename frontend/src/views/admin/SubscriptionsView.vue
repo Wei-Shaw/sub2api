@@ -65,7 +65,7 @@
             </div>
 
             <!-- Filters -->
-            <div class="w-full sm:w-40">
+            <div class="w-full sm:w-52">
               <Select
                 v-model="filters.status"
                 :options="statusOptions"
@@ -73,7 +73,7 @@
                 @change="applyFilters"
               />
             </div>
-            <div class="w-full sm:w-48">
+            <div class="w-full sm:w-52">
               <Select
                 v-model="filters.group_id"
                 :options="groupOptions"
@@ -81,7 +81,7 @@
                 @change="applyFilters"
               />
             </div>
-            <div class="w-full sm:w-40">
+            <div class="w-full sm:w-52">
               <Select
                 v-model="filters.platform"
                 :options="platformFilterOptions"

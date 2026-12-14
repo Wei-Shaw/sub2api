@@ -81,10 +81,10 @@ describe("SubscriptionPlanCard", () => {
   it("uses the configured currency symbol while preserving USD for legacy plans", () => {
     const cnyPlan = mountPlanCard("openai", { currency: "CNY", original_price: 20 }).text();
 
-    expect(cnyPlan).toContain("¥10CNY");
-    expect(cnyPlan).toContain("¥20CNY");
-    expect(mountPlanCard("openai", { currency: "USD" }).text()).toContain("$10USD");
-    expect(mountPlanCard("openai", { currency: "" }).text()).toContain("$10");
+    expect(cnyPlan).toContain("¥10.00CNY");
+    expect(cnyPlan).toContain("¥20.00CNY");
+    expect(mountPlanCard("openai", { currency: "USD" }).text()).toContain("$10.00USD");
+    expect(mountPlanCard("openai", { currency: "" }).text()).toContain("$10.00");
   });
 
   it.each([
@@ -116,7 +116,7 @@ describe("SubscriptionPlanCard", () => {
     });
     const title = wrapper.get("h3");
     const badge = wrapper.findAll("span").find((node) => node.text() === "OpenAI");
-    const price = wrapper.findAll("span").find((node) => node.text() === "123.45");
+    const price = wrapper.findAll("span").find((node) => node.text() === "$123.45");
 
     expect(title.element.parentElement?.classList).toContain("min-w-0");
     expect(title.element.parentElement?.classList).toContain("flex-1");

@@ -1,5 +1,6 @@
 export default {
   common: {
+    topN: '前 {count} 名',
     closeDialog: "关闭对话框",
     closeNotification: "关闭通知",
     loadingPage: "正在加载页面",
@@ -140,6 +141,7 @@ export default {
   },
 
   legal: {
+    documentTitle: '法律文件',
     loadFailed: '文档加载失败',
     retryLater: '请稍后刷新页面重试。',
     notFound: '文档不存在',
@@ -281,7 +283,7 @@ export default {
     sendCode: '发送验证码',
     clickToResend: '点击重新发送验证码',
     resendCode: '重新发送验证码',
-    sendCodeDesc: '我们将发送验证码到',
+    sendCodeDesc: '我们将向 {email} 发送验证码。',
     codeSentSuccess: '验证码已发送！请查收您的邮箱。',
     verifying: '验证中...',
     verifyAndCreate: '验证并创建账户',
@@ -325,6 +327,7 @@ export default {
       completeRegistrationFailed: '注册失败，请检查邀请码后重试。'
     },
     dingtalk: {
+      emailTitle: '钉钉登录邮箱',
       signIn: '钉钉登录',
       callbackTitle: '正在完成钉钉登录',
       callbackProcessing: '正在验证钉钉登录信息，请稍候...',

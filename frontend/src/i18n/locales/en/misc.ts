@@ -288,6 +288,8 @@ export default {
 
   // Payment System
   payment: {
+    popupTitle: 'Payment',
+    wechatQrAlt: 'WeChat Pay QR code',
     title: 'Recharge / Subscription',
     amountLabel: 'Amount',
     paymentAmount: 'Payment Amount',
@@ -600,7 +602,8 @@ export default {
       rateMultiplier: 'Rate Multiplier',
       dashboardTitle: 'Payment Dashboard',
       dashboardDesc: 'Recharge order analytics and insights',
-      daySuffix: 'd',
+      periodDays: '{days}d',
+      ordersWithCount: 'Orders: {count}',
       paymentConfigTitle: 'Payment Config',
       paymentConfigDesc: 'Configure payment providers and settings',
       plansPageTitle: 'Subscription Plans',

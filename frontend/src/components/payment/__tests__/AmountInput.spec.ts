@@ -5,6 +5,7 @@ import AmountInput from '../AmountInput.vue'
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal()),
   useI18n: () => ({
+    locale: { value: 'en' },
     t: (key: string, params?: Record<string, unknown>) =>
       params && 'amount' in params ? `${key} ${String(params.amount)}` : key,
   }),

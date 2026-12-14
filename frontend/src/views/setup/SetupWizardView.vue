@@ -210,13 +210,17 @@
 
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label class="input-label">{{ t('setup.redis.username') }}</label>
+              <label for="redis-username" class="input-label">{{ t('setup.redis.username') }}</label>
               <input
+                id="redis-username"
                 v-model="formData.redis.username"
                 type="text"
                 class="input"
-                :placeholder="t('setup.redis.usernamePlaceholder')"
+                aria-describedby="redis-username-hint"
               />
+              <p id="redis-username-hint" class="mt-1 text-xs text-gray-500 dark:text-dark-400">
+                {{ t('setup.redis.usernamePlaceholder') }}
+              </p>
             </div>
             <div>
               <label class="input-label">{{ t('setup.redis.password') }}</label>

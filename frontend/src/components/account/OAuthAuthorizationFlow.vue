@@ -741,7 +741,8 @@
                     <button
                       type="button"
                       class="btn btn-secondary p-2"
-                      title="Copy URL"
+                      :aria-label="t('admin.accounts.copyLink')"
+                      :title="t('admin.accounts.copyLink')"
                       @click="handleCopyUrl"
                     >
                       <svg

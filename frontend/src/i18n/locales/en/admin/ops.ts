@@ -6,6 +6,8 @@ export default {
       systemHealth: 'System Health',
       outputTps: 'Per-request output TPS',
       outputTpsSamples: 'Valid samples: {count}',
+      outputTpsUnit: 'tok/s',
+      outputTpsAverage: 'Avg',
       overview: 'Overview',
       noSystemMetrics: 'No system metrics collected yet.',
       collectedAt: 'Collected at:',

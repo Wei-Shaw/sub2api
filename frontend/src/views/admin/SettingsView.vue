@@ -8136,7 +8136,7 @@
                         class="w-24"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
-                      <span
+                      <label for="cancel-period"
                         :class="[
                           'text-sm whitespace-nowrap',
                           form.payment_cancel_rate_limit_enabled
@@ -8144,10 +8144,11 @@
                             : 'text-gray-400 dark:text-gray-600',
                         ]"
                         >{{
-                          t("admin.settings.payment.cancelRateLimitEvery")
-                        }}</span
+                          t("admin.settings.payment.cancelRateLimitWindow")
+                        }}</label
                       >
                       <input
+                        id="cancel-period"
                         v-model.number="form.payment_cancel_rate_limit_window"
                         type="number"
                         min="1"
@@ -8158,10 +8159,10 @@
                       <Select
                         v-model="form.payment_cancel_rate_limit_unit"
                         :options="cancelRateLimitUnitOptions"
-                        class="w-28"
+                        class="w-32"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
-                      <span
+                      <label for="cancel-maximum"
                         :class="[
                           'text-sm whitespace-nowrap',
                           form.payment_cancel_rate_limit_enabled
@@ -8169,10 +8170,11 @@
                             : 'text-gray-400 dark:text-gray-600',
                         ]"
                         >{{
-                          t("admin.settings.payment.cancelRateLimitAllowMax")
-                        }}</span
+                          t("admin.settings.payment.cancelRateLimitMax")
+                        }}</label
                       >
                       <input
+                        id="cancel-maximum"
                         v-model.number="form.payment_cancel_rate_limit_max"
                         type="number"
                         min="1"
@@ -8180,17 +8182,6 @@
                         class="input w-14 text-center"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
-                      <span
-                        :class="[
-                          'text-sm whitespace-nowrap',
-                          form.payment_cancel_rate_limit_enabled
-                            ? 'text-gray-700 dark:text-gray-300'
-                            : 'text-gray-400 dark:text-gray-600',
-                        ]"
-                        >{{
-                          t("admin.settings.payment.cancelRateLimitTimes")
-                        }}</span
-                      >
                     </div>
                   </div>
                   <div>

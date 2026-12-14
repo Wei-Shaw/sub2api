@@ -73,6 +73,9 @@ describe('Russian count forms', () => {
     localStorage.setItem(localeKey, 'ru')
     const { i18n, initI18n } = await import('../index')
     await initI18n()
+    const { formatGroupRate } = await import('@/utils/formatters')
+    expect(formatGroupRate(0.035)).toBe('0,035×')
+    expect(formatGroupRate(0)).toBe('0×')
     const forms = [
       [0, 'аккаунтов'], [1, 'аккаунт'], [2, 'аккаунта'], [5, 'аккаунтов'],
       [11, 'аккаунтов'], [14, 'аккаунтов'], [21, 'аккаунт'], [22, 'аккаунта'], [25, 'аккаунтов']
@@ -80,8 +83,8 @@ describe('Russian count forms', () => {
     for (const [count, unit] of forms) {
       expect(i18n.global.t('admin.groups.accountsUnit', count)).toBe(unit)
       expect(i18n.global.t('admin.groups.accountsCount', { count })).toBe(`${count} ${unit}`)
-      expect(i18n.global.t('admin.groups.rateAndAccounts', { rate: 1.5, count }))
-        .toBe(`множитель 1.5x · ${count} ${unit}`)
+      expect(i18n.global.t('admin.groups.rateAndAccounts', { rate: formatGroupRate(1.5), count }))
+        .toBe(`Коэффициент 1,5× · ${count} ${unit}`)
     }
   })
   it.each([
@@ -94,6 +97,9 @@ describe('Russian count forms', () => {
     const { i18n, initI18n } = await import('../index')
     await initI18n()
     expect(i18n.global.t('admin.accounts.modelCount', { count: count.toLocaleString('ru-RU') }, count)).toBe(expected)
+    if (Number.isInteger(count) && count > 0) {
+      expect(i18n.global.t('monitorCommon.extraModelsCount', { n: count })).toBe(`+ ${expected}`)
+    }
   })
 
   it('uses the right form for image counts in the request history', async () => {

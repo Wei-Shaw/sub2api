@@ -5,6 +5,7 @@ export default {
     welcomeMessage: '欢迎回来！这是您账户的概览。',
     balance: '余额',
     apiKeys: 'API 密钥',
+    activeCount: "活跃：{count}",
     todayRequests: '今日请求',
     todayCost: '今日消费',
     todayTokens: '今日 Token',
@@ -157,6 +158,8 @@ export default {
     lastUsedIP: '最近使用 IP',
     useKey: '使用密钥',
     useKeyModal: {
+      clientLabel: '选择客户端',
+      shellLabel: '操作系统和命令行环境',
       title: '使用 API 密钥',
       description: '将以下环境变量添加到您的终端配置文件或直接在终端中运行。',
       copy: '复制',
@@ -874,6 +877,7 @@ export default {
     passwordChangeFailed: '密码修改失败',
     // TOTP 2FA
     totp: {
+      setupQrAlt: '设置双重认证的二维码',
       title: '双因素认证 (2FA)',
       description: '使用 Google Authenticator 等应用增强账户安全',
       enabled: '已启用',
@@ -1088,6 +1092,9 @@ export default {
     },
     somethingWentWrong: '出错了',
     pageNotFound: '页面未找到',
+    pageNotFoundDescription: "页面不存在或已移动。",
+    goToDashboard: "前往仪表盘",
+    needHelp: "需要帮助？",
     unauthorized: '未授权',
     forbidden: '禁止访问',
     serverError: '服务器错误',

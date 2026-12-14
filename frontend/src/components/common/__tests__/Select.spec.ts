@@ -65,6 +65,25 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('Select accessible name', () => {
+  it('announces the current choice unless the caller supplies a label', async () => {
+    const wrapper = mount(Select, {
+      props: {
+        options: [{ value: '', label: 'Все платформы' }, { value: 'openai', label: 'OpenAI' }],
+        modelValue: ''
+      }
+    })
+    const trigger = wrapper.get('button')
+    expect(trigger.attributes('aria-label')).toBe('Все платформы')
+    await wrapper.setProps({ modelValue: 'openai' })
+    expect(trigger.attributes('aria-label')).toBe('OpenAI')
+    await wrapper.setProps({ ariaLabel: 'Платформа: OpenAI' })
+    expect(trigger.attributes('aria-label')).toBe('Платформа: OpenAI')
+    expect(trigger.attributes('title')).toBe('OpenAI')
+    wrapper.unmount()
+  })
+})
+
 describe('Select dropdown viewport constraints', () => {
   it('preserves the existing 200px minimum width when space is available', async () => {
     setViewportWidth(1024)

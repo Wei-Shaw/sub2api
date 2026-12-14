@@ -3,6 +3,7 @@ export default {
     dashboard: {
       topUsersTrend: "Usage trend for top {count} users",
       activeCount: "Active: {count}",
+      errorCount: "With errors: {count}",
       activeUserCount: "{count} active user | {count} active users",
       durationMilliseconds: "{count} ms",
       durationSeconds: "{count} s",
@@ -593,7 +594,7 @@ export default {
         concurrencyPlaceholder: '0 = unlimited',
         concurrencyHint: 'Max concurrent requests for this user; 0 = unlimited.',
         rpmLimitPlaceholder: '0 = unlimited',
-        rpmLimitHint: 'Max requests per minute for this user; 0 = unlimited. Acts as a fallback only when the group has no rpm_limit set.'
+        rpmLimitHint: 'The user RPM limit applies across all groups alongside group limits. Set it to 0 to disable only the global limit.'
       },
       columns: {
         user: 'User',
@@ -908,7 +909,7 @@ export default {
       accountsRateLimited: 'Limited:',
       accountsTotal: 'Total:',
       accountsUnit: 'accounts',
-      rateAndAccounts: '{rate}x rate · {count} accounts',
+      rateAndAccounts: '{rate} rate · {count} accounts',
       accountsCount: '{count} accounts',
       rateLabel: 'rate',
       accountFilters: {
@@ -934,7 +935,7 @@ export default {
         rateMultiplierHint: '1.0 = standard rate, 0.5 = half price, 2.0 = double',
         rpmLimit: 'Requests Per Minute (RPM)',
         rpmLimitPlaceholder: '0 = unlimited',
-        rpmLimitHint: 'Max requests per minute for each user in this group; 0 = unlimited. Once set, it takes over per-user rate limiting in this group (overrides the user-level rpm_limit fallback).',
+        rpmLimitHint: 'Per-user RPM limit in this group. Set to 0 to disable the group limit. A user-specific group override takes priority. The global user limit still applies.',
         maxReasoningEffort: 'Max reasoning effort',
         maxReasoningEffortUnlimited: 'Unlimited (follow request)',
         maxReasoningEffortHint: 'Limits explicit Anthropic and OpenAI reasoning effort requests. For Composite groups, it applies to the resolved target platform. Omitted effort stays omitted. The ceiling takes precedence over reasoning effort mappings.',

@@ -312,6 +312,8 @@ export default {
 
   // Payment System
   payment: {
+    popupTitle: '支付',
+    wechatQrAlt: '微信支付二维码',
     title: '充值/订阅',
     amountLabel: '充值金额',
     paymentAmount: '支付金额',
@@ -624,7 +626,8 @@ export default {
       rateMultiplier: '费率倍数',
       dashboardTitle: '支付概览',
       dashboardDesc: '充值订单统计与分析',
-      daySuffix: '天',
+      periodDays: '{days}天',
+      ordersWithCount: '订单数：{count}',
       paymentConfigTitle: '支付配置',
       paymentConfigDesc: '管理支付服务商与相关设置',
       plansPageTitle: '订阅套餐管理',

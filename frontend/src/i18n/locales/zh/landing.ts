@@ -5,6 +5,8 @@ export default {
   },
   // Home Page
   home: {
+    terminalTitle: '终端',
+    terminalRouting: '# 正在将请求转发给上游服务商…',
     title: "首页",
     gatewaySubtitle: "AI API 网关平台",
     subscriptionSubtitle: "订阅转 API 平台",

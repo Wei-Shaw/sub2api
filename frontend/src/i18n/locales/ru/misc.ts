@@ -88,7 +88,7 @@ export default {
     "newCount": "{count} новое объявление | {count} новых объявления | {count} новых объявлений",
     "readAt": "Прочитано",
     "read": "Прочитано",
-    "unread": "Непрочитано",
+    "unread": "Не прочитано",
     "startsAt": "Начало",
     "endsAt": "Окончание",
     "empty": "Нет объявлений",
@@ -180,8 +180,8 @@ export default {
         "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\"><b>Группа создана</b></p><p style=\"margin-bottom: 12px;\">Добавьте аккаунты провайдеров, чтобы группа могла принимать запросы.</p><div style=\"padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px;\"><b>🔑 Назначение аккаунта:</b><ul style=\"margin: 8px 0 0 16px;\"><li>Аккаунты подключают сервисы Claude, GPT и другие</li><li>Между несколькими аккаунтами в группе можно распределять нагрузку</li><li>Поддерживаются методы OAuth и Session Key</li></ul></div><p style=\"margin-top: 16px; color: #10b981; font-weight: 600;\">👉 Откройте «Аккаунты» в боковом меню</p></div>"
       },
       "createAccount": {
-        "title": "➕ Добавить новый аккаунт",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Подключите первый аккаунт провайдера.</p><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Совет:</b> используйте OAuth: это безопаснее и не требует вручную извлекать ключ.</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Добавить аккаунт»</p></div>"
+        "title": "Создать аккаунт",
+        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Подключите первый аккаунт провайдера.</p><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Совет:</b> используйте OAuth: это безопаснее и не требует вручную извлекать ключ.</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Создать аккаунт».</p></div>"
       },
       "accountName": {
         "title": "✏️ 1. Название аккаунта",
@@ -209,8 +209,8 @@ export default {
         "nextBtn": "Далее"
       },
       "accountSubmit": {
-        "title": "✅ Сохранить аккаунт",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Проверьте информацию и нажмите «Сохранить».</p><div style=\"padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>📌 Процесс OAuth:</b><ul style=\"margin: 8px 0 0 16px;\"><li>После нажатия «Сохранить» произойдёт перенаправление на страницу поставщика услуг</li><li>Выполните вход и авторизацию на странице поставщика</li><li>Автоматический возврат после успешной авторизации</li></ul></div><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>📌 Следующий шаг:</b> после добавления аккаунта мы создадим API-ключ</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Сохранить»</p></div>"
+        "title": "Завершить создание аккаунта",
+        "description": "<p>Проверьте данные. Если вы выбрали OAuth, нажмите «Далее» и следуйте инструкциям. В остальных случаях нажмите «Создать».</p><p style=\"margin-top: 12px;\">Затем создайте API-ключ.</p>"
       },
       "keyManage": {
         "title": "🔑 Шаг 3: Создание ключа",
@@ -232,7 +232,7 @@ export default {
       },
       "keySubmit": {
         "title": "🎉 Сгенерировать и скопировать",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Система сгенерирует полный API-ключ после нажатия кнопки создания.</p><div style=\"padding: 8px 12px; background: #fee2e2; border-left: 3px solid #ef4444; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>⚠️ Важное напоминание:</b><ul style=\"margin: 8px 0 0 16px;\"><li>Ключ показывается только один раз, сразу скопируйте его</li><li>При утере потребуется сгенерировать заново</li><li>Храните его в безопасности и не передавайте другим</li></ul></div><div style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>🚀 Следующие шаги:</b><ul style=\"margin: 8px 0 0 16px;\"><li>Скопируйте сгенерированный ключ sk-xxx</li><li>Используйте в любом клиенте, совместимом с OpenAI</li><li>Начните пользоваться AI-сервисами!</li></ul></div><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Создать»</p></div>"
+        "description": "<p>Нажмите «Создать». Скопируйте ключ после создания и храните его в безопасном месте. Не передавайте ключ другим людям.</p><p style=\"margin-top: 12px;\">Укажите ключ в клиенте, совместимом с OpenAI.</p>"
       }
     },
     "user": {
@@ -267,10 +267,12 @@ export default {
     }
   },
   "payment": {
+    "popupTitle": "Оплата",
+    "wechatQrAlt": "QR-код для оплаты через WeChat Pay",
     "title": "Пополнение / Подписка",
     "amountLabel": "Сумма",
     "paymentAmount": "Сумма платежа",
-    "creditedBalance": "Зачисляемый баланс",
+    "creditedBalance": "К зачислению",
     "rechargeBonus": {
       "creditedShort": "Получите {amount}",
       "payShort": "Оплатить {amount}",
@@ -306,7 +308,7 @@ export default {
       "failed": "Не удался",
       "refund_requested": "Запрошен возврат",
       "refunding": "Возврат выполняется",
-      "refund_pending": "Возврат ожидает",
+      "refund_pending": "Ожидается подтверждение возврата",
       "refunded": "Возвращён",
       "partially_refunded": "Частично возвращён",
       "refund_failed": "Возврат не удался"
@@ -368,8 +370,8 @@ export default {
       "viewOrders": "Посмотреть заказы"
     },
     "currentBalance": "Текущий баланс",
-    "groupFallback": "Группа #{id}",
-    "rechargeAccount": "Пополнить аккаунт",
+    "groupFallback": "Группа №\u00a0{id}",
+    "rechargeAccount": "Кому зачислят средства",
     "activeSubscription": "Активная подписка",
     "noActiveSubscription": "Нет активной подписки",
     "tabTopUp": "Пополнение",
@@ -413,7 +415,7 @@ export default {
       "INVALID_INPUT": "Неверный запрос.",
       "PLAN_NOT_AVAILABLE": "План не найден или больше недоступен.",
       "GROUP_NOT_FOUND": "Группа подписки больше недоступна.",
-      "GROUP_TYPE_MISMATCH": "Группа не является типом подписки.",
+      "GROUP_TYPE_MISMATCH": "Для этой группы не предусмотрена оплата по подписке.",
       "TOO_MANY_PENDING": "Слишком много заказов в ожидании (максимум {max}). Сначала завершите или отмените существующие заказы.",
       "DAILY_LIMIT_EXCEEDED": "Достигнут дневной лимит пополнения. Осталось: {remaining}.",
       "PAYMENT_GATEWAY_ERROR": "Способ оплаты недоступен.",
@@ -517,8 +519,8 @@ export default {
       "deductBalanceHint": "Вычесть сумму пополнения из баланса пользователя",
       "userBalance": "Баланс пользователя",
       "orderAmount": "Сумма заказа",
-      "insufficientBalance": "Недостаточно баланса — будет списано до $0",
-      "noDeduction": "Баланс пользователя НЕ будет списан",
+      "insufficientBalance": "На балансе недостаточно средств. При принудительном возврате спишется весь доступный остаток.",
+      "noDeduction": "Средства с баланса пользователя не спишутся.",
       "forceRefund": "Принудительный возврат (игнорировать проверку баланса)",
       "orderCancelled": "Заказ отменён",
       "retry": "Повторить",
@@ -578,7 +580,8 @@ export default {
       "rateMultiplier": "Множитель курса",
       "dashboardTitle": "Статистика платежей",
       "dashboardDesc": "Статистика пополнений и заказов",
-      "daySuffix": "д",
+      "periodDays": "{days} дней",
+      "ordersWithCount": "Заказов: {count}",
       "paymentConfigTitle": "Конфигурация платежей",
       "paymentConfigDesc": "Настройка платёжных провайдеров и параметров",
       "plansPageTitle": "Планы подписки",

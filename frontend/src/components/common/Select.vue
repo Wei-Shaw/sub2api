@@ -8,7 +8,8 @@
       :aria-expanded="isOpen"
       :aria-haspopup="true"
       :id="id"
-      :aria-label="ariaLabel ?? t('common.selectOption')"
+      :aria-label="ariaLabel ?? selectedLabel"
+      :title="selectedLabel"
       :aria-describedby="ariaDescribedby"
       :class="[
         'select-trigger',

@@ -46,7 +46,7 @@
           >
             <div class="mb-2 flex items-center justify-between">
               <span class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ subscription.group?.name || `Group #${subscription.group_id}` }}
+                {{ subscription.group?.name || t('payment.groupFallback', { id: subscription.group_id }) }}
               </span>
               <span
                 v-if="subscription.expires_at"

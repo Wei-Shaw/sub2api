@@ -1,5 +1,10 @@
 export default {
     scheduledTests: {
+      loadPlansFailed: 'Failed to load plans',
+      createPlanFailed: 'Failed to create plan',
+      updatePlanFailed: 'Failed to update plan',
+      deletePlanFailed: 'Failed to delete plan',
+      loadResultsFailed: 'Failed to load results',
       title: 'Scheduled Tests',
       addPlan: 'Add Plan',
       editPlan: 'Edit Plan',
@@ -513,6 +518,9 @@ export default {
 
     // Usage Records
     usage: {
+      clearUserFilter: 'Clear user filter',
+      clearApiKeyFilter: 'Clear API key filter',
+      clearAccountFilter: 'Clear account filter',
       title: 'Usage Records',
       description: 'View and manage all user usage records',
       userFilter: 'User',

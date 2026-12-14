@@ -6,6 +6,8 @@ export default {
       systemHealth: '系统健康',
       outputTps: '单次输出 TPS',
       outputTpsSamples: '有效样本：{count}',
+      outputTpsUnit: 'tok/s',
+      outputTpsAverage: 'Avg',
       overview: '概览',
       noSystemMetrics: '尚未收集系统指标。',
       collectedAt: '采集时间：',

@@ -54,6 +54,14 @@ describe('scheduled test result selection', () => {
     expect(showError).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['', 'admin.scheduledTests.loadPlansFailed'],
+    ['Provider disconnected', 'Provider disconnected'],
+  ])('uses the localized fallback only for empty plan errors (%s)', async (message, expected) => {
+    listByAccount.mockRejectedValueOnce(new Error(message))
+    await openPanel()
+    expect(showError).toHaveBeenCalledWith(expected)
+  })
   it('keeps loading the current plan when the previous request completes', async () => {
     const old = deferred<ReturnType<typeof result>[]>()
     const current = deferred<ReturnType<typeof result>[]>()

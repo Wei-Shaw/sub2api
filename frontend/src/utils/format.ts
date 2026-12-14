@@ -99,7 +99,7 @@ export function formatCurrency(
  */
 export function formatBytes(bytes: number, decimals: number = 2): string {
   const isRussian = getLocale() === 'ru'
-  if (bytes === 0) return isRussian ? '0 Б' : '0 Bytes'
+  if (bytes === 0) return isRussian ? '0\u00a0Б' : '0 Bytes'
   const k = 1024
   const dm = decimals < 0 ? 0 : decimals
   const sizes = isRussian
@@ -109,7 +109,7 @@ export function formatBytes(bytes: number, decimals: number = 2): string {
   const i = Math.max(0, Math.floor(Math.log(bytes) / Math.log(k)))
 
   const size = parseFloat((bytes / Math.pow(k, i)).toFixed(dm))
-  return `${isRussian ? String(size).replace('.', ',') : size} ${sizes[i]}`
+  return isRussian ? `${String(size).replace('.', ',')}\u00a0${sizes[i]}` : `${size} ${sizes[i]}`
 }
 
 /**
@@ -360,7 +360,7 @@ export function formatTime(date: string | Date | null | undefined): string {
  * @returns 格式化后的字符串，如 "12,345"
  */
 export function formatNumberLocaleString(num: number, locale: string = getLocale()): string {
-  return num.toLocaleString(getDisplayLocale(locale) === 'ru-RU' ? 'ru-RU' : undefined)
+  return num.toLocaleString(getDisplayLocale(locale))
 }
 
 /**

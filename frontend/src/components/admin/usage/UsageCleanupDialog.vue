@@ -53,12 +53,12 @@
                   </button>
                 </div>
                 <div class="text-xs text-gray-400">
-                  {{ formatDateTime(task.created_at) }}
+                  {{ formatTaskTime(task.created_at) }}
                 </div>
               </div>
               <div class="flex flex-wrap items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
                 <span>{{ t('admin.usage.cleanup.range') }}: {{ formatRange(task) }}</span>
-                <span>{{ t('admin.usage.cleanup.deletedRows') }}: {{ task.deleted_rows.toLocaleString() }}</span>
+                <span>{{ t('admin.usage.cleanup.deletedRows') }}: {{ formatNumberLocaleString(task.deleted_rows) }}</span>
               </div>
               <div v-if="task.error_message" class="text-xs text-rose-500">
                 {{ task.error_message }}
@@ -118,6 +118,7 @@
 <script setup lang="ts">
 import { ref, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateTime, formatNumberLocaleString } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -216,16 +217,11 @@ const statusClass = (status: string) => {
   return map[status] || 'bg-gray-100 text-gray-600'
 }
 
-const formatDateTime = (value?: string | null) => {
-  if (!value) return '--'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString()
-}
+const formatTaskTime = (value?: string | null) => formatDateTime(value) || value || '--'
 
 const formatRange = (task: UsageCleanupTask) => {
-  const start = formatDateTime(task.filters.start_time)
-  const end = formatDateTime(task.filters.end_time)
+  const start = formatTaskTime(task.filters.start_time)
+  const end = formatTaskTime(task.filters.end_time)
   return `${start} ~ ${end}`
 }
 

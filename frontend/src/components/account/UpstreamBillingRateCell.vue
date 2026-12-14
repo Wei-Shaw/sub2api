@@ -86,6 +86,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateTime } from '@/utils/format'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatMultiplier } from '@/utils/formatters'
@@ -211,7 +212,7 @@ const statusClass = computed(() => {
 const hasEffectiveRate = computed(() => effectiveRate.value !== '-')
 const primaryValue = computed(() => hasEffectiveRate.value ? effectiveRate.value : statusLabel.value || '-')
 const formatDate = (value?: string) => value
-  ? new Date(value).toLocaleString(undefined, {
+  ? formatDateTime(value, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',

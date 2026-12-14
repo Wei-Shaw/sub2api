@@ -96,6 +96,7 @@ export default {
       refreshTitle: '汇总频率',
       refreshHint: '影响矩阵时间粒度与刷新节奏',
       refreshAria: '汇总频率',
+      refreshMinutes: '{count} min',
       selectPlatform: '选择平台',
       addPlatform: '添加平台',
       platformsTitle: '平台与模型',

@@ -5,6 +5,7 @@ export default {
     welcomeMessage: "Welcome back! Here's an overview of your account.",
     balance: 'Balance',
     apiKeys: 'API Keys',
+    activeCount: "Active: {count}",
     todayRequests: 'Today Requests',
     todayCost: 'Today Cost',
     todayTokens: 'Today Tokens',
@@ -157,6 +158,8 @@ export default {
     lastUsedIP: 'Last Used IP',
     useKey: 'Use Key',
     useKeyModal: {
+      clientLabel: 'Client',
+      shellLabel: 'Operating system and shell',
       title: 'Use API Key',
       description:
         'Add the following environment variables to your terminal profile or run directly in terminal to configure API access.',
@@ -870,6 +873,7 @@ export default {
     passwordChangeFailed: 'Failed to change password',
     // TOTP 2FA
     totp: {
+      setupQrAlt: 'QR code for two-factor authentication setup',
       title: 'Two-Factor Authentication (2FA)',
       description: 'Enhance account security with Google Authenticator or similar apps',
       enabled: 'Enabled',
@@ -1084,6 +1088,9 @@ export default {
     },
     somethingWentWrong: 'Something went wrong',
     pageNotFound: 'Page not found',
+    pageNotFoundDescription: "This page does not exist or has moved.",
+    goToDashboard: "Go to Dashboard",
+    needHelp: "Need help?",
     unauthorized: 'Unauthorized',
     forbidden: 'Forbidden',
     serverError: 'Server error',

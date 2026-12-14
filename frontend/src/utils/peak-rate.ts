@@ -6,6 +6,8 @@
  * 避免用户按浏览器本地时间误读计费窗口。
  */
 
+import { formatRateValue } from './formatters'
+
 export interface PeakRateFields {
   peak_rate_enabled?: boolean
   peak_start?: string
@@ -28,6 +30,6 @@ export function formatPeakRateWindow(
   tzLabel?: string
 ): string {
   if (!hasPeakRate(fields) || !fields) return ''
-  const base = `${fields.peak_start}-${fields.peak_end} ×${fields.peak_rate_multiplier ?? 1}`
+  const base = `${fields.peak_start}-${fields.peak_end} ×${formatRateValue(fields.peak_rate_multiplier ?? 1)}`
   return tzLabel ? `${base} (${tzLabel})` : base
 }

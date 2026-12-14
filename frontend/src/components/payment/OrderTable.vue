@@ -14,14 +14,14 @@
     </template>
     <template #cell-pay_amount="{ value, row }">
       <div class="text-sm">
-        <span class="font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol(row) }}{{ value.toFixed(2) }}</span>
-        <span v-if="row.fee_rate > 0" class="ml-1 text-xs text-gray-400" :title="t('payment.orders.fee') + ': ' + row.fee_rate + '%'">
-          ({{ t('payment.orders.fee') }} {{ row.fee_rate }}%)
+        <span class="font-medium text-gray-900 dark:text-white">{{ formatPaymentAmount(value, row.currency, locale) }}</span>
+        <span v-if="row.fee_rate > 0" class="ml-1 text-xs text-gray-400" :title="t('payment.orders.fee') + ': ' + formatFeeRate(row.fee_rate, locale)">
+          ({{ t('payment.orders.fee') }} {{ formatFeeRate(row.fee_rate, locale) }})
         </span>
         <div v-if="row.amount !== row.pay_amount || (row.bonus_amount ?? 0) > 0" class="text-xs text-gray-500">
-          {{ t('payment.orders.creditedAmount') }}: {{ creditedAmountSymbol }}{{ row.amount.toFixed(2) }}
+          {{ t('payment.orders.creditedAmount') }}: {{ formatPaymentAmount(row.amount, 'USD', locale) }}
           <span v-if="(row.bonus_amount ?? 0) > 0" class="ml-1 text-amber-600 dark:text-amber-400">
-            ({{ t('payment.orders.bonusIncluded', { amount: creditedAmountSymbol + (row.bonus_amount ?? 0).toFixed(2) }) }})
+            ({{ t('payment.orders.bonusIncluded', { amount: formatPaymentAmount(row.bonus_amount ?? 0, 'USD', locale) }) }})
           </span>
         </div>
       </div>
@@ -33,7 +33,7 @@
       <OrderStatusBadge :status="value" />
     </template>
     <template #cell-created_at="{ value }">
-      <span class="text-xs text-gray-500 dark:text-gray-400">{{ formatDate(value) }}</span>
+      <span class="text-xs text-gray-500 dark:text-gray-400">{{ formatOrderDateTime(value, locale) }}</span>
     </template>
     <template #cell-actions="{ row }">
       <slot name="actions" :row="row" />
@@ -48,9 +48,10 @@ import type { PaymentOrder } from '@/types/payment'
 import type { Column } from '@/components/common/types'
 import DataTable from '@/components/common/DataTable.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
-import { currencySymbol } from '@/components/payment/currency'
+import { formatFeeRate, formatOrderDateTime } from '@/components/payment/orderUtils'
+import { formatPaymentAmount } from '@/components/payment/currency'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   orders: PaymentOrder[]
@@ -58,13 +59,7 @@ const props = defineProps<{
   showUser?: boolean
 }>()
 
-function formatDate(dateStr: string) { return new Date(dateStr).toLocaleString() }
 
-const creditedAmountSymbol = currencySymbol('USD')
-
-function paymentAmountSymbol(order: PaymentOrder): string {
-  return currencySymbol(order.currency)
-}
 
 const columns = computed((): Column[] => {
   const cols: Column[] = [

@@ -5,6 +5,8 @@ export default {
   },
   // Home Page
   home: {
+    terminalTitle: 'terminal',
+    terminalRouting: '# Routing to upstream...',
     title: "Home",
     gatewaySubtitle: "AI API Gateway Platform",
     subscriptionSubtitle: "Subscription to API Conversion Platform",

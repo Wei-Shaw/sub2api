@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import ProfileInfoCard from '@/components/user/profile/ProfileInfoCard.vue'
 import type { User } from '@/types'
@@ -27,6 +28,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   return {
     ...actual,
     useI18n: () => ({
+      locale,
       t: (key: string, params?: Record<string, string>) => {
         if (key === 'profile.accountBalance') return 'Account Balance'
         if (key === 'profile.concurrencyLimit') return 'Concurrency Limit'
@@ -70,7 +72,27 @@ function createUser(overrides: Partial<User> = {}): User {
   }
 }
 
+const locale = ref('en')
+
 describe('ProfileInfoCard', () => {
+  it('updates USD balance and registration month when switching languages', async () => {
+    const wrapper = mount(ProfileInfoCard, {
+      props: { user: createUser({ balance: 1234.56, created_at: '2026-07-04T15:05:04Z' }) },
+      global: { stubs: { Icon: true } },
+    })
+    try {
+      expect(wrapper.text()).toContain('$1,234.56')
+      expect(wrapper.text()).toContain('Jul 2026')
+      locale.value = 'ru'
+      await nextTick()
+      expect(wrapper.text()).toContain('1 234,56 $')
+      expect(wrapper.text()).toMatch(/июл\S*\s+2026/)
+    } finally {
+      wrapper.unmount()
+      locale.value = 'en'
+    }
+  })
+
   it.each([
     { avatar_source: 'dingtalk', username_source: 'dingtalk' },
     { profile_sources: { avatar: { provider: 'dingtalk' }, username: { provider: 'dingtalk' } } },

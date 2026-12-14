@@ -726,25 +726,8 @@ const formatCost = (value: number): string => {
   return formatCostFixed(value, value >= 1 ? 2 : value >= 0.01 ? 3 : 4)
 }
 
-const formatNumber = (value: number): string => {
-  if (value >= 1_000_000) {
-    return (value / 1_000_000).toFixed(2) + 'M'
-  } else if (value >= 1_000) {
-    return (value / 1_000).toFixed(2) + 'K'
-  }
-  return value.toLocaleString()
-}
-
-const formatTokens = (value: number): string => {
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`
-  } else if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`
-  } else if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}K`
-  }
-  return value.toLocaleString()
-}
+const formatNumber = (value: number) => formatCompactNumber(value, { allowBillions: false, fractionDigits: 2 })
+const formatTokens = (value: number) => formatCompactNumber(value, { fractionDigits: 2 })
 
 const formatDuration = (ms: number): string => {
   if (ms >= 1000) {

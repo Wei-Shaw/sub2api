@@ -646,6 +646,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateOnly } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { adminAPI } from '@/api/admin'
@@ -803,8 +804,7 @@ const compositePlatforms = platformOrder
 
 // ── Helpers ──
 function formatDate(value: string): string {
-  if (!value) return '-'
-  return new Date(value).toLocaleDateString()
+  return formatDateOnly(value) || '-'
 }
 
 // ── Platform section helpers ──

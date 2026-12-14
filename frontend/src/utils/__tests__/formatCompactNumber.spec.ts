@@ -38,14 +38,14 @@ describe('formatCompactNumber', () => {
       expect(formatCurrency(null)).toBe('0,00 $')
       expect(formatPercent(0.6518, 2)).toBe('65,18 %')
       expect(formatPercent(0, 0)).toBe('0 %')
-      expect(formatBytes(1536)).toBe('1,5 КБ')
+      expect(formatBytes(1536)).toBe('1,5 КБ')
     } finally {
       locale.value = 'en'
     }
   })
 
   it('keeps the English currency and number formats', () => {
-    expect(formatNumberLocaleString(12345.5)).toBe((12345.5).toLocaleString())
+    expect(formatNumberLocaleString(12345.5)).toBe('12,345.5')
     expect(formatTokensK(1250)).toBe('1.3K')
     expect(formatCacheTokens(1250)).toBe('1.3K')
     expect(formatCostFixed(1234.5, 2)).toBe('1234.50')

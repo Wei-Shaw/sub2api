@@ -97,6 +97,7 @@ export default {
       refreshTitle: 'Aggregation interval',
       refreshHint: 'Affects matrix time granularity and refresh cadence',
       refreshAria: 'Aggregation interval',
+      refreshMinutes: '{count} min',
       selectPlatform: 'Select a platform',
       addPlatform: 'Add platform',
       platformsTitle: 'Platforms and models',
