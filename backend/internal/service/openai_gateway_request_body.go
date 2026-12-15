@@ -1158,13 +1158,13 @@ func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel 
 	// Primary: reasoning.effort
 	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
 		if effort, ok := reasoning["effort"].(string); ok {
-			return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
+			return usageReasoningEffortForModel(effort, requestedModel), true
 		}
 	}
 
 	// Fallback: some clients may use a flat field.
 	if effort, ok := reqBody["reasoning_effort"].(string); ok {
-		return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
+		return usageReasoningEffortForModel(effort, requestedModel), true
 	}
 
 	return "", false
@@ -2193,7 +2193,7 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 		reasoningEffort = view.ReasoningEffortTop
 	}
 	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
+		normalized := usageReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
 		if normalized == "" {
 			return nil
 		}
@@ -2217,7 +2217,7 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
+		normalized := usageReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
 		if normalized == "" {
 			return nil
 		}
@@ -2327,7 +2327,7 @@ func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, r
 		raw = strings.TrimSpace(outputConfigEffort)
 	}
 	if raw != "" {
-		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
+		return requestedReasoningEffortValue(raw, func() string { return gjson.GetBytes(body, "model").String() }, modelCandidates...)
 	}
 	for _, model := range modelCandidates {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
@@ -2343,7 +2343,7 @@ func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, r
 // later persist "xhigh".
 func CanonicalRequestedReasoningEffort(body []byte, modelCandidates ...string) *string {
 	if raw := explicitRequestedReasoningEffortFromBody(body); raw != "" {
-		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
+		return requestedReasoningEffortValue(raw, func() string { return gjson.GetBytes(body, "model").String() }, modelCandidates...)
 	}
 	for _, model := range modelCandidates {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
@@ -3313,7 +3313,10 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 		}
 	}
 	if raw != "" {
-		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
+		return requestedReasoningEffortValue(raw, func() string {
+			model, _ := reqBody["model"].(string)
+			return model
+		}, modelCandidates...)
 	}
 	return CanonicalRequestedReasoningEffort(nil, modelCandidates...)
 }
@@ -3324,6 +3327,42 @@ func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
 		return "xhigh"
 	}
 	return effort
+}
+
+// gpt63PersistentUsageEffort labels GPT-6.3 Persistent mode in usage records.
+// Codex keeps "persistent" in local settings but sends "disabled" on the wire,
+// which the fixed-level normalizer drops, so these requests were recorded with
+// no effort at all.
+const gpt63PersistentUsageEffort = "persistent"
+
+// usageReasoningEffortForModel normalizes a forwarded effort for usage records.
+// It only adds the Persistent label and never touches the request body. Both
+// first-output timeouts and effort billing multipliers treat the label as an
+// unconfigured effort, the same as the previous empty value.
+func usageReasoningEffortForModel(raw, model string) string {
+	if isGPT63PersistentEffort(model, raw) {
+		return gpt63PersistentUsageEffort
+	}
+	return normalizeOpenAIReasoningEffortForModel(raw, model)
+}
+
+// requestedReasoningEffortValue canonicalizes a client-requested effort. A
+// GPT-6.3 Persistent request is labeled when any model candidate (or the body
+// model, read only in that case) is GPT-6.3. Other unknown values stay nil.
+func requestedReasoningEffortValue(raw string, bodyModel func() string, modelCandidates ...string) *string {
+	if strings.EqualFold(strings.TrimSpace(raw), "disabled") {
+		for _, model := range modelCandidates {
+			if isGPT63PersistentEffort(model, raw) {
+				value := gpt63PersistentUsageEffort
+				return &value
+			}
+		}
+		if bodyModel != nil && isGPT63PersistentEffort(bodyModel(), raw) {
+			value := gpt63PersistentUsageEffort
+			return &value
+		}
+	}
+	return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
 }
 
 // 新模型默认保留 max。只匹配明确的旧型号及其已知后缀，避免把相似名称误判为旧模型。
