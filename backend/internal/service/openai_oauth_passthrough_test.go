@@ -2883,6 +2883,7 @@ func TestResponsesCacheableCodexDefaults(t *testing.T) {
 	const update = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
 	const user = `{"type":"message","role":"user","content":"hi"}`
 	const developer = `{"type":"message","role":"developer","content":"custom"}`
+	const system = `{"type":"message","role":"system","content":"custom"}`
 	for _, tc := range []struct {
 		name, model, fields, wantRole, wantText, wantInstructions string
 		count                                                     int
@@ -2892,12 +2893,18 @@ func TestResponsesCacheableCodexDefaults(t *testing.T) {
 		{"client base", "gpt-6.3-astra", `"input":[{"role":"developer","content":[{"type":"input_text","text":"custom"}]},{"role":"user","content":"hi"}]`, "developer", "custom", "", 2},
 		{"update before user", "gpt-6.3-astra", `"input":[` + update + `,` + user + `]`, "developer", "base", "", 3},
 		{"update before client base", "gpt-6.3-astra", `"input":[` + update + `,` + developer + `,` + user + `]`, "developer", "custom", "", 3},
+		{"update before system", "gpt-6.3-astra", `"input":[` + update + `,` + system + `,` + user + `]`, "developer", "custom", "", 3},
 		{"sol update before user", "gpt-6.2-sol", `"input":[` + update + `,` + user + `]`, "developer", "base", "", 3},
 		{"sol update before client base", "gpt-6.2-sol", `"input":[` + update + `,` + developer + `,` + user + `]`, "developer", "custom", "", 3},
+		{"sol update before system", "gpt-6.2-sol", `"input":[` + update + `,` + system + `,` + user + `]`, "developer", "custom", "", 3},
 		{"append", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"},{"role":"assistant","content":"OK"},{"role":"user","content":"again"}]`, "developer", "base", "", 4},
 		{"explicit", "gpt-6.3-astra", `"instructions":"current turn","input":"hi"`, "user", "hi", "current turn", 1},
 		{"legacy", "gpt-6.1-sol", `"input":"hi"`, "user", "hi", "base", 1},
-		{"system", "gpt-6.2-astra", `"input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, "user", "hi", "custom", 1},
+		{"legacy system", "gpt-6.1-sol", `"instructions":"current turn","input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, "user", "hi", "custom\n\ncurrent turn", 1},
+		{"system", "gpt-6.2-astra", `"input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, "developer", "custom", "", 2},
+		{"system with explicit instructions", "gpt-6.3-astra", `"instructions":"current turn","input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, "developer", "custom", "current turn", 2},
+		{"system json object", "gpt-6.2-sol", `"text":{"format":{"type":"json_object"}},"input":[{"role":"system","content":"Return JSON."},{"role":"user","content":"hi"}]`, "developer", "Return JSON.", "", 2},
+		{"mid-turn system after user", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"},{"role":"system","content":"mid reminder"}]`, "developer", "base", "", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -2937,6 +2944,10 @@ func TestResponsesCacheableCodexDefaults(t *testing.T) {
 				content = content.Get("0.text")
 			}
 			require.True(t, tc.wantText == content.String())
+			if tc.name == "mid-turn system after user" {
+				require.Equal(t, "developer", items[2].Get("role").String())
+				require.Equal(t, "mid reminder", items[2].Get("content").String())
+			}
 			require.Equal(t, "stable", out.Get("prompt_cache_key").String())
 		})
 	}
