@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -159,6 +160,30 @@ func (h *IntelligenceCheckHandler) GetRun(c *gin.Context) {
 // 以纯文本返回作品原文。作品是模型产出的不可信内容，因此：
 //   - 用 text/plain 返回，浏览器不会把它当页面执行；
 //   - 附带禁止脚本与外联的 CSP，前端再用 sandbox iframe 承载。
+// PreviewPayload GET /admin/intelligence-check/payload-preview?account_id=&protocol=
+//
+// 2026-12-15 主人要求：「模型发给上游的内容要能对照着看，系统设置和账号管理里都显示出来，
+// 改完之后想恢复有参考」。这里只读、不发送任何上游请求：参数按「账号 > 全局 > 默认」解析后，
+// 用真实跑测同一个构造函数拼出请求体返回。
+//
+// account_id 给了 → 按该账号的协议自动判断；没给 → 必须用 protocol 指定（claude / responses / chat）。
+func (h *IntelligenceCheckHandler) PreviewPayload(c *gin.Context) {
+	accountID, _ := strconv.ParseInt(strings.TrimSpace(c.Query("account_id")), 10, 64)
+	protocol := strings.TrimSpace(c.Query("protocol"))
+
+	preview, err := h.intelligenceCheckSvc.PreviewIntelligenceCheckPayload(c.Request.Context(), accountID, protocol)
+	if err != nil {
+		response.InternalError(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{
+		"protocol": preview.Protocol,
+		"endpoint": preview.Endpoint,
+		"model":    preview.Model,
+		"body":     json.RawMessage(preview.Body),
+	})
+}
+
 func (h *IntelligenceCheckHandler) GetArtifact(c *gin.Context) {
 	runID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || runID <= 0 {

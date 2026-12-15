@@ -311,7 +311,14 @@ export default {
           'Empty = follow Settings; the platform converts it to a system block array for Claude, instructions for Responses, a system message for Chat Completions.',
         bodyOverrideLabel: 'Extra request body (JSON object)',
         bodyOverrideHint:
-          'Empty = follow Settings; when set it is deep-merged into this account\'s request body (model is forced back by the platform). Invalid JSON is rejected on save.'
+          'Empty = follow Settings; when set it is deep-merged into this account\'s request body (model is forced back by the platform). Invalid JSON is rejected on save.',
+        // 2026-12-15: read-only preview so admins have a reference to restore from.
+        previewTitle: 'Request body sent upstream',
+        previewHint: 'Built from the current settings/account config in real time (read-only, nothing is sent); copy it as a restore reference.',
+        previewLoad: 'Preview',
+        previewLoading: 'Building…',
+        previewCopy: 'Copy',
+        previewCopied: 'Copied'
       },
       ollamaCloud: {
         title: 'Ollama Cloud usage',
@@ -1934,3 +1941,4 @@ export default {
 
     // Scheduled Tests
 }
+

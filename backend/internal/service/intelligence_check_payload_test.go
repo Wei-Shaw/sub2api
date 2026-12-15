@@ -4,6 +4,7 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -514,4 +515,76 @@ func TestIntelligenceCheckAccountExtra_BodyOverrideValidation(t *testing.T) {
 	require.NoError(t, ValidateIntelligenceCheckExtra(map[string]any{
 		IntelligenceCheckBodyOverrideExtraKey: `{"stream": false}`,
 	}))
+}
+
+// 2026-12-15：请求体预览必须和真实跑测走同一条构建路径（同一组覆盖值 + 同一个构造函数）。
+func TestBuildIntelligenceCheckPayloadPreview(t *testing.T) {
+	svc := &AccountTestService{}
+	req := IntelligenceCheckRequest{
+		ModelID:         "claude-opus-5-5",
+		Prompt:          "画一只猫",
+		SystemPrompt:    "你是测试助手",
+		MaxTokens:       32000,
+		ReasoningEffort: "high",
+	}
+
+	t.Run("claude 协议：题面进 messages，系统提示词进 system 块数组", func(t *testing.T) {
+		preview, err := svc.BuildIntelligenceCheckPayloadPreview(context.Background(), req, "claude")
+		require.NoError(t, err)
+		require.Equal(t, "claude", preview.Protocol)
+		require.Equal(t, providerAnthropicPath, preview.Endpoint)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(preview.Body, &body))
+		require.EqualValues(t, 32000, body["max_tokens"])
+		system := body["system"].([]any)
+		require.Equal(t, "你是测试助手", system[0].(map[string]any)["text"])
+		messages := body["messages"].([]any)
+		content := messages[0].(map[string]any)["content"].([]any)
+		require.Equal(t, "画一只猫", content[0].(map[string]any)["text"])
+	})
+
+	t.Run("responses 协议：系统提示词进 instructions", func(t *testing.T) {
+		preview, err := svc.BuildIntelligenceCheckPayloadPreview(context.Background(), req, "responses")
+		require.NoError(t, err)
+		require.Equal(t, "responses", preview.Protocol)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(preview.Body, &body))
+		require.Equal(t, "你是测试助手", body["instructions"])
+		require.EqualValues(t, 32000, body["max_output_tokens"])
+	})
+
+	t.Run("chat 协议：系统提示词插成 system 消息，题面是 user 消息", func(t *testing.T) {
+		preview, err := svc.BuildIntelligenceCheckPayloadPreview(context.Background(), req, "chat")
+		require.NoError(t, err)
+		require.Equal(t, "chat", preview.Protocol)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(preview.Body, &body))
+		messages := body["messages"].([]any)
+		require.Len(t, messages, 2)
+		require.Equal(t, "system", messages[0].(map[string]any)["role"])
+		require.Equal(t, "你是测试助手", messages[0].(map[string]any)["content"])
+		require.Equal(t, "user", messages[1].(map[string]any)["role"])
+		require.Equal(t, "画一只猫", messages[1].(map[string]any)["content"])
+	})
+
+	t.Run("额外请求体照常合并且 model 被写回", func(t *testing.T) {
+		reqWithBody := req
+		reqWithBody.BodyOverride = `{"temperature": 0.2, "model": "hacked"}`
+		preview, err := svc.BuildIntelligenceCheckPayloadPreview(context.Background(), reqWithBody, "chat")
+		require.NoError(t, err)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(preview.Body, &body))
+		require.EqualValues(t, 0.2, body["temperature"])
+		require.Equal(t, "claude-opus-5-5", body["model"])
+	})
+}
+
+func TestIntelligenceCheckPreviewProtocol(t *testing.T) {
+	require.Equal(t, "claude", intelligenceCheckPreviewProtocol(&Account{Platform: PlatformAnthropic}))
+	// openai 账号默认走 Responses（openai_compat.ShouldUseResponsesAPI 在 extra 没写明时返回 true）`n	require.Equal(t, "responses", intelligenceCheckPreviewProtocol(&Account{Platform: PlatformOpenAI}))`n	// 其他平台（grok 等）按 chat 展示`n	require.Equal(t, "chat", intelligenceCheckPreviewProtocol(&Account{Platform: PlatformGrok}))
+	require.Equal(t, "", intelligenceCheckPreviewProtocol(nil))
 }

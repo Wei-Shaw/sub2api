@@ -15,6 +15,45 @@ import type {
 /** 人工评审结论：pass = 通过，fail = 不通过。 */
 export type IntelligenceCheckReviewVerdict = 'pass' | 'fail'
 
+/** 预览用的协议：Claude messages / OpenAI Responses / Chat Completions。 */
+export type IntelligenceCheckPreviewProtocol = 'claude' | 'responses' | 'chat'
+
+/**
+ * 「按当前设置/账号配置，这次跑测会发给上游什么」的只读快照（2026-12-15）。
+ * body 是后端用**真实跑测同一个构造函数**拼出来的请求体，所以可以和实际发出的逐字对照。
+ */
+export interface IntelligenceCheckPayloadPreview {
+  protocol: IntelligenceCheckPreviewProtocol
+  /** 实际会打的协议路径，例如 /v1/messages */
+  endpoint: string
+  /** 这次会用哪个模型（账号级优先，其次全局） */
+  model: string
+  /** 最终请求体（已含题面 / 系统提示词 / 额外请求体 / 上限 / 强度 / 流式） */
+  body: unknown
+}
+
+/**
+ * 取「会发出的请求体」预览。只读，不发任何上游请求。
+ *
+ * - 给 accountId：按该账号的真实协议推断（Claude / Responses / Chat）；
+ * - 不给：必须用 protocol 指定一个。
+ */
+async function previewPayload(params: {
+  accountId?: number | null
+  protocol?: IntelligenceCheckPreviewProtocol
+}): Promise<IntelligenceCheckPayloadPreview> {
+  const { data } = await apiClient.get<IntelligenceCheckPayloadPreview>(
+    '/admin/intelligence-check/payload-preview',
+    {
+      params: {
+        ...(params.accountId ? { account_id: params.accountId } : {}),
+        ...(params.protocol ? { protocol: params.protocol } : {})
+      }
+    }
+  )
+  return data
+}
+
 /**
  * 一次人工评审的结果。
  * verdict 是评审结论；account_status / status_synced 描述账号状态联动：
@@ -101,6 +140,7 @@ export async function reviewRun(
 }
 
 export const intelligenceCheckAPI = {
+  previewPayload,
   listRuns,
   getRun,
   getArtifact,
@@ -109,3 +149,4 @@ export const intelligenceCheckAPI = {
 }
 
 export default intelligenceCheckAPI
+

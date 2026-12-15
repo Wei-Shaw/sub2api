@@ -9263,6 +9263,12 @@
                     {{ t("admin.settings.intelligenceCheck.bodyOverrideHint") }}
                   </p>
                 </div>
+
+                <!--
+                  2026-12-15 主人要求：把「模型实际会发给上游的内容」摆出来，改完能对照、能还原。
+                  没有账号时三种协议都列出来（点了才请求，不会每次进页面都打接口）。
+                -->
+                <IntelligenceCheckPayloadPreview />
               </div>
             </div>
           </div>
@@ -9391,6 +9397,7 @@ import {
   type SiteBillingMode,
 } from "@/utils/siteBillingMode";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import IntelligenceCheckPayloadPreview from "@/components/account/IntelligenceCheckPayloadPreview.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
 import GroupBadge from "@/components/common/GroupBadge.vue";
@@ -14020,4 +14027,5 @@ watch(
     0 1px 0 rgb(255 255 255 / 0.06) inset;
 }
 </style>
+
 

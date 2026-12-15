@@ -152,7 +152,14 @@ export default {
         systemPromptPlaceholder: '留空跟随系统设置（Claude 用 Claude Code 的 system、OpenAI 用默认 instructions）',
         systemPromptHint: '留空跟随系统设置；Claude 自动换成 system 块数组、OpenAI 写 instructions、Chat Completions 插一条 system 消息。',
         bodyOverrideLabel: '额外请求体（JSON 对象）',
-        bodyOverrideHint: '留空跟随系统设置；填写后深度合并进这个账号的请求体（model 由平台强制写回），非法 JSON 保存会被拒。'
+        bodyOverrideHint: '留空跟随系统设置；填写后深度合并进这个账号的请求体（model 由平台强制写回），非法 JSON 保存会被拒。',
+        // 2026-12-15：只读预览，避免管理员改完想还原时没有参考。
+        previewTitle: '会发给上游的请求体',
+        previewHint: '按当前设置/账号配置实时拼出来（只读，不会真的发请求）；可复制下来当恢复参照。',
+        previewLoad: '预览',
+        previewLoading: '生成中…',
+        previewCopy: '复制',
+        previewCopied: '已复制'
       },
       ollamaCloud: {
         title: 'Ollama Cloud 用量',

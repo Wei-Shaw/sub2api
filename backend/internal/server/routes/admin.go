@@ -776,6 +776,9 @@ func registerScheduledTestRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerIntelligenceCheckRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	// 只读预览：按当前设置/账号配置，返回「这次跑测会发给上游的请求体」（不发送任何上游请求）。
+	admin.GET("/intelligence-check/payload-preview", h.Admin.IntelligenceCheck.PreviewPayload)
+
 	runs := admin.Group("/intelligence-check/runs")
 	{
 		runs.GET("", h.Admin.IntelligenceCheck.ListRuns)

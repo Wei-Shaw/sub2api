@@ -128,6 +128,9 @@
         />
         <p class="input-hint">{{ t('admin.accounts.intelligenceCheck.bodyOverrideHint') }}</p>
       </div>
+
+      <!-- 2026-12-15：把「实际会发给上游的请求体」摆出来，改完能对照、能还原。 -->
+      <IntelligenceCheckPayloadPreview :account-id="accountId" />
     </template>
   </section>
 </template>
@@ -137,6 +140,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Toggle from '@/components/common/Toggle.vue'
 import type { IntelligenceCheckAccountConfig } from '@/types'
+import IntelligenceCheckPayloadPreview from '@/components/account/IntelligenceCheckPayloadPreview.vue'
 
 // 与后端 service.IntelligenceCheckMinIntervalMinutes / MaxIntervalMinutes 保持一致。
 const MIN_INTERVAL_MINUTES = 5
@@ -161,7 +165,7 @@ const BODY_OVERRIDE_PLACEHOLDER = `{
   "stream": true
 }`
 
-const props = defineProps<{ modelValue: IntelligenceCheckAccountConfig }>()
+const props = defineProps<{ modelValue: IntelligenceCheckAccountConfig; accountId?: number | null }>()
 const emit = defineEmits<{ 'update:modelValue': [value: IntelligenceCheckAccountConfig] }>()
 const { t } = useI18n()
 
@@ -213,3 +217,4 @@ const handleBodyOverrideInput = (event: Event) => {
   patch({ bodyOverride: (event.target as HTMLTextAreaElement).value })
 }
 </script>
+

@@ -2318,7 +2318,7 @@
         @updated="handleOllamaCloudUsageUpdated"
       />
 
-      <IntelligenceCheckSettings v-model="intelligenceCheckConfig" />
+      <IntelligenceCheckSettings v-model="intelligenceCheckConfig" :account-id="props.account?.id ?? null" />
 
       <section
         v-if="account?.opencode_go_usage?.eligible"
@@ -6844,4 +6844,6 @@ const handleMixedChannelCancel = () => {
   clearMixedChannelDialog()
 }
 </script>
+
+
 
