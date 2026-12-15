@@ -4268,6 +4268,10 @@ const intelligenceCheckConfig = ref<IntelligenceCheckAccountConfig>({
   intervalMinutes: null,
   modelId: '',
   reasoningEffort: '',
+  // 2026-12-15：这三个是账号级覆盖，留空 = 跟随系统设置里那三项。
+  prompt: '',
+  systemPrompt: '',
+  bodyOverride: '',
 })
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
@@ -4290,6 +4294,9 @@ const readIntelligenceCheckConfig = (extra: unknown): IntelligenceCheckAccountCo
       : null,
     modelId: typeof model === 'string' ? model : '',
     reasoningEffort: typeof effort === 'string' ? effort : '',
+    prompt: typeof source.intelligence_check_prompt === 'string' ? source.intelligence_check_prompt : '',
+    systemPrompt: typeof source.intelligence_check_system_prompt === 'string' ? source.intelligence_check_system_prompt : '',
+    bodyOverride: typeof source.intelligence_check_body_override === 'string' ? source.intelligence_check_body_override : '',
   }
 }
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
@@ -6768,6 +6775,26 @@ const handleSubmit = async () => {
     } else {
       delete mergedIntelligenceCheckExtra.intelligence_check_reasoning_effort
     }
+    // 2026-12-15：题面 / 系统提示词 / 额外请求体，留空即删键（= 跟随系统设置）。
+    const intelligenceCheckPrompt = intelligenceCheckConfig.value.prompt.trim()
+    if (intelligenceCheckPrompt) {
+      mergedIntelligenceCheckExtra.intelligence_check_prompt = intelligenceCheckPrompt
+    } else {
+      delete mergedIntelligenceCheckExtra.intelligence_check_prompt
+    }
+    const intelligenceCheckSystemPrompt = intelligenceCheckConfig.value.systemPrompt.trim()
+    if (intelligenceCheckSystemPrompt) {
+      mergedIntelligenceCheckExtra.intelligence_check_system_prompt = intelligenceCheckSystemPrompt
+    } else {
+      delete mergedIntelligenceCheckExtra.intelligence_check_system_prompt
+    }
+    // 额外请求体：只做首尾空白裁剪，内容原样交给后端校验（非法 JSON 后端会 400）。
+    const intelligenceCheckBodyOverride = intelligenceCheckConfig.value.bodyOverride.trim()
+    if (intelligenceCheckBodyOverride) {
+      mergedIntelligenceCheckExtra.intelligence_check_body_override = intelligenceCheckBodyOverride
+    } else {
+      delete mergedIntelligenceCheckExtra.intelligence_check_body_override
+    }
     updatePayload.extra = mergedIntelligenceCheckExtra
 
     if (
@@ -6817,3 +6844,4 @@ const handleMixedChannelCancel = () => {
   clearMixedChannelDialog()
 }
 </script>
+

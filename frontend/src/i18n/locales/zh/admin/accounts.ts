@@ -143,7 +143,16 @@ export default {
         modelHint: '留空跟随全局设置；填写后该账号只用这个模型跑测。',
         reasoningEffortLabel: '思考强度',
         reasoningEffortPlaceholder: '留空则跟随全局设置',
-        reasoningEffortHint: '留空跟随全局设置；填写后该账号用这个思考强度跑测（如 low / medium / high / max）。'
+        reasoningEffortHint: '留空跟随全局设置；填写后该账号用这个思考强度跑测（如 low / medium / high / max）。',
+        // 2026-12-15：与「系统设置 → 智力检测」里那三项同名同义，只是可以按账号覆盖。
+        promptLabel: '题面（提示词）',
+        promptPlaceholder: '留空跟随系统设置：使用系统设置里的题面（默认是画「鹈鹕骑自行车」）',
+        promptHint: '留空跟随系统设置；填写后这个账号只跑你写的题面，适合按账号试不同题型。',
+        systemPromptLabel: '系统提示词',
+        systemPromptPlaceholder: '留空跟随系统设置（Claude 用 Claude Code 的 system、OpenAI 用默认 instructions）',
+        systemPromptHint: '留空跟随系统设置；Claude 自动换成 system 块数组、OpenAI 写 instructions、Chat Completions 插一条 system 消息。',
+        bodyOverrideLabel: '额外请求体（JSON 对象）',
+        bodyOverrideHint: '留空跟随系统设置；填写后深度合并进这个账号的请求体（model 由平台强制写回），非法 JSON 保存会被拒。'
       },
       ollamaCloud: {
         title: 'Ollama Cloud 用量',

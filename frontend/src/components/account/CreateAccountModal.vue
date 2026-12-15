@@ -4518,6 +4518,10 @@ const intelligenceCheckConfig = ref<IntelligenceCheckAccountConfig>({
   intervalMinutes: null,
   modelId: '',
   reasoningEffort: '',
+  // 2026-12-15：账号级题面/系统提示词/额外请求体，留空 = 跟随系统设置。
+  prompt: '',
+  systemPrompt: '',
+  bodyOverride: '',
 })
 
 // 智力检测：四个值全默认时不写任何 intelligence_check_* 键，保持创建请求与既有账号数据干净；
@@ -6039,7 +6043,7 @@ const resetForm = () => {
   apiKeyBaseUrl.value = 'https://api.anthropic.com'
   apiKeyValue.value = ''
   upstreamRequestIdHeader.value = ''
-  intelligenceCheckConfig.value = { enabled: false, intervalMinutes: null, modelId: '', reasoningEffort: '' }
+  intelligenceCheckConfig.value = { enabled: false, intervalMinutes: null, modelId: '', reasoningEffort: '', prompt: '', systemPrompt: '', bodyOverride: '' }
   upstreamBillingAutoProbeEnabled.value = true
   upstreamGroupSyncEnabled.value = false
   createSchedulingThresholdOverrideEnabled.value = false
@@ -7940,3 +7944,4 @@ const handleCookieAuth = async (sessionKey: string) => {
   }
 }
 </script>
+

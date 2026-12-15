@@ -23,6 +23,11 @@ const (
 	// IntelligenceCheckReasoningEffortExtraKey 是账号级思考强度覆盖；缺省跟随全局设置。
 	// 留空即「跟随全局」，与该账号的模型覆盖同一套语义。
 	IntelligenceCheckReasoningEffortExtraKey = "intelligence_check_reasoning_effort"
+	// 2026-12-15 主人要求：系统设置里那三项（题面 / 系统提示词 / 额外请求体）也要能按账号覆盖。
+	// 语义与全局同名设置完全一致，留空 = 跟随全局；账号填了就以账号为准。
+	IntelligenceCheckPromptExtraKey       = "intelligence_check_prompt"
+	IntelligenceCheckSystemPromptExtraKey = "intelligence_check_system_prompt"
+	IntelligenceCheckBodyOverrideExtraKey = "intelligence_check_body_override"
 )
 
 // 账号级覆盖间隔的合法区间（分钟），与全局设置共用同一套边界。
@@ -77,6 +82,36 @@ func ValidateIntelligenceCheckExtra(extra map[string]any) error {
 			)
 		}
 	}
+	// 题面 / 系统提示词：必须是字符串。
+	for key, code := range map[string]string{
+		IntelligenceCheckPromptExtraKey:       "INTELLIGENCE_CHECK_PROMPT_INVALID",
+		IntelligenceCheckSystemPromptExtraKey: "INTELLIGENCE_CHECK_SYSTEM_PROMPT_INVALID",
+	} {
+		if raw, exists := extra[key]; exists {
+			if _, ok := raw.(string); !ok {
+				return infraerrors.BadRequest(code, key+" must be a string")
+			}
+		}
+	}
+	// 额外请求体：必须是「JSON 对象」的字符串（与系统设置那条校验同口径）。
+	if raw, exists := extra[IntelligenceCheckBodyOverrideExtraKey]; exists {
+		text, ok := raw.(string)
+		if !ok {
+			return infraerrors.BadRequest(
+				"INTELLIGENCE_CHECK_BODY_OVERRIDE_INVALID",
+				"intelligence_check_body_override must be a JSON object string",
+			)
+		}
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			var probe map[string]any
+			if err := json.Unmarshal([]byte(trimmed), &probe); err != nil {
+				return infraerrors.BadRequest(
+					"INTELLIGENCE_CHECK_BODY_OVERRIDE_INVALID",
+					"intelligence_check_body_override must be a JSON object: "+err.Error(),
+				)
+			}
+		}
+	}
 	return nil
 }
 
@@ -125,6 +160,27 @@ func NormalizeIntelligenceCheckExtra(extra map[string]any) (map[string]any, erro
 			normalized[IntelligenceCheckReasoningEffortExtraKey] = effort
 		}
 	}
+	// 题面 / 系统提示词 / 额外请求体：空串一律删键（= 跟随全局），与上面两项同一套语义。
+	// 这里保留换行（题面是多行文本），只去掉首尾空白。
+	for _, key := range []string{
+		IntelligenceCheckPromptExtraKey,
+		IntelligenceCheckSystemPromptExtraKey,
+		IntelligenceCheckBodyOverrideExtraKey,
+	} {
+		raw, exists := normalized[key]
+		if !exists {
+			continue
+		}
+		text := ""
+		if value, ok := raw.(string); ok {
+			text = strings.TrimSpace(value)
+		}
+		if text == "" {
+			delete(normalized, key)
+			continue
+		}
+		normalized[key] = text
+	}
 	return normalized, nil
 }
 
@@ -138,6 +194,11 @@ type IntelligenceCheckAccountConfig struct {
 	ModelID string
 	// ReasoningEffort 为空表示跟随全局设置。
 	ReasoningEffort string
+	// Prompt / SystemPrompt / BodyOverride 为空表示跟随全局设置（2026-12-15）。
+	// 语义与系统设置里那三项完全一致：账号填了就以账号为准。
+	Prompt       string
+	SystemPrompt string
+	BodyOverride string
 }
 
 // ReadIntelligenceCheckAccountConfig 从账号 extra 读取配置。
@@ -160,6 +221,15 @@ func ReadIntelligenceCheckAccountConfig(extra map[string]any) IntelligenceCheckA
 	}
 	if effort, ok := extra[IntelligenceCheckReasoningEffortExtraKey].(string); ok {
 		config.ReasoningEffort = strings.TrimSpace(effort)
+	}
+	if prompt, ok := extra[IntelligenceCheckPromptExtraKey].(string); ok {
+		config.Prompt = strings.TrimSpace(prompt)
+	}
+	if systemPrompt, ok := extra[IntelligenceCheckSystemPromptExtraKey].(string); ok {
+		config.SystemPrompt = strings.TrimSpace(systemPrompt)
+	}
+	if bodyOverride, ok := extra[IntelligenceCheckBodyOverrideExtraKey].(string); ok {
+		config.BodyOverride = strings.TrimSpace(bodyOverride)
 	}
 	return config
 }

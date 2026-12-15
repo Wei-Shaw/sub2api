@@ -451,3 +451,67 @@ func TestIntelligenceCheckPayload_ClaudeSystemOverrideShape(t *testing.T) {
 	require.Equal(t, "text", blocks[0]["type"])
 	require.Equal(t, "你是测试助手", blocks[0]["text"])
 }
+
+// 2026-12-15：题面 / 系统提示词 / 额外请求体也支持账号级覆盖（与系统设置同名同义）。
+func TestIntelligenceCheckAccountExtra_PayloadFields(t *testing.T) {
+	extra := map[string]any{
+		IntelligenceCheckPromptExtraKey:       "  画一只猫开小汽车  ",
+		IntelligenceCheckSystemPromptExtraKey: " 你是测试助手 ",
+		IntelligenceCheckBodyOverrideExtraKey: `  {"temperature": 0}  `,
+	}
+	require.NoError(t, ValidateIntelligenceCheckExtra(extra))
+
+	normalized, err := NormalizeIntelligenceCheckExtra(extra)
+	require.NoError(t, err)
+	// 首尾空白被裁掉，内容保留
+	require.Equal(t, "画一只猫开小汽车", normalized[IntelligenceCheckPromptExtraKey])
+	require.Equal(t, "你是测试助手", normalized[IntelligenceCheckSystemPromptExtraKey])
+	require.Equal(t, `{"temperature": 0}`, normalized[IntelligenceCheckBodyOverrideExtraKey])
+
+	config := ReadIntelligenceCheckAccountConfig(normalized)
+	require.Equal(t, "画一只猫开小汽车", config.Prompt)
+	require.Equal(t, "你是测试助手", config.SystemPrompt)
+	require.Equal(t, `{"temperature": 0}`, config.BodyOverride)
+}
+
+func TestNormalizeIntelligenceCheckExtra_DropsBlankPayloadFields(t *testing.T) {
+	normalized, err := NormalizeIntelligenceCheckExtra(map[string]any{
+		IntelligenceCheckPromptExtraKey:       "   ",
+		IntelligenceCheckSystemPromptExtraKey: "",
+		IntelligenceCheckBodyOverrideExtraKey: "\n",
+	})
+	require.NoError(t, err)
+	// 空 = 跟随系统设置：键必须被删掉，而不是留一个空串（否则会盖掉全局）
+	for _, key := range []string{
+		IntelligenceCheckPromptExtraKey,
+		IntelligenceCheckSystemPromptExtraKey,
+		IntelligenceCheckBodyOverrideExtraKey,
+	} {
+		require.NotContains(t, normalized, key)
+	}
+	config := ReadIntelligenceCheckAccountConfig(normalized)
+	require.Empty(t, config.Prompt)
+	require.Empty(t, config.SystemPrompt)
+	require.Empty(t, config.BodyOverride)
+}
+
+func TestIntelligenceCheckAccountExtra_BodyOverrideValidation(t *testing.T) {
+	// 非对象 JSON 一律拒（与系统设置那条校验同口径）
+	require.Error(t, ValidateIntelligenceCheckExtra(map[string]any{
+		IntelligenceCheckBodyOverrideExtraKey: `[1, 2]`,
+	}))
+	require.Error(t, ValidateIntelligenceCheckExtra(map[string]any{
+		IntelligenceCheckBodyOverrideExtraKey: `{"a":`,
+	}))
+	// 类型不对也拒
+	require.Error(t, ValidateIntelligenceCheckExtra(map[string]any{
+		IntelligenceCheckBodyOverrideExtraKey: 1,
+	}))
+	// 空串 / 合法对象放行
+	require.NoError(t, ValidateIntelligenceCheckExtra(map[string]any{
+		IntelligenceCheckBodyOverrideExtraKey: "   ",
+	}))
+	require.NoError(t, ValidateIntelligenceCheckExtra(map[string]any{
+		IntelligenceCheckBodyOverrideExtraKey: `{"stream": false}`,
+	}))
+}

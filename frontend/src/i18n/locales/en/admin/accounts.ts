@@ -299,7 +299,19 @@ export default {
         modelHint: 'Leave empty to follow the global setting; when set, this account is only checked with this model.',
         reasoningEffortLabel: 'Reasoning effort',
         reasoningEffortPlaceholder: 'Leave empty to follow the global setting',
-        reasoningEffortHint: 'Leave empty to follow the global setting; when set, this account is checked with this reasoning effort (e.g. low / medium / high / max).'
+        reasoningEffortHint:
+          'Leave empty to follow the global setting; when set, this account is checked with this reasoning effort (e.g. low / medium / high / max).',
+        // 2026-12-15: same three knobs as Settings → Intelligence check, but per account.
+        promptLabel: 'Prompt',
+        promptPlaceholder: 'Empty = follow Settings (the built-in "pelican riding a bicycle" prompt)',
+        promptHint: 'Empty = follow Settings; when set, this account is checked with your prompt only.',
+        systemPromptLabel: 'System prompt',
+        systemPromptPlaceholder: "Empty = follow Settings (Claude Code system for Claude, default instructions for OpenAI)",
+        systemPromptHint:
+          'Empty = follow Settings; the platform converts it to a system block array for Claude, instructions for Responses, a system message for Chat Completions.',
+        bodyOverrideLabel: 'Extra request body (JSON object)',
+        bodyOverrideHint:
+          'Empty = follow Settings; when set it is deep-merged into this account\'s request body (model is forced back by the platform). Invalid JSON is rejected on save.'
       },
       ollamaCloud: {
         title: 'Ollama Cloud usage',

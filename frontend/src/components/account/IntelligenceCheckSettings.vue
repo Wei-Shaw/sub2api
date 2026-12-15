@@ -76,6 +76,58 @@
         </datalist>
         <p class="input-hint">{{ t('admin.accounts.intelligenceCheck.reasoningEffortHint') }}</p>
       </div>
+
+      <!--
+        2026-12-15 主人要求：系统设置里那三项（题面 / 系统提示词 / 额外请求体）也要能按账号覆盖。
+        三个框都「留空 = 跟随系统设置」，填了就以本账号为准；协议换形由后端统一处理。
+      -->
+      <div>
+        <label class="input-label" for="intelligence-check-prompt">
+          {{ t('admin.accounts.intelligenceCheck.promptLabel') }}
+        </label>
+        <textarea
+          id="intelligence-check-prompt"
+          :value="modelValue.prompt"
+          rows="5"
+          class="input font-mono text-xs leading-5"
+          :placeholder="t('admin.accounts.intelligenceCheck.promptPlaceholder')"
+          data-testid="intelligence-check-prompt"
+          @input="handlePromptInput"
+        />
+        <p class="input-hint">{{ t('admin.accounts.intelligenceCheck.promptHint') }}</p>
+      </div>
+
+      <div>
+        <label class="input-label" for="intelligence-check-system-prompt">
+          {{ t('admin.accounts.intelligenceCheck.systemPromptLabel') }}
+        </label>
+        <textarea
+          id="intelligence-check-system-prompt"
+          :value="modelValue.systemPrompt"
+          rows="3"
+          class="input font-mono text-xs leading-5"
+          :placeholder="t('admin.accounts.intelligenceCheck.systemPromptPlaceholder')"
+          data-testid="intelligence-check-system-prompt"
+          @input="handleSystemPromptInput"
+        />
+        <p class="input-hint">{{ t('admin.accounts.intelligenceCheck.systemPromptHint') }}</p>
+      </div>
+
+      <div>
+        <label class="input-label" for="intelligence-check-body-override">
+          {{ t('admin.accounts.intelligenceCheck.bodyOverrideLabel') }}
+        </label>
+        <textarea
+          id="intelligence-check-body-override"
+          :value="modelValue.bodyOverride"
+          rows="4"
+          class="input font-mono text-xs leading-5"
+          :placeholder="BODY_OVERRIDE_PLACEHOLDER"
+          data-testid="intelligence-check-body-override"
+          @input="handleBodyOverrideInput"
+        />
+        <p class="input-hint">{{ t('admin.accounts.intelligenceCheck.bodyOverrideHint') }}</p>
+      </div>
     </template>
   </section>
 </template>
@@ -95,6 +147,19 @@ const MAX_INTERVAL_MINUTES = 7 * 24 * 60
 // 注意 gpt-6-astra 明确不支持 none（会返回 HTTP 400），minimal 也仅限早期 GPT-5 系列，
 // 所以不把它们放进建议列表，避免误导。
 const REASONING_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+/**
+ * 「额外请求体」的示例占位符。
+ *
+ * ⚠️ 和设置页同一个坑（2026-12-14 线上白屏）：这段是 JSON，带 `{` `}`；
+ * 千万不能放进 i18n 文案里——vue-i18n 会把 `{...}` 当占位符语法，编译语言包时直接抛错，
+ * 整个页面（这里是编辑账号弹窗）会跟着挂掉。所以放组件常量。
+ */
+const BODY_OVERRIDE_PLACEHOLDER = `{
+  "temperature": 0.7,
+  "thinking": { "type": "disabled" },
+  "stream": true
+}`
 
 const props = defineProps<{ modelValue: IntelligenceCheckAccountConfig }>()
 const emit = defineEmits<{ 'update:modelValue': [value: IntelligenceCheckAccountConfig] }>()
@@ -132,5 +197,19 @@ const handleModelInput = (event: Event) => {
 // 同样留空即「跟随全局设置」，由提交侧删除对应的 extra 键来表达。
 const handleReasoningEffortInput = (event: Event) => {
   patch({ reasoningEffort: (event.target as HTMLInputElement).value })
+}
+
+// 2026-12-15：题面 / 系统提示词 / 额外请求体也支持账号级覆盖（与系统设置里那三项同名同义）。
+// 多行文本：保留换行，只让提交侧 trim 首尾空白。
+const handlePromptInput = (event: Event) => {
+  patch({ prompt: (event.target as HTMLTextAreaElement).value })
+}
+
+const handleSystemPromptInput = (event: Event) => {
+  patch({ systemPrompt: (event.target as HTMLTextAreaElement).value })
+}
+
+const handleBodyOverrideInput = (event: Event) => {
+  patch({ bodyOverride: (event.target as HTMLTextAreaElement).value })
 }
 </script>

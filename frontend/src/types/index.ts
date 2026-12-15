@@ -1256,7 +1256,7 @@ export interface CreateIntelligenceCheckRunRequest {
   prompt_variant?: string
 }
 
-// 智力检测（鹈鹕测试）的账号级配置，对应 accounts.extra 上的四个键。
+// 智力检测（鹈鹕测试）的账号级配置，对应 accounts.extra 上的七个键。
 export interface IntelligenceCheckAccountConfig {
   // 该账号是否参与智力检测。
   enabled: boolean
@@ -1266,6 +1266,10 @@ export interface IntelligenceCheckAccountConfig {
   modelId: string
   // 思考强度覆盖（low / medium / high / xhigh / max 等）；空串表示跟随全局设置。
   reasoningEffort: string
+  // 题面 / 系统提示词 / 额外请求体覆盖（2026-12-15）：空串表示跟随系统设置里那三项。
+  prompt: string
+  systemPrompt: string
+  bodyOverride: string
 }
 
 export interface OllamaCloudUsageState {
@@ -2759,3 +2763,4 @@ export type {
   PlatformQuotaWindow,
   PlatformQuotasResponse,
 } from '@/api/admin/users'
+

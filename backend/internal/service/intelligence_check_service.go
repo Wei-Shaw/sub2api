@@ -149,17 +149,24 @@ func (s *IntelligenceCheckService) resolveRequestDefaults(ctx context.Context, r
 	// 注意它必须在任何早返回之前执行，否则字段齐全的调用会绕过这个开关。
 	req.DisableStream = !settings.StreamEnabled
 
-	// 题面 / 系统提示词 / 额外请求体（2026-12-14）：同样是「字段为空才填」。
-	// 手工重跑只带 account_id 时，这三项必须从全局设置取到，否则管理员改的题面
-	// 只在定时调度那条路上生效，会出现「改了没效果」的错觉。
-	if strings.TrimSpace(req.Prompt) == "" {
-		req.Prompt = strings.TrimSpace(settings.Prompt)
-	}
-	if strings.TrimSpace(req.SystemPrompt) == "" {
-		req.SystemPrompt = strings.TrimSpace(settings.SystemPrompt)
-	}
-	if strings.TrimSpace(req.BodyOverride) == "" {
-		req.BodyOverride = strings.TrimSpace(settings.BodyOverride)
+	// 题面 / 系统提示词 / 额外请求体（2026-12-14 全局、2026-12-15 支持账号级覆盖）：
+	// 优先级 = 账号 extra > 全局设置 > 内置默认。
+	// 手工重跑只带 account_id 时这三项必须能被补上，否则「改了没效果」。
+	// 账号级要先读一次 extra，所以放在上面的 needModel/needEffort 之外单独处理。
+	if strings.TrimSpace(req.Prompt) == "" || strings.TrimSpace(req.SystemPrompt) == "" || strings.TrimSpace(req.BodyOverride) == "" {
+		var config IntelligenceCheckAccountConfig
+		if account, accErr := s.accountRepo.GetByID(ctx, req.AccountID); accErr == nil && account != nil {
+			config = ReadIntelligenceCheckAccountConfig(account.Extra)
+		}
+		if strings.TrimSpace(req.Prompt) == "" {
+			req.Prompt = nonEmpty(config.Prompt, strings.TrimSpace(settings.Prompt))
+		}
+		if strings.TrimSpace(req.SystemPrompt) == "" {
+			req.SystemPrompt = nonEmpty(config.SystemPrompt, strings.TrimSpace(settings.SystemPrompt))
+		}
+		if strings.TrimSpace(req.BodyOverride) == "" {
+			req.BodyOverride = nonEmpty(config.BodyOverride, strings.TrimSpace(settings.BodyOverride))
+		}
 	}
 
 	if !needModel && !needEffort && !needTokens && !needTimeout {
