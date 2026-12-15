@@ -2880,6 +2880,9 @@ func TestOpenAIGatewayService_OAuthLegacy_GroupForceOpenAIUltrafast(t *testing.T
 
 func TestResponsesCacheableCodexDefaults(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	const update = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
+	const user = `{"type":"message","role":"user","content":"hi"}`
+	const developer = `{"type":"message","role":"developer","content":"custom"}`
 	for _, tc := range []struct {
 		name, model, fields, wantRole, wantText, wantInstructions string
 		count                                                     int
@@ -2887,6 +2890,10 @@ func TestResponsesCacheableCodexDefaults(t *testing.T) {
 		{"ordinary", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"}]`, "developer", "base", "", 2},
 		{"string", "gpt-6.2-sol", `"input":"hi"`, "developer", "base", "", 2},
 		{"client base", "gpt-6.3-astra", `"input":[{"role":"developer","content":[{"type":"input_text","text":"custom"}]},{"role":"user","content":"hi"}]`, "developer", "custom", "", 2},
+		{"update before user", "gpt-6.3-astra", `"input":[` + update + `,` + user + `]`, "developer", "base", "", 3},
+		{"update before client base", "gpt-6.3-astra", `"input":[` + update + `,` + developer + `,` + user + `]`, "developer", "custom", "", 3},
+		{"sol update before user", "gpt-6.2-sol", `"input":[` + update + `,` + user + `]`, "developer", "base", "", 3},
+		{"sol update before client base", "gpt-6.2-sol", `"input":[` + update + `,` + developer + `,` + user + `]`, "developer", "custom", "", 3},
 		{"append", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"},{"role":"assistant","content":"OK"},{"role":"user","content":"again"}]`, "developer", "base", "", 4},
 		{"explicit", "gpt-6.3-astra", `"instructions":"current turn","input":"hi"`, "user", "hi", "current turn", 1},
 		{"legacy", "gpt-6.1-sol", `"input":"hi"`, "user", "hi", "base", 1},
@@ -2917,9 +2924,15 @@ func TestResponsesCacheableCodexDefaults(t *testing.T) {
 				tc.wantText = base
 			}
 			require.True(t, out.Get("instructions").String() == tc.wantInstructions, "unexpected top-level instructions (%d bytes)", len(out.Get("instructions").String()))
-			require.Len(t, out.Get("input").Array(), tc.count)
-			require.Equal(t, tc.wantRole, out.Get("input.0.role").String())
-			content := out.Get("input.0.content")
+			items := out.Get("input").Array()
+			require.Len(t, items, tc.count)
+			if gjson.Get("{"+tc.fields+"}", "input.0.type").String() == responsesConfigurationUpdate {
+				require.JSONEq(t, update, items[0].Raw)
+				require.JSONEq(t, user, items[2].Raw)
+				items = items[1:]
+			}
+			require.Equal(t, tc.wantRole, items[0].Get("role").String())
+			content := items[0].Get("content")
 			if content.IsArray() {
 				content = content.Get("0.text")
 			}

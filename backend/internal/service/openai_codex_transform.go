@@ -1453,12 +1453,13 @@ func applyCacheableCodexDefault(body map[string]any, model string) {
 	default:
 		return
 	}
-	// Keep additional_tools in front. New clients supply their own developer
-	// prefix. System messages are handled by extractSystemMessagesFromInput.
+	// Keep leading tool declarations and configuration updates in place.
+	// A client developer prefix takes precedence; extractSystemMessagesFromInput
+	// handles system messages separately.
 	pos := 0
 	for ; pos < len(input); pos++ {
 		item, _ := input[pos].(map[string]any)
-		if item["type"] != "additional_tools" {
+		if item["type"] != "additional_tools" && item["type"] != responsesConfigurationUpdate {
 			break
 		}
 	}
