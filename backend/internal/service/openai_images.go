@@ -779,7 +779,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if err := validateCompatibleImagesModel(requestModel); err != nil {
 		return nil, err
 	}
-	upstreamModel := account.GetMappedModel(requestModel)
+	// In passthrough filter mode the account mapping is an allowlist of
+	// source names. Channel-level routing remains independent.
+	filterOnly := account.IsOpenAIPassthroughModelFilterEnabled()
+	upstreamModel := requestModel
+	if !filterOnly {
+		upstreamModel = account.GetMappedModel(requestModel)
+	}
 	if err := validateCompatibleImagesModel(upstreamModel); err != nil {
 		return nil, err
 	}
@@ -792,9 +798,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		parsed.Endpoint,
 		account.Type,
 	)
-	forwardBody, forwardContentType, err := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
-	if err != nil {
-		return nil, err
+	forwardBody, forwardContentType := body, parsed.ContentType
+	if !filterOnly || !parsed.ExplicitModel || upstreamModel != parsed.Model {
+		var err error
+		forwardBody, forwardContentType, err = rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// 生图是长耗时、上游侧已产生实际成本的操作：客户端中途断开不应连带取消上游请求。
 	// detachStreamUpstreamContext 在非流式时原样返回请求 context，于是客户端一断开

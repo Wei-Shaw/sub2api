@@ -1337,6 +1337,62 @@ func TestOpenAIImagesSSEClientErrorsAreNotRetryable(t *testing.T) {
 	}
 }
 
+func TestOpenAIImagesPassthroughModelFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		passthrough, filter, edit bool
+		channel, want             string
+	}{
+		{"filter only", true, true, false, "", "gpt-image-1"},
+		{"multipart", true, true, true, "", "gpt-image-1"},
+		{"explicit channel mapping", true, true, false, "gpt-image-2", "gpt-image-2"},
+		{"regular mapping", false, true, false, "", "gpt-image-1.5"},
+		{"legacy automatic passthrough", true, false, false, "", "gpt-image-1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, contentType := "/v1/images/generations", "application/json"
+			body := []byte(`{ "model": "gpt-image-1", "prompt":"hello", "n":3 }`)
+			if tc.edit {
+				var buf bytes.Buffer
+				mw := multipart.NewWriter(&buf)
+				require.NoError(t, mw.WriteField("model", "gpt-image-1"))
+				require.NoError(t, mw.WriteField("prompt", "hello"))
+				part, err := mw.CreateFormFile("image", "image.png")
+				require.NoError(t, err)
+				_, err = part.Write([]byte("png"))
+				require.NoError(t, err)
+				require.NoError(t, mw.Close())
+				path, contentType, body = "/v1/images/edits", mw.FormDataContentType(), buf.Bytes()
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", contentType)
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"aGVsbG8="}]}`)),
+			}}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://image-upstream.example/v1",
+					"model_mapping": map[string]any{"gpt-image-1": "gpt-image-1.5", "gpt-image-2": "gpt-image-1.5"}},
+				Extra: map[string]any{"openai_passthrough": tc.passthrough, "openai_passthrough_model_filter": tc.filter},
+			}
+			result, err := svc.ForwardImages(context.Background(), c, account, body, parsed, tc.channel)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, result.UpstreamModel)
+			if tc.passthrough && tc.filter && tc.channel == "" {
+				require.Equal(t, contentType, upstream.lastReq.Header.Get("Content-Type"))
+				require.Equal(t, body, upstream.lastBody)
+			} else {
+				require.Equal(t, tc.want, gjson.GetBytes(upstream.lastBody, "model").String())
+			}
+		})
+	}
+}
+
 func TestOpenAIGatewayServiceForwardImages_APIKeyGenerationUsesConfiguredV1BaseURL(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-image-2","prompt":"draw a cat","response_format":"b64_json"}`)
