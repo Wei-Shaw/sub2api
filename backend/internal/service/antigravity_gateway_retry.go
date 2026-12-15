@@ -1349,6 +1349,12 @@ func (s *AntigravityGatewayService) handleUpstreamError(
 			// 保持旧行为作为兜底，避免完全丢失模型级限流记录。
 			modelKey = resolveAntigravityModelKey(requestedModel)
 		}
+		// Gemini may reject a single request with a generic 429 while serving other users.
+		if isAntigravityGeminiModel(modelKey) && isBareAntigravity429(statusCode, headers, body) &&
+			classifyAntigravity429(body) == antigravity429Unknown {
+			logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 request_scoped account=%d model=%s", prefix, account.ID, modelKey)
+			return nil
+		}
 		if modelKey != "" {
 			if !s.setAntigravityModelRateLimits(ctx, s.accountRepo, account, modelKey, prefix, statusCode, resetAt, false) {
 				logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 model_rate_limit_set_failed model=%s", prefix, modelKey)
