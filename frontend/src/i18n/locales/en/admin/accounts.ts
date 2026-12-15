@@ -972,6 +972,41 @@ export default {
           websocket: 'In OpenAI WebSocket mode handshake headers are per connection: headers containing the request ID are not sent, and requests with different reported identities never share an upstream connection.'
         }
       },
+      clientIdentity: {
+        title: 'Client Identity Spoofing',
+        hint: 'Rewrite outbound User-Agent and companion official client headers per account instead of forwarding end-user UAs',
+        info: 'Applies to this API key account only and never affects OAuth accounts. Takes precedence over global force_codex_cli fallback, while explicit same-named headers in Header Override below still have final precedence. When disabled, end-user UAs are forwarded as-is.',
+        presetLabel: 'Identity Preset',
+        presets: {
+          claudeCode: {
+            title: 'Official Claude Code',
+            desc: 'claude-cli/* + x-stainless-* headers'
+          },
+          codexCli: {
+            title: 'Official Codex CLI',
+            desc: 'codex_cli_rs/* + originator / version'
+          },
+          custom: {
+            title: 'Custom',
+            desc: 'Specify a custom User-Agent string'
+          }
+        },
+        versionLabel: 'Client Version (Optional)',
+        versionHint: 'Leave empty to follow the system built-in/synced official version automatically, or pin a specific version.',
+        claudeVersionPlaceholder: 'Leave empty to follow system version (e.g. 2.1.321)',
+        codexVersionPlaceholder: 'Leave empty to follow system version (e.g. 0.146.0)',
+        customUserAgentLabel: 'Custom User-Agent',
+        customUserAgentPlaceholder: 'e.g. claude-cli/2.1.321 (external, cli) or any custom client identifier',
+        previewLabel: 'Outbound UA Preview',
+        claudeCompanionHint: 'Anthropic outbound paths automatically inject x-stainless-*, x-app, Accept, and anthropic-version (with x-stainless-helper-method: stream for streaming) and strip conflicting Codex headers.',
+        codexCompanionHint: 'OpenAI outbound paths (HTTP / passthrough / raw CC / WS handshake / auxiliary requests) automatically pair originator and version headers and strip conflicting x-stainless-* headers.',
+        bulkReplaceHint: 'Saving will replace the client identity spoofing configuration on all selected API key accounts.',
+        bulkDisableHint: 'Saving will disable client identity spoofing on selected accounts and restore end-user UA passthrough.',
+        invalidClaudeVersion: 'Invalid version format. Enter a valid semver version (e.g. 2.1.321)',
+        invalidCodexVersion: 'Invalid version format. Enter a valid Codex version (e.g. 0.146.0 or 0.147.0-alpha.4)',
+        customUserAgentRequired: 'User-Agent is required when using the Custom preset',
+        invalidUserAgent: 'User-Agent contains invalid control characters or exceeds 512 bytes'
+      },
       grokModelDiagnostics: {
         title: 'Model catalog diagnostics',
         configuredModels: 'Local configuration',

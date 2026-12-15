@@ -94,6 +94,9 @@ type openAIWSHandshakeCompatibilityKey struct {
 	// reportedIdentity 是握手头中由请求头覆写变量（{{user_id}} 等）生成的部分。
 	// 握手头建连后不可变，上报身份不同的请求绝不能共用连接，否则用户会被张冠李戴。
 	reportedIdentity string
+	// clientIdentity 是账号级客户端身份伪装生成的握手头签名（未启用时为空串）。
+	// 变更伪装配置后可确保不复用旧握手身份的池化连接。
+	clientIdentity string
 }
 
 type openAIWSConnLease struct {
@@ -2375,6 +2378,7 @@ func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Head
 	key := openAIWSHandshakeCompatibilityKey{
 		betaFeatures:     normalizeOpenAIWSBetaFeatures(headers),
 		reportedIdentity: account.headerOverrideReportedIdentity(headers),
+		clientIdentity:   account.ClientIdentityHandshakeKey(headers),
 	}
 	mode := activeCodexFingerprintMode(account)
 	if mode == codexFingerprintOff {

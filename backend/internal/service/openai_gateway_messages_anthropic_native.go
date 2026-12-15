@@ -249,9 +249,16 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	// UA 会命中其前置 Cloudflare bot 拦截（CF 1010/403），并被计入账号 403 strike。
 	applyOpenCodeUpstreamUserAgent(account, targetURL, req.Header)
 
+	// 账号级客户端身份伪装（仅 api_key 账号启用时生效）
+	account.ApplyClientIdentity(req.Header, ClientIdentityApplyOptions{
+		Protocol: ClientIdentityProtocolAnthropic,
+		IsStream: gjson.GetBytes(body, "stream").Bool(),
+	})
+
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	filterSonnet55ToolsetBetaHeader(req.Header, body, gjson.GetBytes(body, "model").String())
+	RecordOutboundUserAgentFromHeader(c, req.Header)
 	payloads := append([][]byte{body}, sessionBodies...)
 	applyOpenCodeSessionHeader(c, account, targetURL, req.Header, payloads...)
 

@@ -741,6 +741,59 @@
         </div>
       </div>
 
+      <!-- Client Identity Spoofing (eligible API-key platforms only) -->
+      <div v-if="allClientIdentitySpoofCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="flex items-center justify-between">
+          <div class="flex-1 pr-4">
+            <label
+              id="bulk-edit-client-identity-label"
+              class="input-label mb-0"
+              for="bulk-edit-client-identity-enabled"
+            >
+              {{ t('admin.accounts.clientIdentity.title') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.clientIdentity.hint') }}
+            </p>
+          </div>
+          <input
+            v-model="enableClientIdentity"
+            id="bulk-edit-client-identity-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-client-identity-body"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <div v-if="enableClientIdentity" id="bulk-edit-client-identity-body" class="mt-3 space-y-3">
+          <button
+            type="button"
+            data-testid="bulk-client-identity-toggle"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              clientIdentityEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+            @click="toggleBulkClientIdentity"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                clientIdentityEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+
+          <div v-if="clientIdentityEnabled" class="space-y-3">
+            <p class="text-xs text-amber-600 dark:text-amber-400">
+              {{ t('admin.accounts.clientIdentity.bulkReplaceHint') }}
+            </p>
+            <ClientIdentityEditor v-model="clientIdentityConfig" />
+          </div>
+          <p v-else class="text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.clientIdentity.bulkDisableHint') }}
+          </p>
+        </div>
+      </div>
+
       <!-- Header Override (eligible API-key platforms + grok OAuth) -->
       <div v-if="allHeaderOverrideCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="flex items-center justify-between">
@@ -1638,12 +1691,19 @@ import {
   getPresetMappingsByPlatform
 } from '@/composables/useModelWhitelist'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
+import ClientIdentityEditor from '@/components/account/ClientIdentityEditor.vue'
 import {
+  applyClientIdentity,
   buildHeaderOverridesObject,
+  createEmptyClientIdentityConfig,
+  defaultClientIdentityPresetForPlatform,
+  isClientIdentitySpoofCapable,
   isHeaderOverrideCapable,
+  validateClientIdentityConfig,
   validateHeaderOverrideRows,
   HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY,
   HEADER_OVERRIDES_CREDENTIAL_KEY,
+  type ClientIdentityConfig,
   type HeaderOverrideRow
 } from '@/components/account/credentialsBuilder'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
@@ -1761,6 +1821,16 @@ const allHeaderOverrideCapable = computed(() => {
   )
 })
 
+const allClientIdentitySpoofCapable = computed(() => {
+  return (
+    targetSelectedPlatforms.value.length > 0 &&
+    targetSelectedTypes.value.length > 0 &&
+    targetSelectedPlatforms.value.every(p =>
+      targetSelectedTypes.value.every(ty => isClientIdentitySpoofCapable(p, ty))
+    )
+  )
+})
+
 // 是否全部为 Anthropic OAuth/SetupToken（RPM 配置仅在此条件下显示）
 const allAnthropicOAuthOrSetupToken = computed(() => {
   return (
@@ -1804,6 +1874,7 @@ const headerOverrideAllowVariables = computed(
     targetSelectedTypes.value.every((type) => type === 'apikey')
 )
 const enableHeaderOverride = ref(false)
+const enableClientIdentity = ref(false)
 const enableProxy = ref(false)
 const enableConcurrency = ref(false)
 const enableLoadFactor = ref(false)
@@ -1842,6 +1913,19 @@ const customErrorCodeInput = ref<number | null>(null)
 const interceptWarmupRequests = ref(false)
 const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
+const clientIdentityEnabled = ref(false)
+const clientIdentityConfig = ref<ClientIdentityConfig>(createEmptyClientIdentityConfig())
+const toggleBulkClientIdentity = () => {
+  clientIdentityEnabled.value = !clientIdentityEnabled.value
+  if (clientIdentityEnabled.value && !clientIdentityConfig.value.preset) {
+    const firstPlatform = targetSelectedPlatforms.value[0] || 'anthropic'
+    clientIdentityConfig.value = {
+      preset: defaultClientIdentityPresetForPlatform(firstPlatform),
+      version: '',
+      userAgent: ''
+    }
+  }
+}
 const proxyId = ref<number | null>(null)
 const concurrency = ref(1)
 const loadFactor = ref<number | null>(null)
@@ -2235,6 +2319,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     credentialsChanged = true
   }
 
+  if (enableClientIdentity.value) {
+    applyClientIdentity(credentials, clientIdentityEnabled.value, clientIdentityConfig.value, 'bulk')
+    credentialsChanged = true
+  }
+
   if (enableHeaderOverride.value) {
     // 后端使用 JSONB || merge 语义：关闭时显式写入 false + 空对象以清除旧配置
     credentials[HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY] = headerOverrideEnabled.value
@@ -2405,6 +2494,7 @@ const handleSubmit = async () => {
     enableCustomErrorCodes.value ||
     enableInterceptWarmup.value ||
     enableHeaderOverride.value ||
+    enableClientIdentity.value ||
     enableProxy.value ||
     enableConcurrency.value ||
     enableLoadFactor.value ||
@@ -2434,6 +2524,14 @@ const handleSubmit = async () => {
     const trimmedBaseUrl = baseUrl.value.trim()
     if (trimmedBaseUrl && !/^https?:\/\//i.test(trimmedBaseUrl)) {
       appStore.showError(t('admin.accounts.grokCustomBaseUrl.invalid'))
+      return
+    }
+  }
+
+  if (enableClientIdentity.value && clientIdentityEnabled.value) {
+    const identityError = validateClientIdentityConfig(clientIdentityConfig.value)
+    if (identityError) {
+      appStore.showError(t(`admin.accounts.clientIdentity.${identityError}`))
       return
     }
   }
@@ -2597,6 +2695,9 @@ watch(
       interceptWarmupRequests.value = false
       headerOverrideEnabled.value = false
       headerOverrideRows.value = []
+      enableClientIdentity.value = false
+      clientIdentityEnabled.value = false
+      clientIdentityConfig.value = createEmptyClientIdentityConfig()
       proxyId.value = null
       concurrency.value = 1
       loadFactor.value = null

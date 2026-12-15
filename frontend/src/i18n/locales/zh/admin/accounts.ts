@@ -1085,6 +1085,41 @@ export default {
           websocket: 'OpenAI WebSocket 模式下握手头按连接发送：含请求 ID 的请求头不发送，不同上报身份的请求不会共用上游连接。'
         }
       },
+      clientIdentity: {
+        title: '客户端身份伪装',
+        hint: '按账号重写发往上游的 User-Agent 及配套官方客户端头，避免向第三方上游暴露终端真实 UA',
+        info: '仅对本 API Key 账号生效，不影响 OAuth 账号；优先级高于全局 force_codex_cli 兜底，但低于下方「请求头覆写」的显式同名头覆写。关闭时保持透传终端客户端 UA。',
+        presetLabel: '身份预设',
+        presets: {
+          claudeCode: {
+            title: '官方 Claude Code',
+            desc: 'claude-cli/* + x-stainless-* 配套头'
+          },
+          codexCli: {
+            title: '官方 Codex CLI',
+            desc: 'codex_cli_rs/* + originator / version'
+          },
+          custom: {
+            title: '自定义',
+            desc: '手动指定 User-Agent 字符串'
+          }
+        },
+        versionLabel: '客户端版本号（可选）',
+        versionHint: '留空则自动跟随系统当前内置/同步的官方版本号；上游提高版本门槛时可手动指定。',
+        claudeVersionPlaceholder: '留空自动跟随系统版本（如 2.1.321）',
+        codexVersionPlaceholder: '留空自动跟随系统版本（如 0.146.0）',
+        customUserAgentLabel: '自定义 User-Agent',
+        customUserAgentPlaceholder: '例如：claude-cli/2.1.321 (external, cli) 或自定义客户端标识',
+        previewLabel: '出站 UA 预览',
+        claudeCompanionHint: 'Anthropic 出站路径将自动补齐 x-stainless-*、x-app、Accept、anthropic-version（流式自动附带 x-stainless-helper-method: stream），并清理冲突的 Codex 头。',
+        codexCompanionHint: 'OpenAI 出站路径（HTTP / 透传 / CC 直转 / WS 握手 / 辅助接口）将自动配对 originator 与 version 头，并清理冲突的 x-stainless-* 头。',
+        bulkReplaceHint: '保存后将用下方配置整体替换所选 API Key 账号的客户端身份伪装设置。',
+        bulkDisableHint: '保存后将关闭所选账号的客户端身份伪装，恢复透传终端客户端 UA。',
+        invalidClaudeVersion: '版本号格式不正确，请输入合法的语义化版本（如 2.1.321）',
+        invalidCodexVersion: '版本号格式不正确，请输入合法的 Codex 版本号（如 0.146.0 或 0.147.0-alpha.4）',
+        customUserAgentRequired: '选择自定义模式时请填写 User-Agent',
+        invalidUserAgent: 'User-Agent 包含非法控制字符或超过 512 字节上限'
+      },
       grokModelDiagnostics: {
         title: '模型目录诊断',
         configuredModels: '本地配置',

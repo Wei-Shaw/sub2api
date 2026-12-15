@@ -304,7 +304,11 @@ func (s *OpenAIGatewayService) buildOpenAIAlphaSearchResponsesWebSearchRequest(c
 	}
 	applyCodexAccountIdentityHeaders(req.Header, codexAccountIdentitySource(c, account), apiKeyID)
 	enforceCodexIdentityHeadersWithUA(req.Header, s.codexIdentityOverrideUA(account))
+	account.ApplyClientIdentity(req.Header, ClientIdentityApplyOptions{
+		Protocol: ClientIdentityProtocolOpenAI,
+	})
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	RecordOutboundUserAgentFromHeader(c, req.Header)
 	return req, nil
 }
 
@@ -443,10 +447,23 @@ func (s *OpenAIGatewayService) buildOpenAIAlphaSearchRequest(ctx context.Context
 			req.Header.Set("User-Agent", canonical.userAgent)
 		}
 		enforceCodexIdentityHeadersWithUA(req.Header, s.codexIdentityOverrideUA(account))
+	} else {
+		if customUA := account.GetOpenAIUserAgent(); customUA != "" {
+			req.Header.Set("User-Agent", customUA)
+		} else if userAgent := openAIAlphaSearchInboundHeader(c, "User-Agent"); userAgent != "" {
+			req.Header.Set("User-Agent", userAgent)
+		}
+		if s.cfg != nil && s.cfg.Gateway.ForceCodexCLI {
+			req.Header.Set("User-Agent", CodexCanonicalUserAgent())
+		}
+		account.ApplyClientIdentity(req.Header, ClientIdentityApplyOptions{
+			Protocol: ClientIdentityProtocolOpenAI,
+		})
 	}
 
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	stripOpenAIAlphaSearchResponsesHeaders(req.Header)
+	RecordOutboundUserAgentFromHeader(c, req.Header)
 	return req, nil
 }
 

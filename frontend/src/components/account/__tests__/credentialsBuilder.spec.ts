@@ -2,18 +2,27 @@ import { openAIPlanTypeLabel } from '@/utils/planType'
 import { describe, it, expect } from 'vitest'
 import {
   ANTIGRAVITY_PROJECT_ID_CREDENTIAL_KEY,
+  CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY,
+  CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY,
+  CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY,
   HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY,
   HEADER_OVERRIDES_CREDENTIAL_KEY,
   OPENCODE_GO_PROTOCOL_RULES_KEY,
   applyAntigravityProjectID,
+  applyClientIdentity,
   applyHeaderOverride,
   applyInterceptWarmup,
   applyOpenCodeGoProtocolRules,
   applyPlanType,
   buildHeaderOverridesObject,
+  defaultClientIdentityPresetForPlatform,
+  extractClientIdentityConfig,
   getHeaderOverrideRowErrors,
   headerOverrideVariableToken,
+  isClientIdentitySpoofCapable,
   parseHeaderOverrideTemplate,
+  previewClientIdentityUserAgent,
+  validateClientIdentityConfig,
   buildPlanTypeOptions,
   cloneOpenCodeGoProtocolRules,
   cnQuotaCellVisible,
@@ -634,5 +643,118 @@ describe('header override variables', () => {
     expect(validateHeaderOverrideRows(rows, { allowVariables: true })).toBeNull()
     expect(validateHeaderOverrideRows(rows, { allowVariables: false })).toBe('variableNotAllowed')
     expect(validateHeaderOverrideRows([{ name: 'x-user', value: '{{nope}}' }])).toBe('invalidVariable')
+  })
+})
+
+describe('client identity spoofing helpers', () => {
+  it('gates eligibility strictly to eligible API-key accounts', () => {
+    expect(isClientIdentitySpoofCapable('anthropic', 'apikey')).toBe(true)
+    expect(isClientIdentitySpoofCapable('openai', 'apikey')).toBe(true)
+    expect(isClientIdentitySpoofCapable('deepseek', 'apikey')).toBe(true)
+    expect(isClientIdentitySpoofCapable('anthropic', 'oauth')).toBe(false)
+    expect(isClientIdentitySpoofCapable('openai', 'oauth')).toBe(false)
+    expect(isClientIdentitySpoofCapable('grok', 'oauth')).toBe(false)
+    expect(isClientIdentitySpoofCapable('gemini', 'apikey')).toBe(false)
+  })
+
+  it('picks sensible default preset per platform', () => {
+    expect(defaultClientIdentityPresetForPlatform('openai')).toBe('codex_cli')
+    expect(defaultClientIdentityPresetForPlatform('anthropic')).toBe('claude_code')
+  })
+
+  it('extracts config and falls back to legacy OpenAI credentials.user_agent', () => {
+    expect(
+      extractClientIdentityConfig(
+        {
+          [CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY]: 'claude_code',
+          [CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY]: '2.1.400'
+        },
+        'anthropic'
+      )
+    ).toEqual({ preset: 'claude_code', version: '2.1.400', userAgent: '' })
+
+    expect(extractClientIdentityConfig({ user_agent: 'LegacyUA/1.0' }, 'openai')).toEqual({
+      preset: 'custom',
+      version: '',
+      userAgent: 'LegacyUA/1.0'
+    })
+
+    // Non-OpenAI does not treat legacy user_agent as custom identity
+    expect(extractClientIdentityConfig({ user_agent: 'LegacyUA/1.0' }, 'anthropic')).toEqual({
+      preset: '',
+      version: '',
+      userAgent: ''
+    })
+  })
+
+  it('validates versions and custom UA matching backend rules', () => {
+    expect(validateClientIdentityConfig({ preset: 'claude_code', version: '', userAgent: '' })).toBeNull()
+    expect(validateClientIdentityConfig({ preset: 'claude_code', version: '2.1.400', userAgent: '' })).toBeNull()
+    expect(validateClientIdentityConfig({ preset: 'claude_code', version: 'bad', userAgent: '' })).toBe(
+      'invalidClaudeVersion'
+    )
+
+    expect(validateClientIdentityConfig({ preset: 'codex_cli', version: '0.147.0-alpha.4', userAgent: '' })).toBeNull()
+    expect(validateClientIdentityConfig({ preset: 'codex_cli', version: 'v1', userAgent: '' })).toBe(
+      'invalidCodexVersion'
+    )
+
+    expect(validateClientIdentityConfig({ preset: 'custom', version: '', userAgent: '   ' })).toBe(
+      'customUserAgentRequired'
+    )
+    expect(validateClientIdentityConfig({ preset: 'custom', version: '', userAgent: 'bad\nua' })).toBe(
+      'invalidUserAgent'
+    )
+    expect(
+      validateClientIdentityConfig({ preset: 'custom', version: '', userAgent: 'a'.repeat(513) })
+    ).toBe('invalidUserAgent')
+    expect(
+      validateClientIdentityConfig({ preset: 'custom', version: '', userAgent: 'MyClient/1.0' })
+    ).toBeNull()
+  })
+
+  it('generates accurate UA previews', () => {
+    expect(previewClientIdentityUserAgent({ preset: 'claude_code', version: '2.1.400', userAgent: '' })).toBe(
+      'claude-cli/2.1.400 (external, cli)'
+    )
+    expect(previewClientIdentityUserAgent({ preset: 'claude_code', version: '', userAgent: '' })).toBe(
+      'claude-cli/<auto> (external, cli)'
+    )
+    expect(previewClientIdentityUserAgent({ preset: 'codex_cli', version: '0.146.0', userAgent: '' })).toBe(
+      'codex_cli_rs/0.146.0 (Ubuntu 22.4.0; x86_64) xterm-256color'
+    )
+    expect(previewClientIdentityUserAgent({ preset: 'custom', version: '', userAgent: 'Custom/1' })).toBe(
+      'Custom/1'
+    )
+  })
+
+  it('applies create, edit, and bulk semantics cleanly', () => {
+    // create + disabled: no keys added
+    const createOff: Record<string, unknown> = { api_key: 'sk' }
+    applyClientIdentity(createOff, false, { preset: 'claude_code', version: '2.1.400', userAgent: '' }, 'create')
+    expect(CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY in createOff).toBe(false)
+
+    // edit + enabled: writes preset/version and cleans legacy user_agent
+    const editOn: Record<string, unknown> = { api_key: 'sk', user_agent: 'OldUA/1.0' }
+    applyClientIdentity(editOn, true, { preset: 'codex_cli', version: '0.145.0', userAgent: '' }, 'edit')
+    expect(editOn[CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY]).toBe('codex_cli')
+    expect(editOn[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY]).toBe('0.145.0')
+    expect('user_agent' in editOn).toBe(false)
+
+    // edit + disabled: deletes all fields including legacy user_agent
+    applyClientIdentity(editOn, false, { preset: 'codex_cli', version: '0.145.0', userAgent: '' }, 'edit')
+    expect(CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY in editOn).toBe(false)
+    expect(CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY in editOn).toBe(false)
+    expect(CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY in editOn).toBe(false)
+
+    // bulk + disabled: writes explicit empty strings for JSONB merge clear (including legacy user_agent)
+    const bulkOff: Record<string, unknown> = {}
+    applyClientIdentity(bulkOff, false, { preset: '', version: '', userAgent: '' }, 'bulk')
+    expect(bulkOff).toEqual({
+      [CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY]: '',
+      [CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY]: '',
+      [CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY]: '',
+      user_agent: ''
+    })
   })
 })

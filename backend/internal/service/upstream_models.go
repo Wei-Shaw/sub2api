@@ -1167,6 +1167,10 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 		// extra/default 行为。
 		setAnthropicAPIKeyAuthHeader(req.Header, account, apiKeyAuthToken, normalizedBaseURL)
 	}
+	// 账号级客户端身份伪装（仅 api_key 账号启用时生效）
+	account.ApplyClientIdentity(req.Header, ClientIdentityApplyOptions{
+		Protocol: ClientIdentityProtocolAnthropic,
+	})
 	// 账号级请求头覆写：模型列表探测与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
 	return req, nil
@@ -1252,6 +1256,13 @@ func buildOpenAIAPIKeyModelsRequest(ctx context.Context, account *Account, valid
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
+	if customUA := account.GetOpenAIUserAgent(); customUA != "" {
+		req.Header.Set("User-Agent", customUA)
+	}
+	// 账号级客户端身份伪装（仅 api_key 账号启用时生效）
+	account.ApplyClientIdentity(req.Header, ClientIdentityApplyOptions{
+		Protocol: ClientIdentityProtocolOpenAI,
+	})
 	// 账号级请求头覆写：模型列表探测与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
 	return req, nil

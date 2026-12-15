@@ -483,6 +483,7 @@ func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegated
 		InboundEndpoint:    GetInboundEndpoint(c),
 		UpstreamEndpoint:   resolveOpenAIUpstreamEndpoint(c, in.Account, res),
 		UserAgent:          c.GetHeader("User-Agent"),
+		OutboundUserAgent:  service.GetActualOutboundUserAgent(c),
 		IPAddress:          ip.GetClientIP(c),
 		SessionID:          service.ExtractClientSessionID(c),
 		RequestPayloadHash: in.RequestPayloadHash,

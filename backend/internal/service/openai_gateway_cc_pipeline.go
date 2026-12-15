@@ -272,9 +272,16 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	applyOpenCodeUpstreamUserAgent(account, targetURL, upstreamReq.Header)
 	applyOpenAIChatSessionIDHeader(c, account, upstreamReq.Header, body)
 
+	// 账号级客户端身份伪装（仅 api_key 账号启用时生效；OAuth 路径 no-op）
+	account.ApplyClientIdentity(upstreamReq.Header, ClientIdentityApplyOptions{
+		Protocol: ClientIdentityProtocolOpenAI,
+		IsStream: stream,
+	})
+
 	// 账号级请求头覆写：放在所有内置默认头（含 Grok CLI 身份头）之后应用，
 	// 使配置值获得除共享传输层强制头之外的最高优先级。
 	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
+	RecordOutboundUserAgentFromHeader(c, upstreamReq.Header)
 	applyOpenCodeSessionHeader(c, account, targetURL, upstreamReq.Header, body)
 
 	proxyURL := ""

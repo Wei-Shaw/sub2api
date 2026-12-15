@@ -366,6 +366,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
+			outboundUserAgent := service.GetActualOutboundUserAgent(c)
 			clientIP := ip.GetClientIP(c)
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)
@@ -388,6 +389,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					InboundEndpoint:    inboundEndpoint,
 					UpstreamEndpoint:   upstreamEndpoint,
 					UserAgent:          userAgent,
+					OutboundUserAgent:  outboundUserAgent,
 					IPAddress:          clientIP,
 					APIKeyService:      h.apiKeyService,
 					QuotaPlatform:      quotaPlatform,

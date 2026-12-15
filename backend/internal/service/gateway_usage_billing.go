@@ -48,6 +48,7 @@ type RecordUsageInput struct {
 	InboundEndpoint    string             // 入站端点（客户端请求路径）
 	UpstreamEndpoint   string             // 上游端点（标准化后的上游路径）
 	UserAgent          string             // 请求的 User-Agent
+	OutboundUserAgent  string             // 最终发往上游的 User-Agent
 	IPAddress          string             // 请求的客户端 IP 地址
 	SessionID          string             // 客户端显式会话标识（session_id / X-Session-Id 等请求头），仅用于用量行会话关联
 	RequestPayloadHash string             // 请求体语义哈希，用于降低 request_id 误复用时的静默误去重风险
@@ -676,6 +677,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		InboundEndpoint:    input.InboundEndpoint,
 		UpstreamEndpoint:   input.UpstreamEndpoint,
 		UserAgent:          input.UserAgent,
+		OutboundUserAgent:  input.OutboundUserAgent,
 		IPAddress:          input.IPAddress,
 		SessionID:          input.SessionID,
 		RequestPayloadHash: input.RequestPayloadHash,
@@ -697,6 +699,7 @@ type recordUsageCoreInput struct {
 	InboundEndpoint    string
 	UpstreamEndpoint   string
 	UserAgent          string
+	OutboundUserAgent  string
 	IPAddress          string
 	SessionID          string
 	RequestPayloadHash string
@@ -1516,6 +1519,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		ChannelID:                optionalInt64Ptr(input.ChannelID),
 		ModelMappingChain:        optionalTrimmedStringPtr(input.ModelMappingChain),
 		UserAgent:                optionalTrimmedStringPtr(input.UserAgent),
+		OutboundUserAgent:        optionalTrimmedStringPtr(truncateOutboundUserAgent(input.OutboundUserAgent)),
 		IPAddress:                optionalTrimmedStringPtr(input.IPAddress),
 		SessionID:                optionalTrimmedStringPtr(input.SessionID),
 		GroupID:                  apiKey.GroupID,

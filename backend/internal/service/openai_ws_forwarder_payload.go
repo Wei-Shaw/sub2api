@@ -180,11 +180,19 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		enforceCodexIdentityHeadersWithUA(headers, s.codexIdentityOverrideUA(account))
 	}
 
+	// 账号级客户端身份伪装（仅 api_key 账号启用时生效；优先于全局 ForceCodexCLI 兜底，OAuth 路径 no-op）
+	if account != nil {
+		account.ApplyClientIdentity(headers, ClientIdentityApplyOptions{
+			Protocol: ClientIdentityProtocolOpenAI,
+		})
+	}
+
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）。
 	// 覆盖所有 WS 模式（ctx_pool/dedicated/passthrough）的握手头。
 	// 握手头是连接级的：按连接作用域解析变量（不含 request_id），连接池再按
 	// 上报身份分桶（见 normalizeOpenAIWSHandshakeCompatibility）。
 	account.ApplyHeaderOverrides(withHeaderOverrideConnectionScope(ctx), headers)
+	RecordOutboundUserAgentFromHeader(c, headers)
 	setOpenAICodexRoutingHint(headers, account, routingModel, routingServiceTier)
 	logOpenAIRoutingDiagnostics(
 		ctx,

@@ -523,6 +523,7 @@ export default {
       group: '分组',
       requestId: '请求ID',
       upstreamRequestId: '上游ID',
+      outboundUserAgent: '出站 User-Agent',
       requestIdCopied: '请求ID已复制',
       upstreamRequestIdCopied: '上游ID已复制',
       allModels: '全部模型',

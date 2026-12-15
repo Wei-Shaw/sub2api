@@ -240,10 +240,17 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		}
 	}
 
+	// 账号级客户端身份伪装（仅 anthropic/openai/多协议 api_key 账号启用时生效；OAuth 路径 no-op）。
+	account.ApplyClientIdentity(req.Header, ClientIdentityApplyOptions{
+		Protocol: ClientIdentityProtocolAnthropic,
+		IsStream: reqStream,
+	})
+
 	// 账号级请求头覆写（仅 anthropic/openai api_key 账号启用时生效；OAuth 路径 no-op）。
 	// 放在所有 header 逻辑之后，确保配置值对同名头拥有最终决定权。
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	filterSonnet55ToolsetBetaHeader(req.Header, body, modelID)
+	RecordOutboundUserAgentFromHeader(c, req.Header)
 
 	// === DEBUG: 打印上游转发请求（headers + body 摘要），与 CLIENT_ORIGINAL 对比 ===
 	s.debugLogGatewaySnapshot("UPSTREAM_FORWARD", req.Header, body, map[string]string{
@@ -407,6 +414,7 @@ func (s *GatewayService) buildUpstreamRequestAnthropicVertex(
 
 	// 与直连路径一致：发送前记录实际出站端点与最终模型，失败也保留。
 	SetOpsUpstreamRequestTarget(c, req, modelID)
+	RecordOutboundUserAgentFromHeader(c, req.Header)
 
 	return req, nil
 }

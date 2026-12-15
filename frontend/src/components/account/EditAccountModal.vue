@@ -860,6 +860,39 @@
         </div>
       </div>
 
+      <!-- Client Identity Spoofing Section (eligible API-key platforms only; never OAuth) -->
+      <div v-if="clientIdentityCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.clientIdentity.title') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.clientIdentity.hint') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="client-identity-toggle"
+            @click="toggleClientIdentity"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              clientIdentityEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                clientIdentityEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+
+        <ClientIdentityEditor
+          v-if="clientIdentityEnabled"
+          v-model="clientIdentityConfig"
+        />
+      </div>
+
       <!-- Header Override Section (eligible API-key platforms + grok OAuth) -->
       <div v-if="headerOverrideCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
@@ -3571,18 +3604,26 @@ import {
 } from '@/utils/geminiExplicitCache'
 import OpenCodeGoProtocolRulesEditor from '@/components/account/OpenCodeGoProtocolRulesEditor.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
+import ClientIdentityEditor from '@/components/account/ClientIdentityEditor.vue'
 import OllamaCloudUsageSettings from '@/components/account/OllamaCloudUsageSettings.vue'
 import {
   applyAntigravityProjectID,
+  applyClientIdentity,
   applyHeaderOverride,
   applyInterceptWarmup,
   applyOpenCodeGoProtocolRules,
   applyPlanType,
   buildPlanTypeOptions,
   cloneOpenCodeGoProtocolRules,
+  createEmptyClientIdentityConfig,
+  defaultClientIdentityPresetForPlatform,
   defaultOpenCodeProtocolRules,
   defaultProviderApiProtocol,
   defaultProviderProtocolRules,
+  extractClientIdentityConfig,
+  isClientIdentitySpoofCapable,
+  validateClientIdentityConfig,
+  type ClientIdentityConfig,
   isMultiProtocolApiKeyPlatform,
   parseOllamaMonthlyCreditUsd,
   parseOpenCodeGoProtocolRules,
@@ -4045,6 +4086,21 @@ const headerOverrideAllowVariables = computed(() => props.account?.type === 'api
 const headerOverrideCapable = computed(
   () => !!props.account && isHeaderOverrideCapable(props.account.platform, props.account.type)
 )
+const clientIdentityEnabled = ref(false)
+const clientIdentityConfig = ref<ClientIdentityConfig>(createEmptyClientIdentityConfig())
+const clientIdentityCapable = computed(
+  () => !!props.account && isClientIdentitySpoofCapable(props.account.platform, props.account.type)
+)
+const toggleClientIdentity = () => {
+  clientIdentityEnabled.value = !clientIdentityEnabled.value
+  if (clientIdentityEnabled.value && !clientIdentityConfig.value.preset) {
+    clientIdentityConfig.value = {
+      preset: defaultClientIdentityPresetForPlatform(props.account?.platform || 'anthropic'),
+      version: '',
+      userAgent: ''
+    }
+  }
+}
 
 // Grok OAuth 自定义上游地址（仅转发端点；OAuth 授权/令牌刷新不受影响）
 const grokOAuthCustomBaseUrlEnabled = ref(false)
@@ -5032,6 +5088,17 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     headerOverrideRows.value = splitHeaderOverridesObject(
       overrideCreds[HEADER_OVERRIDES_CREDENTIAL_KEY]
     )
+  }
+
+  // Load client identity spoofing state for eligible API-key accounts
+  clientIdentityEnabled.value = false
+  clientIdentityConfig.value = createEmptyClientIdentityConfig()
+  if (newAccount.credentials && isClientIdentitySpoofCapable(newAccount.platform, newAccount.type)) {
+    const extracted = extractClientIdentityConfig(newAccount.credentials, newAccount.platform)
+    if (extracted.preset) {
+      clientIdentityEnabled.value = true
+      clientIdentityConfig.value = extracted
+    }
   }
 
   // Load Grok OAuth custom upstream URL state（存储的官方地址视同未定制）
@@ -6047,6 +6114,18 @@ const handleSubmit = async () => {
       } else {
         delete newCredentials.custom_error_codes_enabled
         delete newCredentials.custom_error_codes
+      }
+
+      // Add client identity spoofing if enabled for this API-key platform
+      if (isClientIdentitySpoofCapable(props.account.platform, 'apikey')) {
+        if (clientIdentityEnabled.value) {
+          const identityError = validateClientIdentityConfig(clientIdentityConfig.value)
+          if (identityError) {
+            appStore.showError(t(`admin.accounts.clientIdentity.${identityError}`))
+            return
+          }
+        }
+        applyClientIdentity(newCredentials, clientIdentityEnabled.value, clientIdentityConfig.value, 'edit')
       }
 
       // Add header override if enabled for this API-key platform

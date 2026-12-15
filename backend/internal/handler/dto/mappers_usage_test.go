@@ -398,3 +398,29 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageLogFromService_OutboundUserAgentAdminOnly(t *testing.T) {
+	t.Parallel()
+
+	inboundUA := "curl/8.5.0"
+	outboundUA := "claude-cli/2.1.400 (external, cli)"
+	log := &service.UsageLog{
+		RequestID:         "req_outbound_ua",
+		Model:             "claude-sonnet-4-6",
+		UserAgent:         &inboundUA,
+		OutboundUserAgent: &outboundUA,
+	}
+
+	userDTO := UsageLogFromService(log)
+	adminDTO := UsageLogFromServiceAdmin(log)
+
+	userJSON, err := json.Marshal(userDTO)
+	require.NoError(t, err)
+	require.Contains(t, string(userJSON), `"user_agent":"curl/8.5.0"`)
+	require.NotContains(t, string(userJSON), "outbound_user_agent")
+
+	adminJSON, err := json.Marshal(adminDTO)
+	require.NoError(t, err)
+	require.Contains(t, string(adminJSON), `"user_agent":"curl/8.5.0"`)
+	require.Contains(t, string(adminJSON), `"outbound_user_agent":"claude-cli/2.1.400 (external, cli)"`)
+}

@@ -240,6 +240,11 @@ func UserAgent(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldUserAgent, v))
 }
 
+// OutboundUserAgent applies equality check predicate on the "outbound_user_agent" field. It's identical to OutboundUserAgentEQ.
+func OutboundUserAgent(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldOutboundUserAgent, v))
+}
+
 // IPAddress applies equality check predicate on the "ip_address" field. It's identical to IPAddressEQ.
 func IPAddress(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldIPAddress, v))
@@ -1948,6 +1953,81 @@ func UserAgentEqualFold(v string) predicate.UsageLog {
 // UserAgentContainsFold applies the ContainsFold predicate on the "user_agent" field.
 func UserAgentContainsFold(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldContainsFold(FieldUserAgent, v))
+}
+
+// OutboundUserAgentEQ applies the EQ predicate on the "outbound_user_agent" field.
+func OutboundUserAgentEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentNEQ applies the NEQ predicate on the "outbound_user_agent" field.
+func OutboundUserAgentNEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentIn applies the In predicate on the "outbound_user_agent" field.
+func OutboundUserAgentIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldOutboundUserAgent, vs...))
+}
+
+// OutboundUserAgentNotIn applies the NotIn predicate on the "outbound_user_agent" field.
+func OutboundUserAgentNotIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldOutboundUserAgent, vs...))
+}
+
+// OutboundUserAgentGT applies the GT predicate on the "outbound_user_agent" field.
+func OutboundUserAgentGT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentGTE applies the GTE predicate on the "outbound_user_agent" field.
+func OutboundUserAgentGTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentLT applies the LT predicate on the "outbound_user_agent" field.
+func OutboundUserAgentLT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentLTE applies the LTE predicate on the "outbound_user_agent" field.
+func OutboundUserAgentLTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentContains applies the Contains predicate on the "outbound_user_agent" field.
+func OutboundUserAgentContains(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContains(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentHasPrefix applies the HasPrefix predicate on the "outbound_user_agent" field.
+func OutboundUserAgentHasPrefix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasPrefix(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentHasSuffix applies the HasSuffix predicate on the "outbound_user_agent" field.
+func OutboundUserAgentHasSuffix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasSuffix(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentIsNil applies the IsNil predicate on the "outbound_user_agent" field.
+func OutboundUserAgentIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldOutboundUserAgent))
+}
+
+// OutboundUserAgentNotNil applies the NotNil predicate on the "outbound_user_agent" field.
+func OutboundUserAgentNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldOutboundUserAgent))
+}
+
+// OutboundUserAgentEqualFold applies the EqualFold predicate on the "outbound_user_agent" field.
+func OutboundUserAgentEqualFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEqualFold(FieldOutboundUserAgent, v))
+}
+
+// OutboundUserAgentContainsFold applies the ContainsFold predicate on the "outbound_user_agent" field.
+func OutboundUserAgentContainsFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContainsFold(FieldOutboundUserAgent, v))
 }
 
 // IPAddressEQ applies the EQ predicate on the "ip_address" field.

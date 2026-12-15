@@ -585,6 +585,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 			userAgent := c.GetHeader("User-Agent")
+			outboundUserAgent := service.GetActualOutboundUserAgent(c)
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := service.HashUsageRequestPayload(body)
 			inboundEndpoint := GetInboundEndpoint(c)
@@ -623,6 +624,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					InboundEndpoint:    inboundEndpoint,
 					UpstreamEndpoint:   upstreamEndpoint,
 					UserAgent:          userAgent,
+					OutboundUserAgent:  outboundUserAgent,
 					IPAddress:          clientIP,
 					SessionID:          sessionID,
 					RequestPayloadHash: requestPayloadHash,
@@ -1149,6 +1151,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 				// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 				userAgent := c.GetHeader("User-Agent")
+				outboundUserAgent := service.GetActualOutboundUserAgent(c)
 				clientIP := ip.GetClientIP(c)
 				// Forward 内部可能继续改写 body，usage 去重指纹必须使用最终上游接受的当前 body。
 				requestPayloadHash := service.HashUsageRequestPayload(attemptParsedReq.Body.Bytes())
@@ -1191,6 +1194,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						InboundEndpoint:    inboundEndpoint,
 						UpstreamEndpoint:   upstreamEndpoint,
 						UserAgent:          userAgent,
+						OutboundUserAgent:  outboundUserAgent,
 						IPAddress:          clientIP,
 						SessionID:          sessionID,
 						RequestPayloadHash: requestPayloadHash,

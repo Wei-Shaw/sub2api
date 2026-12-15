@@ -1018,6 +1018,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
+			outboundUserAgent := service.GetActualOutboundUserAgent(c)
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := getRequestPayloadHash()
 			inboundEndpoint := GetInboundEndpoint(c)
@@ -1041,6 +1042,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					InboundEndpoint:    inboundEndpoint,
 					UpstreamEndpoint:   upstreamEndpoint,
 					UserAgent:          userAgent,
+					OutboundUserAgent:  outboundUserAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
 					APIKeyService:      h.apiKeyService,
@@ -1684,6 +1686,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
+			outboundUserAgent := service.GetActualOutboundUserAgent(c)
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := service.HashUsageRequestPayload(body)
 			inboundEndpoint := GetInboundEndpoint(c)
@@ -1707,6 +1710,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					InboundEndpoint:    inboundEndpoint,
 					UpstreamEndpoint:   upstreamEndpoint,
 					UserAgent:          userAgent,
+					OutboundUserAgent:  outboundUserAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
 					APIKeyService:      h.apiKeyService,
@@ -3769,6 +3773,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
 				quotaPlatform := service.QuotaPlatform(wsAttemptCtx, apiKey)
 				sessionID := service.ExtractClientSessionID(c)
+				outboundUserAgent := service.GetActualOutboundUserAgent(c)
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
@@ -3782,6 +3787,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						InboundEndpoint:    inboundEndpoint,
 						UpstreamEndpoint:   upstreamEndpoint,
 						UserAgent:          userAgent,
+						OutboundUserAgent:  outboundUserAgent,
 						IPAddress:          clientIP,
 						RequestPayloadHash: requestPayloadHash,
 						APIKeyService:      h.apiKeyService,
@@ -5112,6 +5118,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	}
 	// 提前拍成标量，避免在下方 goroutine 内访问 gin.Context。
 	sessionID := service.ExtractClientSessionID(c)
+	outboundUserAgent := service.GetActualOutboundUserAgent(c)
 	nativeCompactionV2 := service.IsOpenAINativeCompactionV2(c)
 	upstreamModel := strings.TrimSpace(c.GetString(service.OpsUpstreamModelKey))
 	pricingAt := service.RequestPricingAtFromContext(requestCtx)
@@ -5182,6 +5189,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				InboundEndpoint:    inboundEndpoint,
 				UpstreamEndpoint:   upstreamEndpoint,
 				UserAgent:          userAgent,
+				OutboundUserAgent:  outboundUserAgent,
 				IPAddress:          clientIPStr,
 				SessionID:          sessionID,
 				RequestPayloadHash: requestPayloadHash,

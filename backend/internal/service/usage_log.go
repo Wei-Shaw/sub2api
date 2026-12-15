@@ -183,6 +183,7 @@ type UsageLog struct {
 	DurationMs         *int
 	FirstTokenMs       *int
 	UserAgent          *string
+	OutboundUserAgent  *string
 	IPAddress          *string
 	// SessionID is the explicit client-provided request correlation identifier
 	// (e.g. the session_id / X-Session-Id headers). Nil when the client sent no

@@ -2134,6 +2134,42 @@
           </div>
         </div>
 
+        <!-- Client Identity Spoofing Section (eligible API-key platforms) -->
+        <div
+          v-if="isClientIdentitySpoofCapable(form.platform, 'apikey')"
+          class="border-t border-gray-200 pt-4 dark:border-dark-600"
+        >
+          <div class="mb-3 flex items-center justify-between">
+            <div>
+              <label class="input-label mb-0">{{ t('admin.accounts.clientIdentity.title') }}</label>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.clientIdentity.hint') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="client-identity-toggle"
+              @click="toggleClientIdentity"
+              :class="[
+                'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+                clientIdentityEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+              ]"
+            >
+              <span
+                :class="[
+                  'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                  clientIdentityEnabled ? 'translate-x-5' : 'translate-x-0'
+                ]"
+              />
+            </button>
+          </div>
+
+          <ClientIdentityEditor
+            v-if="clientIdentityEnabled"
+            v-model="clientIdentityConfig"
+          />
+        </div>
+
         <!-- Header Override Section (eligible API-key platforms) -->
         <div
           v-if="isHeaderOverrideCapable(form.platform, 'apikey')"
@@ -4415,6 +4451,7 @@ import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
 import { applyExplicitCacheUpstreamCredentials, isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import OpenCodeGoProtocolRulesEditor from '@/components/account/OpenCodeGoProtocolRulesEditor.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
+import ClientIdentityEditor from '@/components/account/ClientIdentityEditor.vue'
 import { allSelectedGroupsEnableLongContextPricing } from '@/components/account/longContextBilling'
 import {
   OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY,
@@ -4422,15 +4459,19 @@ import {
 } from '@/components/account/openaiServiceTierBilling'
 import {
   applyAntigravityProjectID,
+  applyClientIdentity,
   applyHeaderOverride,
   applyInterceptWarmup,
   applyOpenCodeGoProtocolRules,
   cloneOpenCodeGoProtocolRules,
   cnSupportsNativeResponses,
+  createEmptyClientIdentityConfig,
+  defaultClientIdentityPresetForPlatform,
   defaultCNAdaptiveBaseUrls,
   defaultCNBaseUrl,
   defaultOpenCodeProtocolRules,
   defaultProviderProtocolRules,
+  isClientIdentitySpoofCapable,
   isCNProviderPlatform,
   isHeaderOverrideCapable,
   isMultiProtocolApiKeyPlatform,
@@ -4440,7 +4481,9 @@ import {
   providerNativeProtocols,
   providerRoutesByModel,
   resolveProviderAccountMode,
+  validateClientIdentityConfig,
   validateHeaderOverrideRows,
+  type ClientIdentityConfig,
   type CnAccountMode,
   type CnApiProtocol,
   type CnNativeApiProtocol,
@@ -4984,6 +5027,19 @@ const selectedErrorCodes = ref<number[]>([])
 const customErrorCodeInput = ref<number | null>(null)
 const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
+const clientIdentityEnabled = ref(false)
+const clientIdentityConfig = ref<ClientIdentityConfig>(createEmptyClientIdentityConfig())
+
+const toggleClientIdentity = () => {
+  clientIdentityEnabled.value = !clientIdentityEnabled.value
+  if (clientIdentityEnabled.value && !clientIdentityConfig.value.preset) {
+    clientIdentityConfig.value = {
+      preset: defaultClientIdentityPresetForPlatform(form.platform),
+      version: '',
+      userAgent: ''
+    }
+  }
+}
 
 // Grok OAuth：自定义上游地址（base_url 仅改写转发端点，OAuth 授权/刷新不受影响）
 const grokOAuthCustomBaseUrlEnabled = ref(false)
@@ -5568,6 +5624,8 @@ watch(
     // 避免上一平台的配置行被提交到新平台账号
     headerOverrideEnabled.value = false
     headerOverrideRows.value = []
+    clientIdentityEnabled.value = false
+    clientIdentityConfig.value = createEmptyClientIdentityConfig()
     openAIImagesUrlToB64JsonEnabled.value = false
     openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
     grokOAuthCustomBaseUrlEnabled.value = false
@@ -6014,6 +6072,8 @@ const resetForm = () => {
   customErrorCodeInput.value = null
   headerOverrideEnabled.value = false
   headerOverrideRows.value = []
+  clientIdentityEnabled.value = false
+  clientIdentityConfig.value = createEmptyClientIdentityConfig()
   openAIImagesUrlToB64JsonEnabled.value = false
   openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
   grokOAuthCustomBaseUrlEnabled.value = false
@@ -6585,6 +6645,18 @@ const handleSubmit = async () => {
   if (customErrorCodesEnabled.value) {
     credentials.custom_error_codes_enabled = true
     credentials.custom_error_codes = [...selectedErrorCodes.value]
+  }
+
+  // Add client identity spoofing if enabled for this API-key platform
+  if (isClientIdentitySpoofCapable(form.platform, 'apikey')) {
+    if (clientIdentityEnabled.value) {
+      const identityError = validateClientIdentityConfig(clientIdentityConfig.value)
+      if (identityError) {
+        appStore.showError(t(`admin.accounts.clientIdentity.${identityError}`))
+        return
+      }
+    }
+    applyClientIdentity(credentials, clientIdentityEnabled.value, clientIdentityConfig.value, 'create')
   }
 
   // Add header override if enabled for this API-key platform

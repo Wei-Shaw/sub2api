@@ -505,6 +505,20 @@ func (_c *UsageLogCreate) SetNillableUserAgent(v *string) *UsageLogCreate {
 	return _c
 }
 
+// SetOutboundUserAgent sets the "outbound_user_agent" field.
+func (_c *UsageLogCreate) SetOutboundUserAgent(v string) *UsageLogCreate {
+	_c.mutation.SetOutboundUserAgent(v)
+	return _c
+}
+
+// SetNillableOutboundUserAgent sets the "outbound_user_agent" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableOutboundUserAgent(v *string) *UsageLogCreate {
+	if v != nil {
+		_c.SetOutboundUserAgent(*v)
+	}
+	return _c
+}
+
 // SetIPAddress sets the "ip_address" field.
 func (_c *UsageLogCreate) SetIPAddress(v string) *UsageLogCreate {
 	_c.mutation.SetIPAddress(v)
@@ -931,6 +945,11 @@ func (_c *UsageLogCreate) check() error {
 			return &ValidationError{Name: "user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.user_agent": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.OutboundUserAgent(); ok {
+		if err := usagelog.OutboundUserAgentValidator(v); err != nil {
+			return &ValidationError{Name: "outbound_user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.outbound_user_agent": %w`, err)}
+		}
+	}
 	if v, ok := _c.mutation.IPAddress(); ok {
 		if err := usagelog.IPAddressValidator(v); err != nil {
 			return &ValidationError{Name: "ip_address", err: fmt.Errorf(`ent: validator failed for field "UsageLog.ip_address": %w`, err)}
@@ -1136,6 +1155,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.UserAgent(); ok {
 		_spec.SetField(usagelog.FieldUserAgent, field.TypeString, value)
 		_node.UserAgent = &value
+	}
+	if value, ok := _c.mutation.OutboundUserAgent(); ok {
+		_spec.SetField(usagelog.FieldOutboundUserAgent, field.TypeString, value)
+		_node.OutboundUserAgent = &value
 	}
 	if value, ok := _c.mutation.IPAddress(); ok {
 		_spec.SetField(usagelog.FieldIPAddress, field.TypeString, value)
@@ -1967,6 +1990,24 @@ func (u *UsageLogUpsert) UpdateUserAgent() *UsageLogUpsert {
 // ClearUserAgent clears the value of the "user_agent" field.
 func (u *UsageLogUpsert) ClearUserAgent() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldUserAgent)
+	return u
+}
+
+// SetOutboundUserAgent sets the "outbound_user_agent" field.
+func (u *UsageLogUpsert) SetOutboundUserAgent(v string) *UsageLogUpsert {
+	u.Set(usagelog.FieldOutboundUserAgent, v)
+	return u
+}
+
+// UpdateOutboundUserAgent sets the "outbound_user_agent" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateOutboundUserAgent() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldOutboundUserAgent)
+	return u
+}
+
+// ClearOutboundUserAgent clears the value of the "outbound_user_agent" field.
+func (u *UsageLogUpsert) ClearOutboundUserAgent() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldOutboundUserAgent)
 	return u
 }
 
@@ -2966,6 +3007,27 @@ func (u *UsageLogUpsertOne) UpdateUserAgent() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearUserAgent() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearUserAgent()
+	})
+}
+
+// SetOutboundUserAgent sets the "outbound_user_agent" field.
+func (u *UsageLogUpsertOne) SetOutboundUserAgent(v string) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetOutboundUserAgent(v)
+	})
+}
+
+// UpdateOutboundUserAgent sets the "outbound_user_agent" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateOutboundUserAgent() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateOutboundUserAgent()
+	})
+}
+
+// ClearOutboundUserAgent clears the value of the "outbound_user_agent" field.
+func (u *UsageLogUpsertOne) ClearOutboundUserAgent() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearOutboundUserAgent()
 	})
 }
 
@@ -4164,6 +4226,27 @@ func (u *UsageLogUpsertBulk) UpdateUserAgent() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearUserAgent() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearUserAgent()
+	})
+}
+
+// SetOutboundUserAgent sets the "outbound_user_agent" field.
+func (u *UsageLogUpsertBulk) SetOutboundUserAgent(v string) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetOutboundUserAgent(v)
+	})
+}
+
+// UpdateOutboundUserAgent sets the "outbound_user_agent" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateOutboundUserAgent() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateOutboundUserAgent()
+	})
+}
+
+// ClearOutboundUserAgent clears the value of the "outbound_user_agent" field.
+func (u *UsageLogUpsertBulk) ClearOutboundUserAgent() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearOutboundUserAgent()
 	})
 }
 

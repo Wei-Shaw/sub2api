@@ -88,6 +88,8 @@ const (
 	FieldFirstTokenMs = "first_token_ms"
 	// FieldUserAgent holds the string denoting the user_agent field in the database.
 	FieldUserAgent = "user_agent"
+	// FieldOutboundUserAgent holds the string denoting the outbound_user_agent field in the database.
+	FieldOutboundUserAgent = "outbound_user_agent"
 	// FieldIPAddress holds the string denoting the ip_address field in the database.
 	FieldIPAddress = "ip_address"
 	// FieldImageCount holds the string denoting the image_count field in the database.
@@ -201,6 +203,7 @@ var Columns = []string{
 	FieldDurationMs,
 	FieldFirstTokenMs,
 	FieldUserAgent,
+	FieldOutboundUserAgent,
 	FieldIPAddress,
 	FieldImageCount,
 	FieldImageSize,
@@ -280,6 +283,8 @@ var (
 	DefaultStream bool
 	// UserAgentValidator is a validator for the "user_agent" field. It is called by the builders before save.
 	UserAgentValidator func(string) error
+	// OutboundUserAgentValidator is a validator for the "outbound_user_agent" field. It is called by the builders before save.
+	OutboundUserAgentValidator func(string) error
 	// IPAddressValidator is a validator for the "ip_address" field. It is called by the builders before save.
 	IPAddressValidator func(string) error
 	// DefaultImageCount holds the default value on creation for the "image_count" field.
@@ -493,6 +498,11 @@ func ByFirstTokenMs(opts ...sql.OrderTermOption) OrderOption {
 // ByUserAgent orders the results by the user_agent field.
 func ByUserAgent(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUserAgent, opts...).ToFunc()
+}
+
+// ByOutboundUserAgent orders the results by the outbound_user_agent field.
+func ByOutboundUserAgent(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOutboundUserAgent, opts...).ToFunc()
 }
 
 // ByIPAddress orders the results by the ip_address field.

@@ -295,6 +295,7 @@ func (h *OpenAIGatewayHandler) recordAlphaSearchUsage(
 	userID int64,
 ) {
 	userAgent := c.GetHeader("User-Agent")
+	outboundUserAgent := service.GetActualOutboundUserAgent(c)
 	clientIP := ip.GetClientIP(c)
 	sessionID := service.ExtractClientSessionID(c)
 	requestPayloadHash := service.HashUsageRequestPayload(body)
@@ -313,6 +314,7 @@ func (h *OpenAIGatewayHandler) recordAlphaSearchUsage(
 			InboundEndpoint:    inboundEndpoint,
 			UpstreamEndpoint:   upstreamEndpoint,
 			UserAgent:          userAgent,
+			OutboundUserAgent:  outboundUserAgent,
 			IPAddress:          clientIP,
 			RequestPayloadHash: requestPayloadHash,
 			APIKeyService:      h.apiKeyService,

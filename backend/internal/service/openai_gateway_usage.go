@@ -29,6 +29,7 @@ type OpenAIRecordUsageInput struct {
 	InboundEndpoint    string
 	UpstreamEndpoint   string
 	UserAgent          string // 请求的 User-Agent
+	OutboundUserAgent  string // 最终发往上游的 User-Agent
 	IPAddress          string // 请求的客户端 IP 地址
 	SessionID          string // 客户端显式会话标识（session_id / X-Session-Id 等请求头），仅用于用量行会话关联
 	RequestPayloadHash string
@@ -66,6 +67,7 @@ type CyberPolicyUsageInput struct {
 	InboundEndpoint    string
 	UpstreamEndpoint   string
 	UserAgent          string
+	OutboundUserAgent  string
 	IPAddress          string
 	SessionID          string
 	RequestPayloadHash string
@@ -114,6 +116,7 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 		InboundEndpoint:    in.InboundEndpoint,
 		UpstreamEndpoint:   in.UpstreamEndpoint,
 		UserAgent:          in.UserAgent,
+		OutboundUserAgent:  in.OutboundUserAgent,
 		IPAddress:          in.IPAddress,
 		SessionID:          in.SessionID,
 		RequestPayloadHash: in.RequestPayloadHash,
@@ -589,6 +592,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if userAgent := input.UserAgent; userAgent != "" {
 		usageLog.UserAgent = &userAgent
 	}
+	usageLog.OutboundUserAgent = optionalTrimmedStringPtr(truncateOutboundUserAgent(input.OutboundUserAgent))
 	if ipAddress := input.IPAddress; ipAddress != "" {
 		usageLog.IPAddress = &ipAddress
 	}

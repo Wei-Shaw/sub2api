@@ -794,3 +794,213 @@ export function applyPlanType(
   }
   return credentials
 }
+
+// ========== 账号级客户端身份伪装（API-key 平台，不影响 OAuth 既有收口） ==========
+
+export const CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY = 'client_identity_preset'
+export const CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY = 'client_identity_version'
+export const CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY = 'client_identity_user_agent'
+
+export type ClientIdentityPreset = '' | 'claude_code' | 'codex_cli' | 'custom'
+
+export interface ClientIdentityConfig {
+  preset: ClientIdentityPreset
+  version: string
+  userAgent: string
+}
+
+export type ClientIdentityValidationError =
+  | 'invalidClaudeVersion'
+  | 'invalidCodexVersion'
+  | 'customUserAgentRequired'
+  | 'invalidUserAgent'
+
+const CLIENT_IDENTITY_MAX_VERSION_LENGTH = 64
+const CLIENT_IDENTITY_MAX_USER_AGENT_LENGTH = 512
+const CLAUDE_IDENTITY_VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/
+const CODEX_IDENTITY_VERSION_PATTERN = /^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.]+)?$/
+
+/** 账号级客户端身份伪装资格（与后端 IsClientIdentitySpoofEligible 保持一致） */
+export function isClientIdentitySpoofCapable(platform: string, type: string): boolean {
+  if (platform === 'anthropic' || platform === 'openai' || isMultiProtocolApiKeyPlatform(platform)) {
+    return type === 'apikey'
+  }
+  return false
+}
+
+/** 按平台返回开启身份伪装时的推荐默认预设 */
+export function defaultClientIdentityPresetForPlatform(platform: string): Exclude<ClientIdentityPreset, ''> {
+  if (platform === 'openai') {
+    return 'codex_cli'
+  }
+  return 'claude_code'
+}
+
+export function createEmptyClientIdentityConfig(): ClientIdentityConfig {
+  return {
+    preset: '',
+    version: '',
+    userAgent: ''
+  }
+}
+
+/**
+ * 从 credentials 提取客户端身份伪装配置。
+ * 若尚未配置新字段但 OpenAI 账号存在历史 `credentials.user_agent`，自动回显为 custom 模式。
+ */
+export function extractClientIdentityConfig(
+  credentials: unknown,
+  platform?: string
+): ClientIdentityConfig {
+  if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
+    return createEmptyClientIdentityConfig()
+  }
+  const creds = credentials as Record<string, unknown>
+  const rawPreset = typeof creds[CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY] === 'string'
+    ? (creds[CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY] as string).trim().toLowerCase()
+    : ''
+  const rawVersion = typeof creds[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY] === 'string'
+    ? (creds[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY] as string).trim()
+    : ''
+  const rawUA = typeof creds[CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY] === 'string'
+    ? (creds[CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY] as string).trim()
+    : ''
+
+  if (rawPreset === 'claude_code' || rawPreset === 'codex_cli') {
+    return {
+      preset: rawPreset,
+      version: rawVersion,
+      userAgent: ''
+    }
+  }
+  if (rawPreset === 'custom') {
+    return {
+      preset: 'custom',
+      version: '',
+      userAgent: rawUA
+    }
+  }
+
+  // 兼容历史 OpenAI 账号手改库留下的 credentials.user_agent
+  if (platform === 'openai' && typeof creds.user_agent === 'string' && creds.user_agent.trim()) {
+    return {
+      preset: 'custom',
+      version: '',
+      userAgent: creds.user_agent.trim()
+    }
+  }
+
+  return createEmptyClientIdentityConfig()
+}
+
+/** 校验客户端身份伪装配置，返回首个错误的 i18n key（无错误返回 null） */
+export function validateClientIdentityConfig(
+  config: ClientIdentityConfig
+): ClientIdentityValidationError | null {
+  const preset = config.preset
+  if (!preset) return null
+
+  if (preset === 'claude_code') {
+    const version = config.version.trim()
+    if (
+      version &&
+      (utf8ByteLength(version) > CLIENT_IDENTITY_MAX_VERSION_LENGTH ||
+        !CLAUDE_IDENTITY_VERSION_PATTERN.test(version))
+    ) {
+      return 'invalidClaudeVersion'
+    }
+    return null
+  }
+
+  if (preset === 'codex_cli') {
+    const version = config.version.trim()
+    if (
+      version &&
+      (utf8ByteLength(version) > CLIENT_IDENTITY_MAX_VERSION_LENGTH ||
+        !CODEX_IDENTITY_VERSION_PATTERN.test(version))
+    ) {
+      return 'invalidCodexVersion'
+    }
+    return null
+  }
+
+  if (preset === 'custom') {
+    const ua = config.userAgent.trim()
+    if (!ua) return 'customUserAgentRequired'
+    if (
+      HEADER_VALUE_INVALID_PATTERN.test(ua) ||
+      utf8ByteLength(ua) > CLIENT_IDENTITY_MAX_USER_AGENT_LENGTH
+    ) {
+      return 'invalidUserAgent'
+    }
+    return null
+  }
+
+  return null
+}
+
+/** 实时生成当前配置对应的出站 User-Agent 预览文案 */
+export function previewClientIdentityUserAgent(config: ClientIdentityConfig): string {
+  if (config.preset === 'claude_code') {
+    const ver = config.version.trim() || '<auto>'
+    return `claude-cli/${ver} (external, cli)`
+  }
+  if (config.preset === 'codex_cli') {
+    const ver = config.version.trim() || '<auto>'
+    return `codex_cli_rs/${ver} (Ubuntu 22.4.0; x86_64) xterm-256color`
+  }
+  if (config.preset === 'custom') {
+    return config.userAgent.trim()
+  }
+  return ''
+}
+
+/**
+ * 将客户端身份伪装配置写入 credentials。
+ * - create：关闭时不写字段；
+ * - edit：关闭时删除相关字段（并同步清理旧的 credentials.user_agent，避免关闭后历史值仍生效）；
+ * - bulk：关闭时显式写空串以覆盖 JSONB 顶层合并。
+ */
+export function applyClientIdentity(
+  credentials: Record<string, unknown>,
+  enabled: boolean,
+  config: ClientIdentityConfig,
+  mode: 'create' | 'edit' | 'bulk'
+): void {
+  if (enabled && config.preset) {
+    credentials[CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY] = config.preset
+    if (config.preset === 'claude_code' || config.preset === 'codex_cli') {
+      credentials[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY] = config.version.trim()
+      if (mode === 'bulk') {
+        credentials[CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY] = ''
+      } else {
+        delete credentials[CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY]
+      }
+    } else if (config.preset === 'custom') {
+      credentials[CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY] = config.userAgent.trim()
+      if (mode === 'bulk') {
+        credentials[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY] = ''
+      } else {
+        delete credentials[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY]
+      }
+    }
+    if (mode === 'edit') {
+      delete credentials.user_agent
+    } else if (mode === 'bulk') {
+      credentials.user_agent = ''
+    }
+    return
+  }
+
+  if (mode === 'edit') {
+    delete credentials[CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY]
+    delete credentials[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY]
+    delete credentials[CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY]
+    delete credentials.user_agent
+  } else if (mode === 'bulk') {
+    credentials[CLIENT_IDENTITY_PRESET_CREDENTIAL_KEY] = ''
+    credentials[CLIENT_IDENTITY_VERSION_CREDENTIAL_KEY] = ''
+    credentials[CLIENT_IDENTITY_USER_AGENT_CREDENTIAL_KEY] = ''
+    credentials.user_agent = ''
+  }
+}

@@ -508,6 +508,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		// 错误路径共用；failover 错误恒定 result=nil，不会重复计费。
 		submitForwardUsage := func(result *service.ForwardResult) {
 			userAgent := c.GetHeader("User-Agent")
+			outboundUserAgent := service.GetActualOutboundUserAgent(c)
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := service.HashUsageRequestPayload(body)
 			inboundEndpoint := GetInboundEndpoint(c)
@@ -534,6 +535,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					InboundEndpoint:    inboundEndpoint,
 					UpstreamEndpoint:   upstreamEndpoint,
 					UserAgent:          userAgent,
+					OutboundUserAgent:  outboundUserAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
 					APIKeyService:      h.apiKeyService,

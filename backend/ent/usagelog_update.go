@@ -774,6 +774,26 @@ func (_u *UsageLogUpdate) ClearUserAgent() *UsageLogUpdate {
 	return _u
 }
 
+// SetOutboundUserAgent sets the "outbound_user_agent" field.
+func (_u *UsageLogUpdate) SetOutboundUserAgent(v string) *UsageLogUpdate {
+	_u.mutation.SetOutboundUserAgent(v)
+	return _u
+}
+
+// SetNillableOutboundUserAgent sets the "outbound_user_agent" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableOutboundUserAgent(v *string) *UsageLogUpdate {
+	if v != nil {
+		_u.SetOutboundUserAgent(*v)
+	}
+	return _u
+}
+
+// ClearOutboundUserAgent clears the value of the "outbound_user_agent" field.
+func (_u *UsageLogUpdate) ClearOutboundUserAgent() *UsageLogUpdate {
+	_u.mutation.ClearOutboundUserAgent()
+	return _u
+}
+
 // SetIPAddress sets the "ip_address" field.
 func (_u *UsageLogUpdate) SetIPAddress(v string) *UsageLogUpdate {
 	_u.mutation.SetIPAddress(v)
@@ -1123,6 +1143,11 @@ func (_u *UsageLogUpdate) check() error {
 			return &ValidationError{Name: "user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.user_agent": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.OutboundUserAgent(); ok {
+		if err := usagelog.OutboundUserAgentValidator(v); err != nil {
+			return &ValidationError{Name: "outbound_user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.outbound_user_agent": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.IPAddress(); ok {
 		if err := usagelog.IPAddressValidator(v); err != nil {
 			return &ValidationError{Name: "ip_address", err: fmt.Errorf(`ent: validator failed for field "UsageLog.ip_address": %w`, err)}
@@ -1368,6 +1393,12 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.UserAgentCleared() {
 		_spec.ClearField(usagelog.FieldUserAgent, field.TypeString)
+	}
+	if value, ok := _u.mutation.OutboundUserAgent(); ok {
+		_spec.SetField(usagelog.FieldOutboundUserAgent, field.TypeString, value)
+	}
+	if _u.mutation.OutboundUserAgentCleared() {
+		_spec.ClearField(usagelog.FieldOutboundUserAgent, field.TypeString)
 	}
 	if value, ok := _u.mutation.IPAddress(); ok {
 		_spec.SetField(usagelog.FieldIPAddress, field.TypeString, value)
@@ -2342,6 +2373,26 @@ func (_u *UsageLogUpdateOne) ClearUserAgent() *UsageLogUpdateOne {
 	return _u
 }
 
+// SetOutboundUserAgent sets the "outbound_user_agent" field.
+func (_u *UsageLogUpdateOne) SetOutboundUserAgent(v string) *UsageLogUpdateOne {
+	_u.mutation.SetOutboundUserAgent(v)
+	return _u
+}
+
+// SetNillableOutboundUserAgent sets the "outbound_user_agent" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableOutboundUserAgent(v *string) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetOutboundUserAgent(*v)
+	}
+	return _u
+}
+
+// ClearOutboundUserAgent clears the value of the "outbound_user_agent" field.
+func (_u *UsageLogUpdateOne) ClearOutboundUserAgent() *UsageLogUpdateOne {
+	_u.mutation.ClearOutboundUserAgent()
+	return _u
+}
+
 // SetIPAddress sets the "ip_address" field.
 func (_u *UsageLogUpdateOne) SetIPAddress(v string) *UsageLogUpdateOne {
 	_u.mutation.SetIPAddress(v)
@@ -2704,6 +2755,11 @@ func (_u *UsageLogUpdateOne) check() error {
 			return &ValidationError{Name: "user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.user_agent": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.OutboundUserAgent(); ok {
+		if err := usagelog.OutboundUserAgentValidator(v); err != nil {
+			return &ValidationError{Name: "outbound_user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.outbound_user_agent": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.IPAddress(); ok {
 		if err := usagelog.IPAddressValidator(v); err != nil {
 			return &ValidationError{Name: "ip_address", err: fmt.Errorf(`ent: validator failed for field "UsageLog.ip_address": %w`, err)}
@@ -2966,6 +3022,12 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.UserAgentCleared() {
 		_spec.ClearField(usagelog.FieldUserAgent, field.TypeString)
+	}
+	if value, ok := _u.mutation.OutboundUserAgent(); ok {
+		_spec.SetField(usagelog.FieldOutboundUserAgent, field.TypeString, value)
+	}
+	if _u.mutation.OutboundUserAgentCleared() {
+		_spec.ClearField(usagelog.FieldOutboundUserAgent, field.TypeString)
 	}
 	if value, ok := _u.mutation.IPAddress(); ok {
 		_spec.SetField(usagelog.FieldIPAddress, field.TypeString, value)

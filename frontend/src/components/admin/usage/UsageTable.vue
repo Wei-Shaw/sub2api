@@ -313,6 +313,15 @@
           <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
         </template>
 
+        <template #cell-outbound_user_agent="{ row }">
+          <span
+            v-if="row.outbound_user_agent"
+            class="block max-w-[320px] truncate font-mono text-xs text-gray-600 dark:text-gray-400"
+            :title="row.outbound_user_agent"
+          >{{ row.outbound_user_agent }}</span>
+          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+        </template>
+
         <template #cell-ip_address="{ row }">
           <div v-if="row.ip_address">
             <span class="text-sm font-mono text-gray-600 dark:text-gray-400">{{ row.ip_address }}</span>

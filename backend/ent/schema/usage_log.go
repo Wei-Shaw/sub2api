@@ -140,6 +140,11 @@ func (UsageLog) Fields() []ent.Field {
 			MaxLen(512).
 			Optional().
 			Nillable(),
+		field.String("outbound_user_agent").
+			MaxLen(512).
+			Optional().
+			Nillable().
+			Comment("Final outbound User-Agent sent to the upstream provider"),
 		field.String("ip_address").
 			MaxLen(45). // 支持 IPv6
 			Optional().

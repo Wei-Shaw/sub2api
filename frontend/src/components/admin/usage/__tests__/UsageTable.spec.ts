@@ -1044,4 +1044,39 @@ describe('admin UsageTable username column', () => {
     expect(wrapper.get('[data-request-id="req-empty-username"]').text()).toBe('-')
     expect(wrapper.get('[data-request-id="req-no-user"]').text()).toBe('-')
   })
+
+  it('renders outbound_user_agent when present and falls back to "-" when empty or missing', () => {
+    const DataTableStubWithOutboundUA = {
+      props: ['data'],
+      template: `
+        <div>
+          <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
+            <slot name="cell-outbound_user_agent" :row="row" />
+          </div>
+        </div>
+      `,
+    }
+
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...baseImageRow, request_id: 'req-with-out-ua', outbound_user_agent: 'claude-cli/2.1.400 (external, cli)' },
+          { ...baseImageRow, request_id: 'req-no-out-ua', outbound_user_agent: null },
+        ],
+        loading: false,
+        columns: [{ key: 'outbound_user_agent', label: 'Outbound User-Agent' }],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStubWithOutboundUA,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    expect(wrapper.get('[data-request-id="req-with-out-ua"]').text()).toBe('claude-cli/2.1.400 (external, cli)')
+    expect(wrapper.get('[data-request-id="req-no-out-ua"]').text()).toBe('-')
+  })
 })
