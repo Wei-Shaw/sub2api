@@ -172,6 +172,7 @@
   <UsageExportProgress :show="exportProgress.show" :progress="exportProgress.progress" :current="exportProgress.current" :total="exportProgress.total" :estimated-time="exportProgress.estimatedTime" @cancel="cancelExport" />
   <UsageCleanupDialog
     :show="cleanupDialogVisible"
+    :model-options="modelNameOptions"
     :filters="filters"
     :start-date="canCleanUp ? dates.startDate : ''"
     :end-date="canCleanUp ? dates.endDate : ''"
