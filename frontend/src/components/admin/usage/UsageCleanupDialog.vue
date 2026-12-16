@@ -5,6 +5,7 @@
         v-model="localFilters"
         v-model:startDate="localStartDate"
         v-model:endDate="localEndDate"
+        mode="cleanup"
         :exporting="false"
         :show-actions="false"
         @change="noop"
@@ -140,7 +141,7 @@ const emit = defineEmits(['close'])
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const localFilters = ref<AdminUsageQueryParams>({})
+const localFilters = ref<Partial<CreateUsageCleanupTaskRequest>>({})
 const localStartDate = ref('')
 const localEndDate = ref('')
 
@@ -160,11 +161,20 @@ let taskRequestId = 0
 const noop = () => {}
 
 const resetFilters = () => {
-  localFilters.value = { ...props.filters }
   localStartDate.value = props.startDate
   localEndDate.value = props.endDate
-  localFilters.value.start_date = localStartDate.value
-  localFilters.value.end_date = localEndDate.value
+  localFilters.value = {
+    start_date: props.startDate,
+    end_date: props.endDate,
+    user_id: props.filters.user_id,
+    api_key_id: props.filters.api_key_id,
+    account_id: props.filters.account_id,
+    group_id: props.filters.group_id,
+    model: props.filters.model,
+    request_type: props.filters.request_type,
+    stream: props.filters.stream,
+    billing_type: props.filters.billing_type
+  }
   tasksPage.value = 1
   tasksTotal.value = 0
 }
