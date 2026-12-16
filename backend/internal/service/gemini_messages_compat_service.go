@@ -3621,6 +3621,10 @@ func convertClaudeMessagesToGeminiGenerateContent(body []byte, model string) ([]
 // convertClaudeMessagesToGeminiRequest 同 convertClaudeMessagesToGeminiGenerateContent；
 // markedThinkingSignatures 见 convertClaudeMessagesToGeminiContents。
 func convertClaudeMessagesToGeminiRequest(body []byte, model string, markedThinkingSignatures bool) ([]byte, error) {
+	return buildGeminiGenerateContent(body, model, markedThinkingSignatures, stripClaudeBillingHeaderLine)
+}
+
+func buildGeminiGenerateContent(body []byte, model string, markedThinkingSignatures bool, filterSystemText func(string) string) ([]byte, error) {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -3628,7 +3632,7 @@ func convertClaudeMessagesToGeminiRequest(body []byte, model string, markedThink
 
 	toolUseIDToName := make(map[string]string)
 
-	systemText := extractClaudeSystemText(req["system"])
+	systemText := extractClaudeSystemText(req["system"], filterSystemText)
 	contents, err := convertClaudeMessagesToGeminiContents(req["messages"], toolUseIDToName, gemini.SupportsMultimodalFunctionResponses(model), markedThinkingSignatures)
 	if err != nil {
 		return nil, err
@@ -3685,9 +3689,26 @@ func stripGeminiFunctionIDs(req map[string]any) {
 	}
 }
 
-func extractClaudeSystemText(system any) string {
+func stripClaudeBillingHeaderLine(text string) string {
+	if !strings.HasPrefix(text, claudeCodeBillingHeaderPrefix+": ") {
+		return text
+	}
+	end := strings.IndexAny(text, "\r\n")
+	if end < 0 {
+		return ""
+	}
+	if strings.HasPrefix(text[end:], "\r\n") {
+		end++
+	}
+	return text[end+1:]
+}
+
+func extractClaudeSystemText(system any, filter func(string) string) string {
 	switch v := system.(type) {
 	case string:
+		if filter != nil {
+			v = filter(v)
+		}
 		return strings.TrimSpace(v)
 	case []any:
 		var parts []string
@@ -3699,7 +3720,11 @@ func extractClaudeSystemText(system any) string {
 			if t, _ := pm["type"].(string); t != "text" {
 				continue
 			}
-			if text, ok := pm["text"].(string); ok && strings.TrimSpace(text) != "" {
+			text, _ := pm["text"].(string)
+			if filter != nil {
+				text = filter(text)
+			}
+			if strings.TrimSpace(text) != "" {
 				parts = append(parts, text)
 			}
 		}
