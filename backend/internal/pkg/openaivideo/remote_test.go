@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -472,4 +473,104 @@ func strconvQuote(s string) string {
 		}
 	}
 	return string(append(b, '"'))
+}
+
+func TestViewEnforcesRemainingFrameBudgetDuringReadAndDecodeAndIdleTimeout(t *testing.T) {
+	t.Run("oversized MCP body stops reading before buffering 64 MiB", func(t *testing.T) {
+		var readBytes atomic.Int64
+		// Stream claims 20 MiB of base64 while remaining budget is 64 KiB (+ 512 KiB envelope cap).
+		bigChunk := []byte(strings.Repeat("AAAA", 16*1024)) // 64 KiB
+		tr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+			pr, pw := io.Pipe()
+			go func() {
+				defer func() { _ = pw.Close() }()
+				_, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":"`))
+				for range 320 { // up to 20 MiB if not aborted
+					n, err := pw.Write(bigChunk)
+					readBytes.Add(int64(n))
+					if err != nil {
+						return
+					}
+				}
+			}()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       pr,
+			}
+		})}
+		ctx := WithFrameByteBudget(t.Context(), 64<<10)
+		_, err := newRemote(tr).View(ctx, "sediment://file_abc", 0, 1, 1)
+		if _, ok := errors.AsType[TurnError](err); !ok {
+			t.Fatalf("View() error = %#v, want TurnError", err)
+		}
+		// Must stop right around 64 KiB + 512 KiB (+ pipe chunk), nowhere near 20-64 MiB.
+		if got := readBytes.Load(); got > 2<<20 {
+			t.Fatalf("oversized MCP response buffered %d bytes, want <= 2 MiB", got)
+		}
+	})
+
+	t.Run("frame budget enforced during decode before copying data URLs", func(t *testing.T) {
+		// Response fits in envelope read limit, but image exceeds tight 64-byte remaining frame budget.
+		frameB64 := strings.Repeat("QUFB", 32) // 128 bytes
+		body := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":"` + frameB64 + `"}]}}`
+		tr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+			return response(http.StatusOK, "application/json", body)
+		})}
+		ctx := WithFrameByteBudget(t.Context(), 64)
+		_, err := newRemote(tr).View(ctx, "sediment://file_abc", 0, 1, 1)
+		if _, ok := errors.AsType[TurnError](err); !ok {
+			t.Fatalf("View() error = %#v, want TurnError", err)
+		}
+	})
+
+	t.Run("stalled MCP stream triggers idle read timeout and cancels request", func(t *testing.T) {
+		reqCanceled := make(chan struct{})
+		r := Remote{
+			Token:           "test-token",
+			AccountID:       "acct-1",
+			IdleReadTimeout: 45 * time.Millisecond,
+			Do: func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodDelete {
+					return response(http.StatusNoContent, "", ""), nil
+				}
+				raw, _ := io.ReadAll(req.Body)
+				switch ojson.Get(string(raw), "method").String() {
+				case "initialize":
+					return response(http.StatusOK, "application/json", `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}`, "Mcp-Session-Id", "sess-idle"), nil
+				case "notifications/initialized":
+					return response(http.StatusAccepted, "", ""), nil
+				case "tools/call":
+					pr, pw := io.Pipe()
+					go func() {
+						_, _ = pw.Write([]byte(": keepalive\n\n"))
+						<-req.Context().Done()
+						close(reqCanceled)
+						_ = pw.CloseWithError(req.Context().Err())
+					}()
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       pr,
+					}, nil
+				}
+				return nil, errors.New("unexpected method")
+			},
+		}
+		ctx := t.Context()
+		_, err := r.View(ctx, "sediment://file_abc", 0, 1, 1)
+		if !errors.Is(err, ErrIdleTimeout) {
+			t.Fatalf("View() error = %v, want ErrIdleTimeout", err)
+		}
+		select {
+		case <-reqCanceled:
+		case <-time.After(time.Second):
+			t.Fatal("stalled MCP request context was not canceled")
+		}
+		norm := VideoFailure(ctx, err)
+		statusErr, ok := errors.AsType[UpstreamStatusError](norm)
+		if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != http.StatusBadGateway {
+			t.Fatalf("VideoFailure(ErrIdleTimeout) = %#v, want post-upload 502", norm)
+		}
+	})
 }

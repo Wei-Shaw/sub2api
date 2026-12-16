@@ -60,8 +60,9 @@ func (r *videoBridgeTestChannelRepo) GetGroupPlatforms(context.Context, []int64)
 
 type videoBridgeTestAccountRepo struct {
 	AccountRepository
-	accounts      []Account
-	setErrorCalls int
+	accounts            []Account
+	setErrorCalls       int
+	listCandidatesCalls int
 }
 
 func (r *videoBridgeTestAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, groupID int64, platform string) ([]Account, error) {
@@ -91,6 +92,7 @@ func (r *videoBridgeTestAccountRepo) ListSchedulableUngroupedByPlatform(_ contex
 }
 
 func (r *videoBridgeTestAccountRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]Account, error) {
+	r.listCandidatesCalls++
 	var out []Account
 	for _, acc := range r.accounts {
 		if acc.Status != StatusActive || !acc.Schedulable {
@@ -1229,5 +1231,242 @@ func TestCodexVideoReadBridgeCyberPolicyAndFailedTurnUsageSettlement(t *testing.
 				require.Nil(t, GetOpsCyberPolicy(c))
 			}
 		}
+	})
+}
+
+func TestCodexVideoReadBridgeRound2Regressions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("opt-in lookup caches default-off database result per group", func(t *testing.T) {
+		gid := int64(610)
+		apiKey := &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformOpenAI, Status: StatusActive}}
+		repo := &videoBridgeTestAccountRepo{
+			accounts: []Account{{
+				ID:          1,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeOAuth,
+				Status:      StatusActive,
+				Schedulable: true,
+				GroupIDs:    []int64{gid},
+				Credentials: map[string]any{"access_token": "tok", "chatgpt_account_id": "acct_1"},
+			}},
+		}
+		cfg := &config.Config{}
+		cfg.Gateway.CodexVideoReadBridgeEnabled = false
+		svc := &OpenAIGatewayService{cfg: cfg, accountRepo: repo}
+
+		for range 5 {
+			require.False(t, svc.IsCodexVideoReadBridgeEnabledForAPIKey(context.Background(), apiKey))
+		}
+		require.Equal(t, 1, repo.listCandidatesCalls, "default-off repeated checks must hit per-group opt-in cache")
+
+		repo.accounts[0].Extra = map[string]any{"codex_video_read_bridge": true}
+		svc.InvalidateVideoOptInCache()
+		require.True(t, svc.IsCodexVideoReadBridgeEnabledForAPIKey(context.Background(), apiKey))
+		require.Equal(t, 2, repo.listCandidatesCalls)
+	})
+
+	t.Run("composite pool channel mapping resolves Spark before candidate filtering", func(t *testing.T) {
+		gid := int64(620)
+		chRepo := &videoBridgeTestChannelRepo{
+			channels: []Channel{{
+				ID:       1,
+				Name:     "pool-ch",
+				Status:   StatusActive,
+				GroupIDs: []int64{gid},
+				ModelMapping: map[string]map[string]string{
+					PlatformOpenAI: {
+						"pool-public-video": "gpt-5.3-codex-spark",
+						"gpt-5.4":           "gpt-5.3-codex-spark",
+					},
+				},
+			}},
+			platforms: map[int64]string{gid: PlatformComposite},
+		}
+		chSvc := NewChannelService(chRepo, nil, nil, nil, nil)
+		accSparkViaChannelAlias := Account{
+			ID:          21,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			GroupIDs:    []int64{gid},
+			Credentials: map[string]any{
+				"access_token":       "tok",
+				"chatgpt_account_id": "acct_21",
+				"model_mapping":      map[string]any{"pool-public-video": "gpt-5.4"},
+			},
+		}
+		accSparkViaChannelNative := Account{
+			ID:          22,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			GroupIDs:    []int64{gid},
+			Credentials: map[string]any{
+				"access_token":       "tok2",
+				"chatgpt_account_id": "acct_22",
+			},
+		}
+		cfg := &config.Config{}
+		cfg.Gateway.CodexVideoReadBridgeEnabled = true
+		svc := &OpenAIGatewayService{
+			cfg:            cfg,
+			channelService: chSvc,
+			accountRepo:    &videoBridgeTestAccountRepo{accounts: []Account{accSparkViaChannelAlias, accSparkViaChannelNative}},
+		}
+
+		poolCtx := WithCompositeCandidatePlatforms(context.Background(), []string{PlatformOpenAI, PlatformAnthropic})
+		poolCtx = svc.withOpenAIVideoSchedulingChannelContext(poolCtx, &gid)
+
+		require.True(t, isOpenAIVideoReadModelUnsupportedForAccount(poolCtx, nil, nil, &accSparkViaChannelAlias, "pool-public-video"))
+		reason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(
+			poolCtx, &accSparkViaChannelAlias, PlatformOpenAI, "pool-public-video", false, OpenAIEndpointCapabilityCodexVideoRead,
+		)
+		require.Equal(t, "video_read_spark_unsupported", reason)
+
+		require.True(t, isOpenAIVideoReadModelUnsupportedForAccount(poolCtx, nil, nil, &accSparkViaChannelNative, "gpt-5.4"))
+		nativeReason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(
+			poolCtx, &accSparkViaChannelNative, PlatformOpenAI, "gpt-5.4", false, OpenAIEndpointCapabilityCodexVideoRead,
+		)
+		require.Equal(t, "video_read_spark_unsupported", nativeReason)
+
+		apiKey := &APIKey{ID: 2, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformComposite}}
+		sparkModel, unsupported := svc.OpenAIVideoReadSparkModelUnsupported(poolCtx, apiKey, "pool-public-video")
+		require.True(t, unsupported)
+		require.Equal(t, "gpt-5.3-codex-spark", sparkModel)
+
+		nativeSparkModel, nativeUnsupported := svc.OpenAIVideoReadSparkModelUnsupported(poolCtx, apiKey, "gpt-5.4")
+		require.True(t, nativeUnsupported)
+		require.Equal(t, "gpt-5.3-codex-spark", nativeSparkModel)
+	})
+
+	t.Run("stalled Codex SSE stream enforces stream_data_interval_timeout", func(t *testing.T) {
+		const stagedFileID = "file-00112233445566778899aaaa"
+		const remoteFileID = "file_remote_stalled_sse"
+		videoBytes := testVideoMP4Bytes()
+
+		upstream := &scriptedVideoUpstream{
+			handler: func(req *http.Request, _ []byte, _ int) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","file_id":"` + remoteFileID + `","upload_url":"https://upload.blob.core.windows.net/videos/clip.mp4?sig=token"}`))}, nil
+				case req.Method == http.MethodPut && req.URL.Host == "upload.blob.core.windows.net":
+					return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files/"+remoteFileID+"/uploaded":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","download_url":"https://files.oaiusercontent.com/clip.mp4"}`))}, nil
+				case req.Method == http.MethodPost && req.URL.String() == chatgptCodexURL:
+					pr, pw := io.Pipe()
+					go func() {
+						_, _ = pw.Write([]byte("event: response.created\ndata: {\"type\":\"response.created\"}\n\n"))
+						<-req.Context().Done()
+						_ = pw.CloseWithError(req.Context().Err())
+					}()
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       pr,
+					}, nil
+				}
+				t.Fatalf("unexpected request: %s %s", req.Method, req.URL.String())
+				return nil, nil
+			},
+		}
+
+		cfg := &config.Config{}
+		cfg.Gateway.CodexVideoReadBridgeEnabled = true
+		cfg.Gateway.StreamDataIntervalTimeout = 1
+		svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+		account := &Account{ID: 98, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "tok", "chatgpt_account_id": "acct_98"}}
+
+		reqBody := []byte(`{
+			"model": "gpt-5.4",
+			"tools": [{"type": "video_read", "execution": "server"}],
+			"input": [{"type": "message", "role": "user", "content": [
+				{"type": "input_text", "text": "inspect"},
+				{"type": "input_video_reference", "execution": "server", "file_id": "` + stagedFileID + `"}
+			]}]
+		}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
+		c.Request = req.WithContext(openaivideo.WithFile(req.Context(), stagedFileID, videoBytes))
+
+		start := time.Now()
+		_, err := svc.Forward(c.Request.Context(), c, account, reqBody)
+		require.Error(t, err)
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Less(t, time.Since(start), 3*time.Second)
+	})
+
+	t.Run("per-turn service_tier resolution prices priority turn 1 and flex turn 2 individually", func(t *testing.T) {
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		userRepo := &openAIRecordUsageUserRepoStub{}
+		subRepo := &openAIRecordUsageSubRepoStub{}
+		svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+		swapInOpenAILadderCatalog(t, svc)
+
+		gid := int64(630)
+		chRepo := &videoBridgeTestChannelRepo{
+			channels:  []Channel{{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}}},
+			platforms: map[int64]string{gid: PlatformOpenAI},
+		}
+		svc.channelService = NewChannelService(chRepo, nil, nil, nil, nil)
+
+		apiKey := &APIKey{ID: 10, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0}}
+		user := &User{ID: 20}
+		// APIKey credential trusts upstream observed tier downgrades (priority -> flex).
+		account := &Account{ID: 30, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		tierPriority := "priority"
+		tierFlex := "flex"
+
+		// Reference single-turn priority cost:
+		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result:  &OpenAIForwardResult{RequestID: "r_prio", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierPriority, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+			APIKey:  apiKey,
+			User:    user,
+			Account: account,
+		}))
+		prioCost := usageRepo.lastLog.TotalCost
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		prioStats := *usageRepo.lastLog.AccountStatsCost
+
+		// Reference single-turn flex cost:
+		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result:  &OpenAIForwardResult{RequestID: "r_flex", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierFlex, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+			APIKey:  apiKey,
+			User:    user,
+			Account: account,
+		}))
+		flexCost := usageRepo.lastLog.TotalCost
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		flexStats := *usageRepo.lastLog.AccountStatsCost
+		require.Greater(t, prioCost, flexCost)
+
+		// Mixed 2-turn request: Turn 1 served at priority, Turn 2 downgraded to flex.
+		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:                   "r_mixed_tiers",
+				Model:                       "gpt-5.4",
+				BillingModel:                "gpt-5.4",
+				UpstreamModel:               "gpt-5.4",
+				ServiceTier:                 &tierPriority,
+				UpstreamResponseServiceTier: "flex",
+				Usage:                       OpenAIUsage{InputTokens: 2000, OutputTokens: 1000},
+				TurnUsages: []OpenAIUsage{
+					{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "priority"},
+					{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "flex"},
+				},
+			},
+			APIKey:  apiKey,
+			User:    user,
+			Account: account,
+		}))
+		mixedLog := usageRepo.lastLog
+		require.InDelta(t, prioCost+flexCost, mixedLog.TotalCost, 1e-9)
+		require.NotNil(t, mixedLog.AccountStatsCost)
+		require.InDelta(t, prioStats+flexStats, *mixedLog.AccountStatsCost, 1e-9)
 	})
 }

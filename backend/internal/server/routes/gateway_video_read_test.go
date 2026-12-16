@@ -110,8 +110,9 @@ func (r *videoRouteRateRepo) GetRPMOverrideByUserAndGroup(context.Context, int64
 
 type videoRouteAccountRepo struct {
 	service.AccountRepository
-	mu       sync.Mutex
-	accounts []service.Account
+	mu                  sync.Mutex
+	accounts            []service.Account
+	listCandidatesCalls int
 }
 
 func (r *videoRouteAccountRepo) cloneAccounts(in []service.Account) []service.Account {
@@ -253,6 +254,7 @@ func (r *videoRouteAccountRepo) ListSchedulableUngroupedByPlatforms(ctx context.
 
 func (r *videoRouteAccountRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]service.Account, error) {
 	r.mu.Lock()
+	r.listCandidatesCalls++
 	snapshot := r.cloneAccounts(r.accounts)
 	r.mu.Unlock()
 	var out []service.Account
@@ -683,6 +685,7 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	}
 
 	router := gin.New()
+	router.Use(handler.OpsErrorLoggerMiddleware(nil))
 	RegisterGatewayRoutes(
 		router,
 		handlers,
@@ -1294,17 +1297,13 @@ func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *tes
 	require.Contains(t, wClaude.Body.String(), "video_read requires an OpenAI OAuth")
 	require.Empty(t, h.upstream.snapshot())
 
-	// 3. Even if account opt-in is later removed (feature gate now false), owner can still DELETE already-staged file.
+	// 3. Even if account opt-in is later removed (feature gate now false), owner can still DELETE already-staged file
+	// via O(1) in-memory HasFile check without querying the database.
 	h.accountRepo.mu.Lock()
 	h.accountRepo.accounts[0].Extra = nil
+	callsBeforeStagedDelete := h.accountRepo.listCandidatesCalls
 	h.accountRepo.mu.Unlock()
-
-	wUnknownDel := httptest.NewRecorder()
-	reqUnknown := httptest.NewRequest(http.MethodDelete, "/v1/files/file-001122334455667788990000", nil)
-	reqUnknown.Header.Set("Authorization", "Bearer sk-video-alice")
-	h.router.ServeHTTP(wUnknownDel, reqUnknown)
-	require.Equal(t, http.StatusNotFound, wUnknownDel.Code)
-	require.Contains(t, wUnknownDel.Body.String(), "Files API is not enabled")
+	h.openAIGateway.InvalidateVideoOptInCache()
 
 	wDel := httptest.NewRecorder()
 	reqDel := httptest.NewRequest(http.MethodDelete, "/v1/files/"+fileID, nil)
@@ -1312,6 +1311,18 @@ func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *tes
 	h.router.ServeHTTP(wDel, reqDel)
 	require.Equal(t, http.StatusOK, wDel.Code, "%s", wDel.Body.String())
 	require.True(t, gjson.GetBytes(wDel.Body.Bytes(), "deleted").Bool())
+
+	h.accountRepo.mu.Lock()
+	callsAfterStagedDelete := h.accountRepo.listCandidatesCalls
+	h.accountRepo.mu.Unlock()
+	require.Equal(t, callsBeforeStagedDelete, callsAfterStagedDelete, "HasFile must short-circuit before DB opt-in lookup")
+
+	wUnknownDel := httptest.NewRecorder()
+	reqUnknown := httptest.NewRequest(http.MethodDelete, "/v1/files/file-001122334455667788990000", nil)
+	reqUnknown.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wUnknownDel, reqUnknown)
+	require.Equal(t, http.StatusNotFound, wUnknownDel.Code)
+	require.Contains(t, wUnknownDel.Body.String(), "Files API is not enabled")
 }
 
 func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *testing.T) {
@@ -1387,4 +1398,52 @@ func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *test
 		}
 	}
 	require.Equal(t, 1, codexCalls, "Turn 2 Codex inference must not execute after frame moderation block")
+}
+
+func TestGatewayVideoReadFullMiddlewareChainStalledUploadTimeout(t *testing.T) {
+	acc := newOAuthVideoTestAccount(801, 1, nil)
+	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc})
+	// RequestBodyReadTimeoutSeconds is disabled (0); total upload deadline must still fire through OpsErrorLoggerMiddleware's opsCaptureWriter.
+	h.cfg.Gateway.RequestBodyReadTimeoutSeconds = 0
+	h.openAIGateway.VideoStore().SetUploadTimeout(100 * time.Millisecond)
+
+	srv := httptest.NewServer(h.router)
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	boundary := "stalledmiddlewareboundary"
+	stopPipe := make(chan struct{})
+	defer close(stopPipe)
+	go func() {
+		defer func() { _ = pw.Close() }()
+		header := "--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=\"purpose\"\r\n\r\nuser_data\r\n" +
+			"--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=\"file\"; filename=\"stalled.mp4\"\r\n" +
+			"Content-Type: video/mp4\r\n\r\n"
+		_, _ = pw.Write([]byte(header))
+		<-stopPipe
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/files", pr)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer sk-video-alice")
+	req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err == nil {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusRequestTimeout, resp.StatusCode, "%s", string(bodyBytes))
+		require.Equal(t, "upload_timeout", gjson.GetBytes(bodyBytes, "error.code").String())
+	}
+	require.Less(t, time.Since(start), 2*time.Second, "stalled upload must terminate via forwarded SetReadDeadline")
+
+	// Restore normal upload timeout and verify quota was refunded so a subsequent upload succeeds.
+	h.openAIGateway.VideoStore().SetUploadTimeout(2 * time.Minute)
+	wNext := httptest.NewRecorder()
+	h.router.ServeHTTP(wNext, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusOK, wNext.Code, "%s", wNext.Body.String())
 }

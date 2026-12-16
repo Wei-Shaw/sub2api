@@ -242,6 +242,13 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 	if err := doc.Set("tool_choice", map[string]string{"type": "function", "name": "video_read"}); err != nil {
 		return nil, err
 	}
+	if err := ensureDocReasoningInclude(doc); err != nil {
+		return nil, err
+	}
+	workingLease := WorkingLeaseFromContext(ctx)
+	if workingLease != nil {
+		defer func() { _ = workingLease.SetReplayBytes(0) }()
+	}
 	turn := &Turn{viewer: v}
 	defer func() {
 		if errRun != nil {
@@ -258,7 +265,13 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		response, errInfer := infer(doc.Bytes(), turn)
+		turnPayload := doc.Bytes()
+		if workingLease != nil {
+			if err := workingLease.SetReplayBytes(int64(len(turnPayload))); err != nil {
+				return nil, err
+			}
+		}
+		response, errInfer := infer(turnPayload, turn)
 		if errInfer != nil {
 			return nil, errInfer
 		}
@@ -324,17 +337,26 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			!(start >= 0 && start < end && end <= 36000 && fps >= 0.01 && fps <= 60 && math.Ceil((end-start)*fps-1e-9) <= 12) {
 			return nil, TurnError{reason: "invalid video read or sample limit exceeded"}
 		}
-		images, errView := v.View(ctx, turn.ref, start, end, fps)
+		remainingBudget := DefaultMaxTurnFrameBytes - frameBytes
+		if remainingBudget <= 0 {
+			return nil, NewFrameBudgetExceededError()
+		}
+		images, errView := v.View(WithFrameByteBudget(ctx, remainingBudget), turn.ref, start, end, fps)
 		if errView != nil || len(images) == 0 || len(images) > 12 {
 			return nil, VideoFailure(ctx, errView)
 		}
 		parts := make([]map[string]string, 0, len(images))
 		for _, img := range images {
 			frameBytes += len(img)
-			if frameBytes > 16<<20 {
-				return nil, TurnError{reason: "video frame budget exceeded"}
+			if frameBytes > DefaultMaxTurnFrameBytes {
+				return nil, NewFrameBudgetExceededError()
 			}
 			parts = append(parts, map[string]string{"type": "input_image", "image_url": img})
+		}
+		if workingLease != nil {
+			if err := workingLease.EnsureFramesRetained(int64(frameBytes)); err != nil {
+				return nil, err
+			}
 		}
 		if moderate := frameModeratorFromContext(ctx); moderate != nil {
 			if errMod := moderate(ctx, images); errMod != nil {
@@ -389,6 +411,23 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 }
 
 const maxUsageAggregationDepth = 8
+
+func ensureDocReasoningInclude(doc *ojson.Doc) error {
+	const encrypted = "reasoning.encrypted_content"
+	inc := doc.Get("include")
+	if !inc.Exists() || inc.Type == ojson.Null {
+		return doc.Set("include", []string{encrypted})
+	}
+	if !inc.IsArray() {
+		return nil
+	}
+	for _, item := range inc.Array() {
+		if item.String() == encrypted {
+			return nil
+		}
+	}
+	return doc.Set("include.-1", encrypted)
+}
 
 func accumulateUsageLeaves(prefix string, obj ojson.Result, totals map[string]int64, depth int) {
 	if !obj.IsObject() || depth >= maxUsageAggregationDepth {

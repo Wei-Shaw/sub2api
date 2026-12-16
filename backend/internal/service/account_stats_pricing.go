@@ -402,7 +402,11 @@ func applyAccountStatsCostWithTurns(
 		var sum float64
 		var anyPositive bool
 		for _, turn := range turnUsages {
-			if c := tryModelFilePricing(bs, model, turn.billingUsageTokens(), serviceTier, pricingAt, longContextPricingEnabled, reasoningEffort); c != nil {
+			turnTier := serviceTier
+			if turn.HasBillingServiceTier {
+				turnTier = turn.BillingServiceTier
+			}
+			if c := tryModelFilePricing(bs, model, turn.billingUsageTokens(), turnTier, pricingAt, longContextPricingEnabled, reasoningEffort); c != nil {
 				if upstreamPriceFactor > 0 {
 					*c *= upstreamPriceFactor
 				}

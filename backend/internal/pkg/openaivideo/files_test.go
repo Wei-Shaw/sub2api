@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -684,7 +685,7 @@ func TestUploadTotalTimeoutReleasesReservationOnTricklingStream(t *testing.T) {
 	}
 	req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
 
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
 	resp, err := client.Do(req)
 	if err == nil {
 		bodyBytes, _ := io.ReadAll(resp.Body)
@@ -711,4 +712,82 @@ func TestUploadTotalTimeoutReleasesReservationOnTricklingStream(t *testing.T) {
 		t.Fatalf("reservation leaked after upload timeout: used=%d pending=%d", used, pending)
 	}
 	_ = uploadOK(t, s, alice, mp4)
+}
+
+func TestAggregateUserQuotaAcrossMultipleAPIKeys(t *testing.T) {
+	mp4 := mp4Fixtures(t)["faststart"]
+	body, _ := multipartBody(t, videoParts(mp4)...)
+	budget := int64(body.Len())
+
+	// Global pool has room for 2 files, while per-owner/per-user limit is 1 file.
+	s := newStore(budget, 2*budget+128, 4, time.Minute)
+	s.maxOwnerBytes = budget + 64
+	s.maxOwnerFiles = 1
+	defer s.Stop()
+
+	aliceKey1 := testCaller{userID: 101, apiKeyID: 1, secret: "sk-alice-1"}
+	aliceKey2 := testCaller{userID: 101, apiKeyID: 2, secret: "sk-alice-2"}
+
+	id1 := uploadOK(t, s, aliceKey1, mp4)
+
+	// Per-key ownership isolation: aliceKey2 cannot read or delete aliceKey1's file.
+	if _, ok := lookup(s, aliceKey2, id1); ok {
+		t.Fatal("second API key of same user read first key's file")
+	}
+	expectError(t, doDelete(s, aliceKey2, id1), http.StatusNotFound, "file_not_found")
+
+	// Aggregate user quota: aliceKey2 cannot bypass Alice's 1-file/bytes cap, while Bob still can stage.
+	expectError(t, doUpload(t, s, aliceKey2, videoParts(mp4)...), http.StatusTooManyRequests, "video_storage_quota_exceeded")
+	bobID := uploadOK(t, s, bob, mp4)
+
+	// Even if aliceKey1 deletes id1 while an active lease holds it, aliceKey2 remains blocked until lease release.
+	owner1, ok1 := aliceKey1.owner()
+	_, releaseLease, ok := s.Acquire(owner1, ok1, id1)
+	if !ok {
+		t.Fatal("Acquire() failed")
+	}
+	if rec := doDelete(s, aliceKey1, id1); rec.Code != http.StatusOK {
+		t.Fatalf("delete id1: %d", rec.Code)
+	}
+	expectError(t, doUpload(t, s, aliceKey2, videoParts(mp4)...), http.StatusTooManyRequests, "video_storage_quota_exceeded")
+
+	releaseLease()
+	id2 := uploadOK(t, s, aliceKey2, mp4)
+	_ = doDelete(s, aliceKey2, id2)
+	_ = doDelete(s, bob, bobID)
+}
+
+func TestSharedWorkingLeaseBoundsConcurrentFrameAndReplayMemory(t *testing.T) {
+	s := NewStore()
+	s.maxWorking = 1024
+	defer s.Stop()
+
+	l1 := s.NewWorkingLease()
+	l2 := s.NewWorkingLease()
+	if err := l1.AddReadBytes(600); err != nil {
+		t.Fatalf("l1.AddReadBytes: %v", err)
+	}
+	if err := l1.PromoteReadToFrames(400); err != nil {
+		t.Fatalf("l1.PromoteReadToFrames: %v", err)
+	}
+	l1.ClearReadBytes() // drops unused 200 read slack -> workingUsed == 400
+	if err := l1.SetReplayBytes(300); err != nil {
+		t.Fatalf("l1.SetReplayBytes: %v", err)
+	}
+	// 400 + 300 = 700 held; reserving 400 on l2 must fail with MemoryLimitError (503).
+	err := l2.AddReadBytes(400)
+	if _, ok := errors.AsType[MemoryLimitError](err); !ok {
+		t.Fatalf("l2.AddReadBytes error = %#v, want MemoryLimitError", err)
+	}
+	l1.ReleaseAll()
+	if err := l2.AddReadBytes(400); err != nil {
+		t.Fatalf("l2.AddReadBytes after release: %v", err)
+	}
+	l2.ReleaseAll()
+	s.mu.Lock()
+	used := s.workingUsed
+	s.mu.Unlock()
+	if used != 0 {
+		t.Fatalf("workingUsed = %d, want 0", used)
+	}
 }

@@ -77,6 +77,36 @@ func (TurnError) StatusCode() int       { return http.StatusUnprocessableEntity 
 func (TurnError) IsRequestScoped() bool { return true }
 func (TurnError) IsRequestStop() bool   { return true }
 
+// ErrIdleTimeout reports that an upstream stream stalled longer than the
+// configured idle data interval without delivering bytes or a terminal event.
+var ErrIdleTimeout = errors.New("openaivideo: upstream stream idle timeout")
+
+// NewFrameBudgetExceededError returns the request-scoped TurnError reported
+// when sampled video frames exceed the per-request frame memory budget.
+func NewFrameBudgetExceededError() TurnError {
+	return TurnError{reason: "video frame budget exceeded"}
+}
+
+// MemoryLimitError reports that concurrent video frame extraction and replay
+// payloads exceeded the shared in-flight working memory budget.
+type MemoryLimitError struct {
+	reason string
+}
+
+func NewMemoryLimitError() MemoryLimitError {
+	return MemoryLimitError{reason: "Temporary video processing memory is full; retry later"}
+}
+
+func (e MemoryLimitError) Error() string {
+	if e.reason == "" {
+		return "Temporary video processing memory is full; retry later"
+	}
+	return e.reason
+}
+func (MemoryLimitError) StatusCode() int       { return http.StatusServiceUnavailable }
+func (MemoryLimitError) IsRequestScoped() bool { return true }
+func (MemoryLimitError) IsRequestStop() bool   { return true }
+
 // ModerationError reports that extracted video frames were blocked by content
 // moderation before being sent to inference.
 type ModerationError struct {
@@ -107,6 +137,9 @@ func VideoFailure(ctx context.Context, err error) error {
 	}
 	if modErr, ok := errors.AsType[ModerationError](err); ok {
 		return modErr
+	}
+	if memErr, ok := errors.AsType[MemoryLimitError](err); ok {
+		return memErr
 	}
 	if local, ok := errors.AsType[TurnError](err); ok {
 		return local

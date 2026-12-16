@@ -535,7 +535,7 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 		return "capability_mismatch"
 	}
 	if requiredCapability == OpenAIEndpointCapabilityCodexVideoRead &&
-		isOpenAIVideoReadModelUnsupportedForAccount(account, requestedModel) {
+		isOpenAIVideoReadModelUnsupportedForAccount(ctx, nil, nil, account, requestedModel) {
 		return "video_read_spark_unsupported"
 	}
 	if requireCompact && openAICompactSupportTier(account) == 0 {
@@ -1242,6 +1242,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool) (*AccountSelectionResult, error) {
+	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
 		slog.Warn("channel pricing restriction blocked request",

@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -19,7 +21,102 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-const featureKeyCodexVideoReadBridge = "codex_video_read_bridge"
+const (
+	featureKeyCodexVideoReadBridge    = "codex_video_read_bridge"
+	openAIVideoGroupOptInCacheTTL     = 5 * time.Second
+	openAIVideoGroupOptInCacheMaxSize = 1024
+)
+
+type openAIVideoOptInCacheKey struct {
+	groupID    int64
+	hasGroup   bool
+	sharedPool bool
+}
+
+type openAIVideoOptInCacheEntry struct {
+	enabled   bool
+	expiresAt time.Time
+}
+
+type openAIVideoGroupOptInCache struct {
+	mu      sync.Mutex
+	entries map[openAIVideoOptInCacheKey]openAIVideoOptInCacheEntry
+}
+
+func (c *openAIVideoGroupOptInCache) getOrLoad(key openAIVideoOptInCacheKey, loader func() (enabled bool, cacheable bool)) bool {
+	now := time.Now()
+	c.mu.Lock()
+	if entry, ok := c.entries[key]; ok && now.Before(entry.expiresAt) {
+		c.mu.Unlock()
+		return entry.enabled
+	}
+	c.mu.Unlock()
+
+	enabled, cacheable := loader()
+	if !cacheable {
+		return enabled
+	}
+
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[openAIVideoOptInCacheKey]openAIVideoOptInCacheEntry)
+	} else if len(c.entries) >= openAIVideoGroupOptInCacheMaxSize {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= openAIVideoGroupOptInCacheMaxSize {
+			clear(c.entries)
+		}
+	}
+	c.entries[key] = openAIVideoOptInCacheEntry{
+		enabled:   enabled,
+		expiresAt: now.Add(openAIVideoGroupOptInCacheTTL),
+	}
+	c.mu.Unlock()
+	return enabled
+}
+
+func (c *openAIVideoGroupOptInCache) clear() {
+	c.mu.Lock()
+	clear(c.entries)
+	c.mu.Unlock()
+}
+
+// InvalidateVideoOptInCache clears cached per-group persistent account opt-in
+// results for server-side video_read.
+func (s *OpenAIGatewayService) InvalidateVideoOptInCache() {
+	if s == nil {
+		return
+	}
+	s.openaiVideoOptInCache.clear()
+}
+
+type openAIVideoSchedulingChannelCtxKey struct{}
+
+type openAIVideoSchedulingChannelScope struct {
+	channelService *ChannelService
+	groupID        *int64
+}
+
+func (s *OpenAIGatewayService) withOpenAIVideoSchedulingChannelContext(ctx context.Context, groupID *int64) context.Context {
+	if s == nil || ctx == nil || (s.channelService == nil && groupID == nil) {
+		return ctx
+	}
+	return context.WithValue(ctx, openAIVideoSchedulingChannelCtxKey{}, openAIVideoSchedulingChannelScope{
+		channelService: s.channelService,
+		groupID:        groupID,
+	})
+}
+
+func openAIVideoSchedulingChannelFromContext(ctx context.Context) (openAIVideoSchedulingChannelScope, bool) {
+	if ctx == nil {
+		return openAIVideoSchedulingChannelScope{}, false
+	}
+	scope, ok := ctx.Value(openAIVideoSchedulingChannelCtxKey{}).(openAIVideoSchedulingChannelScope)
+	return scope, ok
+}
 
 // CodexVideoReadBridgeOverride returns the channel-level override for OpenAI OAuth
 // server-side video_read bridging. Nil means follow the global/account policy.
@@ -119,31 +216,76 @@ func (s *OpenAIGatewayService) IsCodexVideoReadBridgeEnabledForAPIKey(ctx contex
 	if s.IsCodexVideoReadBridgeEnabled(ctx, nil, apiKey) {
 		return true
 	}
-	accounts, err := s.listPersistentOpenAIVideoCandidates(ctx, apiKey.GroupID)
-	if err != nil {
-		return false
+	cacheKey := openAIVideoOptInCacheKey{
+		sharedPool: s.cfg != nil && s.cfg.UsesSharedSimpleModePool(),
 	}
-	for i := range accounts {
-		acc := &accounts[i]
-		if !acc.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
-			continue
-		}
-		if s.IsOpenAIOAuthRoutedToPlugin(acc) {
-			continue
-		}
-		if override := acc.CodexVideoReadBridgeOverride(); override != nil && *override {
-			return true
-		}
+	if apiKey.GroupID != nil && !cacheKey.sharedPool {
+		cacheKey.groupID = *apiKey.GroupID
+		cacheKey.hasGroup = true
 	}
-	return false
+	return s.openaiVideoOptInCache.getOrLoad(cacheKey, func() (bool, bool) {
+		accounts, err := s.listPersistentOpenAIVideoCandidates(ctx, apiKey.GroupID)
+		if err != nil {
+			return false, false
+		}
+		for i := range accounts {
+			acc := &accounts[i]
+			if !acc.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
+				continue
+			}
+			if s.IsOpenAIOAuthRoutedToPlugin(acc) {
+				continue
+			}
+			if override := acc.CodexVideoReadBridgeOverride(); override != nil && *override {
+				return true, true
+			}
+		}
+		return false, true
+	})
 }
 
-func isOpenAIVideoReadModelUnsupportedForAccount(account *Account, requestedModel string) bool {
+func resolveOpenAIVideoReadSchedulingModel(
+	ctx context.Context,
+	channelService *ChannelService,
+	groupID *int64,
+	account *Account,
+	requestedModel string,
+) string {
 	requestedModel = strings.TrimSpace(requestedModel)
 	if account == nil || requestedModel == "" {
+		return requestedModel
+	}
+	if channelService == nil || groupID == nil {
+		if scope, ok := openAIVideoSchedulingChannelFromContext(ctx); ok {
+			if channelService == nil {
+				channelService = scope.channelService
+			}
+			if groupID == nil {
+				groupID = scope.groupID
+			}
+		}
+	}
+	if channelService != nil && groupID != nil && openAICompositePoolActive(ctx) && account.Platform != "" {
+		scopedCtx := WithResolvedTargetPlatform(ctx, account.Platform)
+		if mapping := channelService.ResolveChannelMapping(scopedCtx, *groupID, requestedModel); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+			requestedModel = strings.TrimSpace(mapping.MappedModel)
+		}
+	}
+	return requestedModel
+}
+
+func isOpenAIVideoReadModelUnsupportedForAccount(
+	ctx context.Context,
+	channelService *ChannelService,
+	groupID *int64,
+	account *Account,
+	requestedModel string,
+) bool {
+	effectiveModel := resolveOpenAIVideoReadSchedulingModel(ctx, channelService, groupID, account, requestedModel)
+	if account == nil || effectiveModel == "" {
 		return false
 	}
-	_, upstreamModel := resolveOpenAIForwardMappedModels(account, requestedModel, false)
+	_, upstreamModel := resolveOpenAIForwardMappedModels(account, effectiveModel, false)
 	return isCodexSparkModel(upstreamModel)
 }
 
@@ -171,10 +313,11 @@ func (s *OpenAIGatewayService) OpenAIVideoReadSparkModelUnsupported(ctx context.
 			continue
 		}
 		hasVideoAccount = true
-		if !openAISchedulingModelSupported(ctx, acc, requestedModel, false) {
+		effectiveModel := resolveOpenAIVideoReadSchedulingModel(ctx, s.channelService, apiKey.GroupID, acc, requestedModel)
+		if !openAISchedulingModelSupported(ctx, acc, effectiveModel, false) && !openAISchedulingModelSupported(ctx, acc, requestedModel, false) {
 			continue
 		}
-		_, upstreamModel := resolveOpenAIForwardMappedModels(acc, requestedModel, false)
+		_, upstreamModel := resolveOpenAIForwardMappedModels(acc, effectiveModel, false)
 		if !isCodexSparkModel(upstreamModel) {
 			return "", false
 		}
@@ -185,8 +328,10 @@ func (s *OpenAIGatewayService) OpenAIVideoReadSparkModelUnsupported(ctx context.
 	if sparkModel != "" {
 		return sparkModel, true
 	}
-	if hasVideoAccount && isCodexSparkModel(requestedModel) {
-		return requestedModel, true
+	probeAcc := &Account{Platform: PlatformOpenAI}
+	effectiveReqModel := resolveOpenAIVideoReadSchedulingModel(ctx, s.channelService, apiKey.GroupID, probeAcc, requestedModel)
+	if hasVideoAccount && isCodexSparkModel(effectiveReqModel) {
+		return effectiveReqModel, true
 	}
 	return "", false
 }
@@ -282,10 +427,12 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		isCodexCLI = true
 	}
 
+	idleTimeout := resolveOpenAIVideoStreamIdleTimeout(s.cfg)
 	remote := openaivideo.Remote{
-		Token:     token,
-		AccountID: accountID,
-		FedRAMP:   account.IsChatGPTAccountFedRAMP(),
+		Token:           token,
+		AccountID:       accountID,
+		FedRAMP:         account.IsChatGPTAccountFedRAMP(),
+		IdleReadTimeout: idleTimeout,
 		Do: func(req *http.Request) (*http.Response, error) {
 			return s.doOpenAIVideoDirectHTTP(req, proxyURL, account, false)
 		},
@@ -360,7 +507,9 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 
 		turnView := newOpenAIRequestView(preparedBody)
 		syncOpenAIResponsesInstructionsEchoRaw(c, turnView.HasInstructions, turnView.InstructionsRaw)
-		upstreamReq, buildErr := s.buildUpstreamRequest(ctx, c, account, preparedBody, token, false, promptCacheKey, isCodexCLI)
+		turnReqCtx, cancelTurnReq := context.WithCancel(ctx)
+		defer cancelTurnReq()
+		upstreamReq, buildErr := s.buildUpstreamRequest(turnReqCtx, c, account, preparedBody, token, false, promptCacheKey, isCodexCLI)
 		if buildErr != nil {
 			return nil, buildErr
 		}
@@ -390,7 +539,9 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			}
 			return nil, doErr
 		}
-		defer func() { _ = resp.Body.Close() }()
+		idleRespBody := openaivideo.NewIdleTimeoutReader(resp.Body, idleTimeout, cancelTurnReq)
+		defer func() { _ = idleRespBody.Close() }()
+		resp.Body = idleRespBody
 
 		finalTurnModel := strings.TrimSpace(gjson.GetBytes(preparedBody, "model").String())
 		if finalTurnModel == "" {
@@ -451,8 +602,10 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			}
 		}
 
-		turnJSON, turnUsage, hasTurnUsage, parseErr := s.extractOpenAIVideoTurnResponseJSON(c, resp, account, rawRespBody, finalTurnModel, &consumedUsage)
+		turnJSON, turnUsage, hasTurnUsage, observedTurnTier, parseErr := s.extractOpenAIVideoTurnResponseJSON(c, resp, account, rawRespBody, finalTurnModel, &consumedUsage)
 		if hasTurnUsage {
+			turnUsage.RequestedServiceTier = optionalStringValue(serviceTier)
+			turnUsage.ObservedServiceTier = observedTurnTier
 			accumulateOpenAIUsage(&consumedUsage, turnUsage)
 			turnUsages = append(turnUsages, turnUsage)
 		}
@@ -757,6 +910,13 @@ func ensureOpenAIVideoReasoningInclude(reqBody map[string]any) {
 	}
 }
 
+func resolveOpenAIVideoStreamIdleTimeout(cfg *config.Config) time.Duration {
+	if cfg != nil && cfg.Gateway.StreamDataIntervalTimeout > 0 {
+		return time.Duration(cfg.Gateway.StreamDataIntervalTimeout) * time.Second
+	}
+	return openaivideo.DefaultIdleReadTimeout
+}
+
 func isOpenAIVideoTerminalSSEEvent(eventType string) bool {
 	switch eventType {
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
@@ -861,21 +1021,26 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 	rawBody []byte,
 	mappedModel string,
 	priorUsage *OpenAIUsage,
-) ([]byte, OpenAIUsage, bool, error) {
+) ([]byte, OpenAIUsage, bool, string, error) {
+	turnObserver := &upstreamResponseModelObserver{}
 	looksSSE := bodyHasSSEFraming(rawBody)
 	if isEventStreamResponse(resp.Header) || looksSSE {
 		if !looksSSE {
 			if usage, usageOK := extractOpenAIUsageFromJSONBytes(rawBody); usageOK {
+				evType := strings.TrimSpace(gjson.GetBytes(rawBody, "type").String())
+				turnObserver.ObserveOpenAI(rawBody, evType)
 				if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-					observer.ObserveOpenAI(rawBody, strings.TrimSpace(gjson.GetBytes(rawBody, "type").String()))
+					observer.ObserveOpenAI(rawBody, evType)
 				}
-				return s.correctToolCallsInResponseBody(rawBody), usage, true, nil
+				return s.correctToolCallsInResponseBody(rawBody), usage, true, turnObserver.ServiceTier(), nil
 			}
 		}
 		bodyText := string(rawBody)
+		observeOpenAISSEBody(turnObserver, bodyText)
 		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 			observeOpenAISSEBody(observer, bodyText)
 		}
+		observedTier := turnObserver.ServiceTier()
 		terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
 		if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
 			failedUsage, hasFailedUsage := extractOpenAIUsageFromJSONBytes(terminalPayload)
@@ -917,20 +1082,20 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 						},
 					})
 				}
-				return nil, failedUsage, hasFailedUsage, openaivideo.NewPostUploadStatusError(http.StatusBadRequest)
+				return nil, failedUsage, hasFailedUsage, observedTier, openaivideo.NewPostUploadStatusError(http.StatusBadRequest)
 			}
 			msg := extractOpenAISSEErrorMessage(terminalPayload)
 			if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
-				return nil, failedUsage, hasFailedUsage, openaivideo.NewPostUploadStatusError(failoverErr.StatusCode)
+				return nil, failedUsage, hasFailedUsage, observedTier, openaivideo.NewPostUploadStatusError(failoverErr.StatusCode)
 			}
-			return nil, failedUsage, hasFailedUsage, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
+			return nil, failedUsage, hasFailedUsage, observedTier, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
 		}
 		finalResponse, ok := extractCodexFinalResponse(bodyText)
 		if !ok && terminalOK {
 			finalResponse, ok = extractOpenAINonCompletedTerminalResponse(terminalType, terminalPayload)
 		}
 		if !ok {
-			return nil, OpenAIUsage{}, false, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
+			return nil, OpenAIUsage{}, false, observedTier, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
 		}
 		if _, hasUsage := extractOpenAIUsageFromJSONBytes(finalResponse); !hasUsage {
 			if sseUsage := s.parseSSEUsageFromBody(bodyText); sseUsage != nil && openAIUsageHasBillableTokens(*sseUsage) {
@@ -958,18 +1123,20 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 		}
 		corrected := s.correctToolCallsInResponseBody(finalResponse)
 		turnUsage, hasTurnUsage := extractOpenAIUsageFromJSONBytes(corrected)
-		return corrected, turnUsage, hasTurnUsage, nil
+		return corrected, turnUsage, hasTurnUsage, observedTier, nil
 	}
 
 	if !gjson.ValidBytes(rawBody) {
-		return nil, OpenAIUsage{}, false, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
+		return nil, OpenAIUsage{}, false, "", openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
 	}
+	evType := strings.TrimSpace(gjson.GetBytes(rawBody, "type").String())
+	turnObserver.ObserveOpenAI(rawBody, evType)
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-		observer.ObserveOpenAI(rawBody, strings.TrimSpace(gjson.GetBytes(rawBody, "type").String()))
+		observer.ObserveOpenAI(rawBody, evType)
 	}
 	corrected := s.correctToolCallsInResponseBody(rawBody)
 	turnUsage, hasTurnUsage := extractOpenAIUsageFromJSONBytes(corrected)
-	return corrected, turnUsage, hasTurnUsage, nil
+	return corrected, turnUsage, hasTurnUsage, turnObserver.ServiceTier(), nil
 }
 
 func (s *OpenAIGatewayService) writeOpenAIVideoLocalError(
@@ -997,6 +1164,9 @@ func (s *OpenAIGatewayService) writeOpenAIVideoLocalError(
 func (s *OpenAIGatewayService) writeOpenAIVideoPostUploadFailure(c *gin.Context, err error) error {
 	if modErr, ok := errors.AsType[openaivideo.ModerationError](err); ok {
 		return s.writeOpenAIVideoLocalError(c, modErr.StatusCode(), "content_policy_violation", modErr.Error(), modErr)
+	}
+	if memErr, ok := errors.AsType[openaivideo.MemoryLimitError](err); ok {
+		return s.writeOpenAIVideoLocalError(c, memErr.StatusCode(), "server_error", memErr.Error(), memErr)
 	}
 	if turnErr, ok := errors.AsType[openaivideo.TurnError](err); ok {
 		return s.writeOpenAIVideoLocalError(c, turnErr.StatusCode(), "invalid_request_error", turnErr.Error(), turnErr)

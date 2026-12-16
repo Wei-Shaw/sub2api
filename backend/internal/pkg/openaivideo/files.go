@@ -1,6 +1,7 @@
 package openaivideo
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -34,6 +35,10 @@ const (
 	DefaultMaxOwnerBytes int64 = 64 << 20
 	// DefaultMaxOwnerFiles bounds one caller's stored plus in-flight uploads.
 	DefaultMaxOwnerFiles = 64
+	// DefaultMaxWorkingBytes bounds shared in-flight memory across concurrent
+	// video_read requests for MCP frame reads, decoded frame data URLs, and
+	// stateless multi-turn replay payloads.
+	DefaultMaxWorkingBytes int64 = 64 << 20
 	// DefaultTTL is how long an uploaded MP4 remains readable in memory.
 	DefaultTTL = 15 * time.Minute
 	// DefaultUploadTimeout bounds the total wall-clock read duration of one
@@ -58,10 +63,20 @@ var (
 )
 
 // OwnerHash identifies the authenticated caller who staged a video file.
-type OwnerHash [sha256.Size]byte
+// File ownership is isolated per API key (keyHash), while userHash aggregates
+// staging quotas across all API keys belonging to the same user.
+type OwnerHash struct {
+	keyHash  [sha256.Size]byte
+	userHash [sha256.Size]byte
+}
 
-// DeriveOwnerHash derives a length-prefixed SHA-256 owner hash from the
-// authenticated user ID, API key ID, and API key secret. It fails closed if
+func (o OwnerHash) matches(other OwnerHash) bool {
+	return subtle.ConstantTimeCompare(o.keyHash[:], other.keyHash[:]) == 1 &&
+		subtle.ConstantTimeCompare(o.userHash[:], other.userHash[:]) == 1
+}
+
+// DeriveOwnerHash derives length-prefixed SHA-256 caller and user hashes from
+// the authenticated user ID, API key ID, and API key secret. It fails closed if
 // any component is missing.
 func DeriveOwnerHash(userID, apiKeyID int64, apiKey string) (OwnerHash, bool) {
 	var owner OwnerHash
@@ -77,18 +92,29 @@ func DeriveOwnerHash(userID, apiKeyID int64, apiKey string) (OwnerHash, bool) {
 		_, _ = h.Write(n[:])
 		_, _ = h.Write([]byte(part))
 	}
-	return OwnerHash(h.Sum(owner[:0])), true
+	_ = h.Sum(owner.keyHash[:0])
+
+	uh := sha256.New()
+	for _, part := range []string{"sub2api-openai-video-user-v1", userPart} {
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		_, _ = uh.Write(n[:])
+		_, _ = uh.Write([]byte(part))
+	}
+	_ = uh.Sum(owner.userHash[:0])
+	return owner, true
 }
 
 // Store keeps short-lived uploaded MP4 videos in memory only. Bytes never touch
 // disk, are addressed by an opaque random ID, and are visible only to the
-// caller identity that uploaded them. Global and per-caller limits both count
-// in-flight reservations as well as stored files.
+// caller identity that uploaded them. Global, per-user, and per-caller limits
+// count in-flight reservations, stored files, and leased removals.
 type Store struct {
 	mu            sync.Mutex
 	files         map[string]*storedFile
 	owners        map[OwnerHash]*ownerUsage
+	users         map[[sha256.Size]byte]*ownerUsage
 	used          int64 // stored bytes plus in-flight reservations and leased removals
+	workingUsed   int64 // shared in-flight frame + replay working bytes
 	pending       int   // in-flight upload reservations
 	retained      int   // unlinked files still held by active request leases
 	maxFile       int64
@@ -96,6 +122,9 @@ type Store struct {
 	maxFiles      int
 	maxOwnerBytes int64
 	maxOwnerFiles int
+	maxUserBytes  int64 // 0 means follow maxOwnerBytes
+	maxUserFiles  int   // 0 means follow maxOwnerFiles
+	maxWorking    int64
 	ttl           time.Duration
 	uploadTimeout time.Duration
 	now           func() time.Time
@@ -128,15 +157,196 @@ func newStore(maxFile, maxTotal int64, maxFiles int, ttl time.Duration) *Store {
 	return &Store{
 		files:         make(map[string]*storedFile),
 		owners:        make(map[OwnerHash]*ownerUsage),
+		users:         make(map[[sha256.Size]byte]*ownerUsage),
 		maxFile:       maxFile,
 		maxTotal:      maxTotal,
 		maxFiles:      maxFiles,
 		maxOwnerBytes: DefaultMaxOwnerBytes,
 		maxOwnerFiles: DefaultMaxOwnerFiles,
+		maxWorking:    DefaultMaxWorkingBytes,
 		ttl:           ttl,
 		uploadTimeout: DefaultUploadTimeout,
 		now:           time.Now,
 	}
+}
+
+type workingLeaseKey struct{}
+
+// WorkingLease tracks shared working memory reserved by one in-flight
+// video_read request for MCP frame buffers, decoded frame data URLs, and
+// multi-turn replay JSON payloads.
+type WorkingLease struct {
+	store      *Store
+	mu         sync.Mutex
+	readHeld   int64
+	framesHeld int64
+	replayHeld int64
+}
+
+// NewWorkingLease creates a per-request working-memory lease backed by s.
+func (s *Store) NewWorkingLease() *WorkingLease {
+	if s == nil {
+		return nil
+	}
+	return &WorkingLease{store: s}
+}
+
+// WithWorkingLease attaches a shared working-memory lease to ctx.
+func WithWorkingLease(ctx context.Context, lease *WorkingLease) context.Context {
+	if lease == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, workingLeaseKey{}, lease)
+}
+
+// WorkingLeaseFromContext returns the request's WorkingLease, if any.
+func WorkingLeaseFromContext(ctx context.Context) *WorkingLease {
+	if ctx == nil {
+		return nil
+	}
+	lease, _ := ctx.Value(workingLeaseKey{}).(*WorkingLease)
+	return lease
+}
+
+// AddReadBytes reserves delta bytes for an in-flight MCP response buffer.
+func (l *WorkingLease) AddReadBytes(delta int64) error {
+	if l == nil || l.store == nil || delta <= 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.store.reserveWorking(delta) {
+		return NewMemoryLimitError()
+	}
+	l.readHeld += delta
+	return nil
+}
+
+// PromoteReadToFrames transfers batchBytes from the active MCP read buffer
+// reservation into retained frame memory before ClearReadBytes releases any
+// remaining envelope buffer slack.
+func (l *WorkingLease) PromoteReadToFrames(batchBytes int64) error {
+	if l == nil || l.store == nil || batchBytes <= 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	transfer := min(l.readHeld, batchBytes)
+	extra := batchBytes - transfer
+	if extra > 0 {
+		if !l.store.reserveWorking(extra) {
+			return NewMemoryLimitError()
+		}
+	}
+	l.readHeld -= transfer
+	l.framesHeld += batchBytes
+	return nil
+}
+
+// ClearReadBytes refunds any temporary MCP read buffer bytes not promoted into
+// retained frames.
+func (l *WorkingLease) ClearReadBytes() {
+	if l == nil || l.store == nil {
+		return
+	}
+	l.mu.Lock()
+	refund := l.readHeld
+	l.readHeld = 0
+	l.mu.Unlock()
+	if refund > 0 {
+		l.store.releaseWorking(refund)
+	}
+}
+
+// EnsureFramesRetained ensures at least totalBytes are reserved for retained
+// frame slices (covering custom Viewer implementations in tests).
+func (l *WorkingLease) EnsureFramesRetained(totalBytes int64) error {
+	if l == nil || l.store == nil || totalBytes <= 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	diff := totalBytes - l.framesHeld
+	if diff <= 0 {
+		return nil
+	}
+	if !l.store.reserveWorking(diff) {
+		return NewMemoryLimitError()
+	}
+	l.framesHeld = totalBytes
+	return nil
+}
+
+// SetReplayBytes updates the working-memory reservation for the current turn's
+// replay JSON payload.
+func (l *WorkingLease) SetReplayBytes(n int64) error {
+	if l == nil || l.store == nil {
+		return nil
+	}
+	if n < 0 {
+		n = 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	diff := n - l.replayHeld
+	if diff > 0 {
+		if !l.store.reserveWorking(diff) {
+			return NewMemoryLimitError()
+		}
+		l.replayHeld = n
+		return nil
+	}
+	if diff < 0 {
+		refund := -diff
+		l.replayHeld = n
+		l.store.releaseWorking(refund)
+	}
+	return nil
+}
+
+// ReleaseAll refunds all remaining working bytes held by this lease.
+func (l *WorkingLease) ReleaseAll() {
+	if l == nil || l.store == nil {
+		return
+	}
+	l.mu.Lock()
+	refund := l.readHeld + l.framesHeld + l.replayHeld
+	l.readHeld = 0
+	l.framesHeld = 0
+	l.replayHeld = 0
+	l.mu.Unlock()
+	if refund > 0 {
+		l.store.releaseWorking(refund)
+	}
+}
+
+func (s *Store) reserveWorking(n int64) bool {
+	if s == nil || n <= 0 {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	limit := s.maxWorking
+	if limit <= 0 {
+		limit = DefaultMaxWorkingBytes
+	}
+	if n > limit-s.workingUsed {
+		return false
+	}
+	s.workingUsed += n
+	return true
+}
+
+func (s *Store) releaseWorking(n int64) {
+	if s == nil || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.workingUsed -= n
+	if s.workingUsed < 0 {
+		s.workingUsed = 0
+	}
+	s.mu.Unlock()
 }
 
 // Stop halts any background expiry timer owned by the store.
@@ -150,6 +360,16 @@ func (s *Store) Stop() {
 		s.timer.Stop()
 		s.timer = nil
 	}
+	s.mu.Unlock()
+}
+
+// SetUploadTimeout overrides the per-upload total wall-clock read deadline.
+func (s *Store) SetUploadTimeout(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.uploadTimeout = d
 	s.mu.Unlock()
 }
 
@@ -193,7 +413,10 @@ func (s *Store) Upload(c *gin.Context, owner OwnerHash, hasOwner bool) {
 		}
 	}()
 
-	uploadBody, stopDeadline := newUploadDeadlineReader(c.Writer, c.Request.Body, s.uploadTimeout)
+	s.mu.Lock()
+	uploadTimeout := s.uploadTimeout
+	s.mu.Unlock()
+	uploadBody, stopDeadline := newUploadDeadlineReader(c.Writer, c.Request.Body, uploadTimeout)
 	body := http.MaxBytesReader(c.Writer, uploadBody, s.maxFile+multipartOverhead)
 	mr := multipart.NewReader(body, params["boundary"])
 	data, filename, purpose, status, message := readUpload(mr, reserved, s.maxFile)
@@ -474,6 +697,18 @@ const (
 	reserveStoreFull
 )
 
+func (s *Store) effectiveUserLimitsLocked() (int64, int) {
+	maxBytes := s.maxUserBytes
+	if maxBytes <= 0 {
+		maxBytes = s.maxOwnerBytes
+	}
+	maxFiles := s.maxUserFiles
+	if maxFiles <= 0 {
+		maxFiles = s.maxOwnerFiles
+	}
+	return maxBytes, maxFiles
+}
+
 func (s *Store) reserve(owner OwnerHash, n int64) reserveResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -486,6 +721,14 @@ func (s *Store) reserve(owner OwnerHash, n int64) reserveResult {
 		mine = *u
 	}
 	if mine.files >= s.maxOwnerFiles || n > s.maxOwnerBytes-mine.bytes {
+		return reserveOwnerLimit
+	}
+	var userMine ownerUsage
+	if uu := s.users[owner.userHash]; uu != nil {
+		userMine = *uu
+	}
+	maxUserBytes, maxUserFiles := s.effectiveUserLimitsLocked()
+	if userMine.files >= maxUserFiles || n > maxUserBytes-userMine.bytes {
 		return reserveOwnerLimit
 	}
 	if n > s.maxTotal-s.used || len(s.files)+s.retained+s.pending >= s.maxFiles {
@@ -507,7 +750,9 @@ func (s *Store) reserveExtra(owner OwnerHash, n int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.owners[owner]
-	if n <= 0 || n > s.maxTotal-s.used || u == nil || n > s.maxOwnerBytes-u.bytes {
+	uu := s.users[owner.userHash]
+	maxUserBytes, _ := s.effectiveUserLimitsLocked()
+	if n <= 0 || n > s.maxTotal-s.used || u == nil || n > s.maxOwnerBytes-u.bytes || uu == nil || n > maxUserBytes-uu.bytes {
 		return false
 	}
 	s.chargeLocked(owner, n, 0)
@@ -531,6 +776,17 @@ func (s *Store) chargeLocked(owner OwnerHash, bytes int64, files int) {
 	u.files += files
 	if u.bytes == 0 && u.files == 0 {
 		delete(s.owners, owner)
+	}
+
+	uu := s.users[owner.userHash]
+	if uu == nil {
+		uu = &ownerUsage{}
+		s.users[owner.userHash] = uu
+	}
+	uu.bytes += bytes
+	uu.files += files
+	if uu.bytes == 0 && uu.files == 0 {
+		delete(s.users, owner.userHash)
 	}
 }
 
@@ -574,7 +830,7 @@ func (s *Store) Acquire(owner OwnerHash, hasOwner bool, id string) ([]byte, func
 	}
 	s.mu.Lock()
 	entry := s.files[id]
-	if entry == nil || subtle.ConstantTimeCompare(entry.owner[:], owner[:]) != 1 {
+	if entry == nil || !entry.owner.matches(owner) {
 		s.mu.Unlock()
 		return nil, nil, false
 	}
@@ -617,7 +873,7 @@ func (s *Store) HasFile(owner OwnerHash, hasOwner bool, id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry := s.files[id]
-	if entry == nil || subtle.ConstantTimeCompare(entry.owner[:], owner[:]) != 1 {
+	if entry == nil || !entry.owner.matches(owner) {
 		return false
 	}
 	if !s.now().Before(entry.expires) {
@@ -636,7 +892,7 @@ func (s *Store) Lookup(owner OwnerHash, hasOwner bool, id string) ([]byte, bool)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry := s.files[id]
-	if entry == nil || subtle.ConstantTimeCompare(entry.owner[:], owner[:]) != 1 {
+	if entry == nil || !entry.owner.matches(owner) {
 		return nil, false
 	}
 	if !s.now().Before(entry.expires) {
@@ -662,7 +918,7 @@ func (s *Store) Delete(c *gin.Context, owner OwnerHash, hasOwner bool) {
 	if validStoreFileID(id) {
 		s.mu.Lock()
 		s.sweepLocked(s.now())
-		if entry := s.files[id]; entry != nil && subtle.ConstantTimeCompare(entry.owner[:], owner[:]) == 1 {
+		if entry := s.files[id]; entry != nil && entry.owner.matches(owner) {
 			s.removeLocked(id)
 			deleted = true
 		}

@@ -298,4 +298,21 @@ func TestUsageAggregationPreservesNestedTTLAndFrameModeration(t *testing.T) {
 	if !ok || blocked.StatusCode() != 403 || modCalls != 1 || inferCalls != 1 {
 		t.Fatalf("modErr=%#v modCalls=%d inferCalls=%d", modErr, modCalls, inferCalls)
 	}
+
+	// Run() itself ensures include contains reasoning.encrypted_content while preserving existing entries.
+	withCustomInclude := strings.Replace(requestBody, `"model":"gpt-6.3-astra"`, `"model":"gpt-6.3-astra","include":["web_search_call.action.sources"]`, 1)
+	round := 0
+	if _, err := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(withCustomInclude), new(fakeViewer), func(payload []byte) ([]byte, error) {
+		round++
+		inc := ojson.ParseBytes(payload).Get("include").Array()
+		if len(inc) != 2 || inc[0].String() != "web_search_call.action.sources" || inc[1].String() != "reasoning.encrypted_content" {
+			t.Fatalf("round %d include = %s", round, string(payload))
+		}
+		if round == 1 {
+			return []byte(callBody), nil
+		}
+		return []byte(answerBody), nil
+	}); err != nil {
+		t.Fatalf("run with custom include: %v", err)
+	}
 }

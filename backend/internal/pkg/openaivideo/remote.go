@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"encoding/base64"
@@ -47,9 +49,18 @@ const (
 	maxFrames      = 12
 	maxSourceRef   = 1024
 
-	maxJSONResponseBytes = 1 << 20
-	maxMCPResponseBytes  = 64 << 20
-	maxErrorBodyBytes    = 512
+	maxJSONResponseBytes     = 1 << 20
+	maxMCPResponseBytes      = 64 << 20
+	mcpEnvelopeOverheadBytes = 512 << 10
+	workingReadChunkBytes    = 64 << 10
+	maxErrorBodyBytes        = 512
+
+	// DefaultMaxTurnFrameBytes is the total data-URL byte budget allowed for
+	// extracted video frames across all rounds of one video_read request.
+	DefaultMaxTurnFrameBytes = 16 << 20
+	// DefaultIdleReadTimeout bounds stalls between upstream stream chunks when
+	// no explicit timeout is configured by the caller.
+	DefaultIdleReadTimeout = 180 * time.Second
 )
 
 var (
@@ -81,10 +92,40 @@ type HTTPDoFunc func(req *http.Request) (*http.Response, error)
 // Remote uploads video files and inspects sampled frames via the hosted video
 // understanding service associated with an OpenAI OAuth account.
 type Remote struct {
-	Do        HTTPDoFunc
-	Token     string
-	AccountID string
-	FedRAMP   bool
+	Do              HTTPDoFunc
+	Token           string
+	AccountID       string
+	FedRAMP         bool
+	IdleReadTimeout time.Duration
+}
+
+func (r Remote) effectiveIdleReadTimeout() time.Duration {
+	if r.IdleReadTimeout > 0 {
+		return r.IdleReadTimeout
+	}
+	return DefaultIdleReadTimeout
+}
+
+type frameByteBudgetKey struct{}
+
+// WithFrameByteBudget attaches the remaining per-request frame byte budget to
+// ctx so Remote.View enforces it while reading and decoding MCP payloads.
+func WithFrameByteBudget(ctx context.Context, remainingBytes int) context.Context {
+	return context.WithValue(ctx, frameByteBudgetKey{}, remainingBytes)
+}
+
+func frameByteBudgetFromContext(ctx context.Context) int {
+	if ctx != nil {
+		if v, ok := ctx.Value(frameByteBudgetKey{}).(int); ok {
+			if v <= 0 {
+				return 0
+			}
+			if v < DefaultMaxTurnFrameBytes {
+				return v
+			}
+		}
+	}
+	return DefaultMaxTurnFrameBytes
 }
 
 // Upload stores data as an upstream file and returns its sediment:// reference.
@@ -207,7 +248,20 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 		return nil, err
 	}
 
-	session := &mcpSession{remote: r}
+	frameBudget := frameByteBudgetFromContext(ctx)
+	if frameBudget <= 0 {
+		return nil, NewFrameBudgetExceededError()
+	}
+
+	session := &mcpSession{
+		remote:         r,
+		toolReadLimit:  int64(frameBudget) + mcpEnvelopeOverheadBytes,
+		workingLease:   WorkingLeaseFromContext(ctx),
+		idleReadTimout: r.effectiveIdleReadTimeout(),
+	}
+	if session.workingLease != nil {
+		defer session.workingLease.ClearReadBytes()
+	}
 	defer session.close(ctx)
 	if err := session.initialize(ctx); err != nil {
 		return nil, err
@@ -216,7 +270,16 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 	if err != nil {
 		return nil, err
 	}
-	return framesFromResult(result)
+	frames, totalFrameBytes, err := framesFromResult(result, frameBudget)
+	if err != nil {
+		return nil, err
+	}
+	if session.workingLease != nil {
+		if err := session.workingLease.PromoteReadToFrames(int64(totalFrameBytes)); err != nil {
+			return nil, err
+		}
+	}
+	return frames, nil
 }
 
 func (r Remote) checkReady() error {
@@ -415,9 +478,12 @@ func isDNSLabelChar(c byte) bool {
 }
 
 type mcpSession struct {
-	remote    Remote
-	sessionID string
-	protocol  string
+	remote         Remote
+	sessionID      string
+	protocol       string
+	toolReadLimit  int64
+	workingLease   *WorkingLease
+	idleReadTimout time.Duration
 }
 
 func (s *mcpSession) initialize(ctx context.Context) error {
@@ -461,7 +527,10 @@ func (s *mcpSession) request(ctx context.Context, body []byte, id string) ([]byt
 }
 
 func (s *mcpSession) post(ctx context.Context, body []byte, id string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mcpURL, bytes.NewReader(body))
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, mcpURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("openaivideo: build MCP request: %w", err)
 	}
@@ -472,7 +541,8 @@ func (s *mcpSession) post(ctx context.Context, body []byte, id string) ([]byte, 
 	if err != nil {
 		return nil, fmt.Errorf("openaivideo: MCP request: %w", err)
 	}
-	defer closeBody(resp)
+	idleBody := NewIdleTimeoutReader(resp.Body, s.idleReadTimout, cancelReq)
+	defer func() { _ = idleBody.Close() }()
 	if session := resp.Header.Get("Mcp-Session-Id"); session != "" && s.sessionID == "" {
 		s.sessionID = session
 	}
@@ -483,24 +553,49 @@ func (s *mcpSession) post(ctx context.Context, body []byte, id string) ([]byte, 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests {
 			return nil, NewPostUploadStatusError(resp.StatusCode)
 		}
-		payload, _ := readLimited(resp.Body, maxErrorBodyBytes)
+		payload, _ := readLimited(idleBody, maxErrorBodyBytes)
 		if resp.StatusCode == http.StatusNotFound && s.sessionID != "" {
 			return nil, errors.New("openaivideo: MCP session expired with 404 Not Found")
 		}
 		return nil, fmt.Errorf("openaivideo: MCP request failed with status %d: %s", resp.StatusCode, errorBody(payload))
 	}
 	if id == "" {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+		_, _ = io.Copy(io.Discard, io.LimitReader(idleBody, maxErrorBodyBytes))
 		return nil, nil
 	}
-	limitedBody := &limitedReader{r: resp.Body, remaining: maxMCPResponseBytes}
+	readLimit := int64(maxJSONResponseBytes)
+	var limitExceededErr error
+	var lease *WorkingLease
+	if id == "1" {
+		readLimit = s.toolReadLimit
+		if readLimit <= 0 || readLimit > maxMCPResponseBytes {
+			readLimit = DefaultMaxTurnFrameBytes + mcpEnvelopeOverheadBytes
+		}
+		limitExceededErr = NewFrameBudgetExceededError()
+		lease = s.workingLease
+	}
+	limitedBody := &limitedReader{
+		r:           idleBody,
+		limit:       readLimit,
+		exceededErr: limitExceededErr,
+		lease:       lease,
+	}
 	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	switch mediaType {
 	case "text/event-stream":
-		return readEventStream(limitedBody, id)
+		return readEventStream(limitedBody, id, int(min(readLimit+1024, maxMCPResponseBytes)))
 	case "application/json":
 		payload, errRead := io.ReadAll(limitedBody)
 		if errRead != nil {
+			if errors.Is(errRead, ErrIdleTimeout) {
+				return nil, errRead
+			}
+			if _, ok := errors.AsType[TurnError](errRead); ok {
+				return nil, errRead
+			}
+			if _, ok := errors.AsType[MemoryLimitError](errRead); ok {
+				return nil, errRead
+			}
 			return nil, fmt.Errorf("openaivideo: read MCP response: %w", errRead)
 		}
 		if !isResponseFor(payload, id) {
@@ -546,9 +641,12 @@ func (s *mcpSession) close(ctx context.Context) {
 	closeBody(resp)
 }
 
-func readEventStream(body io.Reader, id string) ([]byte, error) {
+func readEventStream(body io.Reader, id string, maxTokenBytes int) ([]byte, error) {
+	if maxTokenBytes <= 64*1024 {
+		maxTokenBytes = maxJSONResponseBytes
+	}
 	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxMCPResponseBytes)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxTokenBytes)
 	var (
 		data      bytes.Buffer
 		hasData   bool
@@ -582,6 +680,18 @@ func readEventStream(body io.Reader, id string) ([]byte, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, ErrIdleTimeout) {
+			return nil, err
+		}
+		if _, ok := errors.AsType[TurnError](err); ok {
+			return nil, err
+		}
+		if _, ok := errors.AsType[MemoryLimitError](err); ok {
+			return nil, err
+		}
+		if errors.Is(err, bufio.ErrTooLong) && id == "1" {
+			return nil, NewFrameBudgetExceededError()
+		}
 		return nil, fmt.Errorf("openaivideo: read MCP event stream: %w", err)
 	}
 	if hasData && (eventName == "" || eventName == "message") && isResponseFor(data.Bytes(), id) {
@@ -598,47 +708,54 @@ func isResponseFor(message []byte, id string) bool {
 	return strings.TrimSpace(parsed.Get("id").Raw) == id && (parsed.Get("result").Exists() || parsed.Get("error").Exists())
 }
 
-func framesFromResult(result []byte) ([]string, error) {
-	var payload struct {
-		IsError bool `json:"isError"`
-		Content []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			Data     string `json:"data"`
-			MimeType string `json:"mimeType"`
-		} `json:"content"`
+func framesFromResult(result []byte, maxFrameBytes int) ([]string, int, error) {
+	if maxFrameBytes <= 0 {
+		maxFrameBytes = DefaultMaxTurnFrameBytes
 	}
-	if err := json.Unmarshal(result, &payload); err != nil {
-		return nil, fmt.Errorf("openaivideo: decode video_view result: %w", err)
+	if len(result) == 0 || !ojson.ValidBytes(result) {
+		return nil, 0, errors.New("openaivideo: decode video_view result: invalid JSON")
 	}
+	parsed := ojson.ParseBytes(result)
+	if !parsed.IsObject() {
+		return nil, 0, errors.New("openaivideo: decode video_view result: expected JSON object")
+	}
+	isError := parsed.Get("isError").Bool()
 	var text string
 	frames := make([]string, 0, maxFrames)
-	for _, block := range payload.Content {
-		switch block.Type {
+	totalBytes := 0
+	for _, block := range parsed.Get("content").Array() {
+		switch block.Get("type").String() {
 		case "text":
 			if text == "" {
-				text = block.Text
+				text = block.Get("text").String()
 			}
 		case "image":
-			if len(frames) == maxFrames {
+			if isError || len(frames) == maxFrames {
 				continue
 			}
-			if !validImageMIME(block.MimeType) {
-				return nil, fmt.Errorf("openaivideo: video_view returned unsupported image type %q", truncate(block.MimeType))
+			mimeType := block.Get("mimeType").String()
+			if !validImageMIME(mimeType) {
+				return nil, 0, fmt.Errorf("openaivideo: video_view returned unsupported image type %q", truncate(mimeType))
 			}
-			if !validStdBase64(block.Data) {
-				return nil, errors.New("openaivideo: video_view returned invalid base64 image data")
+			dataStr := block.Get("data").String()
+			frameLen := len("data:") + len(mimeType) + len(";base64,") + len(dataStr)
+			if totalBytes+frameLen > maxFrameBytes {
+				return nil, 0, NewFrameBudgetExceededError()
 			}
-			frames = append(frames, "data:"+block.MimeType+";base64,"+block.Data)
+			if !validStdBase64(dataStr) {
+				return nil, 0, errors.New("openaivideo: video_view returned invalid base64 image data")
+			}
+			frames = append(frames, "data:"+mimeType+";base64,"+dataStr)
+			totalBytes += frameLen
 		}
 	}
-	if payload.IsError {
-		return nil, fmt.Errorf("openaivideo: video_view failed: %s", truncate(text))
+	if isError {
+		return nil, 0, fmt.Errorf("openaivideo: video_view failed: %s", truncate(text))
 	}
 	if len(frames) == 0 {
-		return nil, fmt.Errorf("openaivideo: video_view returned no frames: %s", truncate(text))
+		return nil, 0, fmt.Errorf("openaivideo: video_view returned no frames: %s", truncate(text))
 	}
-	return frames, nil
+	return frames, totalBytes, nil
 }
 
 func videoFileName(data []byte) string {
@@ -797,20 +914,130 @@ func setAll(doc *ojson.Doc, pairs ...any) error {
 }
 
 type limitedReader struct {
-	r         io.Reader
-	remaining int64
+	r            io.Reader
+	limit        int64
+	read         int64
+	exceededErr  error
+	lease        *WorkingLease
+	leaseCharged int64
 }
 
 func (l *limitedReader) Read(p []byte) (int, error) {
-	if l.remaining <= 0 {
-		return 0, fmt.Errorf("response exceeds %d bytes", maxMCPResponseBytes)
+	if l.limit <= 0 {
+		if l.exceededErr != nil {
+			return 0, l.exceededErr
+		}
+		return 0, fmt.Errorf("response exceeds %d bytes", l.limit)
 	}
-	if int64(len(p)) > l.remaining {
-		p = p[:l.remaining]
+	maxRead := l.limit - l.read + 1
+	if maxRead <= 0 {
+		if l.exceededErr != nil {
+			return 0, l.exceededErr
+		}
+		return 0, fmt.Errorf("response exceeds %d bytes", l.limit)
+	}
+	if int64(len(p)) > maxRead {
+		p = p[:maxRead]
 	}
 	n, err := l.r.Read(p)
-	l.remaining -= int64(n)
+	if n > 0 {
+		l.read += int64(n)
+		if l.read > l.limit {
+			if l.exceededErr != nil {
+				return 0, l.exceededErr
+			}
+			return 0, fmt.Errorf("response exceeds %d bytes", l.limit)
+		}
+		if l.lease != nil {
+			for l.leaseCharged < l.read {
+				chunk := min(int64(workingReadChunkBytes), l.limit-l.leaseCharged)
+				if chunk <= 0 {
+					chunk = l.read - l.leaseCharged
+				}
+				if errReserve := l.lease.AddReadBytes(chunk); errReserve != nil {
+					return 0, errReserve
+				}
+				l.leaseCharged += chunk
+			}
+		}
+	}
 	return n, err
+}
+
+// NewIdleTimeoutReader wraps body so that if no bytes are delivered within
+// timeout, cancel is invoked and subsequent reads fail with ErrIdleTimeout.
+func NewIdleTimeoutReader(body io.ReadCloser, timeout time.Duration, cancel context.CancelFunc) io.ReadCloser {
+	if body == nil || timeout <= 0 {
+		return body
+	}
+	r := &idleTimeoutReader{
+		body:    body,
+		timeout: timeout,
+		cancel:  cancel,
+	}
+	r.lastActivity.Store(time.Now().UnixNano())
+	r.mu.Lock()
+	r.timer = time.AfterFunc(timeout, r.onTimer)
+	r.mu.Unlock()
+	return r
+}
+
+type idleTimeoutReader struct {
+	body         io.ReadCloser
+	timeout      time.Duration
+	cancel       context.CancelFunc
+	lastActivity atomic.Int64
+	timedOut     atomic.Bool
+
+	mu      sync.Mutex
+	timer   *time.Timer
+	stopped bool
+}
+
+func (r *idleTimeoutReader) onTimer() {
+	if r.timedOut.Load() {
+		return
+	}
+	elapsed := time.Since(time.Unix(0, r.lastActivity.Load()))
+	if elapsed < r.timeout {
+		rem := r.timeout - elapsed
+		r.mu.Lock()
+		if !r.stopped && r.timer != nil {
+			r.timer.Reset(rem)
+		}
+		r.mu.Unlock()
+		return
+	}
+	r.timedOut.Store(true)
+	if r.cancel != nil {
+		r.cancel()
+	}
+	_ = r.body.Close()
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	if r.timedOut.Load() {
+		return 0, ErrIdleTimeout
+	}
+	n, err := r.body.Read(p)
+	if n > 0 {
+		r.lastActivity.Store(time.Now().UnixNano())
+	}
+	if err != nil && r.timedOut.Load() {
+		return n, ErrIdleTimeout
+	}
+	return n, err
+}
+
+func (r *idleTimeoutReader) Close() error {
+	r.mu.Lock()
+	r.stopped = true
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	r.mu.Unlock()
+	return r.body.Close()
 }
 
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
