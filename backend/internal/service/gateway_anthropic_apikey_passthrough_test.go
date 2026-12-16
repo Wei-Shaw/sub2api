@@ -940,7 +940,8 @@ func TestGatewayService_AnthropicOAuthMimic_RewritesSystemWithBillingBlock(t *te
 			messages := gjson.GetBytes(upstream.lastBody, "messages")
 			require.True(t, messages.IsArray())
 			firstMsg := messages.Array()[0]
-			require.Equal(t, "user", firstMsg.Get("role").String())
+			require.Equal(t, "system", firstMsg.Get("role").String(),
+				"2.1.332 形态:客户端 system 注入为 role:\"system\" 消息")
 			require.Contains(t, firstMsg.Get("content.0.text").String(), tt.wantOriginalSystem)
 			if tt.wantOriginalSystemCacheTTL != "" {
 				require.Equal(t, "ephemeral", firstMsg.Get("content.0.cache_control.type").String())
@@ -1877,7 +1878,10 @@ func TestOpus55ThinkingDefaultPreservesSignedHistory(t *testing.T) {
 	require.Equal(t, string(withoutThinking), string(FilterThinkingBlocks(withoutThinking, "claude-opus-5-5")))
 	out, _ := normalizeClaudeOAuthRequestBody(body, "claude-opus-5-5", claudeOAuthNormalizeOptions{})
 	require.Equal(t, "none", gjson.GetBytes(out, "tool_choice.type").String())
-	require.False(t, gjson.GetBytes(out, "output_config.effort").Exists(), "omission uses the official medium default")
+	// 2.1.332 对齐：官方恒带 output_config.effort；客户端未传 effort 时补 official
+	// medium 默认（上游对缺失的默认值相同，显式 medium 只是线缆形态对齐）。
+	require.Equal(t, "medium", gjson.GetBytes(out, "output_config.effort").String(),
+		"缺失时补官方 medium 默认（2.1.332 恒带 output_config.effort）")
 	require.Equal(t, "omitted", gjson.GetBytes(out, "thinking.display").String())
 	require.JSONEq(t, gjson.GetBytes(body, "messages").Raw, gjson.GetBytes(out, "messages").Raw)
 }

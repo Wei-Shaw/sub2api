@@ -3,11 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
@@ -15,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/gin-gonic/gin"
 )
@@ -170,6 +174,50 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	// 为 DeepSeek 系时压到 cap，详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, baseURL, body)
 
+	// 2.1.346 第一方 OAuth 主请求：
+	//   - HTTP 头 X-Claude-Code-Session-Id == metadata.user_id.session_id
+	//     （mimic 路径跳过客户端头透传，此前完全没设置该头）；
+	//   - billing 头带提示词/轮次字段（cc_prompt_id/cc_turn_origin/
+	//     cc_prompt_index/cc_turn_index），cc_prompt_id 与
+	//     x-claude-code-prompt-id 逐字一致；
+	//   - prompt-id 以会话 + 提示词序号确定性派生（v4 形态），同一用户提示
+	//     的工具往返（续跳）保持不变，新提示词才换新 id。
+	mimicPromptID := ""
+	mimicSessionID := ""
+	mimicPromptIndex := 1
+	if tokenType == "oauth" && mimicClaudeCode {
+		if uid := gjson.GetBytes(body, "metadata.user_id").String(); uid != "" {
+			if parsed := ParseMetadataUserID(uid); parsed != nil {
+				mimicSessionID = parsed.SessionID
+			}
+		}
+		if mimicSessionID == "" && !enableMPT {
+			if uid := s.buildOAuthMetadataUserIDFromBody(ctx, account, fingerprint, body); uid != "" {
+				if next, err := sjson.SetBytes(body, "metadata.user_id", uid); err == nil {
+					body = next
+				}
+				if parsed := ParseMetadataUserID(uid); parsed != nil {
+					mimicSessionID = parsed.SessionID
+				}
+			}
+		}
+		if mimicSessionID == "" {
+			// metadata 透传开启且客户端没给 user_id：头仍然必须存在，单独生成。
+			mimicSessionID = uuid.NewString()
+		}
+		mimicPromptIndex = countClaudePromptTurns(body)
+		mimicPromptID = stableClaudePromptID(mimicSessionID, mimicPromptIndex)
+		body = stampClaudeBillingPromptFields(body, mimicPromptID, mimicPromptIndex)
+		// diagnostics.previous_message_id：2.1.346 抓包首请求为 null，续跳为
+		// 上一响应 message.id（如 msg_capture）。按会话记忆上一响应 id。
+		if c != nil {
+			c.Set(claudeMimicSessionIDKey, mimicSessionID)
+		}
+		if prevID := s.lookupClaudePrevMessageID(mimicSessionID); prevID != "" {
+			body = setClaudeDiagnosticsPreviousMessageID(body, prevID)
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
@@ -218,9 +266,18 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	}
 
 	// OAuth + mimic Claude Code：强制注入 CLI 指纹相关 header
-	// （user-agent/x-stainless-*/x-app/Accept/x-stainless-helper-method/x-client-request-id）
+	// （user-agent/x-stainless-*/x-app/Accept/x-client-request-id）
 	if tokenType == "oauth" && mimicClaudeCode {
 		applyClaudeCodeMimicHeaders(req, reqStream, mimicUserAgent)
+		if mimicSessionID != "" {
+			setHeaderRaw(req.Header, "X-Claude-Code-Session-Id", mimicSessionID)
+		}
+		if mimicPromptID != "" {
+			setHeaderRaw(req.Header, "x-claude-code-prompt-id", mimicPromptID)
+		}
+		// sandy-plover 是"会话已用工具"的压缩 JSON：首请求 "[]"，执行过工具
+		// 后形如 [{"name":"Bash"}]。按 body 里 assistant tool_use 历史推导。
+		setHeaderRaw(req.Header, "x-claude-code-sandy-plover", deriveClaudeCodeSandyPlover(body))
 	}
 
 	// 写入最终 anthropic-beta header
@@ -1001,14 +1058,26 @@ func applyClaudeCodeMimicHeaders(req *http.Request, isStream bool, mimicUserAgen
 	}
 	// Real Claude CLI uses Accept: application/json (even for streaming).
 	setHeaderRaw(req.Header, "Accept", "application/json")
-	if isStream {
-		setHeaderRaw(req.Header, "x-stainless-helper-method", "stream")
-	}
+	// 2.1.332/2.1.341/2.1.346 抓包的 /v1/messages 均不带 x-stainless-helper-method
+	// （该头是 SDK 的 messages.stream() 便捷方法才加的，CLI 直接 create({stream:true})）。
+	// 之前对流式请求注入此头反而是真实 CLI 从不出现的特征，已移除。
+	_ = isStream
 	// Real Claude CLI 每个请求都会生成一个新的 UUID 放在 x-client-request-id。
 	// 上游会以此作为会话/请求指纹的一部分，缺失或重复都可能触发第三方判定。
 	if getHeaderRaw(req.Header, "x-client-request-id") == "" {
 		setHeaderRaw(req.Header, "x-client-request-id", uuid.NewString())
 	}
+	// 官方 2.1.332 每请求发送的 request-class 头（基线 /v1/messages 逐字）：
+	//   - request-class 取值集 main/subagent/workflow/compaction/auxiliary/side_reply，
+	//     网关 mimic 出站全部是主会话语义 → 固定 "main"；
+	//   - prompt-id 官方每 turn 一个新 UUID，网关无 turn 边界概念 → 每请求生成；
+	//   - sandy-plover 是 tools-used 压缩 JSON（工具名数组），首请求形态 "[]"，
+	//     网关不追踪会话内工具使用轨迹，固定空数组（与官方首轮一致）。
+	// 真实 CC 透传路径不走本函数，客户端原值经 allowedHeaders 白名单透传。
+	setHeaderRaw(req.Header, "x-claude-1p-request-class", "main")
+	setHeaderRaw(req.Header, "x-claude-code-request-class", "main")
+	setHeaderRaw(req.Header, "x-claude-code-prompt-id", uuid.NewString())
+	setHeaderRaw(req.Header, "x-claude-code-sandy-plover", "[]")
 }
 
 func truncateForLog(b []byte, maxBytes int) string {
@@ -1090,4 +1159,229 @@ func (s *GatewayService) anthropicUpstreamTargetURL(account *Account, path strin
 		return buildAnthropicMessagesURL(validatedURL), nil
 	}
 	return validatedURL + path + "?beta=true", nil
+}
+
+// stampClaudeBillingPromptFields 把 2.1.346 第一方 OAuth 主请求 billing 头里的
+// 提示词/轮次字段补齐。实测抓包（requests_1p_live_tools.jsonl #21/#22）：
+//
+//	x-anthropic-billing-header: cc_version=2.1.346.ead; cc_entrypoint=cli; cch=00000;
+//	cc_prompt_id=0dd82d1c-16a3-48f7-bc07-f1c3534179c3; cc_turn_origin=human;
+//	cc_prompt_index=1; cc_turn_index=1;
+//
+// 其中 cc_prompt_id 与 HTTP 头 x-claude-code-prompt-id 逐字一致（同请求双处
+// 同源是上游可交叉校验的一致性信号）。只处理已带 cch 的 billing 块（第一方
+// OAuth 形态）；客户端已自带 cc_prompt_id 时保持原样。
+// promptIndex 是当前用户提示词序号（首个提示词=1，工具结果/续跳不计）。
+func stampClaudeBillingPromptFields(body []byte, promptID string, promptIndex int) []byte {
+	if promptID == "" {
+		return body
+	}
+	if promptIndex < 1 {
+		promptIndex = 1
+	}
+	system := gjson.GetBytes(body, "system")
+	if !system.IsArray() {
+		return body
+	}
+	updated := body
+	idx := 0
+	system.ForEach(func(_, item gjson.Result) bool {
+		text := item.Get("text")
+		if text.Type == gjson.String && strings.HasPrefix(text.String(), "x-anthropic-billing-header") {
+			current := text.String()
+			if strings.Contains(current, "cch=") && !strings.Contains(current, "cc_prompt_id=") {
+				turn := strconv.Itoa(promptIndex)
+				next := strings.TrimRight(strings.TrimSpace(current), ";\n\t ") +
+					"; cc_prompt_id=" + promptID +
+					"; cc_turn_origin=human; cc_prompt_index=" + turn +
+					"; cc_turn_index=" + turn + ";"
+				if out, err := sjson.SetBytes(updated, fmt.Sprintf("system.%d.text", idx), next); err == nil {
+					updated = out
+				}
+			}
+		}
+		idx++
+		return true
+	})
+	return updated
+}
+
+// countClaudePromptTurns 统计 body 里“用户提示词”的条数（角色 user 且包含
+// text 块的消息）。工具结果消息（content 仅 tool_result）不计入。
+// 对应 2.1.346 billing 头的 cc_prompt_index / cc_turn_index；无提示词时取 1。
+func countClaudePromptTurns(body []byte) int {
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return 1
+	}
+	count := 0
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		if msg.Get("role").String() != "user" {
+			return true
+		}
+		content := msg.Get("content")
+		if content.Type == gjson.String {
+			if strings.TrimSpace(content.String()) != "" {
+				count++
+			}
+			return true
+		}
+		if content.IsArray() {
+			hasText := false
+			content.ForEach(func(_, block gjson.Result) bool {
+				if block.Get("type").String() == "text" {
+					hasText = true
+					return false
+				}
+				return true
+			})
+			if hasText {
+				count++
+			}
+		}
+		return true
+	})
+	if count < 1 {
+		return 1
+	}
+	return count
+}
+
+// stableClaudePromptID 以 session_id + 提示词序号确定性派生 prompt id，
+// 输出为 UUID v4 形态（版本位 4 / 变体位 10xx）。同一 session 的同一提示词
+// 在工具往返续跳中保持不变（抓包 requests_1p_live_tools.jsonl #21/#22 的
+// x-claude-code-prompt-id 均为 0dd82d1c-...），换提示词才换新 id。
+func stableClaudePromptID(sessionID string, promptIndex int) string {
+	if sessionID == "" {
+		return uuid.NewString()
+	}
+	sum := sha256.Sum256([]byte("claude-prompt:" + sessionID + ":" + strconv.Itoa(promptIndex)))
+	b := sum[:16]
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// deriveClaudeCodeSandyPlover 推导 x-claude-code-sandy-plover 头：会话内已使用
+// 工具名的压缩 JSON 数组。实测：首请求 "[]"；执行过 Bash 后为
+// [{"name":"Bash"}]（requests_1p_live_tools.jsonl #21 vs #22）。
+// 网关无跨请求会话态，按 body 中 assistant.tool_use 历史推导；空历史返回 "[]"。
+func deriveClaudeCodeSandyPlover(body []byte) string {
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return "[]"
+	}
+	seen := make(map[string]struct{})
+	names := make([]string, 0, 4)
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		content := msg.Get("content")
+		if !content.IsArray() {
+			return true
+		}
+		content.ForEach(func(_, block gjson.Result) bool {
+			if block.Get("type").String() != "tool_use" {
+				return true
+			}
+			name := block.Get("name").String()
+			if name != "" {
+				if _, ok := seen[name]; !ok {
+					seen[name] = struct{}{}
+					names = append(names, name)
+				}
+			}
+			return true
+		})
+		return true
+	})
+	if len(names) == 0 {
+		return "[]"
+	}
+	type toolUsed struct {
+		Name string `json:"name"`
+	}
+	arr := make([]toolUsed, 0, len(names))
+	for _, name := range names {
+		arr = append(arr, toolUsed{Name: name})
+	}
+	raw, err := json.Marshal(arr)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+const claudeMimicSessionIDKey = "claude_mimic_session_id"
+
+// claudePrevMessageIDEntry 是会话最近一次 assistant message id 的缓存条目。
+type claudePrevMessageIDEntry struct {
+	id        string
+	expiresAt time.Time
+}
+
+// rememberClaudeAssistantMessageID 在响应侧记录当前 mimic 会话的 assistant
+// message id。c 中没有 mimic 会话标记（非 mimic 路径/测试）时 no-op。
+func (s *GatewayService) rememberClaudeAssistantMessageID(c *gin.Context, messageID string) {
+	if s == nil || c == nil || messageID == "" {
+		return
+	}
+	v, ok := c.Get(claudeMimicSessionIDKey)
+	if !ok {
+		return
+	}
+	sessionID, _ := v.(string)
+	if sessionID == "" {
+		return
+	}
+	now := time.Now()
+	s.claudePrevMessageIDs.Store(sessionID, claudePrevMessageIDEntry{
+		id:        messageID,
+		expiresAt: now.Add(time.Hour),
+	})
+	// 周期性清理过期条目，避免长期运行会话表只增不减。
+	if s.claudePrevMessageIDOps.Add(1)%1024 == 0 {
+		s.claudePrevMessageIDs.Range(func(k, v any) bool {
+			entry, ok := v.(claudePrevMessageIDEntry)
+			if !ok || now.After(entry.expiresAt) {
+				s.claudePrevMessageIDs.Delete(k)
+			}
+			return true
+		})
+	}
+}
+
+// lookupClaudePrevMessageID 返回会话最近一次 assistant message id（过期即删）。
+func (s *GatewayService) lookupClaudePrevMessageID(sessionID string) string {
+	if s == nil || sessionID == "" {
+		return ""
+	}
+	v, ok := s.claudePrevMessageIDs.Load(sessionID)
+	if !ok {
+		return ""
+	}
+	entry, ok := v.(claudePrevMessageIDEntry)
+	if !ok {
+		s.claudePrevMessageIDs.Delete(sessionID)
+		return ""
+	}
+	if time.Now().After(entry.expiresAt) {
+		s.claudePrevMessageIDs.Delete(sessionID)
+		return ""
+	}
+	return entry.id
+}
+
+// setClaudeDiagnosticsPreviousMessageID 把 body.diagnostics.previous_message_id
+// 从 null 改写为上一响应 message.id。客户端已显式给非空值时保持原样。
+func setClaudeDiagnosticsPreviousMessageID(body []byte, messageID string) []byte {
+	if messageID == "" {
+		return body
+	}
+	if existing := gjson.GetBytes(body, "diagnostics.previous_message_id"); existing.Exists() && existing.String() != "" {
+		return body
+	}
+	out, err := sjson.SetBytes(body, "diagnostics.previous_message_id", messageID)
+	if err != nil {
+		return body
+	}
+	return out
 }

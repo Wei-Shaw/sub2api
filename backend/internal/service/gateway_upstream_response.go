@@ -1022,6 +1022,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		// 兼容 Kimi cached_tokens → cache_read_input_tokens
 		if eventType == "message_start" {
 			if msg, ok := event["message"].(map[string]any); ok {
+				// 2.1.346：下一跳 diagnostics.previous_message_id 取本响应
+				// message.id（SSE message_start.message.id）。
+				if id, ok := msg["id"].(string); ok && id != "" {
+					s.rememberClaudeAssistantMessageID(c, id)
+				}
 				if u, ok := msg["usage"].(map[string]any); ok {
 					eventChanged = reconcileCachedTokens(u) || eventChanged
 				}
@@ -1596,6 +1601,10 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
 	if err != nil {
 		return nil, err
+	}
+	// 2.1.346：记录响应 message.id，供同会话下一跳 diagnostics.previous_message_id。
+	if id := gjson.GetBytes(body, "id").String(); id != "" {
+		s.rememberClaudeAssistantMessageID(c, id)
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {

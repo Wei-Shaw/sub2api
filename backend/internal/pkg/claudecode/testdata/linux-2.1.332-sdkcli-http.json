@@ -1,0 +1,2461 @@
+{
+  "client": "claude-code",
+  "client_version_string": "2.1.332 (Claude Code)",
+  "os_release": {
+    "PRETTY_NAME": "\"Ubuntu 22.04.5 LTS\"",
+    "NAME": "\"Ubuntu\"",
+    "VERSION_ID": "\"22.04\"",
+    "VERSION": "\"22.04.5 LTS (Jammy Jellyfish)\"",
+    "VERSION_CODENAME": "jammy",
+    "ID": "ubuntu",
+    "ID_LIKE": "debian",
+    "HOME_URL": "\"https://www.ubuntu.com/\"",
+    "SUPPORT_URL": "\"https://help.ubuntu.com/\"",
+    "BUG_REPORT_URL": "\"https://bugs.launchpad.net/ubuntu/\"",
+    "PRIVACY_POLICY_URL": "\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"",
+    "UBUNTU_CODENAME": "jammy"
+  },
+  "alpn_mock": "http/1.1 only",
+  "launcher": "official linux-x64 binary under a pty, TERM=xterm-256color, ANTHROPIC_API_KEY auth",
+  "tui": {
+    "terminal_queries_answered": {},
+    "responses_done": true,
+    "telemetry_done": true
+  },
+  "connections": [
+    {
+      "requests": [
+        {
+          "method": "HEAD",
+          "path": "/api/hello",
+          "query": {},
+          "header_lines": [
+            [
+              "Connection",
+              "keep-alive"
+            ],
+            [
+              "User-Agent",
+              "Bun/1.4.6"
+            ],
+            [
+              "Accept",
+              "*/*"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, deflate, br, zstd"
+            ]
+          ],
+          "body_length": 0,
+          "served": "404"
+        }
+      ],
+      "client_hello": {
+        "record_version": 769,
+        "legacy_version": 771,
+        "session_id_size": 32,
+        "cipher_suites": [
+          4865,
+          4866,
+          4867,
+          49195,
+          49199,
+          49196,
+          49200,
+          52393,
+          52392,
+          49161,
+          49171,
+          49162,
+          49172,
+          156,
+          157,
+          47,
+          53
+        ],
+        "compression_methods": [
+          0
+        ],
+        "extensions": [
+          0,
+          23,
+          65281,
+          10,
+          11,
+          35,
+          16,
+          5,
+          13,
+          18,
+          51,
+          45,
+          43
+        ],
+        "extension_data": [
+          {
+            "id": 0,
+            "length": 22,
+            "data": "00140000116170692e616e7468726f7069632e636f6d"
+          },
+          {
+            "id": 23,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 65281,
+            "length": 1,
+            "data": "00"
+          },
+          {
+            "id": 10,
+            "length": 10,
+            "data": "000811ec001d00170018"
+          },
+          {
+            "id": 11,
+            "length": 2,
+            "data": "0100"
+          },
+          {
+            "id": 35,
+            "length": 0
+          },
+          {
+            "id": 16,
+            "length": 11,
+            "data": "000908687474702f312e31"
+          },
+          {
+            "id": 5,
+            "length": 5,
+            "data": "0100000000"
+          },
+          {
+            "id": 13,
+            "length": 24,
+            "data": "001604030804040105030805050108060601080706030201"
+          },
+          {
+            "id": 18,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 51,
+            "length": 1258,
+            "key_shares": [
+              {
+                "group": 4588,
+                "size": 1216
+              },
+              {
+                "group": 29,
+                "size": 32
+              }
+            ]
+          },
+          {
+            "id": 45,
+            "length": 2,
+            "data": "0101"
+          },
+          {
+            "id": 43,
+            "length": 5,
+            "data": "0403040303"
+          }
+        ],
+        "sni": "api.anthropic.com",
+        "supported_groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "point_formats": [
+          0
+        ],
+        "alpn": [
+          "http/1.1"
+        ],
+        "signature_algorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ],
+        "key_shares": [
+          {
+            "group": 4588,
+            "size": 1216
+          },
+          {
+            "group": 29,
+            "size": 32
+          }
+        ],
+        "psk_modes": [
+          1
+        ],
+        "supported_versions": [
+          772,
+          771
+        ],
+        "total_length": 1508
+      },
+      "tls": {
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "alpn": "http/1.1",
+        "session_reused": false
+      },
+      "closed_by_client": true
+    },
+    {
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/claude_code/settings",
+          "query": {},
+          "header_lines": [
+            [
+              "Accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "User-Agent",
+              "claude-code/2.1.332"
+            ],
+            [
+              "Cache-Control",
+              "<redacted len=8>"
+            ],
+            [
+              "Pragma",
+              "<redacted len=8>"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, compress, deflate, br"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ]
+          ],
+          "body_length": 0,
+          "served": "404"
+        },
+        {
+          "method": "GET",
+          "path": "/api/claude_code_penguin_mode",
+          "query": {},
+          "header_lines": [
+            [
+              "Accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "User-Agent",
+              "claude-code/2.1.332"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, compress, deflate, br"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ]
+          ],
+          "body_length": 0,
+          "served": "404"
+        }
+      ],
+      "client_hello": {
+        "record_version": 769,
+        "legacy_version": 771,
+        "session_id_size": 32,
+        "cipher_suites": [
+          4865,
+          4866,
+          4867,
+          49199,
+          49195,
+          49200,
+          49196,
+          49191,
+          52393,
+          52392,
+          49161,
+          49171,
+          49162,
+          49172,
+          156,
+          157,
+          47,
+          53
+        ],
+        "compression_methods": [
+          0
+        ],
+        "extensions": [
+          0,
+          23,
+          65281,
+          10,
+          11,
+          35,
+          13,
+          51,
+          45,
+          43
+        ],
+        "extension_data": [
+          {
+            "id": 0,
+            "length": 22,
+            "data": "00140000116170692e616e7468726f7069632e636f6d"
+          },
+          {
+            "id": 23,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 65281,
+            "length": 1,
+            "data": "00"
+          },
+          {
+            "id": 10,
+            "length": 10,
+            "data": "000811ec001d00170018"
+          },
+          {
+            "id": 11,
+            "length": 2,
+            "data": "0100"
+          },
+          {
+            "id": 35,
+            "length": 0
+          },
+          {
+            "id": 13,
+            "length": 24,
+            "data": "001604030804040105030805050108060601080706030201"
+          },
+          {
+            "id": 51,
+            "length": 1258,
+            "key_shares": [
+              {
+                "group": 4588,
+                "size": 1216
+              },
+              {
+                "group": 29,
+                "size": 32
+              }
+            ]
+          },
+          {
+            "id": 45,
+            "length": 2,
+            "data": "0101"
+          },
+          {
+            "id": 43,
+            "length": 5,
+            "data": "0403040303"
+          }
+        ],
+        "sni": "api.anthropic.com",
+        "supported_groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "point_formats": [
+          0
+        ],
+        "signature_algorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ],
+        "key_shares": [
+          {
+            "group": 4588,
+            "size": 1216
+          },
+          {
+            "group": 29,
+            "size": 32
+          }
+        ],
+        "psk_modes": [
+          1
+        ],
+        "supported_versions": [
+          772,
+          771
+        ],
+        "total_length": 1482
+      },
+      "tls": {
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "alpn": null,
+        "session_reused": false
+      },
+      "closed_by_client": true
+    },
+    {
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/claude_code/policy_limits",
+          "query": {},
+          "header_lines": [
+            [
+              "Accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "User-Agent",
+              "claude-code/2.1.332"
+            ],
+            [
+              "Cache-Control",
+              "<redacted len=8>"
+            ],
+            [
+              "Pragma",
+              "<redacted len=8>"
+            ],
+            [
+              "anthropic-client-capabilities",
+              "<redacted len=20>"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, compress, deflate, br"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ]
+          ],
+          "body_length": 0,
+          "served": "404"
+        },
+        {
+          "method": "GET",
+          "path": "/api/claude_cli/bootstrap",
+          "query": {
+            "entrypoint": "sdk-cli",
+            "model": "claude-opus-5-5"
+          },
+          "header_lines": [
+            [
+              "Accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "User-Agent",
+              "claude-code/2.1.332"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, compress, deflate, br"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ]
+          ],
+          "body_length": 0,
+          "served": "404"
+        }
+      ],
+      "client_hello": {
+        "record_version": 769,
+        "legacy_version": 771,
+        "session_id_size": 32,
+        "cipher_suites": [
+          4865,
+          4866,
+          4867,
+          49199,
+          49195,
+          49200,
+          49196,
+          49191,
+          52393,
+          52392,
+          49161,
+          49171,
+          49162,
+          49172,
+          156,
+          157,
+          47,
+          53
+        ],
+        "compression_methods": [
+          0
+        ],
+        "extensions": [
+          0,
+          23,
+          65281,
+          10,
+          11,
+          35,
+          13,
+          51,
+          45,
+          43
+        ],
+        "extension_data": [
+          {
+            "id": 0,
+            "length": 22,
+            "data": "00140000116170692e616e7468726f7069632e636f6d"
+          },
+          {
+            "id": 23,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 65281,
+            "length": 1,
+            "data": "00"
+          },
+          {
+            "id": 10,
+            "length": 10,
+            "data": "000811ec001d00170018"
+          },
+          {
+            "id": 11,
+            "length": 2,
+            "data": "0100"
+          },
+          {
+            "id": 35,
+            "length": 0
+          },
+          {
+            "id": 13,
+            "length": 24,
+            "data": "001604030804040105030805050108060601080706030201"
+          },
+          {
+            "id": 51,
+            "length": 1258,
+            "key_shares": [
+              {
+                "group": 4588,
+                "size": 1216
+              },
+              {
+                "group": 29,
+                "size": 32
+              }
+            ]
+          },
+          {
+            "id": 45,
+            "length": 2,
+            "data": "0101"
+          },
+          {
+            "id": 43,
+            "length": 5,
+            "data": "0403040303"
+          }
+        ],
+        "sni": "api.anthropic.com",
+        "supported_groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "point_formats": [
+          0
+        ],
+        "signature_algorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ],
+        "key_shares": [
+          {
+            "group": 4588,
+            "size": 1216
+          },
+          {
+            "group": 29,
+            "size": 32
+          }
+        ],
+        "psk_modes": [
+          1
+        ],
+        "supported_versions": [
+          772,
+          771
+        ],
+        "total_length": 1482
+      },
+      "tls": {
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "alpn": null,
+        "session_reused": false
+      },
+      "closed_by_client": true
+    },
+    {
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/eval/sdk-zAZezfDKGoZuXXKe",
+          "query": {},
+          "header_lines": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "User-Agent",
+              "claude-code/2.1.332"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ],
+            [
+              "Accept",
+              "*/*"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, deflate, br, zstd"
+            ],
+            [
+              "Content-Length",
+              "<redacted len=3>"
+            ]
+          ],
+          "body_length": 382,
+          "served": "404"
+        },
+        {
+          "method": "POST",
+          "path": "/api/event_logging/v2/batch",
+          "query": {},
+          "header_lines": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "x-service-name",
+              "<redacted len=11>"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ],
+            [
+              "User-Agent",
+              "Bun/1.4.6"
+            ],
+            [
+              "Accept",
+              "*/*"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, deflate, br, zstd"
+            ],
+            [
+              "Content-Length",
+              "<redacted len=4>"
+            ]
+          ],
+          "body_length": 3438,
+          "body_shape": {
+            "events": [
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_id": "a4882ead-d0bb-44f7-813f-294f39ac1d79",
+                  "event_name": "tengu_plugin_agents_md_mode",
+                  "client_timestamp": "2026-11-26T04:19:34.649Z",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "model": "claude-opus-5-5",
+                  "user_type": "external",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "entrypoint": "sdk-cli",
+                  "env": {
+                    "platform": "linux",
+                    "platform_raw": "linux",
+                    "arch": "x64",
+                    "terminal": "xterm-256color",
+                    "shell": "bash",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_ci": true,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_code_remote": false,
+                    "is_local_agent_mode": false,
+                    "is_conductor": false,
+                    "deployment_environment": "ci",
+                    "wsl_version": "2",
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "version": "2.1.332",
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_claude_ai_auth": false
+                  },
+                  "additional_metadata": "<base64 len=76>"
+                }
+              },
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_id": "3bedcbb5-d55d-4450-8aac-cb5841c38495",
+                  "event_name": "tengu_plugin_agents_md_load",
+                  "client_timestamp": "2026-11-26T04:19:34.735Z",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "model": "claude-opus-5-5",
+                  "user_type": "external",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "entrypoint": "sdk-cli",
+                  "env": {
+                    "platform": "linux",
+                    "platform_raw": "linux",
+                    "arch": "x64",
+                    "terminal": "xterm-256color",
+                    "shell": "bash",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_ci": true,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_code_remote": false,
+                    "is_local_agent_mode": false,
+                    "is_conductor": false,
+                    "deployment_environment": "ci",
+                    "wsl_version": "2",
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "version": "2.1.332",
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_claude_ai_auth": false
+                  },
+                  "additional_metadata": "<base64 len=168>"
+                }
+              },
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_id": "be60a3db-4bab-4142-9421-e0cee2610cff",
+                  "event_name": "tengu_feature_ok",
+                  "client_timestamp": "2026-11-26T04:19:34.735Z",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "model": "claude-opus-5-5",
+                  "user_type": "external",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "entrypoint": "sdk-cli",
+                  "env": {
+                    "platform": "linux",
+                    "platform_raw": "linux",
+                    "arch": "x64",
+                    "terminal": "xterm-256color",
+                    "shell": "bash",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_ci": true,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_code_remote": false,
+                    "is_local_agent_mode": false,
+                    "is_conductor": false,
+                    "deployment_environment": "ci",
+                    "wsl_version": "2",
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "version": "2.1.332",
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_claude_ai_auth": false
+                  },
+                  "additional_metadata": "<base64 len=40>"
+                }
+              }
+            ]
+          },
+          "body_encoding": null,
+          "served": "200"
+        }
+      ],
+      "client_hello": {
+        "record_version": 769,
+        "legacy_version": 771,
+        "session_id_size": 32,
+        "cipher_suites": [
+          4865,
+          4866,
+          4867,
+          49195,
+          49199,
+          49196,
+          49200,
+          52393,
+          52392,
+          49161,
+          49171,
+          49162,
+          49172,
+          156,
+          157,
+          47,
+          53
+        ],
+        "compression_methods": [
+          0
+        ],
+        "extensions": [
+          0,
+          23,
+          65281,
+          10,
+          11,
+          35,
+          16,
+          5,
+          13,
+          18,
+          51,
+          45,
+          43,
+          41
+        ],
+        "extension_data": [
+          {
+            "id": 0,
+            "length": 22,
+            "data": "00140000116170692e616e7468726f7069632e636f6d"
+          },
+          {
+            "id": 23,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 65281,
+            "length": 1,
+            "data": "00"
+          },
+          {
+            "id": 10,
+            "length": 10,
+            "data": "000811ec001d00170018"
+          },
+          {
+            "id": 11,
+            "length": 2,
+            "data": "0100"
+          },
+          {
+            "id": 35,
+            "length": 0
+          },
+          {
+            "id": 16,
+            "length": 11,
+            "data": "000908687474702f312e31"
+          },
+          {
+            "id": 5,
+            "length": 5,
+            "data": "0100000000"
+          },
+          {
+            "id": 13,
+            "length": 24,
+            "data": "001604030804040105030805050108060601080706030201"
+          },
+          {
+            "id": 18,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 51,
+            "length": 1258,
+            "key_shares": [
+              {
+                "group": 4588,
+                "size": 1216
+              },
+              {
+                "group": 29,
+                "size": 32
+              }
+            ]
+          },
+          {
+            "id": 45,
+            "length": 2,
+            "data": "0101"
+          },
+          {
+            "id": 43,
+            "length": 5,
+            "data": "0403040303"
+          },
+          {
+            "id": 41,
+            "length": 283
+          }
+        ],
+        "sni": "api.anthropic.com",
+        "supported_groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "point_formats": [
+          0
+        ],
+        "alpn": [
+          "http/1.1"
+        ],
+        "signature_algorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ],
+        "key_shares": [
+          {
+            "group": 4588,
+            "size": 1216
+          },
+          {
+            "group": 29,
+            "size": 32
+          }
+        ],
+        "psk_modes": [
+          1
+        ],
+        "supported_versions": [
+          772,
+          771
+        ],
+        "total_length": 1795
+      },
+      "tls": {
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "alpn": "http/1.1",
+        "session_reused": true
+      },
+      "closed_by_client": true
+    },
+    {
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/directory/server-urls",
+          "query": {},
+          "header_lines": [
+            [
+              "Accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "User-Agent",
+              "claude-cli/2.1.332 (external, sdk-cli)"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, compress, deflate, br"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ]
+          ],
+          "body_length": 0,
+          "served": "404"
+        },
+        {
+          "method": "GET",
+          "path": "/api/claude_code/organizations/metrics_enabled",
+          "query": {},
+          "header_lines": [
+            [
+              "Accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "User-Agent",
+              "claude-cli/2.1.332 (external, sdk-cli)"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, compress, deflate, br"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ]
+          ],
+          "body_length": 0,
+          "served": "404"
+        }
+      ],
+      "client_hello": {
+        "record_version": 769,
+        "legacy_version": 771,
+        "session_id_size": 32,
+        "cipher_suites": [
+          4865,
+          4866,
+          4867,
+          49199,
+          49195,
+          49200,
+          49196,
+          49191,
+          52393,
+          52392,
+          49161,
+          49171,
+          49162,
+          49172,
+          156,
+          157,
+          47,
+          53
+        ],
+        "compression_methods": [
+          0
+        ],
+        "extensions": [
+          0,
+          23,
+          65281,
+          10,
+          11,
+          35,
+          13,
+          51,
+          45,
+          43,
+          41
+        ],
+        "extension_data": [
+          {
+            "id": 0,
+            "length": 22,
+            "data": "00140000116170692e616e7468726f7069632e636f6d"
+          },
+          {
+            "id": 23,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 65281,
+            "length": 1,
+            "data": "00"
+          },
+          {
+            "id": 10,
+            "length": 10,
+            "data": "000811ec001d00170018"
+          },
+          {
+            "id": 11,
+            "length": 2,
+            "data": "0100"
+          },
+          {
+            "id": 35,
+            "length": 0
+          },
+          {
+            "id": 13,
+            "length": 24,
+            "data": "001604030804040105030805050108060601080706030201"
+          },
+          {
+            "id": 51,
+            "length": 1258,
+            "key_shares": [
+              {
+                "group": 4588,
+                "size": 1216
+              },
+              {
+                "group": 29,
+                "size": 32
+              }
+            ]
+          },
+          {
+            "id": 45,
+            "length": 2,
+            "data": "0101"
+          },
+          {
+            "id": 43,
+            "length": 5,
+            "data": "0403040303"
+          },
+          {
+            "id": 41,
+            "length": 267
+          }
+        ],
+        "sni": "api.anthropic.com",
+        "supported_groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "point_formats": [
+          0
+        ],
+        "signature_algorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ],
+        "key_shares": [
+          {
+            "group": 4588,
+            "size": 1216
+          },
+          {
+            "group": 29,
+            "size": 32
+          }
+        ],
+        "psk_modes": [
+          1
+        ],
+        "supported_versions": [
+          772,
+          771
+        ],
+        "total_length": 1753
+      },
+      "tls": {
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "alpn": null,
+        "session_reused": true
+      },
+      "closed_by_client": true
+    },
+    {
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "query": {
+            "beta": "true"
+          },
+          "header_lines": [
+            [
+              "Accept",
+              "application/json"
+            ],
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "User-Agent",
+              "claude-cli/2.1.332 (external, sdk-cli)"
+            ],
+            [
+              "X-Claude-Code-Session-Id",
+              "<redacted len=36>"
+            ],
+            [
+              "X-Stainless-Arch",
+              "x64"
+            ],
+            [
+              "X-Stainless-Lang",
+              "js"
+            ],
+            [
+              "X-Stainless-OS",
+              "Linux"
+            ],
+            [
+              "X-Stainless-Package-Version",
+              "0.128.0"
+            ],
+            [
+              "X-Stainless-Retry-Count",
+              "0"
+            ],
+            [
+              "X-Stainless-Runtime",
+              "node"
+            ],
+            [
+              "X-Stainless-Runtime-Version",
+              "v26.12.1"
+            ],
+            [
+              "X-Stainless-Timeout",
+              "600"
+            ],
+            [
+              "anthropic-beta",
+              "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,cache-diagnosis-2026-04-07"
+            ],
+            [
+              "anthropic-dangerous-direct-browser-access",
+              "<redacted len=4>"
+            ],
+            [
+              "anthropic-version",
+              "2023-06-01"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "x-app",
+              "cli"
+            ],
+            [
+              "x-claude-1p-request-class",
+              "<redacted len=4>"
+            ],
+            [
+              "x-claude-code-prompt-id",
+              "<redacted len=36>"
+            ],
+            [
+              "x-claude-code-request-class",
+              "<redacted len=4>"
+            ],
+            [
+              "x-claude-code-sandy-plover",
+              "<redacted len=2>"
+            ],
+            [
+              "x-client-request-id",
+              "<redacted len=36>"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, deflate, br, zstd"
+            ],
+            [
+              "Content-Length",
+              "<redacted len=5>"
+            ]
+          ],
+          "body_length": 48302,
+          "body_shape": {
+            "model": "claude-opus-5-5",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "<str len=580>"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Reply with pong. Do not use tools."
+                  }
+                ]
+              },
+              {
+                "role": "system",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "<str len=9250>",
+                    "cache_control": {
+                      "type": "ephemeral"
+                    }
+                  }
+                ],
+                "output_config": {
+                  "effort": "medium"
+                }
+              }
+            ],
+            "system": [
+              {
+                "type": "text",
+                "text": "<str len=192>"
+              },
+              {
+                "type": "text",
+                "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+              },
+              {
+                "type": "text",
+                "text": "<str len=1229>",
+                "cache_control": {
+                  "type": "ephemeral",
+                  "scope": "global"
+                }
+              },
+              {
+                "type": "text",
+                "text": "<str len=4612>",
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ],
+            "tools": [
+              {
+                "name": "Agent",
+                "description": "<str len=3225>",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "description": {
+                      "description": "A short (3-5 word) description of the task",
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "description": "The task for the agent to perform",
+                      "type": "string"
+                    },
+                    "subagent_type": {
+                      "description": "The type of specialized agent to use for this task",
+                      "type": "string"
+                    },
+                    "model": {
+                      "description": "<str len=358>",
+                      "type": "string",
+                      "enum": [
+                        "sonnet",
+                        "opus",
+                        "haiku",
+                        "fable"
+                      ]
+                    },
+                    "effort": {
+                      "description": "<str len=341>",
+                      "type": "string",
+                      "enum": [
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "run_in_background": {
+                      "description": "<str len=286>",
+                      "type": "boolean"
+                    },
+                    "isolation": {
+                      "description": "<str len=221>",
+                      "type": "string",
+                      "enum": [
+                        "worktree",
+                        "remote"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "description",
+                    "prompt"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "name": "Bash",
+                "description": "<str len=2110>",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "description": "The command to execute",
+                      "type": "string"
+                    },
+                    "timeout": {
+                      "description": "Optional timeout in milliseconds (max 600000 for a foreground command)",
+                      "type": "number"
+                    },
+                    "description": {
+                      "description": "<str len=926>",
+                      "type": "string"
+                    },
+                    "run_in_background": {
+                      "description": "<str len=181>",
+                      "type": "boolean"
+                    },
+                    "dangerouslyDisableSandbox": {
+                      "description": "Set this to true to dangerously override sandbox mode and run commands without sandboxing.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "name": "Edit",
+                "description": "<str len=360>",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "file_path": {
+                      "description": "The absolute path to the file to modify",
+                      "type": "string"
+                    },
+                    "old_string": {
+                      "description": "The text to replace",
+                      "type": "string"
+                    },
+                    "new_string": {
+                      "description": "The text to replace it with (must be different from old_string)",
+                      "type": "string"
+                    },
+                    "replace_all": {
+                      "description": "Replace all occurrences of old_string (default false)",
+                      "default": false,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "file_path",
+                    "old_string",
+                    "new_string"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "name": "ListAgents",
+                "description": "<str len=1433>",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "channel": {
+                      "description": "Not available in this build; leave unset.",
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "q": {
+                      "description": "Not available in this build; leave unset.",
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "cursor": {
+                      "description": "The cursor the last line of a long listing gave, for its next page. Omit to list from the start.",
+                      "type": "string",
+                      "maxLength": 256
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              {
+                "name": "Read",
+                "description": "<str len=790>",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "file_path": {
+                      "description": "The absolute path to the file to read",
+                      "type": "string"
+                    },
+                    "offset": {
+                      "description": "The line number to start reading from. Only provide if the file is too large to read at once",
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "limit": {
+                      "description": "The number of lines to read. Only provide if the file is too large to read at once.",
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "pages": {
+                      "description": "<str len=113>",
+                      "type": "string"
+                    },
+                    "allow_large": {
+                      "description": "<str len=281>",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "file_path"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "name": "ReportFindings",
+                "description": "<str len=574>",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "level": {
+                      "description": "Effort level the review ran at",
+                      "type": "string",
+                      "enum": [
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "findings": {
+                      "description": "Verified findings, most-severe first; empty if none survived",
+                      "maxItems": 32,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "file": {
+                            "description": "Repo-relative path of the file the finding is in",
+                            "type": "string"
+                          },
+                          "line": {
+                            "description": "1-indexed line the finding anchors to",
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "summary": {
+                            "description": "Statement of the defect",
+                            "type": "string"
+                          },
+                          "short_summary": {
+                            "description": "Compressed label for compact UI (\u226460 chars): the claim alone, no rationale or consequence clause",
+                            "type": "string",
+                            "maxLength": 60
+                          },
+                          "failure_scenario": {
+                            "description": "Concrete inputs/state \u2192 wrong output/crash",
+                            "type": "string"
+                          },
+                          "category": {
+                            "description": "<str len=110>",
+                            "type": "string",
+                            "maxLength": 40
+                          },
+                          "severity": {
+                            "description": "<str len=166>",
+                            "type": "string",
+                            "enum": [
+                              "important",
+                              "pre_existing",
+                              "nit"
+                            ]
+                          },
+                          "verdict": {
+                            "description": "Set when a verify pass ran; absent on inline-only reviews",
+                            "type": "string",
+                            "enum": [
+                              "CONFIRMED",
+                              "PLAUSIBLE"
+                            ]
+                          },
+                          "outcome": {
+                            "description": "Set ONLY when re-reporting after applying fixes: what happened to this finding",
+                            "type": "string",
+                            "enum": [
+                              "fixed",
+                              "skipped",
+                              "no_change_needed"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "file",
+                          "summary",
+                          "failure_scenario"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "findings"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "<+6>"
+            ],
+            "metadata": {
+              "user_id": "<str len=150>"
+            },
+            "max_tokens": 128000,
+            "thinking": {
+              "type": "adaptive",
+              "display": "omitted"
+            },
+            "context_management": {
+              "edits": [
+                {
+                  "type": "clear_thinking_20251015",
+                  "keep": "all"
+                }
+              ]
+            },
+            "output_config": {
+              "effort": "medium"
+            },
+            "diagnostics": {
+              "previous_message_id": null
+            },
+            "stream": true
+          },
+          "served": "sse"
+        }
+      ],
+      "client_hello": {
+        "record_version": 769,
+        "legacy_version": 771,
+        "session_id_size": 32,
+        "cipher_suites": [
+          4865,
+          4866,
+          4867,
+          49195,
+          49199,
+          49196,
+          49200,
+          52393,
+          52392,
+          49161,
+          49171,
+          49162,
+          49172,
+          156,
+          157,
+          47,
+          53
+        ],
+        "compression_methods": [
+          0
+        ],
+        "extensions": [
+          0,
+          23,
+          65281,
+          10,
+          11,
+          35,
+          16,
+          5,
+          13,
+          18,
+          51,
+          45,
+          43,
+          41
+        ],
+        "extension_data": [
+          {
+            "id": 0,
+            "length": 22,
+            "data": "00140000116170692e616e7468726f7069632e636f6d"
+          },
+          {
+            "id": 23,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 65281,
+            "length": 1,
+            "data": "00"
+          },
+          {
+            "id": 10,
+            "length": 10,
+            "data": "000811ec001d00170018"
+          },
+          {
+            "id": 11,
+            "length": 2,
+            "data": "0100"
+          },
+          {
+            "id": 35,
+            "length": 0
+          },
+          {
+            "id": 16,
+            "length": 11,
+            "data": "000908687474702f312e31"
+          },
+          {
+            "id": 5,
+            "length": 5,
+            "data": "0100000000"
+          },
+          {
+            "id": 13,
+            "length": 24,
+            "data": "001604030804040105030805050108060601080706030201"
+          },
+          {
+            "id": 18,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 51,
+            "length": 1258,
+            "key_shares": [
+              {
+                "group": 4588,
+                "size": 1216
+              },
+              {
+                "group": 29,
+                "size": 32
+              }
+            ]
+          },
+          {
+            "id": 45,
+            "length": 2,
+            "data": "0101"
+          },
+          {
+            "id": 43,
+            "length": 5,
+            "data": "0403040303"
+          },
+          {
+            "id": 41,
+            "length": 283
+          }
+        ],
+        "sni": "api.anthropic.com",
+        "supported_groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "point_formats": [
+          0
+        ],
+        "alpn": [
+          "http/1.1"
+        ],
+        "signature_algorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ],
+        "key_shares": [
+          {
+            "group": 4588,
+            "size": 1216
+          },
+          {
+            "group": 29,
+            "size": 32
+          }
+        ],
+        "psk_modes": [
+          1
+        ],
+        "supported_versions": [
+          772,
+          771
+        ],
+        "total_length": 1795
+      },
+      "tls": {
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "alpn": "http/1.1",
+        "session_reused": true
+      },
+      "closed_by_client": true
+    },
+    {
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/event_logging/v2/batch",
+          "query": {},
+          "header_lines": [
+            [
+              "Accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "User-Agent",
+              "claude-code/2.1.332"
+            ],
+            [
+              "x-api-key",
+              "<redacted len=18>"
+            ],
+            [
+              "x-service-name",
+              "<redacted len=11>"
+            ],
+            [
+              "Connection",
+              "keep-alive"
+            ],
+            [
+              "Host",
+              "api.anthropic.com"
+            ],
+            [
+              "Accept-Encoding",
+              "gzip, deflate, br, zstd"
+            ],
+            [
+              "Content-Length",
+              "<redacted len=6>"
+            ]
+          ],
+          "body_length": 273597,
+          "body_shape": {
+            "events": [
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_name": "tengu_managed_settings_os_read",
+                  "client_timestamp": "2026-11-26T04:19:34.128Z",
+                  "model": "claude-opus-5-5",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "user_type": "external",
+                  "betas": "<str len=114>",
+                  "env": {
+                    "platform": "linux",
+                    "node_version": "v26.12.1",
+                    "terminal": "xterm-256color",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_running_with_bun": true,
+                    "is_ci": false,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_ai_auth": false,
+                    "version": "2.1.332",
+                    "wsl_version": "2",
+                    "arch": "x64",
+                    "is_claude_code_remote": false,
+                    "deployment_environment": "unknown-linux",
+                    "is_conductor": false,
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_local_agent_mode": false,
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "platform_raw": "linux",
+                    "shell": "bash"
+                  },
+                  "entrypoint": "sdk-cli",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "process": "<str len=268>",
+                  "additional_metadata": "<base64 len=212>",
+                  "event_id": "d2e86ca7-d419-4b22-a732-de273f44d0ce",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6"
+                }
+              },
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_name": "tengu_feature_ok",
+                  "client_timestamp": "2026-11-26T04:19:34.128Z",
+                  "model": "claude-opus-5-5",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "user_type": "external",
+                  "betas": "<str len=114>",
+                  "env": {
+                    "platform": "linux",
+                    "node_version": "v26.12.1",
+                    "terminal": "xterm-256color",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_running_with_bun": true,
+                    "is_ci": false,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_ai_auth": false,
+                    "version": "2.1.332",
+                    "wsl_version": "2",
+                    "arch": "x64",
+                    "is_claude_code_remote": false,
+                    "deployment_environment": "unknown-linux",
+                    "is_conductor": false,
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_local_agent_mode": false,
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "platform_raw": "linux",
+                    "shell": "bash"
+                  },
+                  "entrypoint": "sdk-cli",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "process": "<str len=260>",
+                  "additional_metadata": "<base64 len=152>",
+                  "event_id": "f7cfb7de-d14d-4c66-aa6b-153263964211",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6"
+                }
+              },
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_name": "tengu_reset_pro_to_opus_default",
+                  "client_timestamp": "2026-11-26T04:19:34.128Z",
+                  "model": "claude-opus-5-5",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "user_type": "external",
+                  "betas": "<str len=114>",
+                  "env": {
+                    "platform": "linux",
+                    "node_version": "v26.12.1",
+                    "terminal": "xterm-256color",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_running_with_bun": true,
+                    "is_ci": false,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_ai_auth": false,
+                    "version": "2.1.332",
+                    "wsl_version": "2",
+                    "arch": "x64",
+                    "is_claude_code_remote": false,
+                    "deployment_environment": "unknown-linux",
+                    "is_conductor": false,
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_local_agent_mode": false,
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "platform_raw": "linux",
+                    "shell": "bash"
+                  },
+                  "entrypoint": "sdk-cli",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "process": "<str len=260>",
+                  "additional_metadata": "<base64 len=24>",
+                  "event_id": "7485f571-44e6-448d-8c7e-6733bc415c08",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6"
+                }
+              },
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_name": "tengu_feature_ok",
+                  "client_timestamp": "2026-11-26T04:19:34.128Z",
+                  "model": "claude-opus-5-5",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "user_type": "external",
+                  "betas": "<str len=114>",
+                  "env": {
+                    "platform": "linux",
+                    "node_version": "v26.12.1",
+                    "terminal": "xterm-256color",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_running_with_bun": true,
+                    "is_ci": false,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_ai_auth": false,
+                    "version": "2.1.332",
+                    "wsl_version": "2",
+                    "arch": "x64",
+                    "is_claude_code_remote": false,
+                    "deployment_environment": "unknown-linux",
+                    "is_conductor": false,
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_local_agent_mode": false,
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "platform_raw": "linux",
+                    "shell": "bash"
+                  },
+                  "entrypoint": "sdk-cli",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "process": "<str len=260>",
+                  "additional_metadata": "<base64 len=72>",
+                  "event_id": "9517d0c0-78b6-4b32-8ad3-b393abfb30a6",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6"
+                }
+              },
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_name": "tengu_config_fallback_write",
+                  "client_timestamp": "2026-11-26T04:19:34.182Z",
+                  "model": "claude-opus-5-5",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "user_type": "external",
+                  "betas": "<str len=114>",
+                  "env": {
+                    "platform": "linux",
+                    "node_version": "v26.12.1",
+                    "terminal": "xterm-256color",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_running_with_bun": true,
+                    "is_ci": false,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_ai_auth": false,
+                    "version": "2.1.332",
+                    "wsl_version": "2",
+                    "arch": "x64",
+                    "is_claude_code_remote": false,
+                    "deployment_environment": "unknown-linux",
+                    "is_conductor": false,
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_local_agent_mode": false,
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "platform_raw": "linux",
+                    "shell": "bash"
+                  },
+                  "entrypoint": "sdk-cli",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "process": "<str len=324>",
+                  "additional_metadata": "<base64 len=52>",
+                  "event_id": "e1e439d4-cf70-49fb-965a-58514349fce7",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6"
+                }
+              },
+              {
+                "event_type": "ClaudeCodeInternalEvent",
+                "event_data": {
+                  "event_name": "tengu_cli_flags",
+                  "client_timestamp": "2026-11-26T04:19:34.298Z",
+                  "model": "claude-opus-5-5",
+                  "session_id": "4a24aef9-0731-4f07-b244-fae9595d6053",
+                  "user_type": "external",
+                  "betas": "<str len=114>",
+                  "env": {
+                    "platform": "linux",
+                    "node_version": "v26.12.1",
+                    "terminal": "xterm-256color",
+                    "package_managers": "npm",
+                    "runtimes": "node",
+                    "is_running_with_bun": true,
+                    "is_ci": false,
+                    "is_claubbit": false,
+                    "is_github_action": false,
+                    "is_claude_code_action": false,
+                    "is_claude_ai_auth": false,
+                    "version": "2.1.332",
+                    "wsl_version": "2",
+                    "arch": "x64",
+                    "is_claude_code_remote": false,
+                    "deployment_environment": "unknown-linux",
+                    "is_conductor": false,
+                    "version_base": "2.1.332",
+                    "build_time": "2026-11-24T19:09:44Z",
+                    "is_local_agent_mode": false,
+                    "linux_distro_id": "ubuntu",
+                    "linux_distro_version": "22.04",
+                    "linux_kernel": "5.15.167.4-microsoft-standard-WSL2",
+                    "platform_raw": "linux",
+                    "shell": "bash"
+                  },
+                  "entrypoint": "sdk-cli",
+                  "is_interactive": false,
+                  "client_type": "sdk-cli",
+                  "process": "<str len=336>",
+                  "additional_metadata": "<base64 len=44>",
+                  "event_id": "9ae46713-eaa9-4832-99f1-35e131543c79",
+                  "device_id": "40619d7698351eed8199cabe73099a5a1a059b279ab84cd545b54e05c3505eb6"
+                }
+              },
+              "<+133>"
+            ]
+          },
+          "body_encoding": null,
+          "served": "200"
+        }
+      ],
+      "client_hello": {
+        "record_version": 769,
+        "legacy_version": 771,
+        "session_id_size": 32,
+        "cipher_suites": [
+          4865,
+          4866,
+          4867,
+          49195,
+          49199,
+          49196,
+          49200,
+          52393,
+          52392,
+          49161,
+          49171,
+          49162,
+          49172,
+          156,
+          157,
+          47,
+          53
+        ],
+        "compression_methods": [
+          0
+        ],
+        "extensions": [
+          0,
+          23,
+          65281,
+          10,
+          11,
+          35,
+          16,
+          5,
+          13,
+          18,
+          51,
+          45,
+          43,
+          41
+        ],
+        "extension_data": [
+          {
+            "id": 0,
+            "length": 22,
+            "data": "00140000116170692e616e7468726f7069632e636f6d"
+          },
+          {
+            "id": 23,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 65281,
+            "length": 1,
+            "data": "00"
+          },
+          {
+            "id": 10,
+            "length": 10,
+            "data": "000811ec001d00170018"
+          },
+          {
+            "id": 11,
+            "length": 2,
+            "data": "0100"
+          },
+          {
+            "id": 35,
+            "length": 0
+          },
+          {
+            "id": 16,
+            "length": 11,
+            "data": "000908687474702f312e31"
+          },
+          {
+            "id": 5,
+            "length": 5,
+            "data": "0100000000"
+          },
+          {
+            "id": 13,
+            "length": 24,
+            "data": "001604030804040105030805050108060601080706030201"
+          },
+          {
+            "id": 18,
+            "length": 0,
+            "data": ""
+          },
+          {
+            "id": 51,
+            "length": 1258,
+            "key_shares": [
+              {
+                "group": 4588,
+                "size": 1216
+              },
+              {
+                "group": 29,
+                "size": 32
+              }
+            ]
+          },
+          {
+            "id": 45,
+            "length": 2,
+            "data": "0101"
+          },
+          {
+            "id": 43,
+            "length": 5,
+            "data": "0403040303"
+          },
+          {
+            "id": 41,
+            "length": 283
+          }
+        ],
+        "sni": "api.anthropic.com",
+        "supported_groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "point_formats": [
+          0
+        ],
+        "alpn": [
+          "http/1.1"
+        ],
+        "signature_algorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ],
+        "key_shares": [
+          {
+            "group": 4588,
+            "size": 1216
+          },
+          {
+            "group": 29,
+            "size": 32
+          }
+        ],
+        "psk_modes": [
+          1
+        ],
+        "supported_versions": [
+          772,
+          771
+        ],
+        "total_length": 1795
+      },
+      "tls": {
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "alpn": "http/1.1",
+        "session_reused": true
+      },
+      "closed_by_client": true
+    }
+  ]
+}

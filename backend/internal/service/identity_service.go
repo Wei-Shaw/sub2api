@@ -122,13 +122,15 @@ func floorClaudeCLIUserAgentVersion(ua string) (string, bool) {
 // 否则运行期同步到新版本后，新建账号会写入过期版本作为持久身份。
 func defaultFingerprint() Fingerprint {
 	return Fingerprint{
-		UserAgent:               claude.DefaultUserAgent(),
-		StainlessLang:           "js",
-		StainlessPackageVersion: "0.94.0",
-		StainlessOS:             "Linux",
-		StainlessArch:           "arm64",
-		StainlessRuntime:        "node",
-		StainlessRuntimeVersion: "v24.3.0",
+		UserAgent: claude.DefaultUserAgent(),
+		// stainless 四项从 claude 包常量取（2.1.332 基线），
+		// 与 DefaultHeaders 单源，防止两处硬编码漂移。
+		StainlessLang:           claude.StainlessLang,
+		StainlessPackageVersion: claude.StainlessPackageVersion,
+		StainlessOS:             claude.StainlessOS,
+		StainlessArch:           claude.StainlessArch,
+		StainlessRuntime:        claude.StainlessRuntime,
+		StainlessRuntimeVersion: claude.StainlessRuntimeVersion,
 	}
 }
 

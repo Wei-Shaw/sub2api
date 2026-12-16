@@ -1,0 +1,151 @@
+{
+  "client": "claude-code",
+  "client_version_string": "2.1.346",
+  "captured": "2026-12-13",
+  "source": "requests_1p_live_tools.jsonl#21 (WSL, OAuth 1P, main request, gzip)",
+  "method": "POST",
+  "path": "/v1/messages",
+  "query": {
+    "beta": "true"
+  },
+  "request_version": "HTTP/1.1",
+  "header_lines": [
+    [
+      "Accept",
+      "application/json"
+    ],
+    [
+      "Authorization",
+      "Bearer <redacted>"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "User-Agent",
+      "claude-cli/2.1.346 (external, cli)"
+    ],
+    [
+      "X-Claude-Code-Session-Id",
+      "b2e1fddb-dfed-4b9b-8d52-21ba199eaeb0"
+    ],
+    [
+      "X-Stainless-Arch",
+      "x64"
+    ],
+    [
+      "X-Stainless-Lang",
+      "js"
+    ],
+    [
+      "X-Stainless-OS",
+      "Linux"
+    ],
+    [
+      "X-Stainless-Package-Version",
+      "0.128.0"
+    ],
+    [
+      "X-Stainless-Retry-Count",
+      "0"
+    ],
+    [
+      "X-Stainless-Runtime",
+      "node"
+    ],
+    [
+      "X-Stainless-Runtime-Version",
+      "v26.12.1"
+    ],
+    [
+      "X-Stainless-Timeout",
+      "600"
+    ],
+    [
+      "anthropic-beta",
+      "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07"
+    ],
+    [
+      "anthropic-dangerous-direct-browser-access",
+      "true"
+    ],
+    [
+      "anthropic-version",
+      "2023-06-01"
+    ],
+    [
+      "x-app",
+      "cli"
+    ],
+    [
+      "x-claude-1p-request-class",
+      "main"
+    ],
+    [
+      "x-claude-code-prompt-id",
+      "0dd82d1c-16a3-48f7-bc07-f1c3534179c3"
+    ],
+    [
+      "x-claude-code-request-class",
+      "main"
+    ],
+    [
+      "x-claude-code-sandy-plover",
+      "[]"
+    ],
+    [
+      "x-client-request-id",
+      "3a9c9203-6b35-4d06-9b11-59404d9fc239"
+    ],
+    [
+      "Content-Encoding",
+      "gzip"
+    ],
+    [
+      "Connection",
+      "keep-alive"
+    ],
+    [
+      "Host",
+      "api.anthropic.com"
+    ],
+    [
+      "Accept-Encoding",
+      "gzip, deflate, br, zstd"
+    ],
+    [
+      "Content-Length",
+      "39656"
+    ]
+  ],
+  "headers": {
+    "Accept": "application/json",
+    "Authorization": "Bearer <redacted>",
+    "Content-Type": "application/json",
+    "User-Agent": "claude-cli/2.1.346 (external, cli)",
+    "X-Claude-Code-Session-Id": "b2e1fddb-dfed-4b9b-8d52-21ba199eaeb0",
+    "X-Stainless-Arch": "x64",
+    "X-Stainless-Lang": "js",
+    "X-Stainless-OS": "Linux",
+    "X-Stainless-Package-Version": "0.128.0",
+    "X-Stainless-Retry-Count": "0",
+    "X-Stainless-Runtime": "node",
+    "X-Stainless-Runtime-Version": "v26.12.1",
+    "X-Stainless-Timeout": "600",
+    "anthropic-beta": "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07",
+    "anthropic-dangerous-direct-browser-access": "true",
+    "anthropic-version": "2023-06-01",
+    "x-app": "cli",
+    "x-claude-1p-request-class": "main",
+    "x-claude-code-prompt-id": "0dd82d1c-16a3-48f7-bc07-f1c3534179c3",
+    "x-claude-code-request-class": "main",
+    "x-claude-code-sandy-plover": "[]",
+    "x-client-request-id": "3a9c9203-6b35-4d06-9b11-59404d9fc239",
+    "Content-Encoding": "gzip",
+    "Connection": "keep-alive",
+    "Host": "api.anthropic.com",
+    "Accept-Encoding": "gzip, deflate, br, zstd",
+    "Content-Length": "39656"
+  }
+}

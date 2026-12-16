@@ -1479,7 +1479,7 @@ func buildUpstreamTransportWithTLSFingerprint(settings poolSettings, proxyURL *u
 		// 直连：使用 TLSFingerprintDialer
 		slog.Debug("tls_fingerprint_transport_direct")
 		dialer := tlsfingerprint.NewDialer(profile, nil)
-		transport.DialTLSContext = dialer.DialTLSContext
+		transport.DialTLSContext = wrapClaudeAlignedDialTLSIfMatch(profile, dialer.DialTLSContext)
 	} else {
 		scheme := strings.ToLower(proxyURL.Scheme)
 		switch scheme {
@@ -1487,7 +1487,7 @@ func buildUpstreamTransportWithTLSFingerprint(settings poolSettings, proxyURL *u
 			// SOCKS5 代理：使用 SOCKS5ProxyDialer
 			slog.Debug("tls_fingerprint_transport_socks5", "proxy", proxyURL.Host)
 			socks5Dialer := tlsfingerprint.NewSOCKS5ProxyDialer(profile, proxyURL)
-			transport.DialTLSContext = socks5Dialer.DialTLSContext
+			transport.DialTLSContext = wrapClaudeAlignedDialTLSIfMatch(profile, socks5Dialer.DialTLSContext)
 		case "https":
 			// The fingerprint dialer emits a plaintext CONNECT preface and cannot
 			// establish TLS to an HTTPS proxy. Keep proxy routing via net/http.
@@ -1496,7 +1496,7 @@ func buildUpstreamTransportWithTLSFingerprint(settings poolSettings, proxyURL *u
 			// HTTP/HTTPS 代理：使用 HTTPProxyDialer（CONNECT 隧道）
 			slog.Debug("tls_fingerprint_transport_http_connect", "proxy", proxyURL.Host)
 			httpDialer := tlsfingerprint.NewHTTPProxyDialer(profile, proxyURL)
-			transport.DialTLSContext = httpDialer.DialTLSContext
+			transport.DialTLSContext = wrapClaudeAlignedDialTLSIfMatch(profile, httpDialer.DialTLSContext)
 		default:
 			// 未知代理类型，回退到普通代理配置（无 TLS 指纹）
 			slog.Debug("tls_fingerprint_transport_unknown_scheme_fallback", "scheme", scheme)
@@ -1507,6 +1507,15 @@ func buildUpstreamTransportWithTLSFingerprint(settings poolSettings, proxyURL *u
 	}
 
 	return transport, nil
+}
+
+// wrapClaudeAlignedDialTLSIfMatch 在 profile 命中 Claude Code 对齐画像时，
+// 给 DialTLSContext 套上官方头序重写器（直连与 socks5/http CONNECT 分支一致）。
+func wrapClaudeAlignedDialTLSIfMatch(profile *tlsfingerprint.Profile, dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	if profile == nil || !tlsfingerprint.IsClaudeAlignedProfileName(profile.Name) {
+		return dial
+	}
+	return wrapClaudeAlignedDialTLS(dial)
 }
 
 // trackedBody 带跟踪功能的响应体包装器
