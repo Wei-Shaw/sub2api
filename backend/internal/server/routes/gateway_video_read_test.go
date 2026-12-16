@@ -1,0 +1,1112 @@
+package routes
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+const routeVideoFrameBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+func routeTestMP4Bytes() []byte {
+	box := func(typ string, parts ...[]byte) []byte {
+		joined := bytes.Join(parts, nil)
+		out := make([]byte, 8, 8+len(joined))
+		out = append(out, joined...)
+		binary.BigEndian.PutUint32(out[:4], uint32(len(out)))
+		copy(out[4:8], typ)
+		return out
+	}
+	ftyp := box("ftyp", []byte("isom\x00\x00\x02\x00isommp42"))
+	hdlr := box("hdlr", make([]byte, 8), []byte("vide"), make([]byte, 13))
+	moov := box("moov", box("trak", box("mdia", hdlr)))
+	mdat := box("mdat", bytes.Repeat([]byte{0x7E}, 256))
+	return bytes.Join([][]byte{ftyp, moov, mdat}, nil)
+}
+
+type videoRouteAPIKeyRepo struct {
+	service.APIKeyRepository
+	mu   sync.Mutex
+	keys map[string]*service.APIKey
+}
+
+func (r *videoRouteAPIKeyRepo) GetByKeyForAuth(_ context.Context, key string) (*service.APIKey, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item, ok := r.keys[key]
+	if !ok || item == nil {
+		return nil, service.ErrAPIKeyNotFound
+	}
+	clone := *item
+	if item.User != nil {
+		userCopy := *item.User
+		clone.User = &userCopy
+	}
+	if item.Group != nil {
+		groupCopy := *item.Group
+		clone.Group = &groupCopy
+	}
+	return &clone, nil
+}
+
+func (r *videoRouteAPIKeyRepo) UpdateLastUsed(context.Context, int64, time.Time) error {
+	return nil
+}
+
+func (r *videoRouteAPIKeyRepo) setBalance(key string, balance float64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if item, ok := r.keys[key]; ok && item != nil && item.User != nil {
+		item.User.Balance = balance
+	}
+}
+
+type videoRouteGroupRepo struct {
+	service.GroupRepository
+	groups map[int64]*service.Group
+}
+
+func (r *videoRouteGroupRepo) GetByID(_ context.Context, id int64) (*service.Group, error) {
+	if g, ok := r.groups[id]; ok {
+		return g, nil
+	}
+	return nil, service.ErrGroupNotFound
+}
+
+func (r *videoRouteGroupRepo) GetByIDLite(ctx context.Context, id int64) (*service.Group, error) {
+	return r.GetByID(ctx, id)
+}
+
+type videoRouteRateRepo struct {
+	service.UserGroupRateRepository
+}
+
+func (r *videoRouteRateRepo) GetByUserAndGroup(context.Context, int64, int64) (*float64, error) {
+	return nil, nil
+}
+
+func (r *videoRouteRateRepo) GetRPMOverrideByUserAndGroup(context.Context, int64, int64) (*int, error) {
+	return nil, nil
+}
+
+type videoRouteAccountRepo struct {
+	service.AccountRepository
+	mu       sync.Mutex
+	accounts []service.Account
+}
+
+func (r *videoRouteAccountRepo) cloneAccounts(in []service.Account) []service.Account {
+	out := make([]service.Account, 0, len(in))
+	for _, acc := range in {
+		cp := acc
+		if acc.Credentials != nil {
+			creds := make(map[string]any, len(acc.Credentials))
+			for k, v := range acc.Credentials {
+				creds[k] = v
+			}
+			cp.Credentials = creds
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func (r *videoRouteAccountRepo) schedulable() []service.Account {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []service.Account
+	for _, acc := range r.accounts {
+		if acc.IsSchedulable() {
+			out = append(out, acc)
+		}
+	}
+	return out
+}
+
+func (r *videoRouteAccountRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, acc := range r.accounts {
+		if acc.ID == id {
+			cp := acc
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *videoRouteAccountRepo) GetByIDs(_ context.Context, ids []int64) ([]*service.Account, error) {
+	out := make([]*service.Account, 0, len(ids))
+	for _, id := range ids {
+		if acc, _ := r.GetByID(context.Background(), id); acc != nil {
+			out = append(out, acc)
+		}
+	}
+	return out, nil
+}
+
+func (r *videoRouteAccountRepo) ListSchedulable(context.Context) ([]service.Account, error) {
+	return r.cloneAccounts(r.schedulable()), nil
+}
+
+func (r *videoRouteAccountRepo) ListSchedulableByGroupID(_ context.Context, groupID int64) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.schedulable() {
+		for _, gid := range acc.GroupIDs {
+			if gid == groupID {
+				out = append(out, acc)
+				break
+			}
+		}
+	}
+	return r.cloneAccounts(out), nil
+}
+
+func (r *videoRouteAccountRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.schedulable() {
+		if acc.Platform == platform {
+			out = append(out, acc)
+		}
+	}
+	return r.cloneAccounts(out), nil
+}
+
+func (r *videoRouteAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, groupID int64, platform string) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.schedulable() {
+		if acc.Platform != platform {
+			continue
+		}
+		for _, gid := range acc.GroupIDs {
+			if gid == groupID {
+				out = append(out, acc)
+				break
+			}
+		}
+	}
+	return r.cloneAccounts(out), nil
+}
+
+func (r *videoRouteAccountRepo) ListSchedulableUngroupedByPlatform(ctx context.Context, platform string) ([]service.Account, error) {
+	return r.ListSchedulableByPlatform(ctx, platform)
+}
+
+func (r *videoRouteAccountRepo) ListSchedulableByPlatforms(_ context.Context, platforms []string) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.schedulable() {
+		for _, p := range platforms {
+			if acc.Platform == p {
+				out = append(out, acc)
+				break
+			}
+		}
+	}
+	return r.cloneAccounts(out), nil
+}
+
+func (r *videoRouteAccountRepo) ListSchedulableByGroupIDAndPlatforms(_ context.Context, groupID int64, platforms []string) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.schedulable() {
+		matched := false
+		for _, p := range platforms {
+			if acc.Platform == p {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		for _, gid := range acc.GroupIDs {
+			if gid == groupID {
+				out = append(out, acc)
+				break
+			}
+		}
+	}
+	return r.cloneAccounts(out), nil
+}
+
+func (r *videoRouteAccountRepo) ListSchedulableUngroupedByPlatforms(ctx context.Context, platforms []string) ([]service.Account, error) {
+	return r.ListSchedulableByPlatforms(ctx, platforms)
+}
+
+func (r *videoRouteAccountRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.schedulable() {
+		if len(platforms) > 0 {
+			matched := false
+			for _, p := range platforms {
+				if acc.Platform == p {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if groupID == nil && !includeGrouped && len(acc.GroupIDs) > 0 {
+			continue
+		}
+		if groupID != nil {
+			inGroup := false
+			for _, gid := range acc.GroupIDs {
+				if gid == *groupID {
+					inGroup = true
+					break
+				}
+			}
+			if !inGroup {
+				continue
+			}
+		}
+		out = append(out, acc)
+	}
+	return r.cloneAccounts(out), nil
+}
+
+func (r *videoRouteAccountRepo) SetError(context.Context, int64, string) error { return nil }
+func (r *videoRouteAccountRepo) SetRateLimited(context.Context, int64, time.Time) error {
+	return nil
+}
+func (r *videoRouteAccountRepo) SetOverloaded(context.Context, int64, time.Time) error {
+	return nil
+}
+func (r *videoRouteAccountRepo) SetTempUnschedulable(context.Context, int64, time.Time, string) error {
+	return nil
+}
+
+type videoRouteConcurrencyCache struct {
+	service.ConcurrencyCache
+}
+
+func (c *videoRouteConcurrencyCache) AcquireUserSlot(context.Context, int64, int, string) (bool, error) {
+	return true, nil
+}
+func (c *videoRouteConcurrencyCache) ReleaseUserSlot(context.Context, int64, string) error {
+	return nil
+}
+func (c *videoRouteConcurrencyCache) AcquireAccountSlot(context.Context, int64, int, string) (bool, error) {
+	return true, nil
+}
+func (c *videoRouteConcurrencyCache) ReleaseAccountSlot(context.Context, int64, string) error {
+	return nil
+}
+func (c *videoRouteConcurrencyCache) GetAccountConcurrency(context.Context, int64) (int, error) {
+	return 0, nil
+}
+func (c *videoRouteConcurrencyCache) GetAccountConcurrencyBatch(_ context.Context, ids []int64) (map[int64]int, error) {
+	out := make(map[int64]int, len(ids))
+	for _, id := range ids {
+		out[id] = 0
+	}
+	return out, nil
+}
+func (c *videoRouteConcurrencyCache) IncrementAccountWaitCount(context.Context, int64, int) (bool, error) {
+	return true, nil
+}
+func (c *videoRouteConcurrencyCache) DecrementAccountWaitCount(context.Context, int64) error {
+	return nil
+}
+func (c *videoRouteConcurrencyCache) GetAccountWaitingCount(context.Context, int64) (int, error) {
+	return 0, nil
+}
+
+type videoRouteBillingCache struct {
+	service.BillingCache
+}
+
+func (c *videoRouteBillingCache) GetUserBalance(context.Context, int64) (float64, error) {
+	return 50.0, nil
+}
+func (c *videoRouteBillingCache) InvalidateUserBalance(context.Context, int64) error {
+	return nil
+}
+func (c *videoRouteBillingCache) GetUserPlatformQuotaCache(context.Context, int64, string) (*service.UserPlatformQuotaCacheEntry, bool, error) {
+	return nil, false, nil
+}
+func (c *videoRouteBillingCache) SetUserPlatformQuotaCache(context.Context, int64, string, *service.UserPlatformQuotaCacheEntry, time.Duration) error {
+	return nil
+}
+func (c *videoRouteBillingCache) IncrUserPlatformQuotaUsageCache(context.Context, int64, string, float64, time.Duration, bool) error {
+	return nil
+}
+
+type videoRouteQuotaRepo struct {
+	service.UserPlatformQuotaRepository
+}
+
+func (r *videoRouteQuotaRepo) GetByUserPlatform(context.Context, int64, string) (*service.UserPlatformQuotaRecord, error) {
+	return nil, nil
+}
+
+type videoRouteUserRepo struct {
+	service.UserRepository
+}
+
+func (r *videoRouteUserRepo) DeductBalance(context.Context, int64, float64) error { return nil }
+
+type videoRouteStickyCache struct {
+	service.GatewayCache
+}
+
+func (c *videoRouteStickyCache) GetSessionAccountID(context.Context, int64, string) (int64, error) {
+	return 0, service.ErrStickySessionNotFound
+}
+func (c *videoRouteStickyCache) SetSessionAccountID(context.Context, int64, string, int64, time.Duration) error {
+	return nil
+}
+func (c *videoRouteStickyCache) RefreshSessionTTL(context.Context, int64, string, time.Duration) error {
+	return nil
+}
+func (c *videoRouteStickyCache) DeleteSessionAccountID(context.Context, int64, string) error {
+	return nil
+}
+func (c *videoRouteStickyCache) SetGrokVideoPendingBilling(context.Context, string, []byte, time.Duration) error {
+	return nil
+}
+func (c *videoRouteStickyCache) GetGrokVideoPendingBilling(context.Context, string) ([]byte, error) {
+	return nil, nil
+}
+func (c *videoRouteStickyCache) ClaimGrokVideoBilled(context.Context, string, time.Duration) (bool, error) {
+	return true, nil
+}
+func (c *videoRouteStickyCache) ReleaseGrokVideoBilled(context.Context, string) error {
+	return nil
+}
+func (c *videoRouteStickyCache) SetReasoningContent(context.Context, string, string, time.Duration) error {
+	return nil
+}
+func (c *videoRouteStickyCache) GetReasoningContent(context.Context, string) (string, error) {
+	return "", nil
+}
+
+type videoRouteCapturedCall struct {
+	accountID int64
+	method    string
+	url       string
+	body      []byte
+}
+
+type videoRouteUpstream struct {
+	mu          sync.Mutex
+	calls       []videoRouteCapturedCall
+	codexTurns  map[int64]int
+	customReply func(accountID int64, req *http.Request, body []byte) *http.Response
+}
+
+func (u *videoRouteUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+	}
+	u.mu.Lock()
+	if u.codexTurns == nil {
+		u.codexTurns = make(map[int64]int)
+	}
+	u.calls = append(u.calls, videoRouteCapturedCall{
+		accountID: accountID,
+		method:    req.Method,
+		url:       req.URL.String(),
+		body:      body,
+	})
+	custom := u.customReply
+	u.mu.Unlock()
+
+	if custom != nil {
+		if resp := custom(accountID, req, body); resp != nil {
+			return resp, nil
+		}
+	}
+	return u.defaultVideoOrResponsesReply(accountID, req, body), nil
+}
+
+func (u *videoRouteUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func (u *videoRouteUpstream) snapshot() []videoRouteCapturedCall {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	out := make([]videoRouteCapturedCall, len(u.calls))
+	copy(out, u.calls)
+	return out
+}
+
+func (u *videoRouteUpstream) defaultVideoOrResponsesReply(accountID int64, req *http.Request, body []byte) *http.Response {
+	remoteFileID := fmt.Sprintf("file_remote_%d", accountID)
+	switch {
+	case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files":
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"status":"success","file_id":"` + remoteFileID + `","upload_url":"https://upload.blob.core.windows.net/videos/clip.mp4?sig=ok"}`,
+			)),
+		}
+	case req.Method == http.MethodPut && req.URL.Host == "upload.blob.core.windows.net":
+		return &http.Response{
+			StatusCode: http.StatusCreated,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}
+	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/uploaded"):
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"status":"success","download_url":"https://files.oaiusercontent.com/clip.mp4"}`)),
+		}
+	case req.URL.String() == "https://chatgpt.com/backend-api/ps/mcp":
+		if req.Method == http.MethodDelete {
+			return &http.Response{
+				StatusCode: http.StatusNoContent,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}
+		}
+		switch gjson.GetBytes(body, "method").String() {
+		case "initialize":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header: http.Header{
+					"Content-Type":   []string{"application/json"},
+					"Mcp-Session-Id": []string{"sess-route"},
+				},
+				Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}`)),
+			}
+		case "notifications/initialized":
+			return &http.Response{
+				StatusCode: http.StatusAccepted,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}
+		default:
+			raw, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"result": map[string]any{
+					"isError": false,
+					"content": []map[string]any{
+						{"type": "text", "text": "Frame at 0.00s:"},
+						{"type": "image", "mimeType": "image/png", "data": routeVideoFrameBase64},
+					},
+				},
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(raw)),
+			}
+		}
+	case req.Method == http.MethodPost && strings.Contains(req.URL.Path, "/codex/responses"):
+		// Check whether this is a video_read turn (contains function tool named video_read and input_file or function_call_output).
+		hasVideoTool := false
+		for _, tool := range gjson.GetBytes(body, "tools").Array() {
+			if tool.Get("name").String() == "video_read" {
+				hasVideoTool = true
+				break
+			}
+		}
+		isHostedVideo := hasVideoTool && strings.Contains(string(body), "Verify frames.")
+		if isHostedVideo {
+			u.mu.Lock()
+			u.codexTurns[accountID]++
+			turnNum := u.codexTurns[accountID]
+			u.mu.Unlock()
+			if turnNum == 1 {
+				sse := "event: response.completed\n" +
+					`data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}` + "\n\n"
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sse)),
+				}
+			}
+			sse := "event: response.completed\n" +
+				`data: {"type":"response.completed","response":{"id":"resp_2","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Video verified on account ` + fmt.Sprintf("%d", accountID) + `"}]}],"usage":{"input_tokens":80,"output_tokens":15,"total_tokens":95}}}` + "\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}
+		}
+		// Ordinary non-video Codex Responses call.
+		sse := "event: response.completed\n" +
+			`data: {"type":"response.completed","response":{"id":"resp_plain","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_plain","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"plain response"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}` + "\n\n"
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+	default:
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_api","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_api","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"apikey response"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`)),
+		}
+	}
+}
+
+type videoRouteHarness struct {
+	router     *gin.Engine
+	upstream   *videoRouteUpstream
+	apiKeyRepo *videoRouteAPIKeyRepo
+	cfg        *config.Config
+}
+
+func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string, accounts []service.Account) *videoRouteHarness {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	const groupID = int64(7100)
+	group := &service.Group{
+		ID:               groupID,
+		Name:             "video-test-group",
+		Platform:         groupPlatform,
+		Status:           service.StatusActive,
+		Hydrated:         true,
+		SubscriptionType: service.SubscriptionTypeStandard,
+		RateMultiplier:   1,
+	}
+
+	gid := group.ID
+	aliceKey := &service.APIKey{
+		ID:      801,
+		UserID:  901,
+		Key:     "sk-video-alice",
+		Status:  service.StatusActive,
+		GroupID: &gid,
+		Group:   group,
+		User:    &service.User{ID: 901, Role: service.RoleUser, Status: service.StatusActive, Balance: 50, Concurrency: 4},
+	}
+	bobKey := &service.APIKey{
+		ID:      802,
+		UserID:  902,
+		Key:     "sk-video-bob",
+		Status:  service.StatusActive,
+		GroupID: &gid,
+		Group:   group,
+		User:    &service.User{ID: 902, Role: service.RoleUser, Status: service.StatusActive, Balance: 50, Concurrency: 4},
+	}
+
+	apiKeyRepo := &videoRouteAPIKeyRepo{
+		keys: map[string]*service.APIKey{
+			aliceKey.Key: aliceKey,
+			bobKey.Key:   bobKey,
+		},
+	}
+	groupRepo := &videoRouteGroupRepo{
+		groups: map[int64]*service.Group{groupID: group},
+	}
+	rateRepo := &videoRouteRateRepo{}
+	accountRepo := &videoRouteAccountRepo{accounts: accounts}
+	upstream := &videoRouteUpstream{}
+
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Default.RateMultiplier = 1
+	cfg.Gateway.MaxBodySize = 40 * 1024 * 1024
+	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
+	cfg.Gateway.MaxAccountSwitches = 3
+	cfg.Gateway.CodexVideoReadBridgeEnabled = bridgeEnabled
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+
+	apiKeyService := service.NewAPIKeyService(apiKeyRepo, nil, groupRepo, nil, rateRepo, nil, cfg)
+	billingService := service.NewBillingService(cfg, nil)
+	pricingResolver := service.NewModelPricingResolver(nil, billingService)
+	billingCache := service.NewBillingCacheService(&videoRouteBillingCache{}, nil, nil, nil, nil, nil, cfg, &videoRouteQuotaRepo{})
+	concurrencyService := service.NewConcurrencyService(&videoRouteConcurrencyCache{})
+	deferred := &service.DeferredService{}
+	compositeResolver := service.NewCompositeRouteResolver(nil)
+
+	genericGateway := service.NewGatewayService(
+		accountRepo, groupRepo, nil, nil, nil, nil, rateRepo, nil, cfg, nil,
+		concurrencyService, billingService, nil, billingCache, nil,
+		upstream, deferred, nil, nil, nil, nil, nil, nil, nil, nil,
+		compositeResolver, nil, nil,
+	)
+	openAIGateway := service.NewOpenAIGatewayService(
+		accountRepo, nil, nil, &videoRouteUserRepo{}, nil, rateRepo, &videoRouteStickyCache{},
+		cfg, nil, concurrencyService, billingService, nil, billingCache, upstream, deferred,
+		nil, nil, pricingResolver, nil, nil, nil, &videoRouteQuotaRepo{},
+	)
+
+	handlers := &handler.Handlers{
+		Gateway: handler.NewGatewayHandler(
+			genericGateway, openAIGateway, nil, nil, nil,
+			concurrencyService, billingCache, nil, apiKeyService, nil, nil, nil, nil,
+			cfg, nil,
+		),
+		OpenAIGateway: handler.NewOpenAIGatewayHandler(
+			openAIGateway, concurrencyService, billingCache, apiKeyService,
+			nil, nil, nil, nil, cfg,
+		),
+		AsyncImage: handler.NewAsyncImageHandler(nil, nil),
+	}
+
+	router := gin.New()
+	RegisterGatewayRoutes(
+		router,
+		handlers,
+		servermiddleware.NewAPIKeyAuthMiddleware(apiKeyService, nil, cfg),
+		apiKeyService,
+		nil,
+		nil,
+		nil,
+		compositeResolver,
+		cfg,
+	)
+
+	return &videoRouteHarness{
+		router:     router,
+		upstream:   upstream,
+		apiKeyRepo: apiKeyRepo,
+		cfg:        cfg,
+	}
+}
+
+func newOAuthVideoTestAccount(id int64, priority int, modelMapping map[string]any) service.Account {
+	creds := map[string]any{
+		"access_token":       fmt.Sprintf("oauth-tok-%d", id),
+		"chatgpt_account_id": fmt.Sprintf("acct_%d", id),
+	}
+	if modelMapping != nil {
+		creds["model_mapping"] = modelMapping
+	}
+	return service.Account{
+		ID:          id,
+		Name:        fmt.Sprintf("oauth-%d", id),
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeOAuth,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 4,
+		Priority:    priority,
+		Credentials: creds,
+		GroupIDs:    []int64{7100},
+		AccountGroups: []service.AccountGroup{
+			{AccountID: id, GroupID: 7100, Priority: priority},
+		},
+	}
+}
+
+func buildMultipartMP4Request(t *testing.T, path, bearerKey string, data []byte) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	require.NoError(t, writer.WriteField("purpose", "user_data"))
+	part, err := writer.CreateFormFile("file", "demo.mp4")
+	require.NoError(t, err)
+	_, err = part.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	req := httptest.NewRequest(http.MethodPost, path, &buf)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if bearerKey != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerKey)
+	}
+	return req
+}
+
+func TestGatewayVideoReadDisabledByDefaultAndNoRegression(t *testing.T) {
+	accounts := []service.Account{newOAuthVideoTestAccount(101, 1, nil)}
+	h := newVideoRouteHarness(t, false, service.PlatformOpenAI, accounts)
+
+	// Unauthenticated POST /v1/files returns 401.
+	wUnauth := httptest.NewRecorder()
+	h.router.ServeHTTP(wUnauth, buildMultipartMP4Request(t, "/v1/files", "", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusUnauthorized, wUnauth.Code)
+	require.Equal(t, "API_KEY_REQUIRED", gjson.GetBytes(wUnauth.Body.Bytes(), "code").String())
+
+	// Authenticated POST /v1/files returns 404 when disabled.
+	wUpload := httptest.NewRecorder()
+	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusNotFound, wUpload.Code)
+
+	// Authenticated DELETE /v1/files/:file_id returns 404 when disabled.
+	wDel := httptest.NewRecorder()
+	delReq := httptest.NewRequest(http.MethodDelete, "/v1/files/file-00112233445566778899aabb", nil)
+	delReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wDel, delReq)
+	require.Equal(t, http.StatusNotFound, wDel.Code)
+
+	// Ordinary non-video /v1/responses traffic (even mentioning video_read in text) continues to work unaffected.
+	wResp := httptest.NewRecorder()
+	respReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "gpt-5.4",
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello video_read and input_video_reference in plain text"}]}]
+	}`))
+	respReq.Header.Set("Content-Type", "application/json")
+	respReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wResp, respReq)
+	require.Equal(t, http.StatusOK, wResp.Code, "%s", wResp.Body.String())
+	require.Equal(t, "plain response", gjson.GetBytes(wResp.Body.Bytes(), "output.0.content.0.text").String())
+}
+
+func TestGatewayVideoReadEndToEndLifecycleOwnershipAndMixedPool(t *testing.T) {
+	// Account 100 has higher priority (1) than OAuth account 101 (priority 2),
+	// verifying that video_read skips AccountTypeAPIKey and selects OAuth.
+	apiKeyAccount := service.Account{
+		ID:          100,
+		Name:        "apikey-primary",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 4,
+		Priority:    1,
+		Credentials: map[string]any{"api_key": "sk-upstream"},
+		GroupIDs:    []int64{7100},
+		AccountGroups: []service.AccountGroup{
+			{AccountID: 100, GroupID: 7100, Priority: 1},
+		},
+	}
+	oauthAccount := newOAuthVideoTestAccount(101, 2, nil)
+	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{apiKeyAccount, oauthAccount})
+
+	// 1. Alice uploads an MP4 via POST /v1/files.
+	wUpload := httptest.NewRecorder()
+	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusOK, wUpload.Code)
+	fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
+	require.True(t, strings.HasPrefix(fileID, "file-"))
+	require.Equal(t, "user_data", gjson.GetBytes(wUpload.Body.Bytes(), "purpose").String())
+
+	videoReqPayload := `{
+		"model": "gpt-5.4",
+		"instructions": "Inspect the uploaded video.",
+		"tools": [{"type": "video_read", "execution": "server"}],
+		"input": [{
+			"type": "message",
+			"role": "user",
+			"content": [
+				{"type": "input_text", "text": "Verify frames."},
+				{"type": "input_video_reference", "execution": "server", "file_id": "` + fileID + `"}
+			]
+		}]
+	}`
+
+	// 2. Bob cannot reference Alice's staged file on /v1/responses or DELETE it.
+	wBobResp := httptest.NewRecorder()
+	bobRespReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(videoReqPayload))
+	bobRespReq.Header.Set("Content-Type", "application/json")
+	bobRespReq.Header.Set("Authorization", "Bearer sk-video-bob")
+	h.router.ServeHTTP(wBobResp, bobRespReq)
+	require.Equal(t, http.StatusNotFound, wBobResp.Code)
+	require.Empty(t, h.upstream.snapshot())
+
+	wBobDel := httptest.NewRecorder()
+	bobDelReq := httptest.NewRequest(http.MethodDelete, "/v1/files/"+fileID, nil)
+	bobDelReq.Header.Set("Authorization", "Bearer sk-video-bob")
+	h.router.ServeHTTP(wBobDel, bobDelReq)
+	require.Equal(t, http.StatusNotFound, wBobDel.Code)
+
+	// 3. Client-defined function tool named video_read is NOT hijacked by the hosted bridge.
+	wClientFn := httptest.NewRecorder()
+	clientFnReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "gpt-5.4",
+		"tools": [{"type": "function", "name": "video_read", "parameters": {"type": "object"}}],
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}]
+	}`))
+	clientFnReq.Header.Set("Content-Type", "application/json")
+	clientFnReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wClientFn, clientFnReq)
+	require.Equal(t, http.StatusOK, wClientFn.Code)
+	// Selected higher-priority APIKey account 100 for ordinary request.
+	require.Equal(t, int64(100), h.upstream.snapshot()[0].accountID)
+
+	// 3b. Compaction subpath /v1/responses/compact rejects hosted video_read with 400 before touching upstream.
+	callsBeforeCompact := len(h.upstream.snapshot())
+	wCompact := httptest.NewRecorder()
+	compactReq := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(videoReqPayload))
+	compactReq.Header.Set("Content-Type", "application/json")
+	compactReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wCompact, compactReq)
+	require.Equal(t, http.StatusBadRequest, wCompact.Code)
+	require.Len(t, h.upstream.snapshot(), callsBeforeCompact)
+
+	// 4. Alice runs hosted video_read: APIKey account 100 is skipped and OAuth account 101 executes all steps.
+	wAliceResp := httptest.NewRecorder()
+	aliceRespReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(videoReqPayload))
+	aliceRespReq.Header.Set("Content-Type", "application/json")
+	aliceRespReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wAliceResp, aliceRespReq)
+	require.Equal(t, http.StatusOK, wAliceResp.Code)
+	require.Equal(t, "application/json", wAliceResp.Header().Get("Content-Type"))
+	require.Equal(t, "video_read_call", gjson.GetBytes(wAliceResp.Body.Bytes(), "output.0.type").String())
+	require.Equal(t, "Video verified on account 101", gjson.GetBytes(wAliceResp.Body.Bytes(), "output.1.content.0.text").String())
+
+	for _, call := range h.upstream.snapshot()[1:] {
+		require.Equal(t, int64(101), call.accountID)
+	}
+
+	// 5. Even if Alice's balance drops to 0, DELETE /v1/files/:file_id succeeds so cleanup never strands quota.
+	h.apiKeyRepo.setBalance("sk-video-alice", 0)
+	wNoBalResp := httptest.NewRecorder()
+	noBalReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(videoReqPayload))
+	noBalReq.Header.Set("Content-Type", "application/json")
+	noBalReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wNoBalResp, noBalReq)
+	require.Equal(t, http.StatusForbidden, wNoBalResp.Code)
+
+	wAliceDel := httptest.NewRecorder()
+	aliceDelReq := httptest.NewRequest(http.MethodDelete, "/v1/files/"+fileID, nil)
+	aliceDelReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wAliceDel, aliceDelReq)
+	require.Equal(t, http.StatusOK, wAliceDel.Code)
+	require.True(t, gjson.GetBytes(wAliceDel.Body.Bytes(), "deleted").Bool())
+
+	// Restore balance and confirm deleted file now returns 404.
+	h.apiKeyRepo.setBalance("sk-video-alice", 50)
+	wAfterDel := httptest.NewRecorder()
+	afterDelReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(videoReqPayload))
+	afterDelReq.Header.Set("Content-Type", "application/json")
+	afterDelReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wAfterDel, afterDelReq)
+	require.Equal(t, http.StatusNotFound, wAfterDel.Code)
+}
+
+func TestGatewayVideoReadCompositePoolNarrowsToOpenAIOAuth(t *testing.T) {
+	anthropicAccount := service.Account{
+		ID:          201,
+		Name:        "claude-member",
+		Platform:    service.PlatformAnthropic,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 4,
+		Priority:    1,
+		Credentials: map[string]any{
+			"api_key":  "sk-ant",
+			"base_url": "https://anthropic-fake.test",
+			"model_mapping": map[string]any{
+				"shared-multimodal": "claude-sonnet-4-5",
+			},
+		},
+		GroupIDs: []int64{7100},
+		AccountGroups: []service.AccountGroup{
+			{AccountID: 201, GroupID: 7100, Priority: 1},
+		},
+	}
+	openAIOAuthAccount := newOAuthVideoTestAccount(202, 2, map[string]any{
+		"shared-multimodal": "gpt-5.4",
+	})
+
+	h := newVideoRouteHarness(t, true, service.PlatformComposite, []service.Account{anthropicAccount, openAIOAuthAccount})
+
+	wUpload := httptest.NewRecorder()
+	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/files", "sk-video-alice", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusOK, wUpload.Code)
+	fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
+
+	wResp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "shared-multimodal",
+		"instructions": "Inspect the uploaded video.",
+		"tools": [{"type": "video_read", "execution": "server"}],
+		"input": [{
+			"type": "message",
+			"role": "user",
+			"content": [
+				{"type": "input_text", "text": "Verify frames."},
+				{"type": "input_video_reference", "execution": "server", "file_id": "`+fileID+`"}
+			]
+		}]
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wResp, req)
+
+	require.Equal(t, http.StatusOK, wResp.Code, "%s", wResp.Body.String())
+	require.Equal(t, "shared-multimodal", gjson.GetBytes(wResp.Body.Bytes(), "model").String())
+	require.Equal(t, "Video verified on account 202", gjson.GetBytes(wResp.Body.Bytes(), "output.1.content.0.text").String())
+	for _, call := range h.upstream.snapshot() {
+		require.Equal(t, int64(202), call.accountID)
+	}
+
+	// When the video_read bridge is disabled, composite pool routing does NOT
+	// reject a non-OpenAI pool at composite admission for video_read narrowing.
+	deepseekAccount := service.Account{
+		ID:          211,
+		Name:        "deepseek-member",
+		Platform:    service.PlatformDeepseek,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 4,
+		Priority:    1,
+		Credentials: map[string]any{
+			"api_key":  "sk-ds",
+			"base_url": "https://deepseek-fake.test/v1",
+			"model_mapping": map[string]any{
+				"shared-non-openai": "deepseek-chat",
+			},
+		},
+		GroupIDs: []int64{7100},
+		AccountGroups: []service.AccountGroup{
+			{AccountID: 211, GroupID: 7100, Priority: 1},
+		},
+	}
+	openCodeAccount := service.Account{
+		ID:          212,
+		Name:        "opencode-member",
+		Platform:    service.PlatformOpenCodeGo,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 4,
+		Priority:    2,
+		Credentials: map[string]any{
+			"api_key":  "sk-oc",
+			"base_url": "https://opencode-fake.test/v1",
+			"model_mapping": map[string]any{
+				"shared-non-openai": "glm-5",
+			},
+		},
+		GroupIDs: []int64{7100},
+		AccountGroups: []service.AccountGroup{
+			{AccountID: 212, GroupID: 7100, Priority: 2},
+		},
+	}
+	disabledComposite := newVideoRouteHarness(t, false, service.PlatformComposite, []service.Account{deepseekAccount, openCodeAccount})
+	wDisabled := httptest.NewRecorder()
+	disabledReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "shared-non-openai",
+		"tools": [{"type": "video_read", "execution": "server"}],
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}, {"type": "input_video_reference", "execution": "server", "file_id": "file-00112233445566778899aabb"}]}]
+	}`))
+	disabledReq.Header.Set("Content-Type", "application/json")
+	disabledReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	disabledComposite.router.ServeHTTP(wDisabled, disabledReq)
+	require.NotContains(t, wDisabled.Body.String(), "has no OpenAI account in this composite group to support video_read")
+}
+
+func TestGatewayVideoReadFailoverBoundaryPreVsPostUpload(t *testing.T) {
+	t.Run("pre-upload 429 on file create fails over to second oauth account", func(t *testing.T) {
+		acc1 := newOAuthVideoTestAccount(301, 1, nil)
+		acc2 := newOAuthVideoTestAccount(302, 2, nil)
+		h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc1, acc2})
+
+		h.upstream.customReply = func(accountID int64, req *http.Request, _ []byte) *http.Response {
+			if accountID == 301 && req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files" {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"rate limited before upload"}}`)),
+				}
+			}
+			return nil
+		}
+
+		wUpload := httptest.NewRecorder()
+		h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+		require.Equal(t, http.StatusOK, wUpload.Code)
+		fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
+
+		wResp := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+			"model": "gpt-5.4",
+			"instructions": "Inspect the uploaded video.",
+			"tools": [{"type": "video_read", "execution": "server"}],
+			"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Verify frames."}, {"type": "input_video_reference", "execution": "server", "file_id": "`+fileID+`"}]}]
+		}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer sk-video-alice")
+		h.router.ServeHTTP(wResp, req)
+
+		require.Equal(t, http.StatusOK, wResp.Code, "%s", wResp.Body.String())
+		require.Equal(t, "Video verified on account 302", gjson.GetBytes(wResp.Body.Bytes(), "output.1.content.0.text").String())
+		calls := h.upstream.snapshot()
+		require.Greater(t, len(calls), 2)
+		require.Equal(t, int64(301), calls[0].accountID)
+		require.Equal(t, int64(302), calls[1].accountID)
+	})
+
+	for _, tc := range []struct {
+		name           string
+		failStage      string
+		upstreamStatus int
+		wantClientCode int
+	}{
+		{
+			name:           "post-upload 429 on finalize stops without cross-account replay",
+			failStage:      "finalize",
+			upstreamStatus: http.StatusTooManyRequests,
+			wantClientCode: http.StatusTooManyRequests,
+		},
+		{
+			name:           "post-upload 401 on codex turn stops without cross-account replay",
+			failStage:      "codex",
+			upstreamStatus: http.StatusUnauthorized,
+			wantClientCode: http.StatusBadGateway,
+		},
+		{
+			name:           "post-upload 502 on mcp view stops without cross-account replay",
+			failStage:      "mcp",
+			upstreamStatus: http.StatusBadGateway,
+			wantClientCode: http.StatusBadGateway,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			acc1 := newOAuthVideoTestAccount(401, 1, nil)
+			acc2 := newOAuthVideoTestAccount(402, 2, nil)
+			h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc1, acc2})
+
+			h.upstream.customReply = func(_ int64, req *http.Request, body []byte) *http.Response {
+				hit := (tc.failStage == "finalize" && strings.HasSuffix(req.URL.Path, "/uploaded")) ||
+					(tc.failStage == "codex" && strings.Contains(req.URL.Path, "/codex/responses")) ||
+					(tc.failStage == "mcp" && req.URL.Path == "/backend-api/ps/mcp" && gjson.GetBytes(body, "method").String() == "tools/call")
+				if hit {
+					return &http.Response{
+						StatusCode: tc.upstreamStatus,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"post upload failure"}}`)),
+					}
+				}
+				return nil
+			}
+
+			wUpload := httptest.NewRecorder()
+			h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+			require.Equal(t, http.StatusOK, wUpload.Code)
+			fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
+
+			wResp := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+				"model": "gpt-5.4",
+				"instructions": "Inspect the uploaded video.",
+				"tools": [{"type": "video_read", "execution": "server"}],
+				"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Verify frames."}, {"type": "input_video_reference", "execution": "server", "file_id": "`+fileID+`"}]}]
+			}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer sk-video-alice")
+			h.router.ServeHTTP(wResp, req)
+
+			require.Equal(t, tc.wantClientCode, wResp.Code)
+			for _, call := range h.upstream.snapshot() {
+				require.Equal(t, int64(401), call.accountID, "must never replay uploaded media onto second account")
+			}
+		})
+	}
+}

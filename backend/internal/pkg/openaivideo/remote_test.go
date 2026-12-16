@@ -1,0 +1,398 @@
+package openaivideo
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MoeForge/moego/ojson"
+)
+
+type recordedRequest struct {
+	Method string
+	URL    string
+	Host   string
+	Header http.Header
+	Body   string
+}
+
+type fakeTransport struct {
+	mu       sync.Mutex
+	requests []recordedRequest
+	handle   func(req recordedRequest, index int) *http.Response
+}
+
+func (f *fakeTransport) Do(req *http.Request) (*http.Response, error) {
+	var body []byte
+	if req.Body != nil {
+		var err error
+		body, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		_ = req.Body.Close()
+	}
+	if req.ContentLength >= 0 && req.Body != nil && int64(len(body)) != req.ContentLength {
+		return nil, fmt.Errorf("content length %d does not match body %d", req.ContentLength, len(body))
+	}
+	recorded := recordedRequest{
+		Method: req.Method,
+		URL:    req.URL.String(),
+		Host:   req.Host,
+		Header: req.Header.Clone(),
+		Body:   string(body),
+	}
+	f.mu.Lock()
+	f.requests = append(f.requests, recorded)
+	index := len(f.requests) - 1
+	f.mu.Unlock()
+	resp := f.handle(recorded, index)
+	if resp == nil {
+		return nil, fmt.Errorf("unexpected request %s %s", req.Method, req.URL)
+	}
+	resp.Request = req
+	return resp, nil
+}
+
+func (f *fakeTransport) all() []recordedRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]recordedRequest(nil), f.requests...)
+}
+
+func response(status int, contentType, body string, headers ...string) *http.Response {
+	header := http.Header{}
+	if contentType != "" {
+		header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		header.Set(headers[i], headers[i+1])
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Header:        header,
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}
+}
+
+func noSleep(t *testing.T) *[]time.Duration {
+	t.Helper()
+	var sleeps []time.Duration
+	previous := sleepContext
+	sleepContext = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		return nil
+	}
+	t.Cleanup(func() { sleepContext = previous })
+	return &sleeps
+}
+
+func newRemote(tr *fakeTransport) Remote {
+	return Remote{
+		Do:        tr.Do,
+		Token:     "test-token",
+		AccountID: "acct-1",
+	}
+}
+
+func assertJSONEqual(t *testing.T, name, got, want string) {
+	t.Helper()
+	var gotValue, wantValue any
+	if err := json.Unmarshal([]byte(got), &gotValue); err != nil {
+		t.Fatalf("%s: invalid JSON %q: %v", name, got, err)
+	}
+	if err := json.Unmarshal([]byte(want), &wantValue); err != nil {
+		t.Fatalf("%s: invalid expected JSON: %v", name, err)
+	}
+	gotNorm, _ := json.Marshal(gotValue)
+	wantNorm, _ := json.Marshal(wantValue)
+	if string(gotNorm) != string(wantNorm) {
+		t.Fatalf("%s = %s, want %s", name, gotNorm, wantNorm)
+	}
+}
+
+const signedUploadURL = "https://acct.blob.core.windows.net/files/file_abc?sig=secret-signature"
+
+func TestSessionClosePropagatesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	called := false
+	r := Remote{
+		Token:     "test-token",
+		AccountID: "acct-1",
+		Do: func(req *http.Request) (*http.Response, error) {
+			called = true
+			if req.Method != http.MethodDelete {
+				t.Fatalf("unexpected method %s", req.Method)
+			}
+			cancel()
+			if req.Context().Err() != context.Canceled {
+				t.Error("DELETE detached from caller cancellation")
+			}
+			return nil, context.Canceled
+		},
+	}
+	s := mcpSession{remote: r, sessionID: "fixture"}
+	s.close(ctx)
+	if !called {
+		t.Fatal("missing session DELETE")
+	}
+}
+
+func TestFinalizeWaitsForUpstream(t *testing.T) {
+	noSleep(t)
+	previous := nowFunc
+	t.Cleanup(func() { nowFunc = previous })
+	now := time.Unix(0, 0)
+	nowFunc = func() time.Time { return now }
+	tr := &fakeTransport{handle: func(_ recordedRequest, index int) *http.Response {
+		if index == 0 {
+			now = now.Add(time.Minute)
+			return response(http.StatusOK, "application/json", `{"status":"retry"}`)
+		}
+		return response(http.StatusOK, "application/json", `{"status":"success","download_url":"https://example.invalid/video"}`)
+	}}
+	r := newRemote(tr)
+	if err := r.finalize(t.Context(), "file_test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.all()) != 2 {
+		t.Fatal("expected retry followed by success")
+	}
+}
+
+func TestUploadCreatesPutsAndFinalizes(t *testing.T) {
+	sleeps := noSleep(t)
+	transport := &fakeTransport{}
+	finalizeCalls := 0
+	transport.handle = func(req recordedRequest, _ int) *http.Response {
+		switch {
+		case req.Method == http.MethodPost && req.URL == "https://chatgpt.com/backend-api/files":
+			return response(http.StatusOK, "application/json", `{"file_id":"file_abc","upload_url":"`+signedUploadURL+`","upload_headers":{"Content-Type":"video/mp4","x-ms-meta-purpose":"codex","Authorization":"Bearer leaked","ChatGPT-Account-ID":"other"}}`)
+		case req.Method == http.MethodPut && req.URL == signedUploadURL:
+			return response(http.StatusCreated, "", "")
+		case req.Method == http.MethodPost && req.URL == "https://chatgpt.com/backend-api/files/file_abc/uploaded":
+			finalizeCalls++
+			if finalizeCalls == 1 {
+				return response(http.StatusOK, "application/json", `{"status":"retry"}`)
+			}
+			return response(http.StatusOK, "application/json", `{"status":"success","download_url":"https://files.oaiusercontent.com/file_abc","file_name":"video.mp4","mime_type":"video/mp4"}`)
+		}
+		return nil
+	}
+
+	ref, err := newRemote(transport).Upload(context.Background(), []byte("hello"), "gpt-6.3-astra")
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	if ref != "sediment://file_abc" {
+		t.Fatalf("Upload() = %q, want sediment://file_abc", ref)
+	}
+	requests := transport.all()
+	if len(requests) != 4 {
+		t.Fatalf("requests = %d, want 4", len(requests))
+	}
+
+	create := requests[0]
+	assertJSONEqual(t, "create body", create.Body, `{"file_name":"video.mp4","file_size":5,"use_case":"codex","codex_connector_id":"connector_openai_video_tool","codex_action_name":"video_view","codex_model":"gpt-6.3-astra"}`)
+	if create.Header.Get("Authorization") != "Bearer test-token" || create.Header.Get("ChatGPT-Account-ID") != "acct-1" || create.Host != "chatgpt.com" {
+		t.Fatalf("create auth headers/host = %v / %s", create.Header, create.Host)
+	}
+
+	put := requests[1]
+	if put.Body != "hello" {
+		t.Fatalf("PUT body = %q", put.Body)
+	}
+	if put.Header.Get("Authorization") != "" || put.Header.Get("ChatGPT-Account-ID") != "" {
+		t.Fatalf("PUT leaked credentials: %v", put.Header)
+	}
+	if put.Header.Get("x-ms-blob-type") != "BlockBlob" || put.Header.Get("Content-Type") != "video/mp4" || put.Header.Get("x-ms-meta-purpose") != "codex" {
+		t.Fatalf("PUT headers = %v", put.Header)
+	}
+	if len(put.Header.Get("x-ms-client-request-id")) != 36 {
+		t.Fatalf("PUT x-ms-client-request-id = %q", put.Header.Get("x-ms-client-request-id"))
+	}
+	if len(*sleeps) != 1 || (*sleeps)[0] != finalizeRetryDelay {
+		t.Fatalf("sleeps = %v, want one finalize retry delay", *sleeps)
+	}
+}
+
+func TestUploadRejectsUnsafeUploadURLsAndOmitsSignatures(t *testing.T) {
+	noSleep(t)
+	cases := []string{
+		"http://acct.blob.core.windows.net/x",
+		"https://evil.example.com/x",
+		"https://blob.core.windows.net/x",
+		"https://acct.blob.core.windows.net.evil.com/x",
+		"https://user:pass@acct.blob.core.windows.net/x",
+		"https://acct.blob.core.windows.net:8443/x",
+		"https://127.0.0.1/x",
+		"https://a..blob.core.windows.net/x",
+		"not a url",
+	}
+	for _, uploadURL := range cases {
+		t.Run(uploadURL, func(t *testing.T) {
+			transport := &fakeTransport{handle: func(req recordedRequest, _ int) *http.Response {
+				if req.Method == http.MethodPost && strings.HasSuffix(req.URL, "/backend-api/files") {
+					return response(http.StatusOK, "application/json", `{"file_id":"file_abc","upload_url":"`+uploadURL+`"}`)
+				}
+				return nil
+			}}
+			if _, err := newRemote(transport).Upload(context.Background(), []byte("hello"), ""); err == nil {
+				t.Fatal("Upload() error = nil, want rejection")
+			}
+			if len(transport.all()) != 1 {
+				t.Fatalf("requests = %d, want only create request", len(transport.all()))
+			}
+		})
+	}
+
+	transport := &fakeTransport{handle: func(req recordedRequest, _ int) *http.Response {
+		switch {
+		case strings.HasSuffix(req.URL, "/backend-api/files"):
+			return response(http.StatusOK, "application/json", `{"file_id":"file_abc","upload_url":"`+signedUploadURL+`"}`)
+		case req.Method == http.MethodPut:
+			return response(http.StatusInternalServerError, "", "try again", "x-ms-request-id", "azure-request", "x-ms-error-code", "ServerBusy")
+		}
+		return nil
+	}}
+	_, err := newRemote(transport).Upload(context.Background(), []byte("hello"), "")
+	if err == nil {
+		t.Fatal("Upload() error = nil")
+	}
+	if strings.Contains(err.Error(), "secret-signature") || strings.Contains(err.Error(), "try again") {
+		t.Fatalf("error leaks upload details: %q", err.Error())
+	}
+}
+
+func TestPutBlobRetriesAndHonorsCancellation(t *testing.T) {
+	target, err := validateUploadURL(signedUploadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &fakeTransport{handle: func(_ recordedRequest, _ int) *http.Response {
+		return response(http.StatusServiceUnavailable, "", "busy", "Retry-After", "300")
+	}}
+	t.Run("attempt limit", func(t *testing.T) {
+		sleeps := noSleep(t)
+		errPut := putBlob(t.Context(), transport.Do, target, nil, []byte("hello"))
+		if errPut == nil || !strings.Contains(errPut.Error(), "status 503") {
+			t.Fatalf("putBlob() error = %v, want status 503", errPut)
+		}
+		if puts := len(transport.all()); puts != 5 || len(*sleeps) != 4 {
+			t.Fatalf("puts = %d sleeps = %v, want 5 attempts and 4 delays", puts, *sleeps)
+		}
+	})
+	t.Run("cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		previous := sleepContext
+		t.Cleanup(func() { sleepContext = previous })
+		sleepContext = func(waitCtx context.Context, _ time.Duration) error {
+			cancel()
+			return waitCtx.Err()
+		}
+		before := len(transport.all())
+		if errPut := putBlob(ctx, transport.Do, target, nil, []byte("hello")); !errors.Is(errPut, context.Canceled) {
+			t.Fatalf("putBlob() error = %v, want context.Canceled", errPut)
+		}
+		if puts := len(transport.all()) - before; puts != 1 {
+			t.Fatalf("puts = %d, want 1", puts)
+		}
+	})
+}
+
+func imageBlocks(count int) string {
+	blocks := []string{`{"type":"text","text":"{\"next_cursor\":null}"}`}
+	for i := range count {
+		blocks = append(blocks, fmt.Sprintf(`{"type":"image","mimeType":"image/jpeg","data":"%s"}`, frameData(i)))
+	}
+	return strings.Join(blocks, ",")
+}
+
+func frameData(i int) string {
+	return fmt.Sprintf("ZnJhbWU%c", 'A'+i)
+}
+
+func mcpHandler(t *testing.T, toolResponse func() *http.Response) func(recordedRequest, int) *http.Response {
+	t.Helper()
+	return func(req recordedRequest, _ int) *http.Response {
+		if req.URL != "https://chatgpt.com/backend-api/ps/mcp" {
+			return nil
+		}
+		if req.Method == http.MethodDelete {
+			return response(http.StatusNoContent, "", "")
+		}
+		switch ojson.Get(req.Body, "method").String() {
+		case "initialize":
+			return response(http.StatusOK, "application/json", `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"apps"}}}`, "Mcp-Session-Id", "sess-1")
+		case "notifications/initialized":
+			return response(http.StatusAccepted, "", "")
+		case "tools/call":
+			return toolResponse()
+		}
+		t.Errorf("unexpected MCP body %s", req.Body)
+		return nil
+	}
+}
+
+func TestViewStreamableHTTPWithSSEAndValidation(t *testing.T) {
+	transport := &fakeTransport{}
+	sse := ": keepalive\n\n" +
+		"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n" +
+		"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}\n\n" +
+		"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\n" +
+		"data: \"result\":{\"content\":[" + imageBlocks(14) + "]}}\n\n"
+	transport.handle = mcpHandler(t, func() *http.Response {
+		return response(http.StatusOK, "text/event-stream", sse)
+	})
+
+	frames, err := newRemote(transport).View(context.Background(), "sediment://file_abc", 1.5, 9, 2)
+	if err != nil {
+		t.Fatalf("View() error = %v", err)
+	}
+	if len(frames) != maxFrames {
+		t.Fatalf("frames = %d, want %d", len(frames), maxFrames)
+	}
+	for i, frame := range frames {
+		if want := "data:image/jpeg;base64," + frameData(i); frame != want {
+			t.Fatalf("frame[%d] = %q, want %q", i, frame, want)
+		}
+	}
+	requests := transport.all()
+	if len(requests) != 4 {
+		t.Fatalf("requests = %d, want initialize, initialized, tools/call, DELETE", len(requests))
+	}
+	for _, req := range requests[1:] {
+		if req.Header.Get("Mcp-Session-Id") != "sess-1" || req.Header.Get("MCP-Protocol-Version") != "2025-06-18" {
+			t.Fatalf("%s session headers = %v", req.Method, req.Header)
+		}
+	}
+
+	errCases := map[string]string{
+		"tool error":    `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"source not found"}]}}`,
+		"rpc error":     `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool"}}`,
+		"no frames":     `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"metadata only"}]}}`,
+		"bad mime":      `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"text/html","data":"QQ=="}]}}`,
+		"bad base64":    `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":"@@=="}]}}`,
+		"mismatched id": `{"jsonrpc":"2.0","id":7,"result":{"content":[]}}`,
+	}
+	for name, body := range errCases {
+		t.Run(name, func(t *testing.T) {
+			tr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+				return response(http.StatusOK, "application/json", body)
+			})}
+			if _, err := newRemote(tr).View(context.Background(), "sediment://file_abc", 0, 0, 0); err == nil {
+				t.Fatal("View() error = nil")
+			}
+		})
+	}
+}

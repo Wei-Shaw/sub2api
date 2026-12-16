@@ -1,0 +1,101 @@
+package openaivideo
+
+import (
+	"context"
+	"errors"
+	"net/http"
+)
+
+// UpstreamStatusError reports an upstream HTTP failure without retaining raw
+// response bodies or signed upload URLs in its error string.
+//
+// Only a rejected file creation (before any video bytes are transmitted via PUT)
+// may fail over to another credential. Once the blob upload begins, any failure
+// is bound to the current request and must never replay onto another account.
+type UpstreamStatusError struct {
+	code         int
+	beforeUpload bool
+	headers      http.Header
+	rawBody      []byte
+}
+
+func NewPreUploadStatusError(code int, headers http.Header, rawBody []byte) UpstreamStatusError {
+	var clonedHeaders http.Header
+	if headers != nil {
+		clonedHeaders = headers.Clone()
+	}
+	var clonedBody []byte
+	if len(rawBody) > 0 {
+		clonedBody = append([]byte(nil), rawBody...)
+	}
+	return UpstreamStatusError{
+		code:         code,
+		beforeUpload: true,
+		headers:      clonedHeaders,
+		rawBody:      clonedBody,
+	}
+}
+
+func NewPostUploadStatusError(code int) UpstreamStatusError {
+	return UpstreamStatusError{
+		code:         code,
+		beforeUpload: false,
+	}
+}
+
+func (e UpstreamStatusError) StatusCode() int              { return e.code }
+func (e UpstreamStatusError) BeforeUpload() bool           { return e.beforeUpload }
+func (e UpstreamStatusError) IsRequestScoped() bool        { return !e.beforeUpload }
+func (e UpstreamStatusError) IsRequestStop() bool          { return !e.beforeUpload }
+func (e UpstreamStatusError) ResponseHeaders() http.Header { return e.headers }
+func (e UpstreamStatusError) ResponseBody() []byte         { return e.rawBody }
+
+func (e UpstreamStatusError) Error() string {
+	text := http.StatusText(e.code)
+	if text == "" {
+		text = "upstream failure"
+	}
+	return "openai video: " + text
+}
+
+// TurnError represents a deterministic request-scoped validation or protocol
+// error during server-side video inspection. It stops account failover.
+type TurnError struct {
+	reason string
+}
+
+func NewTurnError(reason string) TurnError {
+	return TurnError{reason: reason}
+}
+
+// ErrUnsupported indicates that the selected account cannot execute server-side
+// video inspection because direct OpenAI OAuth credentials are required.
+var ErrUnsupported = TurnError{reason: "video_read requires a direct OpenAI OAuth credential"}
+
+func (e TurnError) Error() string       { return e.reason }
+func (TurnError) StatusCode() int       { return http.StatusUnprocessableEntity }
+func (TurnError) IsRequestScoped() bool { return true }
+func (TurnError) IsRequestStop() bool   { return true }
+
+// VideoFailure normalizes errors returned from upload, frame inspection, or
+// inference turns while preserving context cancellation and typed boundaries.
+func VideoFailure(ctx context.Context, err error) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if local, ok := errors.AsType[TurnError](err); ok {
+		return local
+	}
+	if status, ok := errors.AsType[UpstreamStatusError](err); ok {
+		return status
+	}
+	if status, ok := errors.AsType[interface {
+		error
+		StatusCode() int
+	}](err); ok {
+		if code := status.StatusCode(); code >= http.StatusBadRequest && code <= 599 {
+			return NewPostUploadStatusError(code)
+		}
+	}
+	return NewPostUploadStatusError(http.StatusBadGateway)
+}
