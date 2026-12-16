@@ -606,6 +606,23 @@ gateway:
   # Allow failover on selected 400 errors (default: off)
   # 允许在特定 400 错误时进行故障转移（默认：关闭）
   failover_on_400: false
+  # Disabled by default. List exact HTTPS hostnames (no ports or wildcards) ONLY
+  # if every listed gateway confirms HTTP 400 request_filtered is exclusively a
+  # channel restriction, never moderation or safety enforcement. Both hosts must
+  # be authorized to receive the same input. Do not list aliases for one gateway.
+  # Example: ["a.example.org", "b.example.org"]. Independent of failover_on_400.
+  # For group-isolated OpenAI API-key pools, a stateless text /v1/responses
+  # request may switch once before output, within max_account_switches. No
+  # passthrough, composite pools, stored state, tools or background requests.
+  # Participating hosts must serve Responses directly. Automatic HTTP redirects
+  # are disabled on both legs. The alternate does not update session affinity.
+  # Listed hosts may use new_api_error with request_rejected only when the
+  # complete message matches the fixed request_filtered template.
+  # 默认关闭。仅列入已确认该错误只代表渠道限制、且均获准接收同一请求的 HTTPS 主机名。
+  # 仅限同组、非透传、启用 pool_mode 的 OpenAI API Key 账号。无状态文本请求
+  # 最多跨主机重试一次。若该错误可能表示内容审核或安全策略拒绝，请保持关闭。
+  # 两程均禁止 HTTP 跳转，请配置直达地址。备用调度不改写原会话绑定。
+  openai_request_filtered_hosts: []
   # Scheduling configuration
   # 调度配置
   scheduling:
