@@ -372,7 +372,12 @@ func (s *RateLimitService) applyCNProviderReactive429(
 		s.handleCNProviderInsufficientBalance(ctx, account, extractUpstreamErrorMessage(responseBody))
 		return true
 	}
-	// 2) 频率型 429（"速率限制"/"请求频率"）：与滚动窗口额度无关，交给默认 429
+	// 2) 智谱 Coding Plan 额度耗尽（1308/1310）文案自带重置时刻：直接冷却到该时刻，
+	// 解析失败或写库失败时回退到下面的快照冷却。
+	if s.cooldownZhipuQuotaToStatedReset(ctx, account, responseBody) {
+		return true
+	}
+	// 3) 频率型 429（"速率限制"/"请求频率"）：与滚动窗口额度无关，交给默认 429
 	// 兜底使用秒级冷却（管理端可配，默认 5s）。否则一次并发突发会把账号冷却到
 	// 5h 窗口结束（实测 1.5~4.8 小时），把「限频」误伤成「额度耗尽」。
 	// 护栏：快照显示窗口用量已接近耗尽时不降级，仍按窗口冷却（见
@@ -387,7 +392,7 @@ func (s *RateLimitService) applyCNProviderReactive429(
 		)
 		return false
 	}
-	// 3) Coding Plan 窗口耗尽：冷却到快照中最早的窗口重置点（见
+	// 4) Coding Plan 窗口耗尽：冷却到快照中最早的窗口重置点（见
 	// cnProviderQuotaSnapshotReset：429 多由 5h 窗口触发，取较早点避免过度停调）。
 	if account.IsCodingPlan() &&
 		s.cooldownCNProviderToQuotaSnapshotReset(ctx, account, "429", "cn_coding_plan_rate_limited") != nil {
