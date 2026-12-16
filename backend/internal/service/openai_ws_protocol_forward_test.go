@@ -1895,3 +1895,168 @@ func TestOpenAIGatewayService_Forward_WSv2InvalidEncryptedContentKeepsPreviousRe
 	require.Equal(t, "ok", gjson.GetBytes(requests[1], `input.0.output`).String())
 	require.Equal(t, "resp_prev_function_call", gjson.GetBytes(requests[1], "previous_response_id").String())
 }
+
+type codexWSRecoveryLocalDialer struct{ url string }
+
+func (d codexWSRecoveryLocalDialer) Dial(ctx context.Context, _ string, headers http.Header, _ string) (openAIWSClientConn, int, http.Header, error) {
+	return newDefaultOpenAIWSClientDialer().Dial(ctx, d.url, headers, "")
+}
+
+func TestOpenAIGatewayService_Forward_WSv2RecoveryRewritesCodexInstructionsOnDropPreviousResponseID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "gpt-6.3-astra"
+	basePrompt := defaultCodexSynthInstructions(model)
+
+	for _, tc := range []struct {
+		name         string
+		errCode      string
+		instructions string
+		body         string
+	}{
+		{
+			name:    "previous_response_not_found without instructions",
+			errCode: "previous_response_not_found",
+			body:    `{"model":"` + model + `","stream":false,"previous_response_id":"resp_prev_missing","input":[{"type":"message","role":"user","content":"hello"}]}`,
+		},
+		{
+			name:         "previous_response_not_found with explicit instructions",
+			errCode:      "previous_response_not_found",
+			instructions: "extra rules",
+			body:         `{"model":"` + model + `","stream":false,"previous_response_id":"resp_prev_missing","instructions":"extra rules","input":[{"type":"message","role":"user","content":"hello"}]}`,
+		},
+		{
+			name:         "invalid_encrypted_content with explicit instructions",
+			errCode:      "invalid_encrypted_content",
+			instructions: "extra rules",
+			body:         `{"model":"` + model + `","stream":false,"previous_response_id":"resp_prev_encrypted","instructions":"extra rules","input":[{"type":"reasoning","encrypted_content":"enc_stale_123"},{"type":"message","role":"user","content":"hello"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var wsAttempts atomic.Int32
+			var wsRequestPayloads [][]byte
+			var wsRequestMu sync.Mutex
+			upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+			wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempt := wsAttempts.Add(1)
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Errorf("upgrade websocket failed: %v", err)
+					return
+				}
+				defer func() {
+					_ = conn.Close()
+				}()
+
+				_, reqRaw, err := conn.ReadMessage()
+				if err != nil {
+					t.Errorf("read ws request failed: %v", err)
+					return
+				}
+				wsRequestMu.Lock()
+				wsRequestPayloads = append(wsRequestPayloads, append([]byte(nil), reqRaw...))
+				wsRequestMu.Unlock()
+				if attempt == 1 {
+					_ = conn.WriteJSON(map[string]any{
+						"type": "error",
+						"error": map[string]any{
+							"code":    tc.errCode,
+							"type":    "invalid_request_error",
+							"message": "recovery triggered",
+						},
+					})
+					return
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"type": "response.completed",
+					"response": map[string]any{
+						"id":    "resp_ws_codex_recover_ok",
+						"model": model,
+						"usage": map[string]any{
+							"input_tokens":  1,
+							"output_tokens": 1,
+							"input_tokens_details": map[string]any{
+								"cached_tokens": 0,
+							},
+						},
+					},
+				})
+			}))
+			defer wsServer.Close()
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+			c.Request.Header.Set("User-Agent", "custom-client/1.0")
+
+			upstream := &httpUpstreamRecorder{err: context.Canceled}
+			cfg := &config.Config{}
+			cfg.Security.URLAllowlist.Enabled = false
+			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			cfg.Gateway.OpenAIWS.Enabled = true
+			cfg.Gateway.OpenAIWS.OAuthEnabled = true
+			cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+			cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+			cfg.Gateway.OpenAIWS.FallbackCooldownSeconds = 1
+
+			pool := newOpenAIWSConnPool(cfg)
+			defer pool.Close()
+			pool.setClientDialerForTest(codexWSRecoveryLocalDialer{url: "ws" + strings.TrimPrefix(wsServer.URL, "http")})
+
+			svc := &OpenAIGatewayService{
+				cfg:              cfg,
+				httpUpstream:     upstream,
+				openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+				openaiWSPool:     pool,
+				toolCorrector:    NewCodexToolCorrector(),
+			}
+
+			account := instructionsEchoOAuthAccount(false)
+			account.Extra = map[string]any{"responses_websockets_v2_enabled": true}
+
+			result, err := svc.Forward(context.Background(), c, account, []byte(tc.body))
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, "resp_ws_codex_recover_ok", result.RequestID)
+			require.Nil(t, upstream.lastReq, "WS recovery should not fall back to HTTP")
+			require.Equal(t, int32(2), wsAttempts.Load())
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			wsRequestMu.Lock()
+			requests := append([][]byte(nil), wsRequestPayloads...)
+			wsRequestMu.Unlock()
+			require.Len(t, requests, 2)
+
+			first, retry := requests[0], requests[1]
+			require.True(t, gjson.GetBytes(first, "previous_response_id").Exists())
+			if tc.instructions != "" {
+				require.Equal(t, tc.instructions, gjson.GetBytes(first, "instructions").String())
+			} else {
+				require.False(t, gjson.GetBytes(first, "instructions").Exists())
+			}
+
+			require.False(t, gjson.GetBytes(retry, "previous_response_id").Exists())
+			require.False(t, gjson.GetBytes(retry, "instructions").Exists())
+
+			retryItems := gjson.GetBytes(retry, "input").Array()
+			expectedLen := 2
+			if tc.instructions != "" {
+				expectedLen++
+			}
+			if tc.errCode == "invalid_encrypted_content" {
+				expectedLen++
+			}
+			require.Len(t, retryItems, expectedLen)
+			requireCodexDeveloperInstructions(t, retry, 0, basePrompt)
+			if tc.instructions != "" {
+				requireCodexDeveloperInstructions(t, retry, 1, tc.instructions)
+			}
+			if tc.errCode == "invalid_encrypted_content" {
+				require.Equal(t, "reasoning", retryItems[len(retryItems)-2].Get("type").String())
+				require.False(t, retryItems[len(retryItems)-2].Get("encrypted_content").Exists())
+			}
+			userItem := retryItems[len(retryItems)-1]
+			require.Equal(t, "user", userItem.Get("role").String())
+			require.Equal(t, "hello", userItem.Get("content").String())
+		})
+	}
+}

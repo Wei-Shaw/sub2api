@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -111,9 +112,12 @@ func inputContainsText(input []any, needle string) bool {
 	if needle == "" {
 		return false
 	}
+	var buf bytes.Buffer
 	for _, item := range input {
-		b, err := json.Marshal(item)
-		if err == nil && strings.Contains(string(b), needle) {
+		buf.Reset()
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(item); err == nil && strings.Contains(buf.String(), needle) {
 			return true
 		}
 	}

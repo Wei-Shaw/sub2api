@@ -52,9 +52,11 @@ func TestForward_OAuthWebSearchHistoryDeclaresTool(t *testing.T) {
 			require.Equal(t, astraProCodexResponsesURL, s.upstream.lastReq.URL.String())
 
 			forwarded := s.upstream.lastBody
-			require.Equal(t, "web_search_call", gjson.GetBytes(forwarded, "input.1.type").String())
-			require.Equal(t, "none", gjson.GetBytes(forwarded, "tool_choice").String())
 			items := gjson.GetBytes(forwarded, "input").Array()
+			requireCodexDeveloperInstructions(t, forwarded, 0, defaultCodexSynthInstructions("gpt-5.5"))
+			requireCodexDeveloperInstructions(t, forwarded, 1, "x")
+			require.Equal(t, "web_search_call", items[3].Get("type").String())
+			require.Equal(t, "none", gjson.GetBytes(forwarded, "tool_choice").String())
 			require.Equal(t, "compaction_trigger", items[len(items)-1].Get("type").String())
 			if !tc.lite {
 				tools := gjson.GetBytes(forwarded, "tools").Array()
