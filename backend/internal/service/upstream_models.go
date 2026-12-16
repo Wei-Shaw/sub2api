@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -832,7 +833,7 @@ func (s *AccountTestService) fetchUpstreamModelListRequest(ctx context.Context, 
 		return nil, nil, nil, err
 	}
 
-	body, err := s.readUpstreamModelsResponse(req, account)
+	body, err := s.readUpstreamModelPages(req, account)
 	if err != nil {
 		return nil, nil, req, err
 	}
@@ -853,6 +854,67 @@ func (s *AccountTestService) fetchUpstreamModelListRequest(ctx context.Context, 
 	}
 
 	return models, body, req, nil
+}
+
+// readUpstreamModelPages keeps the original response for single-page providers.
+// For paginated catalogs keep the full entries so capability sync sees later pages too.
+func (s *AccountTestService) readUpstreamModelPages(req *http.Request, account *Account) ([]byte, error) {
+	body, err := s.readUpstreamModelsResponse(req, account)
+	if err != nil || (!account.IsGemini() && !account.IsAnthropic() && account.Platform != PlatformAntigravity) {
+		return body, err
+	}
+
+	const maxPages = 1000
+	var entries []json.RawMessage
+	seen := make(map[string]bool)
+	remaining := resolveModelsListReadLimit(s.cfg)
+	for {
+		remaining -= int64(len(body))
+		if remaining < 0 {
+			return nil, newUpstreamModelSyncUpstreamError("Upstream model catalog is too large", nil)
+		}
+		var page struct {
+			NextPageToken string `json:"nextPageToken"`
+			HasMore       bool   `json:"has_more"`
+			LastID        string `json:"last_id"`
+		}
+		// Compatible providers may return a bare array instead of an envelope.
+		if len(seen) == 0 && bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
+			return body, nil
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, newUpstreamModelSyncUpstreamError("Invalid upstream model page", err)
+		}
+		param, cursor := "pageToken", page.NextPageToken
+		more := cursor != ""
+		if !account.IsGemini() {
+			param, cursor, more = "after_id", page.LastID, page.HasMore
+		}
+		if !more && len(seen) == 0 {
+			return body, nil
+		}
+		items, err := extractUpstreamModelRawEntries(body)
+		if err != nil || items == nil {
+			return nil, newUpstreamModelSyncUpstreamError("Invalid upstream model page", err)
+		}
+		entries = append(entries, items...)
+		if !more {
+			return json.Marshal(entries)
+		}
+		if strings.TrimSpace(cursor) == "" || seen[cursor] || len(seen) >= maxPages-1 {
+			return nil, newUpstreamModelSyncUpstreamError("Upstream model list pagination did not finish", nil)
+		}
+		seen[cursor] = true
+		next := req.Clone(req.Context())
+		query := next.URL.Query()
+		query.Set(param, cursor)
+		next.URL.RawQuery = query.Encode()
+		body, err = s.readUpstreamModelsResponse(next, account)
+		if err != nil {
+			// A later 404/405 must not trigger the unsupported-endpoint fallback.
+			return nil, newUpstreamModelSyncUpstreamError("Failed to fetch next upstream model page", err)
+		}
+	}
 }
 
 func (s *AccountTestService) saveGrokCatalogObservation(ctx context.Context, account *Account, observation *GrokCatalogObservation) error {

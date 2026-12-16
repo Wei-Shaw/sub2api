@@ -1332,3 +1332,50 @@ func TestMatchModelsDevProviderOfficialHostsWithoutAPI(t *testing.T) {
 	}}
 	require.False(t, upstreamCatalogNeedsRegistry(capabilitySyncModelIDs([]string{"gpt-6-astra", "gpt-image-2"}), metadata))
 }
+
+func TestUpstreamCatalogPagination(t *testing.T) {
+	for _, tc := range []struct{ platform, param, first, last string }{
+		{PlatformGemini, "pageToken", `{"models":[{"name":"models/a"}],"nextPageToken":"x+/="}`, `{"models":[{"name":"models/a"},{"name":"models/b","context_window":4096}]}`},
+		{PlatformAnthropic, "after_id", `{"data":[{"id":"a"}],"has_more":true,"last_id":"x+/="}`, `{"data":[{"id":"b","context_window":4096}],"has_more":false}`},
+	} {
+		t.Run(tc.platform, func(t *testing.T) {
+			for _, end := range []string{"success", "repeated", "invalid", "not-found"} {
+				t.Run(end, func(t *testing.T) {
+					last, status := tc.last, http.StatusOK
+					switch end {
+					case "repeated":
+						last = tc.first
+					case "invalid":
+						last = "{}"
+					case "not-found":
+						status = http.StatusNotFound
+					}
+					upstream := &httpUpstreamRecorder{responses: []*http.Response{
+						{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.first))},
+						{StatusCode: status, Body: io.NopCloser(strings.NewReader(last))},
+					}}
+					svc := &AccountTestService{httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+					account := &Account{Platform: tc.platform, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test", "base_url": "https://models.example.com", "model_mapping": map[string]any{"a": "a"}}}
+					ids, body, err := svc.fetchUpstreamModelList(context.Background(), account)
+					if end != "success" {
+						require.Error(t, err)
+						require.False(t, upstreamModelListEndpointUnsupported(err))
+						require.Empty(t, ids)
+						return
+					}
+					require.NoError(t, err)
+					require.Equal(t, []string{"a", "b"}, ids)
+					require.Len(t, upstream.requests, 2)
+					first, second := upstream.requests[0], upstream.requests[1]
+					require.Equal(t, first.URL.Path, second.URL.Path)
+					require.Equal(t, first.Header, second.Header)
+					require.Empty(t, first.URL.Query().Get(tc.param))
+					require.Equal(t, "x+/=", second.URL.Query().Get(tc.param))
+					_, meta, err := extractUpstreamModelCatalog(body, false)
+					require.NoError(t, err)
+					require.EqualValues(t, 4096, meta["b"].ContextWindow)
+				})
+			}
+		})
+	}
+}
