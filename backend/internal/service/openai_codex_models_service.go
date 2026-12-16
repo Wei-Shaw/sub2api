@@ -869,7 +869,19 @@ func grokCodexContextWindow(modelID string) int64 {
 }
 
 func isClaudeCodexModel(modelID string) bool {
-	platform, detected := DetectModelPlatform(modelID)
+	// An account model_mapping can target a Bedrock inference profile ID such as
+	// "us.anthropic.claude-sonnet-4-6" or "global.anthropic.claude-sonnet-5-5".
+	// Strip a known cross-region prefix before the provider-name check so the
+	// Claude fallback behaves the same whether the mapping targets the profile
+	// ID or the public model name. Non-Claude profile IDs still fail closed.
+	normalized := strings.ToLower(strings.TrimSpace(modelID))
+	for _, prefix := range bedrockCrossRegionPrefixes {
+		if strings.HasPrefix(normalized, prefix) {
+			normalized = normalized[len(prefix):]
+			break
+		}
+	}
+	platform, detected := DetectModelPlatform(normalized)
 	return detected && platform == PlatformAnthropic
 }
 

@@ -1065,6 +1065,24 @@ func TestBuildCodexModelsManifestForGroupUsesAnthropicClaudeImageCapabilities(t 
 			modalities: []any{"text", "image"},
 		},
 		{
+			name: "Bedrock US profile mapped from public Claude name", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(11, "us.anthropic.claude-sonnet-4-6", map[string]any{"claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock global profile mapped from public Claude name", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(12, "global.anthropic.claude-sonnet-5-5", map[string]any{"claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock profile with non-Claude model stays text only", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(13, "us.amazon.nova-pro-v1:0", map[string]any{"claude-sonnet-4-6": "us.amazon.nova-pro-v1:0"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
 			name: "mixed pool keeps text only", platform: PlatformAnthropic,
 			model: "claude-sonnet-5-5",
 			accounts: []Account{
