@@ -124,6 +124,18 @@ func (_u *GroupUpdate) AddRateMultiplier(v float64) *GroupUpdate {
 	return _u
 }
 
+// SetModelRateMultipliers sets the "model_rate_multipliers" field.
+func (_u *GroupUpdate) SetModelRateMultipliers(v map[string]float64) *GroupUpdate {
+	_u.mutation.SetModelRateMultipliers(v)
+	return _u
+}
+
+// ClearModelRateMultipliers clears the value of the "model_rate_multipliers" field.
+func (_u *GroupUpdate) ClearModelRateMultipliers() *GroupUpdate {
+	_u.mutation.ClearModelRateMultipliers()
+	return _u
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (_u *GroupUpdate) SetPeakRateEnabled(v bool) *GroupUpdate {
 	_u.mutation.SetPeakRateEnabled(v)
@@ -197,6 +209,20 @@ func (_u *GroupUpdate) SetIsExclusive(v bool) *GroupUpdate {
 func (_u *GroupUpdate) SetNillableIsExclusive(v *bool) *GroupUpdate {
 	if v != nil {
 		_u.SetIsExclusive(*v)
+	}
+	return _u
+}
+
+// SetIsSystemDefault sets the "is_system_default" field.
+func (_u *GroupUpdate) SetIsSystemDefault(v bool) *GroupUpdate {
+	_u.mutation.SetIsSystemDefault(v)
+	return _u
+}
+
+// SetNillableIsSystemDefault sets the "is_system_default" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableIsSystemDefault(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetIsSystemDefault(*v)
 	}
 	return _u
 }
@@ -1624,6 +1650,12 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AddedRateMultiplier(); ok {
 		_spec.AddField(group.FieldRateMultiplier, field.TypeFloat64, value)
 	}
+	if value, ok := _u.mutation.ModelRateMultipliers(); ok {
+		_spec.SetField(group.FieldModelRateMultipliers, field.TypeJSON, value)
+	}
+	if _u.mutation.ModelRateMultipliersCleared() {
+		_spec.ClearField(group.FieldModelRateMultipliers, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)
 	}
@@ -1641,6 +1673,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.IsExclusive(); ok {
 		_spec.SetField(group.FieldIsExclusive, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.IsSystemDefault(); ok {
+		_spec.SetField(group.FieldIsSystemDefault, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(group.FieldStatus, field.TypeString, value)
@@ -2361,6 +2396,18 @@ func (_u *GroupUpdateOne) AddRateMultiplier(v float64) *GroupUpdateOne {
 	return _u
 }
 
+// SetModelRateMultipliers sets the "model_rate_multipliers" field.
+func (_u *GroupUpdateOne) SetModelRateMultipliers(v map[string]float64) *GroupUpdateOne {
+	_u.mutation.SetModelRateMultipliers(v)
+	return _u
+}
+
+// ClearModelRateMultipliers clears the value of the "model_rate_multipliers" field.
+func (_u *GroupUpdateOne) ClearModelRateMultipliers() *GroupUpdateOne {
+	_u.mutation.ClearModelRateMultipliers()
+	return _u
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (_u *GroupUpdateOne) SetPeakRateEnabled(v bool) *GroupUpdateOne {
 	_u.mutation.SetPeakRateEnabled(v)
@@ -2434,6 +2481,20 @@ func (_u *GroupUpdateOne) SetIsExclusive(v bool) *GroupUpdateOne {
 func (_u *GroupUpdateOne) SetNillableIsExclusive(v *bool) *GroupUpdateOne {
 	if v != nil {
 		_u.SetIsExclusive(*v)
+	}
+	return _u
+}
+
+// SetIsSystemDefault sets the "is_system_default" field.
+func (_u *GroupUpdateOne) SetIsSystemDefault(v bool) *GroupUpdateOne {
+	_u.mutation.SetIsSystemDefault(v)
+	return _u
+}
+
+// SetNillableIsSystemDefault sets the "is_system_default" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableIsSystemDefault(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetIsSystemDefault(*v)
 	}
 	return _u
 }
@@ -3891,6 +3952,12 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	if value, ok := _u.mutation.AddedRateMultiplier(); ok {
 		_spec.AddField(group.FieldRateMultiplier, field.TypeFloat64, value)
 	}
+	if value, ok := _u.mutation.ModelRateMultipliers(); ok {
+		_spec.SetField(group.FieldModelRateMultipliers, field.TypeJSON, value)
+	}
+	if _u.mutation.ModelRateMultipliersCleared() {
+		_spec.ClearField(group.FieldModelRateMultipliers, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)
 	}
@@ -3908,6 +3975,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.IsExclusive(); ok {
 		_spec.SetField(group.FieldIsExclusive, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.IsSystemDefault(); ok {
+		_spec.SetField(group.FieldIsSystemDefault, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(group.FieldStatus, field.TypeString, value)

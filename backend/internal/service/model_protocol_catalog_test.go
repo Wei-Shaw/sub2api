@@ -326,6 +326,9 @@ func TestProtocolRulesWithProtocolSets(t *testing.T) {
 	}
 }
 
+// ccCatalogTestSeq 给每个用例生成一个进程内绝对唯一的 base URL 序号（见下面的注释）。
+var ccCatalogTestSeq atomic.Int64
+
 // 经真实入口验证：目录声明模型支持入站协议时原样直通，不做协议转换。
 func TestCommandCodeGatewayPassesThroughCatalogProtocols(t *testing.T) {
 	type observation struct {
@@ -334,7 +337,12 @@ func TestCommandCodeGatewayPassesThroughCatalogProtocols(t *testing.T) {
 	}
 	forward := func(t *testing.T, ingress routingMatrixIngress, model string, catalog map[string][]string) observation {
 		t.Helper()
-		base := fmt.Sprintf("http://cc-%s-%d.example", strings.ReplaceAll(t.Name(), "/", "-"), time.Now().UnixNano())
+		// 【Windows 时钟粒度的坑，2026-12-14】原来用 time.Now().UnixNano() 保证每个用例
+		// 的 base URL 唯一。Windows 上两次 time.Now() 在同一计时器 tick 内可能返回相同值，
+		// 于是两个 forward() 拿到同一个 base URL → 同一个 modelProtocolCatalogKey →
+		// 第二个用例读到第一个用例塞进全局缓存的目录，"目录不可用"那条分支根本没被验证，
+		// 用例随机红（Linux CI 精度高，几乎不撞）。改成进程内自增序号，绝对唯一。
+		base := fmt.Sprintf("http://cc-%s-%d.example", strings.ReplaceAll(t.Name(), "/", "-"), ccCatalogTestSeq.Add(1))
 		account := commandCodeTestAccount(12)
 		account.Credentials["api_base_urls"] = map[string]any{
 			APIProtocolChatCompletions: base + "/provider/v1",

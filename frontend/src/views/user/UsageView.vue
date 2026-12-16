@@ -1,7 +1,15 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <UsageStatsCards v-if="usageStats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+      <!-- show-cost-profit=false：普通用户不看「总成本 / 总盈利」（2026-11-06 主人要求），
+           那两张卡是我们的经营数据。 -->
+      <UsageStatsCards
+        v-if="usageStats"
+        :stats="usageStats"
+        :show-account-cost="false"
+        :strike-standard-cost="true"
+        :show-cost-profit="false"
+      />
 
       <p v-else class="card p-4 text-sm text-gray-500" role="status">
         {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}

@@ -229,6 +229,10 @@ func validateBodyModeParams(mode string, body map[string]any) error {
 	switch mode {
 	case "", MonitorBodyOverrideModeOff:
 		return nil
+	// reply 只要「有回复就算通」，请求体仍然是 adapter 默认的，所以**不要求**填 body；
+	// 用户以前填过的 body 也照旧留在库里不删（切回 merge/replace 时还能用）。
+	case MonitorBodyOverrideModeReply:
+		return nil
 	case MonitorBodyOverrideModeMerge, MonitorBodyOverrideModeReplace:
 		if len(body) == 0 {
 			return ErrChannelMonitorTemplateBodyRequired

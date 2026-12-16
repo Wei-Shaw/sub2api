@@ -270,6 +270,18 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if requestID, _ := parent.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
 		base = context.WithValue(base, ctxkey.RequestID, strings.TrimSpace(requestID))
 	}
+	// 【2026-11-16 修】这里原本是"白名单拷贝"，只带上面两个值；结果「全部分组」的计费在
+	// OpenAI 链路（gpt 系、以及登记成 openai 的 gemini/glm/deepseek/grok/qwen）记账时
+	// 拿不到成员分组 → 倍率退化成「全部分组自己的倍率」。
+	// 实测：gpt-5.6-terra 实际走成员 #10（倍率 0.01），记录里却是 1（最高多收 100 倍）。
+	// Anthropic 链路不受影响（那个服务自己能查分组表），所以只有 OpenAI 侧记错。
+	// 把这两样带过去，计费侧就能按"成员倍率 × 全部分组倍率"算。
+	if options, ok := parent.Value(ctxkey.SystemDefaultRouting).(service.SystemDefaultRoutingOptions); ok {
+		base = context.WithValue(base, ctxkey.SystemDefaultRouting, options)
+	}
+	if group, ok := parent.Value(ctxkey.Group).(*service.Group); ok && group != nil {
+		base = context.WithValue(base, ctxkey.Group, group)
+	}
 	return base
 }
 

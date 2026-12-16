@@ -1,0 +1,19 @@
+# pnpm workspace 配置（只有一个包：frontend 自己）
+#
+# 历史坑（2026-12-10 起 Security Scan 一直红、本地 `pnpm exec` 也用不了）：
+# 这个文件原先写的是
+#   allowBuilds:
+#     esbuild: set this to true or false
+#     vue-demi: set this to true or false
+# 那是没填的占位符 —— `allowBuilds` 也不是 pnpm 的合法字段。pnpm 9 把它当 workspace
+# 配置解析，找不到 packages 就直接报 `packages field missing or empty` 并退出，
+# 于是 CI 的 `pnpm install --frozen-lockfile` 每次都失败。
+#
+# 现在按 pnpm 9 的合法写法：显式声明只有一个包（当前目录），并把需要跑
+# postinstall 的两个包登记出来（esbuild / vue-demi，见 .npmrc 里 ignore-scripts=false 的说明）。
+packages:
+  - '.'
+
+onlyBuiltDependencies:
+  - esbuild
+  - vue-demi

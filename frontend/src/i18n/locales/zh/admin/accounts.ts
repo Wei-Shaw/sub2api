@@ -132,6 +132,35 @@ export default {
         hint: '显示格式为“分组名 / 基础分 / 粘性加分”。基础分按当前筛选条件限定的候选账号计算，包含优先级、负载、排队、错误率、首包延迟、重置窗口、额度余量、计费倍率等因子；粘性加分只在开启粘性加权时用于 previous_response_id 或 session_hash。分数越大越优先。'
       },
       usageWindowsHint: '“5h / 7d”是上游账号（如 OpenAI ChatGPT、Claude）官方的滚动用量窗口限制，由上游对账号设定，并非 sub2api 配置，也与你映射的模型无关。窗口滚动到期后用量会自动重置，无法在 sub2api 端解除该限制。',
+      intelligenceCheck: {
+        title: '智力检测',
+        description: '让该账号跑一次「鹈鹕骑自行车」绘图题，产出可直接预览的 HTML 作品。',
+        intervalLabel: '跑测间隔（分钟）',
+        intervalPlaceholder: '留空则跟随全局设置',
+        intervalHint: '留空跟随全局设置；填写需在 {min}–{max} 分钟之间。',
+        modelLabel: '跑测模型',
+        modelPlaceholder: '留空则跟随全局设置',
+        modelHint: '留空跟随全局设置；填写后该账号只用这个模型跑测。',
+        reasoningEffortLabel: '思考强度',
+        reasoningEffortPlaceholder: '留空则跟随全局设置',
+        reasoningEffortHint: '留空跟随全局设置；填写后该账号用这个思考强度跑测（如 low / medium / high / max）。',
+        // 2026-12-15：与「系统设置 → 智力检测」里那三项同名同义，只是可以按账号覆盖。
+        promptLabel: '题面（提示词）',
+        promptPlaceholder: '留空跟随系统设置：使用系统设置里的题面（默认是画「鹈鹕骑自行车」）',
+        promptHint: '留空跟随系统设置；填写后这个账号只跑你写的题面，适合按账号试不同题型。',
+        systemPromptLabel: '系统提示词',
+        systemPromptPlaceholder: '留空跟随系统设置（Claude 用 Claude Code 的 system、OpenAI 用默认 instructions）',
+        systemPromptHint: '留空跟随系统设置；Claude 自动换成 system 块数组、OpenAI 写 instructions、Chat Completions 插一条 system 消息。',
+        bodyOverrideLabel: '额外请求体（JSON 对象）',
+        bodyOverrideHint: '留空跟随系统设置；填写后深度合并进这个账号的请求体（model 由平台强制写回），非法 JSON 保存会被拒。',
+        // 2026-12-15：只读预览，避免管理员改完想还原时没有参考。
+        previewTitle: '会发给上游的请求体',
+        previewHint: '按当前设置/账号配置实时拼出来（只读，不会真的发请求）；可复制下来当恢复参照。',
+        previewLoad: '预览',
+        previewLoading: '生成中…',
+        previewCopy: '复制',
+        previewCopied: '已复制'
+      },
       ollamaCloud: {
         title: 'Ollama Cloud 用量',
         accountMode: {
@@ -843,6 +872,7 @@ export default {
         responsesModeAuto: '自动',
         responsesModeForceResponses: '强制 Responses',
         responsesModeForceChatCompletions: '强制 Chat Completions',
+        responsesModePassthrough: '按入站协议直通（不转换）',
         responsesModeTextDisabledHint: '未启用 Responses / Chat Completions 端点时，此设置不适用。',
         imagesUrlToB64Json: '生图结果 URL 转 base64',
         imagesUrlToB64JsonDesc:
@@ -856,6 +886,7 @@ export default {
           '用于调度筛选。文本端点会跟随上方 Responses API 支持显示为 Responses、Chat Completions 或自动模式；Embeddings 独立控制 /v1/embeddings。',
         capabilityResponses: 'Responses',
         capabilityTextAuto: 'Responses / Chat Completions（自动）',
+        capabilityTextPassthrough: 'Responses / Chat Completions（直通）',
         capabilityResponsesAuto: 'Responses（自动探测）',
         capabilityChatCompletions: 'Chat Completions',
         capabilityChatCompletionsAuto: 'Chat Completions（自动探测）',
@@ -865,6 +896,7 @@ export default {
         responsesStatusAutoUnknown: '自动探测：未探测',
         responsesStatusForcedResponses: '已强制 Responses',
         responsesStatusForcedChatCompletions: '已强制 Chat Completions',
+        responsesStatusPassthrough: '按入站协议直通',
         planType: '订阅档位（手动覆盖）',
         planTypeDesc: '手动纠正本账号的 ChatGPT 订阅档位（Plus / Pro / Free）。注意：令牌临期刷新或命中 429 限流时，会用真实档位自动覆盖此处设置。',
         planTypeClear: '清空（自动识别）',

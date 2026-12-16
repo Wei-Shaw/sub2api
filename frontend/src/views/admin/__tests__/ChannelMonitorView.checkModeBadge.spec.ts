@@ -49,19 +49,13 @@ const AppLayoutStub = defineComponent({
 })
 
 const TablePageLayoutStub = defineComponent({
+  // 照真实 TablePageLayout 的插槽清单来：页面把表格放在 #table 具名插槽里。
   template: '<section><slot name="filters" /><slot name="table" /><slot name="pagination" /></section>',
 })
 
-// 渲染 cell-provider slot，徽章断言基于它。
-const DataTableStub = defineComponent({
-  props: {
-    data: { type: Array, default: () => [] },
-    columns: { type: Array, default: () => [] },
-    loading: { type: Boolean, default: false },
-  },
-  template: '<div><div v-for="row in data" :key="row.id" class="provider-cell"><slot name="cell-provider" :row="row" /></div></div>',
-})
-
+// 表格是页面里真实的那张普通表格，provider 单元格带 .provider-cell 类，徽章断言基于它。
+// 注意：这里**不要**再给 DataTable 打 stub。渠道监控页 2026-11-24 已改成自己写的一张普通表格
+// （公共 DataTable 带虚拟滚动，展开行插不到被点的那一行正下方），本文件的用例直接跑真实表格即可。
 function makeMonitor(overrides: Partial<ChannelMonitor> = {}): ChannelMonitor {
   return {
     id: 42,
@@ -100,7 +94,6 @@ function mountView() {
       stubs: {
         AppLayout: AppLayoutStub,
         TablePageLayout: TablePageLayoutStub,
-        DataTable: DataTableStub,
         MonitorFiltersBar: true,
         Pagination: true,
         ConfirmDialog: true,

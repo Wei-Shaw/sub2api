@@ -88,6 +88,9 @@ type APIKeyUpdateFields struct {
 	RateLimitUsage bool
 	// IPRules 覆盖 ip_whitelist 与 ip_blacklist。
 	IPRules bool
+	// RoutingOptions 覆盖 smart_switch 与 group_strategy（2026-11-13：智能切换 + 分组策略，
+	// 只对绑「全部分组」的密钥有意义）。
+	RoutingOptions bool
 }
 
 // IsEmpty 报告该次 Update 是否不写任何列。
@@ -238,6 +241,11 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+
+	// 智能切换 + 分组策略（仅对绑「全部分组」的密钥有意义）
+	// SmartSwitch 为 nil 时按 true（默认开）；GroupStrategy 为空时按低倍率优先。
+	SmartSwitch   *bool   `json:"smart_switch"`
+	GroupStrategy *string `json:"group_strategy"`
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -259,6 +267,10 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
+
+	// 智能切换 + 分组策略（nil = 本次不修改；仅对绑「全部分组」的密钥有意义）
+	SmartSwitch   *bool   `json:"smart_switch"`
+	GroupStrategy *string `json:"group_strategy"`
 }
 
 func validateAPIKeyLimit(v float64) error {
@@ -582,20 +594,33 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, err
 	}
 
+	// 智能切换默认开（客户原文第 3 条：全部分组要能自动换到支持该模型的分组）；
+	// 策略默认低倍率优先 —— 认不出来的写法也归一化成默认，不让一个拼错的字符串把建密钥卡住。
+	smartSwitch := true
+	if req.SmartSwitch != nil {
+		smartSwitch = *req.SmartSwitch
+	}
+	groupStrategy := GroupStrategyLowestRate
+	if req.GroupStrategy != nil {
+		groupStrategy = NormalizeGroupStrategy(*req.GroupStrategy)
+	}
+
 	// 创建API Key记录
 	apiKey := &APIKey{
-		UserID:      userID,
-		Key:         key,
-		Name:        html.EscapeString(req.Name),
-		GroupID:     req.GroupID,
-		Status:      StatusActive,
-		IPWhitelist: req.IPWhitelist,
-		IPBlacklist: req.IPBlacklist,
-		Quota:       req.Quota,
-		QuotaUsed:   0,
-		RateLimit5h: req.RateLimit5h,
-		RateLimit1d: req.RateLimit1d,
-		RateLimit7d: req.RateLimit7d,
+		UserID:        userID,
+		Key:           key,
+		Name:          html.EscapeString(req.Name),
+		GroupID:       req.GroupID,
+		Status:        StatusActive,
+		IPWhitelist:   req.IPWhitelist,
+		IPBlacklist:   req.IPBlacklist,
+		Quota:         req.Quota,
+		QuotaUsed:     0,
+		RateLimit5h:   req.RateLimit5h,
+		RateLimit1d:   req.RateLimit1d,
+		RateLimit7d:   req.RateLimit7d,
+		SmartSwitch:   smartSwitch,
+		GroupStrategy: groupStrategy,
 	}
 
 	// Set expiration time if specified
@@ -935,6 +960,17 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		apiKey.RateLimit7d = *req.RateLimit7d
 		fields.RateLimits = true
 	}
+	// 智能切换 + 分组策略：nil = 本次不修改。
+	// 策略值同样要归一化 —— 关掉智能切换时界面上没有这个选项，客户端传什么都不能让它变成未知状态。
+	if req.SmartSwitch != nil {
+		apiKey.SmartSwitch = *req.SmartSwitch
+		fields.RoutingOptions = true
+	}
+	if req.GroupStrategy != nil {
+		apiKey.GroupStrategy = NormalizeGroupStrategy(*req.GroupStrategy)
+		fields.RoutingOptions = true
+	}
+
 	resetRateLimit := req.ResetRateLimitUsage != nil && *req.ResetRateLimitUsage
 	if resetRateLimit {
 		apiKey.Usage5h = 0
@@ -1251,4 +1287,20 @@ func (s *APIKeyService) UpdateRateLimitUsage(ctx context.Context, apiKeyID int64
 		return nil
 	}
 	return s.apiKeyRepo.IncrementRateLimitUsage(ctx, apiKeyID, cost)
+}
+
+// SystemDefaultRoutingMembers 给「全部分组」的密钥准备候选成员（余额计费 + 公开 + 启用）。
+//
+// 认证中间件在识别到密钥绑的是「全部分组」时调用一次，把结果放进请求上下文，
+// 后面无论是普通调度（GatewayService）还是图片调度（OpenAIGatewayService）都能直接用，
+// 不必各自再依赖"列活跃分组"的仓库。
+func (s *APIKeyService) SystemDefaultRoutingMembers(ctx context.Context, umbrellaID int64) []Group {
+	if s == nil || s.groupRepo == nil || umbrellaID <= 0 {
+		return nil
+	}
+	groups, err := s.groupRepo.ListActive(ctx)
+	if err != nil {
+		return nil
+	}
+	return SystemDefaultGroupMembers(groups, umbrellaID)
 }

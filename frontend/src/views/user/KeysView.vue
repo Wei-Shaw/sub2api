@@ -496,58 +496,15 @@
           />
         </div>
 
-        <fieldset v-if="!showEditModal" data-tour="key-form-provider">
-          <legend class="input-label">{{ t('keys.providerLabel') }}</legend>
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <label
-              v-for="provider in createProviderOptions"
-              :key="provider.value"
-              class="relative min-w-0"
-              :class="provider.count === 0 ? 'cursor-not-allowed' : 'cursor-pointer'"
-            >
-              <input
-                type="radio"
-                name="key-provider"
-                :value="provider.value"
-                :checked="createProvider === provider.value"
-                :disabled="provider.count === 0"
-                class="peer sr-only"
-                @change="selectCreateProvider(provider.value)"
-              />
-              <span
-                class="flex h-full flex-col items-center gap-2 rounded-xl border border-gray-200 bg-white px-2 py-3 text-center transition-colors peer-checked:border-primary-500 peer-checked:bg-primary-50/60 peer-checked:ring-1 peer-checked:ring-primary-500 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary-500 peer-disabled:opacity-40 dark:border-dark-600 dark:bg-dark-800 dark:peer-checked:border-primary-500 dark:peer-checked:bg-primary-500/10"
-                :class="provider.count > 0 && 'hover:border-primary-300 dark:hover:border-primary-700'"
-              >
-                <span class="flex h-8 items-center justify-center gap-1.5" aria-hidden="true">
-                  <span
-                    v-for="platform in KEY_GROUP_PROVIDER_ICONS[provider.value]"
-                    :key="platform"
-                    class="flex h-8 w-8 items-center justify-center rounded-lg"
-                    :class="platformBadgeLightClass(platform)"
-                  >
-                    <PlatformIcon :platform="platform" size="lg" />
-                  </span>
-                </span>
-                <span class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ provider.label }}</span>
-              </span>
-              <span
-                v-if="createProvider === provider.value"
-                class="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary-500 text-white"
-                aria-hidden="true"
-              >
-                <Icon name="check" size="xs" :stroke-width="3" />
-              </span>
-            </label>
-          </div>
-          <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400" aria-live="polite">
-            {{ groups.length === 0 ? t('common.noGroupsAvailable') : t(`keys.providerHints.${createProvider}`) }}
-          </p>
-        </fieldset>
+        <!-- 2026-11-13 主人要求（客户原文第 3 条）：建密钥不再先选「厂商」，直接选分组。
+             原来这里有一个厂商单选（anthropic / openai / 国产 / 其他），它唯一的作用是过滤下面的
+             分组下拉；取消之后下拉直接列出全部可选分组（仍可搜索，分组本身带平台徽标）。
+             i18n 里的 keys.providerLabel / keys.providerHints 留着不删，避免动到别处引用。 -->
 
         <div>
           <label class="input-label" for="key-form-group">{{ t('keys.groupLabel') }}</label>
           <Select
-            :key="showEditModal ? 'edit' : createProvider"
+            :key="showEditModal ? 'edit' : 'create'"
             id="key-form-group"
             :aria-label="t('keys.groupLabel')"
             v-model="formData.group_id"
@@ -589,6 +546,48 @@
               />
             </template>
           </Select>
+        </div>
+
+        <!-- 智能切换 + 分组策略（2026-11-13 主人要求）：
+             只有绑「全部分组」时才出现；关掉智能切换，分组策略就整块不显示
+             （主人原话："关闭智能切换之后就不会显示分组策略，自然也就没有这个选倍率的"）。 -->
+        <div v-if="selectedGroupIsSystemDefault" class="space-y-3" data-testid="key-routing-options">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <label class="input-label mb-0" for="key-smart-switch">{{ t('keys.smartSwitchLabel') }}</label>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ t('keys.smartSwitchHint') }}</p>
+            </div>
+            <button
+              id="key-smart-switch"
+              type="button"
+              role="switch"
+              :aria-checked="formData.smart_switch"
+              data-testid="key-smart-switch"
+              @click="formData.smart_switch = !formData.smart_switch"
+              :class="[
+                'relative mt-1 inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none',
+                formData.smart_switch ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+              ]"
+            >
+              <span
+                :class="[
+                  'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                  formData.smart_switch ? 'translate-x-4' : 'translate-x-0'
+                ]"
+              />
+            </button>
+          </div>
+
+          <div v-if="showGroupStrategy" data-testid="key-group-strategy">
+            <label class="input-label" for="key-group-strategy-select">{{ t('keys.groupStrategyLabel') }}</label>
+            <Select
+              id="key-group-strategy-select"
+              v-model="formData.group_strategy"
+              :options="groupStrategyOptions"
+              :searchable="false"
+            />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('keys.groupStrategyHint') }}</p>
+          </div>
         </div>
 
         <!-- Custom Key Section (only for create) -->
@@ -1230,9 +1229,8 @@ import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
 import { maskApiKey } from '@/utils/maskApiKey'
-import PlatformIcon from '@/components/common/PlatformIcon.vue'
-import { platformBadgeLightClass } from '@/utils/platformColors'
-import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
+// 建密钥不再需要「厂商」分类（2026-11-13 主人要求：直接选分组），
+// 所以 PlatformIcon / platformBadgeLightClass / keyGroupProviders 都不再引入。
 import {
   CC_SWITCH_USAGE_SCRIPT,
   buildCcSwitchImportDeeplink,
@@ -1460,8 +1458,25 @@ const formData = ref({
   rate_limit_7d: null as number | null,
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
-  expiration_date: ''
+  expiration_date: '',
+  // 智能切换 + 分组策略（2026-11-13 主人要求）：**只对绑「全部分组」的密钥有意义**。
+  // 默认：智能切换开、低倍率优先。关掉智能切换时界面不显示分组策略（主人原话）。
+  smart_switch: true,
+  group_strategy: 'lowest_rate' as 'lowest_rate' | 'highest_rate'
 })
+
+// 选中的分组是不是系统托管的「全部分组」——只有它才显示智能切换 / 分组策略。
+const selectedGroupIsSystemDefault = computed(() => {
+  const id = formData.value.group_id
+  if (id === null || id === undefined) return false
+  const group = groups.value.find((item) => item.id === id)
+  return group?.is_system_default === true
+})
+
+// 关掉智能切换就不显示策略（主人 2026-11-13 原话：关闭智能切换之后就不会显示分组策略）。
+const showGroupStrategy = computed(
+  () => selectedGroupIsSystemDefault.value && formData.value.smart_switch
+)
 
 // 自定义Key验证
 const customKeyError = computed(() => {
@@ -1539,31 +1554,18 @@ const groupOptions = computed(() =>
   }))
 )
 
-const createProvider = ref<KeyGroupProvider>('anthropic')
-const createProviderOptions = computed(() => KEY_GROUP_PROVIDERS.map((value) => ({
-  value,
-  label: t(`keys.providers.${value}`),
-  count: groups.value.filter((group) => getKeyGroupProvider(group.platform) === value).length
-})))
+// 建密钥/改密钥用同一份分组选项：不再按「厂商」预过滤。
+//
+// 2026-11-13 主人要求（客户原文第 3 条）："当前创建密钥需要选择厂商，改为直接选择分组。"
+// 原来的厂商单选只是过滤器的开关，去掉之后用户在同一个下拉里看到全部可选分组，
+// 想找特定平台的可以用下拉自带的搜索（分组名与平台徽标都在选项里）。
+const formGroupOptions = computed(() => groupOptions.value)
 
-const formGroupOptions = computed(() => showEditModal.value
-  ? groupOptions.value
-  : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
-)
-
-const selectCreateProvider = (provider: KeyGroupProvider) => {
-  if (createProvider.value === provider) return
-  createProvider.value = provider
-  formData.value.group_id = null
-}
-
-// Also handles groups arriving after the create dialog has already opened.
-watch([showCreateModal, createProviderOptions], ([isOpen, providers], [wasOpen]) => {
-  if (!isOpen) return
-  if (!wasOpen || !providers.some((provider) => provider.value === createProvider.value && provider.count > 0)) {
-    selectCreateProvider(providers.find((provider) => provider.count > 0)?.value ?? 'anthropic')
-  }
-  if (!formGroupOptions.value.some((group) => group.value === formData.value.group_id)) {
+// 分组选项可能在弹窗打开后才到（异步拉取），到了之后如果当前选中项已经不在列表里
+// （比如分组被停用、订阅过期、平台不匹配），必须清掉选择，否则会拿一个无效分组去提交。
+watch([showCreateModal, formGroupOptions], ([isOpen, options], [wasOpen]) => {
+  if (!isOpen || !wasOpen) return
+  if (!options.some((group) => group.value === formData.value.group_id)) {
     formData.value.group_id = null
   }
 })
@@ -1736,7 +1738,11 @@ const editKey = (key: ApiKey) => {
     rate_limit_7d: key.rate_limit_7d || null,
     enable_expiration: hasExpiration,
     expiration_preset: 'custom',
-    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
+    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : '',
+    // 后端回传的是"实际生效"的策略（关掉智能切换时它一律是 lowest_rate），
+    // 这里直接用，避免把界面上看不见的旧值又显示出来。
+    smart_switch: key.smart_switch !== false,
+    group_strategy: key.group_strategy === 'highest_rate' ? 'highest_rate' : 'lowest_rate'
   }
   showEditModal.value = true
 }
@@ -1886,6 +1892,11 @@ const handleSubmit = async () => {
         rate_limit_5h: rateLimitData.rate_limit_5h,
         rate_limit_1d: rateLimitData.rate_limit_1d,
         rate_limit_7d: rateLimitData.rate_limit_7d,
+        // 只在绑「全部分组」时提交这两个字段；关掉智能切换时不提交策略值
+        smart_switch: formData.value.smart_switch,
+        ...(showGroupStrategy.value
+          ? { group_strategy: formData.value.group_strategy }
+          : {}),
       }
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
@@ -1902,7 +1913,13 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        {
+          smart_switch: formData.value.smart_switch,
+          ...(showGroupStrategy.value
+            ? { group_strategy: formData.value.group_strategy }
+            : {}),
+        }
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -1962,9 +1979,18 @@ const closeModals = () => {
     rate_limit_7d: null,
     enable_expiration: false,
     expiration_preset: '30',
-    expiration_date: ''
+    expiration_date: '',
+    // 关弹窗回到默认：智能切换开、低倍率优先（与后端默认值一致）
+    smart_switch: true,
+    group_strategy: 'lowest_rate'
   }
 }
+
+// 分组策略下拉的选项（只在智能切换打开且选中的是全部分组时才渲染）
+const groupStrategyOptions = computed(() => [
+  { value: 'lowest_rate', label: t('keys.groupStrategyLowest') },
+  { value: 'highest_rate', label: t('keys.groupStrategyHighest') }
+])
 
 // Show reset quota confirmation dialog
 const confirmResetQuota = () => {

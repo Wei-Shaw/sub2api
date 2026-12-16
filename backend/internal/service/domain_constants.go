@@ -407,6 +407,26 @@ const (
 	SettingKeyCustomMenuItems             = "custom_menu_items"             // 自定义菜单项（JSON 数组）
 	SettingKeyCustomEndpoints             = "custom_endpoints"              // 自定义端点列表（JSON 数组）
 
+	// 智力检测（鹈鹕测试）全局配置
+	SettingKeyIntelligenceCheckEnabled              = "intelligence_check_enabled"                    // 功能总开关（关闭后不再定时跑测）
+	SettingKeyIntelligenceCheckIntervalMinutes      = "intelligence_check_interval_minutes"           // 全局跑测间隔（分钟）
+	SettingKeyIntelligenceCheckModelID              = "intelligence_check_model_id"                   // 全局跑测模型（留空则跳过跑测）
+	SettingKeyIntelligenceCheckReasoningEffort      = "intelligence_check_reasoning_effort"           // 全局思考强度（留空走上游默认）
+	SettingKeyIntelligenceCheckMaxConcurrency       = "intelligence_check_max_concurrency"            // 定时跑测并发上限
+	SettingKeyIntelligenceCheckRunRetryCount        = "intelligence_check_run_retry_count"            // 单次跑测失败后的重试次数
+	SettingKeyIntelligenceCheckRunRetryIntervalSecs = "intelligence_check_run_retry_interval_seconds" // 单次跑测重试间隔（秒）
+	SettingKeyIntelligenceCheckAccountRetryCount    = "intelligence_check_account_retry_count"        // 账号连续失败后的自动恢复尝试次数
+	SettingKeyIntelligenceCheckAccountRetryMinutes  = "intelligence_check_account_retry_interval_minutes"
+	SettingKeyIntelligenceCheckTimeoutSeconds       = "intelligence_check_timeout_seconds"      // 单次跑测超时（秒）
+	SettingKeyIntelligenceCheckMaxTokens            = "intelligence_check_max_tokens"           // 单次跑测最大输出 token
+	SettingKeyIntelligenceCheckMaxRunsPerAccount    = "intelligence_check_max_runs_per_account" // 每账号保留的跑测记录条数
+	SettingKeyIntelligenceCheckStatusSyncEnabled    = "intelligence_check_status_sync_enabled"  // 评审结论是否联动账号状态
+	SettingKeyIntelligenceCheckStreamEnabled        = "intelligence_check_stream_enabled"       // 跑测是否以流式发起（默认流式）
+	// 2026-12-14 主人要求：把「原本由模型默认发给上游的内容」开放给管理员调。
+	SettingKeyIntelligenceCheckPrompt       = "intelligence_check_prompt"        // 题面（留空 = 内置默认题面）
+	SettingKeyIntelligenceCheckSystemPrompt = "intelligence_check_system_prompt" // 系统提示词（留空 = 沿用各协议默认 system/instructions）
+	SettingKeyIntelligenceCheckBodyOverride = "intelligence_check_body_override" // 额外请求体（JSON 对象，深度合并进最终请求体；模型名强制写回）
+
 	// 默认配置
 	SettingKeyDefaultConcurrency   = "default_concurrency"    // 新用户默认并发量
 	SettingKeyDefaultBalance       = "default_balance"        // 新用户默认余额
@@ -484,6 +504,10 @@ const (
 	// SettingKeyOpsEmailNotificationConfig stores JSON config for ops email notifications.
 	SettingKeyOpsEmailNotificationConfig = "ops_email_notification_config"
 
+	// SettingKeyOpsFeishuNotificationConfig stores JSON config for the Feishu group
+	// webhook that receives request-error notifications.
+	SettingKeyOpsFeishuNotificationConfig = "ops_feishu_notification_config"
+
 	// SettingKeyOpsAlertRuntimeSettings stores JSON config for ops alert evaluator runtime settings.
 	SettingKeyOpsAlertRuntimeSettings = "ops_alert_runtime_settings"
 
@@ -515,6 +539,60 @@ const (
 	// SettingKeyChannelMonitorDefaultIntervalSeconds controls the default interval (seconds)
 	// pre-filled when creating a new channel monitor from the admin UI. Range: [15, 3600].
 	SettingKeyChannelMonitorDefaultIntervalSeconds = "channel_monitor_default_interval_seconds"
+
+	// ---- V1 主动探测调优（可在管理员端「渠道监控 → 探测调优」里热改，60 秒内生效）----
+
+	// SettingKeyChannelMonitorWorkerConcurrency 调度器并发执行的探测数上限。
+	// 提高可缩短一轮探测的墙钟时间，但过高会让上游限流、把排队的延迟误记成
+	// 渠道质量下降（实测该上游在并发 20 左右开始出现 p95 劣化）。Range: [1, 50]。
+	SettingKeyChannelMonitorWorkerConcurrency = "channel_monitor_worker_concurrency"
+	// SettingKeyChannelMonitorModelConcurrency 一条渠道里最多同时探测几个模型。
+	SettingKeyChannelMonitorModelConcurrency = "channel_monitor_model_concurrency"
+
+	// SettingKeyChannelMonitorResponseHeaderTimeoutSeconds 等待上游响应头的超时。
+	// 超过该值判定为 error（红）。默认 30 秒。Range: [5, 300]。
+	SettingKeyChannelMonitorResponseHeaderTimeoutSeconds = "channel_monitor_response_header_timeout_seconds"
+
+	// SettingKeyChannelMonitorIdleConnTimeoutSeconds HTTP 连接池空闲连接保活时长。
+	// 必须明显大于探测间隔，否则每轮都重建连接、把上游冷启动延迟记成渠道故障。
+	// 默认 1800 秒（30 分钟）。Range: [30, 7200]。
+	SettingKeyChannelMonitorIdleConnTimeoutSeconds = "channel_monitor_idle_conn_timeout_seconds"
+
+	// SettingKeyChannelMonitorMaxIdleConnsPerHost 每个上游主机保留的空闲连接数。
+	// Go 的 http.Transport 默认只有 2；而 100 个渠道往往指向同一个 host，
+	// 默认值会让绝大部分探测都新建连接。默认 16。Range: [1, 200]。
+	SettingKeyChannelMonitorMaxIdleConnsPerHost = "channel_monitor_max_idle_conns_per_host"
+
+	// SettingKeyChannelMonitorRequestTimeoutSeconds 单次探测的总超时（含读取响应体）。
+	// 默认 45 秒。Range: [10, 600]。
+	SettingKeyChannelMonitorRequestTimeoutSeconds = "channel_monitor_request_timeout_seconds"
+
+	// 探测调优参数的取值范围（handler 校验与 normalize 共用）。
+	ChannelMonitorWorkerConcurrencyMin     = 1
+	ChannelMonitorWorkerConcurrencyMax     = 50
+	ChannelMonitorWorkerConcurrencyDefault = 5
+
+	// 「一条渠道里最多同时探几个模型」（2026-12-11 主人要求）。
+	// 上面的 WorkerConcurrency 管的是「同时跑几条渠道」，管不到渠道内部的并发 ——
+	// 14 个模型同时打上游就是被这一点咬到的（gpt-6-sol / 6.1-sol 30 秒全挂）。
+	ChannelMonitorModelConcurrencyMin      = 1
+	ChannelMonitorModelConcurrencyMax      = 20
+	ChannelMonitorModelConcurrencyDefault  = 3
+	ChannelMonitorResponseHeaderTimeoutMin = 5
+	ChannelMonitorResponseHeaderTimeoutMax = 300
+	// ChannelMonitorResponseHeaderTimeoutDefault 与历史硬编码值保持一致，避免升级后行为漂移。
+	ChannelMonitorResponseHeaderTimeoutDefault = 30
+	ChannelMonitorIdleConnTimeoutMin           = 30
+	ChannelMonitorIdleConnTimeoutMax           = 7200
+	// ChannelMonitorIdleConnTimeoutDefault 由 30 秒提高到 1800 秒：60 秒探测间隔下，
+	// 30 秒保活会让连接在两次探测之间全部过期，逼出上游冷启动。
+	ChannelMonitorIdleConnTimeoutDefault     = 1800
+	ChannelMonitorMaxIdleConnsPerHostMin     = 1
+	ChannelMonitorMaxIdleConnsPerHostMax     = 200
+	ChannelMonitorMaxIdleConnsPerHostDefault = 16
+	ChannelMonitorRequestTimeoutMin          = 10
+	ChannelMonitorRequestTimeoutMax          = 600
+	ChannelMonitorRequestTimeoutDefault      = 45
 
 	// SettingKeyChannelMonitorHideThroughput hides RPM/TPM (and similar absolute
 	// throughput rates) from non-admin user-facing monitor APIs and UI, so users
@@ -565,6 +643,11 @@ const (
 	// and the header entry is hidden. Defaults to false (opt-in feature).
 	SettingKeyModelPlazaEnabled = "model_plaza_enabled"
 
+	// SettingKeyModelPlazaProEnabled is a DB-backed soft switch for the "Model Plaza Pro"
+	// experience layered on the Model Plaza page. Defaults to false (opt-in feature),
+	// mirroring SettingKeyModelPlazaEnabled.
+	SettingKeyModelPlazaProEnabled = "model_plaza_pro_enabled"
+
 	// SettingKeyModelPlazaRequireAuth controls whether the Model Plaza page requires a
 	// logged-in user. When false the page is public and anonymous visitors see only
 	// non-exclusive groups.
@@ -573,6 +656,12 @@ const (
 	// SettingKeyModelPlazaDescription stores the Markdown blurb rendered at the top of
 	// the Model Plaza page (global pricing notes, exchange rate, promotions, ...).
 	SettingKeyModelPlazaDescription = "model_plaza_description"
+
+	// SettingKeyModelPlazaChannelHealthEnabled 控制模型广场的价格卡上要不要显示
+	// 「渠道健康条」（那个模型现在健不健康、成功率多少、来自哪条上游）。
+	// 默认 false（opt-in）：新功能先关着，确认数据对得上再开，避免一上线就
+	// 给所有用户看到半成品。关着时接口连 channel_health 这个字段都不返回。
+	SettingKeyModelPlazaChannelHealthEnabled = "model_plaza_channel_health_enabled"
 
 	// SettingKeyPluginManagementEnabled controls sidebar visibility only; it does
 	// not stop or otherwise change already loaded plugin runtimes.

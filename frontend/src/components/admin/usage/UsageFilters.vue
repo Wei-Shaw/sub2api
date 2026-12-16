@@ -150,6 +150,22 @@
           <Select v-model="filters.upstream_model_mismatch" :options="upstreamModelMismatchOptions" @change="emitChange" />
         </div>
 
+        <!-- 对账状态：让管理员自己核对「哪些还没反查到上游成本」。
+             「未对账」一侧在后端额外要求存在上游请求 ID —— 对账能力上线前的历史行
+             天生无账可对，混进来会让这一项显示成几十万条、真正待办的几条反而被淹没。 -->
+        <div v-if="mode === 'usage'" class="w-full sm:w-auto sm:min-w-[180px]">
+          <label class="input-label">{{ t('admin.usage.upstreamReconciled') }}</label>
+          <Select v-model="filters.upstream_reconciled" :options="upstreamReconciledOptions" @change="emitChange" />
+        </div>
+
+        <!-- 账号类型：真实用户 / 检测账号 / 管理员账户（2026-11-19 主人要求）。
+             用途是把「不进账单」的两类单独筛出来看明细；上方的金额合计恒定不含这两类，
+             与这里选哪一档无关（后端统计接口不读该参数）。 -->
+        <div v-if="mode === 'usage'" class="w-full sm:w-auto sm:min-w-[200px]">
+          <label class="input-label">{{ t('admin.usage.accountTypeFilter') }}</label>
+          <Select v-model="filters.account_type" :options="accountTypeOptions" @change="emitChange" />
+        </div>
+
         <!-- Error Phase Filter (errors only) -->
         <div v-if="mode === 'errors'" class="w-full sm:w-auto sm:min-w-[180px]">
           <label class="input-label">{{ t('admin.ops.errorLog.type') }}</label>
@@ -327,6 +343,21 @@ const upstreamModelMismatchOptions = ref<SelectOption[]>([
   { value: null, label: t('admin.usage.allUpstreamModelAudit') },
   { value: true, label: t('admin.usage.upstreamModelMismatchOnly') },
   { value: false, label: t('admin.usage.upstreamModelMatchedOnly') }
+])
+
+// 账号类型：三档互不重叠，并起来就是全部（检测行本来就挂在管理员名下，
+// 所以「管理员账户」那一档排除了检测行，见后端 appendUsageLogAccountTypeCondition）。
+const accountTypeOptions = ref<SelectOption[]>([
+  { value: null, label: t('admin.usage.accountTypeAll') },
+  { value: 'real', label: t('admin.usage.accountTypeReal') },
+  { value: 'detection', label: t('admin.usage.accountTypeDetection') },
+  { value: 'admin', label: t('admin.usage.accountTypeAdmin') }
+])
+
+const upstreamReconciledOptions = ref<SelectOption[]>([
+  { value: null, label: t('admin.usage.allReconciled') },
+  { value: true, label: t('admin.usage.reconciledOnly') },
+  { value: false, label: t('admin.usage.unreconciledOnly') }
 ])
 
 const emitChange = () => emit('change')

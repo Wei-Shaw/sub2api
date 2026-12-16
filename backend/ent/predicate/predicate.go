@@ -45,6 +45,9 @@ type ChannelMonitorDailyRollup func(*sql.Selector)
 // ChannelMonitorHistory is the predicate function for channelmonitorhistory builders.
 type ChannelMonitorHistory func(*sql.Selector)
 
+// ChannelMonitorModelProbe is the predicate function for channelmonitormodelprobe builders.
+type ChannelMonitorModelProbe func(*sql.Selector)
+
 // ChannelMonitorRequestTemplate is the predicate function for channelmonitorrequesttemplate builders.
 type ChannelMonitorRequestTemplate func(*sql.Selector)
 
@@ -83,6 +86,9 @@ type PromoCodeUsage func(*sql.Selector)
 
 // Proxy is the predicate function for proxy builders.
 type Proxy func(*sql.Selector)
+
+// ReconciliationSyncState is the predicate function for reconciliationsyncstate builders.
+type ReconciliationSyncState func(*sql.Selector)
 
 // RedeemCode is the predicate function for redeemcode builders.
 type RedeemCode func(*sql.Selector)

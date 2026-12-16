@@ -44,6 +44,11 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h *float64 `json:"rate_limit_5h"`
 	RateLimit1d *float64 `json:"rate_limit_1d"`
 	RateLimit7d *float64 `json:"rate_limit_7d"`
+
+	// 智能切换 + 分组策略（2026-11-13 主人要求；只对绑「全部分组」的密钥有意义）
+	// 不传时：smart_switch 按 true、group_strategy 按 lowest_rate。
+	SmartSwitch   *bool   `json:"smart_switch"`
+	GroupStrategy *string `json:"group_strategy"`
 }
 
 // UpdateAPIKeyRequest represents the update API key request payload
@@ -62,6 +67,10 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // 重置限速用量
+
+	// 智能切换 + 分组策略（nil = 本次不修改；只对绑「全部分组」的密钥有意义）
+	SmartSwitch   *bool   `json:"smart_switch"`
+	GroupStrategy *string `json:"group_strategy"`
 }
 
 func validAPIKeyLimit(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
@@ -203,6 +212,8 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		IPWhitelist:   req.IPWhitelist,
 		IPBlacklist:   req.IPBlacklist,
 		ExpiresInDays: req.ExpiresInDays,
+		SmartSwitch:   req.SmartSwitch,
+		GroupStrategy: req.GroupStrategy,
 	}
 	if req.Quota != nil {
 		svcReq.Quota = *req.Quota
@@ -260,6 +271,8 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		RateLimit1d:         req.RateLimit1d,
 		RateLimit7d:         req.RateLimit7d,
 		ResetRateLimitUsage: req.ResetRateLimitUsage,
+		SmartSwitch:         req.SmartSwitch,
+		GroupStrategy:       req.GroupStrategy,
 	}
 	if req.Name != "" {
 		svcReq.Name = &req.Name

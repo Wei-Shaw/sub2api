@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
@@ -26,10 +27,23 @@ type PlazaModel struct {
 	Platform        string
 	Pricing         *ChannelModelPricing
 	OfficialPricing *PlazaOfficialPricing
+	// RateMultiplier 该模型在所属分组上的生效倍率：命中分组「逐模型倍率」就用它，
+	// 否则回落分组统一倍率。取值复用计费入口 Group.EffectiveRateMultiplier，
+	// 与扣费同源；用户专属倍率优先级更高，由 handler 按登录态覆盖。
+	RateMultiplier float64
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
 	TimePricing *TimePricingSchedule
+	// ChannelHealth 这个模型对应的渠道健康（价格卡上那条彩色健康条）。
+	// 开关 model_plaza_channel_health_enabled 关着时为 nil，接口里整个字段省略；
+	// 开关打开但没找到对应监控时 State=unknown、成功率 nil（前端画灰色「—」）。
+	ChannelHealth *PlazaChannelHealth
+	// SupportingGroups 所有「能把这个模型跑起来」的活跃分组（卡片上「支持该模型的分组」那行）。
+	// 除了挂渠道的分组，还包含没挂渠道但绑了同平台账号的月卡各档、以及「全部分组」；
+	// 专属分组排除，按倍率升序、按 id 去重。算法与取舍见 model_plaza_supporting_groups.go。
+	// 为空时保持 nil，DTO 那边带 omitempty，整个字段就不出现。
+	SupportingGroups []PlazaSupportingGroupRef
 }
 
 // PlazaGroup 模型广场中以分组为顶层的条目。
@@ -72,22 +86,53 @@ type ModelPlazaService struct {
 	pricingService *PricingService
 	billingService *BillingService
 	resolver       *ModelPricingResolver
+	settingService *SettingService
+
+	// ---- 渠道健康缓存（见 model_plaza_channel_health.go）----
+	// channelHealthMu 保护下面两个字段（缓存本身和注入的数据源）。
+	channelHealthMu sync.RWMutex
+	// channelHealthSource 查渠道健康原始数据的数据源；nil 表示不启用这个功能。
+	channelHealthSource ModelPlazaChannelHealthSource
+	// channelHealthCache 最近一次刷新出来的快照（带 LoadedAt，用来算过没过期）。
+	channelHealthCache *PlazaChannelHealthSnapshot
+	// channelHealthRefreshMu 只让一个请求去查库，其它请求拿旧数据先返回。
+	channelHealthRefreshMu sync.Mutex
+
+	// ---- 「支持该模型的分组」缓存（见 model_plaza_supporting_groups.go）----
+	// 单独一份字段的理由：渠道健康那份快照的类型在别的文件里（本次改动范围之外，
+	// 不能给它加字段），而且渠道健康受开关控制、这份清单任何时候都要出。
+	// TTL / 过期策略直接复用上面那两个健康条常量，不另立一套。
+	//
+	// supportingGroupsMu 保护下面那份快照。
+	supportingGroupsMu sync.RWMutex
+	// supportingGroupsCache 最近一次刷出来的「分组 -> 账号平台」快照。
+	supportingGroupsCache *plazaSupportingGroupSnapshot
+	// supportingGroupsRefreshMu 只让一个请求去查库。
+	supportingGroupsRefreshMu sync.Mutex
 }
 
 // NewModelPlazaService 创建模型广场服务。
+//
+// channelHealthSource 和 settingService 都可以传 nil：
+//   - channelHealthSource 为 nil 时，广场不带渠道健康（本地开发 / 单测用不着接数据库）；
+//   - settingService 为 nil 时，开关判不出来，按「关」处理。
 func NewModelPlazaService(
 	channelRepo ChannelRepository,
 	groupRepo GroupRepository,
 	pricingService *PricingService,
 	billingService *BillingService,
 	resolver *ModelPricingResolver,
+	channelHealthSource ModelPlazaChannelHealthSource,
+	settingService *SettingService,
 ) *ModelPlazaService {
 	return &ModelPlazaService{
-		channelRepo:    channelRepo,
-		groupRepo:      groupRepo,
-		pricingService: pricingService,
-		billingService: billingService,
-		resolver:       resolver,
+		channelRepo:         channelRepo,
+		groupRepo:           groupRepo,
+		pricingService:      pricingService,
+		billingService:      billingService,
+		resolver:            resolver,
+		channelHealthSource: channelHealthSource,
+		settingService:      settingService,
 	}
 }
 
@@ -100,6 +145,8 @@ func NewModelPlazaService(
 //   - token 模型的单价与阶梯按实收口径合成（见 ResolveContextPricingSchedule），
 //     图片计费模型的档位价按实收口径合成（见 plazaImageDisplayPricing）；
 //   - 每个模型附带官方参考价（查不到为 nil）；
+//   - 每个模型附带「支持该模型的分组」清单：除了挂渠道的分组，还包括没挂渠道但绑了
+//     同平台账号的月卡各档、以及「全部分组」（见 model_plaza_supporting_groups.go）；
 //   - 只返回 Models 非空的分组；分组按 RateMultiplier 升序（同倍率按名称），
 //     组内模型按名称排序。
 //
@@ -150,6 +197,11 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		platform string
 		name     string
 	}
+	// channelGroups 记「哪些活跃分组挂了至少一条活跃渠道」。
+	// 「支持该模型的分组」要靠它区分两条路：挂了渠道的分组模型清单以渠道为准；
+	// 没挂渠道的（月卡各档 / 全部分组）才看账号平台。顺手记一份纯内存的小 map，
+	// 比下面再扫一遍渠道便宜，也保证口径就是主流程这一份。
+	channelGroups := make(map[int64]struct{}, len(groups))
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[modelKey]int, len(groups))
 	for i := range channels {
@@ -166,6 +218,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			if !ok {
 				continue
 			}
+			// 注意：只要这条活跃渠道挂了它就算「挂了渠道」，哪怕这个渠道没有该分组平台的
+			// 模型（下面会被平台隔离挡掉）。事实是「分组下确实有渠道」，不是「渠道带了模型」。
+			channelGroups[gid] = struct{}{}
 			idx := modelIdx[gid]
 			if idx == nil {
 				idx = make(map[modelKey]int, len(supported))
@@ -219,6 +274,16 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		out = append(out, *pg)
 	}
 
+	// 渠道健康条：开关打开才贴，且只在缓存里取（每 60 秒最多查一次库），
+	// 这里不阻塞广场主流程之外的任何东西——定位、倍率都已经算完了。
+	if s.channelHealthEnabled(ctx) {
+		s.attachChannelHealth(ctx, out)
+	}
+
+	// 「支持该模型的分组」：月卡各档 / 「全部分组」这些没挂渠道的分组也要出现在清单里。
+	// 和健康条一样是「有就给、没有就省略」，查不到账号平台只降级、不让广场整页失败。
+	s.attachSupportingGroups(ctx, groups, channelGroups, out)
+
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].RateMultiplier != out[j].RateMultiplier {
 			return out[i].RateMultiplier < out[j].RateMultiplier
@@ -232,6 +297,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 // token 模型取计费阶梯表（单价与档位均由真实计费函数得出），
 // 图片/按次模型（或阶梯表不可用时）沿用渠道定价与分组图片档位价。
 func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaModel, g *Group) {
+	// 行倍率与扣费同源：直接复用计费那条现成入口（逐模型倍率 > 分组统一倍率），
+	// 这里不再自己写一套优先级算术，避免展示与实收各算各的。
+	m.RateMultiplier = g.EffectiveRateMultiplier(m.Name)
 	if groupPricing := matchGroupModelPricing(g, m.Name); groupPricing != nil {
 		m.Pricing = groupPricing
 		// 分组模型级固定价就是实收价，不能再被分组图片兜底档位覆盖。

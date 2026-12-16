@@ -342,6 +342,26 @@ type UpdateSettingsRequest struct {
 	ChannelMonitorShowQuota              *bool   `json:"channel_monitor_show_quota"`
 	ChannelMonitorHideUserRanking        *bool   `json:"channel_monitor_hide_user_ranking"`
 
+	// 智力检测（鹈鹕测试）全局配置；nil 表示本次不修改
+	IntelligenceCheckEnabled                     *bool   `json:"intelligence_check_enabled"`
+	IntelligenceCheckIntervalMinutes             *int    `json:"intelligence_check_interval_minutes"`
+	IntelligenceCheckModelID                     *string `json:"intelligence_check_model_id"`
+	IntelligenceCheckReasoningEffort             *string `json:"intelligence_check_reasoning_effort"`
+	IntelligenceCheckMaxConcurrency              *int    `json:"intelligence_check_max_concurrency"`
+	IntelligenceCheckRunRetryCount               *int    `json:"intelligence_check_run_retry_count"`
+	IntelligenceCheckRunRetryIntervalSeconds     *int    `json:"intelligence_check_run_retry_interval_seconds"`
+	IntelligenceCheckAccountRetryCount           *int    `json:"intelligence_check_account_retry_count"`
+	IntelligenceCheckAccountRetryIntervalMinutes *int    `json:"intelligence_check_account_retry_interval_minutes"`
+	IntelligenceCheckTimeoutSeconds              *int    `json:"intelligence_check_timeout_seconds"`
+	IntelligenceCheckMaxTokens                   *int    `json:"intelligence_check_max_tokens"`
+	IntelligenceCheckMaxRunsPerAccount           *int    `json:"intelligence_check_max_runs_per_account"`
+	IntelligenceCheckStatusSyncEnabled           *bool   `json:"intelligence_check_status_sync_enabled"`
+	IntelligenceCheckStreamEnabled               *bool   `json:"intelligence_check_stream_enabled"`
+	// 2026-12-14：题面 / 系统提示词 / 额外请求体（nil = 不改，空串 = 清空恢复默认）。
+	IntelligenceCheckPrompt       *string `json:"intelligence_check_prompt"`
+	IntelligenceCheckSystemPrompt *string `json:"intelligence_check_system_prompt"`
+	IntelligenceCheckBodyOverride *string `json:"intelligence_check_body_override"`
+
 	// Grok model mapping policy
 	GrokDefaultTextModel           *string `json:"grok_default_text_model"`
 	GrokCrossClientModelMapEnabled *bool   `json:"grok_cross_client_model_map_enabled"`
@@ -354,9 +374,12 @@ type UpdateSettingsRequest struct {
 	SubscriptionEnabled *bool `json:"subscription_enabled"`
 
 	// Model Plaza feature switches + description
-	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth *bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription *string `json:"model_plaza_description"`
+	ModelPlazaEnabled     *bool `json:"model_plaza_enabled"`
+	ModelPlazaProEnabled  *bool `json:"model_plaza_pro_enabled"`
+	ModelPlazaRequireAuth *bool `json:"model_plaza_require_auth"`
+	// ModelPlazaChannelHealthEnabled 广场价格卡上那条渠道健康条的开关（默认关）。
+	ModelPlazaChannelHealthEnabled *bool   `json:"model_plaza_channel_health_enabled"`
+	ModelPlazaDescription          *string `json:"model_plaza_description"`
 
 	// Plugin management menu visibility switch; plugin runtime is unaffected.
 	PluginManagementEnabled *bool `json:"plugin_management_enabled"`
@@ -503,6 +526,19 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+
+	// 2026-12-14：智力检测的「额外请求体」必须是合法 JSON 对象 —— 界面上写着「非法 JSON 保存时会被拒」，
+	// 这里就得真的拒，而不是等跑测时静默忽略（那样管理员会以为改生效了）。
+	if req.IntelligenceCheckBodyOverride != nil {
+		raw := strings.TrimSpace(*req.IntelligenceCheckBodyOverride)
+		if raw != "" {
+			var probe map[string]any
+			if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+				response.BadRequest(c, "intelligence_check_body_override must be a JSON object: "+err.Error())
+				return
+			}
+		}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -1954,6 +1990,109 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ChannelMonitorHideUserRanking
 		}(),
+		IntelligenceCheckEnabled: func() bool {
+			if req.IntelligenceCheckEnabled != nil {
+				return *req.IntelligenceCheckEnabled
+			}
+			return previousSettings.IntelligenceCheckEnabled
+		}(),
+		IntelligenceCheckIntervalMinutes: func() int {
+			if req.IntelligenceCheckIntervalMinutes != nil {
+				return *req.IntelligenceCheckIntervalMinutes
+			}
+			return previousSettings.IntelligenceCheckIntervalMinutes
+		}(),
+		IntelligenceCheckModelID: func() string {
+			if req.IntelligenceCheckModelID != nil {
+				return *req.IntelligenceCheckModelID
+			}
+			return previousSettings.IntelligenceCheckModelID
+		}(),
+		IntelligenceCheckReasoningEffort: func() string {
+			if req.IntelligenceCheckReasoningEffort != nil {
+				return *req.IntelligenceCheckReasoningEffort
+			}
+			return previousSettings.IntelligenceCheckReasoningEffort
+		}(),
+		IntelligenceCheckMaxConcurrency: func() int {
+			if req.IntelligenceCheckMaxConcurrency != nil {
+				return *req.IntelligenceCheckMaxConcurrency
+			}
+			return previousSettings.IntelligenceCheckMaxConcurrency
+		}(),
+		IntelligenceCheckRunRetryCount: func() int {
+			if req.IntelligenceCheckRunRetryCount != nil {
+				return *req.IntelligenceCheckRunRetryCount
+			}
+			return previousSettings.IntelligenceCheckRunRetryCount
+		}(),
+		IntelligenceCheckRunRetryIntervalSeconds: func() int {
+			if req.IntelligenceCheckRunRetryIntervalSeconds != nil {
+				return *req.IntelligenceCheckRunRetryIntervalSeconds
+			}
+			return previousSettings.IntelligenceCheckRunRetryIntervalSeconds
+		}(),
+		IntelligenceCheckAccountRetryCount: func() int {
+			if req.IntelligenceCheckAccountRetryCount != nil {
+				return *req.IntelligenceCheckAccountRetryCount
+			}
+			return previousSettings.IntelligenceCheckAccountRetryCount
+		}(),
+		IntelligenceCheckAccountRetryIntervalMinutes: func() int {
+			if req.IntelligenceCheckAccountRetryIntervalMinutes != nil {
+				return *req.IntelligenceCheckAccountRetryIntervalMinutes
+			}
+			return previousSettings.IntelligenceCheckAccountRetryIntervalMinutes
+		}(),
+		IntelligenceCheckTimeoutSeconds: func() int {
+			if req.IntelligenceCheckTimeoutSeconds != nil {
+				return *req.IntelligenceCheckTimeoutSeconds
+			}
+			return previousSettings.IntelligenceCheckTimeoutSeconds
+		}(),
+		IntelligenceCheckMaxTokens: func() int {
+			if req.IntelligenceCheckMaxTokens != nil {
+				return *req.IntelligenceCheckMaxTokens
+			}
+			return previousSettings.IntelligenceCheckMaxTokens
+		}(),
+		IntelligenceCheckMaxRunsPerAccount: func() int {
+			if req.IntelligenceCheckMaxRunsPerAccount != nil {
+				return *req.IntelligenceCheckMaxRunsPerAccount
+			}
+			return previousSettings.IntelligenceCheckMaxRunsPerAccount
+		}(),
+		IntelligenceCheckStatusSyncEnabled: func() bool {
+			if req.IntelligenceCheckStatusSyncEnabled != nil {
+				return *req.IntelligenceCheckStatusSyncEnabled
+			}
+			return previousSettings.IntelligenceCheckStatusSyncEnabled
+		}(),
+		IntelligenceCheckStreamEnabled: func() bool {
+			if req.IntelligenceCheckStreamEnabled != nil {
+				return *req.IntelligenceCheckStreamEnabled
+			}
+			return previousSettings.IntelligenceCheckStreamEnabled
+		}(),
+		// 题面 / 系统提示词 / 额外请求体：nil = 不动，空串 = 显式清空（恢复默认）。
+		IntelligenceCheckPrompt: func() string {
+			if req.IntelligenceCheckPrompt != nil {
+				return strings.TrimSpace(*req.IntelligenceCheckPrompt)
+			}
+			return previousSettings.IntelligenceCheckPrompt
+		}(),
+		IntelligenceCheckSystemPrompt: func() string {
+			if req.IntelligenceCheckSystemPrompt != nil {
+				return strings.TrimSpace(*req.IntelligenceCheckSystemPrompt)
+			}
+			return previousSettings.IntelligenceCheckSystemPrompt
+		}(),
+		IntelligenceCheckBodyOverride: func() string {
+			if req.IntelligenceCheckBodyOverride != nil {
+				return strings.TrimSpace(*req.IntelligenceCheckBodyOverride)
+			}
+			return previousSettings.IntelligenceCheckBodyOverride
+		}(),
 		GrokDefaultTextModel: func() string {
 			if req.GrokDefaultTextModel != nil {
 				return *req.GrokDefaultTextModel
@@ -1990,11 +2129,23 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ModelPlazaEnabled
 		}(),
+		ModelPlazaProEnabled: func() bool {
+			if req.ModelPlazaProEnabled != nil {
+				return *req.ModelPlazaProEnabled
+			}
+			return previousSettings.ModelPlazaProEnabled
+		}(),
 		ModelPlazaRequireAuth: func() bool {
 			if req.ModelPlazaRequireAuth != nil {
 				return *req.ModelPlazaRequireAuth
 			}
 			return previousSettings.ModelPlazaRequireAuth
+		}(),
+		ModelPlazaChannelHealthEnabled: func() bool {
+			if req.ModelPlazaChannelHealthEnabled != nil {
+				return *req.ModelPlazaChannelHealthEnabled
+			}
+			return previousSettings.ModelPlazaChannelHealthEnabled
 		}(),
 		ModelPlazaDescription: func() string {
 			if req.ModelPlazaDescription != nil {
@@ -2430,12 +2581,29 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PaymentAlipayForceQRCode:                               updatedPaymentCfg.AlipayForceQRCode,
 		PaymentAlipayMobilePrecreateDeepLink:                   updatedPaymentCfg.AlipayMobilePrecreateDeepLink,
 
-		ChannelMonitorEnabled:                updatedSettings.ChannelMonitorEnabled,
-		ChannelMonitorMode:                   updatedSettings.ChannelMonitorMode,
-		ChannelMonitorDefaultIntervalSeconds: updatedSettings.ChannelMonitorDefaultIntervalSeconds,
-		ChannelMonitorHideThroughput:         updatedSettings.ChannelMonitorHideThroughput,
-		ChannelMonitorShowQuota:              updatedSettings.ChannelMonitorShowQuota,
-		ChannelMonitorHideUserRanking:        updatedSettings.ChannelMonitorHideUserRanking,
+		ChannelMonitorEnabled:                        updatedSettings.ChannelMonitorEnabled,
+		ChannelMonitorMode:                           updatedSettings.ChannelMonitorMode,
+		ChannelMonitorDefaultIntervalSeconds:         updatedSettings.ChannelMonitorDefaultIntervalSeconds,
+		ChannelMonitorHideThroughput:                 updatedSettings.ChannelMonitorHideThroughput,
+		ChannelMonitorShowQuota:                      updatedSettings.ChannelMonitorShowQuota,
+		ChannelMonitorHideUserRanking:                updatedSettings.ChannelMonitorHideUserRanking,
+		IntelligenceCheckEnabled:                     updatedSettings.IntelligenceCheckEnabled,
+		IntelligenceCheckIntervalMinutes:             updatedSettings.IntelligenceCheckIntervalMinutes,
+		IntelligenceCheckModelID:                     updatedSettings.IntelligenceCheckModelID,
+		IntelligenceCheckReasoningEffort:             updatedSettings.IntelligenceCheckReasoningEffort,
+		IntelligenceCheckMaxConcurrency:              updatedSettings.IntelligenceCheckMaxConcurrency,
+		IntelligenceCheckRunRetryCount:               updatedSettings.IntelligenceCheckRunRetryCount,
+		IntelligenceCheckRunRetryIntervalSeconds:     updatedSettings.IntelligenceCheckRunRetryIntervalSeconds,
+		IntelligenceCheckAccountRetryCount:           updatedSettings.IntelligenceCheckAccountRetryCount,
+		IntelligenceCheckAccountRetryIntervalMinutes: updatedSettings.IntelligenceCheckAccountRetryIntervalMinutes,
+		IntelligenceCheckTimeoutSeconds:              updatedSettings.IntelligenceCheckTimeoutSeconds,
+		IntelligenceCheckMaxTokens:                   updatedSettings.IntelligenceCheckMaxTokens,
+		IntelligenceCheckMaxRunsPerAccount:           updatedSettings.IntelligenceCheckMaxRunsPerAccount,
+		IntelligenceCheckStatusSyncEnabled:           updatedSettings.IntelligenceCheckStatusSyncEnabled,
+		IntelligenceCheckStreamEnabled:               updatedSettings.IntelligenceCheckStreamEnabled,
+		IntelligenceCheckPrompt:                      updatedSettings.IntelligenceCheckPrompt,
+		IntelligenceCheckSystemPrompt:                updatedSettings.IntelligenceCheckSystemPrompt,
+		IntelligenceCheckBodyOverride:                updatedSettings.IntelligenceCheckBodyOverride,
 
 		GrokDefaultTextModel:           updatedSettings.GrokDefaultTextModel,
 		GrokCrossClientModelMapEnabled: updatedSettings.GrokCrossClientModelMapEnabled,
@@ -2444,10 +2612,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
 
-		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
-		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,
-		ModelPlazaDescription:   updatedSettings.ModelPlazaDescription,
-		PluginManagementEnabled: updatedSettings.PluginManagementEnabled,
+		ModelPlazaEnabled:              updatedSettings.ModelPlazaEnabled,
+		ModelPlazaProEnabled:           updatedSettings.ModelPlazaProEnabled,
+		ModelPlazaRequireAuth:          updatedSettings.ModelPlazaRequireAuth,
+		ModelPlazaChannelHealthEnabled: updatedSettings.ModelPlazaChannelHealthEnabled,
+		ModelPlazaDescription:          updatedSettings.ModelPlazaDescription,
+		PluginManagementEnabled:        updatedSettings.PluginManagementEnabled,
 
 		AffiliateEnabled: updatedSettings.AffiliateEnabled,
 

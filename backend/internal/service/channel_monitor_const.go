@@ -27,8 +27,6 @@ const (
 	// 用于限制首次上线回填（30 天）+ 少量余量，避免长事务。
 	monitorMaintenanceMaxDaysPerRun = 35
 	// monitorWorkerConcurrency 调度器并发执行的监控数（pond 池容量）。
-	monitorWorkerConcurrency = 5
-	// monitorStartupLoadTimeout Start 时一次性加载所有 enabled monitor 的总超时。
 	monitorStartupLoadTimeout = 10 * time.Second
 	// monitorMinIntervalSeconds / monitorMaxIntervalSeconds 用户配置的检测间隔上下限。
 	monitorMinIntervalSeconds = 15
@@ -44,6 +42,8 @@ const (
 	// monitorChallengeMin / monitorChallengeMax challenge 操作数范围。
 	monitorChallengeMin = 1
 	monitorChallengeMax = 50
+	// monitorDefaultSortOrder 新建监控默认展示顺序，数值越小越靠前。
+	monitorDefaultSortOrder = 1000
 
 	// providerOpenAIPath OpenAI Chat Completions 路径（Kimi / DeepSeek 同为 OpenAI 兼容）。
 	providerOpenAIPath = "/v1/chat/completions"
@@ -135,12 +135,8 @@ const (
 	monitorRunOneBuffer = 10 * time.Second
 
 	// monitorIdleConnTimeout HTTP transport 空闲连接关闭超时。
-	monitorIdleConnTimeout = 30 * time.Second
-	// monitorTLSHandshakeTimeout HTTP transport TLS 握手超时。
 	monitorTLSHandshakeTimeout = 10 * time.Second
 	// monitorResponseHeaderTimeout HTTP transport 等待响应头超时。
-	monitorResponseHeaderTimeout = 30 * time.Second
-	// monitorPingDiscardMaxBytes ping 时丢弃响应体的最大字节数。
 	monitorPingDiscardMaxBytes = 1024
 
 	// monitorDialTimeout 自定义 dialer 单次连接超时。
@@ -204,6 +200,25 @@ var (
 	)
 	ErrChannelMonitorAPIKeyDecryptFailed = infraerrors.InternalServer(
 		"CHANNEL_MONITOR_KEY_DECRYPT_FAILED", "api key decryption failed; please re-edit the monitor with a fresh key",
+	)
+
+	// ---- 每模型专属探针的校验错误（migration 257）----
+	// 都是 400：属于用户填错了，不是服务端故障。
+	ErrChannelMonitorModelProbeUnknownModel = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_UNKNOWN_MODEL",
+		"model probe refers to a model that is not in this monitor's primary_model or extra_models",
+	)
+	ErrChannelMonitorModelProbeInvalidModel = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_INVALID_MODEL", "model probe model name is too long",
+	)
+	ErrChannelMonitorModelProbeInvalidProvider = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_INVALID_PROVIDER", "model probe provider is not a supported provider",
+	)
+	ErrChannelMonitorModelProbeInvalidEndpoint = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_INVALID_ENDPOINT", "model probe endpoint must be a valid https URL without query/fragment",
+	)
+	ErrChannelMonitorModelProbeEndpointScheme = infraerrors.BadRequest(
+		"CHANNEL_MONITOR_MODEL_PROBE_ENDPOINT_SCHEME", "model probe endpoint must use https scheme",
 	)
 )
 

@@ -48,6 +48,52 @@ export default {
 
     // Channel Management
     channels: {
+      // 按平台看渠道（/admin/channels/by-platform）。
+      // 放在 channels 下面，是因为它跟「渠道管理」是同一个父菜单。
+      byPlatform: {
+        title: '渠道健康总览',
+        description: '按平台分组查看每条渠道的模型与健康度，点开渠道可以看每个模型的成功率、延迟和探针来源',
+        allPlatforms: '全部平台',
+        unclassified: '未分类',
+        loading: '正在加载渠道数据…',
+        loadError: '加载渠道监控失败',
+        empty: '没有符合条件的渠道',
+        emptyHint: '换个平台筛选，或者到「渠道监控」里先建一条监控',
+        refresh: '刷新',
+        demoOn: '演示数据：开',
+        demoOff: '演示数据：关',
+        demoToggleHint: '打开后用内置样例数据展示效果，不发任何网络请求',
+        sectionSummary: '共 {channels} 条渠道 · {models} 个模型',
+        modelCount: '{count} 个模型',
+        lastChecked: '最近成功 {time}',
+        never: '从未',
+        justNow: '刚刚',
+        minutesAgo: '{count} 分钟前',
+        hoursAgo: '{count} 小时前',
+        daysAgo: '{count} 天前',
+        windowLabel: '近 24 小时',
+        noSample: '暂无样本',
+        noModels: '这条渠道还没有配置模型',
+        customProbeHint: '专属探针：{host}',
+        configureProbe: '探针设置',
+        probePending: '探针设置弹窗还在开发中',
+        probeDisabledInDemo: '演示数据不能修改探针',
+        health: {
+          healthy: '正常',
+          warning: '告警',
+          critical: '异常',
+          unknown: '未采集'
+        },
+        columns: {
+          model: '模型',
+          health: '健康条',
+          successRate: '成功率',
+          latency: '延迟',
+          sellPrice: '售价（输入 / 输出）',
+          officialPrice: '官方价（输入 / 输出）',
+          probe: '探针'
+        }
+      },
       title: '渠道管理',
       description: '管理渠道和自定义模型定价',
       searchChannels: '搜索渠道...',
@@ -575,6 +621,15 @@ export default {
       deleteSuccess: '监控删除成功',
       loadError: '加载监控列表失败',
       deleteConfirm: '确定要删除监控「{name}」吗？此操作不可撤销。',
+      clearData: '清除数据',
+      clearing: '清除中',
+      clearDataHint:
+        '清空该渠道的全部监控数据（探测明细 + 每日汇总），7 天可用率、延迟、成功率会归零；监控自身的配置保留不动。',
+      clearDataConfirm:
+        '确定要清除监控「{name}」的全部监控数据吗？该渠道的所有探测明细与每日汇总都会被删除，可用率、延迟、成功率随即归零，且不可撤销。监控自身的配置（地址 / Key / 检测间隔 / 启用状态）不会被改动，下一次探测会重新开始积累数据。',
+      clearDataConfirmButton: '确认清除',
+      clearDataSuccess: '已清除该渠道数据：探测明细 {history} 条、每日汇总 {rollups} 条',
+      clearDataFailed: '清除渠道数据失败',
       nameRequired: '请输入监控名称',
       primaryModelRequired: '请输入主模型',
       linkedAccountRequired: '请选择关联账号',
@@ -583,6 +638,7 @@ export default {
         provider: '供应商',
         primaryModel: '主模型',
         availability7d: '7 天可用率',
+        sortOrder: '展示顺序',
         latency: '延迟 (ms)',
         enabled: '启用',
         actions: '操作'
@@ -590,6 +646,8 @@ export default {
       form: {
         name: '名称',
         namePlaceholder: '输入监控名称',
+        sortOrder: '展示顺序',
+        sortOrderHint: '数字越小越靠前，默认值为 1000',
         provider: '平台',
         checkMode: '检查方式',
         checkModeProbe: '探活',
@@ -623,8 +681,13 @@ export default {
         primaryModelPlaceholder: 'gpt-4o-mini',
         extraModels: '附加模型',
         extraModelsPlaceholder: '回车添加附加模型',
-        groupName: '分组名称',
-        groupNamePlaceholder: '可选，用于在用户视图中聚合显示',
+        groupName: '分组标签（仅展示）',
+        groupNamePlaceholder: '可选，用于在用户视图中聚合显示；不参与分组绑定',
+        groupNameHint: '纯展示标签：它不再参与分组归属判定，绑定关系以上面的「绑定分组」为准。',
+        groupBind: '绑定分组',
+        groupBindPlaceholder: '选择一个已有的模型广场分组',
+        groupBindHint: '模型广场 Pro 的卡片按这里选的分组显示模型与定价；留空则卡片照常显示，但没有模型与定价。',
+        groupBindNone: '不绑定分组',
         intervalSeconds: '检测间隔 (秒)',
         intervalSecondsHint: '范围：15 - 3600 秒',
         jitterSeconds: '随机抖动 (± 秒)',
@@ -650,9 +713,14 @@ export default {
         bodyModeOff: '默认',
         bodyModeMerge: '合并',
         bodyModeReplace: '覆盖',
+        bodyModeReply: '只要求回复',
         bodyModeHintOff: '使用 adapter 默认请求体（带 challenge 数学题校验）。',
         bodyModeHintMerge: '与默认请求体浅合并，用户字段优先；但 model / messages / contents 会被保护不允许覆盖（动这些字段请用「覆盖」模式）。',
         bodyModeHintReplace: '完全用下方 JSON 作为请求体。注意：此模式下跳过 challenge 校验，改为 HTTP 2xx + 响应文本非空即视为可用。',
+        bodyModeHintReply:
+          '只要求有回复：不再让模型做数学题 —— 上游返回 2xx 且有文字就判定为健康。下方 JSON 可以改（和「覆盖」一致：提示词、是否流式都随你填），**只有模型名不归这里管**，探活时会自动用这条渠道正在测的那个模型。留空则用默认请求体。',
+        // 2026-12-10：reply 模式也要能改提示词/流式，只有模型不可改
+        bodyModelLockedHint: '模型名不可改：保存时会用这条渠道正在测的模型覆盖 JSON 里的 model。',
         bodyJson: 'Body JSON',
         bodyJsonFormat: '格式化',
         bodyJsonHint: '失焦时自动解析校验。留空等价于没有覆盖。',
@@ -695,7 +763,29 @@ export default {
           description: '说明',
           descriptionPlaceholder: '可选：说明这个模板的用途和来源（抓包日期等）'
         }
-      }
+      },
+      tuning: {
+        title: '探测调优',
+        subtitle: '并发、超时与连接保活，改完约 60 秒内自动生效，无需重启服务',
+        unsaved: '未保存',
+        range: '范围',
+        saveSuccess: '已保存，将在下一轮探测（约 60 秒内）自动生效',
+        effectiveHint: '说明：连接保活时长需明显大于探测间隔，否则每次探测都要重建连接，会把上游冷启动延迟误记成渠道故障。并发数过高会让上游限流、把排队延迟当成渠道质量下降，建议不超过 10。',
+        highConcurrencyWarning: '当前并发高于 10：上游可能开始限流，探测到的延迟会混入我们自己造成的排队，测出的结果不再代表渠道真实质量。',
+        workerConcurrency: '探测并发数',
+        modelConcurrency: '单渠道模型并发数',
+        modelConcurrencyHint:
+          '一条渠道里最多同时探测几个模型（默认 3）。调小＝更温和、不容易把上游压出超时；调大＝一轮更快跑完。',
+        workerConcurrencyHint: '同时执行的探测数量。提高可缩短一轮耗时，过高会触发上游限流。',
+        responseHeaderTimeout: '响应头超时',
+        responseHeaderTimeoutHint: '等待上游返回响应头的上限，超过即判定为失败（红）。',
+        idleConnTimeout: '连接空闲保活',
+        idleConnTimeoutHint: '空闲连接的保活时长。必须明显大于探测间隔，否则每轮都重建连接。',
+        maxIdleConnsPerHost: '每主机空闲连接',
+        maxIdleConnsPerHostHint: '每个上游地址保留的空闲连接数。默认值偏小会让探测频繁新建连接。',
+        requestTimeout: '请求总超时',
+        requestTimeoutHint: '单次探测的总时长上限，包含读取响应体。',
+      },
     },
 
     // Subscriptions Management

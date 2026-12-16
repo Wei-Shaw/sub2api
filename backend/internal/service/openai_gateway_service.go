@@ -1311,3 +1311,19 @@ func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Acco
 		return "", "", fmt.Errorf("unsupported account type: %s", account.Type)
 	}
 }
+
+// ResolveSystemDefaultRoute 是 OpenAIGatewayService 侧的同一套解析（图片/生图走它）。
+//
+// 它手上没有分组仓库，所以只认认证中间件放进 ctx 的成员列表（options.Members）；
+// 渠道限制判断用它自己的 channelService（签名与 GatewayService 的同名方法一致）。
+func (s *OpenAIGatewayService) ResolveSystemDefaultRoute(ctx context.Context, umbrella *Group, options SystemDefaultRoutingOptions, model string) (*SystemDefaultMemberRoute, error) {
+	if umbrella == nil || !umbrella.IsSystemDefault {
+		return nil, nil
+	}
+	if s == nil || len(options.Members) == 0 {
+		return nil, ErrSystemDefaultNoMember
+	}
+	return resolveSystemDefaultRouteFrom(ctx, umbrella, options, model, options.Members, func(groupID int64) bool {
+		return s.checkChannelPricingRestriction(ctx, &groupID, model)
+	})
+}

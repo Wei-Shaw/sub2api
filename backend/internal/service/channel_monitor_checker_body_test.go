@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -14,13 +15,33 @@ import (
 	"time"
 )
 
-// swapMonitorHTTPClient 临时替换 monitorHTTPClient 为不带 SSRF 校验的普通 client，
+// swapMonitorHTTPClient 临时替换共享 client 为不带 SSRF 校验的普通 client，
 // 让 httptest (127.0.0.1) 能连通。测试结束后恢复。
+//
+// client 现在按参数指纹懒重建，所以替换缓存的同时要把指纹一起钉住，
+// 否则下一次 monitorClientFor() 会因为指纹不匹配而把测试 client 重建掉。
 func swapMonitorHTTPClient(t *testing.T) {
 	t.Helper()
-	orig := monitorHTTPClient
-	monitorHTTPClient = &http.Client{Timeout: 5 * time.Second}
-	t.Cleanup(func() { monitorHTTPClient = orig })
+	monitorClientMu.Lock()
+	origCache, origPing, origFP := monitorClientCache, monitorPingCache, monitorClientFingerprint
+	testClient := &http.Client{Timeout: 5 * time.Second}
+	monitorClientCache, monitorPingCache = testClient, testClient
+	monitorClientFingerprint = currentMonitorFingerprintForTest()
+	monitorClientMu.Unlock()
+	t.Cleanup(func() {
+		monitorClientMu.Lock()
+		monitorClientCache, monitorPingCache, monitorClientFingerprint = origCache, origPing, origFP
+		monitorClientMu.Unlock()
+	})
+}
+
+// currentMonitorFingerprintForTest 复刻 monitorClientFor 内部的指纹算法，
+// 使测试替换的 client 不会被立即重建。
+func currentMonitorFingerprintForTest() string {
+	t := currentMonitorTuning()
+	return fmt.Sprintf("%d|%d|%d|%d",
+		t.RequestTimeoutSeconds, t.ResponseHeaderTimeoutSeconds,
+		t.IdleConnTimeoutSeconds, t.MaxIdleConnsPerHost)
 }
 
 // captureHandler 把每次收到的请求 body 和 headers 存起来，测试断言用。
@@ -439,9 +460,11 @@ func TestRunCheckForModel_ReplaceMode_FullBodyUsedAndChallengeSkipped(t *testing
 	}
 	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x", opts)
 
-	// 请求 body = 用户提供的原样
-	if h.lastBody["model"] != "user-forced-model" {
-		t.Errorf("replace mode should use user's model, got %v", h.lastBody["model"])
+	// 2026-12-11 变更：replace 模式也会把**当前探针的模型名**写回 body。
+	// 原因见 buildRequestBody 的注释：线上有管理员贴了不带 model 的 JSON，上游直接 400。
+	// 所以这里断言的是「用户的其他字段照抄，model 由我们覆盖」。
+	if h.lastBody["model"] != "claude-x" {
+		t.Errorf("replace mode must inject the probed model, got %v", h.lastBody["model"])
 	}
 	if h.lastBody["system"] != "You are someone else" {
 		t.Errorf("replace mode should use user's system, got %v", h.lastBody["system"])
@@ -468,6 +491,99 @@ func TestRunCheckForModel_ReplaceMode_EmptyResponseIsFailed(t *testing.T) {
 	}
 	if !strings.Contains(res.Message, "replace-mode") {
 		t.Errorf("failure message should hint replace-mode, got %q", res.Message)
+	}
+}
+
+// ---- reply 模式（2026-11-26 主人要求「只要求回复就判定渠道健康」）----
+
+// reply 模式**没有**自定义请求体时（历史配置 / 大多数渠道）：仍走 adapter 默认请求体，
+// 只是 prompt 换成「回个 OK 就行」；上游回一句 OK 就算 operational。
+func TestRunCheckForModel_ReplyMode_SkipsChallengeButKeepsRealModel(t *testing.T) {
+	h := &captureHandler{respondText: "OK"}
+	endpoint := setupFakeAnthropic(t, h)
+
+	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x",
+		&CheckOptions{BodyOverrideMode: MonitorBodyOverrideModeReply})
+
+	if res.Status != MonitorStatusOperational {
+		t.Fatalf("reply mode with 2xx + non-empty text should be operational, got status=%s message=%q", res.Status, res.Message)
+	}
+	if h.lastBody["model"] != "claude-x" {
+		t.Errorf("reply mode must keep the real model name, got %v", h.lastBody["model"])
+	}
+	msgs, _ := h.lastBody["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("reply mode should send exactly one user message, got %+v", h.lastBody["messages"])
+	}
+	first, _ := msgs[0].(map[string]any)
+	content, _ := first["content"].(string)
+	if content != monitorReplyOnlyPrompt {
+		t.Errorf("reply mode prompt should be %q, got %q", monitorReplyOnlyPrompt, content)
+	}
+	if strings.Contains(content, "Calculate") {
+		t.Error("reply mode must not send the arithmetic challenge")
+	}
+}
+
+// reply 模式**带**自定义请求体（2026-12-10 主人要求「和覆盖的一致，只是模型不可改」）：
+//   - 提示词 / stream / max_tokens 全部按管理员填的发；
+//   - 只有 model 被强制改回「这次探活真正在测的模型」，JSON 里写什么都不算数。
+func TestRunCheckForModel_ReplyMode_UsesCustomBodyButLocksModel(t *testing.T) {
+	h := &captureHandler{respondText: "OK"}
+	endpoint := setupFakeAnthropic(t, h)
+
+	opts := &CheckOptions{
+		BodyOverrideMode: MonitorBodyOverrideModeReply,
+		BodyOverride: map[string]any{
+			// 故意写一个别的模型名：必须被覆盖成 claude-x
+			"model":      "hacked-model",
+			"max_tokens": float64(16),
+			"stream":     false,
+			"messages": []any{
+				map[string]any{"role": "user", "content": "管理员自己写的提示词"},
+			},
+		},
+	}
+	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x", opts)
+
+	if res.Status != MonitorStatusOperational {
+		t.Fatalf("reply mode with custom body + 2xx text should be operational, got status=%s message=%q", res.Status, res.Message)
+	}
+	if got := h.lastBody["model"]; got != "claude-x" {
+		t.Errorf("reply mode must force the real model on the body, got %v", got)
+	}
+	msgs, _ := h.lastBody["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("custom body should be sent as-is (one message), got %+v", h.lastBody["messages"])
+	}
+	first, _ := msgs[0].(map[string]any)
+	if content, _ := first["content"].(string); content != "管理员自己写的提示词" {
+		t.Errorf("custom prompt must be kept, got %q", content)
+	}
+	if stream, ok := h.lastBody["stream"].(bool); !ok || stream {
+		t.Errorf("custom stream flag must be kept (false), got %v", h.lastBody["stream"])
+	}
+	if _, ok := h.lastBody["max_tokens"]; !ok {
+		t.Error("custom max_tokens must be kept")
+	}
+	// 管理员填的那份配置不能被系统改写（下次打开弹窗还要看到原文）
+	if opts.BodyOverride["model"] != "hacked-model" {
+		t.Errorf("body_override must not be mutated in place, got %v", opts.BodyOverride["model"])
+	}
+}
+
+func TestRunCheckForModel_ReplyMode_EmptyResponseIsFailed(t *testing.T) {
+	h := &captureHandler{respondText: ""} // 上游 200 但抽取出来的文本为空
+	endpoint := setupFakeAnthropic(t, h)
+
+	res := runCheckForModel(context.Background(), MonitorProviderAnthropic, endpoint, "sk-fake", "claude-x",
+		&CheckOptions{BodyOverrideMode: MonitorBodyOverrideModeReply})
+
+	if res.Status != MonitorStatusFailed {
+		t.Errorf("reply mode with empty text should be failed, got status=%s", res.Status)
+	}
+	if !strings.Contains(res.Message, "reply-mode") {
+		t.Errorf("failure message should hint reply-mode, got %q", res.Message)
 	}
 }
 

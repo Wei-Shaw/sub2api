@@ -107,6 +107,33 @@
           </div>
         </div>
 
+        <!-- 上游商户：回答「这次失败是哪家上游商户造成的」，并能直接拉黑整个商户。
+             只有当请求真的到达了上游并被拒绝时才有值：网络层失败（连接被重置/超时）
+             上游根本没收到，取不到商户；上游对失败日志也只保留很短一段，超期补不回来。
+             这两种情况都显示为「未知」，是正常的，不代表这里坏了。 -->
+        <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
+          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.upstreamSupplier') }}</div>
+          <div class="mt-1 flex flex-wrap items-center gap-2">
+            <span v-if="detail.upstream_supplier_id != null" class="text-sm font-medium text-gray-900 dark:text-white">
+              {{ detail.upstream_supplier_name || '—' }}
+              <span class="ml-1 font-mono text-xs text-gray-400">#{{ detail.upstream_supplier_id }}</span>
+            </span>
+            <span v-else class="text-sm text-gray-400 dark:text-gray-500">
+              {{ t('admin.ops.errorDetail.upstreamSupplierUnknown') }}
+            </span>
+            <button
+              v-if="detail.upstream_supplier_id != null"
+              type="button"
+              data-testid="block-supplier"
+              class="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 bg-red-100 text-red-800 hover:bg-red-200 dark:bg-red-900 dark:text-red-200 dark:hover:bg-red-800"
+              :disabled="blocking"
+              @click="blockSupplier"
+            >
+              {{ t('admin.ops.errorDetail.blockSupplier') }}
+            </button>
+          </div>
+        </div>
+
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
           <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.requestType') }}</div>
           <div class="mt-1 text-sm font-medium text-gray-900 dark:text-white">
@@ -133,6 +160,34 @@
       <div v-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
         <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>
         <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
+      </div>
+
+      <!--
+        人话诊断放在「根因」下面（2026-12-11 主人：「原有的报错内容在顶部显示，下方则是对应的人话」）：
+        上面是上游原话 / 我们的原始报错，下面是「谁的问题 + 为什么 + 怎么办」。
+      -->
+      <div
+        v-if="detail.diagnosis"
+        class="rounded-xl border p-4"
+        :class="diagnosisClass(detail.diagnosis.severity)"
+        data-test="ops-error-diagnosis"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            class="rounded-md px-2 py-0.5 text-xs font-semibold"
+            :class="ownerBadgeClass(detail.diagnosis.owner)"
+            data-test="ops-error-diagnosis-owner"
+          >
+            {{ ownerLabel(detail.diagnosis.owner) }}
+          </span>
+          <span class="text-sm font-bold" data-test="ops-error-diagnosis-title">
+            {{ detail.diagnosis.title }}
+          </span>
+        </div>
+        <div class="mt-2 space-y-1 text-sm leading-relaxed">
+          <p><span class="font-semibold">{{ t('admin.ops.errorDetail.diagnosisCause') }}：</span>{{ detail.diagnosis.cause }}</p>
+          <p><span class="font-semibold">{{ t('admin.ops.errorDetail.diagnosisAction') }}：</span>{{ detail.diagnosis.action }}</p>
+        </div>
       </div>
 
       <!-- 身份上报请求头：账号请求头覆写变量实际发给上游的值 -->
@@ -279,6 +334,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
 import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
+import { blockUpstream } from '@/api/admin/usage'
 import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
@@ -302,7 +358,60 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const loading = ref(false)
+
+/** 诊断横幅配色：告警橙、严重红、其余中性。 */
+function diagnosisClass(severity: string | undefined): string {
+  switch (severity) {
+    case 'critical':
+      return 'border-red-200 bg-red-50 text-red-900 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-100'
+    case 'warning':
+      return 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-100'
+    default:
+      return 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900/50 dark:bg-blue-900/20 dark:text-blue-100'
+  }
+}
+
+/** 责任方徽章配色。 */
+function ownerBadgeClass(owner: string | undefined): string {
+  switch (owner) {
+    case 'platform':
+      return 'bg-amber-200 text-amber-900 dark:bg-amber-800 dark:text-amber-100'
+    case 'upstream':
+      return 'bg-red-200 text-red-900 dark:bg-red-800 dark:text-red-100'
+    case 'client':
+      return 'bg-gray-200 text-gray-700 dark:bg-dark-600 dark:text-gray-200'
+    default:
+      return 'bg-blue-200 text-blue-900 dark:bg-blue-800 dark:text-blue-100'
+  }
+}
+
+function ownerLabel(owner: string | undefined): string {
+  const key = `admin.ops.errorDetail.owner_${owner ?? 'unknown'}`
+  const translated = t(key)
+  // i18n 缺键时 vue-i18n 会原样返回 key，这里兜一句英文，避免界面上出现 `admin.ops...`
+  return translated === key ? owner ?? 'unknown' : translated
+}
 const detail = ref<OpsErrorDetail | null>(null)
+
+// 拉黑整个上游商户。用 window.confirm 二次确认并写明不可逆影响面：
+// 该商户名下所有渠道都会退出路由，且其名下固定绑定不会自动改绑。
+const blocking = ref(false)
+const blockSupplier = async () => {
+  const id = detail.value?.upstream_supplier_id
+  if (id == null || blocking.value) return
+  const name = (detail.value?.upstream_supplier_name || '').trim() || `#${id}`
+  if (!window.confirm(t('admin.ops.errorDetail.blockSupplierConfirm', { name, id }))) return
+  blocking.value = true
+  try {
+    await blockUpstream({ scope: 'supplier', supplier_id: id })
+    appStore.showSuccess(t('admin.ops.errorDetail.blockSupplierOk'))
+  } catch (err: any) {
+    // 把后端带回的上游原话原样透出：令牌失效/无权限的原因只在那里。
+    appStore.showError(err?.message || String(err))
+  } finally {
+    blocking.value = false
+  }
+}
 
 const showUpstreamList = computed(() => props.errorType === 'request')
 

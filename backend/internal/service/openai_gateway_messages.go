@@ -15,11 +15,45 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
+
+// shouldPassthroughAnthropicNative 判断一条 /v1/messages 入站请求是否值得
+// 零转换直通上游的「原生 Anthropic 端点」（只做模型名映射与少量 body 清洗，
+// 完整保留 thinking / tool_use / cache 语义）。
+//
+// 判定顺序：
+//  1. 显式 anthropic 协议账号、或显式直通模式（passthrough）账号 —— 一直直通。
+//     后者是 A6 这类「同源提供 /v1/messages 与 chat/responses」的中转账号，
+//     协议是 opt-in 配置出来的，不看供应商协议表。
+//  2. adaptive（按入站协议分流）账号 —— 只有当供应商**确实登记了** anthropic
+//     原生端点时才直通。
+//     供应商协议表里查不到（未知平台 / 自建中转，providerProfile()==nil）时维持
+//     老行为直接直通，避免影响线上既有的自适应直通账号。
+//  3. 其余（按模型分流、显式 CC 等）不直通，交给 resolveUpstreamProtocol 转换。
+//
+// 这一层是 2026-12-14 合并上游 v0.2.29 时补的：上游新接入的 Cline 平台是
+// adaptive + 只提供 chat/completions 端点，若不留这层保护，它的 /v1/messages
+// 请求会被送进并不存在的原生 Anthropic 端点而直接失败。
+func shouldPassthroughAnthropicNative(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if account.IsAnthropicProtocol() || openai_compat.ResponsesPassthroughMode(account.Extra) {
+		return true
+	}
+	if !account.IsAdaptiveAPIProtocol() {
+		return false
+	}
+	if account.providerProfile() == nil {
+		return true
+	}
+	return account.providerSupportsProtocol(APIProtocolAnthropic)
+}
 
 // ForwardAsAnthropic accepts an Anthropic Messages request body, converts it
 // to OpenAI Responses API format, forwards to the OpenAI upstream, and converts
@@ -63,9 +97,24 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		return nil, err
 	}
 
-	// 上游协议统一由 resolveUpstreamProtocol 判定（按模型分流时带上游模型目录）。Anthropic 分流必须先于
-	// ShouldUseResponsesAPI：Anthropic 协议账号经 probe 落标
-	// openai_responses_supported=false，否则会命中 CC 直转。
+	// ── 直通模式（我们的功能，合并上游时保留）──────────────────────────────
+	// 入口分流（国产供应商 Anthropic 协议 / 自适应协议 / 显式直通模式）：上游为
+	// 供应商原生 Anthropic 端点时，/v1/messages 请求零转换直通（仅模型名映射 +
+	// 少量 body 清洗），完整保留 thinking / tool_use / cache 语义，适配 Claude Code
+	// 等原生客户端。
+	//
+	// 必须先于 ShouldUseResponsesAPI 分流：Anthropic 协议账号经 probe 落标
+	// openai_responses_supported=false，会先命中下方的 CC 直转分支。
+	//
+	// 与上游新增的 resolveUpstreamProtocolFor 共存：这个分支是显式 opt-in
+	// （passthrough / 原生 Anthropic 协议），优先级高于按模型分流。
+	// OpenCode Go 不走这里——它有自己的按模型分流规则，交给上游新逻辑处理。
+	if !account.IsOpenCodeGo() && shouldPassthroughAnthropicNative(account) {
+		return s.forwardAnthropicViaNativeAnthropicEndpoint(ctx, c, account, body, defaultMappedModel)
+	}
+
+	// ── 上游新增（v0.2.x）：协议统一由 resolveUpstreamProtocolFor 判定 ──────
+	// Anthropic 分流必须先于 ShouldUseResponsesAPI，否则会命中 CC 直转。
 	routingModel := upstreamRoutingModel(account, body, defaultMappedModel)
 	if account.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(routingModel) {
 		return nil, writeOpenCodeUnsupportedModelError(c, true, routingModel)
@@ -726,8 +775,9 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}
-	// Grok /v1/messages uses Responses upstream; count native search for surcharge.
-	if account != nil && account.IsGrok() && finalResponse != nil {
+	// /v1/messages 走 Responses 上游；统计原生 search 调用用于叠加计费。
+	// 2026-11-19：不再限定 Grok 账号（同 chat_completions / responses 两处）。
+	if account != nil && finalResponse != nil {
 		if body, err := json.Marshal(finalResponse); err == nil {
 			if n := countGrokNativeSearchCallsFromJSONBytes(body); n > 0 {
 				result.SearchCount = n
@@ -1063,7 +1113,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	terminalEventType := ""
 	searchCount := 0
 	streamSearchSeen := make(map[string]struct{})
-	countSearch := account != nil && account.IsGrok()
+	// 2026-11-19：不再限定 Grok 账号（同 chat_completions / responses 两处），
+	// 搜索次数一律统计，价格由分组配置决定。
+	countSearch := account != nil
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 

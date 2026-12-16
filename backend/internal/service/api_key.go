@@ -62,6 +62,22 @@ type APIKey struct {
 	Window5hStart *time.Time // Start of current 5h window
 	Window1dStart *time.Time // Start of current 1d window
 	Window7dStart *time.Time // Start of current 7d window
+
+	// 智能切换 + 分组策略（2026-11-13 主人要求）：**只对绑了「全部分组」的密钥有意义**。
+	// smart_switch 是总开关；关掉它就不显示、也不使用分组策略（详见 system_default_routing.go）。
+	SmartSwitch   bool
+	GroupStrategy string
+}
+
+// EffectiveGroupStrategy 返回这把密钥实际生效的分组策略。
+//
+// 关掉智能切换时，策略选择在界面上是隐藏的，所以这里不能直接信库里的旧值 ——
+// 关闭状态下永远按默认（低倍率优先）走，避免"用户明明关掉了切换、却还在按高倍率挑分组"。
+func (k *APIKey) EffectiveGroupStrategy() string {
+	if k == nil || !k.SmartSwitch {
+		return GroupStrategyLowestRate
+	}
+	return NormalizeGroupStrategy(k.GroupStrategy)
 }
 
 func (k *APIKey) IsActive() bool {

@@ -60,6 +60,8 @@ func (ChannelMonitorRequestTemplate) Fields() []ent.Field {
 		//             model/messages/contents 等关键字段在 checker 里走黑名单跳过）
 		//   replace - 直接用 body_override 作为完整 body；此时跳过 challenge 校验，
 		//             改为 HTTP 2xx + 响应文本非空即视为可用
+		//   reply   - 只要求回复（2026-11-26 新增）：请求体仍是 adapter 默认的（模型名是真的），
+		//             prompt 换成一句「回个 OK」，跳过 challenge 校验，2xx + 文本非空即可用
 		field.String("body_override_mode").
 			Default("off").
 			MaxLen(10),

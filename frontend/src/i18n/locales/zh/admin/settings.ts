@@ -12,6 +12,67 @@ export default {
         email: '邮件设置',
         backup: '数据备份',
         payment: '支付设置',
+        intelligenceCheck: '智力检测',
+        upstreamCost: '上游账单',
+      },
+      intelligenceCheck: {
+        title: '智力检测',
+        description: '让账号跑一次「鹈鹕骑自行车」绘图题，检验模型的真实智力水平。跑测结果在「智力检测」页面查看。',
+        enabled: '启用智力检测',
+        enabledHint: '总开关。关闭后定时跑测完全停止，用户侧边栏的「智力检测」入口一并隐藏；账号级开关同时打开才会参与跑测。',
+        modelRequiredWarning: '已开启总开关，但还没填跑测模型。此时不会发起任何请求（只记录「未配置模型」），请填写模型后保存。',
+        modelId: '跑测模型',
+        modelIdPlaceholder: '例如 claude-sonnet-4-5',
+        modelIdHint: '留空则完全不跑测——宁可空着，也不向全部上游账号发请求。单个账号可在「账号管理」里覆盖此模型。',
+        reasoningEffort: '思考强度',
+        reasoningEffortPlaceholder: '留空使用上游默认',
+        reasoningEffortHint: '可选。部分模型支持 low / medium / high，留空则不干预上游默认行为。',
+        intervalMinutes: '跑测间隔（分钟）',
+        intervalMinutesHint: '默认 720 分钟（12 小时）。这道题开销较大，不建议低于 60 分钟。',
+        maxConcurrency: '并发上限',
+        maxConcurrencyHint: '同时最多跑几个账号，默认 2。调高会同时给多个上游账号施压。',
+        retryTitle: '重试与账号自动恢复',
+        retryDescription: '两组参数各管一件事：前者治单次跑测的偶发故障，后者管账号连续失败后的自动恢复。',
+        runRetryCount: '单次跑测重试次数',
+        runRetryCountHint: '网络抖动、上游 5xx 时重试，默认 2 次。填 0 表示失败即止、不重试。',
+        runRetryIntervalSeconds: '单次重试间隔（秒）',
+        runRetryIntervalSecondsHint: '默认 30 秒。',
+        accountRetryCount: '账号自动恢复次数',
+        accountRetryCountHint: '账号连续失败后进入冷却并按间隔重试，默认 3 次。填 0 表示不自动恢复。',
+        accountRetryIntervalMinutes: '账号恢复间隔（分钟）',
+        accountRetryIntervalMinutesHint: '默认 10 分钟。恢复次数用尽后，该账号暂停参与跑测。',
+        limitsTitle: '单次运行上限',
+        limitsDescription: '控制单次跑测的开销与产出规模。',
+        timeoutSeconds: '超时（秒）',
+        timeoutSecondsHint: '默认 180 秒。这道题要画动画，给太短会频繁超时。',
+        maxTokens: '最大输出 token',
+        maxTokensHint: '默认 32000。给太小会把作品截断成半张，且看起来像「模型不行」。',
+        maxRunsPerAccount: '每账号保留记录数（兜底）',
+        maxRunsPerAccountHint:
+          '2026-11-26 起以「服务器留 10 天」为准：10 天内的跑测记录一条都不会被裁（「智力检测」页只展示最近 7 天，多留 3 天用来回头核对）。这一项只当兜底，且最低按 800 条执行。',
+        // 2026-12-14：题面 / 系统提示词 / 额外请求体，把「原本默认发给上游的内容」开放出来调。
+        payloadTitle: '鹈鹕测试请求体（高级）',
+        payloadHint:
+          '这里可以改「跑测实际发给上游的内容」。三块全部留空 = 完全沿用现在的行为；改完点保存，下一次跑测（定时或手动重跑）就按新内容发。模型名由平台强制写回，不会被这里的 JSON 改掉。',
+        promptLabel: '题面（提示词）',
+        promptPlaceholder:
+          '留空 = 使用内置默认题面：要求模型只输出一个可独立运行的单文件 HTML（内联 SVG + CSS 动画，画一只骑自行车的鹈鹕）。',
+        promptHint:
+          '就是发给模型的「用户消息」。想换题型（比如换成开小汽车）就整段替换这里；换了题型建议同时在账号管理里把旧记录重新跑一遍，新旧记录手动区分。',
+        systemPromptLabel: '系统提示词',
+        systemPromptPlaceholder:
+          '留空 = 沿用各协议默认（Claude 用 Claude Code 的 system，OpenAI 用默认 instructions，Chat Completions 不加 system）。',
+        systemPromptHint:
+          'Claude 走 system 块数组、OpenAI Responses 走 instructions、Chat Completions 会插一条 system 消息 —— 三种协议平台会自动换形，这里只写纯文本。',
+        bodyOverrideLabel: '额外请求体（JSON 对象，深度合并）',
+        bodyOverrideHint:
+          '写在最后一步合并，能盖掉上面的 max_tokens / 思考强度 / 流式；「model」会被平台强制写回，改不动。非法 JSON 保存时会被拒。留空 = 不合并。',
+        statusSyncEnabled: '评审结论联动账号状态',
+        statusSyncEnabledHint:
+          '开启后，评审为「不通过」会把账号状态置为异常，「通过」则恢复正常。默认关闭。',
+        streamEnabled: '跑测走流式',
+        streamEnabledHint:
+          '默认开启。流式下上游每吐一段都会重置网关的读超时；关掉后改为一次性返回，长思考时更容易撞上上游网关超时（表现为 502/504）。',
       },
       features: {
         channelMonitor: {
@@ -69,6 +130,17 @@ export default {
           requireAuthHint: '开启后未登录访问将跳转登录页；关闭则公开可见，匿名访客仅展示非专属分组。',
           priceDescription: '价格说明（Markdown）',
           priceDescriptionHint: '展示在模型广场页面顶部，可用于说明计费规则、汇率、优惠活动等。',
+        },
+        modelPlazaPro: {
+          title: '模型广场 Pro',
+          description:
+            '模型广场 / 渠道状态 / 可用渠道 三合一融合页：按分组展示模型卡片，附实时健康脉冲与可折叠定价明细。默认关闭。',
+          enabled: '启用模型广场 Pro',
+          enabledHint:
+            '开启后侧边栏出现「模型广场 Pro」入口（/model-plaza-pro），同时隐藏「渠道状态」「可用渠道」与顶栏「模型广场」入口。关闭则恢复原有三个入口。',
+          autoLinked: '已一并开启 Pro 依赖的数据源：{items}（点「保存设置」后生效）',
+          monitorModeV2: '监控模式 V2',
+          listSeparator: '、',
         },
         pluginManagement: {
           title: '插件管理',
@@ -839,6 +911,7 @@ export default {
         helpImagePlaceholder: '上传或输入图片链接',
         helpTextPlaceholder: '输入帮助说明文本...',
         providerEasypay: '易支付',
+        providerHupijiao: '虎皮椒',
         providerAlipay: '支付宝官方',
         providerWxpay: '微信官方',
         providerStripe: 'Stripe',
@@ -860,6 +933,8 @@ export default {
         validationEasyPayCustomMethodPrefixReserved: '易支付自定义支付方式不能以 alipay 或 wxpay 开头',
         validationEasyPayCustomMethodDuplicate: '易支付自定义支付方式不能重复',
         field_apiBase: 'API 基础地址',
+        field_appid: 'App ID',
+        field_appsecret: 'App Secret',
         field_notifyUrl: '异步通知地址',
         field_returnUrl: '同步跳转地址',
         callbackBaseUrl: '回调基础地址',
@@ -1475,3 +1550,4 @@ export default {
       deleteFailed: '删除模板失败'
     }
 }
+

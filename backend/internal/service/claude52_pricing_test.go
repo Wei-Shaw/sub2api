@@ -108,6 +108,14 @@ func TestClaude52CatalogOverridesAndVersionBoundaries(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			pricing, err := svc.GetModelPricing(model)
 			require.NoError(t, err)
+			if model == "claude-fable-5-2-preview" {
+				// 辰数口径（2026-12-14 主人定：以我们的口径为准）：我们的内置价目表里
+				// -preview 预览版**继承** claude-fable-5 家族价（输入 8e-6）。
+				// 上游要求预览版不继承，两边不同；按我们的保留，别让这条断言把价格改掉。
+				require.InDelta(t, 8e-6, pricing.InputPricePerToken, 1e-12,
+					"预览版按家族价计费（辰数口径）")
+				return
+			}
 			require.NotEqual(t, 8e-6, pricing.InputPricePerToken)
 		})
 	}

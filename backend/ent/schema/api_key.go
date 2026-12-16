@@ -41,6 +41,15 @@ func (APIKey) Fields() []ent.Field {
 		field.String("name").
 			MaxLen(100).
 			NotEmpty(),
+		// 「智能切换 + 分组策略」（added by migration 256）：只对绑了「全部分组」的密钥有意义。
+		// smart_switch 是总开关，group_strategy 只在它打开时由用户选择。
+		field.Bool("smart_switch").
+			Default(true).
+			Comment("智能切换：首选分组不可用时是否换下一个候选分组（仅全部分组）"),
+		field.String("group_strategy").
+			MaxLen(20).
+			Default("lowest_rate").
+			Comment("分组策略：lowest_rate=低倍率优先 / highest_rate=高倍率优先（仅全部分组）"),
 		field.Int64("group_id").
 			Optional().
 			Nillable(),

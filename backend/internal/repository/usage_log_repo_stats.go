@@ -761,6 +761,14 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	if filters.UpstreamModelMismatch != nil {
 		conditions = append(conditions, upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch))
 	}
+	// 「不计入账单」的用量整行摘掉：管理员账户 + 内部检测探针。
+	//
+	// 这里放在 WHERE 里是对的（与下面的盈亏排除名单不同）：这类用量本站一分钱都
+	// 没收过，收入与成本都不该出现在账单合计里；盈亏排除名单则要保住成本，只能
+	// 在聚合里给 actual_cost 加 FILTER，那是另一回事。
+	if filters.ExcludeNonBillingAccounts {
+		conditions, args = appendUsageLogNonBillingExclusionConditions(conditions, args)
+	}
 	if filters.StartTime != nil {
 		conditions = append(conditions, fmt.Sprintf("created_at >= $%d", len(args)+1))
 		args = append(args, *filters.StartTime)
@@ -770,11 +778,26 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 		args = append(args, *filters.EndTime)
 	}
 
+	// 盈亏排除名单：只摘掉这些用户的**收入**，成本照算。
+	//
+	// 不能写进 WHERE——那会把整行（含 upstream_cost_original）一起滤掉，
+	// 真实成本凭空消失、毛利虚高。也不能在 scoped 这个 CTE 里滤，理由相同：
+	// CTE 同时喂养 actual_cost 与 upstream_cost 两个聚合。正确位置是外层
+	// 只给 actual_cost 加 FILTER，所以还要把 user_id 一路带出 CTE。
+	actualCostExpr := "COALESCE(SUM(actual_cost), 0) AS actual_cost"
+	if len(filters.ProfitExcludedUserIDs) > 0 {
+		actualCostExpr = fmt.Sprintf(
+			"COALESCE(SUM(actual_cost) FILTER (WHERE user_id <> ALL($%d::bigint[])), 0) AS actual_cost",
+			len(args)+1)
+		args = append(args, pq.Array(filters.ProfitExcludedUserIDs))
+	}
+
 	query := fmt.Sprintf(`
 		WITH scoped AS (
 			SELECT
 				COALESCE(NULLIF(TRIM(inbound_endpoint), ''), 'unknown') AS inbound_endpoint,
 				COALESCE(NULLIF(TRIM(upstream_endpoint), ''), 'unknown') AS upstream_endpoint,
+				user_id,
 				input_tokens,
 				output_tokens,
 				cache_creation_tokens,
@@ -782,6 +805,12 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 				total_cost,
 				actual_cost,
 				COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) AS account_cost,
+				upstream_cost_original,
+				(
+					upstream_request_id IS NOT NULL
+					AND upstream_request_id <> ''
+					AND upstream_cost_fetched_at IS NULL
+				) AS upstream_cost_pending,
 				duration_ms
 			FROM usage_logs
 			%s
@@ -797,8 +826,10 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
 			COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) AS cost,
-			COALESCE(SUM(actual_cost), 0) AS actual_cost,
+			%s,
 			COALESCE(SUM(account_cost), 0) AS account_cost,
+			COALESCE(SUM(upstream_cost_original), 0) AS upstream_cost,
+			COUNT(*) FILTER (WHERE upstream_cost_pending) AS upstream_cost_missing,
 			COALESCE(AVG(duration_ms), 0) AS avg_duration_ms
 		FROM scoped
 		GROUP BY GROUPING SETS (
@@ -807,7 +838,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			(upstream_endpoint),
 			(inbound_endpoint, upstream_endpoint)
 		)
-	`, buildWhere(conditions))
+	`, buildWhere(conditions), actualCostExpr)
 
 	stats := &UsageStats{}
 	var totalAccountCost float64
@@ -823,6 +854,8 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			inboundEndpoint, upstreamEndpoint                                    sql.NullString
 			requests, inputTokens, outputTokens, cacheCreationTokens, cacheReads int64
 			cost, actualCost, accountCost, averageDurationMs                     float64
+			upstreamCost                                                         float64
+			upstreamCostMissing                                                  int64
 		)
 		if err := rows.Scan(
 			&inboundGrouped,
@@ -837,6 +870,8 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			&cost,
 			&actualCost,
 			&accountCost,
+			&upstreamCost,
+			&upstreamCostMissing,
 			&averageDurationMs,
 		); err != nil {
 			return nil, err
@@ -855,6 +890,11 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			stats.TotalCost = cost
 			stats.TotalActualCost = actualCost
 			totalAccountCost = accountCost
+			// 成本与毛利只在这一行（合计行）上算：分维度行上的这两个数没有
+			// 「实收减成本」的含义，填进去只会诱导后来人误用。
+			stats.TotalUpstreamCost = upstreamCost
+			stats.UpstreamCostMissing = upstreamCostMissing
+			stats.TotalProfit = actualCost - upstreamCost
 			stats.AverageDurationMs = averageDurationMs
 		case inboundGrouped == 0 && upstreamGrouped == 1:
 			stats.Endpoints = append(stats.Endpoints, EndpointStat{

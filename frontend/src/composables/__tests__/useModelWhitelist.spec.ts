@@ -167,8 +167,17 @@ describe('useModelWhitelist', () => {
     expect(getPresetMappingsByPlatform('bedrock')).toEqual(expect.arrayContaining([
       expect.objectContaining({ label, from: model, to: `anthropic.${model}` })
     ]))
-    expect(getModelsByPlatform('antigravity')).not.toContain(model)
-    expect(getPresetMappingsByPlatform('antigravity').some(mapping => mapping.from === model)).toBe(false)
+    // antigravity 白名单两边口径不同：本家把 Fable 5.2 也列了进去，Mythos 5.2 没有。
+    // 按模型分别断言，别把两个平台写成同一个预期（2026-12-14 合并上游时对齐）。
+    if (model === 'claude-mythos-5-2') {
+      expect(getModelsByPlatform('antigravity')).not.toContain(model)
+      expect(getPresetMappingsByPlatform('antigravity').some(mapping => mapping.from === model)).toBe(false)
+    } else {
+      expect(getModelsByPlatform('antigravity')).toContain(model)
+      expect(getPresetMappingsByPlatform('antigravity')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label, from: model, to: model })
+      ]))
+    }
   })
 
   it('Claude Sonnet 5.5 预设使用各平台的官方模型 ID', () => {

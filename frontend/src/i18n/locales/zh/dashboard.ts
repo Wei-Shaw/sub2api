@@ -116,6 +116,13 @@ export default {
     nameLabel: '名称',
     namePlaceholder: '我的 API 密钥',
     groupLabel: '分组',
+    // 智能切换 + 分组策略（只对「全部分组」显示；2026-11-13 主人要求）
+    smartSwitchLabel: '智能切换',
+    smartSwitchHint: '首选分组不支持这个模型、或暂时没有可用账号时，自动换下一个分组再试。关掉之后只会用第一个分组——模型不被它支持时会直接报错（想"一把钥匙调所有模型"就保持开着）。',
+    groupStrategyLabel: '分组策略',
+    groupStrategyHint: '同一个模型有多个分组时按这个顺序挑：低倍率优先更省钱，高倍率优先速度/质量通常更稳。',
+    groupStrategyLowest: '低倍率优先',
+    groupStrategyHighest: '高倍率优先',
     providerLabel: '厂商',
     providers: {
       anthropic: 'Anthropic',
@@ -711,6 +718,8 @@ export default {
       timePricingRowHintPeak: '；本行价格未含高峰倍率，与高峰时段 {window} 重叠的部分实付再乘 ×{multiplier}',
       timePricingWeekdays: '工作日',
       timePricingRateHint: '生效倍率 {rate} × 时段倍率 {multiplier}',
+      modelRateBadge: '专属倍率',
+      modelRateHint: '该模型的生效倍率与分组统一倍率不同（分组逐模型倍率或你的专属倍率），实付按本行倍率计算',
       paidPrice: '实付价格(折后)',
       officialPrice: '官方价格',
       rate: '折扣倍率',
@@ -723,6 +732,67 @@ export default {
     nav: {
       login: '登录',
       backToDashboard: '回到后台'
+    }
+  },
+
+  // Model Plaza Pro（模型广场 Pro：按厂商分档看每个模型的定价卡片）
+  modelPlazaPro: {
+    title: '模型广场 Pro',
+    // 2026-11-26 主人要求删掉顶部那句「按厂商分档看模型定价…」的解释文案：
+    // 路由不再引用 descriptionKey，这个键一并删掉（i18n 完整性检查不允许留空串）。
+    refresh: '刷新',
+    loadFailed: '模型广场 Pro 加载失败',
+    plazaLoadFailed: '模型广场接口加载失败：分组、模型与定价都拿不到，整页暂时不可用。',
+    retry: '重试',
+    disabledTitle: '模型广场 Pro 未启用',
+    disabled: '管理员尚未在「系统设置 → 功能开关」中开启模型广场 Pro。',
+    plazaGateTitle: '依赖的「模型广场」开关未开启',
+    plazaGate:
+      '本页的分组、模型与定价来自官方模型广场接口，该接口在「系统设置 → 功能开关 → 模型广场」关闭时不可用。注意：模型广场 Pro 本身是开启的。请开启「模型广场」开关，或回功能开关页重新勾选一次「模型广场 Pro」，会自动联动开启它依赖的数据源。',
+    empty: '暂无可展示的模型',
+    emptyFiltered: '当前条件下没有匹配的模型',
+    ranges: {
+      '30m-1m': '近 30 分钟',
+      '1h-1m': '近 1 小时',
+      '12h-5m': '近 12 小时',
+      '24h-5m': '近 24 小时',
+      '7d-1h': '近 7 天',
+      '30d-12h': '近 30 天'
+    },
+    // 厂商按钮文案：品牌名中英一致（codex / Claude / DeepSeek / GLM / Gemini / Grok / Qwen），
+    // 所以只有「其他」这一档需要翻译。
+    vendors: {
+      aria: '按厂商查看模型',
+      other: '其他',
+      // 「生图」页签（2026-12-10 主人：「上方加一个生图，为生图模型单开一个界面」）
+      image: '生图'
+    },
+    // 卡面上的「分档输出」那几行（按上下文长度分档的模型才出现）
+    tiers: {
+      title: '分档输出',
+      in: '入',
+      out: '出'
+    },
+    // ⚠️ `ranges` 与下面两块**已经不是 Pro 页在用**了，但不能删：
+    // `ranges` 被 api/modelPlazaPro.ts 的档位标签（labelKey）消费，
+    // `legend` / `pulse` 被 components/modelPlaza/PlazaPulseTrack.vue 消费 —— 删了那两处就会显示裸 key。
+    legend: {
+      aria: '可用率图例',
+      healthy: '健康',
+      warning: '波动',
+      critical: '异常'
+    },
+    pulse: {
+      aria: '{model} 的健康脉冲',
+      groupAria: '{group} 的健康脉冲',
+      checkedAt: '{time} 探测',
+      pointCount: '近 {count} 次探测'
+    },
+    pricing: {
+      // 卡片上的「分时价 · N 段」小胶囊（每一段的时段与倍率在悬停提示里）。
+      timePricingChip: '分时价 · {count} 段',
+      // 生图卡「本站售价」框右上角的单位（2026-12-12：输入格摆的是每次实付，不是 1M token）。
+      perCallUnit: '每 次'
     }
   },
 

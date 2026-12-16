@@ -116,6 +116,13 @@ export default {
     nameLabel: 'Name',
     namePlaceholder: 'My API Key',
     groupLabel: 'Group',
+    // Smart switching + group strategy (shown only for the "All groups" umbrella; owner request 2026-11-13)
+    smartSwitchLabel: 'Smart switching',
+    smartSwitchHint: 'If the preferred group does not support this model, or has no available account right now, try the next group automatically. Turn it off and only the first group is used — requests fail outright when that group cannot serve the model (keep it on for "one key, every model").',
+    groupStrategyLabel: 'Group strategy',
+    groupStrategyHint: 'When several groups serve the same model, pick them in this order: lowest rate first is cheaper, highest rate first is usually steadier.',
+    groupStrategyLowest: 'Lowest rate first',
+    groupStrategyHighest: 'Highest rate first',
     providerLabel: 'Provider',
     providers: {
       anthropic: 'Anthropic',
@@ -707,6 +714,8 @@ export default {
         '; prices in this row exclude the peak-hour rate — where this period overlaps the peak hours {window}, the overlapping portion is additionally multiplied by ×{multiplier}',
       timePricingWeekdays: 'Weekdays',
       timePricingRateHint: 'Effective rate {rate} × period multiplier {multiplier}',
+      modelRateBadge: 'Custom rate',
+      modelRateHint: 'This model uses a rate different from the group default (per-model rate or your custom rate); the paid price uses this row\'s rate',
       paidPrice: 'Your Price (Discounted)',
       officialPrice: 'Official Price',
       rate: 'Rate',
@@ -719,6 +728,67 @@ export default {
     nav: {
       login: 'Sign In',
       backToDashboard: 'Back to Console'
+    }
+  },
+
+  // Model Plaza Pro (one vendor at a time, one price card per model)
+  modelPlazaPro: {
+    title: 'Model Plaza Pro',
+    // 2026-11-26: the descriptive line was removed from the page header at the owner's request,
+    // so the router no longer references descriptionKey and this key is gone with it.
+    refresh: 'Refresh',
+    loadFailed: 'Failed to load Model Plaza Pro',
+    plazaLoadFailed:
+      'The Model Plaza API failed to load: groups, models and pricing are all unavailable, so the page cannot render right now.',
+    retry: 'Retry',
+    disabledTitle: 'Model Plaza Pro is disabled',
+    disabled: 'An administrator has not enabled Model Plaza Pro in Settings → Feature toggles.',
+    plazaGateTitle: 'The required "Model Plaza" toggle is off',
+    plazaGate:
+      'Groups, models and pricing on this page come from the official Model Plaza API, which is unavailable while Settings → Feature toggles → Model Plaza is off. Note that Model Plaza Pro itself is enabled — turn on the Model Plaza toggle, or re-toggle Model Plaza Pro on the feature toggles page to auto-enable its dependencies.',
+    empty: 'No models to display',
+    emptyFiltered: 'No models match the current conditions',
+    ranges: {
+      '30m-1m': 'Last 30 minutes',
+      '1h-1m': 'Last 1 hour',
+      '12h-5m': 'Last 12 hours',
+      '24h-5m': 'Last 24 hours',
+      '7d-1h': 'Last 7 days',
+      '30d-12h': 'Last 30 days'
+    },
+    // Vendor buttons: the brand names read the same in both locales, so only "other" needs a translation.
+    vendors: {
+      aria: 'Browse models by vendor',
+      other: 'Other',
+      // Image-generation tab (2026-12-10): image models get their own view next to the vendors.
+      image: 'Image'
+    },
+    // The per-tier price rows shown on cards of models priced by context length.
+    tiers: {
+      title: 'Tiered pricing',
+      in: 'in',
+      out: 'out'
+    },
+    // ⚠️ `ranges` and the two blocks below are **no longer used by the Pro page**, but they must stay:
+    // `ranges` is consumed by api/modelPlazaPro.ts range labels, and `legend` / `pulse` by
+    // components/modelPlaza/PlazaPulseTrack.vue — deleting them would leave raw keys there.
+    legend: {
+      aria: 'Availability legend',
+      healthy: 'Healthy',
+      warning: 'Fluctuating',
+      critical: 'Degraded'
+    },
+    pulse: {
+      aria: 'Health pulse for {model}',
+      groupAria: 'Health pulse for {group}',
+      checkedAt: 'Probe at {time}',
+      pointCount: 'Last {count} probes'
+    },
+    pricing: {
+      timePricingChip: 'Time-based rates · {count} windows',
+      // Unit shown on the "our price" box of image cards: the input cell holds the per-call price,
+      // so "per 1M tokens" would be the wrong unit.
+      perCallUnit: 'per request'
     }
   },
 

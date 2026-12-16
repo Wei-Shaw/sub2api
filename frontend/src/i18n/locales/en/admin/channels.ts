@@ -48,6 +48,52 @@ export default {
 
     // Channel Management
     channels: {
+      // Channels by platform (/admin/channels/by-platform). Kept under
+      // `channels` because it is the same parent menu as channel management.
+      byPlatform: {
+        title: 'Channel Health Overview',
+        description: 'Browse channels grouped by platform; open a channel to see per-model success rate, latency and probe source',
+        allPlatforms: 'All platforms',
+        unclassified: 'Unclassified',
+        loading: 'Loading channels…',
+        loadError: 'Failed to load channel monitors',
+        empty: 'No channels match this filter',
+        emptyHint: 'Try another platform filter, or create a monitor in Channel Monitor first',
+        refresh: 'Refresh',
+        demoOn: 'Demo data: on',
+        demoOff: 'Demo data: off',
+        demoToggleHint: 'Show built-in sample data without sending any request',
+        sectionSummary: '{channels} channels · {models} models',
+        modelCount: '{count} models',
+        lastChecked: 'Last success {time}',
+        never: 'never',
+        justNow: 'just now',
+        minutesAgo: '{count} min ago',
+        hoursAgo: '{count} h ago',
+        daysAgo: '{count} d ago',
+        windowLabel: 'last 24 hours',
+        noSample: 'No samples',
+        noModels: 'No models configured for this channel',
+        customProbeHint: 'Own probe: {host}',
+        configureProbe: 'Probe settings',
+        probePending: 'The probe settings dialog is still being built',
+        probeDisabledInDemo: 'Probe settings cannot be changed in demo mode',
+        health: {
+          healthy: 'Healthy',
+          warning: 'Warning',
+          critical: 'Critical',
+          unknown: 'No data'
+        },
+        columns: {
+          model: 'Model',
+          health: 'Health',
+          successRate: 'Success rate',
+          latency: 'Latency',
+          sellPrice: 'Our price (in / out)',
+          officialPrice: 'Official price (in / out)',
+          probe: 'Probe'
+        }
+      },
       title: 'Channel Management',
       description: 'Manage channels and custom model pricing',
       searchChannels: 'Search channels...',
@@ -575,6 +621,15 @@ export default {
       deleteSuccess: 'Monitor deleted',
       loadError: 'Failed to load monitors',
       deleteConfirm: 'Are you sure you want to delete monitor "{name}"? This action cannot be undone.',
+      clearData: 'Clear Data',
+      clearing: 'Clearing',
+      clearDataHint:
+        'Erase all monitoring data of this channel (probe history + daily rollups). Its 7-day availability, latency and success rate reset to zero; the monitor config itself is kept.',
+      clearDataConfirm:
+        'Clear all monitoring data of "{name}"? Every probe record and daily rollup of this channel will be deleted, so its availability, latency and success rate reset to zero. This cannot be undone. The monitor itself (endpoint / key / interval / enabled) is not modified — the next probe starts collecting fresh data.',
+      clearDataConfirmButton: 'Clear',
+      clearDataSuccess: 'Cleared: {history} probe records and {rollups} daily rollups removed',
+      clearDataFailed: 'Failed to clear channel data',
       nameRequired: 'Please enter a monitor name',
       primaryModelRequired: 'Please enter a primary model',
       linkedAccountRequired: 'Please select a linked account',
@@ -583,6 +638,7 @@ export default {
         provider: 'Provider',
         primaryModel: 'Primary Model',
         availability7d: '7d Availability',
+        sortOrder: 'Display Order',
         latency: 'Latency (ms)',
         enabled: 'Enabled',
         actions: 'Actions'
@@ -590,6 +646,8 @@ export default {
       form: {
         name: 'Name',
         namePlaceholder: 'Enter monitor name',
+        sortOrder: 'Display Order',
+        sortOrderHint: 'Smaller numbers appear first; default is 1000',
         provider: 'Platform',
         checkMode: 'Check Mode',
         checkModeProbe: 'Probe',
@@ -623,8 +681,13 @@ export default {
         primaryModelPlaceholder: 'gpt-4o-mini',
         extraModels: 'Extra Models',
         extraModelsPlaceholder: 'Press Enter to add extra model',
-        groupName: 'Group Name',
-        groupNamePlaceholder: 'Optional, used to group rows in user view',
+        groupName: 'Group Label (display only)',
+        groupNamePlaceholder: 'Optional, used to group rows in user view; does not affect binding',
+        groupNameHint: 'Display-only label: it no longer affects group resolution — the binding below/above is authoritative.',
+        groupBind: 'Bound Group',
+        groupBindPlaceholder: 'Pick an existing model plaza group',
+        groupBindHint: 'Model Plaza Pro cards read models and pricing from the group selected here. Leave it empty and the card still renders, just without models or pricing.',
+        groupBindNone: 'No group bound',
         intervalSeconds: 'Interval (seconds)',
         intervalSecondsHint: 'Range: 15 - 3600 seconds',
         jitterSeconds: 'Random Jitter (± seconds)',
@@ -650,9 +713,15 @@ export default {
         bodyModeOff: 'Default',
         bodyModeMerge: 'Merge',
         bodyModeReplace: 'Replace',
+        bodyModeReply: 'Reply only',
         bodyModeHintOff: 'Use the adapter default body (includes challenge validation).',
         bodyModeHintMerge: 'Shallow-merge with the default body; user fields win but model / messages / contents are protected (use Replace to change those).',
         bodyModeHintReplace: 'Use the JSON below as the complete body. Challenge validation is skipped; HTTP 2xx + non-empty response text is treated as operational.',
+        bodyModeHintReply:
+          'Reply only: the model is no longer asked to solve arithmetic — any 2xx with non-empty text counts as healthy. The JSON below is editable exactly like "Replace" (prompt, stream flag, extra params); only the model name is not yours to set — the model under test is injected automatically. Leave it empty to use the adapter default body.',
+        // 2026-12-10: reply mode is editable like replace; only the model is locked
+        bodyModelLockedHint:
+          'Model is locked: the model under test overwrites the JSON model field when the check runs.',
         bodyJson: 'Body JSON',
         bodyJsonFormat: 'Format',
         bodyJsonHint: 'Parsed on blur. Empty means no override.',
@@ -695,7 +764,29 @@ export default {
           description: 'Description',
           descriptionPlaceholder: 'Optional: what this template is for, capture date, etc.'
         }
-      }
+      },
+      tuning: {
+        title: 'Probe tuning',
+        subtitle: 'Concurrency, timeouts and connection keep-alive — applies within ~60s, no restart needed',
+        unsaved: 'Unsaved',
+        range: 'Range',
+        saveSuccess: 'Saved. Applied on the next probe cycle (within ~60s).',
+        effectiveHint: 'Note: connection keep-alive must be clearly longer than the probe interval, otherwise every probe rebuilds connections and upstream cold-start latency gets recorded as a channel fault. Excessively high concurrency makes the upstream rate-limit, mixing queueing delay into the measured quality — keep it at or below 10.',
+        highConcurrencyWarning: 'Concurrency is above 10: the upstream may start rate-limiting, so measured latency now includes queueing we caused ourselves and no longer reflects true channel quality.',
+        workerConcurrency: 'Probe concurrency',
+        modelConcurrency: 'Models per channel in parallel',
+        modelConcurrencyHint:
+          'How many models of one channel are probed at the same time (default 3). Lower is gentler on the upstream; higher finishes a round sooner.',
+        workerConcurrencyHint: 'Number of probes running at once. Higher shortens a full round; too high triggers upstream rate limiting.',
+        responseHeaderTimeout: 'Response header timeout',
+        responseHeaderTimeoutHint: 'Upper bound for waiting on upstream response headers; exceeding it marks the probe as failed (red).',
+        idleConnTimeout: 'Idle connection keep-alive',
+        idleConnTimeoutHint: 'How long idle connections are kept. Must be clearly longer than the probe interval or every round rebuilds them.',
+        maxIdleConnsPerHost: 'Idle conns per host',
+        maxIdleConnsPerHostHint: 'Idle connections kept per upstream host. The default is small and makes probes reconnect constantly.',
+        requestTimeout: 'Total request timeout',
+        requestTimeoutHint: 'Total time limit for a single probe, including reading the response body.',
+      },
     },
 
     // Subscriptions

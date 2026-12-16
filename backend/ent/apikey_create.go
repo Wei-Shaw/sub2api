@@ -85,6 +85,34 @@ func (_c *APIKeyCreate) SetName(v string) *APIKeyCreate {
 	return _c
 }
 
+// SetSmartSwitch sets the "smart_switch" field.
+func (_c *APIKeyCreate) SetSmartSwitch(v bool) *APIKeyCreate {
+	_c.mutation.SetSmartSwitch(v)
+	return _c
+}
+
+// SetNillableSmartSwitch sets the "smart_switch" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableSmartSwitch(v *bool) *APIKeyCreate {
+	if v != nil {
+		_c.SetSmartSwitch(*v)
+	}
+	return _c
+}
+
+// SetGroupStrategy sets the "group_strategy" field.
+func (_c *APIKeyCreate) SetGroupStrategy(v string) *APIKeyCreate {
+	_c.mutation.SetGroupStrategy(v)
+	return _c
+}
+
+// SetNillableGroupStrategy sets the "group_strategy" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableGroupStrategy(v *string) *APIKeyCreate {
+	if v != nil {
+		_c.SetGroupStrategy(*v)
+	}
+	return _c
+}
+
 // SetGroupID sets the "group_id" field.
 func (_c *APIKeyCreate) SetGroupID(v int64) *APIKeyCreate {
 	_c.mutation.SetGroupID(v)
@@ -383,6 +411,14 @@ func (_c *APIKeyCreate) defaults() error {
 		v := apikey.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
 	}
+	if _, ok := _c.mutation.SmartSwitch(); !ok {
+		v := apikey.DefaultSmartSwitch
+		_c.mutation.SetSmartSwitch(v)
+	}
+	if _, ok := _c.mutation.GroupStrategy(); !ok {
+		v := apikey.DefaultGroupStrategy
+		_c.mutation.SetGroupStrategy(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := apikey.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -447,6 +483,17 @@ func (_c *APIKeyCreate) check() error {
 	if v, ok := _c.mutation.Name(); ok {
 		if err := apikey.NameValidator(v); err != nil {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "APIKey.name": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.SmartSwitch(); !ok {
+		return &ValidationError{Name: "smart_switch", err: errors.New(`ent: missing required field "APIKey.smart_switch"`)}
+	}
+	if _, ok := _c.mutation.GroupStrategy(); !ok {
+		return &ValidationError{Name: "group_strategy", err: errors.New(`ent: missing required field "APIKey.group_strategy"`)}
+	}
+	if v, ok := _c.mutation.GroupStrategy(); ok {
+		if err := apikey.GroupStrategyValidator(v); err != nil {
+			return &ValidationError{Name: "group_strategy", err: fmt.Errorf(`ent: validator failed for field "APIKey.group_strategy": %w`, err)}
 		}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
@@ -530,6 +577,14 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 		_node.Name = value
+	}
+	if value, ok := _c.mutation.SmartSwitch(); ok {
+		_spec.SetField(apikey.FieldSmartSwitch, field.TypeBool, value)
+		_node.SmartSwitch = value
+	}
+	if value, ok := _c.mutation.GroupStrategy(); ok {
+		_spec.SetField(apikey.FieldGroupStrategy, field.TypeString, value)
+		_node.GroupStrategy = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
@@ -760,6 +815,30 @@ func (u *APIKeyUpsert) SetName(v string) *APIKeyUpsert {
 // UpdateName sets the "name" field to the value that was provided on create.
 func (u *APIKeyUpsert) UpdateName() *APIKeyUpsert {
 	u.SetExcluded(apikey.FieldName)
+	return u
+}
+
+// SetSmartSwitch sets the "smart_switch" field.
+func (u *APIKeyUpsert) SetSmartSwitch(v bool) *APIKeyUpsert {
+	u.Set(apikey.FieldSmartSwitch, v)
+	return u
+}
+
+// UpdateSmartSwitch sets the "smart_switch" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateSmartSwitch() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldSmartSwitch)
+	return u
+}
+
+// SetGroupStrategy sets the "group_strategy" field.
+func (u *APIKeyUpsert) SetGroupStrategy(v string) *APIKeyUpsert {
+	u.Set(apikey.FieldGroupStrategy, v)
+	return u
+}
+
+// UpdateGroupStrategy sets the "group_strategy" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateGroupStrategy() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldGroupStrategy)
 	return u
 }
 
@@ -1182,6 +1261,34 @@ func (u *APIKeyUpsertOne) SetName(v string) *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) UpdateName() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateName()
+	})
+}
+
+// SetSmartSwitch sets the "smart_switch" field.
+func (u *APIKeyUpsertOne) SetSmartSwitch(v bool) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetSmartSwitch(v)
+	})
+}
+
+// UpdateSmartSwitch sets the "smart_switch" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateSmartSwitch() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateSmartSwitch()
+	})
+}
+
+// SetGroupStrategy sets the "group_strategy" field.
+func (u *APIKeyUpsertOne) SetGroupStrategy(v string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetGroupStrategy(v)
+	})
+}
+
+// UpdateGroupStrategy sets the "group_strategy" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateGroupStrategy() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateGroupStrategy()
 	})
 }
 
@@ -1820,6 +1927,34 @@ func (u *APIKeyUpsertBulk) SetName(v string) *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) UpdateName() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateName()
+	})
+}
+
+// SetSmartSwitch sets the "smart_switch" field.
+func (u *APIKeyUpsertBulk) SetSmartSwitch(v bool) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetSmartSwitch(v)
+	})
+}
+
+// UpdateSmartSwitch sets the "smart_switch" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateSmartSwitch() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateSmartSwitch()
+	})
+}
+
+// SetGroupStrategy sets the "group_strategy" field.
+func (u *APIKeyUpsertBulk) SetGroupStrategy(v string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetGroupStrategy(v)
+	})
+}
+
+// UpdateGroupStrategy sets the "group_strategy" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateGroupStrategy() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateGroupStrategy()
 	})
 }
 

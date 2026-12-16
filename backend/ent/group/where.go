@@ -110,6 +110,11 @@ func IsExclusive(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldIsExclusive, v))
 }
 
+// IsSystemDefault applies equality check predicate on the "is_system_default" field. It's identical to IsSystemDefaultEQ.
+func IsSystemDefault(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldIsSystemDefault, v))
+}
+
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldStatus, v))
@@ -665,6 +670,16 @@ func RateMultiplierLTE(v float64) predicate.Group {
 	return predicate.Group(sql.FieldLTE(FieldRateMultiplier, v))
 }
 
+// ModelRateMultipliersIsNil applies the IsNil predicate on the "model_rate_multipliers" field.
+func ModelRateMultipliersIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldModelRateMultipliers))
+}
+
+// ModelRateMultipliersNotNil applies the NotNil predicate on the "model_rate_multipliers" field.
+func ModelRateMultipliersNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldModelRateMultipliers))
+}
+
 // PeakRateEnabledEQ applies the EQ predicate on the "peak_rate_enabled" field.
 func PeakRateEnabledEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldPeakRateEnabled, v))
@@ -853,6 +868,16 @@ func IsExclusiveEQ(v bool) predicate.Group {
 // IsExclusiveNEQ applies the NEQ predicate on the "is_exclusive" field.
 func IsExclusiveNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldIsExclusive, v))
+}
+
+// IsSystemDefaultEQ applies the EQ predicate on the "is_system_default" field.
+func IsSystemDefaultEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldIsSystemDefault, v))
+}
+
+// IsSystemDefaultNEQ applies the NEQ predicate on the "is_system_default" field.
+func IsSystemDefaultNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldIsSystemDefault, v))
 }
 
 // StatusEQ applies the EQ predicate on the "status" field.

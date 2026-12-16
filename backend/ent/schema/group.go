@@ -52,6 +52,12 @@ func (Group) Fields() []ent.Field {
 		field.Float("rate_multiplier").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(1.0),
+		// 逐模型倍率（added by migration 254）：{"模型名": 倍率}。
+		// 命中即覆盖 rate_multiplier；空对象表示沿用分组统一倍率。
+		field.JSON("model_rate_multipliers", map[string]float64{}).
+			Optional().
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("分组逐模型倍率：{模型名: 倍率}，命中即覆盖 rate_multiplier"),
 		// 高峰时段倍率（added by migration 158）
 		field.Bool("peak_rate_enabled").
 			Default(false).
@@ -70,6 +76,11 @@ func (Group) Fields() []ent.Field {
 			Comment("高峰时段叠加倍率，仅在 peak_rate_enabled 且处于 [peak_start, peak_end) 时乘入文本倍率"),
 		field.Bool("is_exclusive").
 			Default(false),
+		// 「全部分组」系统托管标记（added by migration 255）。
+		// 删不掉、自动聚合「余额计费 + 公开」的分组；全库最多一行 TRUE。
+		field.Bool("is_system_default").
+			Default(false).
+			Comment("是否为系统托管的「全部分组」；全库最多一行 TRUE"),
 		field.String("status").
 			MaxLen(20).
 			Default(domain.StatusActive),

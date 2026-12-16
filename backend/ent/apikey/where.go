@@ -85,6 +85,16 @@ func Name(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldName, v))
 }
 
+// SmartSwitch applies equality check predicate on the "smart_switch" field. It's identical to SmartSwitchEQ.
+func SmartSwitch(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldSmartSwitch, v))
+}
+
+// GroupStrategy applies equality check predicate on the "group_strategy" field. It's identical to GroupStrategyEQ.
+func GroupStrategy(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldGroupStrategy, v))
+}
+
 // GroupID applies equality check predicate on the "group_id" field. It's identical to GroupIDEQ.
 func GroupID(v int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldGroupID, v))
@@ -438,6 +448,81 @@ func NameEqualFold(v string) predicate.APIKey {
 // NameContainsFold applies the ContainsFold predicate on the "name" field.
 func NameContainsFold(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldContainsFold(FieldName, v))
+}
+
+// SmartSwitchEQ applies the EQ predicate on the "smart_switch" field.
+func SmartSwitchEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldSmartSwitch, v))
+}
+
+// SmartSwitchNEQ applies the NEQ predicate on the "smart_switch" field.
+func SmartSwitchNEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldSmartSwitch, v))
+}
+
+// GroupStrategyEQ applies the EQ predicate on the "group_strategy" field.
+func GroupStrategyEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldGroupStrategy, v))
+}
+
+// GroupStrategyNEQ applies the NEQ predicate on the "group_strategy" field.
+func GroupStrategyNEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldGroupStrategy, v))
+}
+
+// GroupStrategyIn applies the In predicate on the "group_strategy" field.
+func GroupStrategyIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldGroupStrategy, vs...))
+}
+
+// GroupStrategyNotIn applies the NotIn predicate on the "group_strategy" field.
+func GroupStrategyNotIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldGroupStrategy, vs...))
+}
+
+// GroupStrategyGT applies the GT predicate on the "group_strategy" field.
+func GroupStrategyGT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldGroupStrategy, v))
+}
+
+// GroupStrategyGTE applies the GTE predicate on the "group_strategy" field.
+func GroupStrategyGTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldGroupStrategy, v))
+}
+
+// GroupStrategyLT applies the LT predicate on the "group_strategy" field.
+func GroupStrategyLT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldGroupStrategy, v))
+}
+
+// GroupStrategyLTE applies the LTE predicate on the "group_strategy" field.
+func GroupStrategyLTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldGroupStrategy, v))
+}
+
+// GroupStrategyContains applies the Contains predicate on the "group_strategy" field.
+func GroupStrategyContains(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContains(FieldGroupStrategy, v))
+}
+
+// GroupStrategyHasPrefix applies the HasPrefix predicate on the "group_strategy" field.
+func GroupStrategyHasPrefix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasPrefix(FieldGroupStrategy, v))
+}
+
+// GroupStrategyHasSuffix applies the HasSuffix predicate on the "group_strategy" field.
+func GroupStrategyHasSuffix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasSuffix(FieldGroupStrategy, v))
+}
+
+// GroupStrategyEqualFold applies the EqualFold predicate on the "group_strategy" field.
+func GroupStrategyEqualFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEqualFold(FieldGroupStrategy, v))
+}
+
+// GroupStrategyContainsFold applies the ContainsFold predicate on the "group_strategy" field.
+func GroupStrategyContainsFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContainsFold(FieldGroupStrategy, v))
 }
 
 // GroupIDEQ applies the EQ predicate on the "group_id" field.

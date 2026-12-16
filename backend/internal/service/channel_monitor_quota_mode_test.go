@@ -46,6 +46,15 @@ func (r *quotaModeRepoStub) Update(_ context.Context, m *ChannelMonitor) error {
 	return nil
 }
 
+// ListModelProbes：本 stub 只关心配额模式的落库行为，没有专属探针。
+//
+// 必须显式实现：这个结构体内嵌的是 ChannelMonitorRepository **接口**（零值 nil），
+// 接口后来新增了方法时，内嵌的 nil 接口会在调用点直接 panic ——
+// 之前正是它在 Get() → attachModelProbes() 里炸掉的。
+func (r *quotaModeRepoStub) ListModelProbes(_ context.Context, _ []int64) (map[int64][]ModelProbe, error) {
+	return map[int64][]ModelProbe{}, nil
+}
+
 // newQuotaModeService 构造启用 V1 探活的 service（复用 retirement/duplicate 测试的 stub）。
 func newQuotaModeService(repo *quotaModeRepoStub) *ChannelMonitorService {
 	svc := NewChannelMonitorService(repo, &duplicateChannelMonitorEncryptor{})

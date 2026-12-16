@@ -191,6 +191,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			})
 			c.Set(string(ContextKeyUserRole), apiKey.User.Role)
 			setGroupContext(c, apiKey.Group)
+			setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
+			setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
 			if !billingInfoRequest {
 				_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 			}
@@ -289,6 +291,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		})
 		c.Set(string(ContextKeyUserRole), apiKey.User.Role)
 		setGroupContext(c, apiKey.Group)
+		setSystemDefaultRoutingContext(c, apiKeyService, apiKey)
 		if !billingInfoRequest {
 			_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 		}
@@ -388,6 +391,28 @@ func GetSubscriptionFromContext(c *gin.Context) (*service.UserSubscription, bool
 	}
 	subscription, ok := value.(*service.UserSubscription)
 	return subscription, ok
+}
+
+// setSystemDefaultRoutingContext 把「全部分组」密钥的两个选项（智能切换 + 分组策略）写进 ctx。
+//
+// 为什么放 ctx：调度层（GatewayService）拿不到 APIKey 对象，只能拿到 ctx；
+// 而"要不要换下一个候选分组、按低倍率还是高倍率排"完全由这两个选项决定（2026-11-14 主人要求）。
+func setSystemDefaultRoutingContext(c *gin.Context, apiKeyService *service.APIKeyService, apiKey *service.APIKey) {
+	if apiKey == nil || apiKey.Group == nil || !apiKey.Group.IsSystemDefault {
+		return
+	}
+	options := service.SystemDefaultRoutingOptionsForAPIKey(apiKey)
+	// 成员列表在这里一次算好：图片走的调度器（OpenAIGatewayService）没有分组仓库，
+	// 只能靠 ctx 里带过去的这份（见 APIKeyService.SystemDefaultRoutingMembers）。
+	if apiKeyService != nil {
+		options.Members = apiKeyService.SystemDefaultRoutingMembers(c.Request.Context(), apiKey.Group.ID)
+	}
+	ctx := context.WithValue(c.Request.Context(), ctxkey.SystemDefaultRouting, options)
+	// 顺手放一个「实际服务的成员分组」盒子（2026-12-10）：
+	// 调度循环选中哪个成员只能写进这个盒子，计费侧才拿得到 —— 否则只能"再解析一次"，
+	// 取到的是候选列表第一个，换过分组时就会按更便宜的那条算账（真实账务事故）。
+	ctx = service.WithServedMemberHolder(ctx)
+	c.Request = c.Request.WithContext(ctx)
 }
 
 func setGroupContext(c *gin.Context, group *service.Group) {
