@@ -149,6 +149,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	out := &AdminGroup{
 		Group:                       groupFromServiceBase(g),
 		ForceOpenAIFast:             g.ForceOpenAIFast,
+		ForceOpenAIUltrafast:        g.ForceOpenAIUltrafast,
 		FreeOpenAIFast:              g.FreeOpenAIFast,
 		ProfitControlEnabled:        g.ProfitControlEnabled,
 		ProfitMinMargin:             g.ProfitMinMargin,
@@ -240,7 +241,11 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 	redactedCreds, credsStatus := RedactCredentials(a.Credentials)
 	extra := redactAccountManagedExtra(a.Extra)
 	var ollamaCloudUsage *service.OllamaCloudUsageState
-	if state := service.OllamaCloudUsageStateFromAccount(a); state.Eligible {
+	// platform=ollama_cloud 一律下发 state：不合格账号（反代 base_url、oauth
+	// 类型）也要把 EligibleReason 送到前端用量格做可解释提示。legacy 宿主
+	// 平台（openai/anthropic/国产）无法与普通同平台账号区分，维持仅在
+	// eligible 时下发，避免给正常 CN/OpenAI 账号挂上无意义的 ineligible 状态。
+	if state := service.OllamaCloudUsageStateFromAccount(a); state.Eligible || a.Platform == service.PlatformOllamaCloud {
 		ollamaCloudUsage = state
 	}
 	var openCodeGoUsage *service.OpenCodeGoUsageState
@@ -561,6 +566,7 @@ func ProxyWithAccountCountFromService(p *service.ProxyWithAccountCount) *ProxyWi
 		QualityGrade:   p.QualityGrade,
 		QualitySummary: p.QualitySummary,
 		QualityChecked: p.QualityChecked,
+		LatencyChecked: p.LatencyChecked,
 	}
 }
 
@@ -606,6 +612,7 @@ func ProxyWithAccountCountFromServiceAdmin(p *service.ProxyWithAccountCount) *Ad
 		QualityGrade:   p.QualityGrade,
 		QualitySummary: p.QualitySummary,
 		QualityChecked: p.QualityChecked,
+		LatencyChecked: p.LatencyChecked,
 	}
 }
 
@@ -709,6 +716,8 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		CacheReadTokens:           l.CacheReadTokens,
 		CacheCreation5mTokens:     l.CacheCreation5mTokens,
 		CacheCreation1hTokens:     l.CacheCreation1hTokens,
+		CacheCreation30mTokens:    l.CacheCreation30mTokens,
+		CacheCreation12hTokens:    l.CacheCreation12hTokens,
 		InputCost:                 l.InputCost,
 		OutputCost:                l.OutputCost,
 		CacheCreationCost:         l.CacheCreationCost,
@@ -756,6 +765,28 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 	}
 	u := usageLogFromServiceUser(l)
 	return &u
+}
+
+// ApplyResponseModel fills ResponseModel with the final response model of l
+// (upstream_response_model → upstream_model → model). It is left empty when the
+// final model equals the client-facing requested model, so users only ever see
+// "requested model" and "final response model", never the mapping chain.
+func (u *UsageLog) ApplyResponseModel(l *service.UsageLog) {
+	if u == nil || l == nil {
+		return
+	}
+	final := strings.TrimSpace(derefString(l.UpstreamResponseModel))
+	if final == "" {
+		final = strings.TrimSpace(derefString(l.UpstreamModel))
+	}
+	if final == "" {
+		final = strings.TrimSpace(l.Model)
+	}
+	if final == "" || final == u.Model {
+		u.ResponseModel = nil
+		return
+	}
+	u.ResponseModel = &final
 }
 
 // UsageLogFromServiceAdmin converts a service UsageLog to DTO for admin users.

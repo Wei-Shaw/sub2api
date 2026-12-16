@@ -393,7 +393,7 @@ func TestSelectAccountWithSchedulerForImages_UnspecifiedSizePrefersHealthyProxyO
 				quarantineTTL:    10 * time.Minute,
 				maxEntries:       16,
 			})
-			svc.openaiProxyStreamCircuit.recordFailure(quarantinedProxy, time.Now())
+			svc.openaiProxyStreamCircuit.recordFailure(circuitTestKey(unrestricted.ID, quarantinedProxy), time.Now())
 
 			selection, err := selectOpenAIImageSizeTestAccount(t, svc, 93010, "", "")
 			require.NoError(t, err)
