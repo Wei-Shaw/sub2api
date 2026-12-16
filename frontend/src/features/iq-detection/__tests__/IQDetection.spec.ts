@@ -380,6 +380,75 @@ describe('IQDetectionView', () => {
     await flushPromises()
     expect(wrapper60.text()).toContain('定时巡检已开启（每 1 小时）')
   })
+
+  it('handles async manual run response, tracks per-benchmark in-flight state, and polls until completion', async () => {
+    vi.useFakeTimers()
+    try {
+      const initialOverview = sampleOverview()
+      const inFlightOverview: IQDetectionOverview = {
+        ...initialOverview,
+        groups: [
+          {
+            ...initialOverview.groups[0],
+            configured_benchmarks: ['candy_logic'],
+            in_flight: true,
+            in_flight_benchmarks: ['candy_logic']
+          }
+        ]
+      }
+      const completedOverview = sampleOverview()
+
+      apiMocks.getIQDetectionOverview
+        .mockResolvedValueOnce(initialOverview)
+        .mockResolvedValueOnce(inFlightOverview)
+        .mockResolvedValueOnce(completedOverview)
+
+      apiMocks.runIQDetectionNow.mockResolvedValue({
+        requested_groups: 1,
+        executed_groups: 1,
+        async: true,
+        skipped_in_flight_groups: [],
+        runs: []
+      })
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      // Kick off async run-all
+      await wrapper.get('[data-testid="iq-run-all-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(storeMocks.showSuccess).toHaveBeenCalledWith(
+        '已启动 1 个分组的后台智商抽检，完成后将自动刷新结果'
+      )
+      expect(wrapper.text()).toContain('抽检进行中')
+      expect((wrapper.get('[data-testid="iq-run-all-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+      expect((wrapper.get('[data-testid="iq-run-group-10"]').element as HTMLButtonElement).disabled).toBe(true)
+
+      // Switching manual benchmark override to pelican_svg re-enables trigger buttons while candy_logic is in flight
+      const benchSelect = wrapper.get('[data-testid="iq-run-benchmark-select"]')
+      await benchSelect.get('.select-trigger').trigger('click')
+      await flushPromises()
+      const pelicanOpt = document.body.querySelector<HTMLElement>(
+        '.select-dropdown-portal [data-option-value="pelican_svg"]'
+      )
+      expect(pelicanOpt).not.toBeNull()
+      pelicanOpt!.click()
+      await flushPromises()
+      expect((wrapper.get('[data-testid="iq-run-all-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+      expect((wrapper.get('[data-testid="iq-run-group-10"]').element as HTMLButtonElement).disabled).toBe(false)
+
+      // Advance 3s poll timer -> observes in_flight=false and announces background completion
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+
+      expect(storeMocks.showSuccess).toHaveBeenLastCalledWith('后台智商抽检已完成，结果已自动刷新')
+      expect((wrapper.get('[data-testid="iq-run-group-10"]').element as HTMLButtonElement).disabled).toBe(false)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('IQDetectionSettingsPanel', () => {

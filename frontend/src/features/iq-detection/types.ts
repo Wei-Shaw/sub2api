@@ -103,6 +103,7 @@ export interface IQDetectionGroupStatus {
   group_status: 'active' | 'inactive' | 'missing' | string
   schedulable_account_count: number
   in_flight: boolean
+  in_flight_benchmarks?: IQDetectionBenchmarkType[]
   latest_run: IQDetectionRun | null
   latest_runs_by_benchmark?: Partial<Record<IQDetectionBenchmarkType, IQDetectionRun>>
 }
@@ -143,6 +144,7 @@ export interface IQDetectionRunNowInput {
 export interface IQDetectionRunBatchResult {
   requested_groups: number
   executed_groups: number
+  async?: boolean
   skipped_in_flight_groups: number[]
   runs: IQDetectionRun[]
 }

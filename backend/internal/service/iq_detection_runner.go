@@ -59,7 +59,7 @@ func (r *IQDetectionRunner) Start() {
 	})
 }
 
-// Stop 优雅停止后台轮询协程。
+// Stop 优雅停止后台轮询协程与手动异步抽检任务。
 func (r *IQDetectionRunner) Stop() {
 	if r == nil {
 		return
@@ -72,6 +72,9 @@ func (r *IQDetectionRunner) Stop() {
 			case <-time.After(3 * time.Second):
 				logger.LegacyPrintf("service.iq_detection_runner", "[IQDetectionRunner] stop timed out")
 			}
+		}
+		if r.svc != nil {
+			r.svc.Shutdown(3 * time.Second)
 		}
 	})
 }

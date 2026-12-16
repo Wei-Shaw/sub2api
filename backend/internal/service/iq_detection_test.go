@@ -967,3 +967,58 @@ func TestIQDetection_PerGroupBenchmarksConfigPatrolRunAndOverview(t *testing.T) 
 	require.Equal(t, 3, ov.Summary.NormalCount)
 	require.Equal(t, 0, ov.Summary.DegradedCount)
 }
+
+func TestIQDetection_StartManualRunAsyncPanicRecoveryAndShutdown(t *testing.T) {
+	ctx := context.Background()
+	repo := newIQDetectionRepoMemoryStub()
+	repo.cfg.GroupIDs = []int64{10, 20}
+	repo.cfg.GroupBenchmarks = map[int64][]string{
+		10: {IQBenchmarkCandyLogic},
+		20: {IQBenchmarkCandyLogic},
+	}
+
+	groupRepo := &iqDetectionGroupRepoStub{
+		groups: map[int64]*Group{
+			10: {ID: 10, Name: "panic-group", Platform: PlatformOpenAI, Status: StatusActive},
+			20: {ID: 20, Name: "slow-group", Platform: PlatformOpenAI, Status: StatusActive},
+		},
+	}
+	accountRepo := &iqDetectionAccountRepoStub{
+		byGroup: map[int64][]Account{
+			10: {{ID: 1, Name: "acc-10", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}},
+			20: {{ID: 2, Name: "acc-20", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}},
+		},
+	}
+
+	slowStarted := make(chan struct{})
+	prober := &iqDetectionProberStub{
+		fn: func(probeCtx context.Context, acc *Account, _ string, _ string, _ string) (*IQDetectionProbeResult, error) {
+			if acc.ID == 1 {
+				panic("unexpected prober panic")
+			}
+			close(slowStarted)
+			<-probeCtx.Done()
+			return nil, probeCtx.Err()
+		},
+	}
+
+	svc := NewIQDetectionService(repo, groupRepo, accountRepo, prober)
+
+	res, err := svc.StartManualRun(ctx, IQDetectionRunNowInput{})
+	require.NoError(t, err)
+	require.True(t, res.Async)
+	require.Equal(t, 2, res.RequestedGroups)
+	require.Equal(t, 2, res.ExecutedGroups)
+
+	<-slowStarted
+
+	// Graceful shutdown cancels the blocked background probe and releases all inFlight locks (including the panicked group)
+	svc.Shutdown(2 * time.Second)
+
+	ov, err := svc.GetOverview(ctx)
+	require.NoError(t, err)
+	for _, g := range ov.Groups {
+		require.False(t, g.InFlight, "group %d must release in_flight lock even on panic or shutdown", g.GroupID)
+		require.Empty(t, g.InFlightBenchmarks)
+	}
+}

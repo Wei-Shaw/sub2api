@@ -240,6 +240,8 @@ func (h *IQDetectionHandler) ListRuns(c *gin.Context) {
 }
 
 // RunNow POST /api/v1/admin/iq-detection/run
+// 同步校验配置并原子抢占分组 in_flight 状态后立即返回，抽检任务在后台异步执行并落库，
+// 从根源避免 Cloudflare（100s Error 524）及反向代理网关长连接读超时。
 func (h *IQDetectionHandler) RunNow(c *gin.Context) {
 	var input service.IQDetectionRunNowInput
 	if err := c.ShouldBindJSON(&input); err != nil && !errors.Is(err, io.EOF) {
@@ -247,7 +249,7 @@ func (h *IQDetectionHandler) RunNow(c *gin.Context) {
 		return
 	}
 
-	result, err := h.svc.RunNow(c.Request.Context(), input)
+	result, err := h.svc.StartManualRun(c.Request.Context(), input)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrIQDetectionNoGroups),

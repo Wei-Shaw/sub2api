@@ -317,6 +317,10 @@ export default {
     }
   },
   messages: {
+    runStarted: '已启动 {executed} 个分组的后台智商抽检，完成后将自动刷新结果',
+    runStartedSkippedInFlight: '已启动 {executed} 个分组后台抽检（另有 {skipped} 个分组正在检测中已跳过）',
+    runAllAlreadyInFlight: '所选 {skipped} 个分组正在后台检测中，请稍候自动刷新',
+    backgroundRunCompleted: '后台智商抽检已完成，结果已自动刷新',
     runCompleted: '已完成 {executed} 个分组的智商抽检',
     runSkippedInFlight: '已完成 {executed} 个分组抽检（另有 {skipped} 个分组正在检测中已跳过）',
     noGroupsConfigured: '请先在「检测配置」中选择至少一个分组后再发起检测'

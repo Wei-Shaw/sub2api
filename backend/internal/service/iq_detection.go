@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"golang.org/x/sync/errgroup"
 )
@@ -139,6 +140,7 @@ type IQDetectionGroupStatus struct {
 	GroupStatus             string                     `json:"group_status"`
 	SchedulableAccountCount int                        `json:"schedulable_account_count"`
 	InFlight                bool                       `json:"in_flight"`
+	InFlightBenchmarks      []string                   `json:"in_flight_benchmarks,omitempty"`
 	LatestRun               *IQDetectionRun            `json:"latest_run"`
 	LatestRunsByBenchmark   map[string]*IQDetectionRun `json:"latest_runs_by_benchmark,omitempty"`
 }
@@ -186,6 +188,7 @@ type IQDetectionRunNowInput struct {
 type IQDetectionRunBatchResult struct {
 	RequestedGroups       int              `json:"requested_groups"`
 	ExecutedGroups        int              `json:"executed_groups"`
+	Async                 bool             `json:"async,omitempty"`
 	SkippedInFlightGroups []int64          `json:"skipped_in_flight_groups"`
 	Runs                  []IQDetectionRun `json:"runs"`
 }
@@ -409,6 +412,12 @@ type IQDetectionService struct {
 
 	inFlightMu sync.Mutex
 	inFlight   map[iqInFlightKey]struct{}
+
+	bgMu            sync.Mutex
+	shutdownCtx     context.Context
+	shutdownCancel  context.CancelFunc
+	activeBgBatches int
+	bgIdleCh        chan struct{}
 }
 
 // NewIQDetectionService 创建 IQDetectionService。
@@ -418,12 +427,15 @@ func NewIQDetectionService(
 	accountRepo AccountRepository,
 	prober IQDetectionProber,
 ) *IQDetectionService {
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	return &IQDetectionService{
-		repo:        repo,
-		groupRepo:   groupRepo,
-		accountRepo: accountRepo,
-		prober:      prober,
-		inFlight:    make(map[iqInFlightKey]struct{}),
+		repo:           repo,
+		groupRepo:      groupRepo,
+		accountRepo:    accountRepo,
+		prober:         prober,
+		inFlight:       make(map[iqInFlightKey]struct{}),
+		shutdownCtx:    shutdownCtx,
+		shutdownCancel: shutdownCancel,
 	}
 }
 
@@ -583,6 +595,7 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 			}
 		}
 
+		inFlightBenchmarks := s.groupInFlightBenchmarks(gid)
 		item := IQDetectionGroupStatus{
 			GroupID:               gid,
 			GroupName:             fmt.Sprintf("#%d", gid),
@@ -590,7 +603,8 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 			ConfiguredModel:       strings.TrimSpace(cfg.GroupModels[gid]),
 			ConfiguredBenchmarks:  append([]string(nil), groupBenchmarks...),
 			GroupStatus:           "missing",
-			InFlight:              s.isGroupInFlight(gid),
+			InFlight:              len(inFlightBenchmarks) > 0,
+			InFlightBenchmarks:    inFlightBenchmarks,
 			LatestRun:             primaryRun,
 			LatestRunsByBenchmark: benchMap,
 		}
@@ -685,8 +699,16 @@ func (s *IQDetectionService) ListRuns(ctx context.Context, filter IQDetectionRun
 	return items, total, nil
 }
 
-// RunNow 手动触发指定或全部已配置分组的智商抽检。
-func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNowInput) (*IQDetectionRunBatchResult, error) {
+type preparedManualIQBatch struct {
+	cfg                *IQDetectionConfig
+	targetGroupIDs     []int64
+	overrideBenchmarks []string
+	overrideModel      string
+	effort             string
+	testsPerGroup      int
+}
+
+func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetectionRunNowInput) (*preparedManualIQBatch, error) {
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -740,11 +762,145 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 		return nil, fmt.Errorf("%w: tests_per_group must be between 1 and %d", ErrIQDetectionInvalidConfig, IQDetectionMaxTestsPerGroup)
 	}
 
+	return &preparedManualIQBatch{
+		cfg:                cfg,
+		targetGroupIDs:     targetGroupIDs,
+		overrideBenchmarks: overrideBenchmarks,
+		overrideModel:      overrideModel,
+		effort:             effort,
+		testsPerGroup:      testsPerGroup,
+	}, nil
+}
+
+// RunNow 同步触发指定或全部已配置分组的智商抽检并等待完成（供内部调用及确定性单元测试使用）。
+func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNowInput) (*IQDetectionRunBatchResult, error) {
+	prep, err := s.prepareManualRun(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+
 	// 与前端 HTTP 连接断开解耦，防止长耗时的鹈鹕 SVG 抽检因浏览器刷新或代理超时被中途取消
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), IQDetectionBatchExecutionTimeout)
 	defer cancel()
 
-	return s.executeGroupBatch(batchCtx, cfg, targetGroupIDs, overrideBenchmarks, overrideModel, effort, testsPerGroup, IQDetectionTriggerManual)
+	return s.executeGroupBatch(batchCtx, prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual)
+}
+
+// StartManualRun 同步完成配置校验与分组 in_flight 原子抢占后立即返回，将耗时上游探测放到后台协程执行，
+// 从根源避免 Cloudflare（100s Error 524）及各类反向代理网关超时。
+func (s *IQDetectionService) StartManualRun(ctx context.Context, input IQDetectionRunNowInput) (*IQDetectionRunBatchResult, error) {
+	prep, err := s.prepareManualRun(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+
+	claimedTasks, executedGroups, skippedIDs := s.claimBatchTasks(prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks)
+	if len(claimedTasks) == 0 {
+		return &IQDetectionRunBatchResult{
+			RequestedGroups:       len(prep.targetGroupIDs),
+			ExecutedGroups:        0,
+			Async:                 true,
+			SkippedInFlightGroups: skippedIDs,
+			Runs:                  []IQDetectionRun{},
+		}, nil
+	}
+
+	parentCtx, ok := s.acquireBackgroundSlot()
+	if !ok {
+		for _, tk := range claimedTasks {
+			s.releaseInFlight(tk)
+		}
+		return nil, context.Canceled
+	}
+
+	go func() {
+		defer s.releaseBackgroundSlot()
+		batchCtx, cancel := context.WithTimeout(parentCtx, IQDetectionBatchExecutionTimeout)
+		defer cancel()
+		_ = s.runClaimedTasks(batchCtx, prep.cfg, claimedTasks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual)
+	}()
+
+	return &IQDetectionRunBatchResult{
+		RequestedGroups:       len(prep.targetGroupIDs),
+		ExecutedGroups:        executedGroups,
+		Async:                 true,
+		SkippedInFlightGroups: skippedIDs,
+		Runs:                  []IQDetectionRun{},
+	}, nil
+}
+
+// WaitBackground 等待当前所有后台异步手动抽检协程执行完毕（用于优雅停机与单元测试确定性同步）。
+func (s *IQDetectionService) WaitBackground(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.bgMu.Lock()
+	if s.activeBgBatches == 0 || s.bgIdleCh == nil {
+		s.bgMu.Unlock()
+		return nil
+	}
+	ch := s.bgIdleCh
+	s.bgMu.Unlock()
+
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Shutdown 取消仍在运行中的后台异步手动抽检协程并等待其在超时时间内收敛退出。
+func (s *IQDetectionService) Shutdown(timeout time.Duration) {
+	if s == nil {
+		return
+	}
+	s.bgMu.Lock()
+	if s.shutdownCtx == nil {
+		s.shutdownCtx, s.shutdownCancel = context.WithCancel(context.Background())
+	}
+	cancel := s.shutdownCancel
+	s.bgMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), timeout)
+	defer waitCancel()
+	if err := s.WaitBackground(waitCtx); err != nil {
+		logger.LegacyPrintf("service.iq_detection", "[IQDetectionService] background manual runs shutdown timed out: %v", err)
+	}
+}
+
+func (s *IQDetectionService) acquireBackgroundSlot() (context.Context, bool) {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.shutdownCtx == nil {
+		s.shutdownCtx, s.shutdownCancel = context.WithCancel(context.Background())
+	}
+	if s.shutdownCtx.Err() != nil {
+		return nil, false
+	}
+	if s.activeBgBatches == 0 {
+		s.bgIdleCh = make(chan struct{})
+	}
+	s.activeBgBatches++
+	return s.shutdownCtx, true
+}
+
+func (s *IQDetectionService) releaseBackgroundSlot() {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.activeBgBatches > 0 {
+		s.activeBgBatches--
+	}
+	if s.activeBgBatches == 0 && s.bgIdleCh != nil {
+		close(s.bgIdleCh)
+		s.bgIdleCh = nil
+	}
 }
 
 // RunScheduledPatrol 由后台定时巡检调用：原子抢占巡检窗口后并发执行配置内各分组及其各自配置的题型。
@@ -764,19 +920,14 @@ func (s *IQDetectionService) RunScheduledPatrol(ctx context.Context, now time.Ti
 	return res, true, runErr
 }
 
-func (s *IQDetectionService) executeGroupBatch(
-	ctx context.Context,
+func (s *IQDetectionService) claimBatchTasks(
 	cfg *IQDetectionConfig,
 	groupIDs []int64,
 	overrideBenchmarks []string,
-	overrideModel string,
-	effort string,
-	testsPerGroup int,
-	triggerType string,
-) (*IQDetectionRunBatchResult, error) {
-	claimedTasks := make([]iqInFlightKey, 0, len(groupIDs)*2)
+) (claimedTasks []iqInFlightKey, executedGroups int, skippedIDs []int64) {
+	claimedTasks = make([]iqInFlightKey, 0, len(groupIDs)*2)
 	executedGroupSet := make(map[int64]struct{}, len(groupIDs))
-	skippedIDs := make([]int64, 0)
+	skippedIDs = make([]int64, 0)
 
 	for _, gid := range groupIDs {
 		groupBenchmarks := overrideBenchmarks
@@ -803,6 +954,66 @@ func (s *IQDetectionService) executeGroupBatch(
 		}
 	}
 
+	return claimedTasks, len(executedGroupSet), skippedIDs
+}
+
+func (s *IQDetectionService) runClaimedTasks(
+	ctx context.Context,
+	cfg *IQDetectionConfig,
+	claimedTasks []iqInFlightKey,
+	overrideModel string,
+	effort string,
+	testsPerGroup int,
+	triggerType string,
+) []IQDetectionRun {
+	results := make([]IQDetectionRun, len(claimedTasks))
+	var eg errgroup.Group
+	eg.SetLimit(IQDetectionMaxConcurrentGroups)
+
+	for idx, taskKey := range claimedTasks {
+		i, tk := idx, taskKey
+		eg.Go(func() error {
+			defer s.releaseInFlight(tk)
+			defer func() {
+				if r := recover(); r != nil {
+					logger.LegacyPrintf("service.iq_detection", "[IQDetectionService] panic probing group=%d benchmark=%s: %v", tk.groupID, tk.benchmarkType, r)
+				}
+			}()
+			effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
+			run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType)
+			if s.repo != nil && !s.isShuttingDown() {
+				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				if createErr := s.repo.CreateRun(persistCtx, &run); createErr == nil {
+					_ = s.repo.PruneGroupRuns(persistCtx, tk.groupID, IQDetectionMaxRetentionPerGroup)
+				}
+				persistCancel()
+			}
+			results[i] = run
+			return nil
+		})
+	}
+
+	_ = eg.Wait()
+	return results
+}
+
+func (s *IQDetectionService) isShuttingDown() bool {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	return s.shutdownCtx != nil && s.shutdownCtx.Err() != nil
+}
+
+func (s *IQDetectionService) executeGroupBatch(
+	ctx context.Context,
+	cfg *IQDetectionConfig,
+	groupIDs []int64,
+	overrideBenchmarks []string,
+	overrideModel string,
+	effort string,
+	testsPerGroup int,
+	triggerType string,
+) (*IQDetectionRunBatchResult, error) {
+	claimedTasks, executedGroups, skippedIDs := s.claimBatchTasks(cfg, groupIDs, overrideBenchmarks)
 	if len(claimedTasks) == 0 {
 		return &IQDetectionRunBatchResult{
 			RequestedGroups:       len(groupIDs),
@@ -812,31 +1023,11 @@ func (s *IQDetectionService) executeGroupBatch(
 		}, nil
 	}
 
-	results := make([]IQDetectionRun, len(claimedTasks))
-	var eg errgroup.Group
-	eg.SetLimit(IQDetectionMaxConcurrentGroups)
-
-	for idx, taskKey := range claimedTasks {
-		i, tk := idx, taskKey
-		eg.Go(func() error {
-			defer s.releaseInFlight(tk)
-			effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
-			run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType)
-			if s.repo != nil {
-				if createErr := s.repo.CreateRun(ctx, &run); createErr == nil {
-					_ = s.repo.PruneGroupRuns(ctx, tk.groupID, IQDetectionMaxRetentionPerGroup)
-				}
-			}
-			results[i] = run
-			return nil
-		})
-	}
-
-	_ = eg.Wait()
+	results := s.runClaimedTasks(ctx, cfg, claimedTasks, overrideModel, effort, testsPerGroup, triggerType)
 
 	return &IQDetectionRunBatchResult{
 		RequestedGroups:       len(groupIDs),
-		ExecutedGroups:        len(executedGroupSet),
+		ExecutedGroups:        executedGroups,
 		SkippedInFlightGroups: skippedIDs,
 		Runs:                  results,
 	}, nil
@@ -1145,12 +1336,38 @@ func (s *IQDetectionService) releaseInFlight(key iqInFlightKey) {
 }
 
 func (s *IQDetectionService) isGroupInFlight(groupID int64) bool {
+	return len(s.groupInFlightBenchmarks(groupID)) > 0
+}
+
+func (s *IQDetectionService) groupInFlightBenchmarks(groupID int64) []string {
 	s.inFlightMu.Lock()
 	defer s.inFlightMu.Unlock()
+	var hasCandy, hasPelican bool
+	var extras []string
 	for key := range s.inFlight {
-		if key.groupID == groupID {
-			return true
+		if key.groupID != groupID {
+			continue
+		}
+		switch key.benchmarkType {
+		case IQBenchmarkCandyLogic:
+			hasCandy = true
+		case IQBenchmarkPelicanSVG:
+			hasPelican = true
+		default:
+			extras = append(extras, key.benchmarkType)
 		}
 	}
-	return false
+	if !hasCandy && !hasPelican && len(extras) == 0 {
+		return nil
+	}
+	out := make([]string, 0, 2+len(extras))
+	if hasCandy {
+		out = append(out, IQBenchmarkCandyLogic)
+	}
+	if hasPelican {
+		out = append(out, IQBenchmarkPelicanSVG)
+	}
+	sort.Strings(extras)
+	out = append(out, extras...)
+	return out
 }

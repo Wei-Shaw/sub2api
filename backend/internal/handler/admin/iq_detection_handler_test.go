@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,11 +19,14 @@ import (
 )
 
 type handlerIQRepoStub struct {
+	mu   sync.Mutex
 	cfg  service.IQDetectionConfig
 	runs []service.IQDetectionRun
 }
 
 func (r *handlerIQRepoStub) GetConfig(_ context.Context) (*service.IQDetectionConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	c := r.cfg
 	c.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
 	c.GroupModels = make(map[int64]string, len(r.cfg.GroupModels))
@@ -37,6 +41,8 @@ func (r *handlerIQRepoStub) GetConfig(_ context.Context) (*service.IQDetectionCo
 }
 
 func (r *handlerIQRepoStub) UpdateConfig(_ context.Context, cfg service.IQDetectionConfig, expectedVersion int64) (*service.IQDetectionConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.cfg.Version != expectedVersion {
 		return nil, service.ErrIQDetectionConfigConflict
 	}
@@ -62,12 +68,18 @@ func (r *handlerIQRepoStub) ClaimScheduledWindow(_ context.Context, _ time.Time)
 }
 
 func (r *handlerIQRepoStub) CreateRun(_ context.Context, run *service.IQDetectionRun) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	run.ID = int64(len(r.runs) + 1)
-	r.runs = append([]service.IQDetectionRun{*run}, r.runs...)
+	copied := *run
+	copied.Samples = append([]service.IQDetectionSample(nil), run.Samples...)
+	r.runs = append([]service.IQDetectionRun{copied}, r.runs...)
 	return nil
 }
 
 func (r *handlerIQRepoStub) GetLatestRunsByGroupIDs(_ context.Context, _ []int64) (map[int64]*service.IQDetectionRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	out := make(map[int64]*service.IQDetectionRun)
 	for i := range r.runs {
 		gid := r.runs[i].GroupID
@@ -80,6 +92,8 @@ func (r *handlerIQRepoStub) GetLatestRunsByGroupIDs(_ context.Context, _ []int64
 }
 
 func (r *handlerIQRepoStub) GetLatestRunsByGroupAndBenchmark(_ context.Context, _ []int64) (map[int64]map[string]*service.IQDetectionRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	out := make(map[int64]map[string]*service.IQDetectionRun)
 	for i := range r.runs {
 		gid := r.runs[i].GroupID
@@ -96,7 +110,10 @@ func (r *handlerIQRepoStub) GetLatestRunsByGroupAndBenchmark(_ context.Context, 
 }
 
 func (r *handlerIQRepoStub) ListRuns(_ context.Context, _ service.IQDetectionRunFilter) ([]service.IQDetectionRun, int64, error) {
-	return r.runs, int64(len(r.runs)), nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := append([]service.IQDetectionRun(nil), r.runs...)
+	return cp, int64(len(cp)), nil
 }
 
 func (r *handlerIQRepoStub) PruneGroupRuns(_ context.Context, _ int64, _ int) error {
@@ -124,9 +141,14 @@ func (a *handlerIQAccountRepoStub) ListSchedulableByGroupIDAndPlatform(_ context
 	return a.accounts, nil
 }
 
-type handlerIQProberStub struct{}
+type handlerIQProberStub struct {
+	fn func(ctx context.Context, account *service.Account, model string, effort string, prompt string) (*service.IQDetectionProbeResult, error)
+}
 
-func (p *handlerIQProberStub) ProbeAccount(_ context.Context, _ *service.Account, model string, _ string, _ string) (*service.IQDetectionProbeResult, error) {
+func (p *handlerIQProberStub) ProbeAccount(ctx context.Context, account *service.Account, model string, effort string, prompt string) (*service.IQDetectionProbeResult, error) {
+	if p != nil && p.fn != nil {
+		return p.fn(ctx, account, model, effort, prompt)
+	}
 	return &service.IQDetectionProbeResult{
 		Protocol:        "codex_oauth_responses",
 		InputTokens:     120,
@@ -137,7 +159,7 @@ func (p *handlerIQProberStub) ProbeAccount(_ context.Context, _ *service.Account
 	}, nil
 }
 
-func setupIQDetectionTestRouter() (*gin.Engine, *handlerIQRepoStub) {
+func setupIQDetectionTestRouterWithProber(prober service.IQDetectionProber) (*gin.Engine, *handlerIQRepoStub, *service.IQDetectionService) {
 	gin.SetMode(gin.TestMode)
 	repo := &handlerIQRepoStub{
 		cfg:  service.DefaultIQDetectionConfig(),
@@ -156,7 +178,10 @@ func setupIQDetectionTestRouter() (*gin.Engine, *handlerIQRepoStub) {
 			{ID: 1, Name: "codex-acc", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth, Status: service.StatusActive, Schedulable: true},
 		},
 	}
-	svc := service.NewIQDetectionService(repo, groupRepo, accountRepo, &handlerIQProberStub{})
+	if prober == nil {
+		prober = &handlerIQProberStub{}
+	}
+	svc := service.NewIQDetectionService(repo, groupRepo, accountRepo, prober)
 	h := NewIQDetectionHandler(svc)
 
 	r := gin.New()
@@ -166,11 +191,16 @@ func setupIQDetectionTestRouter() (*gin.Engine, *handlerIQRepoStub) {
 	grp.GET("/overview", h.GetOverview)
 	grp.GET("/runs", h.ListRuns)
 	grp.POST("/run", h.RunNow)
+	return r, repo, svc
+}
+
+func setupIQDetectionTestRouter() (*gin.Engine, *handlerIQRepoStub) {
+	r, repo, _ := setupIQDetectionTestRouterWithProber(nil)
 	return r, repo
 }
 
 func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
-	router, _ := setupIQDetectionTestRouter()
+	router, _, svc := setupIQDetectionTestRouterWithProber(nil)
 
 	// 1. GET /config
 	rec := httptest.NewRecorder()
@@ -293,7 +323,7 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusConflict, rec.Code)
 
-	// 6. POST /run -> 200 and creates run
+	// 6. POST /run -> 200 immediately (async=true) and persists run in background
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/iq-detection/run", bytes.NewBufferString(`{}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -304,20 +334,26 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 		Data service.IQDetectionRunBatchResult `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &runResp))
+	require.True(t, runResp.Data.Async)
 	require.Equal(t, 1, runResp.Data.ExecutedGroups)
-	require.Len(t, runResp.Data.Runs, 1)
-	require.Equal(t, service.IQVerdictNormal, runResp.Data.Runs[0].Verdict)
+	require.Empty(t, runResp.Data.Runs)
 
-	// 7. GET /overview & GET /runs
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer waitCancel()
+	require.NoError(t, svc.WaitBackground(waitCtx))
+
+	// 7. GET /overview & GET /runs verify persisted normal run
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/overview", nil)
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"verdict":"normal"`)
 
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/runs?page=1&page_size=20&group_id=11&verdict=normal", nil)
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"total":1`)
 
 	// Invalid verdict query -> 400
 	rec = httptest.NewRecorder()
@@ -497,4 +533,111 @@ func TestIQDetectionHandler_PerGroupBenchmarksRoundTripAndCompat(t *testing.T) {
 		11: {service.IQBenchmarkPelicanSVG},
 		22: {service.IQBenchmarkPelicanSVG},
 	}, repo.cfg.GroupBenchmarks)
+}
+
+func TestIQDetectionHandler_RunNowReturnsImmediatelyWhileProbeBlocks(t *testing.T) {
+	release := make(chan struct{})
+	prober := &handlerIQProberStub{
+		fn: func(ctx context.Context, _ *service.Account, model string, _ string, _ string) (*service.IQDetectionProbeResult, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return &service.IQDetectionProbeResult{
+				Protocol:      "codex_oauth_responses",
+				ResponseModel: model,
+				AnswerText:    "21",
+			}, nil
+		},
+	}
+
+	router, _, svc := setupIQDetectionTestRouterWithProber(prober)
+
+	// Configure group 11 with candy_logic
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
+		"version": 1,
+		"group_ids": [11],
+		"group_benchmarks": {"11": ["candy_logic"]}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// POST /run returns immediately without waiting for release (eliminates Cloudflare 524)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/iq-detection/run", bytes.NewBufferString(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var firstRun struct {
+		Data service.IQDetectionRunBatchResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &firstRun))
+	require.True(t, firstRun.Data.Async)
+	require.Equal(t, 1, firstRun.Data.ExecutedGroups)
+	require.Empty(t, firstRun.Data.SkippedInFlightGroups)
+
+	// Immediately calling GET /overview sees in_flight=true and in_flight_benchmarks=["candy_logic"]
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/overview", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var ov struct {
+		Data service.IQDetectionOverview `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ov))
+	require.Len(t, ov.Data.Groups, 1)
+	require.True(t, ov.Data.Groups[0].InFlight)
+	require.Equal(t, []string{service.IQBenchmarkCandyLogic}, ov.Data.Groups[0].InFlightBenchmarks)
+
+	// Duplicate POST /run for candy_logic skips in-flight group 11 immediately
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/iq-detection/run", bytes.NewBufferString(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var dupRun struct {
+		Data service.IQDetectionRunBatchResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &dupRun))
+	require.True(t, dupRun.Data.Async)
+	require.Equal(t, 0, dupRun.Data.ExecutedGroups)
+	require.Equal(t, []int64{11}, dupRun.Data.SkippedInFlightGroups)
+
+	// Parallel POST /run overriding benchmark_type=pelican_svg claims pelican_svg alongside candy_logic
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/iq-detection/run", bytes.NewBufferString(`{"benchmark_type":"pelican_svg"}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var pelicanRun struct {
+		Data service.IQDetectionRunBatchResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pelicanRun))
+	require.Equal(t, 1, pelicanRun.Data.ExecutedGroups)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/overview", nil))
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ov))
+	require.Equal(t, []string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}, ov.Data.Groups[0].InFlightBenchmarks)
+
+	// Release blocked probes and wait for background completion
+	close(release)
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer waitCancel()
+	require.NoError(t, svc.WaitBackground(waitCtx))
+
+	// Overview clears in_flight and both runs are persisted
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/overview", nil))
+	var finalOv struct {
+		Data service.IQDetectionOverview `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &finalOv))
+	require.False(t, finalOv.Data.Groups[0].InFlight)
+	require.Empty(t, finalOv.Data.Groups[0].InFlightBenchmarks)
+	require.NotNil(t, finalOv.Data.Groups[0].LatestRunsByBenchmark[service.IQBenchmarkCandyLogic])
+	require.NotNil(t, finalOv.Data.Groups[0].LatestRunsByBenchmark[service.IQBenchmarkPelicanSVG])
 }

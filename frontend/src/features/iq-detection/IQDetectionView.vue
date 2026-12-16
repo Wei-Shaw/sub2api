@@ -165,12 +165,12 @@
             type="button"
             class="btn btn-primary btn-sm"
             data-testid="iq-run-all-btn"
-            :disabled="runningAll"
+            :disabled="isRunAllBusy"
             @click="handleRunAll()"
           >
-            <Icon name="play" size="sm" />
+            <Icon :name="isRunAllBusy ? 'refresh' : 'play'" size="sm" :class="isRunAllBusy ? 'animate-spin' : ''" />
             {{
-              runningAll
+              isRunAllBusy
                 ? t('iqDetection.actions.runningAll')
                 : t('iqDetection.actions.runAll')
             }}
@@ -326,7 +326,7 @@
               type="button"
               class="btn btn-primary btn-sm w-full shrink-0 sm:w-auto"
               data-testid="iq-sync-benchmark-run-btn"
-              :disabled="runningAll"
+              :disabled="runningAll || isMismatchSyncInFlight"
               @click="handleRunMismatchSync"
             >
               <Icon name="play" size="xs" />
@@ -544,6 +544,13 @@
                         >
                           {{ t('iqDetection.benchmark.notEnabled') }}
                         </span>
+                        <span
+                          v-else-if="isGroupBenchmarkInFlight(group, 'candy_logic')"
+                          class="inline-flex items-center gap-1.5 px-2 text-primary-700 dark:text-primary-300"
+                        >
+                          <span class="h-1.5 w-1.5 rounded-full bg-primary-500 animate-pulse" />
+                          {{ t('iqDetection.verdict.inFlight') }}
+                        </span>
                         <span v-else class="px-2 text-ink-3">{{ t('iqDetection.verdict.untested') }}</span>
                       </td>
 
@@ -593,6 +600,13 @@
                           class="px-2 text-ink-3/75"
                         >
                           {{ t('iqDetection.benchmark.notEnabled') }}
+                        </span>
+                        <span
+                          v-else-if="isGroupBenchmarkInFlight(group, 'pelican_svg')"
+                          class="inline-flex items-center gap-1.5 px-2 text-primary-700 dark:text-primary-300"
+                        >
+                          <span class="h-1.5 w-1.5 rounded-full bg-primary-500 animate-pulse" />
+                          {{ t('iqDetection.verdict.inFlight') }}
                         </span>
                         <span v-else class="px-2 text-ink-3">{{ t('iqDetection.verdict.untested') }}</span>
                       </td>
@@ -693,14 +707,14 @@
                           :data-testid="`iq-run-group-${group.group_id}`"
                           :disabled="
                             runningAll ||
-                            isGroupRunning(group.group_id, group.in_flight) ||
+                            isGroupSelectionRunning(group) ||
                             group.group_status === 'missing'
                           "
                           @click="handleRunSingleGroup(group.group_id)"
                         >
                           <Icon name="play" size="xs" />
                           {{
-                            isGroupRunning(group.group_id, group.in_flight)
+                            isGroupSelectionRunning(group)
                               ? t('iqDetection.actions.runningGroup')
                               : t('iqDetection.actions.runGroup')
                           }}
@@ -801,6 +815,12 @@
                         getGroupBenchmarkRun(group, 'candy_logic')!.tests_count
                       }}
                     </span>
+                    <span
+                      v-else-if="isGroupBenchmarkInFlight(group, 'candy_logic')"
+                      class="mt-0.5 text-[11px] font-medium text-primary-700 dark:text-primary-300"
+                    >
+                      {{ t('iqDetection.verdict.inFlight') }}
+                    </span>
                     <span v-else class="mt-0.5 text-[11px] text-ink-3">
                       {{ t('iqDetection.verdict.untested') }}
                     </span>
@@ -826,6 +846,12 @@
                           score: Math.round(getGroupBenchmarkRun(group, 'pelican_svg')!.avg_score ?? 0)
                         })
                       }}
+                    </span>
+                    <span
+                      v-else-if="isGroupBenchmarkInFlight(group, 'pelican_svg')"
+                      class="mt-0.5 text-[11px] font-medium text-primary-700 dark:text-primary-300"
+                    >
+                      {{ t('iqDetection.verdict.inFlight') }}
                     </span>
                     <span v-else class="mt-0.5 text-[11px] text-ink-3">
                       {{ t('iqDetection.verdict.untested') }}
@@ -864,14 +890,14 @@
                     class="btn btn-secondary btn-sm !h-7 !px-2.5"
                     :disabled="
                       runningAll ||
-                      isGroupRunning(group.group_id, group.in_flight) ||
+                      isGroupSelectionRunning(group) ||
                       group.group_status === 'missing'
                     "
                     @click="handleRunSingleGroup(group.group_id)"
                   >
                     <Icon name="play" size="xs" />
                     {{
-                      isGroupRunning(group.group_id, group.in_flight)
+                      isGroupSelectionRunning(group)
                         ? t('iqDetection.actions.runningGroup')
                         : t('iqDetection.actions.runGroup')
                     }}
@@ -895,7 +921,7 @@
         <IQDetectionPelicanGallery
           v-if="showPelicanGallery"
           :runs="pelicanGalleryRuns"
-          :running="runningAll"
+          :running="runningAll || isPelicanBatchInFlight"
           @inspect="openDetail"
           @run-pelican="handleRunPelicanNow"
         />
@@ -1736,6 +1762,68 @@ function isGroupRunning(groupId: number, backendInFlight: boolean): boolean {
   return backendInFlight || runningGroupIds.value.has(groupId)
 }
 
+function isGroupBenchmarkInFlight(
+  group: IQDetectionGroupStatus,
+  bench: IQDetectionBenchmarkType
+): boolean {
+  if (Array.isArray(group.in_flight_benchmarks) && group.in_flight_benchmarks.length > 0) {
+    return group.in_flight_benchmarks.includes(bench)
+  }
+  return group.in_flight && getGroupConfiguredBenchmarks(group).includes(bench)
+}
+
+function resolveTargetBenchmarksForGroup(
+  group: IQDetectionGroupStatus,
+  selection: ManualRunSelection = manualRunBenchmark.value
+): IQDetectionBenchmarkType[] {
+  if (selection === 'both') return ['candy_logic', 'pelican_svg']
+  if (selection === 'candy_logic' || selection === 'pelican_svg') return [selection]
+  return getGroupConfiguredBenchmarks(group)
+}
+
+function isGroupSelectionRunning(
+  group: IQDetectionGroupStatus,
+  selection: ManualRunSelection = manualRunBenchmark.value
+): boolean {
+  if (runningGroupIds.value.has(group.group_id)) return true
+  if (!group.in_flight) return false
+  if (Array.isArray(group.in_flight_benchmarks) && group.in_flight_benchmarks.length > 0) {
+    const targets = resolveTargetBenchmarksForGroup(group, selection)
+    return targets.length > 0 && targets.every((b) => group.in_flight_benchmarks!.includes(b))
+  }
+  return true
+}
+
+const isSelectedBatchInFlight = computed(() => {
+  const activeGroups = (overview.value?.groups ?? []).filter((g) => g.group_status !== 'missing')
+  return (
+    activeGroups.length > 0 &&
+    activeGroups.every((g) => isGroupSelectionRunning(g, manualRunBenchmark.value))
+  )
+})
+
+const isRunAllBusy = computed(() => runningAll.value || isSelectedBatchInFlight.value)
+
+const isPelicanBatchInFlight = computed(() => {
+  const groups = (overview.value?.groups ?? []).filter((g) => g.group_status !== 'missing')
+  if (groups.length === 0) return false
+  const pelicanGroups = groups.filter((g) => isGroupBenchmarkConfigured(g, 'pelican_svg'))
+  const targets = pelicanGroups.length > 0 ? pelicanGroups : groups
+  return targets.every((g) => isGroupBenchmarkInFlight(g, 'pelican_svg'))
+})
+
+const isMismatchSyncInFlight = computed(() => {
+  const mismatch = mismatchSummary.value
+  if (!mismatch) return false
+  return mismatch.groups.every((g) => {
+    const needed =
+      mismatch.missingBenchmarks.length === 1
+        ? mismatch.missingBenchmarks
+        : getGroupConfiguredBenchmarks(g)
+    return needed.every((b) => isGroupBenchmarkInFlight(g, b))
+  })
+})
+
 function verdictSeverityRank(verdict: IQDetectionVerdict): number {
   switch (verdict) {
     case 'error':
@@ -1917,8 +2005,18 @@ async function handleRunAll(
   runningAll.value = true
   try {
     const res = await runIQDetectionNow(buildManualRunPayload(targetGroupIds, selection))
-    notifyBatchResult(res.executed_groups, res.skipped_in_flight_groups?.length ?? 0)
+    const isAsync = res.async === true
+    notifyBatchResult(res.executed_groups, res.skipped_in_flight_groups?.length ?? 0, isAsync)
+    if (isAsync && res.executed_groups > 0) {
+      pendingManualCompletionToast.value = true
+    }
     await reloadAll()
+    if (
+      pendingManualCompletionToast.value &&
+      !(overview.value?.groups ?? []).some((g) => g.in_flight)
+    ) {
+      pendingManualCompletionToast.value = false
+    }
   } catch (err) {
     appStore.showError(extractApiErrorMessage(err, t('common.unknownError')))
   } finally {
@@ -1955,8 +2053,18 @@ async function handleRunSingleGroup(groupId: number): Promise<void> {
 
   try {
     const res = await runIQDetectionNow(buildManualRunPayload([groupId]))
-    notifyBatchResult(res.executed_groups, res.skipped_in_flight_groups?.length ?? 0)
+    const isAsync = res.async === true
+    notifyBatchResult(res.executed_groups, res.skipped_in_flight_groups?.length ?? 0, isAsync)
+    if (isAsync && res.executed_groups > 0) {
+      pendingManualCompletionToast.value = true
+    }
     await reloadAll()
+    if (
+      pendingManualCompletionToast.value &&
+      !(overview.value?.groups ?? []).some((g) => g.in_flight)
+    ) {
+      pendingManualCompletionToast.value = false
+    }
   } catch (err) {
     appStore.showError(extractApiErrorMessage(err, t('common.unknownError')))
   } finally {
@@ -1966,7 +2074,31 @@ async function handleRunSingleGroup(groupId: number): Promise<void> {
   }
 }
 
-function notifyBatchResult(executed: number, skipped: number): void {
+function notifyBatchResult(executed: number, skipped: number, isAsync = false): void {
+  if (isAsync) {
+    if (executed === 0 && skipped > 0) {
+      appStore.showInfo(
+        t('iqDetection.messages.runAllAlreadyInFlight', {
+          skipped
+        })
+      )
+    } else if (skipped > 0) {
+      appStore.showInfo(
+        t('iqDetection.messages.runStartedSkippedInFlight', {
+          executed,
+          skipped
+        })
+      )
+    } else {
+      appStore.showSuccess(
+        t('iqDetection.messages.runStarted', {
+          executed
+        })
+      )
+    }
+    return
+  }
+
   if (skipped > 0) {
     appStore.showInfo(
       t('iqDetection.messages.runSkippedInFlight', {
@@ -1983,19 +2115,32 @@ function notifyBatchResult(executed: number, skipped: number): void {
   }
 }
 
+const IN_FLIGHT_POLL_INTERVAL_MS = 3000
+const pendingManualCompletionToast = ref(false)
+const observedBackendInFlight = ref(false)
 let inFlightPollTimer: ReturnType<typeof setInterval> | null = null
 
 function syncInFlightPolling(): void {
   const anyBackendInFlight = (overview.value?.groups ?? []).some((g) => g.in_flight)
-  if (anyBackendInFlight && !inFlightPollTimer) {
-    inFlightPollTimer = setInterval(() => {
-      if (!loadingOverview.value && !loadingHistory.value) {
-        void reloadAll()
-      }
-    }, 5000)
-  } else if (!anyBackendInFlight && inFlightPollTimer) {
-    clearInterval(inFlightPollTimer)
-    inFlightPollTimer = null
+  if (anyBackendInFlight) {
+    observedBackendInFlight.value = true
+    if (!inFlightPollTimer) {
+      inFlightPollTimer = setInterval(() => {
+        if (!loadingOverview.value && !loadingHistory.value) {
+          void reloadAll()
+        }
+      }, IN_FLIGHT_POLL_INTERVAL_MS)
+    }
+  } else {
+    if (inFlightPollTimer) {
+      clearInterval(inFlightPollTimer)
+      inFlightPollTimer = null
+    }
+    if (observedBackendInFlight.value && pendingManualCompletionToast.value) {
+      pendingManualCompletionToast.value = false
+      appStore.showSuccess(t('iqDetection.messages.backgroundRunCompleted'))
+    }
+    observedBackendInFlight.value = false
   }
 }
 

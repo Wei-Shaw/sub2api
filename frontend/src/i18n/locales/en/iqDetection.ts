@@ -317,6 +317,10 @@ export default {
     }
   },
   messages: {
+    runStarted: 'Started background IQ detection for {executed} group(s); results will refresh automatically',
+    runStartedSkippedInFlight: 'Started {executed} group(s) in background ({skipped} already in progress skipped)',
+    runAllAlreadyInFlight: 'All {skipped} target group(s) are already being probed in the background',
+    backgroundRunCompleted: 'Background IQ detection completed and results have been refreshed',
     runCompleted: 'Completed IQ detection for {executed} groups',
     runSkippedInFlight: 'Completed {executed} groups ({skipped} already in progress skipped)',
     noGroupsConfigured: 'Select and save at least one group in Configuration before probing'
