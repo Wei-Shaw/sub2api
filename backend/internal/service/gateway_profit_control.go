@@ -45,10 +45,11 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 	threshold := clampProfitControlThreshold(downstream * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer))
 
 	gate := &openAIProfitControlGate{
-		groupID:   group.ID,
-		platform:  group.Platform,
-		threshold: threshold,
-		pricingAt: pricingAt,
+		groupID:      group.ID,
+		platform:     group.Platform,
+		threshold:    threshold,
+		pricingAt:    pricingAt,
+		billingGroup: billingGroup,
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
 	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
@@ -77,20 +78,24 @@ func (s *GatewayService) resolveProfitControlGroup(ctx context.Context, groupID 
 // the latest scheduler snapshot. Snapshot read failures are deliberately
 // fail-open to preserve availability, but are observable.
 func (s *GatewayService) GatewayProfitControlVetoLatest(ctx context.Context, selected *Account) (*Account, bool, string) {
-	return profitControlVetoLatest(ctx, selected, s.schedulerSnapshot)
+	return profitControlVetoLatest(ctx, selected, s.schedulerSnapshot, false)
 }
 
-func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *SchedulerSnapshotService) (*Account, bool, string) {
+func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *SchedulerSnapshotService, refreshWithoutGate bool) (*Account, bool, string) {
 	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
-	if gate == nil || selected == nil {
+	if selected == nil || (gate == nil && !refreshWithoutGate) {
 		return selected, false, ""
 	}
 	latest := selected
 	if snapshot != nil {
 		refreshed, err := snapshot.GetAccount(ctx, selected.ID)
 		if err != nil || refreshed == nil {
-			slog.Warn("profit_control_account_refresh_failed", "group_id", gate.groupID, "platform", gate.platform, "account_id", selected.ID, "error", err)
-			openAIProfitControlObserverInstance.recordRefreshFailure(gate.groupID, gate.platform, gate.threshold)
+			if gate != nil {
+				slog.Warn("profit_control_account_refresh_failed", "group_id", gate.groupID, "platform", gate.platform, "account_id", selected.ID, "error", err)
+				openAIProfitControlObserverInstance.recordRefreshFailure(gate.groupID, gate.platform, gate.threshold)
+			} else {
+				slog.Warn("upstream_model_pricing_account_refresh_failed", "account_id", selected.ID, "error", err)
+			}
 		} else if !refreshed.UpdatedAt.Before(selected.UpdatedAt) {
 			// 选号路径可能已做过 DB recheck，selected 比缓存快照更新鲜；只有
 			// 快照不落后时才替换，避免终检把新鲜账号换回较旧的缓存对象。

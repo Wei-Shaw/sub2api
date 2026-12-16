@@ -74,11 +74,14 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 				ctx = WithCompositeRouteDecision(ctx, decision)
 			}
 		}
+		if derefGroupID(groupID) != origGroupID {
+			ctx = s.withGatewayFallbackPricingRoute(ctx, *groupID, requestedModel)
+		}
 	} else {
 		// 无分组时只使用原生 anthropic 平台
 		platform = PlatformAnthropic
 	}
-	ctx = s.withGatewayProfitControlGate(ctx, groupID)
+	ctx = s.withGatewayUpstreamPricingModel(s.withGatewayProfitControlGate(ctx, groupID))
 	ctx = s.withCompositePoolQuotaAutoPauseContext(ctx)
 
 	// Claude Code 限制可能已将 groupID 解析为 fallback group，
@@ -136,7 +139,6 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		ctx = WithoutCompositeRouteContext(ctx)
 	}
 	ctx = s.withGroupContext(ctx, group)
-	ctx = s.withGatewayProfitControlGate(ctx, groupID)
 
 	ctx, platform, hasForcePlatform, err := s.resolvePlatform(ctx, groupID, group, requestedModel)
 	if err != nil {
@@ -146,7 +148,9 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		if upstreamModel, ok := ResolvedUpstreamModelFromContext(ctx); ok && upstreamModel != "" {
 			requestedModel = upstreamModel
 		}
+		ctx = s.withGatewayFallbackPricingRoute(ctx, *groupID, requestedModel)
 	}
+	ctx = s.withGatewayUpstreamPricingModel(s.withGatewayProfitControlGate(ctx, groupID))
 
 	// Claude Code 限制可能已将 groupID 解析为 fallback group，
 	// 渠道限制预检查必须在解析出目标平台/账号池与上游模型后执行。
