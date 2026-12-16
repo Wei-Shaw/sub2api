@@ -1083,6 +1083,24 @@ func TestBuildCodexModelsManifestForGroupUsesAnthropicClaudeImageCapabilities(t 
 			modalities: []any{"text"},
 		},
 		{
+			name: "provider-qualified non-Claude mapping stays text only", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(14, "anthropic/company-coding-model", map[string]any{"company-coding-model": "anthropic/company-coding-model"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "claude alias for non-Claude mapping stays text only", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(15, "claude/company-coding-model", map[string]any{"company-coding-model": "claude/company-coding-model"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "provider-qualified Claude mapping advertises image input", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(16, "anthropic/claude-sonnet-4-6", map[string]any{"claude-sonnet-4-6": "anthropic/claude-sonnet-4-6"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
 			name: "mixed pool keeps text only", platform: PlatformAnthropic,
 			model: "claude-sonnet-5-5",
 			accounts: []Account{
