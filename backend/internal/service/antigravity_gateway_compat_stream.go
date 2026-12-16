@@ -2,6 +2,7 @@ package service
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -117,6 +118,7 @@ type antigravityCompatStreamSession struct {
 	meaningfulData              bool
 	preContentKeepaliveSent     bool
 	preContentKeepaliveInterval time.Duration
+	onTerminalSent              func()
 }
 
 const (
@@ -145,6 +147,9 @@ func (s *antigravityCompatStreamSession) consume(line string) {
 	claudeEvents := s.processor.ProcessLine(strings.TrimRight(line, "\r\n"))
 	if len(claudeEvents) == 0 {
 		return
+	}
+	if s.onTerminalSent != nil && bytes.Contains(claudeEvents, []byte("event: message_stop")) {
+		s.onTerminalSent()
 	}
 	s.consumeClaudeEvents(claudeEvents)
 }
@@ -343,6 +348,11 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 		c.Status(http.StatusOK)
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
+	if hookVal, ok := c.Get(antigravityCompatTerminalSentHookKey); ok {
+		if hook, ok := hookVal.(func()); ok {
+			session.onTerminalSent = hook
+		}
+	}
 	session.preContentKeepaliveSent = IsResponseCommitted(c) && c.Writer.Written()
 	session.preContentKeepaliveInterval = interval
 	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(resp.Body)
