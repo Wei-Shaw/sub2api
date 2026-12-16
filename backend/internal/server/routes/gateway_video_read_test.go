@@ -252,8 +252,14 @@ func (r *videoRouteAccountRepo) ListSchedulableUngroupedByPlatforms(ctx context.
 }
 
 func (r *videoRouteAccountRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]service.Account, error) {
+	r.mu.Lock()
+	snapshot := r.cloneAccounts(r.accounts)
+	r.mu.Unlock()
 	var out []service.Account
-	for _, acc := range r.schedulable() {
+	for _, acc := range snapshot {
+		if acc.Status != service.StatusActive || !acc.Schedulable {
+			continue
+		}
 		if len(platforms) > 0 {
 			matched := false
 			for _, p := range platforms {
@@ -569,13 +575,20 @@ func (u *videoRouteUpstream) defaultVideoOrResponsesReply(accountID int64, req *
 }
 
 type videoRouteHarness struct {
-	router     *gin.Engine
-	upstream   *videoRouteUpstream
-	apiKeyRepo *videoRouteAPIKeyRepo
-	cfg        *config.Config
+	router        *gin.Engine
+	upstream      *videoRouteUpstream
+	apiKeyRepo    *videoRouteAPIKeyRepo
+	accountRepo   *videoRouteAccountRepo
+	openAIGateway *service.OpenAIGatewayService
+	cfg           *config.Config
 }
 
-func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string, accounts []service.Account) *videoRouteHarness {
+type videoRouteOptions struct {
+	moderationSvc *service.ContentModerationService
+	channelSvc    *service.ChannelService
+}
+
+func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string, accounts []service.Account, opts ...videoRouteOptions) *videoRouteHarness {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -633,7 +646,11 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 
 	apiKeyService := service.NewAPIKeyService(apiKeyRepo, nil, groupRepo, nil, rateRepo, nil, cfg)
 	billingService := service.NewBillingService(cfg, nil)
-	pricingResolver := service.NewModelPricingResolver(nil, billingService)
+	var opt videoRouteOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	pricingResolver := service.NewModelPricingResolver(opt.channelSvc, billingService)
 	billingCache := service.NewBillingCacheService(&videoRouteBillingCache{}, nil, nil, nil, nil, nil, cfg, &videoRouteQuotaRepo{})
 	concurrencyService := service.NewConcurrencyService(&videoRouteConcurrencyCache{})
 	deferred := &service.DeferredService{}
@@ -642,24 +659,25 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	genericGateway := service.NewGatewayService(
 		accountRepo, groupRepo, nil, nil, nil, nil, rateRepo, nil, cfg, nil,
 		concurrencyService, billingService, nil, billingCache, nil,
-		upstream, deferred, nil, nil, nil, nil, nil, nil, nil, nil,
+		upstream, deferred, nil, nil, nil, nil, nil, nil, opt.channelSvc, pricingResolver,
 		compositeResolver, nil, nil,
 	)
 	openAIGateway := service.NewOpenAIGatewayService(
 		accountRepo, nil, nil, &videoRouteUserRepo{}, nil, rateRepo, &videoRouteStickyCache{},
 		cfg, nil, concurrencyService, billingService, nil, billingCache, upstream, deferred,
-		nil, nil, pricingResolver, nil, nil, nil, &videoRouteQuotaRepo{},
+		nil, nil, pricingResolver, opt.channelSvc, nil, nil, &videoRouteQuotaRepo{},
 	)
+	t.Cleanup(openAIGateway.CloseOpenAIWSPool)
 
 	handlers := &handler.Handlers{
 		Gateway: handler.NewGatewayHandler(
 			genericGateway, openAIGateway, nil, nil, nil,
-			concurrencyService, billingCache, nil, apiKeyService, nil, nil, nil, nil,
+			concurrencyService, billingCache, nil, apiKeyService, nil, nil, opt.moderationSvc, nil,
 			cfg, nil,
 		),
 		OpenAIGateway: handler.NewOpenAIGatewayHandler(
 			openAIGateway, concurrencyService, billingCache, apiKeyService,
-			nil, nil, nil, nil, cfg,
+			nil, nil, opt.moderationSvc, nil, cfg,
 		),
 		AsyncImage: handler.NewAsyncImageHandler(nil, nil),
 	}
@@ -678,10 +696,12 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	)
 
 	return &videoRouteHarness{
-		router:     router,
-		upstream:   upstream,
-		apiKeyRepo: apiKeyRepo,
-		cfg:        cfg,
+		router:        router,
+		upstream:      upstream,
+		apiKeyRepo:    apiKeyRepo,
+		accountRepo:   accountRepo,
+		openAIGateway: openAIGateway,
+		cfg:           cfg,
 	}
 }
 
@@ -1109,4 +1129,262 @@ func TestGatewayVideoReadFailoverBoundaryPreVsPostUpload(t *testing.T) {
 			}
 		})
 	}
+}
+
+type videoRouteSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *videoRouteSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *videoRouteSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+type videoRouteModerationRepo struct {
+	service.ContentModerationRepository
+}
+
+func (r *videoRouteModerationRepo) CreateLog(context.Context, *service.ContentModerationLog) error {
+	return nil
+}
+
+func (r *videoRouteModerationRepo) CountFlaggedByUserSince(context.Context, int64, time.Time, bool) (int, error) {
+	return 0, nil
+}
+
+func (r *videoRouteModerationRepo) CleanupExpiredLogs(context.Context, time.Time, time.Time) (*service.ContentModerationCleanupResult, error) {
+	return &service.ContentModerationCleanupResult{}, nil
+}
+
+func (r *videoRouteModerationRepo) UpdateLogEmailSent(context.Context, int64, bool) error {
+	return nil
+}
+
+func (r *videoRouteModerationRepo) ListModerationAccountsByIDs(context.Context, []int64) ([]service.ContentModerationExcludedAccount, error) {
+	return nil, nil
+}
+
+type videoRouteChannelRepo struct {
+	service.ChannelRepository
+	channels  []service.Channel
+	platforms map[int64]string
+}
+
+func (r *videoRouteChannelRepo) ListAll(context.Context) ([]service.Channel, error) {
+	return r.channels, nil
+}
+
+func (r *videoRouteChannelRepo) GetGroupPlatforms(context.Context, []int64) (map[int64]string, error) {
+	return r.platforms, nil
+}
+
+func TestGatewayVideoReadSparkSchedulingAndChannelAliasRestoration(t *testing.T) {
+	// High-priority account 501 maps gpt-5.4 -> gpt-5.3-codex-spark (unsupported for video_read);
+	// lower-priority account 502 maps gpt-5.4 -> gpt-5.4.
+	accSpark := newOAuthVideoTestAccount(501, 1, map[string]any{"gpt-5.4": "gpt-5.3-codex-spark", "gpt-5.3-codex-spark": "gpt-5.3-codex-spark"})
+	accVideo := newOAuthVideoTestAccount(502, 2, map[string]any{"gpt-5.4": "gpt-5.4"})
+
+	chRepo := &videoRouteChannelRepo{
+		channels: []service.Channel{{
+			ID:       1,
+			Name:     "video-ch",
+			Status:   service.StatusActive,
+			GroupIDs: []int64{7100},
+			ModelMapping: map[string]map[string]string{
+				service.PlatformOpenAI: {"video-public-alias": "gpt-5.4"},
+			},
+		}},
+		platforms: map[int64]string{7100: service.PlatformOpenAI},
+	}
+	chSvc := service.NewChannelService(chRepo, nil, nil, nil, nil)
+	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{accSpark, accVideo}, videoRouteOptions{channelSvc: chSvc})
+
+	wUpload := httptest.NewRecorder()
+	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusOK, wUpload.Code)
+	fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
+
+	// Request via public channel alias "video-public-alias": must skip Spark-mapped 501,
+	// execute on 502, and restore "video-public-alias" in the client response body.
+	wResp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "video-public-alias",
+		"instructions": "Inspect the uploaded video.",
+		"tools": [{"type": "video_read", "execution": "server"}],
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Verify frames."}, {"type": "input_video_reference", "execution": "server", "file_id": "`+fileID+`"}]}]
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wResp, req)
+
+	require.Equal(t, http.StatusOK, wResp.Code, "%s", wResp.Body.String())
+	require.Equal(t, "Video verified on account 502", gjson.GetBytes(wResp.Body.Bytes(), "output.1.content.0.text").String())
+	require.Equal(t, "video-public-alias", gjson.GetBytes(wResp.Body.Bytes(), "model").String())
+	for _, call := range h.upstream.snapshot() {
+		require.Equal(t, int64(502), call.accountID, "Spark-mapped account 501 must be excluded before upload")
+	}
+
+	// Direct request for gpt-5.3-codex-spark (only supported by Spark account) must return 400.
+	callsBeforeSpark := len(h.upstream.snapshot())
+	wSpark := httptest.NewRecorder()
+	sparkReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "gpt-5.3-codex-spark",
+		"tools": [{"type": "video_read", "execution": "server"}],
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Verify frames."}, {"type": "input_video_reference", "execution": "server", "file_id": "`+fileID+`"}]}]
+	}`))
+	sparkReq.Header.Set("Content-Type", "application/json")
+	sparkReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wSpark, sparkReq)
+	require.Equal(t, http.StatusBadRequest, wSpark.Code, "%s", wSpark.Body.String())
+	require.Contains(t, wSpark.Body.String(), "does not support video_read")
+	require.Len(t, h.upstream.snapshot(), callsBeforeSpark)
+}
+
+func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *testing.T) {
+	// Global bridgeEnabled is FALSE; opt-in comes solely from OpenAI OAuth account Extra.
+	accOAuth := newOAuthVideoTestAccount(601, 1, map[string]any{"gpt-5.4": "gpt-5.4"})
+	accOAuth.Extra = map[string]any{"codex_video_read_bridge": true}
+	accClaude := service.Account{
+		ID:          602,
+		Name:        "claude-acc",
+		Platform:    service.PlatformAnthropic,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 4,
+		GroupIDs:    []int64{7100},
+		Credentials: map[string]any{
+			"api_key":       "sk-ant",
+			"model_mapping": map[string]any{"claude-sonnet-4-5": "claude-sonnet-4-5"},
+		},
+	}
+
+	h := newVideoRouteHarness(t, false, service.PlatformComposite, []service.Account{accOAuth, accClaude})
+
+	// 1. Upload succeeds because account 601 opted in.
+	wUpload := httptest.NewRecorder()
+	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusOK, wUpload.Code, "%s", wUpload.Body.String())
+	fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
+
+	// 2. Model routed to non-OpenAI platform in an account-opted-in composite group must be rejected locally with 400.
+	wClaude := httptest.NewRecorder()
+	claudeReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "claude-sonnet-4-5",
+		"tools": [{"type": "video_read", "execution": "server"}],
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}, {"type": "input_video_reference", "execution": "server", "file_id": "`+fileID+`"}]}]
+	}`))
+	claudeReq.Header.Set("Content-Type", "application/json")
+	claudeReq.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wClaude, claudeReq)
+	require.Equal(t, http.StatusBadRequest, wClaude.Code, "%s", wClaude.Body.String())
+	require.Contains(t, wClaude.Body.String(), "video_read requires an OpenAI OAuth")
+	require.Empty(t, h.upstream.snapshot())
+
+	// 3. Even if account opt-in is later removed (feature gate now false), owner can still DELETE already-staged file.
+	h.accountRepo.mu.Lock()
+	h.accountRepo.accounts[0].Extra = nil
+	h.accountRepo.mu.Unlock()
+
+	wUnknownDel := httptest.NewRecorder()
+	reqUnknown := httptest.NewRequest(http.MethodDelete, "/v1/files/file-001122334455667788990000", nil)
+	reqUnknown.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wUnknownDel, reqUnknown)
+	require.Equal(t, http.StatusNotFound, wUnknownDel.Code)
+	require.Contains(t, wUnknownDel.Body.String(), "Files API is not enabled")
+
+	wDel := httptest.NewRecorder()
+	reqDel := httptest.NewRequest(http.MethodDelete, "/v1/files/"+fileID, nil)
+	reqDel.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wDel, reqDel)
+	require.Equal(t, http.StatusOK, wDel.Code, "%s", wDel.Body.String())
+	require.True(t, gjson.GetBytes(wDel.Body.Bytes(), "deleted").Bool())
+}
+
+func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *testing.T) {
+	var modImagesSeen int
+	var mu sync.Mutex
+	moderationServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("data:image/")) {
+			mu.Lock()
+			modImagesSeen++
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"results":[{"category_scores":{"sexual":0.95}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[{"category_scores":{"sexual":0.0}}]}`))
+	}))
+	defer moderationServer.Close()
+
+	modCfg := &service.ContentModerationConfig{
+		Enabled:      true,
+		Mode:         service.ContentModerationModePreBlock,
+		BaseURL:      moderationServer.URL,
+		Model:        "omni-moderation-latest",
+		APIKeys:      []string{"sk-mod-test"},
+		SampleRate:   100,
+		AllGroups:    true,
+		BlockMessage: "提取视频帧命中图像审核阻断",
+	}
+	rawModCfg, err := json.Marshal(modCfg)
+	require.NoError(t, err)
+	modSvc := service.NewContentModerationService(
+		&videoRouteSettingRepo{values: map[string]string{
+			service.SettingKeyRiskControlEnabled:      "true",
+			service.SettingKeyContentModerationConfig: string(rawModCfg),
+		}},
+		&videoRouteModerationRepo{},
+		nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(modSvc.Stop)
+
+	acc := newOAuthVideoTestAccount(701, 1, nil)
+	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc}, videoRouteOptions{moderationSvc: modSvc})
+
+	wUpload := httptest.NewRecorder()
+	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+	require.Equal(t, http.StatusOK, wUpload.Code)
+	fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
+
+	wResp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model": "gpt-5.4",
+		"instructions": "Inspect the uploaded video.",
+		"tools": [{"type": "video_read", "execution": "server"}],
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Verify frames."}, {"type": "input_video_reference", "execution": "server", "file_id": "`+fileID+`"}]}]
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-video-alice")
+	h.router.ServeHTTP(wResp, req)
+
+	require.Equal(t, http.StatusForbidden, wResp.Code, "%s", wResp.Body.String())
+	require.Contains(t, wResp.Body.String(), "提取视频帧命中图像审核阻断")
+
+	mu.Lock()
+	seen := modImagesSeen
+	mu.Unlock()
+	require.GreaterOrEqual(t, seen, 1, "extracted video frame must be sent to image moderation")
+
+	// Verify Codex /responses was called only once (Turn 1), never reaching Turn 2 inference with the blocked frame.
+	codexCalls := 0
+	for _, call := range h.upstream.snapshot() {
+		if strings.Contains(call.url, "/codex/responses") {
+			codexCalls++
+		}
+	}
+	require.Equal(t, 1, codexCalls, "Turn 2 Codex inference must not execute after frame moderation block")
 }

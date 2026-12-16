@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 func videoCallerOwner(subject middleware2.AuthSubject, apiKey *service.APIKey) (openaivideo.OwnerHash, bool) {
@@ -61,7 +63,7 @@ func (h *OpenAIGatewayHandler) DeleteVideoFile(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-	if h == nil || h.gatewayService == nil || !h.gatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(c.Request.Context(), apiKey) {
+	if h == nil || h.gatewayService == nil {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
 			"error": gin.H{
@@ -72,50 +74,123 @@ func (h *OpenAIGatewayHandler) DeleteVideoFile(c *gin.Context) {
 		return
 	}
 	owner, ok := videoCallerOwner(subject, apiKey)
-	h.gatewayService.VideoStore().Delete(c, owner, ok)
+	store := h.gatewayService.VideoStore()
+	if !h.gatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(c.Request.Context(), apiKey) &&
+		(store == nil || !store.HasFile(owner, ok, c.Param("file_id"))) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+			"error": gin.H{
+				"type":    "not_found_error",
+				"message": "Files API is not enabled",
+			},
+		})
+		return
+	}
+	store.Delete(c, owner, ok)
 }
 
 func (h *OpenAIGatewayHandler) prepareResponsesVideoRead(
 	c *gin.Context,
+	reqLog *zap.Logger,
 	apiKey *service.APIKey,
 	subject middleware2.AuthSubject,
 	body []byte,
+	reqModel string,
 	legacyCompact bool,
 	nativeV2 bool,
 	requestPlatform string,
-) (videoRead bool, handled bool) {
+) (videoRead bool, release func(), handled bool) {
 	if h == nil || h.gatewayService == nil || !openaivideo.MayContainVideoReference(body) {
-		return false, false
+		return false, nil, false
 	}
 	fileID, matched, refErr := openaivideo.Reference(body)
 	if !matched {
-		return false, false
+		return false, nil, false
 	}
 	if !h.gatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(c.Request.Context(), apiKey) {
-		return false, false
+		return false, nil, false
 	}
 	if legacyCompact || nativeV2 {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read is not supported on compaction requests")
-		return true, true
+		return true, nil, true
 	}
 	if !isBareOpenAIResponsesPath(c) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read is only supported on the root /v1/responses endpoint")
-		return true, true
+		return true, nil, true
 	}
 	if refErr != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", refErr.Error())
-		return true, true
+		return true, nil, true
 	}
 	owner, ownerOK := videoCallerOwner(subject, apiKey)
-	videoBytes, found := h.gatewayService.VideoStore().Lookup(owner, ownerOK, fileID)
+	videoBytes, releaseLease, found := h.gatewayService.VideoStore().Acquire(owner, ownerOK, fileID)
 	if !found {
 		h.errorResponse(c, http.StatusNotFound, "invalid_request_error", "Video file not found")
-		return true, true
+		return true, nil, true
 	}
 	if requestPlatform != service.PlatformOpenAI {
+		if releaseLease != nil {
+			releaseLease()
+		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read requires an OpenAI OAuth model")
-		return true, true
+		return true, nil, true
 	}
-	c.Request = c.Request.WithContext(openaivideo.WithFile(c.Request.Context(), fileID, videoBytes))
-	return true, false
+	ctx := openaivideo.WithFile(c.Request.Context(), fileID, videoBytes)
+	ctx = openaivideo.WithClientModel(ctx, clientRequestedModel(c, reqModel))
+	if h.securityAuditCoordinator != nil || h.contentModerationService != nil {
+		ctx = openaivideo.WithFrameModerator(ctx, h.buildVideoFrameModerator(c, reqLog, apiKey, subject, reqModel))
+	}
+	c.Request = c.Request.WithContext(ctx)
+	return true, releaseLease, false
+}
+
+func (h *OpenAIGatewayHandler) buildVideoFrameModerator(
+	c *gin.Context,
+	reqLog *zap.Logger,
+	apiKey *service.APIKey,
+	subject middleware2.AuthSubject,
+	reqModel string,
+) openaivideo.FrameModeratorFunc {
+	return func(ctx context.Context, frames []string) error {
+		if len(frames) == 0 {
+			return nil
+		}
+		for _, frame := range frames {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			frame = strings.TrimSpace(frame)
+			if frame == "" {
+				continue
+			}
+			frameBody, err := json.Marshal(map[string]any{
+				"input": []map[string]any{{
+					"role": "user",
+					"content": []map[string]string{{
+						"type":      "input_image",
+						"image_url": frame,
+					}},
+				}},
+			})
+			if err != nil {
+				return err
+			}
+			decision := h.checkSecurityAuditStage(
+				c,
+				reqLog,
+				apiKey,
+				subject,
+				service.ContentModerationProtocolOpenAIResponses,
+				reqModel,
+				frameBody,
+				"subsequent_turn",
+			)
+			if decision != nil && !decision.AllowNextStage {
+				h.openAISecurityAuditError(c, decision)
+				service.MarkResponseCommitted(c)
+				return openaivideo.NewModerationError(securityAuditStatus(decision), securityAuditMessage(decision))
+			}
+		}
+		return nil
+	}
 }

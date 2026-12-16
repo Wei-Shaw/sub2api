@@ -599,3 +599,116 @@ func TestUploadDoesNotTouchDiskAndRejectsHostileMP4(t *testing.T) {
 		}
 	}
 }
+
+func TestAcquireLeaseRetainsQuotaUntilReleased(t *testing.T) {
+	mp4 := mp4Fixtures(t)["faststart"]
+	body, _ := multipartBody(t, videoParts(mp4)...)
+	budget := int64(body.Len())
+	s := newStore(budget, budget+64, 1, time.Minute)
+	s.maxOwnerBytes = budget + 64
+	s.maxOwnerFiles = 1
+	defer s.Stop()
+
+	id := uploadOK(t, s, alice, mp4)
+	owner, ownerOK := alice.owner()
+	if !s.HasFile(owner, ownerOK, id) {
+		t.Fatal("HasFile() = false before delete")
+	}
+
+	data, release, ok := s.Acquire(owner, ownerOK, id)
+	if !ok || len(data) != len(mp4) {
+		t.Fatalf("Acquire() ok=%v len=%d, want %d", ok, len(data), len(mp4))
+	}
+
+	// Deleting an in-flight file unlinks the ID immediately, but must not refund
+	// owner/global quota while the request lease still retains the backing slice.
+	if rec := doDelete(s, alice, id); rec.Code != http.StatusOK {
+		t.Fatalf("delete leased file: %d %s", rec.Code, rec.Body.String())
+	}
+	if s.HasFile(owner, true, id) {
+		t.Fatal("HasFile() = true after delete")
+	}
+	if _, _, ok := s.Acquire(owner, true, id); ok {
+		t.Fatal("Acquire() succeeded after delete")
+	}
+	expectError(t, doDelete(s, alice, id), http.StatusNotFound, "file_not_found")
+	expectError(t, doUpload(t, s, alice, videoParts(mp4)...), http.StatusTooManyRequests, "video_storage_quota_exceeded")
+	expectError(t, doUpload(t, s, bob, videoParts(mp4)...), http.StatusServiceUnavailable, "video_storage_full")
+
+	// Releasing the lease (idempotently) refunds quota and allows new uploads.
+	release()
+	release()
+
+	newID := uploadOK(t, s, alice, mp4)
+	if rec := doDelete(s, alice, newID); rec.Code != http.StatusOK {
+		t.Fatalf("delete replacement: %d", rec.Code)
+	}
+}
+
+func TestUploadTotalTimeoutReleasesReservationOnTricklingStream(t *testing.T) {
+	mp4 := mp4Fixtures(t)["faststart"]
+	s := newStore(1<<20, 1<<20, 2, time.Minute)
+	s.uploadTimeout = 80 * time.Millisecond
+	defer s.Stop()
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	owner, ownerOK := alice.owner()
+	router.POST("/v1/files", func(c *gin.Context) {
+		s.Upload(c, owner, ownerOK)
+	})
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	boundary := "trickleboundary12345"
+	go func() {
+		defer func() { _ = pw.Close() }()
+		header := "--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=\"purpose\"\r\n\r\nuser_data\r\n" +
+			"--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=\"file\"; filename=\"clip.mp4\"\r\n" +
+			"Content-Type: video/mp4\r\n\r\n"
+		_, _ = pw.Write([]byte(header))
+		for range 30 {
+			time.Sleep(15 * time.Millisecond)
+			if _, err := pw.Write([]byte("0123456789abcdef")); err != nil {
+				return
+			}
+		}
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/files", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestTimeout {
+			t.Fatalf("trickling upload status = %d, want 408 (%s)", resp.StatusCode, string(bodyBytes))
+		}
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		used, pending := s.used, s.pending
+		s.mu.Unlock()
+		if used == 0 && pending == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.mu.Lock()
+	used, pending := s.used, s.pending
+	s.mu.Unlock()
+	if used != 0 || pending != 0 {
+		t.Fatalf("reservation leaked after upload timeout: used=%d pending=%d", used, pending)
+	}
+	_ = uploadOK(t, s, alice, mp4)
+}

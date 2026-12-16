@@ -396,3 +396,80 @@ func TestViewStreamableHTTPWithSSEAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalizeTimeoutStopsStuckRetryLoop(t *testing.T) {
+	prevTimeout := finalizeTimeout
+	finalizeTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { finalizeTimeout = prevTimeout })
+
+	tr := &fakeTransport{handle: func(_ recordedRequest, _ int) *http.Response {
+		return response(http.StatusOK, "application/json", `{"status":"retry"}`)
+	}}
+	ctx := t.Context()
+	err := newRemote(tr).finalize(ctx, "file_stuck", nil)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("finalize() error = %v, want timed out", err)
+	}
+	norm := VideoFailure(ctx, err)
+	statusErr, ok := errors.AsType[UpstreamStatusError](norm)
+	if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != http.StatusBadGateway {
+		t.Fatalf("VideoFailure() = %#v, want post-upload 502 UpstreamStatusError", norm)
+	}
+}
+
+func TestBlobRetryAfterClampedAndOverflowSafe(t *testing.T) {
+	prevNow := nowFunc
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return fixedNow }
+	t.Cleanup(func() { nowFunc = prevNow })
+
+	for name, val := range map[string]string{
+		"large seconds":   "300",
+		"uint64 overflow": "999999999999999999999999999999",
+		"far future date": fixedNow.Add(24 * time.Hour).UTC().Format(http.TimeFormat),
+	} {
+		h := make(http.Header)
+		h.Set("Retry-After", val)
+		got, ok := blobRetryAfter(h)
+		if !ok || got != maxBlobRetryDelay {
+			t.Fatalf("%s: blobRetryAfter(%q) = (%v, %v), want (%v, true)", name, val, got, ok, maxBlobRetryDelay)
+		}
+	}
+}
+
+func TestValidStdBase64RejectsCRLFInFinalQuartet(t *testing.T) {
+	for _, invalid := range []string{
+		"\n\n\n\n",
+		"\r\n\r\n",
+		"AAAA\n\n\n\n",
+		"AAAA\r\n\r\n",
+		"QQ=\n",
+		"QQ\n=",
+	} {
+		if validStdBase64(invalid) {
+			t.Fatalf("validStdBase64(%q) = true, want false", invalid)
+		}
+		body := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":` + strconvQuote(invalid) + `}]}}`
+		tr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+			return response(http.StatusOK, "application/json", body)
+		})}
+		if _, err := newRemote(tr).View(context.Background(), "sediment://file_abc", 0, 1, 1); err == nil {
+			t.Fatalf("View() accepted invalid base64 %q", invalid)
+		}
+	}
+}
+
+func strconvQuote(s string) string {
+	b := []byte{'"'}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\n':
+			b = append(b, '\\', 'n')
+		case '\r':
+			b = append(b, '\\', 'r')
+		default:
+			b = append(b, s[i])
+		}
+	}
+	return string(append(b, '"'))
+}

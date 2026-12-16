@@ -1863,6 +1863,10 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if !accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
 	}
+	if req.RequiredCapability == OpenAIEndpointCapabilityCodexVideoRead &&
+		isOpenAIVideoReadModelUnsupportedForAccount(account, req.RequestedModel) {
+		return false, "video_read_spark_unsupported"
+	}
 	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
 		return false, reason
 	}

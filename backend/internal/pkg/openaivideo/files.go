@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +36,9 @@ const (
 	DefaultMaxOwnerFiles = 64
 	// DefaultTTL is how long an uploaded MP4 remains readable in memory.
 	DefaultTTL = 15 * time.Minute
+	// DefaultUploadTimeout bounds the total wall-clock read duration of one
+	// upload so slow trickling chunked streams cannot pin staging quota.
+	DefaultUploadTimeout = 2 * time.Minute
 
 	filePurpose        = "user_data"
 	fileIDPrefix       = "file-"
@@ -50,6 +54,7 @@ const (
 var (
 	errTooLarge           = errors.New("file too large")
 	errContentLenMismatch = errors.New("body exceeds declared Content-Length")
+	errUploadTimeout      = errors.New("upload timed out")
 )
 
 // OwnerHash identifies the authenticated caller who staged a video file.
@@ -83,16 +88,19 @@ type Store struct {
 	mu            sync.Mutex
 	files         map[string]*storedFile
 	owners        map[OwnerHash]*ownerUsage
-	used          int64 // stored bytes plus in-flight reservations
+	used          int64 // stored bytes plus in-flight reservations and leased removals
 	pending       int   // in-flight upload reservations
+	retained      int   // unlinked files still held by active request leases
 	maxFile       int64
 	maxTotal      int64
 	maxFiles      int
 	maxOwnerBytes int64
 	maxOwnerFiles int
 	ttl           time.Duration
+	uploadTimeout time.Duration
 	now           func() time.Time
 	timer         *time.Timer
+	stopped       bool
 }
 
 type ownerUsage struct {
@@ -107,6 +115,8 @@ type storedFile struct {
 	filename string
 	created  time.Time
 	expires  time.Time
+	refs     int
+	removed  bool
 }
 
 // NewStore returns a Store with the default staging limits.
@@ -124,6 +134,7 @@ func newStore(maxFile, maxTotal int64, maxFiles int, ttl time.Duration) *Store {
 		maxOwnerBytes: DefaultMaxOwnerBytes,
 		maxOwnerFiles: DefaultMaxOwnerFiles,
 		ttl:           ttl,
+		uploadTimeout: DefaultUploadTimeout,
 		now:           time.Now,
 	}
 }
@@ -134,6 +145,7 @@ func (s *Store) Stop() {
 		return
 	}
 	s.mu.Lock()
+	s.stopped = true
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
@@ -181,16 +193,21 @@ func (s *Store) Upload(c *gin.Context, owner OwnerHash, hasOwner bool) {
 		}
 	}()
 
-	body := http.MaxBytesReader(c.Writer, c.Request.Body, s.maxFile+multipartOverhead)
+	uploadBody, stopDeadline := newUploadDeadlineReader(c.Writer, c.Request.Body, s.uploadTimeout)
+	body := http.MaxBytesReader(c.Writer, uploadBody, s.maxFile+multipartOverhead)
 	mr := multipart.NewReader(body, params["boundary"])
 	data, filename, purpose, status, message := readUpload(mr, reserved, s.maxFile)
+	stopDeadline()
 	if status != 0 {
 		// The body may be only partially consumed; never reuse the connection.
 		c.Header("Connection", "close")
 		code := "invalid_multipart"
 		errType := "invalid_request_error"
-		if status == http.StatusRequestEntityTooLarge {
+		switch status {
+		case http.StatusRequestEntityTooLarge:
 			code = "file_too_large"
+		case http.StatusRequestTimeout:
+			code = "upload_timeout"
 		}
 		writeFileError(c, status, errType, code, "", message)
 		return
@@ -342,7 +359,77 @@ func readPartLimited(r io.Reader, limit int64) ([]byte, error) {
 	}
 }
 
+type uploadDeadlineReader struct {
+	body     io.ReadCloser
+	deadline time.Time
+	timedOut *atomic.Bool
+}
+
+func newUploadDeadlineReader(w http.ResponseWriter, body io.ReadCloser, timeout time.Duration) (io.ReadCloser, func()) {
+	if timeout <= 0 || body == nil {
+		return body, func() {}
+	}
+	deadline := time.Now().Add(timeout)
+	timedOut := &atomic.Bool{}
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	rc := http.NewResponseController(w)
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+			timedOut.Store(true)
+			_ = rc.SetReadDeadline(time.Unix(1, 0))
+		}
+		// Re-apply past deadline briefly while Read unwinds so an outer per-read
+		// idle wrapper cannot push the socket deadline forward on a race.
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				_ = rc.SetReadDeadline(time.Unix(1, 0))
+			}
+		}
+	}()
+	stop := func() {
+		stopOnce.Do(func() {
+			close(done)
+		})
+	}
+	return &uploadDeadlineReader{
+		body:     body,
+		deadline: deadline,
+		timedOut: timedOut,
+	}, stop
+}
+
+func (r *uploadDeadlineReader) Read(p []byte) (int, error) {
+	if r.timedOut.Load() || !time.Now().Before(r.deadline) {
+		r.timedOut.Store(true)
+		return 0, errUploadTimeout
+	}
+	n, err := r.body.Read(p)
+	if r.timedOut.Load() || !time.Now().Before(r.deadline) {
+		r.timedOut.Store(true)
+		return 0, errUploadTimeout
+	}
+	return n, err
+}
+
+func (r *uploadDeadlineReader) Close() error {
+	return r.body.Close()
+}
+
 func bodyErrorStatus(err error) int {
+	if errors.Is(err, errUploadTimeout) {
+		return http.StatusRequestTimeout
+	}
 	var maxErr *http.MaxBytesError
 	if errors.Is(err, errTooLarge) || errors.As(err, &maxErr) {
 		return http.StatusRequestEntityTooLarge
@@ -351,14 +438,18 @@ func bodyErrorStatus(err error) int {
 }
 
 func bodyErrorMessage(err error, maxFile int64) string {
-	if bodyErrorStatus(err) == http.StatusRequestEntityTooLarge {
+	switch bodyErrorStatus(err) {
+	case http.StatusRequestTimeout:
+		return "upload timed out before request body completed"
+	case http.StatusRequestEntityTooLarge:
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) && maxErr.Limit > 0 && maxErr.Limit < maxFile {
 			return "request body exceeds maximum allowed size"
 		}
 		return "file exceeds the maximum size of " + formatMiB(maxFile)
+	default:
+		return "malformed multipart request"
 	}
-	return "malformed multipart request"
 }
 
 func formatMiB(n int64) string {
@@ -397,7 +488,7 @@ func (s *Store) reserve(owner OwnerHash, n int64) reserveResult {
 	if mine.files >= s.maxOwnerFiles || n > s.maxOwnerBytes-mine.bytes {
 		return reserveOwnerLimit
 	}
-	if n > s.maxTotal-s.used || len(s.files)+s.pending >= s.maxFiles {
+	if n > s.maxTotal-s.used || len(s.files)+s.retained+s.pending >= s.maxFiles {
 		return reserveStoreFull
 	}
 	s.pending++
@@ -452,7 +543,7 @@ func (s *Store) commit(owner OwnerHash, data []byte, filename string, reserved i
 	defer s.mu.Unlock()
 	now := s.now()
 	s.sweepLocked(now)
-	if len(s.files) >= s.maxFiles {
+	if len(s.files)+s.retained >= s.maxFiles {
 		return "", nil, false
 	}
 	if _, exists := s.files[id]; exists {
@@ -473,8 +564,71 @@ func (s *Store) commit(owner OwnerHash, data []byte, filename string, reserved i
 	return id, entry, true
 }
 
-// Lookup returns the bytes of a live file owned by the caller. The returned
-// slice is shared and must be treated as read-only.
+// Acquire returns the bytes of a live file owned by the caller together with an
+// idempotent release lease. Deleting or expiring a leased file unlinks its ID
+// immediately, while owner and global memory quotas are refunded only after the
+// last active lease is released.
+func (s *Store) Acquire(owner OwnerHash, hasOwner bool, id string) ([]byte, func(), bool) {
+	if s == nil || !hasOwner || !validStoreFileID(id) {
+		return nil, nil, false
+	}
+	s.mu.Lock()
+	entry := s.files[id]
+	if entry == nil || subtle.ConstantTimeCompare(entry.owner[:], owner[:]) != 1 {
+		s.mu.Unlock()
+		return nil, nil, false
+	}
+	if !s.now().Before(entry.expires) {
+		s.removeLocked(id)
+		s.mu.Unlock()
+		return nil, nil, false
+	}
+	entry.refs++
+	data := entry.data
+	s.mu.Unlock()
+	return data, sync.OnceFunc(func() {
+		s.releaseLease(entry)
+	}), true
+}
+
+func (s *Store) releaseLease(entry *storedFile) {
+	if s == nil || entry == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry.refs <= 0 {
+		return
+	}
+	entry.refs--
+	if entry.refs == 0 && entry.removed {
+		s.retained--
+		entry.data = nil
+		s.chargeLocked(entry.owner, -entry.size, -1)
+	}
+}
+
+// HasFile reports whether id currently refers to a live, unexpired file owned
+// by the authenticated caller.
+func (s *Store) HasFile(owner OwnerHash, hasOwner bool, id string) bool {
+	if s == nil || !hasOwner || !validStoreFileID(id) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.files[id]
+	if entry == nil || subtle.ConstantTimeCompare(entry.owner[:], owner[:]) != 1 {
+		return false
+	}
+	if !s.now().Before(entry.expires) {
+		s.removeLocked(id)
+		return false
+	}
+	return true
+}
+
+// Lookup returns the bytes of a live file owned by the caller without holding a
+// request lease. Request forwarding paths should use Acquire instead.
 func (s *Store) Lookup(owner OwnerHash, hasOwner bool, id string) ([]byte, bool) {
 	if s == nil || !hasOwner || !validStoreFileID(id) {
 		return nil, false
@@ -529,7 +683,13 @@ func (s *Store) Delete(c *gin.Context, owner OwnerHash, hasOwner bool) {
 func (s *Store) removeLocked(id string) {
 	if entry := s.files[id]; entry != nil {
 		delete(s.files, id)
-		s.chargeLocked(entry.owner, -entry.size, -1)
+		entry.removed = true
+		if entry.refs == 0 {
+			entry.data = nil
+			s.chargeLocked(entry.owner, -entry.size, -1)
+		} else {
+			s.retained++
+		}
 	}
 }
 
@@ -542,7 +702,7 @@ func (s *Store) sweepLocked(now time.Time) {
 }
 
 func (s *Store) scheduleLocked() {
-	if s.timer != nil || len(s.files) == 0 {
+	if s.stopped || s.timer != nil || len(s.files) == 0 {
 		return
 	}
 	var next time.Time

@@ -8,11 +8,20 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 )
 
-type fileKey struct{}
+type (
+	fileKey           struct{}
+	clientModelKey    struct{}
+	frameModeratorKey struct{}
+)
+
+// FrameModeratorFunc inspects a batch of extracted frame data URLs before they
+// are replayed to upstream inference. Returning a non-nil error aborts the turn.
+type FrameModeratorFunc func(ctx context.Context, frames []string) error
 
 type stagedFile struct {
 	id   string
@@ -23,6 +32,42 @@ type stagedFile struct {
 // raw media bytes in JSON payloads, headers, or logs.
 func WithFile(ctx context.Context, id string, data []byte) context.Context {
 	return context.WithValue(ctx, fileKey{}, stagedFile{id: id, data: data})
+}
+
+// WithClientModel records the client-requested model name before channel or
+// composite model rewriting so the final response can restore it accurately.
+func WithClientModel(ctx context.Context, model string) context.Context {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, clientModelKey{}, model)
+}
+
+// ClientModel returns the client-requested model name attached to ctx, or empty.
+func ClientModel(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	model, _ := ctx.Value(clientModelKey{}).(string)
+	return model
+}
+
+// WithFrameModerator attaches an image-moderation callback executed on each
+// extracted frame batch before the next inference turn is dispatched.
+func WithFrameModerator(ctx context.Context, fn FrameModeratorFunc) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, frameModeratorKey{}, fn)
+}
+
+func frameModeratorFromContext(ctx context.Context) FrameModeratorFunc {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(frameModeratorKey{}).(FrameModeratorFunc)
+	return fn
 }
 
 func fileFromContext(ctx context.Context) stagedFile {
@@ -46,12 +91,16 @@ func FileID(ctx context.Context) string {
 var (
 	videoReadMarkerBytes           = []byte("video_read")
 	inputVideoReferenceMarkerBytes = []byte("input_video_reference")
+	unicodeASCIIEscapeMarkerBytes  = []byte(`\u00`)
 )
 
 // MayContainVideoReference is a fast pre-filter that avoids parsing JSON on
-// ordinary Responses payloads that mention neither video_read nor input_video_reference.
+// ordinary Responses payloads that mention neither video_read nor
+// input_video_reference, while also accounting for JSON \u00XX ASCII escapes.
 func MayContainVideoReference(body []byte) bool {
-	return bytes.Contains(body, videoReadMarkerBytes) || bytes.Contains(body, inputVideoReferenceMarkerBytes)
+	return bytes.Contains(body, videoReadMarkerBytes) ||
+		bytes.Contains(body, inputVideoReferenceMarkerBytes) ||
+		bytes.Contains(body, unicodeASCIIEscapeMarkerBytes)
 }
 
 // Reference recognizes the hosted server-side video_read subset only.
@@ -217,18 +266,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			return nil, TurnError{reason: "video inference skipped upload validation"}
 		}
 		result := ojson.ParseBytes(response)
-		result.Get("usage").ForEach(func(key, value ojson.Result) bool {
-			if value.Type == ojson.Number {
-				totals[key.String()] += value.Int()
-			}
-			value.ForEach(func(detail, count ojson.Result) bool {
-				if value.IsObject() && count.Type == ojson.Number {
-					totals[key.String()+"."+detail.String()] += count.Int()
-				}
-				return true
-			})
-			return true
-		})
+		accumulateUsageLeaves("", result.Get("usage"), totals, 0)
 
 		var call ojson.Result
 		for _, item := range result.Get("output").Array() {
@@ -283,13 +321,27 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		callID := call.Get("call_id").String()
 		if round == 4 || callID == "" || args.Get("start").Type != ojson.Number ||
 			args.Get("end").Type != ojson.Number || args.Get("fps").Type != ojson.Number ||
-			!(start >= 0 && start < end && end <= 36000 && fps >= 0.01 && fps <= 60 && math.Ceil((end-start)*fps) <= 12) {
+			!(start >= 0 && start < end && end <= 36000 && fps >= 0.01 && fps <= 60 && math.Ceil((end-start)*fps-1e-9) <= 12) {
 			return nil, TurnError{reason: "invalid video read or sample limit exceeded"}
 		}
 		images, errView := v.View(ctx, turn.ref, start, end, fps)
 		if errView != nil || len(images) == 0 || len(images) > 12 {
 			return nil, VideoFailure(ctx, errView)
 		}
+		parts := make([]map[string]string, 0, len(images))
+		for _, img := range images {
+			frameBytes += len(img)
+			if frameBytes > 16<<20 {
+				return nil, TurnError{reason: "video frame budget exceeded"}
+			}
+			parts = append(parts, map[string]string{"type": "input_image", "image_url": img})
+		}
+		if moderate := frameModeratorFromContext(ctx); moderate != nil {
+			if errMod := moderate(ctx, images); errMod != nil {
+				return nil, VideoFailure(ctx, errMod)
+			}
+		}
+		turn.frames = append(turn.frames, images...)
 		reads = append(reads, map[string]any{
 			"type":          "video_read_call",
 			"id":            "vrc_" + callID,
@@ -322,15 +374,6 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		}); err != nil {
 			return nil, err
 		}
-		parts := make([]map[string]string, 0, len(images))
-		for _, img := range images {
-			frameBytes += len(img)
-			if frameBytes > 16<<20 {
-				return nil, TurnError{reason: "video frame budget exceeded"}
-			}
-			turn.frames = append(turn.frames, img)
-			parts = append(parts, map[string]string{"type": "input_image", "image_url": img})
-		}
 		if err := doc.Set("input.-1", map[string]any{"role": "user", "content": parts}); err != nil {
 			return nil, err
 		}
@@ -343,4 +386,30 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		}
 	}
 	return nil, TurnError{reason: "video read limit exceeded"}
+}
+
+const maxUsageAggregationDepth = 8
+
+func accumulateUsageLeaves(prefix string, obj ojson.Result, totals map[string]int64, depth int) {
+	if !obj.IsObject() || depth >= maxUsageAggregationDepth {
+		return
+	}
+	obj.ForEach(func(key, value ojson.Result) bool {
+		name := strings.TrimSpace(key.String())
+		if name == "" || strings.Contains(name, ".") {
+			return true
+		}
+		path := name
+		if prefix != "" {
+			path = prefix + "." + name
+		}
+		if value.Type == ojson.Number {
+			totals[path] += value.Int()
+			return true
+		}
+		if value.IsObject() {
+			accumulateUsageLeaves(path, value, totals, depth+1)
+		}
+		return true
+	})
 }

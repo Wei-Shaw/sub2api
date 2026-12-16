@@ -77,11 +77,36 @@ func (TurnError) StatusCode() int       { return http.StatusUnprocessableEntity 
 func (TurnError) IsRequestScoped() bool { return true }
 func (TurnError) IsRequestStop() bool   { return true }
 
+// ModerationError reports that extracted video frames were blocked by content
+// moderation before being sent to inference.
+type ModerationError struct {
+	code   int
+	reason string
+}
+
+func NewModerationError(code int, reason string) ModerationError {
+	if code < http.StatusBadRequest || code > 599 {
+		code = http.StatusForbidden
+	}
+	if reason == "" {
+		reason = "Request blocked by content policy"
+	}
+	return ModerationError{code: code, reason: reason}
+}
+
+func (e ModerationError) Error() string       { return e.reason }
+func (e ModerationError) StatusCode() int     { return e.code }
+func (ModerationError) IsRequestScoped() bool { return true }
+func (ModerationError) IsRequestStop() bool   { return true }
+
 // VideoFailure normalizes errors returned from upload, frame inspection, or
 // inference turns while preserving context cancellation and typed boundaries.
 func VideoFailure(ctx context.Context, err error) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if modErr, ok := errors.AsType[ModerationError](err); ok {
+		return modErr
 	}
 	if local, ok := errors.AsType[TurnError](err); ok {
 		return local

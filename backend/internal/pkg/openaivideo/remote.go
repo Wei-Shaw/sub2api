@@ -54,7 +54,10 @@ const (
 
 var (
 	finalizeRetryDelay = 250 * time.Millisecond
+	finalizeTimeout    = 60 * time.Second
 	blobBackoffBase    = 125 * time.Millisecond
+	maxBlobRetryDelay  = 10 * time.Second
+	mcpCloseTimeout    = 5 * time.Second
 	nowFunc            = time.Now
 	sleepContext       = defaultSleep
 	uploadHostSuffixes = []string{".blob.core.windows.net", ".oaiusercontent.com"}
@@ -268,9 +271,18 @@ func (r Remote) postBackendJSON(ctx context.Context, target string, body []byte)
 
 func (r Remote) finalize(ctx context.Context, fileID string, body []byte) error {
 	target := filesURL + "/" + fileID + "/uploaded"
+	finalizeCtx := ctx
+	var cancel context.CancelFunc
+	if finalizeTimeout > 0 {
+		finalizeCtx, cancel = context.WithTimeout(ctx, finalizeTimeout)
+		defer cancel()
+	}
 	for {
-		payload, err := r.postBackendJSON(ctx, target, body)
+		payload, err := r.postBackendJSON(finalizeCtx, target, body)
 		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("openaivideo: upload finalization timed out for %s", fileID)
+			}
 			return err
 		}
 		var status struct {
@@ -288,7 +300,10 @@ func (r Remote) finalize(ctx context.Context, fileID string, body []byte) error 
 			}
 			return nil
 		case "retry":
-			if err = sleepContext(ctx, finalizeRetryDelay); err != nil {
+			if err = sleepContext(finalizeCtx, finalizeRetryDelay); err != nil {
+				if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+					return fmt.Errorf("openaivideo: upload finalization timed out for %s", fileID)
+				}
 				return err
 			}
 		default:
@@ -513,7 +528,13 @@ func (s *mcpSession) close(ctx context.Context) {
 	if s.sessionID == "" || ctx.Err() != nil {
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, mcpURL, nil)
+	closeCtx := ctx
+	var cancel context.CancelFunc
+	if mcpCloseTimeout > 0 {
+		closeCtx, cancel = context.WithTimeout(ctx, mcpCloseTimeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(closeCtx, http.MethodDelete, mcpURL, nil)
 	if err != nil {
 		return
 	}
@@ -654,6 +675,19 @@ func validStdBase64(data string) bool {
 			return false
 		}
 	}
+	// Reject CR/LF and malformed padding in the final quartet explicitly:
+	// base64.StdEncoding.Strict() still ignores CR/LF during decoding.
+	c0, c1, c2, c3 := data[prefixLen], data[prefixLen+1], data[prefixLen+2], data[prefixLen+3]
+	if !isStdBase64AlphabetChar(c0) || !isStdBase64AlphabetChar(c1) {
+		return false
+	}
+	if c2 == '=' {
+		if c3 != '=' {
+			return false
+		}
+	} else if !isStdBase64AlphabetChar(c2) || (!isStdBase64AlphabetChar(c3) && c3 != '=') {
+		return false
+	}
 	var tail [3]byte
 	_, err := base64.StdEncoding.Strict().Decode(tail[:], []byte(data[prefixLen:]))
 	return err == nil
@@ -680,19 +714,55 @@ func isFileIDChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
 }
 
+func clampBlobRetryDelay(d time.Duration) time.Duration {
+	if d < 0 {
+		return 0
+	}
+	if maxBlobRetryDelay > 0 && d > maxBlobRetryDelay {
+		return maxBlobRetryDelay
+	}
+	return d
+}
+
+func isASCIIUnsignedDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func blobRetryAfter(header http.Header) (time.Duration, bool) {
-	if ms, err := strconv.ParseUint(strings.TrimSpace(header.Get("x-ms-retry-after-ms")), 10, 32); err == nil {
-		return time.Duration(ms) * time.Millisecond, true
+	if msRaw := strings.TrimSpace(header.Get("x-ms-retry-after-ms")); msRaw != "" {
+		if ms, err := strconv.ParseUint(msRaw, 10, 64); err == nil {
+			maxMS := uint64(math.MaxInt64 / int64(time.Millisecond))
+			if ms > maxMS {
+				ms = maxMS
+			}
+			return clampBlobRetryDelay(time.Duration(ms) * time.Millisecond), true
+		} else if isASCIIUnsignedDigits(msRaw) {
+			return clampBlobRetryDelay(time.Duration(math.MaxInt64)), true
+		}
 	}
 	value := strings.TrimSpace(header.Get("Retry-After"))
 	if value == "" {
 		return 0, false
 	}
-	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
-		return time.Duration(seconds) * time.Second, true
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		maxSec := uint64(math.MaxInt64 / int64(time.Second))
+		if seconds > maxSec {
+			seconds = maxSec
+		}
+		return clampBlobRetryDelay(time.Duration(seconds) * time.Second), true
+	} else if isASCIIUnsignedDigits(value) {
+		return clampBlobRetryDelay(time.Duration(math.MaxInt64)), true
 	}
 	if at, err := http.ParseTime(value); err == nil {
-		return max(at.Sub(nowFunc()), 0), true
+		return clampBlobRetryDelay(max(at.Sub(nowFunc()), 0)), true
 	}
 	return 0, false
 }

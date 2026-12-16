@@ -534,6 +534,10 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 		}
 		return "capability_mismatch"
 	}
+	if requiredCapability == OpenAIEndpointCapabilityCodexVideoRead &&
+		isOpenAIVideoReadModelUnsupportedForAccount(account, requestedModel) {
+		return "video_read_spark_unsupported"
+	}
 	if requireCompact && openAICompactSupportTier(account) == 0 {
 		return "compact_unsupported"
 	}

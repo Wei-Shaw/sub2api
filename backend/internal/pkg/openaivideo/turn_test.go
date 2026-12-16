@@ -216,3 +216,86 @@ func TestVideoFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+type flexibleViewer struct {
+	views int
+}
+
+func (v *flexibleViewer) Upload(_ context.Context, _ []byte, _ string) (string, error) {
+	return "sediment://file_example", nil
+}
+
+func (v *flexibleViewer) View(_ context.Context, _ string, _, _, _ float64) ([]string, error) {
+	v.views++
+	return []string{"data:image/jpeg;base64,YQ=="}, nil
+}
+
+func TestUnicodeEscapedReferenceAndFloatWindowBoundary(t *testing.T) {
+	escaped := strings.ReplaceAll(requestBody, "video_read", `video_\u0072ead`)
+	escaped = strings.ReplaceAll(escaped, "input_video_reference", `input_video_\u0072eference`)
+	if !MayContainVideoReference([]byte(escaped)) {
+		t.Fatal("MayContainVideoReference missed unicode-escaped reference")
+	}
+	fileID, matched, err := Reference([]byte(escaped))
+	if !matched || err != nil || fileID != "file-control" {
+		t.Fatalf("Reference(escaped) = (%q, %v, %v), want (file-control, true, nil)", fileID, matched, err)
+	}
+
+	// (20.1 - 8.1) * 1 == 12.000000000000002 in IEEE-754 float64; must be accepted as <= 12 frames.
+	floatBoundaryCall := `{"output":[{"type":"function_call","name":"video_read","call_id":"call_float","arguments":"{\"start\":8.1,\"end\":20.1,\"fps\":1}"}],"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}`
+	calls := 0
+	viewer := new(flexibleViewer)
+	_, runErr := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(escaped), viewer, func(_ []byte) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return []byte(floatBoundaryCall), nil
+		}
+		return []byte(answerBody), nil
+	})
+	if runErr != nil || viewer.views != 1 || calls != 2 {
+		t.Fatalf("float boundary runErr=%v views=%d calls=%d", runErr, viewer.views, calls)
+	}
+}
+
+func TestUsageAggregationPreservesNestedTTLAndFrameModeration(t *testing.T) {
+	turn1 := `{"output":[{"type":"function_call","name":"video_read","call_id":"call_1","arguments":"{\"start\":0,\"end\":6,\"fps\":2}"}],"usage":{"input_tokens":500,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":150,"cache_write_tokens_details":{"ttl_30m_tokens":100,"ttl_12h_tokens":50}},"output_tokens":20,"total_tokens":520}}`
+	turn2 := `{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":800,"input_tokens_details":{"cached_tokens":200,"cache_write_tokens":275,"cache_write_tokens_details":{"ttl_30m_tokens":200,"ttl_12h_tokens":75}},"output_tokens":30,"total_tokens":830}}`
+
+	calls := 0
+	out, err := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return []byte(turn1), nil
+		}
+		return []byte(turn2), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := ojson.ParseBytes(out)
+	if parsed.Get("usage.input_tokens_details.cache_write_tokens").Int() != 425 ||
+		parsed.Get("usage.input_tokens_details.cache_write_tokens_details.ttl_30m_tokens").Int() != 300 ||
+		parsed.Get("usage.input_tokens_details.cache_write_tokens_details.ttl_12h_tokens").Int() != 125 {
+		t.Fatalf("nested cache_write_tokens_details not summed: %s", string(out))
+	}
+
+	// FrameModerator blocks extracted frames before Turn 2 inference is invoked.
+	modCalls := 0
+	inferCalls := 0
+	modCtx := WithFile(t.Context(), "file-control", []byte("control"))
+	modCtx = WithFrameModerator(modCtx, func(_ context.Context, frames []string) error {
+		modCalls++
+		if len(frames) != 1 || !strings.HasPrefix(frames[0], "data:image/jpeg;base64,") {
+			t.Fatalf("unexpected frames passed to moderator: %v", frames)
+		}
+		return NewModerationError(403, "Frame blocked by content policy")
+	})
+	_, modErr := runVideoFixture(modCtx, []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+		inferCalls++
+		return []byte(turn1), nil
+	})
+	blocked, ok := errors.AsType[ModerationError](modErr)
+	if !ok || blocked.StatusCode() != 403 || modCalls != 1 || inferCalls != 1 {
+		t.Fatalf("modErr=%#v modCalls=%d inferCalls=%d", modErr, modCalls, inferCalls)
+	}
+}
