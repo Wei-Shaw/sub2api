@@ -3391,8 +3391,15 @@
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
-          <input v-model.number="form.concurrency" type="number" min="1" class="input"
-            @input="form.concurrency = Math.max(1, form.concurrency || 1)" />
+          <input
+            ref="concurrencyInputEl"
+            v-model.number="form.concurrency"
+            data-testid="account-concurrency-input"
+            type="number"
+            min="1"
+            required
+            class="input"
+          />
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
@@ -4353,6 +4360,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
+import { ensureSubmittableAccountConcurrency } from '@/components/account/accountConcurrency'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 
@@ -5353,6 +5361,8 @@ const tempUnschedPresets = computed(() => [
   }
 ])
 
+const concurrencyInputEl = ref<HTMLInputElement | null>(null)
+
 const form = reactive({
   name: '',
   notes: '',
@@ -6311,6 +6321,8 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  if (!ensureSubmittableAccountConcurrency(form.concurrency, concurrencyInputEl.value)) return
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {
