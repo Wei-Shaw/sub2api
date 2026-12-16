@@ -18,6 +18,7 @@ var (
 )
 
 type dashboardTrendCacheKey struct {
+	Rolling               bool   `json:"rolling,omitempty"`
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
 	Granularity           string `json:"granularity"`
@@ -82,7 +83,7 @@ func snapshotPayloadAs[T any](payload any) (T, error) {
 
 func (h *DashboardHandler) getUsageTrendCached(
 	ctx context.Context,
-	startTime, endTime time.Time,
+	window dashboardRange,
 	granularity string,
 	userID, apiKeyID, accountID, groupID int64,
 	model string,
@@ -93,8 +94,9 @@ func (h *DashboardHandler) getUsageTrendCached(
 	upstreamModelMismatch *bool,
 ) ([]usagestats.TrendDataPoint, bool, error) {
 	key := mustMarshalDashboardCacheKey(dashboardTrendCacheKey{
-		StartTime:             startTime.UTC().Format(time.RFC3339),
-		EndTime:               endTime.UTC().Format(time.RFC3339),
+		Rolling:               window.rolling,
+		StartTime:             window.start.Format(time.RFC3339),
+		EndTime:               window.end.Format(time.RFC3339),
 		Granularity:           granularity,
 		UserID:                userID,
 		APIKeyID:              apiKeyID,
@@ -108,8 +110,9 @@ func (h *DashboardHandler) getUsageTrendCached(
 		UpstreamModelMismatch: upstreamModelMismatch,
 	})
 	entry, hit, err := dashboardTrendCache.GetOrLoad(key, func() (any, error) {
-		return h.dashboardService.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, usagestats.UsageLogFilters{
-			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
+		return h.dashboardService.GetUsageTrendWithUsageFilters(ctx, window.start, window.end, granularity, usagestats.UsageLogFilters{
+			Rolling24h: window.rolling,
+			UserID:     userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			Model: model, RequestType: requestType, Stream: stream, NativeCompactionV2: nativeCompactionV2, BillingType: billingType,
 			UpstreamModelMismatch: upstreamModelMismatch,
 		})

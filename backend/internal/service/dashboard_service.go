@@ -51,6 +51,7 @@ type DashboardService struct {
 	aggInterval    time.Duration
 	aggLookback    time.Duration
 	aggUsageDays   int
+	aggHourlyDays  int
 }
 
 func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config) *DashboardService {
@@ -61,6 +62,7 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 	aggInterval := time.Minute
 	aggLookback := 2 * time.Minute
 	aggUsageDays := 90
+	aggHourlyDays := 180
 	if cfg != nil {
 		if !cfg.Dashboard.Enabled {
 			cache = nil
@@ -84,6 +86,9 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 		if cfg.DashboardAgg.Retention.UsageLogsDays > 0 {
 			aggUsageDays = cfg.DashboardAgg.Retention.UsageLogsDays
 		}
+		if cfg.DashboardAgg.Retention.HourlyDays > 0 {
+			aggHourlyDays = cfg.DashboardAgg.Retention.HourlyDays
+		}
 	}
 	if aggRepo == nil {
 		aggEnabled = false
@@ -99,6 +104,7 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 		aggInterval:    aggInterval,
 		aggLookback:    aggLookback,
 		aggUsageDays:   aggUsageDays,
+		aggHourlyDays:  aggHourlyDays,
 	}
 }
 
@@ -132,16 +138,43 @@ func (s *DashboardService) GetUsageTrendWithFilters(ctx context.Context, startTi
 	return trend, nil
 }
 
+// Match maybeCleanupRetention: only bucket starts strictly before the UTC cutoff
+// are deleted. Missing rows within retention can simply be idle hours.
+func (s *DashboardService) retainsHourlyBucket(first, now time.Time) bool {
+	return !first.Before(now.UTC().AddDate(0, 0, -s.aggHourlyDays))
+}
+
 func (s *DashboardService) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error) {
 	type usageTrendWithFiltersRepo interface {
 		GetUsageTrendWithUsageFilters(context.Context, time.Time, time.Time, string, usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error)
 	}
 	if repo, ok := s.usageRepo.(usageTrendWithFiltersRepo); ok {
+		if filters.Rolling24h {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			filters.RollingHourlyFresh = false
+			now := time.Now()
+			if first, fullEnd, ok := filters.RollingTrendHours(startTime, endTime, granularity); ok &&
+				s.aggEnabled && !endTime.After(now) && s.retainsHourlyBucket(first, now) {
+				updatedAt, err := s.fetchAggregationUpdatedAt(ctx)
+				if interrupted := usagestats.TrendQueryInterruption(ctx, err); interrupted != nil {
+					return nil, interrupted
+				}
+				// The cutoff may have advanced while reading the watermark.
+				now = time.Now()
+				filters.RollingHourlyFresh = !updatedAt.After(now) && !updatedAt.Before(fullEnd) &&
+					!s.isAggregationStale(updatedAt, now) && s.retainsHourlyBucket(first, now)
+			}
+		}
 		trend, err := repo.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, filters)
 		if err != nil {
 			return nil, fmt.Errorf("get usage trend with usage filters: %w", err)
 		}
 		return trend, nil
+	}
+	if filters.Rolling24h {
+		return nil, errors.New("usage repository does not support rolling trends")
 	}
 	return s.GetUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType)
 }
@@ -333,7 +366,7 @@ func (s *DashboardService) applyAggregationStatus(ctx context.Context, stats *us
 	if stats == nil {
 		return
 	}
-	updatedAt := s.fetchAggregationUpdatedAt(ctx)
+	updatedAt, _ := s.fetchAggregationUpdatedAt(ctx)
 	stats.StatsUpdatedAt = updatedAt.UTC().Format(time.RFC3339)
 	stats.StatsStale = s.isAggregationStale(updatedAt, time.Now().UTC())
 }
@@ -346,19 +379,19 @@ func (s *DashboardService) refreshAggregationStaleness(stats *usagestats.Dashboa
 	stats.StatsStale = s.isAggregationStale(updatedAt, time.Now().UTC())
 }
 
-func (s *DashboardService) fetchAggregationUpdatedAt(ctx context.Context) time.Time {
+func (s *DashboardService) fetchAggregationUpdatedAt(ctx context.Context) (time.Time, error) {
 	if s.aggRepo == nil {
-		return time.Unix(0, 0).UTC()
+		return time.Unix(0, 0).UTC(), nil
 	}
 	updatedAt, err := s.aggRepo.GetAggregationWatermark(ctx)
 	if err != nil {
 		logger.LegacyPrintf("service.dashboard", "[Dashboard] 读取聚合水位失败: %v", err)
-		return time.Unix(0, 0).UTC()
+		return time.Unix(0, 0).UTC(), err
 	}
 	if updatedAt.IsZero() {
-		return time.Unix(0, 0).UTC()
+		return time.Unix(0, 0).UTC(), nil
 	}
-	return updatedAt.UTC()
+	return updatedAt.UTC(), nil
 }
 
 func (s *DashboardService) isAggregationStale(updatedAt, now time.Time) bool {

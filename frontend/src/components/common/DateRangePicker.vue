@@ -3,6 +3,7 @@
     <button
       type="button"
       @click="toggle"
+      :aria-expanded="isOpen"
       :class="['date-picker-trigger', isOpen && 'date-picker-trigger-open']"
     >
       <span class="date-picker-icon">
@@ -27,6 +28,8 @@
           <button
             v-for="preset in presets"
             :key="preset.value"
+            type="button"
+            :aria-pressed="isPresetActive(preset)"
             @click="selectPreset(preset)"
             :class="['date-picker-preset', isPresetActive(preset) && 'date-picker-preset-active']"
           >
@@ -45,6 +48,8 @@
               v-model="localStartDate"
               :max="localEndDate || tomorrow()"
               class="date-picker-input"
+              @click="onDateChange"
+              @input="onDateChange"
               @change="onDateChange"
             />
           </div>
@@ -59,6 +64,8 @@
               :min="localStartDate"
               :max="tomorrow()"
               class="date-picker-input"
+              @click="onDateChange"
+              @input="onDateChange"
               @change="onDateChange"
             />
           </div>
@@ -66,7 +73,7 @@
 
         <!-- Apply button -->
         <div class="date-picker-actions">
-          <button @click="apply" class="date-picker-apply">
+          <button type="button" @click="apply" class="date-picker-apply">
             {{ t('dates.apply') }}
           </button>
         </div>
@@ -89,6 +96,7 @@ interface DatePreset {
 interface Props {
   startDate: string
   endDate: string
+  asOf?: string
 }
 
 interface Emits {
@@ -106,7 +114,7 @@ const isOpen = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
 const localStartDate = ref(props.startDate)
 const localEndDate = ref(props.endDate)
-const activePreset = ref<string | null>('last24Hours')
+const activePreset = ref<string | null>(null)
 
 const today = () => formatDateToString(new Date())
 
@@ -212,25 +220,28 @@ const presets: DatePreset[] = [
 ]
 
 const displayValue = computed(() => {
-  if (activePreset.value) {
-    const preset = presets.find((p) => p.value === activePreset.value)
-    if (preset) return t(preset.labelKey)
+  if (props.asOf) {
+    const cutoff = new Date(props.asOf).toLocaleString(dateLocale.value, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    })
+    return `${t('dates.last24Hours')} (${cutoff})`
   }
+  const match = presets.find((p) => p.value === appliedPreset.value)
+  if (match) return t(match.labelKey)
 
-  if (localStartDate.value && localEndDate.value) {
-    if (localStartDate.value === localEndDate.value) {
-      return formatDate(localStartDate.value)
-    }
-    return `${formatDate(localStartDate.value)} - ${formatDate(localEndDate.value)}`
+  const { startDate: start, endDate: end } = props
+  if (start && end) {
+    if (start === end) return formatDate(start)
+    return `${formatDate(start)} - ${formatDate(end)}`
   }
 
   return t('dates.selectDateRange')
 })
 
+const dateLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en-US')
 const formatDate = (dateStr: string): string => {
   const date = new Date(dateStr + 'T00:00:00')
-  const dateLocale = locale.value === 'zh' ? 'zh-CN' : 'en-US'
-  return date.toLocaleDateString(dateLocale, { month: 'short', day: 'numeric' })
+  return date.toLocaleDateString(dateLocale.value, { month: 'short', day: 'numeric' })
 }
 
 const isPresetActive = (preset: DatePreset): boolean => {
@@ -244,16 +255,18 @@ const selectPreset = (preset: DatePreset) => {
   activePreset.value = preset.value
 }
 
-const onDateChange = () => {
-  // Check if current dates match any preset
-  activePreset.value = null
+const matchDates = () => {
   for (const preset of presets) {
+    if (preset.value === 'last24Hours') continue
     const range = preset.getRange()
-    if (range.start === localStartDate.value && range.end === localEndDate.value) {
-      activePreset.value = preset.value
-      break
-    }
+    if (range.start === localStartDate.value && range.end === localEndDate.value) return preset.value
   }
+  return null
+}
+
+// Native calendars can omit input/change when the selected date is unchanged.
+const onDateChange = () => {
+  activePreset.value = null
 }
 
 const toggle = () => {
@@ -283,36 +296,22 @@ const handleEscape = (event: KeyboardEvent) => {
   }
 }
 
-// Restore the applied range after dismissal, including parent updates from Apply.
-watch(isOpen, (open) => {
-  if (open) return
-  localStartDate.value = props.startDate
-  localEndDate.value = props.endDate
-  onDateChange()
-}, { flush: 'post' })
-
-// Sync local state with props
+// Re-evaluate calendar presets on reopen, and discard all draft state on dismissal.
+const appliedPreset = ref<string | null>(null)
 watch(
-  () => props.startDate,
-  (val) => {
-    localStartDate.value = val
-    onDateChange()
-  }
-)
-
-watch(
-  () => props.endDate,
-  (val) => {
-    localEndDate.value = val
-    onDateChange()
-  }
+  [isOpen, () => props.startDate, () => props.endDate, () => props.asOf],
+  () => {
+    localStartDate.value = props.startDate
+    localEndDate.value = props.endDate
+    appliedPreset.value = props.asOf ? 'last24Hours' : matchDates()
+    activePreset.value = appliedPreset.value
+  },
+  { immediate: true, flush: 'post' }
 )
 
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
   document.addEventListener('keydown', handleEscape)
-  // Initialize active preset detection
-  onDateChange()
 })
 
 onUnmounted(() => {

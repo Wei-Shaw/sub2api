@@ -9,8 +9,9 @@
             <div class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
               <DateRangePicker
-                v-model:start-date="startDate"
-                v-model:end-date="endDate"
+                :start-date="dates.startDate"
+                :end-date="dates.endDate"
+                :as-of="asOf"
                 @change="onDateRangeChange"
               />
             </div>
@@ -32,22 +33,24 @@
             :loading="modelStatsLoading"
             :show-source-toggle="true"
             :show-metric-toggle="true"
-            :start-date="startDate"
-            :end-date="endDate"
+            :start-date="rangeParams.start_date"
+            :end-date="rangeParams.end_date"
             :filters="breakdownFilters"
           />
           <GroupDistributionChart
+            :key="`group-${rangeKey}`"
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
             :loading="chartsLoading"
             :show-metric-toggle="true"
-            :start-date="startDate"
-            :end-date="endDate"
+            :start-date="rangeParams.start_date"
+            :end-date="rangeParams.end_date"
             :filters="breakdownFilters"
           />
         </div>
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <EndpointDistributionChart
+            :key="rangeKey"
             v-model:source="endpointDistributionSource"
             v-model:metric="endpointDistributionMetric"
             :endpoint-stats="inboundEndpointStats"
@@ -57,8 +60,8 @@
             :show-source-toggle="true"
             :show-metric-toggle="true"
             :title="t('usage.endpointDistribution')"
-            :start-date="startDate"
-            :end-date="endDate"
+            :start-date="rangeParams.start_date"
+            :end-date="rangeParams.end_date"
             :filters="breakdownFilters"
           />
           <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
@@ -83,7 +86,7 @@
           </button>
         </div>
 
-        <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
+        <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="cleanupDialogVisible = true" @export="exportToExcel">
           <template #after-reset>
             <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
               <button
@@ -155,8 +158,8 @@
         <div v-if="rankingMounted" v-show="activeTab === 'ranking'" class="overflow-hidden rounded-b-2xl">
           <UserTokenRanking
             ref="rankingRef"
-            :start-date="startDate"
-            :end-date="endDate"
+            :start-date="rangeParams.start_date"
+            :end-date="rangeParams.end_date"
             :filters="breakdownFilters"
             :model="filters.model"
             @select-user="handleRankingSelectUser"
@@ -170,8 +173,8 @@
   <UsageCleanupDialog
     :show="cleanupDialogVisible"
     :filters="filters"
-    :start-date="startDate"
-    :end-date="endDate"
+    :start-date="canCleanUp ? dates.startDate : ''"
+    :end-date="canCleanUp ? dates.endDate : ''"
     @close="cleanupDialogVisible = false"
   />
   <!-- Balance history modal triggered from usage table user click -->
@@ -190,6 +193,7 @@ import { saveAs } from 'file-saver'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { isCalendarDate, usageExportName, useUsageRange, type UsageRangeSelection } from '@/composables/useUsageRange'
 import { formatReasoningEffort } from '@/utils/format'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
@@ -239,8 +243,15 @@ const cleanupDialogVisible = ref(false)
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)
 
+const { asOf, dates, rangeKey, rangeParams, select, selectRolling, refresh } = useUsageRange()
+const hasExplicitDates = ref(false)
+const canCleanUp = computed(() => {
+  const { startDate, endDate } = dates.value
+  return !asOf.value && hasExplicitDates.value && isCalendarDate(startDate) && isCalendarDate(endDate) && startDate <= endDate
+})
+
 const breakdownFilters = computed(() => {
-  const f: Record<string, any> = {}
+  const f: Record<string, unknown> = { ...rangeParams.value }
   if (filters.value.user_id) f.user_id = filters.value.user_id
   if (filters.value.api_key_id) f.api_key_id = filters.value.api_key_id
   if (filters.value.account_id) f.account_id = filters.value.account_id
@@ -275,30 +286,13 @@ const handleRankingSelectUser = (userId: number, email: string) => {
 }
 
 const granularityOptions = computed(() => [{ value: 'day', label: t('admin.dashboard.day') }, { value: 'hour', label: t('admin.dashboard.hour') }])
-// Use local timezone to avoid UTC timezone issues
-const formatLD = (d: Date) => {
-  const year = d.getFullYear()
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-const getLast24HoursRangeDates = (): { start: string; end: string } => {
-  const end = new Date()
-  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return {
-    start: formatLD(start),
-    end: formatLD(end)
-  }
-}
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
   const startTime = new Date(`${start}T00:00:00`).getTime()
   const endTime = new Date(`${end}T00:00:00`).getTime()
   const daysDiff = Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24))
   return daysDiff <= 1 ? 'hour' : 'day'
 }
-const defaultRange = getLast24HoursRangeDates()
-const startDate = ref(defaultRange.start); const endDate = ref(defaultRange.end)
-const filters = ref<AdminUsageQueryParams>({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, start_date: startDate.value, end_date: endDate.value })
+const filters = ref<AdminUsageQueryParams>({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null })
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
 const sortState = reactive({
   sort_by: 'created_at',
@@ -320,22 +314,21 @@ const getNumericQueryValue = (value: string | null | Array<string | null> | unde
 const applyRouteQueryFilters = () => {
   const queryStartDate = getSingleQueryValue(route.query.start_date)
   const queryEndDate = getSingleQueryValue(route.query.end_date)
-  const queryUserId = getNumericQueryValue(route.query.user_id)
+  const cutoff = getSingleQueryValue(route.query.as_of)
+  filters.value.user_id = getNumericQueryValue(route.query.user_id)
 
-  if (queryStartDate) {
-    startDate.value = queryStartDate
+  if (queryStartDate || queryEndDate) {
+    // Even yesterday through today is a calendar range when supplied as dates.
+    hasExplicitDates.value = Boolean(queryStartDate && queryEndDate && !cutoff && route.query.period !== '24h')
+    select({
+      startDate: queryStartDate ?? dates.value.startDate,
+      endDate: queryEndDate ?? dates.value.endDate,
+      preset: null
+    })
+    granularity.value = getGranularityForRange(dates.value.startDate, dates.value.endDate)
+  } else if (getSingleQueryValue(route.query.period) === '24h' && (!cutoff || !selectRolling(cutoff))) {
+    appStore.showWarning(t('dates.invalidRollingCutoff'))
   }
-  if (queryEndDate) {
-    endDate.value = queryEndDate
-  }
-
-  filters.value = {
-    ...filters.value,
-    user_id: queryUserId,
-    start_date: startDate.value,
-    end_date: endDate.value
-  }
-  granularity.value = getGranularityForRange(startDate.value, endDate.value)
 }
 
 const loadRouteUserFilterLabel = async () => {
@@ -358,15 +351,11 @@ const loadRouteUserFilterLabel = async () => {
   }
 }
 
-const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
-  startDate.value = range.startDate
-  endDate.value = range.endDate
-  filters.value = {
-    ...filters.value,
-    start_date: range.startDate,
-    end_date: range.endDate
-  }
-  granularity.value = getGranularityForRange(range.startDate, range.endDate)
+const onDateRangeChange = (range: UsageRangeSelection) => {
+  cleanupDialogVisible.value = false
+  select(range)
+  hasExplicitDates.value = !asOf.value
+  granularity.value = asOf.value ? 'hour' : getGranularityForRange(range.startDate, range.endDate)
   applyFilters()
 }
 
@@ -382,6 +371,7 @@ const buildUsageListParams = (
     page_size: pageSize,
     exact_total: exactTotal,
     ...filters.value,
+    ...rangeParams.value,
     stream: legacyStream === null ? undefined : legacyStream,
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
@@ -396,7 +386,13 @@ const loadLogs = async () => {
       { signal: c.signal }
     )
     if(!c.signal.aborted) { usageLogs.value = res.items; pagination.total = res.total }
-  } catch (error: any) { if(error?.name !== 'AbortError') console.error('Failed to load usage logs:', error) } finally { if(abortController === c) loading.value = false }
+  } catch (error) {
+    if (c.signal.aborted) return
+    console.error('Failed to load usage logs:', error)
+    appStore.showError(t('usage.failedToLoad'))
+  } finally {
+    if (abortController === c) loading.value = false
+  }
 }
 const loadStats = async (force = false) => {
   const seq = ++statsReqSeq
@@ -406,6 +402,7 @@ const loadStats = async (force = false) => {
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
     const s = await adminAPI.usage.getStats({
       ...filters.value,
+      ...rangeParams.value,
       stream: legacyStream === null ? undefined : legacyStream,
       ...(force ? { nocache: 1 } : {}),
     })
@@ -443,8 +440,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
     const baseParams = {
-      start_date: filters.value.start_date || startDate.value,
-      end_date: filters.value.end_date || endDate.value,
+      ...rangeParams.value,
       user_id: filters.value.user_id,
       model: filters.value.model,
       api_key_id: filters.value.api_key_id,
@@ -493,8 +489,7 @@ const loadChartData = async () => {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
     const snapshot = await adminAPI.dashboard.getSnapshotV2({
-      start_date: filters.value.start_date || startDate.value,
-      end_date: filters.value.end_date || endDate.value,
+      ...rangeParams.value,
       granularity: granularity.value,
       user_id: filters.value.user_id,
       model: filters.value.model,
@@ -515,7 +510,12 @@ const loadChartData = async () => {
     if (seq !== chartReqSeq) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
-  } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
+  } catch (error) {
+    if (seq !== chartReqSeq) return
+    console.error('Failed to load chart data:', error)
+  } finally {
+    if (seq === chartReqSeq) chartsLoading.value = false
+  }
 }
 const applyFilters = () => {
   pagination.page = 1
@@ -525,27 +525,28 @@ const applyFilters = () => {
   loadModelStats(modelDistributionSource.value, true)
   loadChartData()
   errPage.value = 1
-  if (activeTab.value === 'errors') {
-    loadAdminErrors()
-  } else {
-    errRows.value = []
-  }
+  refreshErrors()
 }
 const refreshData = () => {
+  const changed = refresh()
+  if (changed) {
+    pagination.page = 1
+    errPage.value = 1
+  }
   invalidateModelStatsCache()
   loadLogs()
   loadStats(true)
   loadModelStats(modelDistributionSource.value, true)
   loadChartData()
-  if (activeTab.value === 'errors') loadAdminErrors()
-  if (rankingMounted.value) rankingRef.value?.reload()
+  if (activeTab.value === 'errors' || changed) refreshErrors()
+  // A changed cutoff already triggers the ranking's shared-filter watcher.
+  if (rankingMounted.value && !changed) rankingRef.value?.reload()
 }
 const resetFilters = () => {
-  const range = getLast24HoursRangeDates()
-  startDate.value = range.start
-  endDate.value = range.end
-  filters.value = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }
-  granularity.value = getGranularityForRange(startDate.value, endDate.value)
+  cleanupDialogVisible.value = false
+  selectRolling()
+  filters.value = { request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }
+  granularity.value = 'hour'
   applyFilters()
 }
 const handlePageChange = (p: number) => { pagination.page = p; loadLogs() }
@@ -561,7 +562,6 @@ const handleIpGeoBatchFailed = () => {
   appStore.showError(t('usage.ipGeo.batchFailed'))
 }
 const cancelExport = () => exportAbortController?.abort()
-const openCleanupDialog = () => { cleanupDialogVisible.value = true }
 const getRequestTypeLabel = (log: AdminUsageLog): string => {
   const requestType = resolveUsageRequestType(log)
   if (requestType === 'cyber') return t('usage.cyber')
@@ -577,6 +577,8 @@ const exportToExcel = async () => {
   const c = new AbortController(); exportAbortController = c
   try {
     let p = 1; let total = pagination.total; let exportedCount = 0
+    // Snapshot all filters, sort and range before loading the workbook module.
+    const exportParams = buildUsageListParams(p, 100, true)
     const XLSX = await import('xlsx')
     const headers = [
       t('usage.time'), t('admin.usage.user'), t('admin.usage.username'), t('usage.apiKeyFilter'),
@@ -595,7 +597,7 @@ const exportToExcel = async () => {
     const ws = XLSX.utils.aoa_to_sheet([headers])
     while (true) {
       const res = await adminUsageAPI.list(
-        buildUsageListParams(p, 100, true),
+        { ...exportParams, page: p },
         { signal: c.signal }
       )
       if (c.signal.aborted) break; if (p === 1) { total = res.total; exportProgress.total = total }
@@ -623,7 +625,7 @@ const exportToExcel = async () => {
     if(!c.signal.aborted) {
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
-      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`)
+      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), usageExportName(exportParams, 'xlsx'))
       appStore.showSuccess(t('usage.exportSuccess'))
     }
   } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
@@ -818,15 +820,29 @@ const selectedErrorId = ref<number | null>(null)
 const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined =>
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
+let errReqSeq = 0
+const refreshErrors = () => {
+  if (activeTab.value === 'errors') {
+    loadAdminErrors()
+  } else {
+    errReqSeq++
+    errRows.value = []
+    errTotal.value = 0
+    errLoading.value = false
+  }
+}
+
 const loadAdminErrors = async () => {
+  const seq = ++errReqSeq
+  const cutoff = asOf.value
   errLoading.value = true
   try {
     const resp = await listErrorLogs({
       page: errPage.value,
       page_size: errPageSize.value,
       view: 'all',
-      start_time: toRFC3339(filters.value.start_date),
-      end_time: toRFC3339(filters.value.end_date, true),
+      start_time: cutoff ? new Date(Date.parse(cutoff) - 24 * 60 * 60 * 1000).toISOString() : toRFC3339(dates.value.startDate),
+      end_time: cutoff ?? toRFC3339(dates.value.endDate, true),
       user_id: filters.value.user_id ?? undefined,
       api_key_id: filters.value.api_key_id ?? undefined,
       account_id: filters.value.account_id ?? undefined,
@@ -838,13 +854,15 @@ const loadAdminErrors = async () => {
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
+    if (seq !== errReqSeq) return
     errRows.value = resp.items
     errTotal.value = resp.total
   } catch (error) {
+    if (seq !== errReqSeq) return
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errLoading.value = false
+    if (seq === errReqSeq) errLoading.value = false
   }
 }
 
@@ -881,6 +899,23 @@ onMounted(() => {
   document.addEventListener('click', handleColumnClickOutside)
 })
 onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+
+// Discard the old window before requests start, even for inactive tabs and model sources.
+watch(rangeKey, () => {
+  usageLogs.value = []
+  pagination.total = 0
+  errRows.value = []
+  errTotal.value = 0
+  usageStats.value = null
+  inboundEndpointStats.value = []
+  upstreamEndpointStats.value = []
+  endpointPathStats.value = []
+  requestedModelStats.value = []
+  upstreamModelStats.value = []
+  mappingModelStats.value = []
+  trendData.value = []
+  groupStats.value = []
+}, { flush: 'sync' })
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)

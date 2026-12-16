@@ -211,8 +211,6 @@ type ModelValue = Record<string, any>
 interface Props {
   modelValue: ModelValue
   exporting: boolean
-  startDate: string
-  endDate: string
   showActions?: boolean
   modelOptions?: string[]
   /**
@@ -474,22 +472,6 @@ const onDocumentClick = (e: MouseEvent) => {
   if (!clickedInsideApiKey) showApiKeyDropdown.value = false
   if (!clickedInsideAccount) showAccountDropdown.value = false
 }
-
-watch(
-  () => props.startDate,
-  (value) => {
-    filters.value.start_date = value
-  },
-  { immediate: true }
-)
-
-watch(
-  () => props.endDate,
-  (value) => {
-    filters.value.end_date = value
-  },
-  { immediate: true }
-)
 
 watch(
   () => filters.value.user_id,

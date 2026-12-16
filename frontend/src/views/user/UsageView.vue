@@ -13,8 +13,9 @@
             <div class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
               <DateRangePicker
-                v-model:start-date="startDate"
-                v-model:end-date="endDate"
+                :start-date="dates.startDate"
+                :end-date="dates.endDate"
+                :as-of="asOf"
                 @change="onDateRangeChange"
               />
             </div>
@@ -36,8 +37,8 @@
             :show-metric-toggle="true"
             :enable-breakdown="false"
             :show-account-cost="false"
-            :start-date="startDate"
-            :end-date="endDate"
+            :start-date="dates.startDate"
+            :end-date="dates.endDate"
           />
           <GroupDistributionChart
             v-model:metric="groupDistributionMetric"
@@ -46,8 +47,8 @@
             :show-metric-toggle="true"
             :enable-breakdown="false"
             :show-account-cost="false"
-            :start-date="startDate"
-            :end-date="endDate"
+            :start-date="dates.startDate"
+            :end-date="dates.endDate"
           />
         </div>
 
@@ -64,8 +65,8 @@
             :enable-breakdown="false"
             :show-account-cost="false"
             :title="t('usage.endpointDistribution')"
-            :start-date="startDate"
-            :end-date="endDate"
+            :start-date="dates.startDate"
+            :end-date="dates.endDate"
           />
           <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
         </div>
@@ -242,6 +243,7 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { usageExportName, useUsageRange, type UsageRangeSelection } from '@/composables/useUsageRange'
 import { formatReasoningEffort } from '@/utils/format'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
@@ -337,25 +339,8 @@ let statsReqSeq = 0
 let errorReqSeq = 0
 let modelStatsReqSeq = 0
 
-const formatLocalDate = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-
-const getLast24HoursRangeDates = () => {
-  const end = new Date()
-  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return { start: formatLocalDate(start), end: formatLocalDate(end) }
-}
-
-const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
-  const startTime = new Date(`${start}T00:00:00`).getTime()
-  const endTime = new Date(`${end}T00:00:00`).getTime()
-  return Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24)) <= 1 ? 'hour' : 'day'
-}
-
-const defaultRange = getLast24HoursRangeDates()
-const startDate = ref(defaultRange.start)
-const endDate = ref(defaultRange.end)
-const granularity = ref<'day' | 'hour'>(getGranularityForRange(startDate.value, endDate.value))
+const { asOf, dates, rangeKey, rangeParams, select, selectRolling, refresh } = useUsageRange()
+const granularity = ref<'day' | 'hour'>('hour')
 
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
@@ -365,8 +350,6 @@ const activeTab = ref<'usage' | 'errors'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
 
 const filters = ref<UsageQueryParams>({
-  start_date: startDate.value,
-  end_date: endDate.value,
   request_type: undefined,
   native_compaction_v2: null,
   billing_type: null,
@@ -435,8 +418,7 @@ const normalizedFilters = computed<UsageQueryParams>(() => {
   const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
   return {
     ...filters.value,
-    start_date: startDate.value,
-    end_date: endDate.value,
+    ...rangeParams.value,
     stream: legacyStream === null ? undefined : legacyStream,
   }
 })
@@ -463,7 +445,7 @@ const loadLogs = async () => {
       pagination.total = res.total
     }
   } catch (error: any) {
-    if (error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
+    if (!controller.signal.aborted && error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
       appStore.showError(t('usage.failedToLoad'))
     }
   } finally {
@@ -547,49 +529,44 @@ const refreshModelOptions = (models: ModelStat[]) => {
   modelOptionValues.value = Array.from(set).sort()
 }
 
-const applyFilters = () => {
-  pagination.page = 1
+const loadUsage = () => {
   void loadLogs()
   void loadStats()
   void loadModelStats()
   void loadChartData()
+}
+
+const applyFilters = () => {
+  pagination.page = 1
+  loadUsage()
   resetErrorRows()
 }
 
 const refreshData = () => {
-  void loadLogs()
-  void loadStats()
-  void loadModelStats()
-  void loadChartData()
+  if (refresh()) return applyFilters()
+  loadUsage()
   if (activeTab.value === 'errors') void loadErrors()
 }
 
 const resetFilters = () => {
-  const range = getLast24HoursRangeDates()
-  startDate.value = range.start
-  endDate.value = range.end
+  selectRolling()
   filters.value = {
-    start_date: range.start,
-    end_date: range.end,
     request_type: undefined,
     native_compaction_v2: null,
     billing_type: null,
     billing_mode: null,
   }
-  granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
+  granularity.value = 'hour'
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null }
-    applyErrorFilters()
   }
+  applyFilters()
 }
 
-const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
-  startDate.value = range.startDate
-  endDate.value = range.endDate
-  filters.value.start_date = range.startDate
-  filters.value.end_date = range.endDate
-  granularity.value = getGranularityForRange(range.startDate, range.endDate)
+const onDateRangeChange = (range: UsageRangeSelection) => {
+  select(range)
+  const { startDate, endDate } = range
+  granularity.value = asOf.value || Date.parse(endDate) - Date.parse(startDate) <= 86400000 ? 'hour' : 'day'
   applyFilters()
 }
 
@@ -661,17 +638,15 @@ const queryExportPage = async (params: UsageQueryParams) => {
 }
 
 const exportToCSV = async () => {
-  if (pagination.total === 0) {
-    appStore.showWarning(t('usage.noDataToExport'))
-    return
-  }
+  if (exporting.value) return
   exporting.value = true
   appStore.showInfo(t('usage.preparingExport'))
   try {
-    const allLogs: UsageLog[] = []
     const exportParams = buildUsageListParams(1, EXPORT_PAGE_SIZE)
-    const totalPages = Math.ceil(pagination.total / EXPORT_PAGE_SIZE)
-    for (let page = 1; page <= totalPages; page++) {
+    const first = await queryExportPage(exportParams)
+    const allLogs = [...first.items]
+    const totalPages = Math.ceil(first.total / EXPORT_PAGE_SIZE)
+    for (let page = 2; page <= totalPages; page++) {
       const response = await queryExportPage({ ...exportParams, page })
       allLogs.push(...response.items)
     }
@@ -725,7 +700,7 @@ const exportToCSV = async () => {
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `usage_${exportParams.start_date}_to_${exportParams.end_date}.csv`
+    link.download = usageExportName(exportParams, 'csv')
     link.click()
     window.URL.revokeObjectURL(url)
     appStore.showSuccess(t('usage.exportSuccess'))
@@ -886,8 +861,7 @@ const loadErrors = async () => {
     const resp = await usageAPI.listMyErrorRequests({
       page: errorPage.value,
       page_size: errorPageSize.value,
-      start_date: startDate.value,
-      end_date: endDate.value,
+      ...rangeParams.value,
       model: (errorFilter.value.model ?? '').trim() || undefined,
       category: errorFilter.value.category || undefined,
       api_key_id: errorFilter.value.api_key_id ?? undefined,
@@ -937,7 +911,7 @@ onMounted(() => {
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
   void loadFilterOptions()
-  refreshData()
+  applyFilters()
 })
 
 onUnmounted(() => {
@@ -945,6 +919,17 @@ onUnmounted(() => {
   abortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
 })
+
+watch(rangeKey, () => {
+  usageLogs.value = []
+  pagination.total = 0
+  errorRows.value = []
+  errorTotal.value = 0
+  requestedModelStats.value = []
+  inboundEndpointStats.value = []
+  trendData.value = []
+  groupStats.value = []
+}, { flush: 'sync' })
 
 watch(endpointDistributionSource, () => {
   // Endpoint source switching is handled by the chart component using already loaded stats.

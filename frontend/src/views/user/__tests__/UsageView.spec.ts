@@ -160,7 +160,7 @@ function mountUsageView() {
         DateRangePicker: true,
         Icon: true,
         UsageStatsCards: { name: 'UsageStatsCards', props: ['stats'], template: '<div />' },
-        UsageTable: { ...chartStub, props: ['columns'] },
+        UsageTable: { ...chartStub, props: ['columns', 'data'] },
         UserErrorRequestsTable: { name: 'UserErrorRequestsTable', props: ['rows', 'total', 'loading'], template: '<div />' },
         ModelDistributionChart: chartStub,
         GroupDistributionChart: chartStub,
@@ -215,6 +215,89 @@ describe('user UsageView', () => {
     listMyErrorRequests.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     list.mockResolvedValue({ items: [{ id: 1, name: 'demo-key' }], total: 1, page: 1, page_size: 100, pages: 1 })
     getAvailable.mockResolvedValue([{ id: 1, name: 'default' }])
+  })
+
+  it('shares a cutoff across both tabs and invalidates cached errors when refreshing usage', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-13T23:59:55.999Z'))
+    listMyErrorRequests.mockResolvedValue({ items: [{ id: 1 }], total: 50 })
+    const wrapper = mountUsageView()
+    const click = (label: string) => wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
+    const checkRange = (as_of: string) => {
+      for (const fn of [query, getStats, getDashboardModels, getDashboardSnapshotV2, listMyErrorRequests]) {
+        const params = fn.mock.lastCall![0]
+        expect(params).toMatchObject({ period: '24h', as_of })
+        expect(params).not.toHaveProperty('start_date')
+        expect(params).not.toHaveProperty('end_date')
+      }
+    }
+    try {
+      await flushPromises()
+      vi.setSystemTime(new Date('2026-09-14T00:01:22Z'))
+      wrapper.getComponent(UsageTable).vm.$emit('sort', 'model', 'asc')
+      await click('Error records')
+      wrapper.getComponent({ name: 'UserErrorRequestsTable' }).vm.$emit('update:page', 2)
+      await flushPromises()
+      checkRange('2026-09-13T23:59:00.000Z')
+      await click('Usage records')
+      await click('Refresh')
+      await click('Error records')
+      await flushPromises()
+      checkRange('2026-09-14T00:01:00.000Z')
+
+      const picker = wrapper.getComponent(DateRangePicker)
+      const { startDate, endDate } = picker.props()
+      picker.vm.$emit('change', { startDate, endDate, preset: null })
+      await flushPromises()
+      for (const fn of [query, getStats, getDashboardModels, getDashboardSnapshotV2, listMyErrorRequests]) {
+        const params = fn.mock.lastCall![0]
+        expect(params).toMatchObject({ start_date: startDate, end_date: endDate })
+        expect(params).not.toHaveProperty('period')
+        expect(params).not.toHaveProperty('as_of')
+      }
+      vi.setSystemTime(new Date('2026-09-14T00:07:52Z'))
+      await click('Reset')
+      checkRange('2026-09-14T00:07:00.000Z')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes both pages from page one on a new cutoff and ignores late usage results', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-13T23:59:10Z'))
+    query.mockResolvedValue({ items: [usageLog], total: 200 })
+    listMyErrorRequests.mockResolvedValue({ items: [{ id: 1 }], total: 50 })
+    const wrapper = mountUsageView()
+    const click = (label: string) => wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
+    try {
+      await flushPromises()
+      wrapper.getComponent({ name: 'Pagination' }).vm.$emit('update:page', 3)
+      await click('Error records')
+      wrapper.getComponent({ name: 'UserErrorRequestsTable' }).vm.$emit('update:page', 2)
+      await flushPromises()
+      let resolveOld!: (value: unknown) => void
+      query.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      await click('Refresh')
+      await flushPromises()
+      expect(query.mock.lastCall![0].page).toBe(3)
+      expect(listMyErrorRequests.mock.lastCall![0].page).toBe(2)
+      vi.setSystemTime(new Date('2026-09-14T00:01:00Z'))
+      query.mockRejectedValueOnce(new Error('offline'))
+      await click('Refresh')
+      await flushPromises()
+      expect(query.mock.lastCall![0].page).toBe(1)
+      expect(listMyErrorRequests.mock.lastCall![0].page).toBe(1)
+      resolveOld({ items: [usageLog], total: 200 })
+      await flushPromises()
+      await click('Usage records')
+      expect(wrapper.getComponent(UsageTable).props('data')).toEqual([])
+      expect(wrapper.findComponent({ name: 'Pagination' }).exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('invalidates the summary when the key changes and recovers on refresh', async () => {
@@ -503,18 +586,21 @@ describe('user UsageView', () => {
     wrapper.unmount()
   })
 
-  it('keeps the initial filters, sort, and filename while exporting multiple pages', async () => {
+  it.each(['calendar', 'rolling'])('keeps the initial %s range, filters, sort, and filename while exporting multiple pages', async (mode) => {
     const pageResponse = { items: [usageLog], total: 1001, pages: 2 }
-    query.mockResolvedValue(pageResponse)
+    // The list still reports a previous selection's total when export starts.
+    query.mockResolvedValue({ items: [], total: mode === 'rolling' ? 0 : 800, pages: 1 })
     const wrapper = mountUsageView()
     await flushPromises()
 
     const datePicker = wrapper.findComponent(DateRangePicker)
-    datePicker.vm.$emit('change', { startDate: '2026-03-01', endDate: '2026-03-08', preset: null })
-    await flushPromises()
+    if (mode === 'calendar') {
+      datePicker.vm.$emit('change', { startDate: '2026-03-01', endDate: '2026-03-08', preset: null })
+      await flushPromises()
+    }
+    const cutoff = query.mock.lastCall![0].as_of
 
-    let resolveFirstPage!: (value: typeof pageResponse) => void
-    const firstPage = new Promise<typeof pageResponse>((resolve) => { resolveFirstPage = resolve })
+    const { promise: firstPage, resolve: resolveFirstPage } = Promise.withResolvers<typeof pageResponse>()
     query.mockClear()
     query.mockImplementation((params, options) =>
       !options && params.page === 1 ? firstPage : Promise.resolve(pageResponse)
@@ -532,7 +618,8 @@ describe('user UsageView', () => {
       await wrapper.findAll('button').find((button) => button.text() === 'Export CSV')!.trigger('click')
       const initialParams = { ...query.mock.calls[0][0] }
       expect(initialParams).toMatchObject({
-        page: 1, page_size: 1000, start_date: '2026-03-01', end_date: '2026-03-08',
+        page: 1, page_size: 1000,
+        ...(mode === 'rolling' ? { period: '24h', as_of: cutoff } : { start_date: '2026-03-01', end_date: '2026-03-08' }),
         sort_by: 'created_at', sort_order: 'desc',
       })
 
@@ -554,7 +641,9 @@ describe('user UsageView', () => {
 
       const exportCalls = query.mock.calls.filter((call) => call.length === 1)
       expect.soft(exportCalls).toEqual([[initialParams], [{ ...initialParams, page: 2 }]])
-      expect.soft(filename).toBe('usage_2026-03-01_to_2026-03-08.csv')
+      expect.soft(filename).toBe(mode === 'rolling'
+        ? `usage_24h_${cutoff.replace(/:/g, '-')}.csv`
+        : 'usage_2026-03-01_to_2026-03-08.csv')
       expect(showSuccess).toHaveBeenCalledWith('Export success')
       expect(showError).not.toHaveBeenCalled()
     } finally {

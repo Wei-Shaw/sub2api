@@ -127,6 +127,7 @@ export async function getStats(params: {
   native_compaction_v2?: boolean | null
   upstream_model_mismatch?: boolean
   period?: string
+  as_of?: string
   start_date?: string
   end_date?: string
   timezone?: string

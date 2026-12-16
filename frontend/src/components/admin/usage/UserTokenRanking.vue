@@ -89,8 +89,8 @@ import Select from '@/components/common/Select.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 
 const props = defineProps<{
-  startDate: string
-  endDate: string
+  startDate?: string
+  endDate?: string
   filters: Record<string, unknown>
   model?: string
 }>()
@@ -144,8 +144,7 @@ const load = async () => {
   try {
     const params: UserBreakdownParams = {
       ...props.filters,
-      start_date: props.startDate,
-      end_date: props.endDate,
+      ...(props.startDate && props.endDate ? { start_date: props.startDate, end_date: props.endDate } : {}),
       sort_by: sortBy.value,
       limit: limit.value,
     }

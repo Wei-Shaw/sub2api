@@ -2,16 +2,18 @@
   <BaseDialog :show="show" :title="t('admin.usage.cleanup.title')" width="wide" @close="handleClose">
     <div class="space-y-4">
       <UsageFilters
+        v-if="canCreate"
         v-model="localFilters"
-        v-model:startDate="localStartDate"
-        v-model:endDate="localEndDate"
         :exporting="false"
         :show-actions="false"
-        @change="noop"
       />
 
       <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-        {{ t('admin.usage.cleanup.warning') }}
+        <template v-if="canCreate">
+          {{ t('admin.usage.cleanup.warning') }}
+          <div>{{ t('admin.usage.cleanup.range') }}: {{ startDate }} ~ {{ endDate }}</div>
+        </template>
+        <template v-else>{{ t('admin.usage.cleanup.requiresDateRange') }}</template>
       </div>
 
       <div class="rounded-xl border border-gray-200 p-4 dark:border-dark-700">
@@ -85,9 +87,9 @@
     <template #footer>
       <div class="flex justify-end gap-3">
         <button type="button" class="btn btn-secondary" @click="handleClose">
-          {{ t('common.cancel') }}
+          {{ canCreate ? t('common.cancel') : t('common.close') }}
         </button>
-        <button type="button" class="btn btn-danger" :disabled="submitting" @click="openConfirm">
+        <button v-if="canCreate" type="button" class="btn btn-danger" :disabled="submitting" @click="confirmVisible = true">
           {{ submitting ? t('admin.usage.cleanup.submitting') : t('admin.usage.cleanup.submit') }}
         </button>
       </div>
@@ -95,6 +97,7 @@
   </BaseDialog>
 
   <ConfirmDialog
+    v-if="canCreate"
     :show="confirmVisible"
     :title="t('admin.usage.cleanup.confirmTitle')"
     :message="t('admin.usage.cleanup.confirmMessage')"
@@ -116,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onUnmounted } from 'vue'
+import { computed, ref, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -141,8 +144,7 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const localFilters = ref<AdminUsageQueryParams>({})
-const localStartDate = ref('')
-const localEndDate = ref('')
+const canCreate = computed(() => Boolean(props.startDate && props.endDate))
 
 const tasks = ref<UsageCleanupTask[]>([])
 const tasksLoading = ref(false)
@@ -157,14 +159,8 @@ const cancelTarget = ref<UsageCleanupTask | null>(null)
 let pollTimer: number | null = null
 let taskRequestId = 0
 
-const noop = () => {}
-
 const resetFilters = () => {
   localFilters.value = { ...props.filters }
-  localStartDate.value = props.startDate
-  localEndDate.value = props.endDate
-  localFilters.value.start_date = localStartDate.value
-  localFilters.value.end_date = localEndDate.value
   tasksPage.value = 1
   tasksTotal.value = 0
 }
@@ -276,10 +272,6 @@ const handleTaskPageSizeChange = (size: number) => {
   loadTasks()
 }
 
-const openConfirm = () => {
-  confirmVisible.value = true
-}
-
 const canCancel = (task: UsageCleanupTask) => {
   return task.status === 'pending' || task.status === 'running'
 }
@@ -290,14 +282,14 @@ const openCancelConfirm = (task: UsageCleanupTask) => {
 }
 
 const buildPayload = (): CreateUsageCleanupTaskRequest | null => {
-  if (!localStartDate.value || !localEndDate.value) {
+  if (!canCreate.value) {
     appStore.showError(t('admin.usage.cleanup.missingRange'))
     return null
   }
 
   const payload: CreateUsageCleanupTaskRequest = {
-    start_date: localStartDate.value,
-    end_date: localEndDate.value,
+    start_date: props.startDate,
+    end_date: props.endDate,
     timezone: getUserTimezone()
   }
 
@@ -381,6 +373,8 @@ watch(
       loadTasks()
       startPolling()
     } else {
+      confirmVisible.value = false
+      cancelConfirmVisible.value = false
       taskRequestId++
       stopPolling()
     }
