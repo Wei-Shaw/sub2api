@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -447,6 +448,31 @@ const (
 	OpenAIHTTPContinuationUnsupportedReason = GatewayFailureReason("openai_http_continuation_unsupported")
 )
 
+// ErrOpenAIInvalidEncryptedContent marks an upstream 400 caused by replayed
+// encrypted content that the selected account cannot hydrate (typically items
+// minted by another account in a multi-account pool). The rejection describes the
+// request payload, not account health, so callers must not record it as an
+// account scheduling failure.
+var ErrOpenAIInvalidEncryptedContent = errors.New("openai invalid encrypted content")
+
+// IsOpenAIInvalidEncryptedContentError reports whether err is the request-scoped
+// invalid_encrypted_content failure returned after same-account recovery was
+// exhausted.
+func IsOpenAIInvalidEncryptedContentError(err error) bool {
+	return errors.Is(err, ErrOpenAIInvalidEncryptedContent)
+}
+
+// openAIEncryptedContentHydrationFailedMessage recognizes upstream 400 text that
+// reports unhydratable replayed ciphertext even when the structured code is
+// absent ("... encrypted content hydration failed ...").
+func openAIEncryptedContentHydrationFailedMessage(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" || !strings.Contains(lower, "hydration failed") {
+		return false
+	}
+	return strings.Contains(lower, "encrypted content") || strings.Contains(lower, "encrypted_content")
+}
+
 // isOpenAIUpstreamAccessStateError recognizes provider-side credential state
 // failures only from explicit structured codes. Free-form messages may contain
 // echoed user input, including inside stream terminal error.message fields.
@@ -760,6 +786,13 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			}
 		}
 		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, upstreamMsg)
+		// Unhydratable replayed ciphertext is a payload problem, not account
+		// health: the client still sees the upstream 400, but callers must not
+		// record it as an account scheduling failure (which would raise the
+		// account error rate and trigger more sticky escapes).
+		if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+			return nil, fmt.Errorf("%w: upstream error: %d message=%s", ErrOpenAIInvalidEncryptedContent, resp.StatusCode, upstreamMsg)
+		}
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
