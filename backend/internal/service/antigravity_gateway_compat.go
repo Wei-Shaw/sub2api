@@ -195,6 +195,31 @@ func convertAntigravityCompatResponsesToAnthropic(request *apicompat.ResponsesRe
 	return apicompat.ResponsesToAnthropicRequest(request)
 }
 
+// neutralizeClaudeSystemIdentity 按块改写 Anthropic 请求体 system 开头的客户端身份，与上面按消息改写一致。
+// Gemini 转换器把 system 块合并成一段，合并后只有第一块的开头还能被 NeutralizeSystemIdentity 识别。
+func neutralizeClaudeSystemIdentity(claudeBody []byte) ([]byte, error) {
+	system := gjson.GetBytes(claudeBody, "system")
+	if system.Type == gjson.String {
+		if neutral := antigravity.NeutralizeSystemIdentity(system.String()); neutral != system.String() {
+			return sjson.SetBytes(claudeBody, "system", neutral)
+		}
+		return claudeBody, nil
+	}
+	for index, block := range system.Array() {
+		text := block.Get("text")
+		if block.Get("type").String() != "text" || text.Type != gjson.String {
+			continue
+		}
+		if neutral := antigravity.NeutralizeSystemIdentity(text.String()); neutral != text.String() {
+			var err error
+			if claudeBody, err = sjson.SetBytes(claudeBody, fmt.Sprintf("system.%d.text", index), neutral); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return claudeBody, nil
+}
+
 func preserveChatCompletionTokenLimit(request *apicompat.ChatCompletionsRequest, claudeRequest *apicompat.AnthropicRequest) {
 	if request == nil || claudeRequest == nil {
 		return
@@ -312,34 +337,51 @@ func (s *AntigravityGatewayService) buildAntigravityCompatGeminiBody(
 	projectID string,
 	mappedModel string,
 ) ([]byte, error) {
-	if strings.HasPrefix(strings.ToLower(mappedModel), "gemini-") {
-		body, err := convertClaudeMessagesToGeminiGenerateContent(claudeBody, mappedModel)
-		if err != nil {
-			return nil, err
-		}
-		body, err = enableMixedGeminiToolInvocations(body)
-		if err != nil {
-			return nil, err
-		}
-		body = ensureGeminiFunctionCallThoughtSignatures(body)
-		includeThoughts := claudeRequest != nil && claudeRequest.Stream
-		if s.settingService != nil && s.settingService.cfg != nil && s.settingService.cfg.Gateway.AntigravityGeminiOmitIncludeThoughts {
-			includeThoughts = false
-		}
-		body = applyGeminiCompatThinkingConfig(body, claudeBody, mappedModel, includeThoughts)
-		body, err = injectIdentityPatchToGeminiRequest(body)
-		if err != nil {
-			return nil, err
-		}
-		if cleaned, cleanErr := cleanGeminiRequest(body); cleanErr == nil {
-			body = cleaned
-		}
-		return s.wrapV1InternalRequest(projectID, mappedModel, body)
+	if isAntigravityGeminiConverterModel(mappedModel) {
+		return s.buildAntigravityGeminiConverterBody(claudeBody, claudeRequest, projectID, mappedModel, false)
 	}
 
 	options := s.getClaudeTransformOptions(ctx)
 	options.EnableIdentityPatch = true
 	return antigravity.TransformClaudeToGeminiWithOptions(claudeRequest, projectID, mappedModel, options)
+}
+
+// isAntigravityGeminiConverterModel 判断上游模型的请求体是否由 Gemini 平台的转换器生成。
+func isAntigravityGeminiConverterModel(mappedModel string) bool {
+	return strings.HasPrefix(strings.ToLower(mappedModel), "gemini-")
+}
+
+// buildAntigravityGeminiConverterBody 用 Gemini 平台的转换器把 Anthropic 请求体转成 v1internal 请求。
+// markedThinkingSignatures 见 convertClaudeMessagesToGeminiContents。
+func (s *AntigravityGatewayService) buildAntigravityGeminiConverterBody(
+	claudeBody []byte,
+	claudeRequest *antigravity.ClaudeRequest,
+	projectID string,
+	mappedModel string,
+	markedThinkingSignatures bool,
+) ([]byte, error) {
+	body, err := convertClaudeMessagesToGeminiRequest(claudeBody, mappedModel, markedThinkingSignatures)
+	if err != nil {
+		return nil, err
+	}
+	body, err = enableMixedGeminiToolInvocations(body)
+	if err != nil {
+		return nil, err
+	}
+	body = ensureGeminiFunctionCallThoughtSignatures(body)
+	includeThoughts := claudeRequest != nil && claudeRequest.Stream
+	if s.settingService != nil && s.settingService.cfg != nil && s.settingService.cfg.Gateway.AntigravityGeminiOmitIncludeThoughts {
+		includeThoughts = false
+	}
+	body = applyGeminiCompatThinkingConfig(body, claudeBody, mappedModel, includeThoughts)
+	body, err = injectIdentityPatchToGeminiRequest(body)
+	if err != nil {
+		return nil, err
+	}
+	if cleaned, cleanErr := cleanGeminiRequest(body); cleanErr == nil {
+		body = cleaned
+	}
+	return s.wrapV1InternalRequest(projectID, mappedModel, body)
 }
 
 // enableMixedGeminiToolInvocations reconciles Antigravity v1internal tool payloads.
@@ -614,7 +656,7 @@ func (s *AntigravityGatewayService) handleChatCompletionsNonStreamingFromAntigra
 	startTime time.Time,
 	originalModel string,
 ) (*antigravityStreamResult, error) {
-	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel)
+	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel, antigravity.ResponseTransformOptions{})
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
 	}
@@ -633,7 +675,7 @@ func (s *AntigravityGatewayService) handleResponsesNonStreamingFromAntigravity(
 	startTime time.Time,
 	originalModel string,
 ) (*antigravityStreamResult, error) {
-	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel)
+	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel, antigravity.ResponseTransformOptions{})
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
 	}

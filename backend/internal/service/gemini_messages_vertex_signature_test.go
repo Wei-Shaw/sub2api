@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -158,7 +159,7 @@ func TestAntigravityClaudeStreamKeepsRawThinkingSignatures(t *testing.T) {
 	upstream := geminiTestSSE(`{"candidates":[{"content":{"role":"model","parts":[{"text":"plan","thought":true,"thoughtSignature":"GEM_THOUGHT"},{"functionCall":{"name":"Read","args":{}},"thoughtSignature":"GEM_CALL"}]},"finishReason":"STOP"}]}`)
 	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(upstream))}
 
-	_, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "gemini-4-neon")
+	_, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "gemini-4-neon", antigravity.ResponseTransformOptions{})
 	require.NoError(t, err)
 	body := rec.Body.String()
 	require.NotContains(t, body, geminiVertexThinkingSignatureMarker)
