@@ -202,3 +202,51 @@ func TestOpsCaptureWriter_ReleaseWaitsForDelegatedWriteWithoutHoldingStateMutex(
 	}
 	require.Len(t, pool.states, 1)
 }
+
+type deadlineTrackingResponseWriter struct {
+	gin.ResponseWriter
+	readDeadline  time.Time
+	writeDeadline time.Time
+}
+
+func (w *deadlineTrackingResponseWriter) SetReadDeadline(d time.Time) error {
+	w.readDeadline = d
+	return nil
+}
+
+func (w *deadlineTrackingResponseWriter) SetWriteDeadline(d time.Time) error {
+	w.writeDeadline = d
+	return nil
+}
+
+func TestOpsCaptureWriter_DelegatesDeadlinesAndBlocksStaleHandle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	pool := &deterministicOpsCaptureWriterStatePool{}
+
+	rec1 := httptest.NewRecorder()
+	c1, _ := gin.CreateTestContext(rec1)
+	inner1 := &deadlineTrackingResponseWriter{ResponseWriter: c1.Writer}
+	w1 := acquireOpsCaptureWriterFromPool(pool, inner1)
+
+	rd := time.Now().Add(5 * time.Second).Round(time.Millisecond)
+	wd := time.Now().Add(10 * time.Second).Round(time.Millisecond)
+	require.NoError(t, http.NewResponseController(w1).SetReadDeadline(rd))
+	require.NoError(t, http.NewResponseController(w1).SetWriteDeadline(wd))
+	require.Equal(t, rd, inner1.readDeadline)
+	require.Equal(t, wd, inner1.writeDeadline)
+
+	releaseOpsCaptureWriter(w1)
+
+	// Reacquire pooled state for a second request; stale w1 must not touch inner2.
+	rec2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(rec2)
+	inner2 := &deadlineTrackingResponseWriter{ResponseWriter: c2.Writer}
+	w2 := acquireOpsCaptureWriterFromPool(pool, inner2)
+	defer releaseOpsCaptureWriter(w2)
+	require.Same(t, w1.state, w2.state)
+
+	require.Error(t, http.NewResponseController(w1).SetReadDeadline(time.Now()))
+	require.Error(t, http.NewResponseController(w1).SetWriteDeadline(time.Now()))
+	require.True(t, inner2.readDeadline.IsZero())
+	require.True(t, inner2.writeDeadline.IsZero())
+}
