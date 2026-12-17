@@ -1282,6 +1282,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				continue
 			}
+			if rejectErr := s.openAIUpstreamRejectFailover(c, account, resp, respBody, upstreamMsg); rejectErr != nil {
+				return nil, rejectErr
+			}
 			if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 				upstreamDetail := ""
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
