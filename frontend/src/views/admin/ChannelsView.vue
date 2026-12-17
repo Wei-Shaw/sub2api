@@ -372,7 +372,7 @@
 
             <!-- Codex Video Read Bridge (OpenAI only) -->
             <div v-if="section.platform === 'openai'" class="border-t border-gray-200 pt-3 dark:border-dark-600">
-              <div class="flex items-center justify-between gap-4">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                 <div class="min-w-0">
                   <label class="text-xs font-medium text-gray-700 dark:text-gray-300">
                     {{ t('admin.channels.form.codexVideoReadBridge') }}
@@ -381,7 +381,7 @@
                     {{ t('admin.channels.form.codexVideoReadBridgeHint') }}
                   </p>
                 </div>
-                <div class="w-36 flex-shrink-0">
+                <div class="w-full sm:w-64 sm:shrink-0">
                   <Select
                     v-model="section.codex_video_read_bridge"
                     data-testid="channel-codex-video-read-bridge-select"

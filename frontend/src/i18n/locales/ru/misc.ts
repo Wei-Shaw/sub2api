@@ -107,7 +107,8 @@ export default {
     "status": {
       "active": "Активна",
       "expired": "Истекла",
-      "revoked": "Отозвана"
+      "revoked": "Отозвана",
+      "suspended": "Приостановлена"
     },
     "usage": "Расход квоты",
     "expires": "Истекает",
@@ -218,7 +219,7 @@ export default {
       },
       "createKey": {
         "title": "➕ Создать ключ",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Нажмите кнопку, чтобы создать первый API-ключ.</p><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Совет:</b> скопируйте и сохраните сразу после создания — ключ показывается только один раз</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Создать ключ»</p></div>"
+        "description": "<p>Нажмите «Создать API-ключ».</p><p style=\"margin-top: 12px;\">После создания ключ можно скопировать из списка API-ключей.</p>"
       },
       "keyName": {
         "title": "✏️ 1. Название ключа",
@@ -227,7 +228,7 @@ export default {
       },
       "keyGroup": {
         "title": "🎯 2. Выберите группу",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Выберите группу, которую вы только что настроили.</p><div style=\"padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>📌 Группа определяет:</b><ul style=\"margin: 8px 0 0 16px;\"><li>Какие аккаунты может использовать этот ключ</li><li>Какой коэффициент биллинга применяется</li><li>Является ли ключ эксклюзивным</li></ul></div><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Совет:</b> выберите тестовую группу, которую вы только что создали</p></div>",
+        "description": "<p>Выберите для нового API-ключа тестовую группу, которую вы создали ранее. От группы зависят доступные аккаунты провайдеров и тарифы.</p><p style=\"margin-top: 12px;\">Доступ к эксклюзивной группе администратор назначает пользователям вручную.</p>",
         "nextBtn": "Далее"
       },
       "keySubmit": {
@@ -248,7 +249,7 @@ export default {
       },
       "createKey": {
         "title": "➕ Создание нового ключа",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Нажмите кнопку, чтобы создать свой первый API-ключ.</p><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>💡 Совет:</b> Ключ показывается только один раз после создания — обязательно скопируйте и сохраните его</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите «Создать ключ»</p></div>"
+        "description": "<p>Нажмите «Создать API-ключ».</p><p style=\"margin-top: 12px;\">После создания ключ можно скопировать из списка API-ключей.</p>"
       },
       "keyName": {
         "title": "✏️ Название ключа",
@@ -257,12 +258,12 @@ export default {
       },
       "keyGroup": {
         "title": "🎯 Выбор группы",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Выберите сервисную группу, назначенную администратором.</p><p style=\"padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px;\"><b>📌 Информация о группе:</b><br/>Разные группы могут иметь разное качество обслуживания и тарифы биллинга; выбирайте в соответствии с вашими потребностями.</p></div>",
+        "description": "<p>Выберите одну из доступных вам групп. От группы зависят доступные модели и тарифы.</p><p style=\"margin-top: 12px;\">Для группы с оплатой по подписке нужна действующая подписка.</p>",
         "nextBtn": "Далее"
       },
       "keySubmit": {
         "title": "🎉 Завершение создания",
-        "description": "<div style=\"line-height: 1.7;\"><p style=\"margin-bottom: 12px;\">Нажмите, чтобы подтвердить и создать API-ключ.</p><div style=\"padding: 8px 12px; background: #fee2e2; border-left: 3px solid #ef4444; border-radius: 4px; font-size: 13px; margin-bottom: 12px;\"><b>⚠️ Важно:</b><ul style=\"margin: 8px 0 0 16px;\"><li>Сразу после создания скопируйте ключ (sk-xxx)</li><li>Ключ показывается только один раз; если он потерян, потребуется создать новый</li></ul></div><p style=\"padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;\"><b>🚀 Как использовать:</b><br/>Настройте ключ в любом OpenAI-совместимом клиенте (например, ChatBox, OpenCat и т. п.) и начинайте пользоваться!</p><p style=\"margin-top: 12px; color: #10b981; font-weight: 600;\">👉 Нажмите кнопку «Создать»</p></div>"
+        "description": "<p>Нажмите «Создать». Скопируйте ключ из списка API-ключей и укажите его в клиенте, совместимом с OpenAI.</p><p style=\"margin-top: 12px;\">Храните ключ в безопасном месте и не передавайте его другим людям.</p>"
       }
     }
   },
@@ -344,13 +345,14 @@ export default {
       "orderId": "ID заказа",
       "orderNo": "Номер заказа",
       "amount": "Сумма",
-      "payAmount": "Оплачено",
-      "creditedAmount": "Зачисленная сумма",
+      "payAmount": "Сумма платежа",
+      "creditedAmount": "Сумма пополнения",
+      "subscriptionPrice": "Цена подписки",
       "bonusAmount": "Бонус",
       "bonusIncluded": "вкл. бонус {amount}",
       "fee": "Комиссия",
       "baseAmount": "Базовая сумма",
-      "includedInPayAmount": "включено в оплаченную сумму",
+      "includedInPayAmount": "включено в сумму платежа",
       "status": "Статус",
       "paymentMethod": "Способ оплаты",
       "createdAt": "Создан",
@@ -361,10 +363,11 @@ export default {
       "requestRefund": "Запросить возврат"
     },
     "result": {
+      "title": "Результат оплаты",
       "success": "Платёж успешно выполнен",
       "subscriptionSuccess": "Подписка успешно оформлена",
       "processing": "Платёж обрабатывается",
-      "processingHint": "Подтверждение платежа всё ещё ожидается. Эта страница обновится автоматически.",
+      "processingHint": "Платёж ещё не подтверждён. Если статус не изменится, проверьте его в разделе «Мои заказы».",
       "failed": "Платёж не выполнен",
       "backToRecharge": "Вернуться к пополнению",
       "viewOrders": "Посмотреть заказы"
@@ -459,9 +462,9 @@ export default {
       "unlimited": "Без ограничений",
       "models": "Модели"
     },
-    "days": "дней",
-    "weeks": "недель",
-    "months": "месяцев",
+    "days": "{count} день | {count} дня | {count} дней",
+    "weeks": "{count} неделя | {count} недели | {count} недель",
+    "months": "{count} месяц | {count} месяца | {count} месяцев",
     "years": "лет",
     "oneMonth": "1 месяц",
     "oneYear": "1 год",
@@ -516,12 +519,17 @@ export default {
       "allowUserRefund": "Разрешить возврат пользователю",
       "alreadyRefunded": "Уже возвращено",
       "deductBalance": "Списать с баланса",
-      "deductBalanceHint": "Вычесть сумму пополнения из баланса пользователя",
+      "deductBalanceHint": "Система спишет с баланса пользователя сумму возврата.",
+      "deductSubscription": "Сократить срок подписки",
+      "deductSubscriptionHint": "Из срока активной подписки вычтут все дни по этому заказу, даже при частичном возврате. Если дней не останется, подписку отзовут.",
+      "noSubscriptionDeduction": "Срок подписки не изменится.",
+      "subscriptionNotFound": "Активная подписка не найдена. При принудительном возврате срок не сократится.",
+      "balanceUnavailable": "Не удалось получить баланс пользователя. При принудительном возврате средства могут не списаться.",
       "userBalance": "Баланс пользователя",
       "orderAmount": "Сумма заказа",
       "insufficientBalance": "На балансе недостаточно средств. При принудительном возврате спишется весь доступный остаток.",
       "noDeduction": "Средства с баланса пользователя не спишутся.",
-      "forceRefund": "Принудительный возврат (игнорировать проверку баланса)",
+      "forceRefund": "Оформить возврат, несмотря на предупреждение",
       "orderCancelled": "Заказ отменён",
       "retry": "Повторить",
       "retrySuccess": "Повторная попытка успешна",

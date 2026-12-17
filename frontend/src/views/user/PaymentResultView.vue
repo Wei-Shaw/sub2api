@@ -59,7 +59,13 @@
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.bonusAmount') }}</span>
               <span class="font-medium text-amber-600 dark:text-amber-400">+{{ formatPaymentAmount(orderBonusAmount(order), 'USD', localeCode) }}</span>
             </div>
-            <div v-if="hasAmountFields(order) && (order.amount !== order.pay_amount || orderBonusAmount(order) > 0)" class="flex justify-between">
+            <!-- A subscription amount may be a converted plan price or a legacy
+                 gateway amount. Without its own currency, do not repeat it as
+                 a localized price. The gateway total and fee remain above. -->
+            <div
+              v-if="hasAmountFields(order) && (localeCode !== 'ru' || order.order_type !== 'subscription') && (order.amount !== order.pay_amount || orderBonusAmount(order) > 0)"
+              class="flex justify-between"
+            >
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</span>
               <span class="font-medium text-gray-900 dark:text-white">{{ order.order_type === 'balance' ? formatPaymentAmount(order.amount, 'USD', localeCode) : formatGatewayAmount(order.amount) }}</span>
             </div>

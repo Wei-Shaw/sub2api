@@ -255,7 +255,7 @@ export default {
       "category": "Подписки"
     },
     "subscriptions_dextend": {
-      "label": "Продлевать срок действия подписок",
+      "label": "Продлевать и сокращать срок действия подписок",
       "category": "Подписки"
     },
     "subscriptions_drevoke": {

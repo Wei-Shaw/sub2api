@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import en from '@/i18n/locales/en'
+import ru from '@/i18n/locales/ru'
 import zh from '@/i18n/locales/zh'
 
 vi.mock('@/stores/auth', () => ({
@@ -32,7 +33,7 @@ describe('/payment/result 浏览器标签标题', () => {
   })
 
   it('各语言都提供与状态文案不同的中性标题', () => {
-    for (const [locale, messages] of Object.entries({ en, zh })) {
+    for (const [locale, messages] of Object.entries({ en, zh, ru })) {
       const title = messages.payment.result.title
       expect(typeof title, `${locale} payment.result.title`).toBe('string')
       expect(title.trim().length, `${locale} payment.result.title`).toBeGreaterThan(0)

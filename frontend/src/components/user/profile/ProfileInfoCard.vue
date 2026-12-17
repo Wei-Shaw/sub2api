@@ -78,7 +78,7 @@
                   {{ t('profile.concurrencyLimit') }}
                 </p>
                 <p class="mt-1 text-lg font-semibold text-gray-900 dark:text-white">
-                  {{ user?.concurrency || 0 }}
+                  {{ formatConcurrencyLimit(user?.concurrency, t) }}
                 </p>
               </div>
               <div
@@ -182,6 +182,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatConcurrencyLimit } from '@/i18n/formatConcurrencyLimit'
 import { formatCurrency, getDisplayLocale } from '@/utils/format'
 import Icon from '@/components/icons/Icon.vue'
 import ProfileAvatarCard from '@/components/user/profile/ProfileAvatarCard.vue'

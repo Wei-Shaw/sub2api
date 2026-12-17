@@ -98,12 +98,13 @@ vi.mock('@/composables/useClipboard', () => ({
   }),
 }))
 
+const inputLocale = vi.hoisted(() => ({ value: 'en' }))
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
     useI18n: () => ({
-      locale: { value: 'en' },
+      locale: inputLocale,
 
       t: (key: string) => messages[key] ?? key,
     }),
@@ -273,6 +274,7 @@ const getButtonByText = (wrapper: VueWrapper, text: string) => {
 
 describe('user KeysView column settings', () => {
   beforeEach(() => {
+    inputLocale.value = 'en'
     localStorage.clear()
 
     listKeys.mockReset()
@@ -431,6 +433,46 @@ describe('user KeysView column settings', () => {
     expect(updateKey).toHaveBeenNthCalledWith(2, key.id, expect.objectContaining({ name: 'Unsaved name', status: formStatus }))
     wrapper.unmount()
   })
+
+  it.each([['7,50', 7.5], ['7.50', 7.5], ['0', 0], ['', 0]] as const)(
+    'submits a Russian quota %s as a number and preserves window values', async (value, expected) => {
+      inputLocale.value = 'ru'
+      const key = { ...createApiKey(), group_id: 1, quota: 10, rate_limit_5h: 5 }
+      listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+      updateKey.mockResolvedValue(key)
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      const input = wrapper.get<HTMLInputElement>('[data-test="quota-input"]')
+      expect(input.attributes('type')).toBe('text')
+      expect(input.attributes('inputmode')).toBe('decimal')
+      await input.setValue(value)
+      expect(input.element.value).toBe(value)
+      await wrapper.get('[data-test="rate_limit_5h-input"]').setValue('0,05')
+      await wrapper.get('[data-test="rate_limit_7d-input"]').setValue('11.75')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(updateKey).toHaveBeenCalledWith(key.id, expect.objectContaining({
+        quota: expected, rate_limit_5h: 0.05, rate_limit_1d: 0, rate_limit_7d: 11.75
+      }))
+      wrapper.unmount()
+    }
+  )
+
+  it.each(['7,5.0', '1e2', '1 000', '-1', '7,501', '7,', ' '])(
+    'does not interpret malformed Russian quota %s as unlimited', async (value) => {
+      inputLocale.value = 'ru'
+      const key = { ...createApiKey(), group_id: 1, quota: 10 }
+      listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      await wrapper.get('[data-test="quota-input"]').setValue(value)
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(updateKey).not.toHaveBeenCalled()
+      expect(showError).toHaveBeenCalledWith('common.invalidDecimalAmount')
+      wrapper.unmount()
+    }
+  )
 
   it('uses the default API key columns with low-frequency columns hidden', async () => {
     const wrapper = await mountView()

@@ -14,7 +14,7 @@
             {{ formatAmount(user?.balance ?? 0) }}
           </p>
           <p class="mt-2 text-sm text-primary-100">
-            {{ t('redeem.concurrency') }}: {{ formatRequests(user?.concurrency ?? 0) }}
+            {{ t('redeem.concurrency') }}: {{ formatConcurrencyLimit(user?.concurrency, t, formatRequests) }}
           </p>
         </div>
       </div>
@@ -99,10 +99,16 @@
                   <p>{{ redeemResult.message }}</p>
                   <div class="mt-3 space-y-1">
                     <p v-if="redeemResult.type === 'balance'" class="font-medium">
-                      {{ t('redeem.added') }}: {{ formatAmount(redeemResult.value) }}
+                      {{ redeemResult.value < 0 ? t('redeem.balanceAdjustmentRedeem') : t('redeem.added') }}:
+                      {{ formatAmount(redeemResult.value) }}
                     </p>
                     <p v-else-if="redeemResult.type === 'concurrency'" class="font-medium">
-                      {{ t('redeem.concurrencyIncreased', { value: formatNumberLocaleString(redeemResult.value) }) }}
+                      <template v-if="redeemResult.value < 0">
+                        {{ t('redeem.concurrencyAdjustmentRedeem') }}: {{ formatNumberLocaleString(redeemResult.value) }}
+                      </template>
+                      <template v-else>
+                        {{ t('redeem.concurrencyIncreased', { value: formatNumberLocaleString(redeemResult.value) }) }}
+                      </template>
                     </p>
                     <p v-else-if="redeemResult.type === 'subscription'" class="font-medium">
                       {{ t('redeem.subscriptionAssigned') }}
@@ -120,7 +126,7 @@
                     <p v-if="redeemResult.new_concurrency !== undefined">
                       {{ t('redeem.newConcurrency') }}:
                       <span class="font-semibold"
-                        >{{ formatRequests(redeemResult.new_concurrency) }}</span
+                        >{{ formatConcurrencyLimit(redeemResult.new_concurrency, t, formatRequests) }}</span
                       >
                     </p>
                   </div>
@@ -368,6 +374,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { extractLocalizedApiErrorMessage } from '@/utils/apiError'
+import { formatConcurrencyLimit } from '@/i18n/formatConcurrencyLimit'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
@@ -422,11 +429,11 @@ const isAdminAdjustment = (type: string) => {
 
 const getHistoryItemTitle = (item: RedeemHistoryItem) => {
   if (item.type === 'balance') {
-    return t('redeem.balanceAddedRedeem')
+    return item.value < 0 ? t('redeem.balanceAdjustmentRedeem') : t('redeem.balanceAddedRedeem')
   } else if (item.type === 'admin_balance') {
     return item.value >= 0 ? t('redeem.balanceAddedAdmin') : t('redeem.balanceDeductedAdmin')
   } else if (item.type === 'concurrency') {
-    return t('redeem.concurrencyAddedRedeem')
+    return item.value < 0 ? t('redeem.concurrencyAdjustmentRedeem') : t('redeem.concurrencyAddedRedeem')
   } else if (item.type === 'admin_concurrency') {
     return item.value >= 0 ? t('redeem.concurrencyAddedAdmin') : t('redeem.concurrencyReducedAdmin')
   } else if (item.type === 'subscription') {

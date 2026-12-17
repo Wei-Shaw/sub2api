@@ -7,9 +7,9 @@
     <div
       v-for="row in configured"
       :key="row.platform"
-      class="flex items-center gap-2 whitespace-nowrap"
+      class="flex min-w-0 flex-col items-start gap-x-2 gap-y-0.5 [overflow-wrap:anywhere] md:flex-row md:items-center md:whitespace-nowrap"
     >
-      <span class="w-20 shrink-0 font-mono text-gray-700 dark:text-gray-300">{{ row.platform }}</span>
+      <span class="max-w-full shrink-0 font-mono md:w-20 text-gray-700 dark:text-gray-300">{{ row.platform }}</span>
       <span class="text-gray-500 dark:text-gray-400">
         {{ t('admin.users.platformQuota.windowDaily') }}
         <span class="text-gray-900 dark:text-white">{{ fmtUsd(row.daily_usage_usd) }}/{{ fmtLimit(row.daily_limit_usd) }}</span>
@@ -29,6 +29,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatPlatformQuota } from '@/utils/format'
 import type { PlatformQuotaItem } from '@/api/admin/users'
 import { listPlatformIds } from '@/constants/platformCatalog'
 
@@ -55,10 +56,10 @@ const configured = computed(() => {
     .sort((a, b) => platformRank(a.platform) - platformRank(b.platform))
 })
 
-// 去尾零、最多 2 位小数：100→"100"，90.5→"90.5"，0.42→"0.42"
+// Strip trailing zeros; keep sub-cent usage visible in Russian.
 function fmtUsd(n: number): string {
   if (n == null || Number.isNaN(n)) return '0'
-  return String(Math.round(n * 100) / 100)
+  return formatPlatformQuota(n, true)
 }
 function fmtLimit(n: number | null): string {
   return n == null ? '—' : fmtUsd(n)

@@ -34,7 +34,7 @@
           <p class="text-sm font-medium text-amber-600 dark:text-amber-400">+{{ formatPaymentAmount((order.bonus_amount ?? 0), 'USD', locale) }}</p>
         </div>
         <div v-if="order.amount !== order.pay_amount || (order.bonus_amount ?? 0) > 0">
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</p>
+          <p class="text-xs text-gray-500 dark:text-gray-400">{{ order.order_type === 'subscription' ? t('payment.orders.subscriptionPrice') : t('payment.orders.creditedAmount') }}</p>
           <p class="text-sm font-medium text-gray-900 dark:text-white">{{ formatPaymentAmount(order.amount, 'USD', locale) }}</p>
         </div>
         <div>

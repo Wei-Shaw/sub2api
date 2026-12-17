@@ -13,13 +13,14 @@ const { listCleanupTasks, createCleanupTask, showError } = vi.hoisted(() => ({
 vi.mock('@/api/admin', () => ({ adminAPI: { groups: { list: async () => ({ items: [] }) } } }))
 vi.mock('@/api/admin/usage', () => ({ adminUsageAPI: { listCleanupTasks, createCleanupTask } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess: vi.fn() }) }))
+vi.mock('@/i18n', () => ({ getLocale: () => 'ru' }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
 beforeEach(() => { vi.clearAllMocks(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
 afterEach(() => { vi.restoreAllMocks() })
 const page = (number: number) => ({ items: [{ id: number, status: 'succeeded', deleted_rows: number, filters: {} }], total: 15, page: number, page_size: 5 })
-async function openDialog(filters: AdminUsageQueryParams = {}) {
-  listCleanupTasks.mockResolvedValue(page(1))
+async function openDialog(filters: AdminUsageQueryParams = {}, firstPage: object = page(1)) {
+  listCleanupTasks.mockResolvedValue(firstPage)
   const wrapper = mount(UsageCleanupDialog, {
     props: { show: false, filters, startDate: '2026-09-01', endDate: '2026-09-02' },
     global: {
@@ -82,7 +83,7 @@ describe('cleanup filters', () => {
 
 describe('cleanup task pagination', () => {
   it('groups deleted rows and keeps the original value of an invalid timestamp', async () => {
-    const wrapper = await openDialog({ ...page(1), items: [{ ...page(1).items[0], deleted_rows: 1500, created_at: 'invalid-date' }] })
+    const wrapper = await openDialog({}, { ...page(1), items: [{ ...page(1).items[0], deleted_rows: 1500, created_at: 'invalid-date' }] })
     expect(wrapper.text()).toContain('1 500')
     expect(wrapper.text()).toContain('invalid-date')
   })

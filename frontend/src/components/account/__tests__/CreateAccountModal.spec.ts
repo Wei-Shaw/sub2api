@@ -225,6 +225,38 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each([['1,25', 1.25], ['0.001', 0.001], ['0', 0]] as const)('submits a numeric decimal billing rate for %s', async (raw, expected) => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('local')
+    await wrapper.get('form input[type="password"]').setValue('synthetic-key')
+    const rate = wrapper.findAll('input').find((el) =>
+      el.element.previousElementSibling?.textContent?.trim() === 'admin.accounts.billingRateMultiplier')!
+    await rate.setValue(raw)
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].rate_multiplier).toBe(expected)
+    wrapper.unmount()
+  })
+
+  it('rejects invalid decimal billing rates before submitting', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('local')
+    await wrapper.get('form input[type="password"]').setValue('synthetic-key')
+    const rate = wrapper.findAll('input').find((el) =>
+      el.element.previousElementSibling?.textContent?.trim() === 'admin.accounts.billingRateMultiplier')!
+    for (const raw of ['', '1,2.5', '1.2345', '1e2', '-1', '1,']) {
+      await rate.setValue(raw)
+      await wrapper.get('#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(createAccountMock).not.toHaveBeenCalled()
+    }
+    wrapper.unmount()
+  })
+
   it('fills the name and notes from the unsaved API key and its adaptive Chat URL', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'Kimi')

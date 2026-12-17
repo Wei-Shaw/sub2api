@@ -34,8 +34,8 @@
             <span v-if="row.original_price" class="ml-1 text-xs text-gray-400 line-through">{{ formatPaymentAmount(row.original_price, row.currency || 'USD', locale) }}</span>
           </div>
         </template>
-        <template #cell-validity_days="{ value, row }">
-          <span class="text-sm">{{ value }} {{ t('payment.admin.' + (row.validity_unit || 'days')) }}</span>
+        <template #cell-validity_days="{ row }">
+          <span class="text-sm">{{ planValiditySuffix(row, t, false) }}</span>
         </template>
         <template #cell-for_sale="{ value, row }">
           <button
@@ -92,6 +92,7 @@ import Icon from '@/components/icons/Icon.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import PlanEditDialog from './PlanEditDialog.vue'
 import { formatPaymentAmount } from '@/components/payment/currency'
+import { planValiditySuffix } from '@/components/payment/validity'
 import { platformTextClass } from '@/utils/platformColors'
 
 const { t, locale } = useI18n()

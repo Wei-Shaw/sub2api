@@ -825,6 +825,7 @@ export default {
           usage: '当前用量',
         },
         placeholder: '不限制',
+        limitLabel: '{platform} 平台{window}限额（美元）',
         save: '保存',
         saving: '保存中...',
         cancel: '取消',
@@ -832,6 +833,7 @@ export default {
         clearAllConfirm: '确认清空全部平台的日 / 周 / 月限额？所有平台将变为"无限额"，本地无法撤销，需要在保存前手动重填。',
         reset: {
           button: '重置该窗口',
+          label: '重置 {platform} 平台的{window}用量',
           unavailable: '该平台未配置限额，没有可重置的用量窗口',
           confirm: '确认重置该用户 {platform} 平台的 {window} 用量？此操作立即生效。',
           success: '已重置 {platform} {window} 用量',
@@ -1181,6 +1183,7 @@ export default {
         enabledHint: '账号来源限定为当前分组内的 OpenAI 账号，最多选择 10 个。',
         disabledHint: '未启用：普通列表使用本地映射或默认模型；Codex 优先使用本地目录，无本地目录时由调度器选账。',
         accounts: '选定账号',
+        unpinAccount: '取消固定账号 {id}',
         searchPlaceholder: '搜索账号（当前分组内 OpenAI 账号）',
         searchEmpty: '未找到匹配账号',
         fallback: '选定账号全部不可用时回退调度器',

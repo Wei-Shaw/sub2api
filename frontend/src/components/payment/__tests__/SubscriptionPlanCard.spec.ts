@@ -13,9 +13,9 @@ const i18n = createI18n({
   messages: {
     en: {
       payment: {
-        days: "days",
-        weeks: "weeks",
-        months: "months",
+        days: "{count} day | {count} days",
+        weeks: "{count} week | {count} weeks",
+        months: "{count} month | {count} months",
         perMonth: "month",
         models: "Models",
         planCard: {
@@ -73,9 +73,9 @@ describe("SubscriptionPlanCard", () => {
   // 单位文案断言各分支。
   it("renders plural admin-form validity units instead of mislabeled days (#4607)", () => {
     expect(mountPlanCard("openai", { validity_days: 1, validity_unit: "months" }).text()).toContain("/ month");
-    expect(mountPlanCard("openai", { validity_days: 3, validity_unit: "months" }).text()).toContain("/ 3months");
-    expect(mountPlanCard("openai", { validity_days: 2, validity_unit: "weeks" }).text()).toContain("/ 2weeks");
-    expect(mountPlanCard("openai", { validity_days: 30, validity_unit: "day" }).text()).toContain("/ 30days");
+    expect(mountPlanCard("openai", { validity_days: 3, validity_unit: "months" }).text()).toContain("/ 3 months");
+    expect(mountPlanCard("openai", { validity_days: 2, validity_unit: "weeks" }).text()).toContain("/ 2 weeks");
+    expect(mountPlanCard("openai", { validity_days: 30, validity_unit: "day" }).text()).toContain("/ 30 days");
   });
 
   it("uses the configured currency symbol while preserving USD for legacy plans", () => {
@@ -126,7 +126,7 @@ describe("SubscriptionPlanCard", () => {
       "items-center",
       "justify-end",
     ]));
-    expect(badge?.element.parentElement?.textContent).toContain("/ 30days");
+    expect(badge?.element.parentElement?.textContent).toContain("/ 30 days");
     expect(badge?.element.parentElement?.parentElement?.classList).toContain("shrink-0");
     expect(price?.element.parentElement?.parentElement?.classList).toContain("shrink-0");
     expect(wrapper.get("p").text()).toBe("Includes advanced models and priority support.");
@@ -146,6 +146,6 @@ describe("SubscriptionPlanCard", () => {
       "items-center",
       "justify-end",
     ]));
-    expect(badge?.element.parentElement?.textContent).toContain("/ 30days");
+    expect(badge?.element.parentElement?.textContent).toContain("/ 30 days");
   });
 });

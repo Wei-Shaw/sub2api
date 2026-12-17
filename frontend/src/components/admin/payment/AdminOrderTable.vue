@@ -58,7 +58,7 @@
             ({{ formatFeeRate(row.fee_rate, locale) }})
           </span>
           <div v-if="row.amount !== row.pay_amount || (row.bonus_amount ?? 0) > 0" class="text-xs text-gray-500">
-            {{ t('payment.orders.creditedAmount') }}: {{ formatPaymentAmount(row.amount, 'USD', locale) }}
+            {{ row.order_type === 'subscription' ? t('payment.orders.subscriptionPrice') : t('payment.orders.creditedAmount') }}: {{ formatPaymentAmount(row.amount, 'USD', locale) }}
             <span v-if="(row.bonus_amount ?? 0) > 0" class="ml-1 text-amber-600 dark:text-amber-400">
               ({{ t('payment.orders.bonusIncluded', { amount: formatPaymentAmount(row.bonus_amount ?? 0, 'USD', locale) }) }})
             </span>

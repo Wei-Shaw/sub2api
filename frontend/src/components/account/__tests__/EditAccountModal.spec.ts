@@ -338,6 +338,34 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each([['1,25', 1.25], ['0.001', 0.001], ['0', 0]] as const)('submits a numeric decimal billing rate for %s', async (raw, expected) => {
+    const account = buildAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const rate = wrapper.get('[data-testid="account-rate-multiplier"]')
+    await rate.setValue(raw)
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].rate_multiplier).toBe(expected)
+    wrapper.unmount()
+  })
+
+  it('rejects invalid decimal billing rates before submitting', async () => {
+    const account = buildAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const rate = wrapper.get('[data-testid="account-rate-multiplier"]')
+    for (const raw of ['', '1,2.5', '1.2345', '1e2', '-1', '1,']) {
+      await rate.setValue(raw)
+      await wrapper.get('#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateAccountMock).not.toHaveBeenCalled()
+    }
+    wrapper.unmount()
+  })
+
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
     account.notes = 'local notes'

@@ -30,6 +30,7 @@ vi.mock('vue-i18n', async () => {
         if (key === 'admin.accounts.usageWindow.windowDays') {
           return windows.windowDays.replace('{count}', String(params?.count))
         }
+        if (key === 'admin.accounts.usageWindow.windowTotal') return windows.windowTotal
         const prefix = 'usage.metricBadge.'
         if (!key.startsWith(prefix)) return key
         const metric = key.slice(prefix.length) as keyof typeof en.usage.metricBadge

@@ -2,21 +2,69 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import AmountInput from '../AmountInput.vue'
 
+const inputLocale = vi.hoisted(() => ({ value: 'en' }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal()),
   useI18n: () => ({
-    locale: { value: 'en' },
+    locale: inputLocale,
     t: (key: string, params?: Record<string, unknown>) =>
       params && 'amount' in params ? `${key} ${String(params.amount)}` : key,
   }),
 }))
 enableAutoUnmount(afterEach)
+afterEach(() => { inputLocale.value = 'en' })
 
 function mountInput(value: number | null = null) {
   return mount(AmountInput, { props: { modelValue: value } })
 }
 
 describe('recharge amount input', () => {
+  it.each(['7,50', '7.50', ',50', '.50'])('keeps localized editing and a numeric quote for %s', async (value) => {
+    inputLocale.value = 'ru'
+    const wrapper = mount(AmountInput, { props: { modelValue: null, currency: 'CNY' } })
+    const input = wrapper.get('input')
+    expect(wrapper.text()).toContain('CNY')
+    for (let i = 1; i <= value.length; i++) {
+      const current = value.slice(0, i)
+      await input.setValue(current)
+      const modelValue = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as number | null
+      await wrapper.setProps({ modelValue })
+      expect(input.element.value).toBe(current)
+      if (/[.,]$/.test(current)) expect(modelValue).toBeNull()
+    }
+    expect(wrapper.props('modelValue')).toBe(value.startsWith('7') ? 7.5 : 0.5)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    await wrapper.setProps({ currency: 'USD' })
+    expect(wrapper.text()).toContain('USD')
+    expect(wrapper.text()).not.toContain('CNY')
+    await input.setValue('')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([null])
+  })
+
+  it.each(['7,50.0', '7,5,0', '1 234,56', '-7,50', '1e3', '7,501', ',', '7,'])('blocks a stale Russian quote for %s', async (value) => {
+    inputLocale.value = 'ru'
+    const wrapper = mountInput(100)
+    const input = wrapper.get('input')
+    await input.setValue(value)
+    expect(input.element.value).toBe(value)
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([null])
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.invalidDecimalAmount')
+    await wrapper.get('[data-testid="quick-amount-20"]').trigger('click')
+    expect(input.element.value).toBe('20')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([20])
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it.each(['ru', 'en', 'zh'])('retains the zero, dot amount and preset contract in %s', async (language) => {
+    inputLocale.value = language
+    const wrapper = mountInput()
+    const input = wrapper.get('input')
+    await input.setValue('0')
+    await input.setValue('7.50')
+    await wrapper.get('[data-testid="quick-amount-50"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[null], [7.5], [50]])
+  })
+
   it.each(['10abc', '10.555', '-10', '1e2'])('restores the accepted amount after rejecting %s', async (value) => {
     const wrapper = mountInput(10)
     const input = wrapper.get('input')

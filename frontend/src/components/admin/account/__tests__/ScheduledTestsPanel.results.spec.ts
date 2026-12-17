@@ -62,6 +62,18 @@ describe('scheduled test result selection', () => {
     await openPanel()
     expect(showError).toHaveBeenCalledWith(expected)
   })
+  it.each([
+    [{ status: 400, message: 'Request failed with status code 400' }, 'admin.scheduledTests.loadPlansFailed (HTTP 400)'],
+    [{ status: 503, reason: 'PLAN_BACKEND_BUSY', message: 'Request failed with status code 503' }, 'admin.scheduledTests.loadPlansFailed (HTTP 503): PLAN_BACKEND_BUSY'],
+    [{ status: 422, code: 'BAD_PLAN', message: 'Request failed with status code 422' }, 'admin.scheduledTests.loadPlansFailed (HTTP 422): BAD_PLAN'],
+    [{ status: 400, message: 'Request failed with status code 400 (provider details)' }, 'Request failed with status code 400 (provider details)'],
+    [{ message: 'Request failed with status code 400', response: { status: 400, data: { detail: 'Model is unavailable' } } }, 'Model is unavailable'],
+  ])('keeps the HTTP status and preserves specific diagnostics (%j)', async (error, expected) => {
+    listByAccount.mockRejectedValueOnce(error)
+    await openPanel()
+    expect(showError).toHaveBeenCalledWith(expected)
+  })
+
   it('keeps loading the current plan when the previous request completes', async () => {
     const old = deferred<ReturnType<typeof result>[]>()
     const current = deferred<ReturnType<typeof result>[]>()

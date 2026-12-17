@@ -11,6 +11,7 @@ export default {
     justNow: 'just now',
     peakRateTooltip: 'Peak rate: {window}',
     peakRateImageNote: '; image tokens billed as tokens are also affected, per-image billing is unaffected',
+    invalidDecimalAmount: 'Enter a non-negative amount without spaces, with up to two digits after the decimal separator.',
     save: 'Save',
     saved: 'Saved successfully',
     deleted: 'Deleted successfully',

@@ -24,6 +24,17 @@ const PAYMENT_CURRENCY_SYMBOLS: Record<string, string> = {
   INR: '₹',
 }
 
+/** Plan limits are in USD even when the payment itself uses another currency. */
+export function formatPlanLimit(value: number, locale: string = getLocale()): string {
+  if (locale !== 'ru') return '$' + value
+  return value.toLocaleString('ru-RU', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 10,
+  })
+}
+
 export function normalizePaymentCurrency(currency?: string | null): string {
   const normalized = String(currency || '').trim().toUpperCase()
   return /^[A-Z]{3}$/.test(normalized) ? normalized : DEFAULT_PAYMENT_CURRENCY

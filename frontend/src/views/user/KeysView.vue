@@ -708,14 +708,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.quota"
-                  type="number"
+                  v-model="formData.quota"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.quota) === null"
+                  :aria-label="t('keys.quotaAmount')"
+                  data-test="quota-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="t('keys.quotaAmountPlaceholder')"
                 />
               </div>
+              <p v-if="limitAmount(formData.quota) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <p class="input-hint">{{ t('keys.quotaAmountHint') }}</p>
             </div>
 
@@ -774,14 +781,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.rate_limit_5h"
-                  type="number"
+                  v-model="formData.rate_limit_5h"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.rate_limit_5h) === null"
+                  :aria-label="t('keys.rateLimit5h')"
+                  data-test="rate_limit_5h-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="'0'"
                 />
               </div>
+              <p v-if="limitAmount(formData.rate_limit_5h) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <!-- Usage info (edit mode only) -->
               <div v-if="showEditModal && selectedKey && selectedKey.rate_limit_5h > 0" class="mt-2">
                 <div class="flex items-center gap-2">
@@ -820,14 +834,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.rate_limit_1d"
-                  type="number"
+                  v-model="formData.rate_limit_1d"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.rate_limit_1d) === null"
+                  :aria-label="t('keys.rateLimit1d')"
+                  data-test="rate_limit_1d-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="'0'"
                 />
               </div>
+              <p v-if="limitAmount(formData.rate_limit_1d) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <!-- Usage info (edit mode only) -->
               <div v-if="showEditModal && selectedKey && selectedKey.rate_limit_1d > 0" class="mt-2">
                 <div class="flex items-center gap-2">
@@ -866,14 +887,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.rate_limit_7d"
-                  type="number"
+                  v-model="formData.rate_limit_7d"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.rate_limit_7d) === null"
+                  :aria-label="t('keys.rateLimit7d')"
+                  data-test="rate_limit_7d-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="'0'"
                 />
               </div>
+              <p v-if="limitAmount(formData.rate_limit_7d) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <!-- Usage info (edit mode only) -->
               <div v-if="showEditModal && selectedKey && selectedKey.rate_limit_7d > 0" class="mt-2">
                 <div class="flex items-center gap-2">
@@ -1202,6 +1230,7 @@
 
 <script setup lang="ts">
 import { extractLocalizedApiErrorMessage } from '@/utils/apiError'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
@@ -1473,12 +1502,12 @@ const formData = ref({
   ip_blacklist: '',
   // Quota settings (empty = unlimited)
   enable_quota: false,
-  quota: null as number | null,
+  quota: null as string | number | null,
   // Rate limit settings
   enable_rate_limit: false,
-  rate_limit_5h: null as number | null,
-  rate_limit_1d: null as number | null,
-  rate_limit_7d: null as number | null,
+  rate_limit_5h: null as string | number | null,
+  rate_limit_1d: null as string | number | null,
+  rate_limit_7d: null as string | number | null,
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
   expiration_date: ''
@@ -1840,6 +1869,14 @@ const confirmDelete = (key: ApiKey) => {
   showDeleteDialog.value = true
 }
 
+const localizedAmountInput = computed(() => locale.value === 'ru')
+
+// Only an actually empty field means unlimited. Reject malformed text before
+// creating or updating a key; never convert it into an unlimited quota.
+function limitAmount(value: string | number | null): number | null {
+  return value == null || value === '' ? 0 : parseDecimalAmount(value)
+}
+
 const handleSubmit = async () => {
   // Validate group_id is required
   if (formData.value.group_id === null) {
@@ -1866,7 +1903,14 @@ const handleSubmit = async () => {
   const ipBlacklist = formData.value.enable_ip_restriction ? parseIPList(formData.value.ip_blacklist) : []
 
   // Calculate quota value (null/empty/0 = unlimited, stored as 0)
-  const quota = formData.value.quota && formData.value.quota > 0 ? formData.value.quota : 0
+  const quota = limitAmount(formData.value.quota)
+  const limit5h = formData.value.enable_rate_limit ? limitAmount(formData.value.rate_limit_5h) : 0
+  const limit1d = formData.value.enable_rate_limit ? limitAmount(formData.value.rate_limit_1d) : 0
+  const limit7d = formData.value.enable_rate_limit ? limitAmount(formData.value.rate_limit_7d) : 0
+  if (quota === null || limit5h === null || limit1d === null || limit7d === null) {
+    appStore.showError(t('common.invalidDecimalAmount'))
+    return
+  }
 
   // Calculate expiration
   let expiresInDays: number | undefined
@@ -1887,12 +1931,7 @@ const handleSubmit = async () => {
     expiresAt = ''
   }
 
-  // Calculate rate limit values (send 0 when toggle is off)
-  const rateLimitData = formData.value.enable_rate_limit ? {
-    rate_limit_5h: formData.value.rate_limit_5h && formData.value.rate_limit_5h > 0 ? formData.value.rate_limit_5h : 0,
-    rate_limit_1d: formData.value.rate_limit_1d && formData.value.rate_limit_1d > 0 ? formData.value.rate_limit_1d : 0,
-    rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
-  } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
+  const rateLimitData = { rate_limit_5h: limit5h, rate_limit_1d: limit1d, rate_limit_7d: limit7d }
 
   submitting.value = true
   try {

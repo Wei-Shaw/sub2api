@@ -9,6 +9,15 @@ export function getDisplayLocale(locale: string = getLocale()): string {
   return locale === 'ru' ? 'ru-RU' : locale
 }
 
+/** Preserve fractional USD quotas (up to 10 decimal places) in Russian displays. */
+export function formatPlatformQuota(value: number, compact = false): string {
+  if (getLocale() !== 'ru') return compact ? String(Math.round(value * 100) / 100) : value.toFixed(2)
+  return value.toLocaleString('ru-RU', {
+    minimumFractionDigits: compact ? 0 : 2,
+    maximumFractionDigits: 10
+  })
+}
+
 /** Format a ratio, e.g. 0.42 as 42%. */
 export function formatPercent(ratio: number, fractionDigits: number, locale: string = getLocale()): string {
   return ratio.toLocaleString(getDisplayLocale(locale), {

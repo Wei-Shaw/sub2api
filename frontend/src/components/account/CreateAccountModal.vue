@@ -3413,8 +3413,14 @@
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
         <div>
-          <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
-          <input v-model.number="form.rate_multiplier" type="number" min="0" step="0.001" class="input" />
+          <label for="create-account-rate-multiplier" class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
+          <input
+            id="create-account-rate-multiplier"
+            v-model="rateMultiplierInput"
+            type="text"
+            inputmode="decimal"
+            class="input"
+          />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
         </div>
       </div>
@@ -3777,14 +3783,14 @@
         v-if="form.platform === 'openai' && form.type === 'oauth'"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between gap-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <div class="min-w-0">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.codexVideoReadBridge') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.codexVideoReadBridgeDesc') }}
             </p>
           </div>
-          <div class="w-52 flex-shrink-0">
+          <div class="w-full sm:w-64 sm:shrink-0">
             <Select
               v-model="codexVideoReadBridgeMode"
               data-testid="create-codex-video-read-bridge-select"
@@ -4380,6 +4386,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 
 import {
   claudeModels,
@@ -5386,6 +5393,7 @@ const tempUnschedPresets = computed(() => [
   }
 ])
 
+const rateMultiplierInput = ref<number | string>(1)
 const form = reactive({
   name: '',
   notes: '',
@@ -6002,6 +6010,7 @@ const resetForm = () => {
   form.load_factor = null
   form.priority = 1
   form.rate_multiplier = 1
+  rateMultiplierInput.value = 1
   form.group_ids = []
   form.expires_at = null
   accountCategory.value = 'oauth-based'
@@ -6355,6 +6364,15 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  // All creation paths (including the next OAuth step) consume the numeric form value.
+  const raw = rateMultiplierInput.value
+  const rate = parseDecimalAmount(raw, 'any')
+  if (rate === null || (String(raw).split(/[.,]/)[1]?.length ?? 0) > 3) {
+    appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+    return
+  }
+  form.rate_multiplier = rate
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {

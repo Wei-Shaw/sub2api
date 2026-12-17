@@ -1988,12 +1988,12 @@
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
         <div>
-          <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
+          <label for="edit-account-rate-multiplier" class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
           <input
-            v-model.number="form.rate_multiplier"
-            type="number"
-            min="0"
-            step="0.001"
+            id="edit-account-rate-multiplier"
+            v-model="form.rate_multiplier"
+            type="text"
+            inputmode="decimal"
             class="input disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="account-rate-multiplier"
             :disabled="upstreamBillingRateSyncEnabled"
@@ -3586,6 +3586,7 @@
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 
 import { adminAPI } from '@/api/admin'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
@@ -4795,7 +4796,7 @@ const form = reactive({
   concurrency: 1,
   load_factor: null as number | null,
   priority: 1,
-  rate_multiplier: 1,
+  rate_multiplier: 1 as number | string,
   status: 'active' as 'active' | 'inactive' | 'error',
   group_ids: [] as number[],
   expires_at: null as number | null
@@ -6046,6 +6047,17 @@ const handleSubmit = async () => {
   }
 
   const updatePayload: Record<string, unknown> = { ...form }
+  if (props.account.type === 'apikey' && upstreamBillingRateSyncEnabled.value) {
+    delete updatePayload.rate_multiplier
+  } else {
+    const raw = form.rate_multiplier
+    const rate = parseDecimalAmount(raw, 'any')
+    if (rate === null || (typeof raw === 'string' && (raw.split(/[.,]/)[1]?.length ?? 0) > 3)) {
+      appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+      return
+    }
+    updatePayload.rate_multiplier = rate
+  }
   try {
     // 后端期望 proxy_id: 0 表示清除代理，而不是 null
     if (updatePayload.proxy_id === null) {
@@ -6066,9 +6078,6 @@ const handleSubmit = async () => {
       updatePayload.upstream_billing_group_sync_enabled = upstreamGroupSyncEnabled.value
       updatePayload.upstream_billing_probe_enabled = upstreamBillingAutoProbeEnabled.value
       updatePayload.upstream_billing_rate_sync_enabled = upstreamBillingRateSyncEnabled.value
-      if (upstreamBillingRateSyncEnabled.value) {
-        delete updatePayload.rate_multiplier
-      }
     }
 
     // For apikey type, handle credentials update

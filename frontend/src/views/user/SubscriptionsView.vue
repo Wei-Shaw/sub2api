@@ -50,7 +50,7 @@
                   {{ subscription.group.description }}
                 </p>
                 <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-gray-400 dark:text-gray-500">
-                  <span>{{ t('payment.planCard.rate') }}: ×{{ subscription.group?.rate_multiplier ?? 1 }}</span>
+                  <span>{{ t('payment.planCard.rate') }}: ×{{ formatRateValue(subscription.group?.rate_multiplier ?? 1) }}</span>
                   <span v-if="subscriptionHasPeakRate(subscription)" class="text-amber-700 dark:text-amber-300">
                     {{ t('payment.planCard.peakRate') }}: {{ subscriptionPeakRateLabel(subscription) }}
                   </span>
@@ -68,7 +68,7 @@
                       : 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
                 ]"
               >
-                {{ t(`userSubscriptions.status.${subscription.status}`) }}
+                {{ subscriptionStatusLabel(subscription.status) }}
               </span>
               <button
                 v-if="subscription.status === 'active'"
@@ -246,7 +246,9 @@ import subscriptionsAPI from '@/api/subscriptions'
 import type { UserSubscription } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { formatCurrency, formatDateTimeToMinute } from '@/utils/format'
+import { formatRateValue } from '@/utils/formatters'
+import { formatDateTimeToMinute } from '@/utils/format'
+import { formatQuotaAmount } from '@/utils/quotaAmount'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { platformBorderClass, platformBadgeClass, platformButtonClass, platformLabel } from '@/utils/platformColors'
 import {
@@ -266,12 +268,17 @@ function platformAccentDotClass(p: string): string {
   }
 }
 
-const { t, locale } = useI18n()
+const { t, te } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 
 const subscriptions = ref<UserSubscription[]>([])
 const loading = ref(true)
+
+function subscriptionStatusLabel(status: UserSubscription['status']): string {
+  const key = `userSubscriptions.status.${status}`
+  return te(key) ? t(key) : status
+}
 
 function subscriptionHasPeakRate(subscription: UserSubscription): boolean {
   return hasPeakRate(subscription.group)
@@ -291,16 +298,6 @@ async function loadSubscriptions() {
   } finally {
     loading.value = false
   }
-}
-
-function formatQuotaAmount(value: number): string {
-  if (locale.value !== 'ru') return '$' + value.toFixed(2)
-  const abs = Math.abs(value)
-  return formatCurrency(value, 'USD', {
-    fractionDigits: abs > 0 && abs < 0.01 ? 10 : 2,
-    minimumFractionDigits: 2,
-    locale: locale.value
-  })
 }
 
 function getProgressWidth(used: number | undefined, limit: number | null | undefined): string {

@@ -718,6 +718,8 @@ export default {
         selected: '已添加 {count} 位用户',
         removeUser: '移除 {email}',
         result: '分配完成：成功 {success} 人，失败 {failed} 人',
+        serverDetails: '服务器返回的详细信息',
+        existingHint: '如果用户已订阅该分组，请检查订阅期限是否一致，以及订阅是否有备注。',
         retryHint: '已移除成功项，可检查失败原因后重新提交剩余用户。'
       },
       bulk: {

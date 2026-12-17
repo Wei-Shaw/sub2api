@@ -215,6 +215,15 @@ export default {
         refreshSuccess: 'OpenCode Go usage refreshed',
         refreshFailed: 'Failed to refresh OpenCode Go usage',
         errors: {
+          request_failed: 'Could not retrieve OpenCode Go usage.',
+          empty_response: 'OpenCode Go returned an empty response.',
+          response_host_mismatch: 'The response did not come from the expected OpenCode Go address.',
+          redirect_blocked: 'OpenCode Go redirected the request. The redirect was blocked.',
+          unauthorized: 'OpenCode Go rejected the credentials (HTTP 401).',
+          http_error: 'OpenCode Go returned an HTTP error.',
+          response_read_failed: 'Could not read the OpenCode Go response.',
+          response_too_large: 'The OpenCode Go response exceeds the size limit.',
+          invalid_json: 'Could not parse the usage data in the OpenCode Go response.',
           OPENCODE_GO_USAGE_REFRESH_RATE_LIMITED: 'Refresh is limited. Try again in {retry_after_seconds} seconds.',
           forbidden: 'Upstream returned 403: could be a missing/expired OpenCode Go subscription or a WAF/access-policy block; check the network path and HTTP status.'
         }
@@ -439,6 +448,8 @@ export default {
           stickyExemptOver: 'RPM limit (Sticky Exempt) - Over limit, sticky only'
         },
         quota: {
+          day: 'D',
+          week: 'W',
           exceeded: 'Quota exceeded, account paused',
           normal: 'Quota normal'
         },
@@ -973,7 +984,7 @@ export default {
         bulkDisableHint: 'Saving will disable header override and clear existing configuration on the selected accounts.',
         bulkReplaceHint: 'Saving will replace the existing header override configuration on all selected accounts with the rows below.',
         bulkEmptyRows: 'Add at least one header row before saving, or turn the toggle off to clear existing configuration.',
-        invalidName: 'Invalid header name (only letters, digits and {symbols} are allowed)',
+        invalidName: "Use a header name of up to 200 characters. Only ASCII letters, digits and !#$%&'*+-.^_`{'|'}~ are allowed.",
         blockedName: 'This header cannot be overridden (auth and connection-control headers are managed by the system)',
         duplicateName: 'Duplicate header name (matching is case-insensitive)',
         invalidValue: 'Invalid header value (control characters are not allowed; max length 8192)',
@@ -1247,6 +1258,7 @@ export default {
       priority: 'Priority',
       priorityHint: 'Lower value accounts are used first',
       billingRateMultiplier: 'Billing Rate Multiplier',
+      billingRateMultiplierInvalid: 'Enter a nonnegative billing rate multiplier with up to 3 decimal places.',
       billingRateMultiplierHint: '0 = free, affects account billing only',
       expiresAt: 'Expires At',
       expiresAtHint: 'Leave empty for no expiration',
@@ -1720,6 +1732,7 @@ export default {
       reAuthorizedSuccess: 'Account re-authorized successfully',
       // Test Modal
       testAccountConnection: 'Test Account Connection',
+      testHttpStatus: 'The server returned HTTP {status}.',
       errorPrefix: 'Error: {message}',
       imagePreviewAlt: 'Test image {index}',
       imageLightboxAlt: 'Image preview',
@@ -1801,6 +1814,7 @@ export default {
       usageWindow: {
         windowHours: '{count}h',
         windowDays: '{count}d',
+        windowTotal: 'total',
         statsTitle: '5-Hour Window Usage Statistics',
         statsTitleDaily: 'Daily Usage Statistics',
         geminiProDaily: 'Pro',
@@ -1841,7 +1855,7 @@ export default {
         quotaRefreshFailedUnknown: 'Refresh failed. Current quota is unknown.',
         quotaObservedAt: 'Quota observed: ',
         quotaObservationUnknown: 'Unknown (cached)',
-        estimatedTotalCost: 'Est. total ${cost}',
+        estimatedTotalCost: 'Est. total {cost}',
         estimatedTotalCostTooltip: 'Estimated total cost at 100% utilization, based on current window cost and utilization'
       },
       openaiReferral: {

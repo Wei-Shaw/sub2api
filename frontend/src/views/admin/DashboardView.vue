@@ -225,13 +225,13 @@
             <button
               v-if="canUseBatchImage"
               type="button"
-              class="group flex items-center gap-3 rounded-lg bg-gray-50 p-3 text-left transition-colors hover:bg-sky-50 dark:bg-dark-800/50 dark:hover:bg-sky-900/20"
+              class="group flex flex-wrap items-center gap-3 rounded-lg bg-gray-50 p-3 [overflow-wrap:anywhere] text-left transition-colors hover:bg-sky-50 dark:bg-dark-800/50 dark:hover:bg-sky-900/20"
               @click="router.push('/batch-image')"
             >
               <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-sky-100 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400">
                 <Icon name="sparkles" size="md" :stroke-width="2" />
               </span>
-              <span class="min-w-0 flex-1">
+              <span class="min-w-0 flex-[1_1_8rem]">
                 <span class="block text-sm font-medium text-gray-900 dark:text-white">
                   {{ t('admin.dashboard.batchImage') }}
                 </span>
@@ -243,13 +243,13 @@
             </button>
             <button
               type="button"
-              class="group flex items-center gap-3 rounded-lg bg-gray-50 p-3 text-left transition-colors hover:bg-emerald-50 dark:bg-dark-800/50 dark:hover:bg-emerald-900/20"
+              class="group flex flex-wrap items-center gap-3 rounded-lg bg-gray-50 p-3 [overflow-wrap:anywhere] text-left transition-colors hover:bg-emerald-50 dark:bg-dark-800/50 dark:hover:bg-emerald-900/20"
               @click="router.push('/admin/groups')"
             >
               <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400">
                 <Icon name="grid" size="md" :stroke-width="2" />
               </span>
-              <span class="min-w-0 flex-1">
+              <span class="min-w-0 flex-[1_1_8rem]">
                 <span class="block text-sm font-medium text-gray-900 dark:text-white">
                   {{ t('admin.dashboard.groupPricing') }}
                 </span>
@@ -265,9 +265,9 @@
         <!-- Charts Section -->
         <div class="space-y-6">
           <!-- Date Range Filter -->
-          <div class="card p-4">
+          <div class="card p-2 sm:p-4">
             <div class="flex flex-wrap items-center gap-4">
-              <div class="flex items-center gap-2">
+              <div class="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere] max-sm:[&_.date-picker-trigger]:!gap-1 max-sm:[&_.date-picker-trigger]:!px-1">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300"
                   >{{ t('admin.dashboard.timeRange') }}:</span
                 >
@@ -280,11 +280,11 @@
               <button @click="loadDashboardStats" :disabled="chartsLoading" class="btn btn-secondary">
                 {{ t('common.refresh') }}
               </button>
-              <div class="ml-auto flex items-center gap-2">
+              <div class="ml-auto flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300"
                   >{{ t('admin.dashboard.granularity') }}:</span
                 >
-                <div class="w-28">
+                <div class="w-28 max-w-full">
                   <Select
                     v-model="granularity"
                     :options="granularityOptions"
@@ -316,9 +316,9 @@
 
           <!-- User Usage Trend (Full Width) -->
           <div class="card p-4">
-            <div class="mb-4 flex items-center justify-between gap-3">
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-3 [overflow-wrap:anywhere]">
               <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.dashboard.topUsersTrend', { count: userTrendLimit }) }}</h3>
-              <div class="flex gap-1" role="group" :aria-label="t('admin.dashboard.topUsersTrend', { count: userTrendLimit })">
+              <div class="flex max-w-full flex-wrap gap-1" role="group" :aria-label="t('admin.dashboard.topUsersTrend', { count: userTrendLimit })">
                 <button v-for="metric in (['tokens', 'actual_cost'] as const)" :key="metric" type="button"
                   class="rounded px-2 py-1 text-xs" :class="userTrendMetric === metric ? 'bg-blue-600 text-white' : 'text-gray-600 dark:text-gray-300'"
                   :aria-pressed="userTrendMetric === metric" @click="setUserTrendMetric(metric)">

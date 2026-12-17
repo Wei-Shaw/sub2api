@@ -718,6 +718,8 @@ export default {
         selected: '{count} users added',
         removeUser: 'Remove {email}',
         result: 'Assignment complete: {success} succeeded, {failed} failed',
+        serverDetails: 'Server details',
+        existingHint: 'If the user already has a subscription in this group, check whether the term matches and whether the subscription has a note.',
         retryHint: 'Successful users have been removed. Resolve any errors and submit the remaining users again.'
       },
       bulk: {

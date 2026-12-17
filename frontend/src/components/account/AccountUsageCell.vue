@@ -650,7 +650,7 @@
           />
           <UsageProgressBar
             v-if="quotaTotalBar"
-            label="total"
+            :label="t('admin.accounts.usageWindow.windowTotal')"
             :utilization="quotaTotalBar.utilization"
             color="purple"
           />
@@ -765,7 +765,7 @@
       />
       <UsageProgressBar
         v-if="quotaTotalBar"
-        label="total"
+        :label="t('admin.accounts.usageWindow.windowTotal')"
         :utilization="quotaTotalBar.utilization"
         color="purple"
       />
@@ -786,7 +786,8 @@ import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
 import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
-import { formatCompactNumber, formatCostFixed, formatCurrency, formatDateTime } from '@/utils/format'
+import { formatQuotaAmount as formatBadgeCost } from '@/utils/quotaAmount'
+import { formatCompactNumber, formatCostFixed, formatDateTime } from '@/utils/format'
 import { getLocale } from '@/i18n'
 import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import { supportsAccountQuota } from '@/utils/accountQuota'
@@ -1790,10 +1791,6 @@ const formatKeyTokens = computed(() => {
   if (!props.todayStats) return ''
   return formatCompactNumber(props.todayStats.tokens)
 })
-
-const formatBadgeCost = (amount: number) => getLocale() === 'ru'
-  ? formatCurrency(amount, 'USD', { fractionDigits: 2 })
-  : `$${amount.toFixed(2)}`
 
 const formatKeyCost = computed(() => formatBadgeCost(props.todayStats?.cost ?? 0))
 const formatKeyUserCost = computed(() => formatBadgeCost(props.todayStats?.user_cost ?? 0))

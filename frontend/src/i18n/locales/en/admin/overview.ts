@@ -828,6 +828,7 @@ export default {
           usage: 'Current Usage',
         },
         placeholder: 'unlimited',
+        limitLabel: '{platform}: {window} spending limit in USD',
         save: 'Save',
         saving: 'Saving...',
         cancel: 'Cancel',
@@ -835,6 +836,7 @@ export default {
         clearAllConfirm: 'Clear daily / weekly / monthly limits for ALL platforms? All platforms will become "unlimited" with no local undo — you must manually re-enter values before saving.',
         reset: {
           button: 'Reset window',
+          label: 'Reset {window} usage for {platform}',
           unavailable: 'No limit configured for this platform, so there is no usage window to reset',
           confirm: 'Reset the {window} usage for {platform} for this user? This is effective immediately.',
           success: 'Reset {platform} {window} usage',
@@ -1184,6 +1186,7 @@ export default {
         enabledHint: 'Accounts are limited to OpenAI accounts bound to this group, at most 10.',
         disabledHint: 'Disabled: ordinary lists use local mappings or defaults; Codex uses a local catalog when configured, otherwise scheduler discovery.',
         accounts: 'Pinned accounts',
+        unpinAccount: 'Unpin account {id}',
         searchPlaceholder: 'Search accounts (OpenAI accounts in this group)',
         searchEmpty: 'No matching accounts',
         fallback: 'Fall back to the scheduler when all pinned accounts are unavailable',

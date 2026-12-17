@@ -4452,9 +4452,9 @@
                   <div
                     v-for="(row, i) in codexFingerprintRows"
                     :key="`codex-fp-${i}`"
-                    class="mb-2 flex items-center gap-2"
+                    class="mb-2 flex flex-wrap items-center gap-2"
                   >
-                    <select v-model="row.type" class="input w-32 text-sm">
+                    <select v-model="row.type" class="input w-full text-sm sm:w-48">
                       <option value="header_exact">{{ t("admin.settings.gatewayForwarding.codexFpTypeHeaderExact") }}</option>
                       <option value="header_prefix">{{ t("admin.settings.gatewayForwarding.codexFpTypeHeaderPrefix") }}</option>
                       <option value="body_path">{{ t("admin.settings.gatewayForwarding.codexFpTypeBodyPath") }}</option>
@@ -4462,7 +4462,7 @@
                     <input
                       v-model="row.match"
                       type="text"
-                      class="input flex-1 font-mono text-sm"
+                      class="input min-w-[min(100%,10rem)] flex-1 font-mono text-sm"
                       :placeholder="t('admin.settings.gatewayForwarding.codexFpMatchPlaceholder')"
                     />
                     <label class="flex shrink-0 items-center gap-1 text-xs text-gray-600 dark:text-gray-400">
@@ -7952,20 +7952,14 @@
                     />
                   </div>
                   <div>
-                    <label class="input-label">{{
+                    <label for="payment-balance-recharge-multiplier" class="input-label">{{
                       t("admin.settings.payment.balanceRechargeMultiplier")
                     }}</label>
                     <input
-                      :value="form.payment_balance_recharge_multiplier || ''"
-                      @input="
-                        form.payment_balance_recharge_multiplier =
-                          parseFloat(
-                            ($event.target as HTMLInputElement).value,
-                          ) || 1
-                      "
-                      type="number"
-                      step="0.000001"
-                      min="0.000001"
+                      id="payment-balance-recharge-multiplier"
+                      v-model="form.payment_balance_recharge_multiplier"
+                      type="text"
+                      inputmode="decimal"
                       class="input"
                     />
                     <p class="mt-0.5 text-xs text-gray-400">
@@ -7976,33 +7970,27 @@
                       }}
                     </p>
                     <p
+                      v-if="balanceRechargeMultiplier !== null"
                       class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400"
                     >
                       {{
                         t("admin.settings.payment.balanceRechargePreview", {
-                          usd: formatBalanceRechargeMultiplier(
-                            Number(form.payment_balance_recharge_multiplier) ||
-                              1,
-                          ),
+                          usd: locale === "ru"
+                            ? formatBalanceRechargeMultiplier(balanceRechargeMultiplier).replace(".", ",")
+                            : formatBalanceRechargeMultiplier(balanceRechargeMultiplier),
                         })
                       }}
                     </p>
                   </div>
                   <div>
-                    <label class="input-label">{{
+                    <label for="payment-subscription-conversion-rate" class="input-label">{{
                       t("admin.settings.payment.subscriptionUsdToCnyRate")
                     }}</label>
                     <input
-                      :value="form.payment_subscription_usd_to_cny_rate || ''"
-                      @input="
-                        form.payment_subscription_usd_to_cny_rate =
-                          parseFloat(
-                            ($event.target as HTMLInputElement).value,
-                          ) || 0
-                      "
-                      type="number"
-                      step="0.01"
-                      min="0"
+                      id="payment-subscription-conversion-rate"
+                      v-model="form.payment_subscription_usd_to_cny_rate"
+                      type="text"
+                      inputmode="decimal"
                       class="input"
                       :placeholder="
                         t(
@@ -8103,11 +8091,11 @@
                       class="w-40"
                     />
                   </div>
-                  <div>
+                  <div class="min-w-0 max-w-full">
                     <label class="input-label">{{
                       t("admin.settings.payment.cancelRateLimit")
                     }}</label>
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         :class="[
@@ -8133,10 +8121,10 @@
                       <Select
                         v-model="form.payment_cancel_rate_limit_window_mode"
                         :options="cancelRateLimitModeOptions"
-                        class="w-24"
+                        class="w-48 max-w-full"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
-                      <label for="cancel-period"
+                      <label for="cancel-period" class="w-full sm:w-auto"
                         :class="[
                           'text-sm whitespace-nowrap',
                           form.payment_cancel_rate_limit_enabled
@@ -8153,7 +8141,7 @@
                         type="number"
                         min="1"
                         required
-                        class="input w-14 text-center"
+                        class="input w-20 px-2 text-center"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
                       <Select
@@ -8162,26 +8150,28 @@
                         class="w-32"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
-                      <label for="cancel-maximum"
-                        :class="[
-                          'text-sm whitespace-nowrap',
-                          form.payment_cancel_rate_limit_enabled
-                            ? 'text-gray-700 dark:text-gray-300'
-                            : 'text-gray-400 dark:text-gray-600',
-                        ]"
-                        >{{
-                          t("admin.settings.payment.cancelRateLimitMax")
-                        }}</label
-                      >
-                      <input
-                        id="cancel-maximum"
-                        v-model.number="form.payment_cancel_rate_limit_max"
-                        type="number"
-                        min="1"
-                        required
-                        class="input w-14 text-center"
-                        :disabled="!form.payment_cancel_rate_limit_enabled"
-                      />
+                      <div class="flex max-w-full flex-wrap items-center gap-2">
+                        <label for="cancel-maximum" class="w-full sm:w-auto"
+                          :class="[
+                            'text-sm [overflow-wrap:anywhere]',
+                            form.payment_cancel_rate_limit_enabled
+                              ? 'text-gray-700 dark:text-gray-300'
+                              : 'text-gray-400 dark:text-gray-600',
+                          ]"
+                          >{{
+                            t("admin.settings.payment.cancelRateLimitMax")
+                          }}</label
+                        >
+                        <input
+                          id="cancel-maximum"
+                          v-model.number="form.payment_cancel_rate_limit_max"
+                          type="number"
+                          min="1"
+                          required
+                          class="input w-20 px-2 text-center"
+                          :disabled="!form.payment_cancel_rate_limit_enabled"
+                        />
+                      </div>
                     </div>
                   </div>
                   <div>
@@ -8914,6 +8904,8 @@ import BackupSettings from "@/views/admin/BackupView.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {
+  BALANCE_RECHARGE_MULTIPLIER_MAX_DECIMALS,
+  formatBalanceRechargeMultiplier,
   normalizeRechargeBonusMode,
   normalizeRechargeBonusTiers,
   sanitizeRechargeBonusTiersForSubmit,
@@ -8934,7 +8926,7 @@ import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeys
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
-import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
+import { parseDecimalAmount } from "@/utils/decimalAmount";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
@@ -9595,7 +9587,11 @@ type SettingsForm = Omit<
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
   | "openai_oauth_scheduling_rate_multiplier"
+  | "payment_balance_recharge_multiplier"
+  | "payment_subscription_usd_to_cny_rate"
 > & {
+  payment_balance_recharge_multiplier: number | string;
+  payment_subscription_usd_to_cny_rate: number | string;
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
@@ -11195,7 +11191,29 @@ const siteBillingModeHint = computed(() =>
   t(`admin.settings.features.siteBillingMode.hints.${SITE_BILLING_MODE_I18N_KEYS[siteBillingMode.value]}`),
 );
 
+const balanceRechargeMultiplier = computed(() => {
+  const raw = form.payment_balance_recharge_multiplier;
+  const amount = parseDecimalAmount(raw, "any");
+  const places = String(raw).split(/[.,]/)[1]?.length ?? 0;
+  return amount !== null && amount > 0 && places <= BALANCE_RECHARGE_MULTIPLIER_MAX_DECIMALS
+    ? amount
+    : null;
+});
+
 async function saveSettings() {
+  const multiplier = balanceRechargeMultiplier.value;
+  if (multiplier === null) {
+    appStore.showError(t("admin.settings.payment.balanceRechargeMultiplierInvalid"));
+    return;
+  }
+  // An empty string or zero explicitly disables conversion. Preserve numeric
+  // values received from the API; edited text keeps the form's 0.01 step.
+  const rateInput = form.payment_subscription_usd_to_cny_rate;
+  const subscriptionRate = rateInput === "" ? 0 : parseDecimalAmount(rateInput);
+  if (subscriptionRate === null) {
+    appStore.showError(t("admin.settings.payment.subscriptionUsdToCnyRateInvalid"));
+    return;
+  }
   saving.value = true;
   try {
     const normalizedTableDefaultPageSize = Math.floor(
@@ -11579,10 +11597,8 @@ async function saveSettings() {
       payment_order_timeout_minutes:
         Number(form.payment_order_timeout_minutes) || 0,
       payment_balance_disabled: form.payment_balance_disabled,
-      payment_balance_recharge_multiplier:
-        Number(form.payment_balance_recharge_multiplier) || 1,
-      payment_subscription_usd_to_cny_rate:
-        Number(form.payment_subscription_usd_to_cny_rate) || 0,
+      payment_balance_recharge_multiplier: multiplier,
+      payment_subscription_usd_to_cny_rate: subscriptionRate,
       payment_recharge_fee_rate: Number(form.payment_recharge_fee_rate) || 0,
       payment_recharge_bonus_tiers: sanitizeRechargeBonusTiersForSubmit(
         form.payment_recharge_bonus_tiers,
