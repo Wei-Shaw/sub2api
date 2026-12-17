@@ -808,6 +808,9 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 
 	// Audio input modality preservation across group manifest and API-key manifest completion.
 	oauthAcct := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	mappedOAuth := func(id int64) Account {
+		return Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}}
+	}
 	officialAPIKey := Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://api.openai.com/v1"}}
 	officialChatBridge := Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://api.openai.com/v1"}, Extra: map[string]any{"openai_responses_mode": "force_chat_completions"}}
 	officialProbedFallback := Account{ID: 6, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://api.openai.com/v1"}, Extra: map[string]any{"openai_responses_supported": false}}
@@ -826,6 +829,7 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 		wantLite  bool
 	}{
 		{"OAuth subscription preserves bundled audio", []Account{oauthAcct}, true, true},
+		{"mapped OAuth group preserves Astra presets", []Account{mappedOAuth(9), mappedOAuth(10)}, true, true},
 		{"official OpenAI API key preserves audio on Responses", []Account{officialAPIKey}, true, false},
 		{"official OpenAI API key strips audio on Chat bridge", []Account{officialChatBridge}, false, false},
 		{"official OpenAI API key strips audio on probed Chat fallback", []Account{officialProbedFallback}, false, false},
@@ -845,6 +849,9 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 			}
 			require.Equal(t, want, models[0]["input_modalities"])
 			requireGPT63Instructions(t, models[0])
+			require.Contains(t, effortsFromManifestModel(t, models[0]), "ultra")
+			require.Equal(t, "xhigh", models[0]["multi_agent_reasoning_effort"])
+			require.Equal(t, "v2", models[0]["multi_agent_version"])
 			require.Equal(t, tc.wantLite, models[0]["use_responses_lite"])
 			tiers, ok := models[0]["service_tiers"].([]any)
 			require.True(t, ok)
