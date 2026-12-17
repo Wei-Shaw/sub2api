@@ -2439,11 +2439,13 @@ func TestCodexVideoReadBridgeRound5Regressions(t *testing.T) {
 					}
 					pr, pw := io.Pipe()
 					go func() {
+						prefix := "event: response.completed\n"
+						_, _ = pw.Write([]byte(prefix))
 						used := holdStore.WorkingUsed()
 						if used >= preparedLen+32*1024 {
 							usedDuringRespRead.Store(used)
 						}
-						_, _ = pw.Write([]byte(sse))
+						_, _ = pw.Write([]byte(strings.TrimPrefix(sse, prefix)))
 						_ = pw.Close()
 					}()
 					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: pr}, nil
@@ -2465,5 +2467,56 @@ func TestCodexVideoReadBridgeRound5Regressions(t *testing.T) {
 		_, errHold := svcHold.Forward(ctx, c, newOAuthVideoAccount(1, nil), reqBody)
 		require.NoError(t, errHold)
 		require.Greater(t, usedDuringRespRead.Load(), int64(0), "preparedBody must remain charged in WorkingLease while response stream is consumed")
+	})
+}
+
+func TestCodexVideoReadBridgeExplicitNilAndAdminCacheInvalidation(t *testing.T) {
+	t.Run("explicit top-level nil does not fall through to nested legacy openai override", func(t *testing.T) {
+		acc := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Extra: map[string]any{
+				CodexVideoReadBridgeExtraKey: nil,
+				PlatformOpenAI: map[string]any{
+					CodexVideoReadBridgeExtraKey: true,
+				},
+			},
+		}
+		require.Nil(t, acc.CodexVideoReadBridgeOverride())
+	})
+
+	t.Run("adminServiceImpl invalidates OpenAIGatewayService video opt-in cache via runtimeBlocker", func(t *testing.T) {
+		ctx := context.Background()
+		groupID := int64(909)
+		apiKey := &APIKey{
+			ID:      1,
+			GroupID: &groupID,
+			Group:   &Group{ID: groupID, Platform: PlatformOpenAI},
+		}
+		repo := &videoBridgeTestAccountRepo{
+			accounts: []Account{{
+				ID:          1,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeOAuth,
+				Status:      StatusActive,
+				Schedulable: true,
+				GroupIDs:    []int64{groupID},
+				Credentials: map[string]any{"access_token": "tok", "chatgpt_account_id": "acct_1"},
+			}},
+		}
+		gwSvc := &OpenAIGatewayService{
+			cfg:         &config.Config{},
+			accountRepo: repo,
+		}
+		require.False(t, gwSvc.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, apiKey))
+
+		// Simulate account toggle enabled in DB while 5s negative cache entry is still fresh.
+		repo.accounts[0].Extra = map[string]any{CodexVideoReadBridgeExtraKey: true}
+		require.False(t, gwSvc.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, apiKey), "cached negative result before invalidation")
+
+		adminSvc := &adminServiceImpl{runtimeBlocker: gwSvc}
+		adminSvc.invalidateOpenAIVideoOptInCache()
+
+		require.True(t, gwSvc.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, apiKey), "invalidation must immediately expose account opt-in")
 	})
 }

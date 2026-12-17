@@ -26,9 +26,15 @@ import (
 )
 
 const (
-	featureKeyCodexVideoReadBridge    = "codex_video_read_bridge"
-	openAIVideoGroupOptInCacheTTL     = 5 * time.Second
-	openAIVideoGroupOptInCacheMaxSize = 1024
+	// CodexVideoReadBridgeExtraKey is the canonical account.extra key for
+	// per-account OpenAI OAuth server-side video_read bridge overrides.
+	CodexVideoReadBridgeExtraKey = "codex_video_read_bridge"
+	// CodexVideoReadBridgeLegacyExtraKey is the legacy alias for
+	// CodexVideoReadBridgeExtraKey.
+	CodexVideoReadBridgeLegacyExtraKey = "codex_video_read_bridge_enabled"
+	featureKeyCodexVideoReadBridge     = CodexVideoReadBridgeExtraKey
+	openAIVideoGroupOptInCacheTTL      = 5 * time.Second
+	openAIVideoGroupOptInCacheMaxSize  = 1024
 	// maxOpenAIVideoTurnResponseBytes bounds a single inference turn's buffered
 	// SSE/JSON response (text, reasoning, and video_read tool call) so one turn
 	// can never claim the general 128 MiB response ceiling.
@@ -199,11 +205,19 @@ func (a *Account) CodexVideoReadBridgeOverride() *bool {
 	if a == nil || a.Platform != PlatformOpenAI || a.Extra == nil {
 		return nil
 	}
-	if override := boolOverrideFromMap(a.Extra, featureKeyCodexVideoReadBridge, "codex_video_read_bridge_enabled"); override != nil {
+	if raw, exists := a.Extra[featureKeyCodexVideoReadBridge]; exists {
+		if v, ok := raw.(bool); ok {
+			return boolOverridePtr(v)
+		}
+		if raw == nil {
+			return nil
+		}
+	}
+	if override := boolOverrideFromMap(a.Extra, CodexVideoReadBridgeLegacyExtraKey); override != nil {
 		return override
 	}
 	openaiConfig, _ := a.Extra[PlatformOpenAI].(map[string]any)
-	return boolOverrideFromMap(openaiConfig, featureKeyCodexVideoReadBridge, "codex_video_read_bridge_enabled")
+	return boolOverrideFromMap(openaiConfig, featureKeyCodexVideoReadBridge, CodexVideoReadBridgeLegacyExtraKey)
 }
 
 // VideoStore returns the in-memory MP4 staging store for server-side video_read.
