@@ -1900,6 +1900,7 @@ func sleepGeminiBackoff(attempt int) {
 var (
 	sensitiveQueryParamRegex = regexp.MustCompile(`(?i)([?&](?:key|client_secret|access_token|refresh_token)=)[^&"\s]+`)
 	retryInRegex             = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
+	geminiSubsecondRetryRE   = regexp.MustCompile(`Please retry in ([0-9.]+(?:ms|us|µs|μs|ns))[.,]?(?:\s|$)`)
 )
 
 func sanitizeUpstreamErrorMessage(msg string) string {
@@ -3328,6 +3329,9 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 	isCodeAssist := account.IsGeminiCodeAssist()
 
 	resetAt := ParseGeminiRateLimitResetTime(body)
+	if resetAt == nil && account.IsGemini() && account.Type == AccountTypeAPIKey {
+		resetAt = parseGeminiSubsecondRetryResetTime(body)
+	}
 	if resetAt == nil {
 		// 根据账号类型使用不同的默认重置时间
 		var ra time.Time
@@ -3424,6 +3428,24 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 		}
 	}
 	return parseGeminiRetryDelayResetTime(body)
+}
+
+func parseGeminiSubsecondRetryResetTime(body []byte) *int64 {
+	msg := gjson.GetBytes(body, "error.message")
+	match := geminiSubsecondRetryRE.FindStringSubmatch(msg.Str)
+	if match == nil {
+		return nil
+	}
+	dur, err := time.ParseDuration(match[1])
+	if err != nil || dur <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
+	ts := deadline.Unix()
+	if deadline.Nanosecond() != 0 {
+		ts++
+	}
+	return &ts
 }
 
 // parseGeminiRetryDelayResetTime 只解析响应里显式给出的重试时长，返回重置时间的 Unix 时间戳。
@@ -3621,6 +3643,10 @@ func convertClaudeMessagesToGeminiGenerateContent(body []byte, model string) ([]
 // convertClaudeMessagesToGeminiRequest 同 convertClaudeMessagesToGeminiGenerateContent；
 // markedThinkingSignatures 见 convertClaudeMessagesToGeminiContents。
 func convertClaudeMessagesToGeminiRequest(body []byte, model string, markedThinkingSignatures bool) ([]byte, error) {
+	return buildGeminiGenerateContent(body, model, markedThinkingSignatures, stripClaudeBillingHeaderLine)
+}
+
+func buildGeminiGenerateContent(body []byte, model string, markedThinkingSignatures bool, filterSystemText func(string) string) ([]byte, error) {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -3628,7 +3654,7 @@ func convertClaudeMessagesToGeminiRequest(body []byte, model string, markedThink
 
 	toolUseIDToName := make(map[string]string)
 
-	systemText := extractClaudeSystemText(req["system"])
+	systemText := extractClaudeSystemText(req["system"], filterSystemText)
 	contents, err := convertClaudeMessagesToGeminiContents(req["messages"], toolUseIDToName, gemini.SupportsMultimodalFunctionResponses(model), markedThinkingSignatures)
 	if err != nil {
 		return nil, err
@@ -3685,9 +3711,26 @@ func stripGeminiFunctionIDs(req map[string]any) {
 	}
 }
 
-func extractClaudeSystemText(system any) string {
+func stripClaudeBillingHeaderLine(text string) string {
+	if !strings.HasPrefix(text, claudeCodeBillingHeaderPrefix+": ") {
+		return text
+	}
+	end := strings.IndexAny(text, "\r\n")
+	if end < 0 {
+		return ""
+	}
+	if strings.HasPrefix(text[end:], "\r\n") {
+		end++
+	}
+	return text[end+1:]
+}
+
+func extractClaudeSystemText(system any, filter func(string) string) string {
 	switch v := system.(type) {
 	case string:
+		if filter != nil {
+			v = filter(v)
+		}
 		return strings.TrimSpace(v)
 	case []any:
 		var parts []string
@@ -3699,7 +3742,11 @@ func extractClaudeSystemText(system any) string {
 			if t, _ := pm["type"].(string); t != "text" {
 				continue
 			}
-			if text, ok := pm["text"].(string); ok && strings.TrimSpace(text) != "" {
+			text, _ := pm["text"].(string)
+			if filter != nil {
+				text = filter(text)
+			}
+			if strings.TrimSpace(text) != "" {
 				parts = append(parts, text)
 			}
 		}

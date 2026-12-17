@@ -838,6 +838,26 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 	return rw.WriteString(s)
 }
 
+func (w *opsCaptureWriter) SetReadDeadline(deadline time.Time) error {
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return errors.New("response writer released")
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	return http.NewResponseController(rw).SetReadDeadline(deadline)
+}
+
+func (w *opsCaptureWriter) SetWriteDeadline(deadline time.Time) error {
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return errors.New("response writer released")
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	return http.NewResponseController(rw).SetWriteDeadline(deadline)
+}
+
 var _ gin.ResponseWriter = (*opsCaptureWriter)(nil)
 
 func isOpsTerminalSSEFrame(frame []byte) bool {

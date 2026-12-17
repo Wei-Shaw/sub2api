@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -852,6 +853,65 @@ func TestGeminiMessagesCompatServiceForward_NormalizesWebSearchToolForAIStudio(t
 	require.False(t, hasCamel)
 	_, hasFuncDecl := searchTool["functionDeclarations"]
 	require.False(t, hasFuncDecl)
+}
+
+func TestConvertClaudeMessagesToGeminiGenerateContent_BillingHeader(t *testing.T) {
+	const header = "x-anthropic-billing-header: cch=abc;"
+	text := func(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
+	chat, err := chatCompletionsToResponses(nil, &apicompat.ChatCompletionsRequest{
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: json.RawMessage(fmt.Sprintf("%q", header))},
+			{Role: "developer", Content: json.RawMessage(`"chat context"`)},
+		},
+	})
+	require.NoError(t, err)
+	responses := &apicompat.ResponsesRequest{
+		Instructions: header,
+		Input:        json.RawMessage(`[{"role":"developer","content":"extra context"}]`),
+	}
+	mergedSystem := func(req *apicompat.ResponsesRequest) json.RawMessage {
+		converted, err := apicompat.ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		return converted.System
+	}
+
+	for _, tc := range []struct {
+		name   string
+		system any
+		want   string
+	}{
+		{"header string", header, ""},
+		{"header block only", []any{text(header)}, ""},
+		{"mixed blocks", []any{text(header), text("first "), text(header), text(" second"), text(header)}, "first \n second"},
+		{"chat system and developer", mergedSystem(chat), "chat context"},
+		{"responses instructions and developer", mergedSystem(responses), "extra context"},
+		{"multiline block", []any{text("first "), text(header + "\r\n second\n\nthird")}, "first \n second\n\nthird"},
+		{"later header line", "keep\n" + header, "keep\n" + header},
+		{"plain string", " plain ", "plain"},
+		{"leading space", " " + header, header},
+		{"different case", []any{text("X-anthropic-billing-header: value")}, "X-anthropic-billing-header: value"},
+		{"missing separator space", "x-anthropic-billing-header:value", "x-anthropic-billing-header:value"},
+		{"embedded header", []any{text("see " + header), nil, text(" "), text("last")}, "see " + header + "\nlast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"system":   tc.system,
+				"messages": []any{map[string]any{"role": "user", "content": header}},
+			})
+			require.NoError(t, err)
+			out, err := convertClaudeMessagesToGeminiGenerateContent(body, "gemini-2.5-flash")
+			require.NoError(t, err)
+
+			var req map[string]any
+			require.NoError(t, json.Unmarshal(out, &req))
+			require.Equal(t, []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": header}}}}, req["contents"])
+			if tc.want == "" {
+				require.NotContains(t, req, "systemInstruction")
+			} else {
+				require.Equal(t, map[string]any{"parts": []any{map[string]any{"text": tc.want}}}, req["systemInstruction"])
+			}
+		})
+	}
 }
 
 func TestConvertClaudeMessagesToGeminiGenerateContent_AddsThoughtSignatureForToolUse(t *testing.T) {

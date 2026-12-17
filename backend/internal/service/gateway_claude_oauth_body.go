@@ -1250,37 +1250,40 @@ func injectAnthropicCacheControlTTL1h(body []byte) []byte {
 // its full, partial-from and partial-up-to variants, and no other prompt it sends.
 const claudeCodeCompactPreamble = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
 
-// isClaudeCodeCompactionRequest reports whether the last user message is a compact
-// prompt. When auto-compaction fires during a tool loop the prompt arrives as a text
-// block merged into the user message that carries the tool_result.
+// isClaudeCodeCompactionRequest checks the last user message and any system
+// messages after it. During a tool loop the compact prompt can be merged with
+// the tool_result or sent separately in a trailing system message.
 func isClaudeCodeCompactionRequest(body []byte) bool {
-	return claudeLastUserTextHasPrefix(body, claudeCodeCompactPreamble)
-}
-
-// claudeLastUserTextHasPrefix reports whether a text block (or the string content) of
-// the last user message starts with any of prefixes.
-func claudeLastUserTextHasPrefix(body []byte, prefixes ...string) bool {
-	hasPrefix := func(s string) bool {
-		for _, p := range prefixes {
-			if strings.HasPrefix(s, p) {
-				return true
-			}
-		}
-		return false
-	}
-	var last gjson.Result
+	var closing []gjson.Result
 	gjson.GetBytes(body, "messages").ForEach(func(_, msg gjson.Result) bool {
-		if msg.Get("role").String() == "user" {
-			last = msg.Get("content")
+		switch msg.Get("role").String() {
+		case "user":
+			closing = append(closing[:0], msg.Get("content"))
+		case "system":
+			if len(closing) > 0 {
+				content := msg.Get("content")
+				if content.Type == gjson.String || content.IsArray() {
+					closing = append(closing, content)
+				}
+			}
 		}
 		return true
 	})
-	if last.Type == gjson.String {
-		return hasPrefix(last.Str)
+	for _, content := range closing {
+		if claudeContentHasCompactPrompt(content) {
+			return true
+		}
+	}
+	return false
+}
+
+func claudeContentHasCompactPrompt(content gjson.Result) bool {
+	if content.Type == gjson.String {
+		return strings.HasPrefix(content.Str, claudeCodeCompactPreamble)
 	}
 	found := false
-	last.ForEach(func(_, block gjson.Result) bool {
-		found = block.Get("type").String() == "text" && hasPrefix(block.Get("text").String())
+	content.ForEach(func(_, block gjson.Result) bool {
+		found = block.Get("type").String() == "text" && strings.HasPrefix(block.Get("text").String(), claudeCodeCompactPreamble)
 		return !found
 	})
 	return found

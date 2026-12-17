@@ -984,6 +984,155 @@ func TestBuildCodexModelsManifestForGroupUsesDeclaredImageInputModels(t *testing
 	}
 }
 
+// Scenario: Anthropic platform accounts advertise image input for Claude models
+// in a Codex catalog, while third-party models behind Anthropic-compatible hosts
+// stay text-only unless the account declares them or upstream metadata says so.
+func TestBuildCodexModelsManifestForGroupUsesAnthropicClaudeImageCapabilities(t *testing.T) {
+	t.Parallel()
+
+	newAccount := func(id int64, model string, mapping map[string]any, declared []any, modalities []string) Account {
+		account := Account{
+			ID: id, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{},
+		}
+		if len(mapping) > 0 {
+			account.Credentials["model_mapping"] = mapping
+		}
+		if declared != nil {
+			account.Extra = map[string]any{ImageInputModelsExtraKey: declared}
+		}
+		if modalities != nil {
+			account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+				model: {ID: model, InputModalities: modalities},
+			}})
+		}
+		return account
+	}
+
+	tests := []struct {
+		name       string
+		platform   string
+		model      string
+		accounts   []Account
+		modalities []any
+	}{
+		{
+			name: "native Anthropic Claude model", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(1, "claude-sonnet-5-5", nil, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "composite Claude alias mapped to Anthropic", platform: PlatformComposite,
+			model:      "reasoning-alias",
+			accounts:   []Account{newAccount(2, "claude-opus-4-8", map[string]any{"reasoning-alias": "claude-opus-4-8"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "third-party Anthropic-compatible model", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(3, "company-coding-model", nil, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "declared third-party multimodal model", platform: PlatformAnthropic,
+			model:      "company-vision-model",
+			accounts:   []Account{newAccount(4, "company-vision-model", nil, []any{"company-vision-model"}, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "synced text-only metadata overrides the Claude fallback", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(5, "claude-sonnet-5-5", nil, nil, []string{"text"})},
+			modalities: []any{"text"},
+		},
+		{
+			name: "synced multimodal metadata for a third-party model", platform: PlatformAnthropic,
+			model:      "company-vision-model",
+			accounts:   []Account{newAccount(6, "company-vision-model", nil, nil, []string{"text", "image"})},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "declaration overrides synced text-only metadata", platform: PlatformAnthropic,
+			model:      "company-vision-model",
+			accounts:   []Account{newAccount(9, "company-vision-model", nil, []any{"company-vision-model"}, []string{"text"})},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "audio modality from synced metadata is removed", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(10, "claude-sonnet-5-5", nil, nil, []string{"text", "image", "audio"})},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock US profile mapped from public Claude name", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(11, "us.anthropic.claude-sonnet-4-6", map[string]any{"claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock global profile mapped from public Claude name", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(12, "global.anthropic.claude-sonnet-5-5", map[string]any{"claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock profile with non-Claude model stays text only", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(13, "us.amazon.nova-pro-v1:0", map[string]any{"claude-sonnet-4-6": "us.amazon.nova-pro-v1:0"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "provider-qualified non-Claude mapping stays text only", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(14, "anthropic/company-coding-model", map[string]any{"company-coding-model": "anthropic/company-coding-model"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "claude alias for non-Claude mapping stays text only", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(15, "claude/company-coding-model", map[string]any{"company-coding-model": "claude/company-coding-model"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "provider-qualified Claude mapping advertises image input", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(16, "anthropic/claude-sonnet-4-6", map[string]any{"claude-sonnet-4-6": "anthropic/claude-sonnet-4-6"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "mixed pool keeps text only", platform: PlatformAnthropic,
+			model: "claude-sonnet-5-5",
+			accounts: []Account{
+				newAccount(7, "claude-sonnet-5-5", nil, nil, nil),
+				newAccount(8, "claude-sonnet-5-5", nil, nil, []string{"text"}),
+			},
+			modalities: []any{"text"},
+		},
+	}
+
+	for i, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			groupID := int64(770 + i)
+			svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{
+				groupID: tt.accounts,
+			}}}
+			body, err := svc.BuildCodexModelsManifestForGroup(
+				context.Background(),
+				&Group{ID: groupID, Platform: tt.platform},
+				"",
+				[]string{tt.model},
+			)
+			require.NoError(t, err)
+			models := decodeCodexManifestModels(t, body)
+			require.Len(t, models, 1)
+			require.Equal(t, tt.modalities, models[0]["input_modalities"])
+		})
+	}
+}
+
 func TestBuildCodexModelsManifestForGroupPrefersSyncedOpenAIImageCapabilities(t *testing.T) {
 	t.Parallel()
 

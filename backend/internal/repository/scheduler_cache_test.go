@@ -56,6 +56,45 @@ func TestSchedulerMetadataAccountKeepsOpenAISubscriptionIdentity(t *testing.T) {
 	require.Empty(t, metadata.GetCredential("access_token"))
 }
 
+func TestSchedulerMetadataAccountKeepsOpenAIVideoReadBridgeProjection(t *testing.T) {
+	account := service.Account{
+		ID:       26,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeOAuth,
+		Credentials: map[string]any{
+			"chatgpt_account_id": "acct_video_123",
+			"access_token":       "secret-access-token",
+			"refresh_token":      "secret-refresh-token",
+		},
+		Extra: map[string]any{
+			service.PlatformOpenAI: map[string]any{
+				service.CodexVideoReadBridgeExtraKey: true,
+			},
+		},
+	}
+
+	_, payload, err := marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	var metadata service.Account
+	require.NoError(t, json.Unmarshal([]byte(payload), &metadata))
+
+	require.Equal(t, "acct_video_123", metadata.GetChatGPTAccountID())
+	require.Empty(t, metadata.GetCredential("access_token"))
+	require.Empty(t, metadata.GetCredential("refresh_token"))
+	require.True(t, metadata.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))
+	override := metadata.CodexVideoReadBridgeOverride()
+	require.NotNil(t, override)
+	require.True(t, *override)
+
+	disabled := account
+	disabled.Extra = map[string]any{service.CodexVideoReadBridgeExtraKey: false}
+	disabledMeta := buildSchedulerMetadataAccount(disabled)
+	require.False(t, disabledMeta.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))
+	disabledOverride := disabledMeta.CodexVideoReadBridgeOverride()
+	require.NotNil(t, disabledOverride)
+	require.False(t, *disabledOverride)
+}
+
 func TestSchedulerMetadataAccountKeepsProArgonQuotaIsolation(t *testing.T) {
 	account := service.Account{
 		ID: 25, Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth,

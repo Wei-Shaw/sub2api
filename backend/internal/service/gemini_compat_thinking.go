@@ -65,13 +65,8 @@ func geminiThinkingParamForModel(model string) geminiThinkingParam {
 // geminiModelNameCarriesThinkingTier 判断模型名是否以档位后缀结尾（如 -low/-high），
 // 这类名字由上游按名字选档，不再叠加思考档位参数。
 func geminiModelNameCarriesThinkingTier(model string) bool {
-	name := strings.ToLower(strings.TrimSpace(model))
-	for _, suffix := range []string{"-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-tiered"} {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
+	_, ok := trimGeminiThinkingTierSuffix(strings.TrimSpace(model))
+	return ok
 }
 
 // claudeThinkingIntent 是 Anthropic 请求体里与思考相关的意图。
