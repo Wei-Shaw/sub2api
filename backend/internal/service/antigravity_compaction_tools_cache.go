@@ -83,7 +83,11 @@ func (c *antigravityCompactionToolsCache) Store(key antigravityCompactionToolsKe
 	c.evictExpiredLocked(now)
 
 	if elem, ok := c.entries[key]; ok {
-		entry := elem.Value.(*antigravityCompactionToolsEntry)
+		entry, ok := elem.Value.(*antigravityCompactionToolsEntry)
+		if !ok {
+			c.removeElementLocked(elem)
+			return
+		}
 		c.totalBytes -= len(entry.toolsRaw)
 		entry.toolsRaw = copied
 		entry.expiresAt = now.Add(c.ttl)
@@ -121,7 +125,11 @@ func (c *antigravityCompactionToolsCache) Load(key antigravityCompactionToolsKey
 	if !ok {
 		return nil, false
 	}
-	entry := elem.Value.(*antigravityCompactionToolsEntry)
+	entry, ok := elem.Value.(*antigravityCompactionToolsEntry)
+	if !ok {
+		c.removeElementLocked(elem)
+		return nil, false
+	}
 	now := c.now()
 	if !now.Before(entry.expiresAt) {
 		c.removeElementLocked(elem)
@@ -149,7 +157,12 @@ func (c *antigravityCompactionToolsCache) Reset() {
 func (c *antigravityCompactionToolsCache) evictExpiredLocked(now time.Time) {
 	for elem := c.lru.Back(); elem != nil; {
 		prev := elem.Prev()
-		entry := elem.Value.(*antigravityCompactionToolsEntry)
+		entry, ok := elem.Value.(*antigravityCompactionToolsEntry)
+		if !ok {
+			c.removeElementLocked(elem)
+			elem = prev
+			continue
+		}
 		if !now.Before(entry.expiresAt) {
 			c.removeElementLocked(elem)
 		}
@@ -158,7 +171,17 @@ func (c *antigravityCompactionToolsCache) evictExpiredLocked(now time.Time) {
 }
 
 func (c *antigravityCompactionToolsCache) removeElementLocked(elem *list.Element) {
-	entry := elem.Value.(*antigravityCompactionToolsEntry)
+	entry, ok := elem.Value.(*antigravityCompactionToolsEntry)
+	if !ok {
+		for key, mappedElem := range c.entries {
+			if mappedElem == elem {
+				delete(c.entries, key)
+				break
+			}
+		}
+		c.lru.Remove(elem)
+		return
+	}
 	delete(c.entries, entry.key)
 	c.totalBytes -= len(entry.toolsRaw)
 	if c.totalBytes < 0 {
@@ -190,9 +213,9 @@ func resolveAntigravityGeminiToolsSessionID(body []byte, sessionSeed string) str
 		for _, part := range parts.Array() {
 			if txt := part.Get("text").String(); txt != "" {
 				if sb.Len() > 0 {
-					sb.WriteByte('\n')
+					_ = sb.WriteByte('\n')
 				}
-				sb.WriteString(txt)
+				_, _ = sb.WriteString(txt)
 			}
 		}
 		if sb.Len() > 0 {
