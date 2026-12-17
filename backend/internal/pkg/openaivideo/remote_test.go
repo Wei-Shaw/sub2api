@@ -785,5 +785,22 @@ func TestViewEnforcesRemainingFrameBudgetDuringReadAndDecodeAndIdleTimeout(t *te
 		if got := (Remote{DisableIdleReadTimeout: true}).effectiveHeaderTimeout(); got != 0 {
 			t.Fatalf("DisableIdleReadTimeout effectiveHeaderTimeout = %v, want 0", got)
 		}
+
+		// Malformed MCP result without a content array must NOT be classified as ErrNoVideoFrames.
+		for _, badResult := range []string{
+			`{}`,
+			`{"content":null}`,
+			`{"content":"bad"}`,
+			`{"isError":"yes","content":[]}`,
+			`{"content":["bad"]}`,
+		} {
+			_, _, errDecode := framesFromResult([]byte(badResult), 0, nil)
+			if errDecode == nil || errors.Is(errDecode, ErrNoVideoFrames) {
+				t.Fatalf("framesFromResult(%s) = %v, want non-ErrNoVideoFrames decode error", badResult, errDecode)
+			}
+		}
+		if _, _, errEmpty := framesFromResult([]byte(`{"content":[]}`), 0, nil); !errors.Is(errEmpty, ErrNoVideoFrames) {
+			t.Fatalf("framesFromResult(empty content array) = %v, want ErrNoVideoFrames", errEmpty)
+		}
 	})
 }

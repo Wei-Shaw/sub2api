@@ -685,6 +685,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	// 分组利润控制与结算时间锚点：请求级装配定价上下文——pricingAt 固定本请求的
+	// 在途预留分时倍率、利润门 D 与最终计费高峰因子，选号、槽位终检与全部 failover 重入共用同一门与阈值。
+	// 生图意图只影响能力路由与图片计费，不关门：混合 /v1/responses 请求的
+	// token 计费部分仍受利润门保护，独立图片/视频端点才在门外。
+	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
+	c.Request = c.Request.WithContext(pricingCtx)
+
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	var inflightEstimate service.InflightEstimateRequest
 	if h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() {
@@ -745,13 +752,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		imageSize = service.OpenAIResponsesImageRequestSize(body)
 		c.Request = c.Request.WithContext(service.WithOpenAIImageSizeRouting(c.Request.Context(), imageSize))
 	}
-
-	// 分组利润控制：请求级装配定价上下文——pricingAt 固定本请求的
-	// D 与计费高峰因子，选号、槽位终检与全部 failover 重入共用同一门与阈值。
-	// 生图意图只影响能力路由与图片计费，不关门：混合 /v1/responses 请求的
-	// token 计费部分仍受利润门保护，独立图片/视频端点才在门外。
-	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
-	c.Request = c.Request.WithContext(pricingCtx)
 
 	// composite 账号池 per-attempt 平台策略状态：被配额/渠道限制拒绝的平台记入
 	// deniedPlatforms，重选时以 filtered candidate ctx 传 selector 做整平台 mask；
@@ -1229,7 +1229,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					continue
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
+				if !shouldSkipOpenAIAccountFailureReport(c, err) {
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
+				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
@@ -1268,6 +1270,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		)
 		return
 	}
+}
+
+func shouldSkipOpenAIAccountFailureReport(c *gin.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if service.HasOpsClientBusinessLimited(c) || openaivideo.IsAccountNeutralError(err) || service.IsReasoningEffortPolicyDenied(err) {
+		return true
+	}
+	var fastBlocked *service.OpenAIFastBlockedError
+	return errors.As(err, &fastBlocked)
 }
 
 func isOpenAILegacyCompactPath(c *gin.Context) bool {

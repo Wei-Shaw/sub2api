@@ -81,6 +81,11 @@ func (TurnError) IsRequestStop() bool   { return true }
 // configured idle data interval without delivering bytes or a terminal event.
 var ErrIdleTimeout = errors.New("openaivideo: upstream stream idle timeout")
 
+// ErrNoVideoFrames reports that an upstream video_view call completed without
+// error (`isError: false`) but returned zero image frames (for example, when a
+// follow-up window probes past the end of the clip).
+var ErrNoVideoFrames = errors.New("openaivideo: video_view returned no frames")
+
 // NewFrameBudgetExceededError returns the request-scoped TurnError reported
 // when sampled video frames exceed the per-request frame memory budget.
 func NewFrameBudgetExceededError() TurnError {
@@ -128,6 +133,25 @@ func (e ModerationError) Error() string       { return e.reason }
 func (e ModerationError) StatusCode() int     { return e.code }
 func (ModerationError) IsRequestScoped() bool { return true }
 func (ModerationError) IsRequestStop() bool   { return true }
+
+// IsAccountNeutralError reports whether err reflects local request validation,
+// content moderation, or local working-memory pressure rather than an upstream
+// credential/service failure, so account scheduler health scores stay unaffected.
+func IsAccountNeutralError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := errors.AsType[ModerationError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[MemoryLimitError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[TurnError](err); ok {
+		return true
+	}
+	return false
+}
 
 // VideoFailure normalizes errors returned from upload, frame inspection, or
 // inference turns while preserving context cancellation and typed boundaries.

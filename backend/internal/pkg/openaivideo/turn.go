@@ -104,6 +104,12 @@ func MayContainVideoReference(body []byte) bool {
 		bytes.Contains(body, unicodeASCIIEscapeMarkerBytes)
 }
 
+// maxVideoRequestBodyBytes caps the initial JSON request payload for hosted
+// video_read (which references staged media via file_id rather than inline
+// bytes) so a single request's live JSON document, turn payload, and outbound
+// transformation buffers always fit within DefaultMaxWorkingBytes.
+const maxVideoRequestBodyBytes = 4 << 20
+
 // Reference recognizes the hosted server-side video_read subset only.
 // Unrelated Responses requests (including user-defined function tools named
 // "video_read") return matched == false so existing routing is unaffected.
@@ -113,21 +119,30 @@ func Reference(body []byte) (string, bool, error) {
 	}
 	root := ojson.ParseBytes(body)
 	var matched bool
-	tools := root.Get("tools").Array()
+	toolsVal := root.Get("tools")
+	tools := toolsVal.Array()
 	for _, t := range tools {
-		if t.Get("type").String() == "video_read" {
+		if t.IsObject() && t.Get("type").String() == "video_read" {
 			matched = true
 		}
 	}
 	var id string
 	unsupported := errors.New("expected one server video_read tool and one uploaded video in a non-streaming user message with text")
-	invalid := false
+	invalid := !root.IsObject() || !toolsVal.IsArray() || !root.Get("input").IsArray()
 	for _, m := range root.Get("input").Array() {
+		if !m.IsObject() {
+			invalid = true
+			continue
+		}
 		kind := m.Get("type").String()
 		if (kind != "" && kind != "message") || m.Get("role").String() != "user" || !m.Get("content").IsArray() {
 			invalid = true
 		}
 		for _, part := range m.Get("content").Array() {
+			if !part.IsObject() {
+				invalid = true
+				continue
+			}
 			switch part.Get("type").String() {
 			case "input_video_reference":
 				matched = true
@@ -147,11 +162,19 @@ func Reference(body []byte) (string, bool, error) {
 	if !matched {
 		return "", false, nil
 	}
-	if invalid || id == "" || len(tools) != 1 || tools[0].Get("type").String() != "video_read" ||
-		tools[0].Get("execution").String() != "server" || root.Get("stream").Bool() ||
+	if streamVal := root.Get("stream"); streamVal.Exists() && streamVal.Type != ojson.Null && (!streamVal.IsBool() || streamVal.Bool()) {
+		invalid = true
+	}
+	if bgVal := root.Get("background"); bgVal.Exists() && bgVal.Type != ojson.Null && (!bgVal.IsBool() || bgVal.Bool()) {
+		invalid = true
+	}
+	if incVal := root.Get("include"); incVal.Exists() && incVal.Type != ojson.Null && !incVal.IsArray() {
+		invalid = true
+	}
+	if len(body) > maxVideoRequestBodyBytes || invalid || id == "" || len(tools) != 1 ||
+		tools[0].Get("type").String() != "video_read" || tools[0].Get("execution").String() != "server" ||
 		root.Get("previous_response_id").String() != "" || root.Get("conversation").Exists() ||
-		root.Get("background").Bool() || root.Get("tool_choice").Exists() ||
-		root.Get("functions").Exists() || root.Get("function_call").Exists() ||
+		root.Get("tool_choice").Exists() || root.Get("functions").Exists() || root.Get("function_call").Exists() ||
 		!ojson.ValidBytes(body) {
 		return "", true, unsupported
 	}
@@ -191,7 +214,8 @@ func (t *Turn) Uploaded() bool {
 func (t *Turn) Prepare(ctx context.Context, finalPayload []byte) error {
 	doc := ojson.ParseBytes(finalPayload)
 	model := doc.Get("model")
-	if model.Type != ojson.String || model.String() == "" || doc.Get("tools.#").Int() != 1 ||
+	if !doc.IsObject() || !doc.Get("tools").IsArray() || !doc.Get("input").IsArray() ||
+		model.Type != ojson.String || model.String() == "" || doc.Get("tools.#").Int() != 1 ||
 		doc.Get("tools.0.type").String() != "function" || doc.Get("tools.0.name").String() != "video_read" {
 		return TurnError{reason: "video requires a model and the video_read function in the final payload"}
 	}
@@ -310,7 +334,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		result := ojson.ParseBytes(response)
 		accumulateUsageLeaves("", result.Get("usage"), totals, 0)
 		turnStatus := strings.ToLower(strings.TrimSpace(result.Get("status").String()))
-		if result.Get("error").IsObject() || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "canceled" {
+		if !result.IsObject() || result.Get("error").IsObject() || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "canceled" || !result.Get("output").IsArray() {
 			return nil, NewPostUploadStatusError(http.StatusBadGateway)
 		}
 
@@ -320,13 +344,13 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 				continue
 			}
 			if call.Exists() || item.Get("name").String() != "video_read" {
-				return nil, TurnError{reason: "unexpected video tool call"}
+				return nil, NewPostUploadStatusError(http.StatusBadGateway)
 			}
 			call = item
 		}
 		if !call.Exists() {
 			if round == 0 || !result.Get("output").IsArray() {
-				return nil, TurnError{reason: "model did not inspect the video"}
+				return nil, NewPostUploadStatusError(http.StatusBadGateway)
 			}
 			if errTerm := validateTerminalTurnResponse(result); errTerm != nil {
 				return nil, errTerm
@@ -379,7 +403,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		}
 		rawArgs := []byte(call.Get("arguments").String())
 		if !ojson.ValidBytes(rawArgs) {
-			return nil, TurnError{reason: "invalid video read arguments"}
+			return nil, NewPostUploadStatusError(http.StatusBadGateway)
 		}
 		args := ojson.ParseBytes(rawArgs)
 		start, end, fps := args.Get("start").Float(), args.Get("end").Float(), args.Get("fps").Float()
@@ -387,14 +411,18 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		if round == MaxInferenceTurns-1 || callID == "" || args.Get("start").Type != ojson.Number ||
 			args.Get("end").Type != ojson.Number || args.Get("fps").Type != ojson.Number ||
 			!(start >= 0 && start < end && end <= 36000 && fps >= 0.01 && fps <= 60 && math.Ceil((end-start)*fps-1e-9) <= 12) {
-			return nil, TurnError{reason: "invalid video read or sample limit exceeded"}
+			return nil, NewPostUploadStatusError(http.StatusBadGateway)
 		}
 		remainingBudget := DefaultMaxTurnFrameBytes - frameBytes
 		if remainingBudget <= 0 {
 			return nil, NewFrameBudgetExceededError()
 		}
 		images, errView := v.View(WithFrameByteBudget(ctx, remainingBudget), turn.ref, start, end, fps)
-		if errView != nil || len(images) == 0 || len(images) > 12 {
+		if round > 0 && len(turn.frames) > 0 && errors.Is(errView, ErrNoVideoFrames) {
+			images = nil
+			errView = nil
+		}
+		if errView != nil || len(images) > 12 || (len(images) == 0 && (round == 0 || len(turn.frames) == 0)) {
 			return nil, VideoFailure(ctx, errView)
 		}
 		parts := make([]map[string]string, 0, len(images))
@@ -407,17 +435,22 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			}
 			parts = append(parts, map[string]string{"type": "input_image", "image_url": img})
 		}
-		if workingLease != nil {
-			if err := workingLease.EnsureFramesRetained(int64(frameBytes)); err != nil {
-				return nil, err
+		if len(images) > 0 {
+			if workingLease != nil {
+				if err := workingLease.EnsureFramesRetained(int64(frameBytes)); err != nil {
+					return nil, err
+				}
 			}
-		}
-		if moderate := frameModeratorFromContext(ctx); moderate != nil {
-			if errMod := moderate(ctx, images); errMod != nil {
-				return nil, VideoFailure(ctx, errMod)
+			if moderate := frameModeratorFromContext(ctx); moderate != nil {
+				if errMod := moderate(ctx, images); errMod != nil {
+					return nil, VideoFailure(ctx, errMod)
+				}
 			}
 		}
 		callOutputMsg := fmt.Sprintf("%d frames follow in order for [%g, %g) seconds at %g fps. %d further reads available.", len(images), start, end, fps, MaxInferenceTurns-2-round)
+		if len(images) == 0 {
+			callOutputMsg = fmt.Sprintf("0 frames returned for [%g, %g) seconds at %g fps (end of video reached). %d further reads available.", start, end, fps, MaxInferenceTurns-2-round)
+		}
 		var replayItemsBytes int64
 		outputItems := result.Get("output").Array()
 		for _, item := range outputItems {
@@ -426,7 +459,10 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			}
 			replayItemsBytes += int64(len(item.Raw)) + 4
 		}
-		replayGrowth := replayItemsBytes + int64(len(callID)+len(callOutputMsg)+96) + batchFrameBytes + int64(len(parts)*48+64)
+		replayGrowth := replayItemsBytes + int64(len(callID)+len(callOutputMsg)+96)
+		if len(parts) > 0 {
+			replayGrowth += batchFrameBytes + int64(len(parts)*48+64)
+		}
 		if workingLease != nil {
 			if err := workingLease.AddDocBytes(replayGrowth); err != nil {
 				return nil, err
@@ -467,8 +503,10 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		}); err != nil {
 			return nil, err
 		}
-		if err := doc.Set("input.-1", map[string]any{"role": "user", "content": parts}); err != nil {
-			return nil, err
+		if len(parts) > 0 {
+			if err := doc.Set("input.-1", map[string]any{"role": "user", "content": parts}); err != nil {
+				return nil, err
+			}
 		}
 		choice := "auto"
 		if round == MaxInferenceTurns-2 {
@@ -478,7 +516,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			return nil, err
 		}
 	}
-	return nil, TurnError{reason: "video read limit exceeded"}
+	return nil, NewPostUploadStatusError(http.StatusBadGateway)
 }
 
 const maxUsageAggregationDepth = 8

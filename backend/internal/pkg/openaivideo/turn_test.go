@@ -3,6 +3,7 @@ package openaivideo
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -487,4 +488,107 @@ func TestVideoTerminalValidationAndOverlappingReplayWorkingLease(t *testing.T) {
 			t.Fatalf("tool_choice = %q, want auto", got)
 		}
 	})
+
+	t.Run("treats empty later video_read as end-of-video while still rejecting empty first read and mapping model protocol failures to 502", func(t *testing.T) {
+		ctx := WithFile(t.Context(), "file-control", []byte("control"))
+
+		// Empty first read (round 0) must still fail with post-upload 502.
+		emptyFirstViewer := &scriptedTurnViewer{
+			fn: func(call int) ([]string, error) {
+				return nil, ErrNoVideoFrames
+			},
+		}
+		_, errEmptyFirst := runVideoFixture(ctx, []byte(requestBody), emptyFirstViewer, func(_ []byte) ([]byte, error) {
+			return []byte(callBody), nil
+		})
+		if statusErr, ok := errors.AsType[UpstreamStatusError](errEmptyFirst); !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != http.StatusBadGateway {
+			t.Fatalf("empty first read err = %#v, want post-upload 502", errEmptyFirst)
+		}
+
+		// Round 1 returns 1 frame, Round 2 hits end-of-video (ErrNoVideoFrames), Round 3 answers.
+		eovViewer := &scriptedTurnViewer{
+			fn: func(call int) ([]string, error) {
+				if call == 1 {
+					return []string{"data:image/jpeg;base64,YQ=="}, nil
+				}
+				return nil, ErrNoVideoFrames
+			},
+		}
+		call2Body := `{"output":[{"type":"function_call","name":"video_read","call_id":"call_2","arguments":"{\"start\":6,\"end\":12,\"fps\":2}"}],"usage":{"input_tokens":20,"output_tokens":4,"total_tokens":24}}`
+		rounds := 0
+		out, errEOV := Run(ctx, []byte(requestBody), eovViewer, func(payload []byte, turn *Turn) ([]byte, error) {
+			rounds++
+			if prepErr := turn.Prepare(ctx, payload); prepErr != nil {
+				return nil, prepErr
+			}
+			switch rounds {
+			case 1:
+				return []byte(callBody), nil
+			case 2:
+				return []byte(call2Body), nil
+			default:
+				parsedReq := ojson.ParseBytes(payload)
+				items := parsedReq.Get("input").Array()
+				last := items[len(items)-1]
+				if last.Get("type").String() != "function_call_output" || !strings.Contains(last.Get("output").String(), "0 frames returned") {
+					t.Fatalf("expected trailing function_call_output without empty user message, got %s", last.Raw)
+				}
+				return []byte(answerBody), nil
+			}
+		})
+		if errEOV != nil {
+			t.Fatalf("end-of-video follow-up read failed: %v", errEOV)
+		}
+		parsedOut := ojson.ParseBytes(out)
+		if parsedOut.Get("output.#").Int() != 3 ||
+			parsedOut.Get("output.0.type").String() != "video_read_call" ||
+			parsedOut.Get("output.1.type").String() != "video_read_call" ||
+			parsedOut.Get("output.2.type").String() != "message" {
+			t.Fatalf("unexpected EOV final output: %s", string(out))
+		}
+
+		// Model protocol failures (malformed arguments or skipping required read) map to 502 upstream error, not 422 TurnError.
+		_, errProto := runVideoFixture(ctx, []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			return []byte(answerBody), nil // skipped video_read on round 0
+		})
+		if statusErr, ok := errors.AsType[UpstreamStatusError](errProto); !ok || statusErr.StatusCode() != http.StatusBadGateway || IsAccountNeutralError(errProto) {
+			t.Fatalf("protocol failure err = %#v, want account-billable 502 UpstreamStatusError", errProto)
+		}
+		if !IsAccountNeutralError(NewTurnError("bad input")) || !IsAccountNeutralError(NewMemoryLimitError()) || !IsAccountNeutralError(NewModerationError(http.StatusForbidden, "blocked")) {
+			t.Fatal("local TurnError / MemoryLimitError / ModerationError must be account-neutral")
+		}
+
+		// Non-array object for tools/input or oversized >4 MiB JSON body must be rejected by Reference.
+		for _, badReq := range []string{
+			`{"model":"gpt-5.4","tools":{"type":"video_read","execution":"server"},"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-control"},{"type":"input_text","text":"hi"}]}]}`,
+			`{"model":"gpt-5.4","tools":[{"type":"video_read","execution":"server"}],"input":{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-control"},{"type":"input_text","text":"hi"}]}}`,
+			strings.Replace(requestBody, "What changed?", strings.Repeat("a", maxVideoRequestBodyBytes), 1),
+		} {
+			if _, matched, errRef := Reference([]byte(badReq)); !matched || errRef == nil {
+				t.Fatalf("Reference(badReq len=%d) = (matched=%v, err=%v), want matched=true err!=nil", len(badReq), matched, errRef)
+			}
+		}
+
+		// Non-array output object from upstream model must be rejected as 502 even if it mimics function_call.
+		_, errObjOut := runVideoFixture(ctx, []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			return []byte(`{"output":{"type":"function_call","name":"video_read","call_id":"call_1","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}}`), nil
+		})
+		if statusErr, ok := errors.AsType[UpstreamStatusError](errObjOut); !ok || statusErr.StatusCode() != http.StatusBadGateway {
+			t.Fatalf("non-array output err = %#v, want 502 UpstreamStatusError", errObjOut)
+		}
+	})
+}
+
+type scriptedTurnViewer struct {
+	calls int
+	fn    func(call int) ([]string, error)
+}
+
+func (v *scriptedTurnViewer) Upload(_ context.Context, _ []byte, _ string) (string, error) {
+	return "sediment://file_eov", nil
+}
+
+func (v *scriptedTurnViewer) View(_ context.Context, _ string, _, _, _ float64) ([]string, error) {
+	v.calls++
+	return v.fn(v.calls)
 }

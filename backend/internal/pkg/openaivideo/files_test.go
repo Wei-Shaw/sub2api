@@ -818,4 +818,33 @@ func TestSharedWorkingLeaseBoundsConcurrentFrameAndReplayMemory(t *testing.T) {
 	}
 	slot2.ReleaseAll()
 	slot3.ReleaseAll()
+
+	// Rejected multipart field returns immediately without draining a stalled remaining body.
+	stalledStore := newStore(1<<20, 2<<20, 2, time.Minute)
+	stalledStore.SetUploadTimeout(5 * time.Second)
+	defer stalledStore.Stop()
+
+	pr, pw := io.Pipe()
+	stopPipe := make(chan struct{})
+	defer close(stopPipe)
+	boundary := "earlyrejectboundary"
+	go func() {
+		defer func() { _ = pw.Close() }()
+		_, _ = pw.Write([]byte("--" + boundary + "\r\nContent-Disposition: form-data; name=\"unexpected\"\r\n\r\nstalled-tail"))
+		<-stopPipe
+	}()
+	stalledReq := httptest.NewRequest(http.MethodPost, "/v1/files", pr)
+	stalledReq.ContentLength = -1
+	stalledReq.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	stalledCtx, stalledRec := ctxForReq(stalledReq)
+	owner, ok := alice.owner()
+	start := time.Now()
+	stalledStore.Upload(stalledCtx, owner, ok)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("rejected multipart part drained body for %v, want immediate return", elapsed)
+	}
+	expectError(t, stalledRec, http.StatusBadRequest, "invalid_multipart")
+	if stalledRec.Header().Get("Connection") != "close" {
+		t.Fatalf("Connection header = %q, want close", stalledRec.Header().Get("Connection"))
+	}
 }

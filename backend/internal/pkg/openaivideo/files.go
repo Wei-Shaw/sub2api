@@ -692,13 +692,11 @@ func readUpload(mr *multipart.Reader, reserved, maxFile int64) (data []byte, fil
 			return nil, "", "", bodyErrorStatus(errPart), bodyErrorMessage(errPart, maxFile)
 		}
 		if fields >= maxMultipartFields {
-			_ = part.Close()
 			return nil, "", "", http.StatusBadRequest, "too many multipart fields"
 		}
 		switch part.FormName() {
 		case "file":
 			if sawFile {
-				_ = part.Close()
 				return nil, "", "", http.StatusBadRequest, "exactly one file is required"
 			}
 			sawFile = true
@@ -708,28 +706,23 @@ func readUpload(mr *multipart.Reader, reserved, maxFile int64) (data []byte, fil
 				errRead = errContentLenMismatch
 			}
 			if errRead != nil {
-				_ = part.Close()
 				return nil, "", "", bodyErrorStatus(errRead), bodyErrorMessage(errRead, maxFile)
 			}
 			data = buf
 		case "purpose":
 			if sawPurpose {
-				_ = part.Close()
 				return nil, "", "", http.StatusBadRequest, "purpose must be provided once"
 			}
 			sawPurpose = true
 			raw, errRead := readPartLimited(part, maxPurposeBytes)
 			if errors.Is(errRead, errTooLarge) {
-				_ = part.Close()
 				return nil, "", "", http.StatusBadRequest, "purpose must be user_data"
 			}
 			if errRead != nil {
-				_ = part.Close()
 				return nil, "", "", bodyErrorStatus(errRead), bodyErrorMessage(errRead, maxFile)
 			}
 			purpose = string(raw)
 		default:
-			_ = part.Close()
 			return nil, "", "", http.StatusBadRequest, "unsupported multipart field"
 		}
 		if errClose := part.Close(); errClose != nil {

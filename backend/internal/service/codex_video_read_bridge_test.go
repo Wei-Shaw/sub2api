@@ -2289,4 +2289,181 @@ func TestCodexVideoReadBridgeRound5Regressions(t *testing.T) {
 		require.NotNil(t, selected)
 		require.Equal(t, int64(3), selected.ID, "legacy selection entrypoint must skip both unconfigured and Spark-mapped accounts")
 	})
+
+	t.Run("round 6: time-pricing PricingAt reservation, retained outgoing buffer lease, coalesced opt-in cache, and zero-copy/leased SSE reader", func(t *testing.T) {
+		// 1. Multi-turn estimate honors frozen PricingAt for channel time-pricing multipliers.
+		gid := int64(766)
+		inPrice := 2.5e-6
+		outPrice := 15e-6
+		chRepo := &videoBridgeTestChannelRepo{
+			channels: []Channel{{
+				ID:       1,
+				Status:   StatusActive,
+				GroupIDs: []int64{gid},
+				ModelPricing: []ChannelModelPricing{{
+					Platform:    PlatformOpenAI,
+					Models:      []string{"gpt-5.4"},
+					BillingMode: BillingModeToken,
+					InputPrice:  &inPrice,
+					OutputPrice: &outPrice,
+					TimePricing: &ChannelTimePricing{
+						Timezone: "UTC",
+						Periods: []ChannelTimePricingPeriod{{
+							StartTime:  "10:00",
+							EndTime:    "12:00",
+							Multiplier: 2.5,
+						}},
+					},
+				}},
+			}},
+			platforms: map[int64]string{gid: PlatformOpenAI},
+		}
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		svc.channelService = NewChannelService(chRepo, nil, nil, nil, nil)
+		svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
+		svc.cfg.Billing.InflightReservation.Enabled = true
+		svc.cfg.Billing.InflightReservation.DefaultMaxTokens = 8192
+
+		apiKey := &APIKey{
+			ID:      1,
+			GroupID: &gid,
+			Group:   &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0},
+			User:    &User{ID: 2, Balance: 100},
+		}
+		estReq := InflightEstimateRequest{
+			Model:              "gpt-5.4",
+			BodyBytes:          1024,
+			Kind:               InflightEstimateToken,
+			Turns:              openaivideo.MaxInferenceTurns,
+			ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+		}
+		offPeakCtx := context.WithValue(context.Background(), openAIPricingAtCtxKey{}, time.Date(2026, 8, 17, 8, 0, 0, 0, time.UTC))
+		peakCtx := context.WithValue(context.Background(), openAIPricingAtCtxKey{}, time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC))
+
+		offPeakEst, ok := svc.EstimateInflightReservation(offPeakCtx, apiKey, estReq)
+		require.True(t, ok)
+		peakEst, ok := svc.EstimateInflightReservation(peakCtx, apiKey, estReq)
+		require.True(t, ok)
+		require.InDelta(t, offPeakEst*2.5, peakEst, 1e-6, "multi-turn reservation must apply channel TimePricing at frozen PricingAt")
+
+		// Single-turn requests must also honor channel TimePricing at frozen PricingAt.
+		singleReq := InflightEstimateRequest{Model: "gpt-5.4", BodyBytes: 1024, Kind: InflightEstimateToken}
+		singleOff, ok := svc.EstimateInflightReservation(offPeakCtx, apiKey, singleReq)
+		require.True(t, ok)
+		singlePeak, ok := svc.EstimateInflightReservation(peakCtx, apiKey, singleReq)
+		require.True(t, ok)
+		require.InDelta(t, singleOff*2.5, singlePeak, 1e-6, "single-turn reservation must also apply channel TimePricing at frozen PricingAt")
+
+		// 2. openAIVideoGroupOptInCache coalesces concurrent misses for the same key.
+		var cache openAIVideoGroupOptInCache
+		var loaderCalls atomic.Int32
+		startGate := make(chan struct{})
+		releaseLoader := make(chan struct{})
+		var loaderEntered sync.Once
+		key := openAIVideoOptInCacheKey{groupID: gid, hasGroup: true}
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-startGate
+				got := cache.getOrLoad(key, func() (bool, bool) {
+					loaderCalls.Add(1)
+					loaderEntered.Do(func() {})
+					<-releaseLoader
+					return true, true
+				})
+				require.True(t, got)
+			}()
+		}
+		close(startGate)
+		time.Sleep(20 * time.Millisecond)
+		close(releaseLoader)
+		wg.Wait()
+		require.Equal(t, int32(1), loaderCalls.Load(), "concurrent cache misses must share one loader execution")
+
+		// 3. Multi-line SSE terminal event reserves join buffer against WorkingLease and O(N) newline scan completes cleanly.
+		store := openaivideo.NewStore()
+		lease := store.NewWorkingLease()
+		defer lease.ReleaseAll()
+		multiLineSSE := "event: response.completed\n" +
+			"data: {\n" +
+			`data: "type":"response.completed","response":{"id":"r_ml","status":"completed"}` + "\n" +
+			"data: }\n\n"
+		rawRead, errRead := readOpenAIVideoTurnResponseBody(strings.NewReader(multiLineSSE), true, 1<<20, lease)
+		require.NoError(t, errRead)
+		require.Equal(t, multiLineSSE, string(rawRead))
+
+		// 4. Outgoing preparedBody reservation stays charged while response body is being consumed.
+		const remoteFileID = "file_remote_r6_hold"
+		var usedDuringRespRead atomic.Int64
+		codexTurns := 0
+		holdStore := openaivideo.NewStore()
+		holdLease, errLease := holdStore.AcquireWorkingLease()
+		require.NoError(t, errLease)
+		defer holdLease.ReleaseAll()
+
+		upstream := &scriptedVideoUpstream{
+			handler: func(req *http.Request, body []byte, _ int) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","file_id":"` + remoteFileID + `","upload_url":"https://upload.blob.core.windows.net/videos/clip.mp4?sig=token"}`))}, nil
+				case req.Method == http.MethodPut && req.URL.Host == "upload.blob.core.windows.net":
+					return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files/"+remoteFileID+"/uploaded":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","download_url":"https://files.oaiusercontent.com/clip.mp4"}`))}, nil
+				case req.URL.String() == "https://chatgpt.com/backend-api/ps/mcp":
+					if req.Method == http.MethodDelete {
+						return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+					}
+					switch gjson.GetBytes(body, "method").String() {
+					case "initialize":
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}, "Mcp-Session-Id": []string{"sess-r6"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}`))}, nil
+					case "notifications/initialized":
+						return &http.Response{StatusCode: http.StatusAccepted, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+					default:
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":"` + testVideoFrameBase64 + `"}]}}`))}, nil
+					}
+				case req.Method == http.MethodPost && req.URL.String() == chatgptCodexURL:
+					codexTurns++
+					preparedLen := int64(len(body))
+					var sse string
+					if codexTurns == 1 {
+						sse = "event: response.completed\n" +
+							`data: {"type":"response.completed","response":{"id":"resp_h1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_1","type":"function_call","status":"completed","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}` + "\n\n"
+					} else {
+						sse = "event: response.completed\n" +
+							`data: {"type":"response.completed","response":{"id":"resp_h2","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":70,"output_tokens":10,"total_tokens":80}}}` + "\n\n"
+					}
+					pr, pw := io.Pipe()
+					go func() {
+						used := holdStore.WorkingUsed()
+						if used >= preparedLen+32*1024 {
+							usedDuringRespRead.Store(used)
+						}
+						_, _ = pw.Write([]byte(sse))
+						_ = pw.Close()
+					}()
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: pr}, nil
+				default:
+					return nil, errors.New("unexpected request")
+				}
+			},
+		}
+		cfgHold := &config.Config{}
+		cfgHold.Gateway.CodexVideoReadBridgeEnabled = true
+		cfgHold.Security.URLAllowlist.AllowInsecureHTTP = true
+		svcHold := &OpenAIGatewayService{cfg: cfgHold, httpUpstream: upstream}
+		reqBody := testHostedVideoRequestJSON("gpt-5.4", stagedFileID)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		ctx := openaivideo.WithWorkingLease(openaivideo.WithFile(context.Background(), stagedFileID, videoBytes), holdLease)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody)).WithContext(ctx)
+
+		_, errHold := svcHold.Forward(ctx, c, newOAuthVideoAccount(1, nil), reqBody)
+		require.NoError(t, errHold)
+		require.Greater(t, usedDuringRespRead.Load(), int64(0), "preparedBody must remain charged in WorkingLease while response stream is consumed")
+	})
 }

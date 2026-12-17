@@ -968,7 +968,14 @@ func framesFromResult(result []byte, maxFrameBytes int, lease *WorkingLease) ([]
 	if !parsed.IsObject() {
 		return nil, 0, errors.New("openaivideo: decode video_view result: expected JSON object")
 	}
+	if isErrVal := parsed.Get("isError"); isErrVal.Exists() && isErrVal.Type != ojson.Null && !isErrVal.IsBool() {
+		return nil, 0, errors.New("openaivideo: decode video_view result: invalid isError")
+	}
 	isError := parsed.Get("isError").Bool()
+	content := parsed.Get("content")
+	if !content.IsArray() {
+		return nil, 0, errors.New("openaivideo: decode video_view result: missing content array")
+	}
 	var text string
 	frames := make([]string, 0, maxFrames)
 	totalBytes := 0
@@ -979,7 +986,11 @@ func framesFromResult(result []byte, maxFrameBytes int, lease *WorkingLease) ([]
 			reservedBytes = 0
 		}
 	}
-	for _, block := range parsed.Get("content").Array() {
+	for _, block := range content.Array() {
+		if !block.IsObject() {
+			refundOnErr()
+			return nil, 0, errors.New("openaivideo: decode video_view result: invalid content block")
+		}
 		switch block.Get("type").String() {
 		case "text":
 			if text == "" {
@@ -1021,7 +1032,7 @@ func framesFromResult(result []byte, maxFrameBytes int, lease *WorkingLease) ([]
 	}
 	if len(frames) == 0 {
 		refundOnErr()
-		return nil, 0, fmt.Errorf("openaivideo: video_view returned no frames: %s", truncate(text))
+		return nil, 0, fmt.Errorf("%w: %s", ErrNoVideoFrames, truncate(text))
 	}
 	return frames, totalBytes, nil
 }

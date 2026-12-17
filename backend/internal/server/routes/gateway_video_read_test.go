@@ -1779,4 +1779,40 @@ func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInfligh
 		require.Equal(t, http.StatusOK, wAlice.Code, "%s", wAlice.Body.String())
 		require.Zero(t, h.openAIGateway.VideoStore().ActiveReads())
 	})
+
+	t.Run("model protocol failure returns 502 upstream_error instead of 422 invalid_request_error", func(t *testing.T) {
+		acc := newOAuthVideoTestAccount(930, 1, nil)
+		h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc})
+
+		wUp := httptest.NewRecorder()
+		h.router.ServeHTTP(wUp, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+		require.Equal(t, http.StatusOK, wUp.Code)
+		fileID := gjson.GetBytes(wUp.Body.Bytes(), "id").String()
+
+		// Upstream model skips calling video_read on Round 1 and emits a text message directly.
+		h.upstream.customReply = func(accountID int64, req *http.Request, _ []byte) *http.Response {
+			if req.Method == http.MethodPost && strings.Contains(req.URL.String(), "/codex/responses") {
+				sse := "event: response.completed\n" +
+					`data: {"type":"response.completed","response":{"id":"resp_skip","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"guessed without reading"}]}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}` + "\n\n"
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}
+			}
+			return nil
+		}
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(fmt.Sprintf(`{
+			"model": "gpt-5.4",
+			"tools": [{"type": "video_read", "execution": "server"}],
+			"input": [{"type": "message", "role": "user", "content": [
+				{"type": "input_video_reference", "execution": "server", "file_id": %q},
+				{"type": "input_text", "text": "Verify frames."}
+			]}]
+		}`, fileID)))
+		req.Header.Set("Authorization", "Bearer sk-video-alice")
+		req.Header.Set("Content-Type", "application/json")
+		h.router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadGateway, w.Code, "%s", w.Body.String())
+		require.Equal(t, "upstream_error", gjson.GetBytes(w.Body.Bytes(), "error.type").String())
+		require.Equal(t, "Video upstream request failed", gjson.GetBytes(w.Body.Bytes(), "error.message").String())
+	})
 }

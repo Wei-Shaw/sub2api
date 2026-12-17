@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -40,6 +42,10 @@ type openAIVideoOptInCacheKey struct {
 	sharedPool bool
 }
 
+func (k openAIVideoOptInCacheKey) singleflightKey() string {
+	return strconv.FormatInt(k.groupID, 10) + "|" + strconv.FormatBool(k.hasGroup) + "|" + strconv.FormatBool(k.sharedPool)
+}
+
 type openAIVideoOptInCacheEntry struct {
 	enabled   bool
 	expiresAt time.Time
@@ -47,46 +53,82 @@ type openAIVideoOptInCacheEntry struct {
 
 type openAIVideoGroupOptInCache struct {
 	mu      sync.Mutex
+	gen     uint64
 	entries map[openAIVideoOptInCacheKey]openAIVideoOptInCacheEntry
+	sf      singleflight.Group
+}
+
+func (c *openAIVideoGroupOptInCache) get(key openAIVideoOptInCacheKey, now time.Time) (bool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return false, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(c.entries, key)
+		return false, false
+	}
+	return entry.enabled, true
 }
 
 func (c *openAIVideoGroupOptInCache) getOrLoad(key openAIVideoOptInCacheKey, loader func() (enabled bool, cacheable bool)) bool {
-	now := time.Now()
-	c.mu.Lock()
-	if entry, ok := c.entries[key]; ok && now.Before(entry.expiresAt) {
-		c.mu.Unlock()
-		return entry.enabled
+	if loader == nil {
+		return false
 	}
-	c.mu.Unlock()
-
-	enabled, cacheable := loader()
-	if !cacheable {
+	if c == nil {
+		enabled, _ := loader()
 		return enabled
 	}
+	if enabled, ok := c.get(key, time.Now()); ok {
+		return enabled
+	}
+	val, _, _ := c.sf.Do(key.singleflightKey(), func() (any, error) {
+		now := time.Now()
+		if enabled, ok := c.get(key, now); ok {
+			return enabled, nil
+		}
+		c.mu.Lock()
+		loadGen := c.gen
+		c.mu.Unlock()
 
-	c.mu.Lock()
-	if c.entries == nil {
-		c.entries = make(map[openAIVideoOptInCacheKey]openAIVideoOptInCacheEntry)
-	} else if len(c.entries) >= openAIVideoGroupOptInCacheMaxSize {
-		for k, v := range c.entries {
-			if !now.Before(v.expiresAt) {
-				delete(c.entries, k)
+		enabled, cacheable := loader()
+		if !cacheable {
+			return enabled, nil
+		}
+		storeNow := time.Now()
+		c.mu.Lock()
+		if c.gen == loadGen {
+			if c.entries == nil {
+				c.entries = make(map[openAIVideoOptInCacheKey]openAIVideoOptInCacheEntry)
+			} else if len(c.entries) >= openAIVideoGroupOptInCacheMaxSize {
+				for k, v := range c.entries {
+					if !storeNow.Before(v.expiresAt) {
+						delete(c.entries, k)
+					}
+				}
+				if len(c.entries) >= openAIVideoGroupOptInCacheMaxSize {
+					clear(c.entries)
+				}
+			}
+			c.entries[key] = openAIVideoOptInCacheEntry{
+				enabled:   enabled,
+				expiresAt: storeNow.Add(openAIVideoGroupOptInCacheTTL),
 			}
 		}
-		if len(c.entries) >= openAIVideoGroupOptInCacheMaxSize {
-			clear(c.entries)
-		}
+		c.mu.Unlock()
+		return enabled, nil
+	})
+	if enabled, ok := val.(bool); ok {
+		return enabled
 	}
-	c.entries[key] = openAIVideoOptInCacheEntry{
-		enabled:   enabled,
-		expiresAt: now.Add(openAIVideoGroupOptInCacheTTL),
-	}
-	c.mu.Unlock()
+	enabled, _ := loader()
 	return enabled
 }
 
 func (c *openAIVideoGroupOptInCache) clear() {
 	c.mu.Lock()
+	c.gen++
 	clear(c.entries)
 	c.mu.Unlock()
 }
@@ -245,6 +287,9 @@ func (s *OpenAIGatewayService) IsCodexVideoReadBridgeEnabledForAPIKey(ctx contex
 	if apiKey.Group != nil && apiKey.Group.Platform != PlatformOpenAI && apiKey.Group.Platform != PlatformComposite {
 		return false
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
 	if s.IsCodexVideoReadBridgeEnabled(ctx, nil, apiKey) {
 		return true
 	}
@@ -256,7 +301,13 @@ func (s *OpenAIGatewayService) IsCodexVideoReadBridgeEnabledForAPIKey(ctx contex
 		cacheKey.hasGroup = true
 	}
 	return s.openaiVideoOptInCache.getOrLoad(cacheKey, func() (bool, bool) {
-		accounts, err := s.listPersistentOpenAIVideoCandidates(ctx, apiKey.GroupID)
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		loadCtx, cancel := context.WithTimeout(baseCtx, openAIVideoGroupOptInCacheTTL)
+		defer cancel()
+		accounts, err := s.listPersistentOpenAIVideoCandidates(loadCtx, apiKey.GroupID)
 		if err != nil {
 			return false, false
 		}
@@ -493,12 +544,14 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	clientModel := resolveOpenAIVideoClientModel(ctx, forwardInputModel)
 	billingModel, upstreamModel := resolveOpenAIForwardMappedModels(account, forwardInputModel, false)
 	if isCodexSparkModel(upstreamModel) {
+		msg := fmt.Sprintf("model %s does not support video_read", upstreamModel)
+		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
 		return nil, s.writeOpenAIVideoLocalError(
 			c,
 			http.StatusBadRequest,
 			"invalid_request_error",
-			fmt.Sprintf("model %s does not support video_read", upstreamModel),
-			fmt.Errorf("model %s does not support video_read", upstreamModel),
+			msg,
+			openaivideo.NewTurnError(msg),
 		)
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
@@ -696,10 +749,6 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		if turnHeaderTimer != nil {
 			turnHeaderTimer.Stop()
 		}
-		// preparedBody has been transmitted (or failed); release its reservation before reading response.
-		if workingLease != nil {
-			_ = workingLease.SetTransformBytes(0)
-		}
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if doErr != nil {
 			if resp != nil && resp.Body != nil {
@@ -786,6 +835,17 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			}
 		}
 
+		if workingLease != nil && len(rawRespBody) > 0 {
+			// Reserve scratch capacity for extracted terminal JSON while rawRespBody remains live.
+			if err := workingLease.SetInferResponseBytes(int64(cap(rawRespBody) + len(rawRespBody))); err != nil {
+				if partialUsage, observedTier, ok := s.extractPartialOpenAIVideoTurnUsage(c, rawRespBody, len(turnUsages) == 0); ok {
+					lastServiceTier = serviceTier
+					lastReasoningEffort = reasoningEffort
+					recordTurnUsage(partialUsage, serviceTier, observedTier)
+				}
+				return nil, err
+			}
+		}
 		turnJSON, turnUsage, hasTurnUsage, observedTurnTier, parseErr := s.extractOpenAIVideoTurnResponseJSON(c, resp, account, rawRespBody, finalTurnModel, &consumedUsage, len(turnUsages) == 0)
 		billableTurnUsage := hasTurnUsage && openAIUsageHasBillableTokens(turnUsage)
 		if billableTurnUsage {
@@ -834,7 +894,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 				MarkResponseCommitted(c)
 				return partialResultOrNil(false), validationInputErr
 			}
-			return partialResultOrNil(false), s.writeOpenAIVideoLocalError(c, http.StatusBadRequest, "invalid_request_error", validationInputErr.Error(), validationInputErr)
+			return partialResultOrNil(false), s.writeOpenAIVideoLocalError(c, http.StatusBadRequest, "invalid_request_error", validationInputErr.Error(), openaivideo.NewTurnError(validationInputErr.Error()))
 		}
 		if statusErr, ok := errors.AsType[openaivideo.UpstreamStatusError](runErr); ok && statusErr.BeforeUpload() {
 			respHeaders := statusErr.ResponseHeaders()
@@ -1071,9 +1131,29 @@ func (s *OpenAIGatewayService) doOpenAIVideoDirectHTTP(
 	reqCtx := WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI)
 	reqCtx = WithHTTPUpstreamRedirectsDisabled(reqCtx)
 	req = req.WithContext(reqCtx)
-	if allowCodexCompression {
+	if allowCodexCompression && account.IsCodexRequestCompressionEnabled() && isCodexResponsesUpstreamRequest(req) {
+		lease := openaivideo.WorkingLeaseFromContext(reqCtx)
+		origLen := req.ContentLength
+		if origLen < 0 {
+			origLen = 0
+		}
+		if lease != nil && origLen > 0 {
+			// Reserve transient io.ReadAll + zstd output buffers while preparedBody remains live.
+			if err := lease.SetTransformBytes(origLen*3 + origLen/4 + int64(64<<10)); err != nil {
+				return nil, err
+			}
+		}
 		if err := applyCodexRequestCompression(req, account); err != nil {
 			return nil, err
+		}
+		if lease != nil && origLen > 0 {
+			compressedLen := req.ContentLength
+			if compressedLen < 0 {
+				compressedLen = 0
+			}
+			if err := lease.SetTransformBytes(origLen + compressedLen); err != nil {
+				return nil, err
+			}
 		}
 	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
@@ -1168,60 +1248,100 @@ func readOpenAIVideoTurnResponseBody(reader io.Reader, isSSEHeader bool, maxByte
 	}
 
 	var (
-		raw          = make([]byte, 0, initialCap)
-		chunk        = make([]byte, 16*1024)
-		scanOffset   int
-		currentEvent string
-		currentData  [][]byte
-		sawSSE       = isSSEHeader
-		sawTerminal  bool
+		raw              = make([]byte, 0, initialCap)
+		chunk            = make([]byte, 16*1024)
+		scanOffset       int
+		searchOffset     int
+		currentEvent     string
+		currentDataSpans [][2]int
+		sawSSE           = isSSEHeader
+		sawTerminal      bool
 	)
 
-	processLine := func(line []byte) {
-		line = bytes.TrimRight(line, "\r")
-		if len(line) == 0 {
-			if !sawSSE || (currentEvent == "" && len(currentData) == 0) {
-				currentEvent = ""
-				currentData = currentData[:0]
-				return
-			}
-			joined := bytes.TrimSpace(bytes.Join(currentData, []byte("\n")))
-			evType := currentEvent
-			currentEvent = ""
-			currentData = currentData[:0]
-			if bytes.Equal(joined, []byte("[DONE]")) {
-				sawTerminal = true
-				return
-			}
-			if evType == "" && len(joined) > 0 {
-				evType = strings.TrimSpace(gjson.GetBytes(joined, "type").String())
-			}
-			if isOpenAIVideoTerminalSSEEvent(evType) {
-				sawTerminal = true
-			}
+	inspectTerminalPayload := func(payload []byte, evType string) {
+		trimmed := bytes.TrimSpace(payload)
+		if bytes.Equal(trimmed, []byte("[DONE]")) {
+			sawTerminal = true
 			return
 		}
+		if evType == "" && len(trimmed) > 0 {
+			evType = strings.TrimSpace(gjson.GetBytes(trimmed, "type").String())
+		}
+		if isOpenAIVideoTerminalSSEEvent(evType) {
+			sawTerminal = true
+		}
+	}
+
+	processLine := func(lineStart, lineEnd int) error {
+		for lineEnd > lineStart && raw[lineEnd-1] == '\r' {
+			lineEnd--
+		}
+		line := raw[lineStart:lineEnd]
+		if len(line) == 0 {
+			if !sawSSE || (currentEvent == "" && len(currentDataSpans) == 0) {
+				currentEvent = ""
+				currentDataSpans = currentDataSpans[:0]
+				return nil
+			}
+			evType := currentEvent
+			spans := currentDataSpans
+			currentEvent = ""
+			currentDataSpans = currentDataSpans[:0]
+			switch len(spans) {
+			case 0:
+				if isOpenAIVideoTerminalSSEEvent(evType) {
+					sawTerminal = true
+				}
+			case 1:
+				inspectTerminalPayload(raw[spans[0][0]:spans[0][1]], evType)
+			default:
+				joinLen := len(spans) - 1
+				for _, sp := range spans {
+					joinLen += sp[1] - sp[0]
+				}
+				if lease != nil && joinLen > 0 {
+					if err := lease.SetInferResponseBytes(int64(cap(raw) + joinLen)); err != nil {
+						return err
+					}
+				}
+				joined := make([]byte, 0, joinLen)
+				for i, sp := range spans {
+					if i > 0 {
+						joined = append(joined, '\n')
+					}
+					joined = append(joined, raw[sp[0]:sp[1]]...)
+				}
+				inspectTerminalPayload(joined, evType)
+				if lease != nil && joinLen > 0 {
+					_ = lease.SetInferResponseBytes(int64(cap(raw)))
+				}
+			}
+			return nil
+		}
 		if line[0] == ':' {
-			return
+			return nil
 		}
 		if after, ok := bytes.CutPrefix(line, []byte("event:")); ok {
 			sawSSE = true
 			currentEvent = strings.TrimSpace(string(after))
-			return
+			return nil
 		}
-		if after, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+		if _, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 			sawSSE = true
-			if len(after) > 0 && after[0] == ' ' {
-				after = after[1:]
+			dataStart := lineStart + len("data:")
+			if dataStart < lineEnd && raw[dataStart] == ' ' {
+				dataStart++
 			}
-			currentData = append(currentData, after)
+			currentDataSpans = append(currentDataSpans, [2]int{dataStart, lineEnd})
 		}
+		return nil
 	}
 
 	for {
 		n, readErr := reader.Read(chunk)
 		if n > 0 {
-			need := len(raw) + n
+			prevLen := len(raw)
+			need := prevLen + n
 			if int64(need) > maxBytes {
 				return raw, fmt.Errorf("%w: limit=%d", ErrUpstreamResponseBodyTooLarge, maxBytes)
 			}
@@ -1247,14 +1367,25 @@ func readOpenAIVideoTurnResponseBody(reader io.Reader, isSSEHeader bool, maxByte
 				}
 			}
 			raw = append(raw, chunk[:n]...)
+			if searchOffset < scanOffset {
+				searchOffset = scanOffset
+			}
+			if searchOffset < prevLen {
+				searchOffset = prevLen
+			}
 			for {
-				nl := bytes.IndexByte(raw[scanOffset:], '\n')
+				nl := bytes.IndexByte(raw[searchOffset:], '\n')
 				if nl < 0 {
+					searchOffset = len(raw)
 					break
 				}
-				line := raw[scanOffset : scanOffset+nl]
-				scanOffset += nl + 1
-				processLine(line)
+				lineEnd := searchOffset + nl
+				lineStart := scanOffset
+				scanOffset = lineEnd + 1
+				searchOffset = scanOffset
+				if err := processLine(lineStart, lineEnd); err != nil {
+					return raw, err
+				}
 			}
 			if sawTerminal {
 				return raw, nil
