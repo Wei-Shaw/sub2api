@@ -3867,3 +3867,44 @@ func TestBuildGrokSchedulerExtraUpdates_NilWhenNoQuotaWindows(t *testing.T) {
 	require.Nil(t, buildGrokSchedulerExtraUpdates(&xai.QuotaSnapshot{}))
 	require.Nil(t, buildGrokSchedulerExtraUpdates(nil))
 }
+
+func TestForwardGrokMessagesReplayedThinkingSignatureIncludesEmptySummary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{
+		"model":"grok-4.7","max_tokens":64,"stream":true,
+		"messages":[
+			{"role":"user","content":"hi"},
+			{"role":"assistant","content":[
+				{"type":"thinking","thinking":"step","signature":"enc-grok-sig-1"},
+				{"type":"text","text":"hello"}
+			]},
+			{"role":"user","content":"again"}
+		]
+	}`)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
+	c.Set("api_key", &APIKey{ID: 9519})
+
+	account := healthyGrokOAuthGatewayTestAccount(802, "access-token")
+	repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+		accountsByID: map[int64]*Account{account.ID: account},
+	}}
+	upstream := &httpUpstreamRecorder{resp: grokMessagesSSECompletedResponse("resp_messages_reasoning_summary", 0)}
+	svc := &OpenAIGatewayService{
+		httpUpstream:      upstream,
+		grokTokenProvider: NewGrokTokenProvider(repo, nil),
+		accountRepo:       repo,
+	}
+
+	result, err := svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, xai.DefaultCLIBaseURL+"/responses", upstream.lastReq.URL.String())
+
+	reasoning := gjson.GetBytes(upstream.lastBody, `input.#(type=="reasoning")`)
+	require.True(t, reasoning.Exists(), "expected reasoning item in upstream input: %s", string(upstream.lastBody))
+	require.Equal(t, "enc-grok-sig-1", reasoning.Get("encrypted_content").String())
+	require.True(t, reasoning.Get("summary").Exists())
+	require.JSONEq(t, `[]`, reasoning.Get("summary").Raw)
+}
