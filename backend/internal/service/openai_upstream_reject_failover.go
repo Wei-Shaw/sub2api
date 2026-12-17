@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -168,6 +169,44 @@ func (s *OpenAIGatewayService) openAIUpstreamRejectFailover(
 		Reason:            OpenAIUpstreamRejectFailoverReason,
 		NextAccountAction: NextAccountRetry,
 	}
+}
+
+// Only opted-in accounts need to preserve the headers from before the SSE
+// attempt. A rejected stream must not leak its request ID or leave a JSON
+// exhaustion response labelled as text/event-stream.
+func openAIStreamRejectHeaders(c *gin.Context, account *Account) http.Header {
+	if account == nil || account.Credentials[UpstreamRejectFailoverRulesCredentialKey] == nil {
+		return nil
+	}
+	return c.Writer.Header().Clone()
+}
+
+// Called only before client output. Match the semantic status of the full
+// event, but give the HTTP matcher and exhaustion path only the nested error.
+func (s *OpenAIGatewayService) openAIStreamRejectFailover(
+	c *gin.Context, account *Account, resp *http.Response, before http.Header,
+	eventType string, payload []byte, message string,
+) *UpstreamFailoverError {
+	if before == nil || eventType != "response.failed" || !gjson.ValidBytes(payload) ||
+		isOpenAIContextWindowError(message, payload) {
+		return nil
+	}
+	errObj := gjson.GetBytes(payload, "response.error")
+	if !errObj.IsObject() {
+		return nil
+	}
+	rejection := &http.Response{
+		StatusCode: openAIStreamFailureStatus(payload, message),
+		Header:     resp.Header,
+	}
+	body := []byte(`{"error":` + errObj.Raw + `}`)
+	failover := s.openAIUpstreamRejectFailover(c, account, rejection, body, message)
+	if failover != nil && !c.Writer.Written() {
+		headers := c.Writer.Header()
+		clear(headers)
+		maps.Copy(headers, before)
+	}
+	return failover
 }
 
 // IsOpenAIUpstreamRejectFailover reports whether the failover came from a
