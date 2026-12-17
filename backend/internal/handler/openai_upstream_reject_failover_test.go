@@ -152,7 +152,7 @@ func (s *rejectFailoverStickyCache) boundAccounts() []int64 {
 }
 
 // rejectFailoverUpstream answers per account: an account listed in reject
-// returns that HTTP error, every other account succeeds in the requested shape.
+// returns that rejection, every other account succeeds in the requested shape.
 type rejectFailoverUpstream struct {
 	service.HTTPUpstream
 	mu     sync.Mutex
@@ -175,9 +175,14 @@ func (u *rejectFailoverUpstream) Do(req *http.Request, _ string, accountID int64
 	u.calls = append(u.calls, accountID)
 	u.mu.Unlock()
 	if reply, ok := u.reject[accountID]; ok {
+		header := http.Header{"Content-Type": {"application/json"}}
+		if reply.status == http.StatusOK {
+			header.Set("Content-Type", "text/event-stream")
+			header.Set("X-Request-Id", "synthetic-rejected")
+		}
 		return &http.Response{
 			StatusCode: reply.status,
-			Header:     http.Header{"Content-Type": {"application/json"}},
+			Header:     header,
 			Body:       io.NopCloser(strings.NewReader(reply.body)),
 		}, nil
 	}
@@ -551,6 +556,92 @@ func TestOpenAIUpstreamRejectFailover_PassthroughAccounts(t *testing.T) {
 			require.NotContains(t, rec.Body.String(), "Channel policy rejected")
 			require.Empty(t, hs.repo.stateWrites())
 			require.Equal(t, []int64{1}, hs.cache.boundAccounts())
+		})
+	}
+}
+
+func TestOpenAIUpstreamRejectFailover_ResponsesStream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		payload  = `{"model":"gpt-synthetic","input":"synthetic","stream":true}`
+		metadata = "event: response.created\ndata: " + `{"type":"response.created","response":{"id":"resp_rejected","status":"in_progress"}}` + "\n\n"
+		output   = "event: response.output_text.delta\ndata: " + `{"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+		body     = `{"created_at":1700000000,"error":{"type":"permission_error","code":"channel_policy_rejected","message":"Channel policy rejected this request"}}`
+		failed   = "event: response.failed\ndata: " + `{"type":"response.failed","response":` + body + `}` + "\n\n"
+	)
+	for _, mode := range []string{"forward", "passthrough"} {
+		t.Run(mode, func(t *testing.T) {
+			rule := rejectFailoverRule()
+			rule["status_code"] = float64(403)
+			rule["error_type"] = "permission_error"
+			serve := func(t *testing.T, firstRule map[string]any, replies map[int64]rejectFailoverReply) (*rejectFailoverHarness, *httptest.ResponseRecorder) {
+				t.Helper()
+				first := rejectFailoverAccount(1)
+				if firstRule != nil {
+					first = rejectFailoverAccount(1, firstRule)
+				}
+				accounts := []service.Account{first, rejectFailoverAccount(2, rule), rejectFailoverAccount(3)}
+				if mode == "passthrough" {
+					for i := range accounts {
+						accounts[i].Extra = map[string]any{"openai_passthrough": true}
+					}
+				}
+				hs := newRejectFailoverHarness(t, 1, accounts, replies)
+				return hs, hs.serve(t, "/v1/responses", payload, (*OpenAIGatewayHandler).Responses)
+			}
+
+			for name, prefix := range map[string]string{"first_event": "", "after_metadata": metadata} {
+				t.Run(name, func(t *testing.T) {
+					hs, rec := serve(t, rule, map[int64]rejectFailoverReply{1: {http.StatusOK, prefix + failed}})
+					require.Equal(t, []int64{1, 2}, hs.upstream.seen())
+					require.Equal(t, http.StatusOK, rec.Code)
+					require.Contains(t, rec.Body.String(), "resp_second_account")
+					require.Contains(t, rec.Body.String(), "response.completed")
+					require.Empty(t, rec.Header().Get("X-Request-Id"))
+					require.NotContains(t, rec.Body.String(), "resp_rejected")
+					require.NotContains(t, rec.Body.String(), "response.failed")
+					require.Empty(t, hs.repo.stateWrites())
+					require.Equal(t, []int64{1}, hs.cache.boundAccounts())
+				})
+			}
+
+			for name, stream := range map[string]string{"after_output": output + failed, "unmatched": failed} {
+				t.Run(name, func(t *testing.T) {
+					replies := map[int64]rejectFailoverReply{1: {http.StatusOK, stream}}
+					_, baseline := serve(t, nil, replies)
+					configured := rule
+					if name == "unmatched" {
+						configured = map[string]any{"status_code": float64(403), "error_code": "different"}
+					}
+					hs, rec := serve(t, configured, replies)
+					require.Equal(t, []int64{1}, hs.upstream.seen())
+					require.Equal(t, baseline.Code, rec.Code)
+					require.Equal(t, baseline.Body.String(), rec.Body.String())
+					require.Contains(t, rec.Body.String(), "response.failed")
+					if name == "after_output" {
+						require.Equal(t, 1, strings.Count(rec.Body.String(), "partial"))
+					}
+				})
+			}
+
+			t.Run("switch_budget_exhausted", func(t *testing.T) {
+				exhaust := func(reply rejectFailoverReply) *httptest.ResponseRecorder {
+					t.Helper()
+					hs, rec := serve(t, rule, map[int64]rejectFailoverReply{1: reply, 2: reply})
+					require.Equal(t, []int64{1, 2}, hs.upstream.seen())
+					require.Empty(t, hs.repo.stateWrites())
+					require.Equal(t, []int64{1}, hs.cache.boundAccounts())
+					return rec
+				}
+				want := exhaust(rejectFailoverReply{http.StatusForbidden, body})
+				got := exhaust(rejectFailoverReply{http.StatusOK, metadata + failed})
+				// The existing HTTP exhaustion policy maps forbidden to a gateway error.
+				require.Equal(t, http.StatusBadGateway, want.Code)
+				require.Equal(t, want.Code, got.Code)
+				require.Equal(t, want.Header().Get("Content-Type"), got.Header().Get("Content-Type"))
+				require.JSONEq(t, want.Body.String(), got.Body.String())
+				require.Empty(t, got.Header().Get("X-Request-Id"))
+			})
 		})
 	}
 }

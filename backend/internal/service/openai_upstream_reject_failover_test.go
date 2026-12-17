@@ -180,3 +180,56 @@ func TestOpenAIStickyBindingFrozen(t *testing.T) {
 	require.Equal(t, 1, cache.sets)
 	require.Equal(t, 1, cache.deletes)
 }
+
+func TestOpenAIStreamRejectFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{accountRepo: rejectFailoverServiceRepo{}}
+	account := rejectFailoverTestAccount(
+		map[string]any{"status_code": 429, "error_code": "123", "error_type": "channel_error", "message_contains": "blocked"},
+		map[string]any{"status_code": 502, "error_type": "invalid_request_error"},
+	)
+	const nested = `{"error":{"status":429,"code":123,"type":"channel_error","message":"Blocked by channel"}}`
+	const failed = `{"type":"response.failed","response":` + nested + `,"metadata":"ignored"}`
+	for _, tc := range []struct {
+		name, event, payload string
+	}{
+		{"match", "response.failed", failed},
+		{"bare_error", "error", nested},
+		{"top_level_only", "response.failed", nested},
+		{"truncated", "response.failed", strings.TrimSuffix(failed, "}")},
+		{"status_mismatch", "response.failed", strings.Replace(failed, "429", "403", 1)},
+		{"code_mismatch", "response.failed", strings.Replace(failed, "123", "456", 1)},
+		{"type_mismatch", "response.failed", strings.Replace(failed, "channel_error", "other", 1)},
+		{"param_only", "response.failed", strings.Replace(failed, "message", "param", 1)},
+		{"cyber_policy", "response.failed", `{"response":{"error":{"type":"invalid_request_error","code":"cyber_policy"}}}`},
+		{"context_window", "response.failed", `{"response":{"error":{"type":"invalid_request_error","code":"context_length_exceeded"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Header("X-Synthetic", "preserved")
+			before := openAIStreamRejectHeaders(c, account)
+			c.Header("Content-Type", "text/event-stream")
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Request-Id": {"synthetic"}}}
+			payload := []byte(tc.payload)
+			err := svc.openAIStreamRejectFailover(c, account, resp, before, tc.event, payload, extractOpenAISSEErrorMessage(payload))
+			require.False(t, c.Writer.Written())
+			require.Equal(t, "preserved", c.Writer.Header().Get("X-Synthetic"))
+			if tc.name != "match" {
+				require.Nil(t, err)
+				require.Equal(t, "text/event-stream", c.Writer.Header().Get("Content-Type"))
+				return
+			}
+			require.NotNil(t, err)
+			require.True(t, err.IsOpenAIUpstreamRejectFailover())
+			require.Equal(t, http.StatusTooManyRequests, err.StatusCode)
+			require.JSONEq(t, nested, string(err.ResponseBody))
+			require.Equal(t, GatewayFailureScopeRequest, err.Scope)
+			require.Equal(t, NextAccountRetry, err.NextAccountAction)
+			require.False(t, err.ShouldReportAccountScheduleFailure())
+			_, _, eligible := classifyOpenAIAPIKeyHealthFailure(err)
+			require.False(t, eligible)
+			require.Empty(t, c.Writer.Header().Get("Content-Type"))
+		})
+	}
+}
