@@ -11,7 +11,59 @@ import (
 	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/tidwall/gjson"
 )
+
+func (a *Account) ignoresOpenAIModelMapping() bool {
+	return a.IsOpenAIPassthroughEnabled() && !a.IsOpenAIPassthroughModelFilterEnabled()
+}
+
+// A successful empty list is authoritative. Only accounts without a usable response need local mappings or defaults.
+func (s *OpenAIGatewayService) discoverPassthroughModels(ctx context.Context, accounts []Account) (local []Account, discovered []string, complete bool) {
+	var candidates []int
+	for i := range accounts {
+		a := &accounts[i]
+		if !a.IsOpenAIPassthroughEnabled() {
+			continue
+		}
+		// The Chat Completions bridge still rewrites mapped aliases on filtered accounts.
+		if a.IsOpenAIPassthroughModelFilterEnabled() && shouldForwardOpenAIResponsesViaRawChatCompletions(a) && len(a.GetModelMapping()) > 0 {
+			continue
+		}
+		candidates = append(candidates, i)
+	}
+	catalogs, complete := discoverAccountCatalogs(ctx, accounts, candidates, s.fetchPassthroughModelIDs)
+	for i, ids := range catalogs {
+		if ids == nil {
+			local = append(local, accounts[i])
+		} else if discovered == nil {
+			discovered = ids
+		} else {
+			discovered = append(discovered, ids...)
+		}
+	}
+	return local, discovered, complete
+}
+
+func (s *OpenAIGatewayService) fetchPassthroughModelIDs(ctx context.Context, account *Account) []string {
+	if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
+		return []string{}
+	}
+	// A background refresh may replace Agent Identity credentials after this call returns.
+	upstream := *account
+	response, err := s.FetchOpenAIModelsList(ctx, &upstream)
+	if err != nil {
+		return nil
+	}
+	entries := gjson.GetBytes(response.Body, "data.#.id").Array()
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if id := entry.String(); account.IsModelSupported(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
 
 // FetchOpenAIModelsList discovers a single account's raw public model catalog.
 // API keys use the standard endpoint; OAuth reuses the authenticated, cached
@@ -178,7 +230,7 @@ func projectAccountModelsBody(body []byte, account *Account, group *Group, codex
 // the shared response, and never synthesizes models absent from this account.
 func projectAccountModelAliases(body []byte, account *Account, group *Group, codex bool) ([]byte, error) {
 	passthrough := account.IsOpenAIPassthroughEnabled()
-	if (passthrough && !account.IsOpenAIPassthroughModelFilterEnabled()) || len(account.GetModelMapping()) == 0 {
+	if account.ignoresOpenAIModelMapping() || len(account.GetModelMapping()) == 0 {
 		return body, nil
 	}
 	field, idField := "data", "id"

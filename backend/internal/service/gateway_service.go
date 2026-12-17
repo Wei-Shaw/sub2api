@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,6 +64,7 @@ IMPORTANT: You must NEVER generate or guess URLs for the user unless you are con
 
 	defaultUserGroupRateCacheTTL           = 30 * time.Second
 	defaultModelsListCacheTTL              = 15 * time.Second
+	modelsListIncompleteCacheTTL           = 5 * time.Second
 	postUsageBillingTimeout                = 15 * time.Second
 	claudeCodeNoopDeltaKeepaliveMinVersion = "2.1.193"
 	debugGatewayBodyEnv                    = "SUB2API_DEBUG_GATEWAY_BODY"
@@ -602,6 +605,13 @@ func modelsListCacheKey(groupID *int64, platform string) string {
 	return fmt.Sprintf("%d|%s", derefGroupID(groupID), strings.TrimSpace(platform))
 }
 
+const modelsListDiscoveryCacheSuffix = "|discovery"
+
+// Upstream discovery and local claim listings must not share a cache entry.
+func modelsListDiscoveryCacheKey(groupID *int64, platform string) string {
+	return modelsListCacheKey(groupID, platform) + modelsListDiscoveryCacheSuffix
+}
+
 func compositeModelOwnershipCacheKey(groupID int64, model string) string {
 	return fmt.Sprintf("%s%d|%s", compositeModelOwnershipCachePrefix, groupID, strings.TrimSpace(model))
 }
@@ -905,6 +915,8 @@ type GatewayService struct {
 	userGroupRateSF       singleflight.Group
 	modelsListCache       *gocache.Cache
 	modelsListCacheTTL    time.Duration
+	anthropicModelsCache  *gocache.Cache
+	anthropicModelsSF     singleflight.Group
 
 	modelAvailabilityDiagCache modelAvailabilityDiagnosisCache
 
@@ -981,6 +993,7 @@ func NewGatewayService(
 		settingService:        settingService,
 		modelsListCache:       gocache.New(modelsListTTL, time.Minute),
 		modelsListCacheTTL:    modelsListTTL,
+		anthropicModelsCache:  gocache.New(passthroughModelCacheTTL, time.Minute),
 		responseHeaderFilter:  compileResponseHeaderFilter(cfg),
 		tlsFPProfileService:   tlsFPProfileService,
 		channelService:        channelService,
@@ -1538,12 +1551,24 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	// Composite routing only recognizes local claims and must not import arbitrary upstream IDs.
+	return s.availableModels(ctx, groupID, platform, nil, false)
+}
+
+func (s *GatewayService) DiscoverAvailableModels(ctx context.Context, groupID *int64, platform string, openAI *OpenAIGatewayService) []string {
+	return s.availableModels(ctx, groupID, platform, openAI, true)
+}
+
+func (s *GatewayService) availableModels(ctx context.Context, groupID *int64, platform string, openAI *OpenAIGatewayService, discoverUpstream bool) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
+	if discoverUpstream {
+		cacheKey = modelsListDiscoveryCacheKey(groupID, platform)
+	}
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
 				modelsListCacheHitTotal.Add(1)
-				return cloneStringSlice(models)
+				return slices.Clone(models)
 			}
 		}
 	}
@@ -1568,17 +1593,30 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		accounts = filtered
 	}
 
-	// Collect unique models from all accounts
-	modelSet := make(map[string]struct{})
-	hasAnyMapping := false
+	localAccounts := accounts
+	var discovered []string
+	discoveryComplete := true
+	if discoverUpstream && groupID != nil {
+		switch {
+		case platform == PlatformOpenAI && openAI != nil:
+			localAccounts, discovered, discoveryComplete = openAI.discoverPassthroughModels(ctx, accounts)
+		case platform == PlatformAnthropic:
+			localAccounts, discovered, discoveryComplete = s.discoverAnthropicPassthroughModels(ctx, accounts)
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 
-	for _, acc := range accounts {
-		// Default passthrough accepts models independently of model_mapping, so a
-		// stale mapping on a passthrough account must not narrow the public list.
-		// Treat it like an unmapped account: skip its mapping here and let
-		// supplementUnmappedOpenAIModels contribute the default set. Mappings on
-		// the ordinary accounts in the same group still count.
-		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() {
+	// Collect unique models from all accounts
+	modelSet := make(map[string]struct{}, len(discovered))
+	for _, id := range discovered {
+		modelSet[id] = struct{}{}
+	}
+
+	for _, acc := range localAccounts {
+		// Unrestricted passthrough ignores stale mappings even when discovery fails.
+		if platform == PlatformOpenAI && acc.ignoresOpenAIModelMapping() {
 			continue
 		}
 
@@ -1592,58 +1630,47 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 					continue
 				}
 				modelSet[model] = struct{}{}
-				hasAnyMapping = true
 			}
 		} else if acc.IsOllamaCloud() {
 			// ollama_cloud 空 mapping：extra.allowed_models 清单即公开模型
 			// 列表（空映射下公开名=出站名）；无清单（deny-all）账号不贡献
 			// 任何模型名，与 IsModelSupported 的运行时白名单语义一致。
-			if allowed := ollamaCloudOutboundModelNames(&acc); len(allowed) > 0 {
-				hasAnyMapping = true
-				for _, model := range allowed {
-					modelSet[model] = struct{}{}
-				}
+			for _, model := range ollamaCloudOutboundModelNames(&acc) {
+				modelSet[model] = struct{}{}
 			}
 		}
 	}
 
-	// If no account has model_mapping, return nil (use default)
-	if !hasAnyMapping && platform == PlatformOpenAI {
-		models := filterRetiredOpenAIModelIDs(accounts, openai.DefaultModelIDs())
-		if len(models) != len(openai.DefaultModels) {
-			return models
+	var models []string
+	if len(modelSet) > 0 || (discovered != nil && (platform == PlatformAnthropic || !hasUnmappedOpenAIAccount(localAccounts))) {
+		models = slices.Sorted(maps.Keys(modelSet))
+		if platform == PlatformAnthropic && models == nil {
+			models = []string{}
 		}
-	}
-	if !hasAnyMapping {
-		if s.modelsListCache != nil {
-			s.modelsListCache.Set(cacheKey, []string(nil), s.modelsListCacheTTL)
-			modelsListCacheStoreTotal.Add(1)
+		if platform == PlatformOpenAI {
+			models = supplementUnmappedOpenAIModels(localAccounts, models)
+			models = filterRetiredOpenAIModelIDs(accounts, models)
 		}
-		return nil
-	}
-
-	// Convert to slice
-	models := make([]string, 0, len(modelSet))
-	for model := range modelSet {
-		models = append(models, model)
-	}
-	sort.Strings(models)
-
-	if platform == PlatformOpenAI {
-		models = supplementUnmappedOpenAIModels(accounts, models)
-		models = filterRetiredOpenAIModelIDs(accounts, models)
-		// nil means "use defaults" to listing callers; an empty filtered catalog
-		// must remain authoritative instead of resurrecting retired defaults.
-		if len(models) == 0 {
-			return models
+		if platform == PlatformAnthropic && discovered != nil {
+			models = supplementUnmappedAnthropicModels(localAccounts, models)
+		}
+	} else if platform == PlatformOpenAI {
+		filtered := filterRetiredOpenAIModelIDs(accounts, openai.DefaultModelIDs())
+		if len(filtered) != len(openai.DefaultModels) {
+			models = filtered
 		}
 	}
 
 	if s.modelsListCache != nil {
-		s.modelsListCache.Set(cacheKey, cloneStringSlice(models), s.modelsListCacheTTL)
+		// A partial discovery must not pin a degraded catalog for the whole TTL.
+		ttl := s.modelsListCacheTTL
+		if !discoveryComplete {
+			ttl = min(ttl, modelsListIncompleteCacheTTL)
+		}
+		s.modelsListCache.Set(cacheKey, slices.Clone(models), ttl)
 		modelsListCacheStoreTotal.Add(1)
 	}
-	return cloneStringSlice(models)
+	return models
 }
 
 // compositeOwnershipQueryPlatforms 返回 ownership 候选扫描的平台全集。
@@ -1805,6 +1832,7 @@ func (s *GatewayService) InvalidateAvailableModelsCache(groupID *int64, platform
 	// 完整匹配时精准失效；否则按维度批量失效。
 	if groupID != nil && normalizedPlatform != "" {
 		s.modelsListCache.Delete(modelsListCacheKey(groupID, normalizedPlatform))
+		s.modelsListCache.Delete(modelsListDiscoveryCacheKey(groupID, normalizedPlatform))
 		return
 	}
 
@@ -1821,7 +1849,7 @@ func (s *GatewayService) InvalidateAvailableModelsCache(groupID *int64, platform
 		if groupID != nil && groupPart != targetGroup {
 			continue
 		}
-		if normalizedPlatform != "" && parts[1] != normalizedPlatform {
+		if normalizedPlatform != "" && strings.TrimSuffix(parts[1], modelsListDiscoveryCacheSuffix) != normalizedPlatform {
 			continue
 		}
 		s.modelsListCache.Delete(key)
