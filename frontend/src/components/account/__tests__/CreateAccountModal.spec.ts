@@ -535,6 +535,33 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_request_compression).toBe(true)
   })
 
+  it('shows and submits Codex video_read bridge override only for OpenAI OAuth accounts', async () => {
+    const untouched = await openCodexImportStep()
+    await untouched.get('[data-testid="import-codex-session"]').trigger('click')
+    await flushPromises()
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('codex_video_read_bridge')
+    untouched.unmount()
+
+    importCodexSessionMock.mockClear()
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-testid="create-codex-video-read-bridge-select"]').exists()).toBe(true)
+
+    await wrapper.findComponent('[data-testid="create-codex-video-read-bridge-select"]').vm.$emit('update:modelValue', 'enabled')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex Video OAuth')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-session"]').trigger('click')
+    await flushPromises()
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_video_read_bridge).toBe(true)
+    wrapper.unmount()
+
+    const apiKeyWrapper = mountModal()
+    await selectButtonByText(apiKeyWrapper, 'OpenAI')
+    await selectButtonByText(apiKeyWrapper, 'API Key')
+    expect(apiKeyWrapper.find('[data-testid="create-codex-video-read-bridge-select"]').exists()).toBe(false)
+    apiKeyWrapper.unmount()
+  })
+
   it('enables upstream billing probes by default for new OpenAI API key accounts', async () => {
     await submitApiKeyAccount('openai')
 
