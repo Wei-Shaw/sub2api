@@ -234,7 +234,11 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			return nil, VideoFailure(ctx, err)
 		}
 		defer func() {
-			_ = workingLease.SetTurnPayloadBytes(0)
+			// Retain turnPayloadHeld on success so the final response bytes stay
+			// accounted until the caller finishes writing them and releases the lease.
+			if errRun != nil {
+				_ = workingLease.SetTurnPayloadBytes(0)
+			}
 			_ = workingLease.SetDocBytes(0)
 		}()
 	}
@@ -360,7 +364,13 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 					return nil, err
 				}
 			}
-			return final.Bytes(), nil
+			finalBytes := final.Bytes()
+			if workingLease != nil {
+				if err := workingLease.SetTurnPayloadBytes(int64(len(finalBytes))); err != nil {
+					return nil, err
+				}
+			}
+			return finalBytes, nil
 		}
 
 		callStatus := strings.ToLower(strings.TrimSpace(call.Get("status").String()))
@@ -487,11 +497,61 @@ func validateTerminalTurnResponse(result ojson.Result) error {
 		}
 		return NewPostUploadStatusError(http.StatusBadGateway)
 	default:
-		if len(result.Get("output").Array()) == 0 {
+		if !outputHasVisibleProduct(result.Get("output")) {
 			return NewPostUploadStatusError(http.StatusBadGateway)
 		}
 		return nil
 	}
+}
+
+func outputHasVisibleProduct(output ojson.Result) bool {
+	if !output.IsArray() {
+		return false
+	}
+	for _, item := range output.Array() {
+		if !item.IsObject() {
+			return true
+		}
+		switch strings.TrimSpace(item.Get("type").String()) {
+		case "reasoning":
+			continue
+		case "message":
+			if messageItemHasVisibleText(item) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func messageItemHasVisibleText(item ojson.Result) bool {
+	if text := item.Get("text"); text.Exists() && strings.TrimSpace(text.String()) != "" {
+		return true
+	}
+	content := item.Get("content")
+	if !content.Exists() || content.Type == ojson.Null {
+		return false
+	}
+	if content.Type == ojson.String {
+		return strings.TrimSpace(content.String()) != ""
+	}
+	for _, part := range content.Array() {
+		switch strings.TrimSpace(part.Get("type").String()) {
+		case "output_text", "text":
+			if strings.TrimSpace(part.Get("text").String()) != "" {
+				return true
+			}
+		case "refusal":
+			if strings.TrimSpace(part.Get("refusal").String()) != "" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func hasPositiveUsageLeaf(obj ojson.Result, depth int) bool {

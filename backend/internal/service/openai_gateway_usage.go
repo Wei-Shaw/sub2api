@@ -861,7 +861,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 	longContextBillingGate *bool,
 	modelLongContextExempt bool,
 ) (*CostBreakdown, error) {
-	if result == nil || len(result.TurnUsages) <= 1 {
+	if result == nil || len(result.TurnUsages) == 0 {
 		return s.calculateOpenAIRecordUsageTokenCost(
 			ctx,
 			apiKey,
@@ -958,18 +958,19 @@ func resolveOpenAITurnUsageServiceTiers(account *Account, result *OpenAIForwardR
 }
 
 func resultBillsOpenAIFastAtStandard(apiKey *APIKey, account *Account, result *OpenAIForwardResult, serviceTier string) bool {
-	if groupBillsOpenAIFastAtStandard(apiKey, account, serviceTier) {
-		return true
-	}
-	if result == nil || len(result.TurnUsages) <= 1 {
+	if result != nil && len(result.TurnUsages) > 0 {
+		for _, tu := range result.TurnUsages {
+			tier := serviceTier
+			if tu.HasBillingServiceTier {
+				tier = tu.BillingServiceTier
+			}
+			if groupBillsOpenAIFastAtStandard(apiKey, account, tier) {
+				return true
+			}
+		}
 		return false
 	}
-	for _, tu := range result.TurnUsages {
-		if tu.HasBillingServiceTier && groupBillsOpenAIFastAtStandard(apiKey, account, tu.BillingServiceTier) {
-			return true
-		}
-	}
-	return false
+	return groupBillsOpenAIFastAtStandard(apiKey, account, serviceTier)
 }
 
 func resolveTurnBillingServiceTier(turnUsage OpenAIUsage, defaultTier string, capFastToStandard bool) string {

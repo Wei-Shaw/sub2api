@@ -323,7 +323,7 @@ func applyAccountStatsCostWithTurns(
 	longContextPricingEnabled bool,
 	upstreamPriceFactor float64,
 ) {
-	if len(turnUsages) <= 1 {
+	if len(turnUsages) == 0 {
 		applyAccountStatsCost(
 			ctx, usageLog, cs, bs, accountID, groupID, upstreamModel, requestedModel,
 			tokens, totalCost, pricingAt, longContextPricingEnabled, upstreamPriceFactor,

@@ -797,4 +797,25 @@ func TestSharedWorkingLeaseBoundsConcurrentFrameAndReplayMemory(t *testing.T) {
 	if used := s.WorkingUsed(); used != 0 {
 		t.Fatalf("workingUsed = %d, want 0", used)
 	}
+
+	// AcquireWorkingLease bounds concurrent active video_read inspection loops.
+	s.maxActiveReads = 2
+	slot1, err := s.AcquireWorkingLease()
+	if err != nil {
+		t.Fatalf("AcquireWorkingLease 1: %v", err)
+	}
+	slot2, err := s.AcquireWorkingLease()
+	if err != nil {
+		t.Fatalf("AcquireWorkingLease 2: %v", err)
+	}
+	if _, err := s.AcquireWorkingLease(); err == nil {
+		t.Fatal("expected 3rd AcquireWorkingLease to fail when maxActiveReads == 2")
+	}
+	slot1.ReleaseAll()
+	slot3, err := s.AcquireWorkingLease()
+	if err != nil {
+		t.Fatalf("AcquireWorkingLease after ReleaseAll: %v", err)
+	}
+	slot2.ReleaseAll()
+	slot3.ReleaseAll()
 }

@@ -99,11 +99,16 @@ func tokenInflightEstimate(model string, body []byte) service.InflightEstimateRe
 }
 
 // videoReadInflightEstimate 为服务端多轮 video_read 循环估算在途预留输入（最多 5 轮 + 16 MiB 抽帧预算）。
+// Codex OAuth 转换在每轮转发前都会剥离客户端传入的 max_output_tokens，因此忽略客户端输出上限，统一按配置的默认输出估算。
 func videoReadInflightEstimate(model string, body []byte) service.InflightEstimateRequest {
-	req := tokenInflightEstimate(model, body)
-	req.Turns = openaivideo.MaxInferenceTurns
-	req.ExtraTurnBodyBytes = openaivideo.DefaultMaxTurnFrameBytes
-	return req
+	return service.InflightEstimateRequest{
+		Model:              model,
+		BodyBytes:          len(body),
+		MaxTokens:          0,
+		Kind:               service.InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	}
 }
 
 func inflightNoop() {}

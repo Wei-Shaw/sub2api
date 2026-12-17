@@ -1586,6 +1586,7 @@ func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInfligh
 
 		videoBody := fmt.Sprintf(`{
 			"model": "gpt-5.4",
+			"max_output_tokens": 1,
 			"tools": [{"type": "video_read", "execution": "server"}],
 			"input": [{"type": "message", "role": "user", "content": [
 				{"type": "input_video_reference", "execution": "server", "file_id": %q},

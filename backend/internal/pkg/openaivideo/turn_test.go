@@ -319,17 +319,48 @@ func TestUsageAggregationPreservesNestedTTLAndFrameModeration(t *testing.T) {
 
 func TestVideoTerminalValidationAndOverlappingReplayWorkingLease(t *testing.T) {
 	t.Run("rejects empty completed turn after video_read as post-upload failure", func(t *testing.T) {
+		for _, nonVisible := range []string{
+			`{"id":"resp_empty","status":"completed","output":[]}`,
+			`{"id":"resp_reasoning_only","status":"completed","output":[{"id":"rs_2","type":"reasoning","summary":[]}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}`,
+			`{"id":"resp_empty_msg","status":"completed","output":[{"id":"msg_2","type":"message","role":"assistant","content":[]}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}`,
+			`{"id":"resp_blank_text","status":"completed","output":[{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"output_text","text":"   "}]}]}`,
+		} {
+			calls := 0
+			_, err := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+				calls++
+				if calls == 1 {
+					return []byte(callBody), nil
+				}
+				return []byte(nonVisible), nil
+			})
+			statusErr, ok := errors.AsType[UpstreamStatusError](err)
+			if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != 502 {
+				t.Fatalf("nonVisible=%s err = %#v, want post-upload 502 UpstreamStatusError", nonVisible, err)
+			}
+		}
+	})
+
+	t.Run("retains final response reservation on success until caller releases lease", func(t *testing.T) {
+		store := NewStore()
+		lease := store.NewWorkingLease()
+		ctx := WithWorkingLease(WithFile(t.Context(), "file-control", []byte("control")), lease)
 		calls := 0
-		_, err := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+		out, err := runVideoFixture(ctx, []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
 			calls++
 			if calls == 1 {
 				return []byte(callBody), nil
 			}
-			return []byte(`{"id":"resp_empty","status":"completed","output":[]}`), nil
+			return []byte(answerBody), nil
 		})
-		statusErr, ok := errors.AsType[UpstreamStatusError](err)
-		if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != 502 {
-			t.Fatalf("empty completed terminal err = %#v, want post-upload 502 UpstreamStatusError", err)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if got := store.WorkingUsed(); got < int64(len(out)) {
+			t.Fatalf("WorkingUsed on successful return = %d, want >= final response len %d", got, len(out))
+		}
+		lease.ReleaseAll()
+		if got := store.WorkingUsed(); got != 0 {
+			t.Fatalf("WorkingUsed after ReleaseAll = %d, want 0", got)
 		}
 	})
 

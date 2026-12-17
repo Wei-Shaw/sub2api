@@ -703,4 +703,50 @@ func TestViewEnforcesRemainingFrameBudgetDuringReadAndDecodeAndIdleTimeout(t *te
 			t.Fatalf("WorkingUsed after ReleaseAll = %d, want 0", got)
 		}
 	})
+
+	t.Run("SSE frame stream reserves reader and data capacity and retries transient 408/429/500 blob PUTs", func(t *testing.T) {
+		frameB64 := strings.Repeat("QUFB", 16*1024) // 64 KiB base64
+		sseBody := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"" + frameB64 + "\"}]}}\n\n"
+		tr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+			return response(http.StatusOK, "text/event-stream", sseBody)
+		})}
+		store := NewStore()
+		// 120 KiB fits 32 KiB reader buffer + ~65 KiB event data alone, but NOT + ~64 KiB decoded frame.
+		store.maxWorking = 120 << 10
+		lease := store.NewWorkingLease()
+		ctx := WithWorkingLease(t.Context(), lease)
+		if _, err := newRemote(tr).View(ctx, "sediment://file_abc", 0, 1, 1); err == nil {
+			t.Fatal("expected tight SSE working budget to fail with MemoryLimitError")
+		}
+		if got := store.WorkingUsed(); got != 0 {
+			t.Fatalf("WorkingUsed after failed SSE View = %d, want 0", got)
+		}
+
+		store.maxWorking = 256 << 10
+		frames, err := newRemote(tr).View(ctx, "sediment://file_abc", 0, 1, 1)
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("SSE View() err=%v len=%d", err, len(frames))
+		}
+		lease.ReleaseAll()
+
+		// Verify 408, 429, and 500 on blob PUT are retried before succeeding.
+		noSleep(t)
+		target, err := validateUploadURL(signedUploadURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statuses := []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusCreated}
+		idx := 0
+		putTr := &fakeTransport{handle: func(_ recordedRequest, _ int) *http.Response {
+			code := statuses[idx]
+			idx++
+			return response(code, "", "", "Retry-After", "1")
+		}}
+		if err := putBlob(t.Context(), putTr.Do, target, nil, []byte("hello")); err != nil {
+			t.Fatalf("putBlob retry across 408/429/500 failed: %v", err)
+		}
+		if idx != len(statuses) {
+			t.Fatalf("putBlob attempts = %d, want %d", idx, len(statuses))
+		}
+	})
 }

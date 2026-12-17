@@ -36,9 +36,13 @@ const (
 	// DefaultMaxOwnerFiles bounds one caller's stored plus in-flight uploads.
 	DefaultMaxOwnerFiles = 64
 	// DefaultMaxWorkingBytes bounds shared in-flight memory across concurrent
-	// video_read requests for MCP frame reads, decoded frame data URLs, and
-	// stateless multi-turn replay payloads.
-	DefaultMaxWorkingBytes int64 = 64 << 20
+	// video_read requests for MCP frame reads, decoded frame data URLs,
+	// multi-turn replay documents, payload transformations, and SSE turn buffers.
+	DefaultMaxWorkingBytes int64 = 128 << 20
+	// DefaultMaxActiveReads bounds the number of concurrent in-flight video_read
+	// inspection loops per instance so unpooled JSON/HTTP scratch allocations
+	// remain strictly bounded.
+	DefaultMaxActiveReads = 8
 	// DefaultTTL is how long an uploaded MP4 remains readable in memory.
 	DefaultTTL = 15 * time.Minute
 	// DefaultUploadTimeout bounds the total wall-clock read duration of one
@@ -109,27 +113,29 @@ func DeriveOwnerHash(userID, apiKeyID int64, apiKey string) (OwnerHash, bool) {
 // caller identity that uploaded them. Global, per-user, and per-caller limits
 // count in-flight reservations, stored files, and leased removals.
 type Store struct {
-	mu            sync.Mutex
-	files         map[string]*storedFile
-	owners        map[OwnerHash]*ownerUsage
-	users         map[[sha256.Size]byte]*ownerUsage
-	used          int64 // stored bytes plus in-flight reservations and leased removals
-	workingUsed   int64 // shared in-flight frame + replay working bytes
-	pending       int   // in-flight upload reservations
-	retained      int   // unlinked files still held by active request leases
-	maxFile       int64
-	maxTotal      int64
-	maxFiles      int
-	maxOwnerBytes int64
-	maxOwnerFiles int
-	maxUserBytes  int64 // 0 means follow maxOwnerBytes
-	maxUserFiles  int   // 0 means follow maxOwnerFiles
-	maxWorking    int64
-	ttl           time.Duration
-	uploadTimeout time.Duration
-	now           func() time.Time
-	timer         *time.Timer
-	stopped       bool
+	mu             sync.Mutex
+	files          map[string]*storedFile
+	owners         map[OwnerHash]*ownerUsage
+	users          map[[sha256.Size]byte]*ownerUsage
+	used           int64 // stored bytes plus in-flight reservations and leased removals
+	workingUsed    int64 // shared in-flight frame + replay + transform + response working bytes
+	activeReads    int   // active concurrent video_read working leases
+	pending        int   // in-flight upload reservations
+	retained       int   // unlinked files still held by active request leases
+	maxFile        int64
+	maxTotal       int64
+	maxFiles       int
+	maxOwnerBytes  int64
+	maxOwnerFiles  int
+	maxUserBytes   int64 // 0 means follow maxOwnerBytes
+	maxUserFiles   int   // 0 means follow maxOwnerFiles
+	maxWorking     int64
+	maxActiveReads int
+	ttl            time.Duration
+	uploadTimeout  time.Duration
+	now            func() time.Time
+	timer          *time.Timer
+	stopped        bool
 }
 
 type ownerUsage struct {
@@ -155,18 +161,19 @@ func NewStore() *Store {
 
 func newStore(maxFile, maxTotal int64, maxFiles int, ttl time.Duration) *Store {
 	return &Store{
-		files:         make(map[string]*storedFile),
-		owners:        make(map[OwnerHash]*ownerUsage),
-		users:         make(map[[sha256.Size]byte]*ownerUsage),
-		maxFile:       maxFile,
-		maxTotal:      maxTotal,
-		maxFiles:      maxFiles,
-		maxOwnerBytes: DefaultMaxOwnerBytes,
-		maxOwnerFiles: DefaultMaxOwnerFiles,
-		maxWorking:    DefaultMaxWorkingBytes,
-		ttl:           ttl,
-		uploadTimeout: DefaultUploadTimeout,
-		now:           time.Now,
+		files:          make(map[string]*storedFile),
+		owners:         make(map[OwnerHash]*ownerUsage),
+		users:          make(map[[sha256.Size]byte]*ownerUsage),
+		maxFile:        maxFile,
+		maxTotal:       maxTotal,
+		maxFiles:       maxFiles,
+		maxOwnerBytes:  DefaultMaxOwnerBytes,
+		maxOwnerFiles:  DefaultMaxOwnerFiles,
+		maxWorking:     DefaultMaxWorkingBytes,
+		maxActiveReads: DefaultMaxActiveReads,
+		ttl:            ttl,
+		uploadTimeout:  DefaultUploadTimeout,
+		now:            time.Now,
 	}
 }
 
@@ -175,15 +182,19 @@ type workingLeaseKey struct{}
 // WorkingLease tracks shared working memory reserved by one in-flight
 // video_read request across all concurrently live buffers: MCP response read
 // buffers, decoded frame data URLs, mutable multi-turn replay document state,
-// and serialized turn/final payloads. Overlapping buffers are reserved before
-// allocation and released only after each buffer is no longer retained.
+// serialized turn/final payloads, outbound JSON transformation buffers, and
+// inbound inference SSE response buffers. Overlapping buffers are reserved
+// before allocation and released only after each buffer is no longer retained.
 type WorkingLease struct {
 	store           *Store
 	mu              sync.Mutex
+	slotHeld        bool
 	readHeld        int64
 	framesHeld      int64
 	docHeld         int64
 	turnPayloadHeld int64
+	transformHeld   int64
+	inferRespHeld   int64
 }
 
 // NewWorkingLease creates a per-request working-memory lease backed by s.
@@ -192,6 +203,26 @@ func (s *Store) NewWorkingLease() *WorkingLease {
 		return nil
 	}
 	return &WorkingLease{store: s}
+}
+
+// AcquireWorkingLease reserves one active concurrent video_read execution slot
+// and returns a WorkingLease backed by s.
+func (s *Store) AcquireWorkingLease() (*WorkingLease, error) {
+	if s == nil {
+		return nil, NewMemoryLimitError()
+	}
+	s.mu.Lock()
+	limit := s.maxActiveReads
+	if limit <= 0 {
+		limit = DefaultMaxActiveReads
+	}
+	if s.activeReads >= limit {
+		s.mu.Unlock()
+		return nil, NewMemoryLimitError()
+	}
+	s.activeReads++
+	s.mu.Unlock()
+	return &WorkingLease{store: s, slotHeld: true}, nil
 }
 
 // WorkingUsed returns the current shared working-memory bytes reserved across
@@ -369,20 +400,79 @@ func (l *WorkingLease) SetTurnPayloadBytes(n int64) error {
 	return nil
 }
 
-// ReleaseAll refunds all remaining working bytes held by this lease.
+// SetTransformBytes updates the working-memory reservation for outbound turn
+// payload transformation and prepared request buffers.
+func (l *WorkingLease) SetTransformBytes(n int64) error {
+	if l == nil || l.store == nil {
+		return nil
+	}
+	if n < 0 {
+		n = 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	diff := n - l.transformHeld
+	if diff > 0 {
+		if !l.store.reserveWorking(diff) {
+			return NewMemoryLimitError()
+		}
+		l.transformHeld = n
+		return nil
+	}
+	if diff < 0 {
+		refund := -diff
+		l.transformHeld = n
+		l.store.releaseWorking(refund)
+	}
+	return nil
+}
+
+// SetInferResponseBytes updates the working-memory reservation for the active
+// upstream inference turn response buffer.
+func (l *WorkingLease) SetInferResponseBytes(n int64) error {
+	if l == nil || l.store == nil {
+		return nil
+	}
+	if n < 0 {
+		n = 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	diff := n - l.inferRespHeld
+	if diff > 0 {
+		if !l.store.reserveWorking(diff) {
+			return NewMemoryLimitError()
+		}
+		l.inferRespHeld = n
+		return nil
+	}
+	if diff < 0 {
+		refund := -diff
+		l.inferRespHeld = n
+		l.store.releaseWorking(refund)
+	}
+	return nil
+}
+
+// ReleaseAll refunds all remaining working bytes and any active-read slot held
+// by this lease.
 func (l *WorkingLease) ReleaseAll() {
 	if l == nil || l.store == nil {
 		return
 	}
 	l.mu.Lock()
-	refund := l.readHeld + l.framesHeld + l.docHeld + l.turnPayloadHeld
+	refund := l.readHeld + l.framesHeld + l.docHeld + l.turnPayloadHeld + l.transformHeld + l.inferRespHeld
+	releaseSlot := l.slotHeld
+	l.slotHeld = false
 	l.readHeld = 0
 	l.framesHeld = 0
 	l.docHeld = 0
 	l.turnPayloadHeld = 0
+	l.transformHeld = 0
+	l.inferRespHeld = 0
 	l.mu.Unlock()
-	if refund > 0 {
-		l.store.releaseWorking(refund)
+	if refund > 0 || releaseSlot {
+		l.store.releaseWorkingAndSlot(refund, releaseSlot)
 	}
 }
 
@@ -404,13 +494,22 @@ func (s *Store) reserveWorking(n int64) bool {
 }
 
 func (s *Store) releaseWorking(n int64) {
-	if s == nil || n <= 0 {
+	s.releaseWorkingAndSlot(n, false)
+}
+
+func (s *Store) releaseWorkingAndSlot(n int64, releaseSlot bool) {
+	if s == nil || (n <= 0 && !releaseSlot) {
 		return
 	}
 	s.mu.Lock()
-	s.workingUsed -= n
-	if s.workingUsed < 0 {
-		s.workingUsed = 0
+	if n > 0 {
+		s.workingUsed -= n
+		if s.workingUsed < 0 {
+			s.workingUsed = 0
+		}
+	}
+	if releaseSlot && s.activeReads > 0 {
+		s.activeReads--
 	}
 	s.mu.Unlock()
 }

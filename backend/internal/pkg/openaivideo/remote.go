@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"encoding/base64"
 	"encoding/json"
@@ -487,7 +488,7 @@ func putBlob(ctx context.Context, do HTTPDoFunc, target *url.URL, uploadHeaders 
 			} else {
 				failure = fmt.Errorf("openaivideo: blob upload to %s failed with status %d (azure_client_request_id=%s, azure_request_id=%s, azure_error_code=%s)",
 					host, resp.StatusCode, requestID, headerOr(resp.Header, "x-ms-request-id"), headerOr(resp.Header, "x-ms-error-code"))
-				retryable = resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout
+				retryable = isRetryableBlobStatus(resp.StatusCode)
 				serverDelay, hasDelay = blobRetryAfter(resp.Header)
 			}
 		}
@@ -583,14 +584,21 @@ func (s *mcpSession) request(ctx context.Context, body []byte, id string) ([]byt
 	if message == nil {
 		return nil, errors.New("openaivideo: MCP server accepted a request without a response")
 	}
-	if rpcErr := ojson.GetBytes(message, "error"); rpcErr.Exists() {
+	if rpcErr := ojson.GetBytesNoCopy(message, "error"); rpcErr.Exists() {
 		return nil, fmt.Errorf("openaivideo: MCP error %d: %s", rpcErr.Get("code").Int(), truncate(rpcErr.Get("message").String()))
 	}
-	result := ojson.GetBytes(message, "result")
+	result := ojson.GetBytesNoCopy(message, "result")
 	if !result.Exists() {
 		return nil, errors.New("openaivideo: MCP response has no result")
 	}
-	return []byte(result.Raw), nil
+	return rawJSONBytesNoCopy(result.Raw), nil
+}
+
+func rawJSONBytesNoCopy(raw string) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+	return unsafe.Slice(unsafe.StringData(raw), len(raw))
 }
 
 func (s *mcpSession) post(ctx context.Context, body []byte, id string) ([]byte, error) {
@@ -659,14 +667,13 @@ func (s *mcpSession) post(ctx context.Context, body []byte, id string) ([]byte, 
 		r:           idleBody,
 		limit:       readLimit,
 		exceededErr: limitExceededErr,
-		lease:       lease,
 	}
 	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	switch mediaType {
 	case "text/event-stream":
-		return readEventStream(limitedBody, id, int(min(readLimit+1024, maxMCPResponseBytes)))
+		return readEventStream(limitedBody, id, int(min(readLimit+1024, maxMCPResponseBytes)), lease)
 	case "application/json":
-		payload, errRead := io.ReadAll(limitedBody)
+		payload, errRead := readAllWithWorkingLease(limitedBody, readLimit, lease)
 		if errRead != nil {
 			if errors.Is(errRead, ErrIdleTimeout) {
 				return nil, errRead
@@ -727,61 +734,202 @@ func (s *mcpSession) close(ctx context.Context) {
 	closeBody(resp)
 }
 
-func readEventStream(body io.Reader, id string, maxTokenBytes int) ([]byte, error) {
+const sseReaderBufBytes = 32 * 1024
+
+func readAllWithWorkingLease(r io.Reader, maxBytes int64, lease *WorkingLease) ([]byte, error) {
+	initialCap := int(min(int64(workingReadChunkBytes), max(maxBytes, 512)))
+	if lease != nil {
+		if err := lease.AddReadBytes(int64(initialCap)); err != nil {
+			return nil, err
+		}
+	}
+	buf := make([]byte, 0, initialCap)
+	for {
+		if len(buf) == cap(buf) {
+			nextCap := cap(buf) * 2
+			if maxBytes > 0 && int64(nextCap) > maxBytes+1 {
+				nextCap = int(maxBytes + 1)
+			}
+			if nextCap <= cap(buf) {
+				nextCap = cap(buf) + 512
+			}
+			if lease != nil {
+				if err := lease.AddReadBytes(int64(nextCap - cap(buf))); err != nil {
+					return nil, err
+				}
+			}
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			buf = grown
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return buf, nil
+			}
+			return nil, err
+		}
+	}
+}
+
+func appendWithWorkingLease(dst, src []byte, maxBytes int, lease *WorkingLease) ([]byte, error) {
+	if len(src) == 0 {
+		return dst, nil
+	}
+	need := len(dst) + len(src)
+	if maxBytes > 0 && need > maxBytes {
+		return nil, bufio.ErrTooLong
+	}
+	if need > cap(dst) {
+		nextCap := max(cap(dst)*2, sseReaderBufBytes)
+		if nextCap < need {
+			nextCap = need
+		}
+		if maxBytes > 0 && nextCap > maxBytes {
+			nextCap = maxBytes
+		}
+		if lease != nil {
+			if err := lease.AddReadBytes(int64(nextCap - cap(dst))); err != nil {
+				return nil, err
+			}
+		}
+		grown := make([]byte, len(dst), nextCap)
+		copy(grown, dst)
+		dst = grown
+	}
+	return append(dst, src...), nil
+}
+
+func readEventStream(body io.Reader, id string, maxTokenBytes int, lease *WorkingLease) ([]byte, error) {
 	if maxTokenBytes <= 64*1024 {
 		maxTokenBytes = maxJSONResponseBytes
 	}
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxTokenBytes)
+	if lease != nil {
+		if err := lease.AddReadBytes(sseReaderBufBytes); err != nil {
+			return nil, err
+		}
+	}
+	br := bufio.NewReaderSize(body, sseReaderBufBytes)
 	var (
-		data      bytes.Buffer
+		data      []byte
 		hasData   bool
 		eventName string
 	)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if hasData && (eventName == "" || eventName == "message") && isResponseFor(data.Bytes(), id) {
-				return append([]byte(nil), data.Bytes()...), nil
-			}
-			data.Reset()
-			hasData = false
-			eventName = ""
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		field, value, _ := strings.Cut(line, ":")
-		value = strings.TrimPrefix(value, " ")
-		switch field {
-		case "data":
-			if hasData {
-				_ = data.WriteByte('\n')
-			}
-			_, _ = data.WriteString(value)
-			hasData = true
-		case "event":
-			eventName = value
-		}
-	}
-	if err := scanner.Err(); err != nil {
+	mapStreamErr := func(err error) error {
 		if errors.Is(err, ErrIdleTimeout) {
-			return nil, err
+			return err
 		}
 		if _, ok := errors.AsType[TurnError](err); ok {
-			return nil, err
+			return err
 		}
 		if _, ok := errors.AsType[MemoryLimitError](err); ok {
-			return nil, err
+			return err
 		}
 		if errors.Is(err, bufio.ErrTooLong) && id == "1" {
-			return nil, NewFrameBudgetExceededError()
+			return NewFrameBudgetExceededError()
 		}
-		return nil, fmt.Errorf("openaivideo: read MCP event stream: %w", err)
+		return fmt.Errorf("openaivideo: read MCP event stream: %w", err)
 	}
-	if hasData && (eventName == "" || eventName == "message") && isResponseFor(data.Bytes(), id) {
-		return append([]byte(nil), data.Bytes()...), nil
+	discardRestOfLine := func() error {
+		for {
+			_, err := br.ReadSlice('\n')
+			if errors.Is(err, bufio.ErrBufferFull) {
+				continue
+			}
+			return err
+		}
+	}
+
+	for {
+		frag, err := br.ReadSlice('\n')
+		partial := errors.Is(err, bufio.ErrBufferFull)
+		if len(frag) > 0 || errors.Is(err, io.EOF) {
+			if !partial {
+				frag = bytes.TrimRight(frag, "\r\n")
+			}
+			if len(frag) == 0 && !partial {
+				if err == nil || hasData {
+					if hasData && (eventName == "" || eventName == "message") && isResponseFor(data, id) {
+						return data, nil
+					}
+					data = data[:0]
+					hasData = false
+					eventName = ""
+				}
+			} else if len(frag) > 0 && frag[0] == ':' {
+				if partial {
+					err = discardRestOfLine()
+				}
+			} else {
+				field, value, hasColon := bytes.Cut(frag, []byte(":"))
+				if !hasColon && partial {
+					// Field name alone exceeded 32 KiB; discard unknown oversized field.
+					err = discardRestOfLine()
+				} else {
+					if hasColon && len(value) > 0 && value[0] == ' ' {
+						value = value[1:]
+					} else if !hasColon {
+						value = nil
+					}
+					switch string(field) {
+					case "data":
+						var errAppend error
+						if hasData {
+							data, errAppend = appendWithWorkingLease(data, []byte("\n"), maxTokenBytes, lease)
+						}
+						if errAppend == nil {
+							data, errAppend = appendWithWorkingLease(data, value, maxTokenBytes, lease)
+						}
+						for partial && errAppend == nil {
+							more, moreErr := br.ReadSlice('\n')
+							partial = errors.Is(moreErr, bufio.ErrBufferFull)
+							if !partial {
+								more = bytes.TrimRight(more, "\r\n")
+							}
+							data, errAppend = appendWithWorkingLease(data, more, maxTokenBytes, lease)
+							err = moreErr
+						}
+						if errAppend != nil {
+							return nil, mapStreamErr(errAppend)
+						}
+						// Strip a trailing '\r' in the rare case '\r' and '\n' straddled a 32 KiB boundary.
+						if len(data) > 0 && data[len(data)-1] == '\r' {
+							data = data[:len(data)-1]
+						}
+						hasData = true
+					case "event":
+						ev := append([]byte(nil), value...)
+						for partial {
+							more, moreErr := br.ReadSlice('\n')
+							partial = errors.Is(moreErr, bufio.ErrBufferFull)
+							if !partial {
+								more = bytes.TrimRight(more, "\r\n")
+							}
+							if len(ev)+len(more) <= 256 {
+								ev = append(ev, more...)
+							}
+							err = moreErr
+						}
+						eventName = string(bytes.TrimRight(ev, "\r"))
+					default:
+						if partial {
+							err = discardRestOfLine()
+						}
+					}
+				}
+			}
+		}
+
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, mapStreamErr(err)
+		}
+	}
+	if hasData && (eventName == "" || eventName == "message") && isResponseFor(data, id) {
+		return data, nil
 	}
 	return nil, errors.New("openaivideo: MCP event stream ended without a response")
 }
@@ -936,6 +1084,20 @@ func isFileIDChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
 }
 
+func isRetryableBlobStatus(code int) bool {
+	switch code {
+	case http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
 func clampBlobRetryDelay(d time.Duration) time.Duration {
 	if d < 0 {
 		return 0
@@ -1019,12 +1181,10 @@ func setAll(doc *ojson.Doc, pairs ...any) error {
 }
 
 type limitedReader struct {
-	r            io.Reader
-	limit        int64
-	read         int64
-	exceededErr  error
-	lease        *WorkingLease
-	leaseCharged int64
+	r           io.Reader
+	limit       int64
+	read        int64
+	exceededErr error
 }
 
 func (l *limitedReader) Read(p []byte) (int, error) {
@@ -1052,18 +1212,6 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 				return 0, l.exceededErr
 			}
 			return 0, fmt.Errorf("response exceeds %d bytes", l.limit)
-		}
-		if l.lease != nil {
-			for l.leaseCharged < l.read {
-				chunk := min(int64(workingReadChunkBytes), l.limit-l.leaseCharged)
-				if chunk <= 0 {
-					chunk = l.read - l.leaseCharged
-				}
-				if errReserve := l.lease.AddReadBytes(chunk); errReserve != nil {
-					return 0, errReserve
-				}
-				l.leaseCharged += chunk
-			}
 		}
 	}
 	return n, err

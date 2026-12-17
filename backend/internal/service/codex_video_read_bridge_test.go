@@ -1858,4 +1858,169 @@ func TestCodexVideoReadBridgeRound3Regressions(t *testing.T) {
 		require.True(t, ok3)
 		require.Equal(t, "", reason3)
 	})
+
+	t.Run("preserves full earlier SSE frame usage details and partial SSE usage on stream failure", func(t *testing.T) {
+		const stagedFileID = "file-00112233445566778899aaae"
+		const remoteFileID = "file_remote_sse_usage_full"
+		videoBytes := testVideoMP4Bytes()
+
+		// Case A: usage with cache_write_tokens + TTL + reasoning_tokens arrives on an earlier SSE frame,
+		// while response.completed carries no usage object.
+		codexTurns := 0
+		upstreamFull := &scriptedVideoUpstream{
+			handler: func(req *http.Request, body []byte, _ int) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","file_id":"` + remoteFileID + `","upload_url":"https://upload.blob.core.windows.net/videos/clip.mp4?sig=token"}`))}, nil
+				case req.Method == http.MethodPut && req.URL.Host == "upload.blob.core.windows.net":
+					return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files/"+remoteFileID+"/uploaded":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","download_url":"https://files.oaiusercontent.com/clip.mp4"}`))}, nil
+				case req.URL.String() == "https://chatgpt.com/backend-api/ps/mcp":
+					if req.Method == http.MethodDelete {
+						return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+					}
+					switch gjson.GetBytes(body, "method").String() {
+					case "initialize":
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}, "Mcp-Session-Id": []string{"sess-u"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}`))}, nil
+					case "notifications/initialized":
+						return &http.Response{StatusCode: http.StatusAccepted, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+					default:
+						raw, _ := json.Marshal(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      1,
+							"result":  map[string]any{"isError": false, "content": []map[string]any{{"type": "image", "mimeType": "image/png", "data": testVideoFrameBase64}}},
+						})
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+					}
+				case req.Method == http.MethodPost && req.URL.String() == chatgptCodexURL:
+					codexTurns++
+					if codexTurns == 1 {
+						sse := "event: response.in_progress\n" +
+							`data: {"type":"response.in_progress","response":{"usage":{"input_tokens":300,"input_tokens_details":{"cached_tokens":50,"cache_write_tokens":120,"cache_write_tokens_details":{"ttl_30m_tokens":80,"ttl_12h_tokens":40}},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8},"total_tokens":320}}}` + "\n\n" +
+							"event: response.completed\n" +
+							`data: {"type":"response.completed","response":{"id":"resp_t1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}]}}` + "\n\n"
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+					}
+					sse := "event: response.completed\n" +
+						`data: {"type":"response.completed","response":{"id":"resp_t2","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}],"usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}}` + "\n\n"
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+				}
+				return nil, errors.New("unexpected request")
+			},
+		}
+
+		cfg := &config.Config{}
+		cfg.Gateway.CodexVideoReadBridgeEnabled = true
+		svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstreamFull}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		reqBody := testHostedVideoRequestJSON("gpt-5.4", stagedFileID)
+		ctx := openaivideo.WithFile(context.Background(), stagedFileID, videoBytes)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody)).WithContext(ctx)
+
+		res, err := svc.Forward(ctx, c, newOAuthVideoAccount(1, nil), reqBody)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Len(t, res.TurnUsages, 2)
+		require.Equal(t, 120, res.TurnUsages[0].CacheCreationInputTokens)
+		require.Equal(t, 80, res.TurnUsages[0].CacheCreation30mInputTokens)
+		require.Equal(t, 40, res.TurnUsages[0].CacheCreation12hInputTokens)
+		require.Equal(t, 50, res.TurnUsages[0].CacheReadInputTokens)
+		require.Equal(t, int64(120), gjson.GetBytes(rec.Body.Bytes(), "usage.input_tokens_details.cache_write_tokens").Int())
+		require.Equal(t, int64(80), gjson.GetBytes(rec.Body.Bytes(), "usage.input_tokens_details.cache_write_tokens_details.ttl_30m_tokens").Int())
+		require.Equal(t, int64(8), gjson.GetBytes(rec.Body.Bytes(), "usage.output_tokens_details.reasoning_tokens").Int())
+
+		// Case B: stream resets mid-turn after delivering SSE usage -> partial usage is retained for billing!
+		upstreamReset := &scriptedVideoUpstream{
+			handler: func(req *http.Request, _ []byte, _ int) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","file_id":"` + remoteFileID + `","upload_url":"https://upload.blob.core.windows.net/videos/clip.mp4?sig=token"}`))}, nil
+				case req.Method == http.MethodPut && req.URL.Host == "upload.blob.core.windows.net":
+					return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				case req.Method == http.MethodPost && req.URL.String() == "https://chatgpt.com/backend-api/files/"+remoteFileID+"/uploaded":
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"success","download_url":"https://files.oaiusercontent.com/clip.mp4"}`))}, nil
+				case req.Method == http.MethodPost && req.URL.String() == chatgptCodexURL:
+					pr, pw := io.Pipe()
+					go func() {
+						_, _ = pw.Write([]byte("event: response.in_progress\n" +
+							`data: {"type":"response.in_progress","response":{"service_tier":"priority","usage":{"input_tokens":180,"output_tokens":22,"total_tokens":202}}}` + "\n\n"))
+						_ = pw.CloseWithError(io.ErrUnexpectedEOF)
+					}()
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: pr}, nil
+				}
+				return nil, errors.New("unexpected request")
+			},
+		}
+		svcReset := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstreamReset}
+		recReset := httptest.NewRecorder()
+		cReset, _ := gin.CreateTestContext(recReset)
+		reqBodyPrio := bytes.Replace(reqBody, []byte(`"model"`), []byte(`"service_tier": "priority", "model"`), 1)
+		ctxReset := openaivideo.WithFile(context.Background(), stagedFileID, videoBytes)
+		cReset.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBodyPrio)).WithContext(ctxReset)
+
+		partialRes, errReset := svcReset.Forward(ctxReset, cReset, newOAuthVideoAccount(1, nil), reqBodyPrio)
+		require.Error(t, errReset)
+		require.NotNil(t, partialRes, "interrupted stream must retain already-received SSE usage")
+		require.Equal(t, 180, partialRes.Usage.InputTokens)
+		require.Equal(t, 22, partialRes.Usage.OutputTokens)
+		require.Len(t, partialRes.TurnUsages, 1)
+		require.Equal(t, "priority", partialRes.TurnUsages[0].RequestedServiceTier)
+		require.Equal(t, "", partialRes.TurnUsages[0].ObservedServiceTier)
+	})
+
+	t.Run("single billable turn followed by usage-less failure prices at first turn tier", func(t *testing.T) {
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		userRepo := &openAIRecordUsageUserRepoStub{}
+		subRepo := &openAIRecordUsageSubRepoStub{}
+		svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+		swapInOpenAILadderCatalog(t, svc)
+
+		gid := int64(740)
+		chRepo := &videoBridgeTestChannelRepo{
+			channels:  []Channel{{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}}},
+			platforms: map[int64]string{gid: PlatformOpenAI},
+		}
+		svc.channelService = NewChannelService(chRepo, nil, nil, nil, nil)
+
+		apiKey := &APIKey{ID: 10, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0}}
+		user := &User{ID: 20}
+		account := &Account{ID: 30, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		tierPriority := "priority"
+		tierFlex := "flex"
+
+		// Reference single-turn priority cost:
+		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result:  &OpenAIForwardResult{RequestID: "r_ref_prio", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierPriority, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+			APIKey:  apiKey,
+			User:    user,
+			Account: account,
+		}))
+		prioCost := usageRepo.lastLog.TotalCost
+		prioStats := *usageRepo.lastLog.AccountStatsCost
+
+		// Turn 1 succeeded at priority, Turn 2 failed at flex with NO usage (so len(TurnUsages) == 1 while request-level tier says flex).
+		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:                   "r_one_turn_then_flex_fail",
+				Model:                       "gpt-5.4",
+				BillingModel:                "gpt-5.4",
+				UpstreamModel:               "gpt-5.4",
+				ServiceTier:                 &tierFlex,
+				UpstreamResponseServiceTier: "flex",
+				Usage:                       OpenAIUsage{InputTokens: 1000, OutputTokens: 500},
+				TurnUsages: []OpenAIUsage{
+					{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "priority", HasTurnServiceTier: true},
+				},
+			},
+			APIKey:  apiKey,
+			User:    user,
+			Account: account,
+		}))
+		require.InDelta(t, prioCost, usageRepo.lastLog.TotalCost, 1e-9, "sole billable turn must keep its own priority tier")
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		require.InDelta(t, prioStats, *usageRepo.lastLog.AccountStatsCost, 1e-9)
+	})
 }
