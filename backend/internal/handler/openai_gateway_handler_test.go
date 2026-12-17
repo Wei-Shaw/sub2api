@@ -3222,12 +3222,19 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
+	// 计费 turn 只包括 response.create 帧；session.update 等非 turn 帧仍会到达上游并
+	// 得到 ack，但不产生用量，也不向客户端发 response.completed。
+	midIsTurn := strings.TrimSpace(tc.midPayload) != "" &&
+		gjson.GetBytes([]byte(tc.midPayload), "type").String() == "response.create"
 	turnCount := 1
+	if midIsTurn {
+		turnCount++
+	}
 	if strings.TrimSpace(tc.secondPayload) != "" {
 		turnCount++
 	}
 	frameCount := turnCount
-	if strings.TrimSpace(tc.midPayload) != "" {
+	if strings.TrimSpace(tc.midPayload) != "" && !midIsTurn {
 		frameCount++
 	}
 	upstreamPayloadCh := make(chan []byte, frameCount)
@@ -3491,6 +3498,13 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
 		clientEvents = append(clientEvents, append([]byte(nil), event...))
 	}
+	readEventType := func(expected string) {
+		readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+		_, event, readErr := clientConn.Read(readCtx)
+		cancelRead()
+		require.NoError(t, readErr)
+		require.Equal(t, expected, gjson.GetBytes(event, "type").String())
+	}
 	readCompleted()
 	if tc.midPayload != "" {
 		writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
@@ -3510,7 +3524,11 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			_ = clientConn.CloseNow()
 			return openAIResponsesWSUsageLogResult{}
 		}
-		readCompleted()
+		if midIsTurn {
+			readCompleted()
+		} else {
+			readEventType("session.updated")
+		}
 	}
 	if strings.TrimSpace(tc.secondPayload) != "" && (turnCount >= 2) {
 		writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)

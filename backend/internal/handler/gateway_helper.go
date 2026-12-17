@@ -462,12 +462,20 @@ func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userI
 	}()
 	combine := func(userRelease func()) func() {
 		transferred = true
-		return wrapReleaseOnDone(ctx, sync.OnceFunc(func() {
+		release := sync.OnceFunc(func() {
 			if userRelease != nil {
 				userRelease()
 			}
 			keyRelease()
-		}))
+		})
+		// 非流式客户端断开续跑（WithNonStreamDisconnectDrain）要求名额在客户端
+		// 断开后继续占用直到上游结束：此时请求 context 仍随客户端取消，绑定它会在
+		// 断开瞬间提前释放名额。改由调用方用不随断开取消的 slotCtx 包装释放
+		// （prepareNonStreamDisconnectDrain 返回），这里返回未绑定的单次释放。
+		if service.NonStreamDisconnectDrainFromContext(ctx) != nil {
+			return release
+		}
+		return wrapReleaseOnDone(ctx, release)
 	}
 
 	// Try to acquire immediately
