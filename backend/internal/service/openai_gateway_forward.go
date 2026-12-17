@@ -29,7 +29,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
 	}
-	if account.IsOpenAI() {
+	if account.IsOpenAI() && !account.IsOpenAIStrictResponsesPassthroughEnabled() {
 		requested := gjson.GetBytes(body, "model").String()
 		compact := isOpenAIResponsesCompactPath(c) && !shouldForwardOpenAIResponsesViaRawChatCompletions(account)
 		model := resolveOpenAIAccountUpstreamModelForRequest(account, requested, compact)
@@ -90,6 +90,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			},
 		})
 		return nil, errors.New("codex_cli_only restriction: only codex official clients are allowed")
+	}
+	// Strict raw mode must branch before every compatibility mutation below.
+	// Authentication, billing, concurrency, routing and client policy checks have
+	// already run; the selected account is now known, so transport can preserve
+	// the authenticated client's original body bytes.
+	if account.IsOpenAIStrictResponsesPassthroughEnabled() {
+		return s.forwardOpenAIStrictResponses(ctx, c, account, body, startTime)
 	}
 
 	normalizedBody, normalized, err := normalizeOpenAICodexCompactReasoningEffortForAccount(c, account, body)
@@ -1481,7 +1488,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 }
 
 func shouldForwardOpenAIResponsesViaRawChatCompletions(account *Account) bool {
-	if account == nil || account.Type != AccountTypeAPIKey {
+	if account == nil || account.Type != AccountTypeAPIKey || account.IsOpenAIStrictResponsesPassthroughEnabled() {
 		return false
 	}
 	if account.routesByModel() {

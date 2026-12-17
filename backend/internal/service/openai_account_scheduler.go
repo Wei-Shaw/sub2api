@@ -2624,6 +2624,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 	if s == nil || account == nil {
 		return false
 	}
+	if account.IsOpenAIStrictResponsesPassthroughEnabled() {
+		return false
+	}
 	if requiredTransport == OpenAIUpstreamTransportResponsesWebsocketV2Ingress {
 		if account.Platform == PlatformGrok {
 			return true
