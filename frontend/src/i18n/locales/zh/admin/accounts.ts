@@ -810,6 +810,11 @@ export default {
           '默认关闭：/responses 上的 namespace 工具声明原样转发，这正是 ChatGPT Codex 后端期望的形态。仅当该 OAuth 账号指向不认识 namespace 的兼容上游时才开启——摊平会把工具改名为 namespace__tool，使按 functions.<命名空间>.<工具> 寻址的模型（如 gpt-5.6 多智能体）无法调用。压缩（compact）请求不受该开关影响，始终摊平。',
         longContextBilling: 'API 长上下文计费',
         longContextBillingDesc: '默认关闭。仅当该账号的上游会按模型阈值收取 OpenAI API 长上下文费率时开启。',
+        ignoreDefaultServiceTierDowngrade: '忽略上游 default 档位降级',
+        ignoreDefaultServiceTierDowngradeDesc:
+          '默认关闭。仅对自定义地址生效。若 Codex 中转始终回显 service_tier=default，开启后按出站 Fast / Ultrafast 档位计费。仍接受显式 flex 降级，不会升档。直连 OpenAI 官方 API 时始终按实际档位结算。',
+        ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
+          '检测到自定义 Base URL：如果该上游后端为第三方或自建 Codex 账号池，建议开启此开关，避免 Fast / Ultrafast 请求被降级按 Standard 计费。',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           '默认关闭。开启后可启用 responses_websockets_v2 协议能力（受网关全局开关与账号类型开关约束）。',
@@ -890,6 +895,18 @@ export default {
         codexImageToolBadgeEnabled: 'Hosted 桥接已开启',
         codexImageToolBadgeDisabled: '不注入 Hosted 工具',
         codexImageToolBadgeBlock: '客户端图片工具已移除',
+        codexVideoReadBridge: 'Codex 视频读取桥接（video_read）',
+        codexVideoReadBridgeDesc:
+          '控制直连 OpenAI OAuth 账号的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接。账号级设置优先于渠道和全局配置；仅对直连 OAuth 账号生效。',
+        codexVideoReadBridgeInherit: '跟随渠道 / 全局',
+        codexVideoReadBridgeInheritDesc: '不写入账号覆盖；由所属渠道配置或全局配置决定。',
+        codexVideoReadBridgeEnabled: '启用视频读取桥接',
+        codexVideoReadBridgeEnabledDesc: '显式开启 /v1/files 内存暂存与服务端 video_read 抽帧桥接（全局关闭时也会放行所属分组）。',
+        codexVideoReadBridgeDisabled: '禁用视频读取桥接',
+        codexVideoReadBridgeDisabledDesc: '显式禁止本账号参与 video_read 桥接调度，即使渠道或全局已开启。',
+        codexVideoReadBridgeBadgeInherit: '渠道 / 全局策略',
+        codexVideoReadBridgeBadgeEnabled: '视频桥接已开启',
+        codexVideoReadBridgeBadgeDisabled: '视频桥接已关闭',
         compactMode: 'Compact 模式',
         compactModeDesc:
           '控制本账号在 /responses/compact 调度中的参与方式。Auto 跟随探测结果，Force On 强制允许，Force Off 强制排除。',

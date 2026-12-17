@@ -535,6 +535,33 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_request_compression).toBe(true)
   })
 
+  it('shows and submits Codex video_read bridge override only for OpenAI OAuth accounts', async () => {
+    const untouched = await openCodexImportStep()
+    await untouched.get('[data-testid="import-codex-session"]').trigger('click')
+    await flushPromises()
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('codex_video_read_bridge')
+    untouched.unmount()
+
+    importCodexSessionMock.mockClear()
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-testid="create-codex-video-read-bridge-select"]').exists()).toBe(true)
+
+    await wrapper.findComponent('[data-testid="create-codex-video-read-bridge-select"]').vm.$emit('update:modelValue', 'enabled')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex Video OAuth')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-session"]').trigger('click')
+    await flushPromises()
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_video_read_bridge).toBe(true)
+    wrapper.unmount()
+
+    const apiKeyWrapper = mountModal()
+    await selectButtonByText(apiKeyWrapper, 'OpenAI')
+    await selectButtonByText(apiKeyWrapper, 'API Key')
+    expect(apiKeyWrapper.find('[data-testid="create-codex-video-read-bridge-select"]').exists()).toBe(false)
+    apiKeyWrapper.unmount()
+  })
+
   it('enables upstream billing probes by default for new OpenAI API key accounts', async () => {
     await submitApiKeyAccount('openai')
 
@@ -1368,5 +1395,126 @@ describe('CreateAccountModal Ollama Cloud protocol and quota mode', () => {
     })
     expect('monthly_credit_usd' in credentials).toBe(false)
     expect('api_base_urls' in credentials).toBe(false)
+  })
+})
+
+describe('CreateAccountModal OpenAI ignore default service_tier downgrade', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    createAccountMock.mockResolvedValue({ id: 1 })
+  })
+
+  it('defaults OpenAI API key default-tier downgrade override to off and omits it from extra', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+
+    const toggle = wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]')
+    expect(toggle.attributes('disabled')).toBeDefined()
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(
+      wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-custom-base-url-hint"]').exists()
+    ).toBe(false)
+
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Official OpenAI')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-official')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty(
+      'openai_ignore_default_service_tier_downgrade'
+    )
+  })
+
+  it('shows custom Base URL hint and submits openai_ignore_default_service_tier_downgrade when enabled', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('http://127.0.0.1:8080/v1')
+    expect(
+      wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-custom-base-url-hint"]').exists()
+    ).toBe(true)
+
+    const toggle = wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(
+      wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-custom-base-url-hint"]').exists()
+    ).toBe(false)
+
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex Relay')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-relay')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(
+      createAccountMock.mock.calls[0]?.[0]?.extra?.openai_ignore_default_service_tier_downgrade
+    ).toBe(true)
+  })
+
+  it('hides default-tier downgrade override for OpenAI OAuth and non-OpenAI platforms and resets on platform switch', async () => {
+    const anthropicWrapper = mountModal()
+    expect(
+      anthropicWrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').exists()
+    ).toBe(false)
+    anthropicWrapper.unmount()
+
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(
+      wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').exists()
+    ).toBe(false)
+
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://relay.example/v1')
+    await wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').trigger('click')
+    expect(
+      wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').attributes('aria-checked')
+    ).toBe('true')
+
+    await selectButtonByText(wrapper, 'Kimi')
+    expect(
+      wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').exists()
+    ).toBe(false)
+
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    expect(
+      wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').attributes('aria-checked')
+    ).toBe('false')
+  })
+
+  it('resets and omits default-tier downgrade override when switching from OpenAI API Key to OAuth', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://relay.example/v1')
+    await wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').trigger('click')
+    expect(
+      wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').attributes('aria-checked')
+    ).toBe('true')
+
+    await selectButtonByText(wrapper, 'OAuth')
+    expect(
+      wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').exists()
+    ).toBe(false)
+
+    await selectButtonByText(wrapper, 'API Key')
+    expect(
+      wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').attributes('aria-checked')
+    ).toBe('false')
+
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Reset Check')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-reset')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty(
+      'openai_ignore_default_service_tier_downgrade'
+    )
   })
 })

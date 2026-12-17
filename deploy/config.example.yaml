@@ -331,6 +331,19 @@ gateway:
   # 默认 false：保持纯文本 Codex 请求不被改写；客户端显式提供 image_generation tool 时，
   # 仍会在分组允许图片生成的情况下正常转发。
   codex_image_generation_bridge_enabled: false
+  # Enable opt-in temporary MP4 staging (/v1/files) and server-side video_read bridging
+  # for non-streaming /v1/responses requests backed by direct OpenAI OAuth credentials.
+  # 是否为直连 OpenAI OAuth 账号开启可选的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接。
+  #
+  # Default false keeps /v1/files disabled and passes /v1/responses requests untouched.
+  # Can also be overridden per channel (features_config.codex_video_read_bridge) or per
+  # account (extra.codex_video_read_bridge) with account -> channel -> global precedence.
+  # Staged MP4 bytes stay strictly in-process (never written to disk or Redis); multi-replica
+  # deployments must route /v1/files and /v1/responses with caller/Authorization sticky affinity.
+  # 默认 false：关闭 /v1/files 且不拦截任何请求；也支持在渠道 features_config.codex_video_read_bridge
+  # 或账号 extra.codex_video_read_bridge 按「账号 -> 渠道 -> 全局」优先级覆写。
+  # 暂存 MP4 仅驻留单实例进程内存（不落盘、不写 Redis），多副本部署需在负载均衡层按 Authorization 保持会话亲和。
+  codex_video_read_bridge_enabled: false
   # Optional: template file used to build the final top-level Codex `instructions`.
   # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
   #
@@ -545,6 +558,12 @@ gateway:
   # Stream data interval timeout (seconds), 0=disable
   # 流数据间隔超时（秒），0=禁用
   stream_data_interval_timeout: 180
+  # Non-streaming requests (Anthropic gateway): after the client disconnects, keep waiting
+  # for the upstream response up to this many seconds so usage is still billed; 0=cancel at once.
+  # The upstream response-header wait (response_header_timeout) still applies.
+  # 非流式请求（Anthropic 网关）客户端断开后继续等待上游并照常计费的上限（秒），0=断开即取消；
+  # 等待上游响应头仍受 response_header_timeout 约束。
+  non_stream_client_disconnect_timeout: 1800
   # Stream keepalive interval (seconds), 0=disable
   # 流式 keepalive 间隔（秒），0=禁用
   stream_keepalive_interval: 10
