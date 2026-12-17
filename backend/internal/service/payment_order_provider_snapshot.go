@@ -127,6 +127,12 @@ func expectedNotificationProviderKeyForOrder(registry *payment.Registry, order *
 }
 
 func validateProviderSnapshotMetadata(order *dbent.PaymentOrder, providerKey string, metadata map[string]string) error {
+	if providerKey == payment.TypeAIPay {
+		s := psOrderProviderSnapshot(order)
+		if s == nil || s.ProviderKey != payment.TypeAIPay || s.ProviderInstanceID == "" || s.ProviderInstanceID != psStringValue(order.ProviderInstanceID) || s.Currency != "CNY" || s.MerchantAppID == "" || s.MerchantID == "" || s.MerchantID != metadata["seller_id"] || s.MerchantAppID != metadata["app_id"] {
+			return fmt.Errorf("aipay merchant identity mismatch")
+		}
+	}
 	if order == nil || len(metadata) == 0 {
 		return nil
 	}
@@ -168,7 +174,7 @@ func validateProviderSnapshotMetadata(order *dbent.PaymentOrder, providerKey str
 		if actual := strings.TrimSpace(metadata["trade_state"]); actual != "" && !strings.EqualFold(actual, "SUCCESS") {
 			return fmt.Errorf("wxpay trade_state mismatch: expected SUCCESS, got %s", actual)
 		}
-	case payment.TypeAlipay:
+	case payment.TypeAlipay, payment.TypeAIPay:
 		if expected := strings.TrimSpace(snapshot.MerchantAppID); expected != "" {
 			actual := strings.TrimSpace(metadata["app_id"])
 			if actual == "" {

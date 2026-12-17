@@ -157,6 +157,11 @@ func NormalizeVisibleMethodSource(method, source string) string {
 		case VisibleMethodSourceEasyPayAlipay, payment.TypeEasyPay:
 			return VisibleMethodSourceEasyPayAlipay
 		}
+	case payment.TypeAIPay:
+		switch strings.TrimSpace(strings.ToLower(source)) {
+		case "", payment.TypeAIPay:
+			return payment.TypeAIPay
+		}
 	case payment.TypeWxpay:
 		switch strings.TrimSpace(strings.ToLower(source)) {
 		case VisibleMethodSourceOfficialWechat, payment.TypeWxpay, payment.TypeWxpayDirect, "wechat", "official":
@@ -178,6 +183,8 @@ func VisibleMethodProviderKeyForSource(method, source string) (string, bool) {
 		return payment.TypeWxpay, NormalizeVisibleMethod(method) == payment.TypeWxpay
 	case VisibleMethodSourceEasyPayWechat:
 		return payment.TypeEasyPay, NormalizeVisibleMethod(method) == payment.TypeWxpay
+	case payment.TypeAIPay:
+		return payment.TypeAIPay, NormalizeVisibleMethod(method) == payment.TypeAIPay
 	default:
 		return "", false
 	}
@@ -196,7 +203,7 @@ func (lb *visibleMethodLoadBalancer) GetInstanceConfig(ctx context.Context, inst
 
 func (lb *visibleMethodLoadBalancer) SelectInstance(ctx context.Context, providerKey string, paymentType payment.PaymentType, strategy payment.Strategy, orderAmount float64) (*payment.InstanceSelection, error) {
 	visibleMethod := NormalizeVisibleMethod(paymentType)
-	if providerKey != "" || (visibleMethod != payment.TypeAlipay && visibleMethod != payment.TypeWxpay) {
+	if providerKey != "" || (visibleMethod != payment.TypeAlipay && visibleMethod != payment.TypeAIPay && visibleMethod != payment.TypeWxpay) {
 		return lb.inner.SelectInstance(ctx, providerKey, paymentType, strategy, orderAmount)
 	}
 
@@ -214,6 +221,8 @@ func visibleMethodEnabledSettingKey(method string) string {
 	switch NormalizeVisibleMethod(method) {
 	case payment.TypeAlipay:
 		return SettingPaymentVisibleMethodAlipayEnabled
+	case payment.TypeAIPay:
+		return ""
 	case payment.TypeWxpay:
 		return SettingPaymentVisibleMethodWxpayEnabled
 	default:
@@ -225,6 +234,8 @@ func visibleMethodSourceSettingKey(method string) string {
 	switch NormalizeVisibleMethod(method) {
 	case payment.TypeAlipay:
 		return SettingPaymentVisibleMethodAlipaySource
+	case payment.TypeAIPay:
+		return ""
 	case payment.TypeWxpay:
 		return SettingPaymentVisibleMethodWxpaySource
 	default:

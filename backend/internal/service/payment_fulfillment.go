@@ -39,6 +39,9 @@ type paymentFulfillmentLease struct {
 
 func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) error {
 	if n.Status != payment.NotificationStatusSuccess {
+		if pk == payment.TypeAIPay {
+			slog.Info("AI Pay non-success notification ignored", "order", n.OrderID)
+		}
 		return nil
 	}
 	// Look up order by out_trade_no (the external order ID we sent to the provider)
@@ -46,7 +49,7 @@ func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payme
 	if err != nil {
 		// Fallback only for true legacy "sub2_N" DB-ID payloads when the
 		// current out_trade_no lookup genuinely did not find an order.
-		if oid, ok := parseLegacyPaymentOrderID(n.OrderID, err); ok {
+		if oid, ok := parseLegacyPaymentOrderID(n.OrderID, err); ok && pk != payment.TypeAIPay {
 			return s.confirmPayment(ctx, oid, n.TradeNo, n.Amount, pk, n.Metadata)
 		}
 		if dbent.IsNotFound(err) {
@@ -107,11 +110,25 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
 		slog.Error("order not found", "orderID", oid)
+		if pk == payment.TypeAIPay {
+			return fmt.Errorf("reload AI Pay order: %w", err)
+		}
 		return nil
+	}
+	if pk == payment.TypeAIPay || o.PaymentType == payment.TypeAIPay {
+		if pk != payment.TypeAIPay || o.PaymentType != payment.TypeAIPay || o.OrderType != payment.OrderTypeBalance || o.OutTradeNo == tradeNo || (o.PaidAt != nil && o.PaymentTradeNo != tradeNo) {
+			s.writeAuditLog(ctx, oid, "PAYMENT_IDENTITY_MISMATCH", payment.TypeAIPay, nil)
+			return fmt.Errorf("AI Pay order or trade mismatch")
+		}
+		if o.Status == OrderStatusFailed && o.PaidAt == nil {
+			return fmt.Errorf("AI Pay checkout was not issued")
+		}
 	}
 	instanceProviderKey := ""
 	if inst, instErr := s.getOrderProviderInstance(ctx, o); instErr == nil && inst != nil {
 		instanceProviderKey = inst.ProviderKey
+	} else if o.PaymentType == payment.TypeAIPay {
+		return fmt.Errorf("AI Pay order provider is unavailable")
 	}
 	expectedProviderKey := expectedNotificationProviderKeyForOrder(s.registry, o, instanceProviderKey)
 	if expectedProviderKey != "" && strings.TrimSpace(pk) != "" && !strings.EqualFold(expectedProviderKey, strings.TrimSpace(pk)) {
@@ -137,11 +154,27 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		})
 		return fmt.Errorf("invalid paid amount from provider: %v", paid)
 	}
-	if math.Abs(paid-o.PayAmount) > paymentAmountToleranceForCurrency(PaymentOrderCurrency(o)) {
+	mismatch := math.Abs(paid-o.PayAmount) > paymentAmountToleranceForCurrency(PaymentOrderCurrency(o))
+	if pk == payment.TypeAIPay {
+		mismatch = !aiPayExactAmount(paid, o.PayAmount) || strings.TrimSpace(tradeNo) == "" || o.OrderType != payment.OrderTypeBalance
+	}
+	if mismatch {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_AMOUNT_MISMATCH", pk, map[string]any{"expected": o.PayAmount, "paid": paid, "tradeNo": tradeNo})
+		if pk == payment.TypeAIPay {
+			return infraerrors.BadRequest("PAYMENT_AMOUNT_MISMATCH", "AI Pay amount mismatch")
+		}
 		return fmt.Errorf("amount mismatch: expected %s, got %s", strconv.FormatFloat(o.PayAmount, 'f', -1, 64), strconv.FormatFloat(paid, 'f', -1, 64))
 	}
 	return s.toPaid(ctx, o, tradeNo, paid, pk)
+}
+
+func aiPayExactAmount(paid, expected float64) bool {
+	if !isValidProviderAmount(paid) || !isValidProviderAmount(expected) || paid > 1e8 || expected > 1e8 {
+		return false
+	}
+	p, e1 := payment.AmountToMinorUnit(strconv.FormatFloat(paid, 'f', -1, 64), "CNY")
+	e, e2 := payment.AmountToMinorUnit(strconv.FormatFloat(expected, 'f', -1, 64), "CNY")
+	return e1 == nil && e2 == nil && p == e && p > 0
 }
 
 func paymentAmountToleranceForCurrency(currency string) float64 {
@@ -172,6 +205,9 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 			return key
 		}
 	}
+	if strings.TrimSpace(orderPaymentType) == payment.TypeAIPay {
+		return payment.TypeAIPay
+	}
 	return strings.TrimSpace(orderPaymentType)
 }
 
@@ -182,15 +218,52 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	// an expired order is recovered no matter how long ago it expired, the
 	// same as a cancelled one. Gateways such as EasyPay keep the hosted
 	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
+	client := s.entClient
+	var tx *dbent.Tx
+	if pk == payment.TypeAIPay {
+		var err error
+		tx, err = s.entClient.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		client = tx.Client()
+	}
+	c, err := client.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
 		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
 	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
 	if err != nil {
+		if pk == payment.TypeAIPay && dbent.IsConstraintError(err) {
+			_ = tx.Rollback()
+			s.writeAuditLog(ctx, o.ID, "PAYMENT_TRADE_CONFLICT", pk, nil)
+			return infraerrors.Conflict("PAYMENT_TRADE_CONFLICT", "AI Pay transaction conflict")
+		}
 		return fmt.Errorf("update to PAID: %w", err)
 	}
 	if c == 0 {
+		if tx != nil {
+			_ = tx.Rollback()
+			current, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
+			if err != nil || current.PaymentTradeNo != tradeNo || current.PaidAt == nil {
+				return fmt.Errorf("AI Pay duplicate trade mismatch")
+			}
+			// The winning transaction has durably recorded the payment. Let its
+			// fulfillment lease run; the periodic recovery worker covers crashes.
+			if current.Status != OrderStatusFailed {
+				slog.Info("AI Pay duplicate confirmation", "orderID", current.ID, "status", current.Status)
+				return nil
+			}
+		}
 		return s.alreadyProcessed(ctx, o)
+	}
+	if tx != nil {
+		if err := aiPayAuditTx(ctx, client, o.ID, "ORDER_PAID", pk, map[string]any{"tradeNo": tradeNo, "paidAmount": paid, "previousStatus": previousStatus}); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired {
 		slog.Info("order recovered from webhook payment success",
@@ -206,14 +279,22 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 			"reason":          "webhook payment success received after order " + previousStatus,
 		})
 	}
-	s.writeAuditLog(ctx, o.ID, "ORDER_PAID", pk, map[string]any{"tradeNo": tradeNo, "paidAmount": paid})
+	if tx == nil {
+		s.writeAuditLog(ctx, o.ID, "ORDER_PAID", pk, map[string]any{"tradeNo": tradeNo, "paidAmount": paid})
+	}
 	return s.executeFulfillment(ctx, o.ID)
 }
 
 func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentOrder) error {
 	cur, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
 	if err != nil {
-		return nil
+		return fmt.Errorf("reload payment state: %w", err)
+	}
+	if cur.PaymentType == payment.TypeAIPay {
+		slog.Info("AI Pay duplicate confirmation", "orderID", cur.ID, "status", cur.Status)
+		if cur.PaidAt == nil {
+			return fmt.Errorf("AI Pay order has no payment confirmation")
+		}
 	}
 	switch cur.Status {
 	case OrderStatusCompleted, OrderStatusRefunded:
@@ -271,6 +352,9 @@ func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int6
 	}
 	if o.OrderType != payment.OrderTypeBalance {
 		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "order is not a balance order")
+	}
+	if o.PaymentType == payment.TypeAIPay && o.PaidAt == nil {
+		return infraerrors.BadRequest("INVALID_STATUS", "AI Pay order is unpaid")
 	}
 	if o.Status == OrderStatusCompleted {
 		return nil
@@ -446,7 +530,18 @@ func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrde
 		return errors.New("missing payment fulfillment lease")
 	}
 	now := time.Now()
-	updated, err := s.entClient.PaymentOrder.Update().Where(
+	client := s.entClient
+	var tx *dbent.Tx
+	if o.PaymentType == payment.TypeAIPay {
+		var err error
+		tx, err = s.entClient.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		client = tx.Client()
+	}
+	updated, err := client.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
 		paymentorder.StatusEQ(OrderStatusRecharging),
 		paymentorder.UpdatedAtEQ(lease.version),
@@ -455,15 +550,27 @@ func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrde
 		return fmt.Errorf("mark completed: %w", err)
 	}
 	if updated == 0 {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
 		current, getErr := s.entClient.PaymentOrder.Get(ctx, o.ID)
 		if getErr == nil && current.Status == OrderStatusCompleted {
 			return nil
 		}
 		return infraerrors.Conflict("CONFLICT", "fulfillment lease was lost before completion")
 	}
+	if tx != nil {
+		if err := aiPayAuditTx(ctx, client, o.ID, auditAction, "system", map[string]any{"creditedAmount": o.Amount, "payAmount": o.PayAmount}); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		s.dispatchPaymentFulfillmentNotification(o, auditAction)
+		return nil
+	}
 	if !s.hasAuditLog(ctx, o.ID, auditAction) {
 		s.writeAuditLog(ctx, o.ID, auditAction, "system", map[string]any{
-			"rechargeCode":   o.RechargeCode,
 			"creditedAmount": o.Amount,
 			"payAmount":      o.PayAmount,
 		})

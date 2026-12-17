@@ -73,6 +73,21 @@ describe('PaymentStatusPanel', () => {
     vi.useRealTimers()
   })
 
+  it.each(['PAID', 'RECHARGING', 'FAILED'])('does not invite another payment for a paid AI Pay order in %s', async (status) => {
+    pollOrderStatus.mockResolvedValueOnce({ ...orderFactory(status), payment_type: 'aipay', paid_at: '2026-01-01T00:00:00Z' })
+    const wrapper = mount(PaymentStatusPanel, {
+      props: { orderId: 42, qrCode: '', expiresAt: '2099-01-01T12:30:00Z', paymentType: 'aipay', orderType: 'balance' },
+      global: { stubs: { Icon: true } },
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(wrapper.text()).toContain('payment.result.creditPending')
+    expect(wrapper.emitted('success')).toBeUndefined()
+    pollOrderStatus.mockResolvedValueOnce({ ...orderFactory('COMPLETED'), payment_type: 'aipay' })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(wrapper.emitted('success')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('treats RECHARGING as a successful terminal state', async () => {
     pollOrderStatus.mockResolvedValue(orderFactory('RECHARGING'))
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -25,9 +26,6 @@ type PaymentWebhookHandler struct {
 
 // maxWebhookBodySize is the maximum allowed webhook request body size (1 MB).
 const maxWebhookBodySize = 1 << 20
-
-// webhookLogTruncateLen is the maximum length of raw body logged on verify failure.
-const webhookLogTruncateLen = 200
 
 // NewPaymentWebhookHandler creates a new PaymentWebhookHandler.
 func NewPaymentWebhookHandler(paymentService *service.PaymentService, registry *payment.Registry) *PaymentWebhookHandler {
@@ -47,6 +45,12 @@ func (h *PaymentWebhookHandler) EasyPayNotify(c *gin.Context) {
 // POST /api/v1/payment/webhook/alipay
 func (h *PaymentWebhookHandler) AlipayNotify(c *gin.Context) {
 	h.handleNotify(c, payment.TypeAlipay)
+}
+
+// AIPayNotify handles AI付 notifications using its isolated provider instances.
+// POST /api/v1/payment/webhook/aipay
+func (h *PaymentWebhookHandler) AIPayNotify(c *gin.Context) {
+	h.handleNotify(c, payment.TypeAIPay)
 }
 
 // WxpayNotify handles WeChat Pay payment notifications.
@@ -74,10 +78,15 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 		// GET callbacks (e.g. EasyPay) pass params as URL query string
 		rawBody = c.Request.URL.RawQuery
 	} else {
-		body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWebhookBodySize))
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWebhookBodySize+1))
 		if err != nil {
 			slog.Error("[Payment Webhook] failed to read body", "provider", providerKey, "error", err)
 			c.String(http.StatusBadRequest, "failed to read body")
+			return
+		}
+		if len(body) > maxWebhookBodySize {
+			slog.Warn("payment webhook rejected", "provider", providerKey, "reason", "body_too_large")
+			c.String(http.StatusRequestEntityTooLarge, "body too large")
 			return
 		}
 		rawBody = string(body)
@@ -89,8 +98,8 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 
 	providers, err := h.paymentService.GetWebhookProviders(c.Request.Context(), providerKey, outTradeNo)
 	if err != nil {
-		slog.Warn("[Payment Webhook] provider not found", "provider", providerKey, "outTradeNo", outTradeNo, "error", err)
-		if providerKey == payment.TypeWxpay {
+		slog.Warn("payment webhook provider unavailable", "provider", providerKey)
+		if providerKey == payment.TypeAIPay || providerKey == payment.TypeWxpay || errors.Is(err, service.ErrAIPayRouteMismatch) {
 			c.String(http.StatusBadRequest, "verify failed")
 			return
 		}
@@ -105,17 +114,18 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 
 	verifiedProvider, notification, err := verifyNotificationWithProviders(c.Request.Context(), providers, rawBody, headers)
 	if err != nil {
-		truncatedBody := rawBody
-		if len(truncatedBody) > webhookLogTruncateLen {
-			truncatedBody = truncatedBody[:webhookLogTruncateLen] + "...(truncated)"
-		}
-		slog.Error("[Payment Webhook] verify failed", "provider", providerKey, "error", err, "method", c.Request.Method, "bodyLen", len(rawBody))
-		slog.Debug("[Payment Webhook] verify failed body", "provider", providerKey, "rawBody", truncatedBody)
+		slog.Warn("payment webhook verification failed", "provider", providerKey, "bodyLen", len(rawBody))
 		c.String(http.StatusBadRequest, "verify failed")
 		return
 	}
 
 	resolvedProviderKey := verifiedProvider.ProviderKey()
+	if (providerKey == payment.TypeAIPay || resolvedProviderKey == payment.TypeAIPay) &&
+		(providerKey != resolvedProviderKey || notification == nil || outTradeNo == "" || notification.OrderID != outTradeNo) {
+		slog.Warn("payment webhook routing mismatch", "provider", providerKey)
+		c.String(http.StatusBadRequest, "verify failed")
+		return
+	}
 
 	// nil notification means irrelevant event (e.g. Stripe non-payment event); return success.
 	if notification == nil {
@@ -144,11 +154,22 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 			writeSuccessResponse(c, resolvedProviderKey)
 			return
 		}
+		if resolvedProviderKey == payment.TypeAIPay {
+			code, _ := infraerrors.ToHTTP(err)
+			if code == http.StatusBadRequest || code == http.StatusConflict {
+				slog.Warn("AI Pay confirmation rejected", "order", notification.OrderID, "reason", infraerrors.Reason(err))
+				c.String(code, "confirmation rejected")
+				return
+			}
+		}
 		slog.Error("[Payment Webhook] handle notification failed", "provider", resolvedProviderKey, "error", err)
 		c.String(http.StatusInternalServerError, "handle failed")
 		return
 	}
 
+	if resolvedProviderKey == payment.TypeAIPay {
+		slog.Info("AI Pay webhook handled", "order", notification.OrderID, "status", notification.Status)
+	}
 	writeSuccessResponse(c, resolvedProviderKey)
 }
 
@@ -156,7 +177,7 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 // This allows looking up the correct provider instance before verification.
 func extractOutTradeNo(rawBody, providerKey string) string {
 	switch providerKey {
-	case payment.TypeEasyPay, payment.TypeAlipay:
+	case payment.TypeEasyPay, payment.TypeAlipay, payment.TypeAIPay:
 		values, err := url.ParseQuery(rawBody)
 		if err == nil {
 			return values.Get("out_trade_no")

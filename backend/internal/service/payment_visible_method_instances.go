@@ -33,6 +33,17 @@ func enabledVisibleMethodsForProvider(providerKey, supportedTypes string) []stri
 				break
 			}
 		}
+	case payment.TypeAIPay:
+		if strings.TrimSpace(supportedTypes) == "" {
+			addMethod(payment.TypeAIPay)
+			break
+		}
+		for _, supportedType := range splitTypes(supportedTypes) {
+			if NormalizeVisibleMethod(supportedType) == payment.TypeAIPay {
+				addMethod(payment.TypeAIPay)
+				break
+			}
+		}
 	case payment.TypeWxpay:
 		if strings.TrimSpace(supportedTypes) == "" {
 			addMethod(payment.TypeWxpay)
@@ -51,7 +62,7 @@ func enabledVisibleMethodsForProvider(providerKey, supportedTypes string) []stri
 	}
 
 	methods := make([]string, 0, len(methodSet))
-	for _, method := range []string{payment.TypeAlipay, payment.TypeWxpay} {
+	for _, method := range []string{payment.TypeAlipay, payment.TypeAIPay, payment.TypeWxpay} {
 		if _, ok := methodSet[method]; ok {
 			methods = append(methods, method)
 			delete(methodSet, method)

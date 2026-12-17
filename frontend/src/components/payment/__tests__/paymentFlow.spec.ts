@@ -71,9 +71,27 @@ describe('getVisibleMethods', () => {
       usdt_trc20: methodLimit({ fee_rate: 1 }),
     })
   })
+
+  it('keeps AI付 as an independent visible method', () => {
+    expect(getVisibleMethods({ aipay: methodLimit({ single_min: 1 }) })).toEqual({
+      aipay: methodLimit({ single_min: 1 }),
+    })
+  })
 })
 
 describe('decidePaymentLaunch', () => {
+  it.each([true, false])('uses the AI Pay web cashier and validates recovery (mobile %s)', (isMobile) => {
+    const payUrl = 'https://openapi.alipay.com/gateway.do?method=alipay.trade.page.pay&sign_type=RSA2&sign=fixture'
+    const context = { visibleMethod: 'aipay', orderType: 'balance' as const, isMobile }
+    const decision = decidePaymentLaunch(createOrderResult({ pay_url: payUrl }), context)
+    expect(decision.kind).toBe('redirect_waiting')
+    expect(readPaymentRecoverySnapshot(JSON.stringify(decision.recovery))?.paymentType).toBe('aipay')
+    const other = payUrl.replace('openapi.alipay.com', 'example.com')
+    expect(decidePaymentLaunch(createOrderResult({ pay_url: other }), context).kind).toBe('unhandled')
+    expect(readPaymentRecoverySnapshot(JSON.stringify({ ...decision.recovery, payUrl: other }))).toBeNull()
+    expect(decidePaymentLaunch(createOrderResult({ pay_url: payUrl }), { ...context, orderType: 'subscription' }).kind).toBe('unhandled')
+  })
+
   it('uses Stripe popup waiting flow for desktop Alipay client secret', () => {
     const decision = decidePaymentLaunch(createOrderResult({
       client_secret: 'cs_test',
@@ -309,6 +327,17 @@ describe('buildCreateOrderPayload', () => {
       is_mobile: true,
       payment_source: 'hosted_redirect',
     })
+  })
+
+  it('preserves AI付 as a separate order method', () => {
+    expect(buildCreateOrderPayload({
+      amount: 10,
+      paymentType: 'aipay',
+      orderType: 'balance',
+      origin: 'https://app.example.com',
+      isMobile: false,
+      isWechatBrowser: false,
+    })).toMatchObject({ payment_type: 'aipay', order_type: 'balance' })
   })
 
   it('uses WeChat in-app resume source for visible WeChat payments in the WeChat browser', () => {

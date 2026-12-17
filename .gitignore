@@ -139,6 +139,7 @@ docs/*
 !docs/mcp.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md
+!docs/AI_PAY_TOPUP.md
 !docs/ADMIN_PAYMENT_INTEGRATION_API.md
 !docs/ASYNC_IMAGE_TASKS.md
 !docs/OPENAI_IMAGES_CODEX.md

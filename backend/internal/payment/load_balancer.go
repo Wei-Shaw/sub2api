@@ -102,6 +102,9 @@ func (lb *DefaultLoadBalancer) SelectInstance(
 
 	// Step 3: filter by limits.
 	available := filterByLimits(candidates, paymentType, orderAmount)
+	if len(available) == 0 && paymentType == TypeAIPay {
+		return nil, fmt.Errorf("no AI Pay instance within limits")
+	}
 	if len(available) == 0 {
 		slog.Warn("all instances exceeded limits, using full candidate list",
 			"provider", providerKey, "payment_type", paymentType,
@@ -138,6 +141,9 @@ func (lb *DefaultLoadBalancer) queryEnabledInstances(
 	var matched []*dbent.PaymentProviderInstance
 	expectedWxpayJSAPIAppID := wxpayJSAPIAppIDFromContext(ctx)
 	for _, inst := range instances {
+		if (paymentType == TypeAIPay) != (inst.ProviderKey == TypeAIPay) {
+			continue
+		}
 		// Stripe: match by provider_key because supported_types lists sub-types (card,link,alipay,wxpay),
 		// not "stripe" itself. The checkout page aggregates all sub-types under "stripe".
 		if paymentType == TypeStripe {

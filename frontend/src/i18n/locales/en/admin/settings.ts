@@ -845,6 +845,7 @@ export default {
         helpTextPlaceholder: 'Enter help text...',
         providerEasypay: 'EasyPay',
         providerAlipay: 'Alipay (Direct)',
+        providerAipay: 'AI Pay (Alipay)',
         providerWxpay: 'WeChat Pay (Direct)',
         providerStripe: 'Stripe',
         providerAirwallex: 'Airwallex',
