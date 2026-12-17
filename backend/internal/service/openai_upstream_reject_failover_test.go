@@ -1,0 +1,182 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+// Synthetic upstream error used throughout.
+const rejectFailoverTestBody = `{"error":{"type":"channel_error","code":"channel_policy_rejected","param":"","message":"Channel policy rejected this request (request id: synthetic-0001)"}}`
+
+func rejectFailoverTestAccount(rules ...any) *Account {
+	credentials := map[string]any{"api_key": "sk-synthetic"}
+	if rules != nil {
+		credentials[UpstreamRejectFailoverRulesCredentialKey] = rules
+	}
+	return &Account{ID: 1, Name: "synthetic", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: credentials}
+}
+
+func TestGetUpstreamRejectFailoverRules(t *testing.T) {
+	account := rejectFailoverTestAccount(
+		map[string]any{"status_code": float64(400), "error_code": " channel_policy_rejected ", "description": "kept"},
+		map[string]any{"status_code": "403", "error_type": "channel_error"},
+		map[string]any{"status_code": float64(400)},                          // no structured field
+		map[string]any{"status_code": float64(200), "error_code": "x"},       // not an error status
+		map[string]any{"status_code": float64(600), "message_contains": "x"}, // out of range
+		map[string]any{"error_code": "missing_status"},                       // no status
+		"not-an-object",
+	)
+	require.Equal(t, []UpstreamRejectFailoverRule{
+		{StatusCode: 400, ErrorCode: "channel_policy_rejected", Description: "kept"},
+		{StatusCode: 403, ErrorType: "channel_error"},
+	}, account.GetUpstreamRejectFailoverRules())
+
+	rule := map[string]any{"status_code": float64(400), "error_code": "x"}
+	for name, a := range map[string]*Account{
+		"oauth":       {Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{UpstreamRejectFailoverRulesCredentialKey: []any{rule}}},
+		"grok":        {Platform: PlatformGrok, Type: AccountTypeAPIKey, Credentials: map[string]any{UpstreamRejectFailoverRulesCredentialKey: []any{rule}}},
+		"anthropic":   {Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{UpstreamRejectFailoverRulesCredentialKey: []any{rule}}},
+		"wrong_shape": {Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{UpstreamRejectFailoverRulesCredentialKey: rule}},
+		"none":        {Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+	} {
+		require.Empty(t, a.GetUpstreamRejectFailoverRules(), name)
+	}
+}
+
+func TestMatchUpstreamRejectFailoverRule(t *testing.T) {
+	full := UpstreamRejectFailoverRule{StatusCode: 400, ErrorCode: "channel_policy_rejected", ErrorType: "channel_error", MessageContains: "CHANNEL POLICY REJECTED"}
+	for _, tc := range []struct {
+		name   string
+		rule   UpstreamRejectFailoverRule
+		status int
+		body   string
+		want   bool
+	}{
+		{"all_fields_case_insensitive", full, 400, rejectFailoverTestBody, true},
+		{"status_mismatch", full, 403, rejectFailoverTestBody, false},
+		{"code_mismatch", full, 400, `{"error":{"type":"channel_error","code":"other","message":"Channel policy rejected"}}`, false},
+		{"type_mismatch", full, 400, `{"error":{"type":"invalid_request_error","code":"channel_policy_rejected","message":"Channel policy rejected"}}`, false},
+		{"numeric_code", UpstreamRejectFailoverRule{StatusCode: 400, ErrorCode: "1301"}, 400, `{"error":{"code":1301,"message":"blocked"}}`, true},
+		{"non_ascii_message", UpstreamRejectFailoverRule{StatusCode: 400, MessageContains: "渠道策略拒绝"}, 400, `{"error":{"message":"渠道策略拒绝了本次请求"}}`, true},
+		{"phrase_only_in_param", UpstreamRejectFailoverRule{StatusCode: 400, MessageContains: "channel policy rejected"}, 400, `{"error":{"type":"invalid_request_error","param":"Channel policy rejected","message":"Invalid value"}}`, false},
+		{"phrase_only_in_other_field", UpstreamRejectFailoverRule{StatusCode: 400, MessageContains: "channel policy rejected"}, 400, `{"error":{"message":"Invalid value"},"detail":"Channel policy rejected"}`, false},
+		{"plain_text_body", UpstreamRejectFailoverRule{StatusCode: 400, MessageContains: "channel policy rejected"}, 400, `Channel policy rejected this request`, false},
+		{"truncated_json", UpstreamRejectFailoverRule{StatusCode: 400, MessageContains: "channel policy rejected"}, 400, `{"error":{"message":"Channel policy rejected`, false},
+		{"message_not_string", UpstreamRejectFailoverRule{StatusCode: 400, MessageContains: "channel"}, 400, `{"error":{"message":{"text":"channel"}}}`, false},
+		{"error_not_object", UpstreamRejectFailoverRule{StatusCode: 400, MessageContains: "channel"}, 400, `{"error":"channel policy rejected"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ok := matchUpstreamRejectFailoverRule([]UpstreamRejectFailoverRule{tc.rule}, tc.status, []byte(tc.body))
+			require.Equal(t, tc.want, ok)
+		})
+	}
+}
+
+type rejectFailoverServiceRepo struct {
+	AccountRepository
+}
+
+func rejectFailoverResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"synthetic"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestOpenAIUpstreamRejectFailoverSignal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	broad := map[string]any{"status_code": float64(400), "error_type": "invalid_request_error"}
+	rule := map[string]any{"status_code": float64(400), "error_code": "channel_policy_rejected"}
+	svc := &OpenAIGatewayService{accountRepo: rejectFailoverServiceRepo{}}
+
+	newContext := func() *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		return c
+	}
+
+	t.Run("match_is_request_scoped", func(t *testing.T) {
+		c := newContext()
+		err := svc.openAIUpstreamRejectFailover(c, rejectFailoverTestAccount(rule), rejectFailoverResponse(400, rejectFailoverTestBody), []byte(rejectFailoverTestBody), "")
+		require.NotNil(t, err)
+		require.True(t, err.IsOpenAIUpstreamRejectFailover())
+		require.Equal(t, http.StatusBadRequest, err.StatusCode)
+		require.Equal(t, GatewayFailureScopeRequest, err.Scope)
+		require.True(t, err.ShouldRetryNextAccount())
+		require.False(t, err.RetryableOnSameAccount)
+		require.False(t, err.RequestScopedTransient)
+		require.False(t, err.ShouldReportAccountScheduleFailure())
+		require.False(t, c.Writer.Written())
+		status, _, eligible := classifyOpenAIAPIKeyHealthFailure(err)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.False(t, eligible, "the health breaker must not count a request-scoped rejection")
+	})
+
+	for name, body := range map[string]string{
+		"cyber_policy":   `{"error":{"type":"invalid_request_error","code":"cyber_policy","message":"flagged under the cyber policy"}}`,
+		"context_window": `{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"maximum context length exceeded"}}`,
+	} {
+		t.Run(name+"_never_qualifies", func(t *testing.T) {
+			require.Nil(t, svc.openAIUpstreamRejectFailover(newContext(), rejectFailoverTestAccount(broad), rejectFailoverResponse(400, body), []byte(body), ""))
+		})
+	}
+
+	t.Run("committed_response_is_left_to_the_error_path", func(t *testing.T) {
+		c := newContext()
+		MarkResponseCommitted(c)
+		require.Nil(t, svc.openAIUpstreamRejectFailover(c, rejectFailoverTestAccount(rule), rejectFailoverResponse(400, rejectFailoverTestBody), []byte(rejectFailoverTestBody), ""))
+	})
+
+	t.Run("bare_service_without_selector", func(t *testing.T) {
+		bare := &OpenAIGatewayService{}
+		require.Nil(t, bare.openAIUpstreamRejectFailover(newContext(), rejectFailoverTestAccount(rule), rejectFailoverResponse(400, rejectFailoverTestBody), []byte(rejectFailoverTestBody), ""))
+	})
+
+	t.Run("no_rules", func(t *testing.T) {
+		require.Nil(t, svc.openAIUpstreamRejectFailover(newContext(), rejectFailoverTestAccount(), rejectFailoverResponse(400, rejectFailoverTestBody), []byte(rejectFailoverTestBody), ""))
+	})
+}
+
+type rejectFailoverStickyCacheStub struct {
+	GatewayCache
+	sets    int
+	deletes int
+}
+
+func (s *rejectFailoverStickyCacheStub) SetSessionAccountID(context.Context, int64, string, int64, time.Duration) error {
+	s.sets++
+	return nil
+}
+
+func (s *rejectFailoverStickyCacheStub) DeleteSessionAccountID(context.Context, int64, string) error {
+	s.deletes++
+	return nil
+}
+
+func TestOpenAIStickyBindingFrozen(t *testing.T) {
+	cache := &rejectFailoverStickyCacheStub{}
+	svc := &OpenAIGatewayService{cache: cache}
+	groupID := int64(7)
+
+	frozen := WithOpenAIStickyBindingFrozen(context.Background())
+	require.NoError(t, svc.BindStickySession(frozen, &groupID, "synthetic-session", 2))
+	require.NoError(t, svc.deleteStickySessionAccountID(frozen, &groupID, "synthetic-session"))
+	require.Zero(t, cache.sets)
+	require.Zero(t, cache.deletes)
+
+	require.NoError(t, svc.BindStickySession(context.Background(), &groupID, "synthetic-session", 2))
+	require.NoError(t, svc.deleteStickySessionAccountID(context.Background(), &groupID, "synthetic-session"))
+	require.Equal(t, 1, cache.sets)
+	require.Equal(t, 1, cache.deletes)
+}
