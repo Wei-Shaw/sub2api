@@ -1564,17 +1564,19 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	clientDisconnect := false
-	streamFinished := false
+	var delivery *geminiNativeImageDelivery
+	if geminiNativeNeedsImage(originalModel, mappedModel, action, body) {
+		delivery = &geminiNativeImageDelivery{limit: resolveUpstreamResponseReadLimit(s.cfg), client: geminiNativeImageClient, reason: "missing_image"}
+	}
 
 	if stream {
-		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID)
+		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID, delivery)
 		if err != nil {
 			return nil, err
 		}
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
-		streamFinished = streamRes.finished
 	} else {
 		if useUpstreamStream {
 			var best geminiResponseSignal
@@ -1588,12 +1590,18 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			}
 			s.finalizeGeminiSSESignal(c, account, false, requestID, best, stats.dataEvents > 0, stats.fallback)
 			b, _ := json.Marshal(collected)
+			if delivery != nil && best.Kind == geminiSignalNone {
+				b = delivery.normalize(ctx, b)
+				if !delivery.observed {
+					return nil, s.missingNativeImage(c, delivery, account, requestID, false)
+				}
+			}
 			upstreamResponseModelObserverFromContext(c).ObserveGemini(b)
 			observeGeminiImageOutputs(c, b)
 			c.Data(http.StatusOK, "application/json", b)
 			usage = usageObj
 		} else {
-			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID)
+			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID, delivery)
 			if err != nil {
 				return nil, err
 			}
@@ -1608,10 +1616,10 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	// 图片生成计费
 	imageInputSize := s.extractImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
-	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	// 客户端在收到结束分片前断开时只计已送达的图片。
-	if clientDisconnect && !streamFinished {
-		imageCount = observedGeminiImageOutputs(c)
+	// Never infer an image charge from a model name on the native API.
+	imageCount := observedGeminiImageOutputs(c)
+	if action == "countTokens" {
+		imageCount = 0
 	}
 
 	return &ForwardResult{
@@ -2686,6 +2694,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 
 	var last map[string]any
 	var lastWithParts map[string]any
+	var maxImages int
 	var collectedTextParts []string // Collect all text parts for aggregation
 	var grounding geminiGroundingAccumulator
 	usage := &ClaudeUsage{}
@@ -2732,7 +2741,11 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 							usage = u
 						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
-							lastWithParts = parsed
+							// A trailing text or usage chunk must not evict an earlier image.
+							if images := countGeminiImageOutputs(rawBytes); images >= maxImages {
+								maxImages = images
+								lastWithParts = parsed
+							}
 							// Collect text from each part for aggregation
 							for _, part := range parts {
 								if text, ok := part["text"].(string); ok && text != "" {
@@ -2847,7 +2860,6 @@ type geminiNativeStreamResult struct {
 	usage            *ClaudeUsage
 	firstTokenMs     *int
 	clientDisconnect bool // 客户端在流式传输中途断开，结果为断开前已收集的部分
-	finished         bool // 断开前已收到上游 finishReason
 }
 
 func isGeminiInsufficientScope(headers http.Header, body []byte) bool {
@@ -2935,7 +2947,7 @@ type UpstreamHTTPResult struct {
 	Body       []byte
 }
 
-func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, account *Account, upstreamRequestID string) (*ClaudeUsage, error) {
+func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, account *Account, upstreamRequestID string, delivery *geminiNativeImageDelivery) (*ClaudeUsage, error) {
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Response Headers ==========")
 		for key, values := range resp.Header {
@@ -2962,12 +2974,17 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveGemini(respBody)
-	observeGeminiImageOutputs(c, respBody)
 	if sig, ok := detectGeminiResponseSignalInBody(respBody); ok {
 		s.markGeminiResponseSignal(c, account, sig, false, upstreamRequestID)
+	} else if delivery != nil {
+		respBody = delivery.normalize(c.Request.Context(), respBody)
+		if !delivery.observed {
+			return nil, s.missingNativeImage(c, delivery, account, upstreamRequestID, false)
+		}
 	} else if isGeminiEmptyResponseBody(respBody) {
 		s.markGeminiEmptyResponse(c, account, false, upstreamRequestID)
 	}
+	observeGeminiImageOutputs(c, respBody)
 
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 
@@ -2983,7 +3000,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	return &ClaudeUsage{}, nil
 }
 
-func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string) (*geminiNativeStreamResult, error) {
+func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string, delivery *geminiNativeImageDelivery) (*geminiNativeStreamResult, error) {
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Streaming Response Headers ==========")
 		for key, values := range resp.Header {
@@ -3025,19 +3042,39 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	sawDataEvent := false
 	fallback := &geminiSSEFallbackBody{}
 	clientDisconnect := false
-	finished := false
+	// Keep pre-image events bounded and uncommitted until a real image or
+	// an upstream in-band signal arrives. This leaves room for a JSON 502.
+	var pending bytes.Buffer
+	waiting := func() bool { return delivery != nil && !delivery.observed && best.Kind == geminiSignalNone }
+	writeLine := func(line string) {
+		if waiting() {
+			pending.WriteString(line)
+			return
+		}
+		if pending.Len() > 0 {
+			_, _ = pending.WriteTo(c.Writer)
+		}
+		_, _ = io.WriteString(c.Writer, line)
+		flusher.Flush()
+	}
 
 	for {
 		line, err := reader.ReadLineString()
 		// 读错误时 line 是未以换行结尾的残行，不透传也不参与用量统计；EOF 时的末行完整有效。
 		if len(line) > 0 && (err == nil || errors.Is(err, io.EOF)) {
+			if waiting() && int64(pending.Len()+len(line)) > delivery.limit {
+				delivery.reason = "result_too_large"
+				return nil, s.missingNativeImage(c, delivery, account, upstreamRequestID, true)
+			}
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				// Keepalive / done markers
 				if payload == "" || payload == "[DONE]" {
-					_, _ = io.WriteString(c.Writer, line)
-					flusher.Flush()
+					if payload == "[DONE]" && waiting() {
+						return nil, s.missingNativeImage(c, delivery, account, upstreamRequestID, true)
+					}
+					writeLine(line)
 				} else {
 					var rawToWrite string
 					rawToWrite = payload
@@ -3061,32 +3098,33 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						usage = u
 					}
 					observer.ObserveGemini(rawBytes)
-					observeGeminiImageOutputs(c, rawBytes)
-
-					if gjson.GetBytes(rawBytes, "candidates.0.finishReason").String() != "" {
-						finished = true
+					if delivery != nil && best.Kind == geminiSignalNone {
+						normalized := delivery.normalize(c.Request.Context(), rawBytes)
+						if normalized == nil {
+							return nil, s.missingNativeImage(c, delivery, account, upstreamRequestID, true)
+						}
+						if !bytes.Equal(normalized, rawBytes) {
+							rawToWrite = string(normalized)
+						}
+						rawBytes = normalized
 					}
-
+					observeGeminiImageOutputs(c, rawBytes)
 					if firstTokenMs == nil {
 						ms := int(time.Since(startTime).Milliseconds())
 						firstTokenMs = &ms
 					}
 
-					if isOAuth {
-						// SSE format requires double newline (\n\n) to separate events
-						_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
+					if isOAuth || rawToWrite != payload {
+						writeLine("data: " + rawToWrite + "\n\n")
 					} else {
-						// Pass-through for AI Studio responses.
-						_, _ = io.WriteString(c.Writer, line)
+						writeLine(line)
 					}
-					flusher.Flush()
 				}
 			} else {
 				if !sawDataEvent {
 					fallback.AddLine(trimmed)
 				}
-				_, _ = io.WriteString(c.Writer, line)
-				flusher.Flush()
+				writeLine(line)
 			}
 		}
 
@@ -3103,9 +3141,12 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		}
 	}
 
+	if waiting() && !clientDisconnect {
+		return nil, s.missingNativeImage(c, delivery, account, upstreamRequestID, true)
+	}
 	s.finalizeGeminiSSESignal(c, account, true, upstreamRequestID, best, sawDataEvent, fallback)
 
-	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finished}, nil
+	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect}, nil
 }
 
 // unwrapGeminiResponse 解包 Gemini OAuth 响应中的 response 字段
