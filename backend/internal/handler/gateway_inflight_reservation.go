@@ -4,6 +4,7 @@ import (
 	"context"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -95,6 +96,14 @@ func tokenInflightEstimate(model string, body []byte) service.InflightEstimateRe
 		MaxTokens: requestMaxOutputTokens(body),
 		Kind:      service.InflightEstimateToken,
 	}
+}
+
+// videoReadInflightEstimate 为服务端多轮 video_read 循环估算在途预留输入（最多 5 轮 + 16 MiB 抽帧预算）。
+func videoReadInflightEstimate(model string, body []byte) service.InflightEstimateRequest {
+	req := tokenInflightEstimate(model, body)
+	req.Turns = openaivideo.MaxInferenceTurns
+	req.ExtraTurnBodyBytes = openaivideo.DefaultMaxTurnFrameBytes
+	return req
 }
 
 func inflightNoop() {}

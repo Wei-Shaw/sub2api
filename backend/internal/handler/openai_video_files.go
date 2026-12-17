@@ -198,6 +198,9 @@ func (h *OpenAIGatewayHandler) buildVideoFrameModerator(
 				"subsequent_turn",
 			)
 			if decision != nil && !decision.AllowNextStage {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				h.openAISecurityAuditError(c, decision)
 				service.MarkResponseCommitted(c)
 				return openaivideo.NewModerationError(securityAuditStatus(decision), securityAuditMessage(decision))

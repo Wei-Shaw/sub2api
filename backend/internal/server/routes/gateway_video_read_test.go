@@ -343,10 +343,52 @@ func (c *videoRouteConcurrencyCache) GetAccountWaitingCount(context.Context, int
 
 type videoRouteBillingCache struct {
 	service.BillingCache
+	mu           sync.Mutex
+	balance      float64
+	hasBalance   bool
+	inflight     map[int64]map[string]float64
+	lastReserved float64
 }
 
 func (c *videoRouteBillingCache) GetUserBalance(context.Context, int64) (float64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hasBalance {
+		return c.balance, nil
+	}
 	return 50.0, nil
+}
+
+func (c *videoRouteBillingCache) ReserveInflightBalance(_ context.Context, userID int64, requestID string, amount, balance float64, _ time.Duration) (bool, float64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inflight == nil {
+		c.inflight = make(map[int64]map[string]float64)
+	}
+	userMap := c.inflight[userID]
+	var sum float64
+	for _, v := range userMap {
+		sum += v
+	}
+	if sum > 0 && balance-sum < amount {
+		return false, sum, nil
+	}
+	if userMap == nil {
+		userMap = make(map[string]float64)
+		c.inflight[userID] = userMap
+	}
+	userMap[requestID] = amount
+	c.lastReserved = amount
+	return true, sum, nil
+}
+
+func (c *videoRouteBillingCache) ReleaseInflightBalance(_ context.Context, userID int64, requestID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if userMap := c.inflight[userID]; userMap != nil {
+		delete(userMap, requestID)
+	}
+	return nil
 }
 func (c *videoRouteBillingCache) InvalidateUserBalance(context.Context, int64) error {
 	return nil
@@ -581,6 +623,7 @@ type videoRouteHarness struct {
 	upstream      *videoRouteUpstream
 	apiKeyRepo    *videoRouteAPIKeyRepo
 	accountRepo   *videoRouteAccountRepo
+	billingRaw    *videoRouteBillingCache
 	openAIGateway *service.OpenAIGatewayService
 	cfg           *config.Config
 }
@@ -653,7 +696,8 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 		opt = opts[0]
 	}
 	pricingResolver := service.NewModelPricingResolver(opt.channelSvc, billingService)
-	billingCache := service.NewBillingCacheService(&videoRouteBillingCache{}, nil, nil, nil, nil, nil, cfg, &videoRouteQuotaRepo{})
+	billingRaw := &videoRouteBillingCache{}
+	billingCache := service.NewBillingCacheService(billingRaw, nil, nil, nil, nil, nil, cfg, &videoRouteQuotaRepo{})
 	concurrencyService := service.NewConcurrencyService(&videoRouteConcurrencyCache{})
 	deferred := &service.DeferredService{}
 	compositeResolver := service.NewCompositeRouteResolver(nil)
@@ -703,6 +747,7 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 		upstream:      upstream,
 		apiKeyRepo:    apiKeyRepo,
 		accountRepo:   accountRepo,
+		billingRaw:    billingRaw,
 		openAIGateway: openAIGateway,
 		cfg:           cfg,
 	}
@@ -1446,4 +1491,135 @@ func TestGatewayVideoReadFullMiddlewareChainStalledUploadTimeout(t *testing.T) {
 	wNext := httptest.NewRecorder()
 	h.router.ServeHTTP(wNext, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
 	require.Equal(t, http.StatusOK, wNext.Code, "%s", wNext.Body.String())
+}
+
+func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInflightReservation(t *testing.T) {
+	t.Run("composite DELETE /v1/custom-voices/:voice_id still resolves model platform while DELETE /v1/files/:file_id bypasses", func(t *testing.T) {
+		gid := int64(7100)
+		apiKey := &service.APIKey{
+			ID:      801,
+			UserID:  901,
+			Key:     "sk-video-alice",
+			Status:  service.StatusActive,
+			GroupID: &gid,
+			Group:   &service.Group{ID: gid, Platform: service.PlatformComposite, Status: service.StatusActive},
+		}
+		injectKey := func(c *gin.Context) {
+			c.Set(string(servermiddleware.ContextKeyAPIKey), apiKey)
+			c.Next()
+		}
+		mw := compositeTargetPlatformMiddleware(service.NewCompositeRouteResolver(nil))
+
+		var resolvedVoicePlatform string
+		var resolvedVoiceOK bool
+		var voiceBodyAfter []byte
+		r := gin.New()
+		r.Use(injectKey, mw)
+		r.DELETE("/v1/custom-voices/:voice_id", func(c *gin.Context) {
+			resolvedVoicePlatform, resolvedVoiceOK = service.ResolvedTargetPlatformFromContext(c.Request.Context())
+			voiceBodyAfter, _ = io.ReadAll(c.Request.Body)
+			c.Status(http.StatusNoContent)
+		})
+		r.DELETE("/v1/files/:file_id", func(c *gin.Context) {
+			_, resolved := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+			require.False(t, resolved, "staged file DELETE must bypass composite model resolution")
+			c.Status(http.StatusOK)
+		})
+
+		wVoice := httptest.NewRecorder()
+		reqVoice := httptest.NewRequest(http.MethodDelete, "/v1/custom-voices/voice-123", strings.NewReader(`{"model":"grok-3"}`))
+		reqVoice.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(wVoice, reqVoice)
+		require.Equal(t, http.StatusNoContent, wVoice.Code)
+		require.True(t, resolvedVoiceOK)
+		require.Equal(t, service.PlatformGrok, resolvedVoicePlatform)
+		require.JSONEq(t, `{"model":"grok-3"}`, string(voiceBodyAfter))
+
+		// Staged file upload + DELETE still work in a full composite router without JSON body.
+		oauthAccount := newOAuthVideoTestAccount(902, 1, nil)
+		h := newVideoRouteHarness(t, true, service.PlatformComposite, []service.Account{oauthAccount})
+		wUp := httptest.NewRecorder()
+		h.router.ServeHTTP(wUp, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+		require.Equal(t, http.StatusOK, wUp.Code, "%s", wUp.Body.String())
+		fileID := gjson.GetBytes(wUp.Body.Bytes(), "id").String()
+
+		wDel := httptest.NewRecorder()
+		reqDel := httptest.NewRequest(http.MethodDelete, "/v1/files/"+fileID, nil)
+		reqDel.Header.Set("Authorization", "Bearer sk-video-alice")
+		h.router.ServeHTTP(wDel, reqDel)
+		require.Equal(t, http.StatusOK, wDel.Code, "%s", wDel.Body.String())
+	})
+
+	t.Run("concurrent video_read requests reserve full multi-turn and frame budget in flight", func(t *testing.T) {
+		acc := newOAuthVideoTestAccount(910, 1, nil)
+		h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc})
+		h.cfg.Billing.InflightReservation.Enabled = true
+		h.cfg.Billing.InflightReservation.DefaultMaxTokens = 8192
+		h.cfg.Billing.InflightReservation.MaxInputTokens = 200000
+		h.cfg.Billing.InflightReservation.MaxOutputTokens = 128000
+
+		// Set user balance to $1.50: large enough for two ordinary single-turn text requests,
+		// but smaller than two concurrent 5-turn + frame-budget video_read reservations (~$2.61 each on gpt-5.4).
+		h.billingRaw.mu.Lock()
+		h.billingRaw.hasBalance = true
+		h.billingRaw.balance = 1.50
+		h.billingRaw.mu.Unlock()
+		h.apiKeyRepo.keys["sk-video-alice"].User.Balance = 1.50
+
+		wUp := httptest.NewRecorder()
+		h.router.ServeHTTP(wUp, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+		require.Equal(t, http.StatusOK, wUp.Code)
+		fileID := gjson.GetBytes(wUp.Body.Bytes(), "id").String()
+
+		turn1Started := make(chan struct{})
+		releaseTurn1 := make(chan struct{})
+		var startedOnce sync.Once
+		h.upstream.customReply = func(accountID int64, req *http.Request, _ []byte) *http.Response {
+			if req.Method == http.MethodPost && strings.Contains(req.URL.String(), "/codex/responses") {
+				startedOnce.Do(func() {
+					close(turn1Started)
+					<-releaseTurn1
+				})
+			}
+			return nil
+		}
+
+		videoBody := fmt.Sprintf(`{
+			"model": "gpt-5.4",
+			"tools": [{"type": "video_read", "execution": "server"}],
+			"input": [{"type": "message", "role": "user", "content": [
+				{"type": "input_video_reference", "execution": "server", "file_id": %q},
+				{"type": "input_text", "text": "Verify frames."}
+			]}]
+		}`, fileID)
+
+		done1 := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			w1 := httptest.NewRecorder()
+			req1 := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(videoBody))
+			req1.Header.Set("Authorization", "Bearer sk-video-alice")
+			req1.Header.Set("Content-Type", "application/json")
+			h.router.ServeHTTP(w1, req1)
+			done1 <- w1
+		}()
+
+		<-turn1Started
+		h.billingRaw.mu.Lock()
+		reserved := h.billingRaw.lastReserved
+		h.billingRaw.mu.Unlock()
+		require.Greater(t, reserved, 1.0, "video_read in-flight reservation must reserve multi-turn + frame budget, got %.4f", reserved)
+
+		// Second concurrent video_read request must be rejected by the in-flight balance gate!
+		w2 := httptest.NewRecorder()
+		req2 := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(videoBody))
+		req2.Header.Set("Authorization", "Bearer sk-video-alice")
+		req2.Header.Set("Content-Type", "application/json")
+		h.router.ServeHTTP(w2, req2)
+		require.Equal(t, http.StatusForbidden, w2.Code, "second concurrent video_read should be rejected by multi-turn reservation: %s", w2.Body.String())
+		require.Contains(t, w2.Body.String(), "insufficient balance")
+
+		close(releaseTurn1)
+		w1 := <-done1
+		require.Equal(t, http.StatusOK, w1.Code, "%s", w1.Body.String())
+	})
 }

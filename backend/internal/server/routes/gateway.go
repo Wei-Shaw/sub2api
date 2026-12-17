@@ -683,7 +683,7 @@ func compositeTargetPlatformMiddleware(
 			c.Next()
 			return
 		}
-		if c.Request == nil || c.Request.Method == http.MethodGet || c.Request.Method == http.MethodDelete || c.FullPath() == "/v1/files" || c.FullPath() == "/files" {
+		if c.Request == nil || c.Request.Method == http.MethodGet || isStagedVideoFilesRoute(c.FullPath()) {
 			c.Next()
 			return
 		}
@@ -773,6 +773,15 @@ func compositeTargetPlatformMiddleware(
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 		c.Next()
+	}
+}
+
+func isStagedVideoFilesRoute(fullPath string) bool {
+	switch fullPath {
+	case "/v1/files", "/files", "/v1/files/:file_id", "/files/:file_id":
+		return true
+	default:
+		return false
 	}
 }
 

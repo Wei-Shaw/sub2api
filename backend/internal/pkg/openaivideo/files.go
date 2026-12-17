@@ -173,14 +173,17 @@ func newStore(maxFile, maxTotal int64, maxFiles int, ttl time.Duration) *Store {
 type workingLeaseKey struct{}
 
 // WorkingLease tracks shared working memory reserved by one in-flight
-// video_read request for MCP frame buffers, decoded frame data URLs, and
-// multi-turn replay JSON payloads.
+// video_read request across all concurrently live buffers: MCP response read
+// buffers, decoded frame data URLs, mutable multi-turn replay document state,
+// and serialized turn/final payloads. Overlapping buffers are reserved before
+// allocation and released only after each buffer is no longer retained.
 type WorkingLease struct {
-	store      *Store
-	mu         sync.Mutex
-	readHeld   int64
-	framesHeld int64
-	replayHeld int64
+	store           *Store
+	mu              sync.Mutex
+	readHeld        int64
+	framesHeld      int64
+	docHeld         int64
+	turnPayloadHeld int64
 }
 
 // NewWorkingLease creates a per-request working-memory lease backed by s.
@@ -189,6 +192,17 @@ func (s *Store) NewWorkingLease() *WorkingLease {
 		return nil
 	}
 	return &WorkingLease{store: s}
+}
+
+// WorkingUsed returns the current shared working-memory bytes reserved across
+// active video_read requests.
+func (s *Store) WorkingUsed() int64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workingUsed
 }
 
 // WithWorkingLease attaches a shared working-memory lease to ctx.
@@ -222,29 +236,8 @@ func (l *WorkingLease) AddReadBytes(delta int64) error {
 	return nil
 }
 
-// PromoteReadToFrames transfers batchBytes from the active MCP read buffer
-// reservation into retained frame memory before ClearReadBytes releases any
-// remaining envelope buffer slack.
-func (l *WorkingLease) PromoteReadToFrames(batchBytes int64) error {
-	if l == nil || l.store == nil || batchBytes <= 0 {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	transfer := min(l.readHeld, batchBytes)
-	extra := batchBytes - transfer
-	if extra > 0 {
-		if !l.store.reserveWorking(extra) {
-			return NewMemoryLimitError()
-		}
-	}
-	l.readHeld -= transfer
-	l.framesHeld += batchBytes
-	return nil
-}
-
-// ClearReadBytes refunds any temporary MCP read buffer bytes not promoted into
-// retained frames.
+// ClearReadBytes refunds the MCP response buffer reservation once the raw MCP
+// payload slice is no longer live.
 func (l *WorkingLease) ClearReadBytes() {
 	if l == nil || l.store == nil {
 		return
@@ -252,6 +245,36 @@ func (l *WorkingLease) ClearReadBytes() {
 	l.mu.Lock()
 	refund := l.readHeld
 	l.readHeld = 0
+	l.mu.Unlock()
+	if refund > 0 {
+		l.store.releaseWorking(refund)
+	}
+}
+
+// AddFrameBytes reserves delta bytes for decoded frame data-URL strings before
+// allocating them (independent of any still-live MCP read buffer).
+func (l *WorkingLease) AddFrameBytes(delta int64) error {
+	if l == nil || l.store == nil || delta <= 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.store.reserveWorking(delta) {
+		return NewMemoryLimitError()
+	}
+	l.framesHeld += delta
+	return nil
+}
+
+// ReleaseFrameBytes refunds delta bytes from a frame batch that failed before
+// being retained on the turn.
+func (l *WorkingLease) ReleaseFrameBytes(delta int64) {
+	if l == nil || l.store == nil || delta <= 0 {
+		return
+	}
+	l.mu.Lock()
+	refund := min(delta, l.framesHeld)
+	l.framesHeld -= refund
 	l.mu.Unlock()
 	if refund > 0 {
 		l.store.releaseWorking(refund)
@@ -277,9 +300,9 @@ func (l *WorkingLease) EnsureFramesRetained(totalBytes int64) error {
 	return nil
 }
 
-// SetReplayBytes updates the working-memory reservation for the current turn's
-// replay JSON payload.
-func (l *WorkingLease) SetReplayBytes(n int64) error {
+// SetDocBytes updates the working-memory reservation for the live multi-turn
+// JSON document before initial parsing or compaction.
+func (l *WorkingLease) SetDocBytes(n int64) error {
 	if l == nil || l.store == nil {
 		return nil
 	}
@@ -288,17 +311,59 @@ func (l *WorkingLease) SetReplayBytes(n int64) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	diff := n - l.replayHeld
+	diff := n - l.docHeld
 	if diff > 0 {
 		if !l.store.reserveWorking(diff) {
 			return NewMemoryLimitError()
 		}
-		l.replayHeld = n
+		l.docHeld = n
 		return nil
 	}
 	if diff < 0 {
 		refund := -diff
-		l.replayHeld = n
+		l.docHeld = n
+		l.store.releaseWorking(refund)
+	}
+	return nil
+}
+
+// AddDocBytes reserves additional bytes before appending replay items and
+// extracted frames into the live multi-turn JSON document.
+func (l *WorkingLease) AddDocBytes(delta int64) error {
+	if l == nil || l.store == nil || delta <= 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.store.reserveWorking(delta) {
+		return NewMemoryLimitError()
+	}
+	l.docHeld += delta
+	return nil
+}
+
+// SetTurnPayloadBytes updates the temporary reservation for a serialized turn
+// or final response payload while the source JSON document is still live.
+func (l *WorkingLease) SetTurnPayloadBytes(n int64) error {
+	if l == nil || l.store == nil {
+		return nil
+	}
+	if n < 0 {
+		n = 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	diff := n - l.turnPayloadHeld
+	if diff > 0 {
+		if !l.store.reserveWorking(diff) {
+			return NewMemoryLimitError()
+		}
+		l.turnPayloadHeld = n
+		return nil
+	}
+	if diff < 0 {
+		refund := -diff
+		l.turnPayloadHeld = n
 		l.store.releaseWorking(refund)
 	}
 	return nil
@@ -310,10 +375,11 @@ func (l *WorkingLease) ReleaseAll() {
 		return
 	}
 	l.mu.Lock()
-	refund := l.readHeld + l.framesHeld + l.replayHeld
+	refund := l.readHeld + l.framesHeld + l.docHeld + l.turnPayloadHeld
 	l.readHeld = 0
 	l.framesHeld = 0
-	l.replayHeld = 0
+	l.docHeld = 0
+	l.turnPayloadHeld = 0
 	l.mu.Unlock()
 	if refund > 0 {
 		l.store.releaseWorking(refund)
@@ -595,9 +661,11 @@ func newUploadDeadlineReader(w http.ResponseWriter, body io.ReadCloser, timeout 
 	deadline := time.Now().Add(timeout)
 	timedOut := &atomic.Bool{}
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	var stopOnce sync.Once
 	rc := http.NewResponseController(w)
 	go func() {
+		defer close(exited)
 		timer := time.NewTimer(timeout)
 		defer timer.Stop()
 		select {
@@ -624,6 +692,7 @@ func newUploadDeadlineReader(w http.ResponseWriter, body io.ReadCloser, timeout 
 		stopOnce.Do(func() {
 			close(done)
 		})
+		<-exited
 	}
 	return &uploadDeadlineReader{
 		body:     body,

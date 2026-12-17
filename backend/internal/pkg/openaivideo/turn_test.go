@@ -316,3 +316,82 @@ func TestUsageAggregationPreservesNestedTTLAndFrameModeration(t *testing.T) {
 		t.Fatalf("run with custom include: %v", err)
 	}
 }
+
+func TestVideoTerminalValidationAndOverlappingReplayWorkingLease(t *testing.T) {
+	t.Run("rejects empty completed turn after video_read as post-upload failure", func(t *testing.T) {
+		calls := 0
+		_, err := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte(callBody), nil
+			}
+			return []byte(`{"id":"resp_empty","status":"completed","output":[]}`), nil
+		})
+		statusErr, ok := errors.AsType[UpstreamStatusError](err)
+		if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != 502 {
+			t.Fatalf("empty completed terminal err = %#v, want post-upload 502 UpstreamStatusError", err)
+		}
+	})
+
+	t.Run("rejects incomplete or cancelled video_read function_call turn before View", func(t *testing.T) {
+		for _, badCall := range []string{
+			`{"status":"incomplete","output":[{"type":"function_call","name":"video_read","call_id":"call_1","arguments":"{\"start\":0,\"end\":6,\"fps\":2}"}]}`,
+			`{"status":"cancelled","output":[{"type":"function_call","name":"video_read","call_id":"call_1","arguments":"{\"start\":0,\"end\":6,\"fps\":2}"}]}`,
+			`{"status":"completed","output":[{"type":"function_call","status":"incomplete","name":"video_read","call_id":"call_1","arguments":"{\"start\":0,\"end\":6,\"fps\":2}"}]}`,
+		} {
+			v := new(fakeViewer)
+			_, err := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(requestBody), v, func(_ []byte) ([]byte, error) {
+				return []byte(badCall), nil
+			})
+			statusErr, ok := errors.AsType[UpstreamStatusError](err)
+			if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != 502 || v.views != 0 {
+				t.Fatalf("badCall=%s err=%#v views=%d, want post-upload 502 and 0 views", badCall, err, v.views)
+			}
+		}
+	})
+
+	t.Run("preserves legitimate incomplete response after video_read", func(t *testing.T) {
+		calls := 0
+		out, err := runVideoFixture(WithFile(t.Context(), "file-control", []byte("control")), []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte(callBody), nil
+			}
+			return []byte(`{"id":"resp_inc","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{"input_tokens":80,"output_tokens":64,"total_tokens":144}}`), nil
+		})
+		if err != nil {
+			t.Fatalf("legitimate incomplete response rejected: %v", err)
+		}
+		parsed := ojson.ParseBytes(out)
+		if parsed.Get("status").String() != "incomplete" ||
+			parsed.Get("output.#").Int() != 1 ||
+			parsed.Get("output.0.type").String() != "video_read_call" ||
+			parsed.Get("usage.total_tokens").Int() != 157 {
+			t.Fatalf("unexpected incomplete output: %s", string(out))
+		}
+	})
+
+	t.Run("reserves replay doc growth before allocation and cleans up on ReleaseAll", func(t *testing.T) {
+		store := NewStore()
+		store.maxWorking = 3000 // enough for initial doc + turn 1 payload, too small for replay growth
+		lease := store.NewWorkingLease()
+		ctx := WithWorkingLease(WithFile(t.Context(), "file-control", []byte("control")), lease)
+
+		largeTurn1 := `{"output":[{"id":"rs_big","type":"reasoning","summary":[],"encrypted_content":"` + strings.Repeat("E", 2400) + `"},{"type":"function_call","name":"video_read","call_id":"call_1","arguments":"{\"start\":0,\"end\":6,\"fps\":2}"}],"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}`
+		calls := 0
+		_, err := runVideoFixture(ctx, []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte(largeTurn1), nil
+			}
+			return []byte(answerBody), nil
+		})
+		if _, ok := errors.AsType[MemoryLimitError](err); !ok || calls != 1 {
+			t.Fatalf("err = %#v calls = %d, want MemoryLimitError before turn 2", err, calls)
+		}
+		lease.ReleaseAll()
+		if got := store.WorkingUsed(); got != 0 {
+			t.Fatalf("WorkingUsed after ReleaseAll = %d, want 0", got)
+		}
+	})
+}

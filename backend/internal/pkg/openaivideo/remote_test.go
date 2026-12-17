@@ -122,9 +122,9 @@ func assertJSONEqual(t *testing.T, name, got, want string) {
 
 const signedUploadURL = "https://acct.blob.core.windows.net/files/file_abc?sig=secret-signature"
 
-func TestSessionClosePropagatesCancellation(t *testing.T) {
+func TestSessionCloseDetachesFromCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	cancel() // already canceled before close() is invoked
 	called := false
 	r := Remote{
 		Token:     "test-token",
@@ -134,17 +134,19 @@ func TestSessionClosePropagatesCancellation(t *testing.T) {
 			if req.Method != http.MethodDelete {
 				t.Fatalf("unexpected method %s", req.Method)
 			}
-			cancel()
-			if req.Context().Err() != context.Canceled {
-				t.Error("DELETE detached from caller cancellation")
+			if req.Context().Err() != nil {
+				t.Fatalf("DELETE cleanup context inherited caller cancellation: %v", req.Context().Err())
 			}
-			return nil, context.Canceled
+			if _, hasDeadline := req.Context().Deadline(); !hasDeadline {
+				t.Fatal("DELETE cleanup context missing mcpCloseTimeout deadline")
+			}
+			return response(http.StatusNoContent, "", ""), nil
 		},
 	}
 	s := mcpSession{remote: r, sessionID: "fixture"}
 	s.close(ctx)
 	if !called {
-		t.Fatal("missing session DELETE")
+		t.Fatal("missing session DELETE after caller cancellation")
 	}
 }
 
@@ -571,6 +573,134 @@ func TestViewEnforcesRemainingFrameBudgetDuringReadAndDecodeAndIdleTimeout(t *te
 		statusErr, ok := errors.AsType[UpstreamStatusError](norm)
 		if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != http.StatusBadGateway {
 			t.Fatalf("VideoFailure(ErrIdleTimeout) = %#v, want post-upload 502", norm)
+		}
+	})
+
+	t.Run("stalled MCP response headers time out and still delete created session", func(t *testing.T) {
+		var deleteSawSession atomic.Bool
+		r := Remote{
+			Token:           "test-token",
+			AccountID:       "acct-1",
+			HeaderTimeout:   40 * time.Millisecond,
+			IdleReadTimeout: time.Second,
+			Do: func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodDelete {
+					if req.Header.Get("Mcp-Session-Id") == "sess-hdr" && req.Context().Err() == nil {
+						deleteSawSession.Store(true)
+					}
+					return response(http.StatusNoContent, "", ""), nil
+				}
+				raw, _ := io.ReadAll(req.Body)
+				switch ojson.Get(string(raw), "method").String() {
+				case "initialize":
+					return response(http.StatusOK, "application/json", `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}`, "Mcp-Session-Id", "sess-hdr"), nil
+				case "notifications/initialized":
+					return response(http.StatusAccepted, "", ""), nil
+				case "tools/call":
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				}
+				return nil, errors.New("unexpected method")
+			},
+		}
+		_, err := r.View(t.Context(), "sediment://file_abc", 0, 1, 1)
+		if !errors.Is(err, ErrIdleTimeout) {
+			t.Fatalf("View() error = %v, want ErrIdleTimeout", err)
+		}
+		if !deleteSawSession.Load() {
+			t.Fatal("expected MCP session DELETE after header timeout")
+		}
+	})
+
+	t.Run("upload create and blob PUT enforce stage deadlines including body reads", func(t *testing.T) {
+		prevCreate, prevAttempt, prevUpload := createTimeout, blobAttemptTimeout, blobUploadTimeout
+		t.Cleanup(func() {
+			createTimeout = prevCreate
+			blobAttemptTimeout = prevAttempt
+			blobUploadTimeout = prevUpload
+		})
+		createTimeout = 40 * time.Millisecond
+		blobAttemptTimeout = 40 * time.Millisecond
+		blobUploadTimeout = 90 * time.Millisecond
+
+		// 1. Stalled create response body read terminates via createTimeout.
+		rCreate := Remote{
+			Token:     "test-token",
+			AccountID: "acct-1",
+			Do: func(req *http.Request) (*http.Response, error) {
+				pr, _ := io.Pipe() // never written or closed by upstream
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       pr,
+				}, nil
+			},
+		}
+		_, errCreate := rCreate.Upload(t.Context(), []byte("hello"), "gpt-5.4")
+		if errCreate == nil || !strings.Contains(errCreate.Error(), "timed out") {
+			t.Fatalf("stalled create body Upload() error = %v, want timed out", errCreate)
+		}
+
+		// 2. Stalled blob PUT terminates via blobAttemptTimeout/blobUploadTimeout and remains post-upload 502.
+		rPut := Remote{
+			Token:     "test-token",
+			AccountID: "acct-1",
+			Do: func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost && req.URL.String() == filesURL {
+					return response(http.StatusOK, "application/json", `{"file_id":"file_abc","upload_url":"`+signedUploadURL+`"}`), nil
+				}
+				if req.Method == http.MethodPut {
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				}
+				return nil, errors.New("unexpected request")
+			},
+		}
+		_, errPut := rPut.Upload(t.Context(), []byte("hello"), "gpt-5.4")
+		if errPut == nil || strings.Contains(errPut.Error(), "secret-signature") {
+			t.Fatalf("stalled PUT Upload() error = %v", errPut)
+		}
+		norm := VideoFailure(t.Context(), errPut)
+		statusErr, ok := errors.AsType[UpstreamStatusError](norm)
+		if !ok || statusErr.BeforeUpload() || statusErr.StatusCode() != http.StatusBadGateway {
+			t.Fatalf("VideoFailure(stalled PUT) = %#v, want post-upload 502", norm)
+		}
+	})
+
+	t.Run("overlapping MCP read buffer and decoded frames are both reserved before allocation", func(t *testing.T) {
+		frameB64 := strings.Repeat("QUFB", 16*1024) // 64 KiB base64
+		body := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":"` + frameB64 + `"}]}}`
+		tr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+			return response(http.StatusOK, "application/json", body)
+		})}
+		store := NewStore()
+		// 96 KiB fits either the 64 KiB MCP read chunk OR the ~64 KiB decoded frame alone,
+		// but NOT both overlapping buffers (~128 KiB) while framesFromResult runs.
+		store.maxWorking = 96 << 10
+		lease := store.NewWorkingLease()
+		defer lease.ReleaseAll()
+
+		ctx := WithWorkingLease(t.Context(), lease)
+		_, err := newRemote(tr).View(ctx, "sediment://file_abc", 0, 1, 1)
+		if _, ok := errors.AsType[MemoryLimitError](err); !ok {
+			t.Fatalf("View() with tight overlapping budget = %#v, want MemoryLimitError", err)
+		}
+		if got := store.WorkingUsed(); got != 0 {
+			t.Fatalf("WorkingUsed after failed View = %d, want 0", got)
+		}
+
+		// With 256 KiB budget, View succeeds and releases readHeld while keeping framesHeld.
+		store.maxWorking = 256 << 10
+		frames, err := newRemote(tr).View(ctx, "sediment://file_abc", 0, 1, 1)
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("View() with 256 KiB budget: err=%v len=%d", err, len(frames))
+		}
+		if got := store.WorkingUsed(); got != int64(len(frames[0])) {
+			t.Fatalf("WorkingUsed after View = %d, want retained frame len %d", got, len(frames[0]))
+		}
+		lease.ReleaseAll()
+		if got := store.WorkingUsed(); got != 0 {
+			t.Fatalf("WorkingUsed after ReleaseAll = %d, want 0", got)
 		}
 	})
 }

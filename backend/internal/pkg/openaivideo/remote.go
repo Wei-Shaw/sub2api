@@ -64,10 +64,14 @@ const (
 )
 
 var (
+	createTimeout      = 30 * time.Second
+	blobAttemptTimeout = 60 * time.Second
+	blobUploadTimeout  = 2 * time.Minute
 	finalizeRetryDelay = 250 * time.Millisecond
 	finalizeTimeout    = 60 * time.Second
 	blobBackoffBase    = 125 * time.Millisecond
 	maxBlobRetryDelay  = 10 * time.Second
+	mcpHeaderTimeout   = 30 * time.Second
 	mcpCloseTimeout    = 5 * time.Second
 	nowFunc            = time.Now
 	sleepContext       = defaultSleep
@@ -96,7 +100,15 @@ type Remote struct {
 	Token           string
 	AccountID       string
 	FedRAMP         bool
+	HeaderTimeout   time.Duration
 	IdleReadTimeout time.Duration
+}
+
+func (r Remote) effectiveHeaderTimeout() time.Duration {
+	if r.HeaderTimeout > 0 {
+		return r.HeaderTimeout
+	}
+	return mcpHeaderTimeout
 }
 
 func (r Remote) effectiveIdleReadTimeout() time.Duration {
@@ -104,6 +116,13 @@ func (r Remote) effectiveIdleReadTimeout() time.Duration {
 		return r.IdleReadTimeout
 	}
 	return DefaultIdleReadTimeout
+}
+
+func withStageTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 type frameByteBudgetKey struct{}
@@ -159,7 +178,9 @@ func (r Remote) Upload(ctx context.Context, data []byte, model string) (string, 
 		}
 	}
 	createBody := createDoc.Bytes()
-	created, err := r.postBackendJSON(ctx, filesURL, createBody)
+	createCtx, cancelCreate := withStageTimeout(ctx, createTimeout)
+	created, err := r.postBackendJSON(createCtx, ctx, filesURL, createBody)
+	cancelCreate()
 	if err != nil {
 		return "", err
 	}
@@ -257,6 +278,7 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 		remote:         r,
 		toolReadLimit:  int64(frameBudget) + mcpEnvelopeOverheadBytes,
 		workingLease:   WorkingLeaseFromContext(ctx),
+		headerTimeout:  r.effectiveHeaderTimeout(),
 		idleReadTimout: r.effectiveIdleReadTimeout(),
 	}
 	if session.workingLease != nil {
@@ -270,14 +292,9 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 	if err != nil {
 		return nil, err
 	}
-	frames, totalFrameBytes, err := framesFromResult(result, frameBudget)
+	frames, _, err := framesFromResult(result, frameBudget, session.workingLease)
 	if err != nil {
 		return nil, err
-	}
-	if session.workingLease != nil {
-		if err := session.workingLease.PromoteReadToFrames(int64(totalFrameBytes)); err != nil {
-			return nil, err
-		}
 	}
 	return frames, nil
 }
@@ -303,8 +320,8 @@ func (r Remote) setAuthHeaders(req *http.Request) {
 	}
 }
 
-func (r Remote) postBackendJSON(ctx context.Context, target string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+func (r Remote) postBackendJSON(opCtx, parentCtx context.Context, target string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(opCtx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("openaivideo: build request: %w", err)
 	}
@@ -312,8 +329,18 @@ func (r Remote) postBackendJSON(ctx context.Context, target string, body []byte)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.Do(req)
 	if err != nil {
+		if parentCtx != nil && parentCtx.Err() != nil {
+			return nil, parentCtx.Err()
+		}
+		if opCtx.Err() != nil {
+			return nil, fmt.Errorf("openaivideo: request %s timed out", target)
+		}
 		return nil, fmt.Errorf("openaivideo: request %s: %w", target, err)
 	}
+	stopCloseOnDeadline := context.AfterFunc(opCtx, func() {
+		_ = resp.Body.Close()
+	})
+	defer stopCloseOnDeadline()
 	defer closeBody(resp)
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests {
 		rawBody, _ := readLimited(resp.Body, maxErrorBodyBytes)
@@ -324,6 +351,12 @@ func (r Remote) postBackendJSON(ctx context.Context, target string, body []byte)
 	}
 	payload, err := readLimited(resp.Body, maxJSONResponseBytes)
 	if err != nil {
+		if parentCtx != nil && parentCtx.Err() != nil {
+			return nil, parentCtx.Err()
+		}
+		if opCtx.Err() != nil {
+			return nil, fmt.Errorf("openaivideo: read %s response timed out", target)
+		}
 		return nil, fmt.Errorf("openaivideo: read %s response: %w", target, err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode > 299 {
@@ -334,16 +367,12 @@ func (r Remote) postBackendJSON(ctx context.Context, target string, body []byte)
 
 func (r Remote) finalize(ctx context.Context, fileID string, body []byte) error {
 	target := filesURL + "/" + fileID + "/uploaded"
-	finalizeCtx := ctx
-	var cancel context.CancelFunc
-	if finalizeTimeout > 0 {
-		finalizeCtx, cancel = context.WithTimeout(ctx, finalizeTimeout)
-		defer cancel()
-	}
+	finalizeCtx, cancel := withStageTimeout(ctx, finalizeTimeout)
+	defer cancel()
 	for {
-		payload, err := r.postBackendJSON(finalizeCtx, target, body)
+		payload, err := r.postBackendJSON(finalizeCtx, ctx, target, body)
 		if err != nil {
-			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			if ctx.Err() == nil && (finalizeCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
 				return fmt.Errorf("openaivideo: upload finalization timed out for %s", fileID)
 			}
 			return err
@@ -384,10 +413,14 @@ func (r Remote) finalize(ctx context.Context, fileID string, body []byte) error 
 func putBlob(ctx context.Context, do HTTPDoFunc, target *url.URL, uploadHeaders map[string]string, data []byte) error {
 	host := target.Hostname()
 	started := nowFunc()
+	uploadCtx, cancelUpload := withStageTimeout(ctx, blobUploadTimeout)
+	defer cancelUpload()
 	for attempt := 1; ; attempt++ {
 		requestID := uuid.NewString()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target.String(), bytes.NewReader(data))
+		attemptCtx, cancelAttempt := withStageTimeout(uploadCtx, blobAttemptTimeout)
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPut, target.String(), bytes.NewReader(data))
 		if err != nil {
+			cancelAttempt()
 			return fmt.Errorf("openaivideo: build blob upload request for %s", host)
 		}
 		req.ContentLength = int64(len(data))
@@ -408,36 +441,69 @@ func putBlob(ctx context.Context, do HTTPDoFunc, target *url.URL, uploadHeaders 
 		)
 		resp, errDo := do(req)
 		if errDo != nil {
+			attemptTimedOut := attemptCtx.Err() != nil && ctx.Err() == nil
+			cancelAttempt()
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
+			}
+			if uploadCtx.Err() != nil {
+				return fmt.Errorf("openaivideo: blob upload to %s timed out after %d ms (azure_client_request_id=%s)",
+					host, nowFunc().Sub(started).Milliseconds(), requestID)
 			}
 			var urlErr *url.Error
 			if errors.As(errDo, &urlErr) {
 				errDo = urlErr.Err
 			}
-			failure = fmt.Errorf("openaivideo: blob upload to %s failed after %d ms (azure_client_request_id=%s): %v",
-				host, nowFunc().Sub(started).Milliseconds(), requestID, errDo)
+			if attemptTimedOut {
+				failure = fmt.Errorf("openaivideo: blob upload attempt to %s timed out after %d ms (azure_client_request_id=%s)",
+					host, nowFunc().Sub(started).Milliseconds(), requestID)
+			} else {
+				failure = fmt.Errorf("openaivideo: blob upload to %s failed after %d ms (azure_client_request_id=%s): %v",
+					host, nowFunc().Sub(started).Milliseconds(), requestID, errDo)
+			}
 			retryable = true
 		} else {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+			stopCloseOnDeadline := context.AfterFunc(attemptCtx, func() {
+				_ = resp.Body.Close()
+			})
+			_, errDrain := io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+			stopCloseOnDeadline()
 			closeBody(resp)
-			if resp.StatusCode >= http.StatusOK && resp.StatusCode <= 299 {
-				return nil
+			attemptTimedOut := errDrain != nil && attemptCtx.Err() != nil && ctx.Err() == nil
+			cancelAttempt()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
-			failure = fmt.Errorf("openaivideo: blob upload to %s failed with status %d (azure_client_request_id=%s, azure_request_id=%s, azure_error_code=%s)",
-				host, resp.StatusCode, requestID, headerOr(resp.Header, "x-ms-request-id"), headerOr(resp.Header, "x-ms-error-code"))
-			retryable = resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout
-			serverDelay, hasDelay = blobRetryAfter(resp.Header)
+			if attemptTimedOut {
+				if uploadCtx.Err() != nil {
+					return fmt.Errorf("openaivideo: blob upload to %s timed out after %d ms (azure_client_request_id=%s)",
+						host, nowFunc().Sub(started).Milliseconds(), requestID)
+				}
+				failure = fmt.Errorf("openaivideo: blob upload response read from %s timed out after %d ms (azure_client_request_id=%s)",
+					host, nowFunc().Sub(started).Milliseconds(), requestID)
+				retryable = true
+			} else if resp.StatusCode >= http.StatusOK && resp.StatusCode <= 299 {
+				return nil
+			} else {
+				failure = fmt.Errorf("openaivideo: blob upload to %s failed with status %d (azure_client_request_id=%s, azure_request_id=%s, azure_error_code=%s)",
+					host, resp.StatusCode, requestID, headerOr(resp.Header, "x-ms-request-id"), headerOr(resp.Header, "x-ms-error-code"))
+				retryable = resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout
+				serverDelay, hasDelay = blobRetryAfter(resp.Header)
+			}
 		}
-		if !retryable || attempt >= maxBlobAttempts {
+		if !retryable || attempt >= maxBlobAttempts || uploadCtx.Err() != nil {
 			return failure
 		}
 		delay := serverDelay
 		if !hasDelay {
 			delay = backoff(blobBackoffBase, attempt)
 		}
-		if err = sleepContext(ctx, delay); err != nil {
-			return err
+		if err = sleepContext(uploadCtx, delay); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return fmt.Errorf("openaivideo: blob upload to %s timed out after %d ms (azure_client_request_id=%s)",
+				host, nowFunc().Sub(started).Milliseconds(), requestID)
 		}
 	}
 }
@@ -483,6 +549,7 @@ type mcpSession struct {
 	protocol       string
 	toolReadLimit  int64
 	workingLease   *WorkingLease
+	headerTimeout  time.Duration
 	idleReadTimout time.Duration
 }
 
@@ -537,8 +604,22 @@ func (s *mcpSession) post(ctx context.Context, body []byte, id string) ([]byte, 
 	s.setHeaders(req)
 	req.Header.Set("Accept", "text/event-stream, application/json")
 	req.Header.Set("Content-Type", "application/json")
+	var headerTimedOut atomic.Bool
+	var headerTimer *time.Timer
+	if s.headerTimeout > 0 {
+		headerTimer = time.AfterFunc(s.headerTimeout, func() {
+			headerTimedOut.Store(true)
+			cancelReq()
+		})
+	}
 	resp, err := s.remote.Do(req)
+	if headerTimer != nil {
+		headerTimer.Stop()
+	}
 	if err != nil {
+		if headerTimedOut.Load() && ctx.Err() == nil {
+			return nil, ErrIdleTimeout
+		}
 		return nil, fmt.Errorf("openaivideo: MCP request: %w", err)
 	}
 	idleBody := NewIdleTimeoutReader(resp.Body, s.idleReadTimout, cancelReq)
@@ -620,15 +701,15 @@ func (s *mcpSession) setHeaders(req *http.Request) {
 }
 
 func (s *mcpSession) close(ctx context.Context) {
-	if s.sessionID == "" || ctx.Err() != nil {
+	if s.sessionID == "" {
 		return
 	}
-	closeCtx := ctx
-	var cancel context.CancelFunc
-	if mcpCloseTimeout > 0 {
-		closeCtx, cancel = context.WithTimeout(ctx, mcpCloseTimeout)
-		defer cancel()
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
 	}
+	closeCtx, cancel := withStageTimeout(baseCtx, mcpCloseTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(closeCtx, http.MethodDelete, mcpURL, nil)
 	if err != nil {
 		return
@@ -638,6 +719,11 @@ func (s *mcpSession) close(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	stopCloseOnDeadline := context.AfterFunc(closeCtx, func() {
+		_ = resp.Body.Close()
+	})
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+	stopCloseOnDeadline()
 	closeBody(resp)
 }
 
@@ -708,7 +794,7 @@ func isResponseFor(message []byte, id string) bool {
 	return strings.TrimSpace(parsed.Get("id").Raw) == id && (parsed.Get("result").Exists() || parsed.Get("error").Exists())
 }
 
-func framesFromResult(result []byte, maxFrameBytes int) ([]string, int, error) {
+func framesFromResult(result []byte, maxFrameBytes int, lease *WorkingLease) ([]string, int, error) {
 	if maxFrameBytes <= 0 {
 		maxFrameBytes = DefaultMaxTurnFrameBytes
 	}
@@ -723,6 +809,13 @@ func framesFromResult(result []byte, maxFrameBytes int) ([]string, int, error) {
 	var text string
 	frames := make([]string, 0, maxFrames)
 	totalBytes := 0
+	var reservedBytes int64
+	refundOnErr := func() {
+		if lease != nil && reservedBytes > 0 {
+			lease.ReleaseFrameBytes(reservedBytes)
+			reservedBytes = 0
+		}
+	}
 	for _, block := range parsed.Get("content").Array() {
 		switch block.Get("type").String() {
 		case "text":
@@ -735,24 +828,36 @@ func framesFromResult(result []byte, maxFrameBytes int) ([]string, int, error) {
 			}
 			mimeType := block.Get("mimeType").String()
 			if !validImageMIME(mimeType) {
+				refundOnErr()
 				return nil, 0, fmt.Errorf("openaivideo: video_view returned unsupported image type %q", truncate(mimeType))
 			}
 			dataStr := block.Get("data").String()
 			frameLen := len("data:") + len(mimeType) + len(";base64,") + len(dataStr)
 			if totalBytes+frameLen > maxFrameBytes {
+				refundOnErr()
 				return nil, 0, NewFrameBudgetExceededError()
 			}
 			if !validStdBase64(dataStr) {
+				refundOnErr()
 				return nil, 0, errors.New("openaivideo: video_view returned invalid base64 image data")
+			}
+			if lease != nil {
+				if errReserve := lease.AddFrameBytes(int64(frameLen)); errReserve != nil {
+					refundOnErr()
+					return nil, 0, errReserve
+				}
+				reservedBytes += int64(frameLen)
 			}
 			frames = append(frames, "data:"+mimeType+";base64,"+dataStr)
 			totalBytes += frameLen
 		}
 	}
 	if isError {
+		refundOnErr()
 		return nil, 0, fmt.Errorf("openaivideo: video_view failed: %s", truncate(text))
 	}
 	if len(frames) == 0 {
+		refundOnErr()
 		return nil, 0, fmt.Errorf("openaivideo: video_view returned no frames: %s", truncate(text))
 	}
 	return frames, totalBytes, nil

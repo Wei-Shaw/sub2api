@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -163,7 +164,13 @@ type Viewer interface {
 	View(ctx context.Context, ref string, start, end, fps float64) ([]string, error)
 }
 
-const readerToolDefinition = `[{"type":"function","name":"video_read","description":"Inspect the attached video in seconds [start,end), frames only. Start at 0. At most 12 frames per call, 4 calls total. Choose fps for the window. Shorter results may indicate the end.","strict":true,"parameters":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"},"fps":{"type":"number"}},"required":["start","end","fps"],"additionalProperties":false}}]`
+const (
+	// MaxInferenceTurns is the maximum number of inference turns executed by a
+	// single server-side video_read request (up to 4 video_read calls + 1 final answer).
+	MaxInferenceTurns = 5
+
+	readerToolDefinition = `[{"type":"function","name":"video_read","description":"Inspect the attached video in seconds [start,end), frames only. Start at 0. At most 12 frames per call, 4 calls total. Choose fps for the window. Shorter results may indicate the end.","strict":true,"parameters":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"},"fps":{"type":"number"}},"required":["start","end","fps"],"additionalProperties":false}}]`
+)
 
 // Turn binds the upstream video upload and all extracted frames to one sequence
 // of inference turns on a single credential.
@@ -220,6 +227,17 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 	if id, matched, errRef := Reference(body); !matched || errRef != nil || len(file.data) == 0 || id != file.id {
 		return nil, TurnError{reason: "invalid hosted video request"}
 	}
+	workingLease := WorkingLeaseFromContext(ctx)
+	docEstimate := int64(len(body)) + int64(len(readerToolDefinition)) + 512
+	if workingLease != nil {
+		if err := workingLease.SetDocBytes(docEstimate); err != nil {
+			return nil, VideoFailure(ctx, err)
+		}
+		defer func() {
+			_ = workingLease.SetTurnPayloadBytes(0)
+			_ = workingLease.SetDocBytes(0)
+		}()
+	}
 	doc := ojson.NewDoc(body)
 	for i, m := range doc.Get("input").Array() {
 		for j, p := range m.Get("content").Array() {
@@ -245,10 +263,6 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 	if err := ensureDocReasoningInclude(doc); err != nil {
 		return nil, err
 	}
-	workingLease := WorkingLeaseFromContext(ctx)
-	if workingLease != nil {
-		defer func() { _ = workingLease.SetReplayBytes(0) }()
-	}
 	turn := &Turn{viewer: v}
 	defer func() {
 		if errRun != nil {
@@ -261,17 +275,28 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 	totals := map[string]int64{}
 	var reads []map[string]any
 	var frameBytes int
-	for round := 0; round <= 4; round++ {
+	for round := 0; round < MaxInferenceTurns; round++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		turnPayload := doc.Bytes()
 		if workingLease != nil {
-			if err := workingLease.SetReplayBytes(int64(len(turnPayload))); err != nil {
+			if err := workingLease.SetTurnPayloadBytes(docEstimate); err != nil {
+				return nil, err
+			}
+		}
+		turnPayload := doc.Bytes()
+		if int64(len(turnPayload)) > docEstimate {
+			docEstimate = int64(len(turnPayload))
+		}
+		if workingLease != nil {
+			if err := workingLease.SetTurnPayloadBytes(int64(len(turnPayload))); err != nil {
 				return nil, err
 			}
 		}
 		response, errInfer := infer(turnPayload, turn)
+		if workingLease != nil {
+			_ = workingLease.SetTurnPayloadBytes(0)
+		}
 		if errInfer != nil {
 			return nil, errInfer
 		}
@@ -280,6 +305,10 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		}
 		result := ojson.ParseBytes(response)
 		accumulateUsageLeaves("", result.Get("usage"), totals, 0)
+		turnStatus := strings.ToLower(strings.TrimSpace(result.Get("status").String()))
+		if result.Get("error").IsObject() || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "canceled" {
+			return nil, NewPostUploadStatusError(http.StatusBadGateway)
+		}
 
 		var call ojson.Result
 		for _, item := range result.Get("output").Array() {
@@ -294,6 +323,15 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		if !call.Exists() {
 			if round == 0 || !result.Get("output").IsArray() {
 				return nil, TurnError{reason: "model did not inspect the video"}
+			}
+			if errTerm := validateTerminalTurnResponse(result); errTerm != nil {
+				return nil, errTerm
+			}
+			if workingLease != nil {
+				finalEstimate := int64(len(response)) + int64(len(reads)*256) + 512
+				if err := workingLease.SetTurnPayloadBytes(finalEstimate); err != nil {
+					return nil, err
+				}
 			}
 			final := ojson.NewDoc(response)
 			if err := final.SetRaw("tools", ojson.GetBytesNoCopy(body, "tools").Raw); err != nil {
@@ -325,6 +363,10 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			return final.Bytes(), nil
 		}
 
+		callStatus := strings.ToLower(strings.TrimSpace(call.Get("status").String()))
+		if turnStatus == "incomplete" || callStatus == "incomplete" || callStatus == "failed" || callStatus == "cancelled" || callStatus == "canceled" {
+			return nil, NewPostUploadStatusError(http.StatusBadGateway)
+		}
 		rawArgs := []byte(call.Get("arguments").String())
 		if !ojson.ValidBytes(rawArgs) {
 			return nil, TurnError{reason: "invalid video read arguments"}
@@ -332,7 +374,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		args := ojson.ParseBytes(rawArgs)
 		start, end, fps := args.Get("start").Float(), args.Get("end").Float(), args.Get("fps").Float()
 		callID := call.Get("call_id").String()
-		if round == 4 || callID == "" || args.Get("start").Type != ojson.Number ||
+		if round == MaxInferenceTurns-1 || callID == "" || args.Get("start").Type != ojson.Number ||
 			args.Get("end").Type != ojson.Number || args.Get("fps").Type != ojson.Number ||
 			!(start >= 0 && start < end && end <= 36000 && fps >= 0.01 && fps <= 60 && math.Ceil((end-start)*fps-1e-9) <= 12) {
 			return nil, TurnError{reason: "invalid video read or sample limit exceeded"}
@@ -346,8 +388,10 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			return nil, VideoFailure(ctx, errView)
 		}
 		parts := make([]map[string]string, 0, len(images))
+		var batchFrameBytes int64
 		for _, img := range images {
 			frameBytes += len(img)
+			batchFrameBytes += int64(len(img))
 			if frameBytes > DefaultMaxTurnFrameBytes {
 				return nil, NewFrameBudgetExceededError()
 			}
@@ -363,6 +407,23 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 				return nil, VideoFailure(ctx, errMod)
 			}
 		}
+		callOutputMsg := fmt.Sprintf("%d frames follow in order for [%g, %g) seconds at %g fps. %d further reads available.", len(images), start, end, fps, MaxInferenceTurns-2-round)
+		var replayItemsBytes int64
+		outputItems := result.Get("output").Array()
+		for _, item := range outputItems {
+			if item.Get("type").String() == "reasoning" && item.Get("encrypted_content").String() == "" {
+				continue
+			}
+			replayItemsBytes += int64(len(item.Raw)) + 4
+		}
+		replayGrowth := replayItemsBytes + int64(len(callID)+len(callOutputMsg)+96) + batchFrameBytes + int64(len(parts)*48+64)
+		if workingLease != nil {
+			if err := workingLease.AddDocBytes(replayGrowth); err != nil {
+				return nil, err
+			}
+		}
+		docEstimate += replayGrowth
+
 		turn.frames = append(turn.frames, images...)
 		reads = append(reads, map[string]any{
 			"type":          "video_read_call",
@@ -377,7 +438,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		})
 		// Replay the completed turn in order under store=false: strip upstream
 		// item IDs and keep reasoning items only when encrypted_content is present.
-		for _, item := range result.Get("output").Array() {
+		for _, item := range outputItems {
 			if item.Get("type").String() == "reasoning" && item.Get("encrypted_content").String() == "" {
 				continue
 			}
@@ -392,7 +453,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		if err := doc.Set("input.-1", map[string]string{
 			"type":    "function_call_output",
 			"call_id": callID,
-			"output":  fmt.Sprintf("%d frames follow in order for [%g, %g) seconds at %g fps. %d further reads available.", len(images), start, end, fps, 3-round),
+			"output":  callOutputMsg,
 		}); err != nil {
 			return nil, err
 		}
@@ -400,7 +461,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			return nil, err
 		}
 		choice := "auto"
-		if round == 3 {
+		if round == MaxInferenceTurns-2 {
 			choice = "none"
 		}
 		if err := doc.Set("tool_choice", choice); err != nil {
@@ -411,6 +472,46 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 }
 
 const maxUsageAggregationDepth = 8
+
+func validateTerminalTurnResponse(result ojson.Result) error {
+	if result.Get("error").IsObject() {
+		return NewPostUploadStatusError(http.StatusBadGateway)
+	}
+	status := strings.ToLower(strings.TrimSpace(result.Get("status").String()))
+	switch status {
+	case "failed", "cancelled", "canceled":
+		return NewPostUploadStatusError(http.StatusBadGateway)
+	case "incomplete":
+		if len(result.Get("output").Array()) > 0 || result.Get("incomplete_details").IsObject() || hasPositiveUsageLeaf(result.Get("usage"), 0) {
+			return nil
+		}
+		return NewPostUploadStatusError(http.StatusBadGateway)
+	default:
+		if len(result.Get("output").Array()) == 0 {
+			return NewPostUploadStatusError(http.StatusBadGateway)
+		}
+		return nil
+	}
+}
+
+func hasPositiveUsageLeaf(obj ojson.Result, depth int) bool {
+	if !obj.IsObject() || depth >= maxUsageAggregationDepth {
+		return false
+	}
+	found := false
+	obj.ForEach(func(_, value ojson.Result) bool {
+		if value.Type == ojson.Number && value.Int() > 0 {
+			found = true
+			return false
+		}
+		if value.IsObject() && hasPositiveUsageLeaf(value, depth+1) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
 
 func ensureDocReasoningInclude(doc *ojson.Doc) error {
 	const encrypted = "reasoning.encrypted_content"

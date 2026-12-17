@@ -43,13 +43,14 @@ type InflightBalanceReservationRenewer interface {
 }
 
 const (
-	defaultInflightReservationTTL      = 15 * time.Minute
-	defaultInflightDefaultMaxTokens    = 8192
-	inflightReservationReleaseTimeout  = 2 * time.Second
-	inflightReservationReserveTimeout  = 2 * time.Second
-	inflightReservationRenewTimeout    = 2 * time.Second
-	inflightInputBytesPerTokenEstimate = 4
-	inflightUnpricedLogInterval        = time.Minute
+	defaultInflightReservationTTL          = 15 * time.Minute
+	defaultInflightDefaultMaxTokens        = 8192
+	defaultInflightMultiTurnMaxInputTokens = 200000
+	inflightReservationReleaseTimeout      = 2 * time.Second
+	inflightReservationReserveTimeout      = 2 * time.Second
+	inflightReservationRenewTimeout        = 2 * time.Second
+	inflightInputBytesPerTokenEstimate     = 4
+	inflightUnpricedLogInterval            = time.Minute
 )
 
 // InflightReservation 一次请求的在途预留句柄。
@@ -373,6 +374,10 @@ type InflightEstimateRequest struct {
 	BodyBytes int
 	MaxTokens int
 	Kind      InflightEstimateKind
+	// Turns 多轮服务端循环（如 video_read）的最大推理轮次数；<=1 表示普通单轮。
+	Turns int
+	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
+	ExtraTurnBodyBytes int
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -536,6 +541,29 @@ func maxPerRequestPrice(resolved *ResolvedPricing) float64 {
 	return p
 }
 
+func satAddInt(a, b int) int {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+func satMulInt(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt/b {
+		return math.MaxInt
+	}
+	return a * b
+}
+
 func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // estimateOne 估算单个候选计费模型（未乘倍率的 token 部分与按次部分分开返回，便于套用不同倍率）。
@@ -556,10 +584,10 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	}
 
 	inputTokens, outputTokens := tokenCounts(cfg, req.BodyBytes, req.MaxTokens)
-	tokenCost := func() float64 {
+	tokenCostForTurn := func(inTok, outTok int) float64 {
 		var pricing *ModelPricing
 		if resolved != nil && (resolved.Mode == BillingModeToken || resolved.Mode == "") && d.resolver != nil {
-			pricing = d.resolver.GetIntervalPricing(resolved, inputTokens)
+			pricing = d.resolver.GetIntervalPricing(resolved, inTok)
 		}
 		if pricing == nil && d.billing != nil {
 			pricing, _ = d.billing.GetModelPricing(model)
@@ -567,7 +595,38 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if pricing == nil {
 			return 0
 		}
-		return (float64(inputTokens)*pricing.InputPricePerToken + float64(outputTokens)*pricing.OutputPricePerToken) * textRate
+		return (float64(inTok)*pricing.InputPricePerToken + float64(outTok)*pricing.OutputPricePerToken) * textRate
+	}
+	tokenCost := func() float64 {
+		if req.Turns <= 1 && req.ExtraTurnBodyBytes <= 0 {
+			return tokenCostForTurn(inputTokens, outputTokens)
+		}
+		turns := req.Turns
+		if turns <= 1 {
+			turns = 1
+		}
+		extra := req.ExtraTurnBodyBytes
+		if extra < 0 {
+			extra = 0
+		}
+		followUpCfg := cfg
+		if followUpCfg.MaxInputTokens <= 0 {
+			followUpCfg.MaxInputTokens = max(inputTokens, defaultInflightMultiTurnMaxInputTokens)
+		}
+		var sum float64
+		for turn := 0; turn < turns; turn++ {
+			turnBody := req.BodyBytes
+			if turn > 0 {
+				replayOutBytes := satMulInt(satMulInt(turn, outputTokens), inflightInputBytesPerTokenEstimate)
+				turnBody = satAddInt(turnBody, satAddInt(extra, replayOutBytes))
+				tIn, tOut := tokenCounts(followUpCfg, turnBody, req.MaxTokens)
+				sum += tokenCostForTurn(tIn, tOut)
+				continue
+			}
+			tIn, tOut := tokenCounts(cfg, turnBody, req.MaxTokens)
+			sum += tokenCostForTurn(tIn, tOut)
+		}
+		return sum
 	}
 
 	var cost float64

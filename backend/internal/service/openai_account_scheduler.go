@@ -1863,13 +1863,19 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if !accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
 	}
+	var schedSvc *OpenAIGatewayService
 	var schedChannelSvc *ChannelService
 	if s != nil && s.service != nil {
+		schedSvc = s.service
 		schedChannelSvc = s.service.channelService
 	}
-	if req.RequiredCapability == OpenAIEndpointCapabilityCodexVideoRead &&
-		isOpenAIVideoReadModelUnsupportedForAccount(ctx, schedChannelSvc, req.GroupID, account, req.RequestedModel) {
-		return false, "video_read_spark_unsupported"
+	if req.RequiredCapability == OpenAIEndpointCapabilityCodexVideoRead {
+		if reason := openAIVideoReadAccountBridgeVetoReason(ctx, schedSvc, req.GroupID, account); reason != "" {
+			return false, reason
+		}
+		if isOpenAIVideoReadModelUnsupportedForAccount(ctx, schedChannelSvc, req.GroupID, account, req.RequestedModel) {
+			return false, "video_read_spark_unsupported"
+		}
 	}
 	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
 		return false, reason

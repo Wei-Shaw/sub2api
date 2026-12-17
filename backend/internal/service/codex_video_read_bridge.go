@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -96,17 +97,24 @@ func (s *OpenAIGatewayService) InvalidateVideoOptInCache() {
 type openAIVideoSchedulingChannelCtxKey struct{}
 
 type openAIVideoSchedulingChannelScope struct {
+	service        *OpenAIGatewayService
 	channelService *ChannelService
 	groupID        *int64
+	groupGateOnce  *sync.Once
+	groupGateVal   *bool
 }
 
 func (s *OpenAIGatewayService) withOpenAIVideoSchedulingChannelContext(ctx context.Context, groupID *int64) context.Context {
-	if s == nil || ctx == nil || (s.channelService == nil && groupID == nil) {
+	if s == nil || ctx == nil {
 		return ctx
 	}
+	var enabled bool
 	return context.WithValue(ctx, openAIVideoSchedulingChannelCtxKey{}, openAIVideoSchedulingChannelScope{
+		service:        s,
 		channelService: s.channelService,
 		groupID:        groupID,
+		groupGateOnce:  &sync.Once{},
+		groupGateVal:   &enabled,
 	})
 }
 
@@ -159,6 +167,20 @@ func (s *OpenAIGatewayService) IsOpenAIOAuthRoutedToPlugin(account *Account) boo
 	return s != nil && s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account)
 }
 
+func (s *OpenAIGatewayService) isCodexVideoReadBridgeEnabledForGroupID(ctx context.Context, groupID *int64) bool {
+	if s != nil && s.channelService != nil && groupID != nil {
+		ch, err := s.channelService.GetChannelForGroupStrict(ctx, *groupID)
+		if err != nil {
+			slog.Warn("failed to resolve codex video read bridge channel override", "group_id", *groupID, "error", err)
+			return false
+		}
+		if override := ch.CodexVideoReadBridgeOverride(PlatformOpenAI); override != nil {
+			return *override
+		}
+	}
+	return s != nil && s.cfg != nil && s.cfg.Gateway.CodexVideoReadBridgeEnabled
+}
+
 // IsCodexVideoReadBridgeEnabled evaluates account -> channel -> global precedence
 // for OpenAI OAuth server-side video_read bridging. When account is nil, only
 // channel and global settings are consulted.
@@ -171,17 +193,11 @@ func (s *OpenAIGatewayService) IsCodexVideoReadBridgeEnabled(ctx context.Context
 			return *override
 		}
 	}
-	if s != nil && s.channelService != nil && apiKey != nil && apiKey.GroupID != nil {
-		ch, err := s.channelService.GetChannelForGroupStrict(ctx, *apiKey.GroupID)
-		if err != nil {
-			slog.Warn("failed to resolve codex video read bridge channel override", "group_id", *apiKey.GroupID, "error", err)
-			return false
-		}
-		if override := ch.CodexVideoReadBridgeOverride(PlatformOpenAI); override != nil {
-			return *override
-		}
+	var groupID *int64
+	if apiKey != nil {
+		groupID = apiKey.GroupID
 	}
-	return s != nil && s.cfg != nil && s.cfg.Gateway.CodexVideoReadBridgeEnabled
+	return s.isCodexVideoReadBridgeEnabledForGroupID(ctx, groupID)
 }
 
 func (s *OpenAIGatewayService) listPersistentOpenAIVideoCandidates(ctx context.Context, groupID *int64) ([]Account, error) {
@@ -274,6 +290,49 @@ func resolveOpenAIVideoReadSchedulingModel(
 	return requestedModel
 }
 
+func openAIVideoReadAccountBridgeVetoReason(
+	ctx context.Context,
+	svc *OpenAIGatewayService,
+	groupID *int64,
+	account *Account,
+) string {
+	if account == nil {
+		return "account_nil"
+	}
+	scope, hasScope := openAIVideoSchedulingChannelFromContext(ctx)
+	if svc == nil && hasScope {
+		svc = scope.service
+	}
+	if groupID == nil && hasScope {
+		groupID = scope.groupID
+	}
+	if svc != nil && svc.IsOpenAIOAuthRoutedToPlugin(account) {
+		return "video_read_plugin_routed"
+	}
+	if override := account.CodexVideoReadBridgeOverride(); override != nil {
+		if !*override {
+			return "video_read_bridge_disabled"
+		}
+		return ""
+	}
+	if svc == nil {
+		return ""
+	}
+	if hasScope && scope.service == svc && scope.groupID == groupID && scope.groupGateOnce != nil && scope.groupGateVal != nil {
+		scope.groupGateOnce.Do(func() {
+			*scope.groupGateVal = svc.isCodexVideoReadBridgeEnabledForGroupID(ctx, groupID)
+		})
+		if !*scope.groupGateVal {
+			return "video_read_bridge_disabled"
+		}
+		return ""
+	}
+	if !svc.isCodexVideoReadBridgeEnabledForGroupID(ctx, groupID) {
+		return "video_read_bridge_disabled"
+	}
+	return ""
+}
+
 func isOpenAIVideoReadModelUnsupportedForAccount(
 	ctx context.Context,
 	channelService *ChannelService,
@@ -287,6 +346,30 @@ func isOpenAIVideoReadModelUnsupportedForAccount(
 	}
 	_, upstreamModel := resolveOpenAIForwardMappedModels(account, effectiveModel, false)
 	return isCodexSparkModel(upstreamModel)
+}
+
+// OpenAIVideoReadLacksCompatibleCredential reports whether the caller's group
+// has persistently configured OpenAI accounts, none of which is an enabled
+// direct (non-plugin) OAuth credential capable of executing video_read.
+func (s *OpenAIGatewayService) OpenAIVideoReadLacksCompatibleCredential(ctx context.Context, apiKey *APIKey) bool {
+	if s == nil || apiKey == nil {
+		return false
+	}
+	accounts, err := s.listPersistentOpenAIVideoCandidates(ctx, apiKey.GroupID)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	for i := range accounts {
+		acc := &accounts[i]
+		if !acc.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
+			continue
+		}
+		if s.IsOpenAIOAuthRoutedToPlugin(acc) || !s.IsCodexVideoReadBridgeEnabled(ctx, acc, apiKey) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // OpenAIVideoReadSparkModelUnsupported reports whether requestedModel failed
@@ -428,10 +511,12 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	}
 
 	idleTimeout := resolveOpenAIVideoStreamIdleTimeout(s.cfg)
+	drainTimeout := resolveOpenAIVideoDrainTimeout(s.cfg)
 	remote := openaivideo.Remote{
 		Token:           token,
 		AccountID:       accountID,
 		FedRAMP:         account.IsChatGPTAccountFedRAMP(),
+		HeaderTimeout:   idleTimeout,
 		IdleReadTimeout: idleTimeout,
 		Do: func(req *http.Request) (*http.Response, error) {
 			return s.doOpenAIVideoDirectHTTP(req, proxyURL, account, false)
@@ -507,12 +592,14 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 
 		turnView := newOpenAIRequestView(preparedBody)
 		syncOpenAIResponsesInstructionsEchoRaw(c, turnView.HasInstructions, turnView.InstructionsRaw)
-		turnReqCtx, cancelTurnReq := context.WithCancel(ctx)
-		defer cancelTurnReq()
-		upstreamReq, buildErr := s.buildUpstreamRequest(turnReqCtx, c, account, preparedBody, token, false, promptCacheKey, isCodexCLI)
+		upstreamReq, buildErr := s.buildUpstreamRequest(ctx, c, account, preparedBody, token, false, promptCacheKey, isCodexCLI)
 		if buildErr != nil {
 			return nil, buildErr
 		}
+		// Internal video_read turns are stateless non-Lite Codex requests; never
+		// forward inbound Lite or turn-state headers across synthesized rounds.
+		upstreamReq.Header.Del(responsesLiteHeaderKey)
+		upstreamReq.Header.Del("X-Codex-Turn-State")
 
 		// Verify final outbound URL and identity before uploading or sending frames:
 		// path suffixes, header overrides, or URL rewrites must never redirect media
@@ -529,13 +616,46 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		if prepareErr := videoTurn.Prepare(ctx, preparedBody); prepareErr != nil {
 			return nil, prepareErr
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		// Detach the already-prepared inference turn onto a bounded billing-drain
+		// context so mid-turn client disconnects still collect that turn's usage,
+		// while uploads/frame reads stay bound to ctx and subsequent rounds stop.
+		detachedTurnCtx, releaseDetachedTurnCtx := detachUpstreamContext(ctx, drainTimeout)
+		defer releaseDetachedTurnCtx()
+		turnReqCtx, cancelTurnReq := pkghttputil.NewUpstreamAttemptContext(detachedTurnCtx, drainTimeout)
+		defer cancelTurnReq()
+		upstreamReq = upstreamReq.WithContext(turnReqCtx)
+
+		var turnHeaderTimedOut bool
+		var turnHeaderMu sync.Mutex
+		var turnHeaderTimer *time.Timer
+		if idleTimeout > 0 {
+			turnHeaderTimer = time.AfterFunc(idleTimeout, func() {
+				turnHeaderMu.Lock()
+				turnHeaderTimedOut = true
+				turnHeaderMu.Unlock()
+				cancelTurnReq()
+			})
+		}
 
 		upstreamStart := time.Now()
 		resp, doErr := s.doOpenAIVideoDirectHTTP(upstreamReq, proxyURL, account, true)
+		if turnHeaderTimer != nil {
+			turnHeaderTimer.Stop()
+		}
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if doErr != nil {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
+			}
+			turnHeaderMu.Lock()
+			timedOut := turnHeaderTimedOut
+			turnHeaderMu.Unlock()
+			if timedOut && ctx.Err() == nil {
+				return nil, openaivideo.ErrIdleTimeout
 			}
 			return nil, doErr
 		}
@@ -549,7 +669,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		}
 		if resp.StatusCode >= http.StatusBadRequest {
 			errBody := s.readUpstreamErrorBody(resp)
-			errBody = s.redactAgentIdentitySensitiveBody(ctx, account, errBody)
+			errBody = s.redactAgentIdentitySensitiveBody(turnReqCtx, account, errBody)
 			if hit, code, cyberMsg := detectOpenAICyberPolicy(errBody); hit {
 				MarkOpsCyberPolicy(c, CyberPolicyMark{
 					Code:           code,
@@ -562,7 +682,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 				setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(errBody), 2048))
 				lastRespHeader = resp.Header.Clone()
 				lastRequestID = resp.Header.Get("x-request-id")
-				if c != nil && c.Writer != nil && !c.Writer.Written() {
+				if ctx.Err() == nil && c != nil && c.Writer != nil && !c.Writer.Written() {
 					writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 					contentType := resp.Header.Get("Content-Type")
 					if contentType == "" {
@@ -587,7 +707,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 				Kind:               "error",
 				Message:            upstreamMsg,
 			})
-			_ = s.handleFailoverSideEffects(ctx, resp, account, errBody, finalTurnModel)
+			_ = s.handleFailoverSideEffects(turnReqCtx, resp, account, errBody, finalTurnModel)
 			return nil, openaivideo.NewPostUploadStatusError(resp.StatusCode)
 		}
 
@@ -598,7 +718,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 
 		if account.UsesOpenAICodexProtocol() && !account.IsShadow() {
 			if snapshot := ParseCodexRateLimitHeaders(resp.Header); snapshot != nil {
-				s.updateCodexUsageSnapshot(ctx, account.ID, snapshot)
+				s.updateCodexUsageSnapshot(turnReqCtx, account.ID, snapshot)
 			}
 		}
 
@@ -606,6 +726,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		if hasTurnUsage {
 			turnUsage.RequestedServiceTier = optionalStringValue(serviceTier)
 			turnUsage.ObservedServiceTier = observedTurnTier
+			turnUsage.HasTurnServiceTier = true
 			accumulateOpenAIUsage(&consumedUsage, turnUsage)
 			turnUsages = append(turnUsages, turnUsage)
 		}
@@ -618,6 +739,9 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		lastRequestID = resp.Header.Get("x-request-id")
 		if turnRespID := strings.TrimSpace(extractOpenAIResponseIDFromJSONBytes(turnJSON)); turnRespID != "" {
 			lastResponseID = turnRespID
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		return turnJSON, nil
 	})
@@ -917,6 +1041,14 @@ func resolveOpenAIVideoStreamIdleTimeout(cfg *config.Config) time.Duration {
 	return openaivideo.DefaultIdleReadTimeout
 }
 
+func resolveOpenAIVideoDrainTimeout(cfg *config.Config) time.Duration {
+	idle := resolveOpenAIVideoStreamIdleTimeout(cfg)
+	if idle > 0 && idle < pkghttputil.DefaultUpstreamDrainTimeout {
+		return idle
+	}
+	return pkghttputil.DefaultUpstreamDrainTimeout
+}
+
 func isOpenAIVideoTerminalSSEEvent(eventType string) bool {
 	switch eventType {
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
@@ -1066,7 +1198,7 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 					UpstreamOutTok: outTok,
 				})
 				setOpsUpstreamError(c, http.StatusBadRequest, cyberMsg, truncateString(string(terminalPayload), 2048))
-				if c != nil && c.Writer != nil && !c.Writer.Written() {
+				if c != nil && (c.Request == nil || c.Request.Context().Err() == nil) && c.Writer != nil && !c.Writer.Written() {
 					responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 					c.Writer.Header().Set("Content-Type", "application/json")
 					msg := cyberMsg

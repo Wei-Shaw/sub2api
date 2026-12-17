@@ -239,6 +239,7 @@ type OpenAIUsage struct {
 	// so each turn is priced using its own credential-resolved tier.
 	RequestedServiceTier  string `json:"-"`
 	ObservedServiceTier   string `json:"-"`
+	HasTurnServiceTier    bool   `json:"-"`
 	BillingServiceTier    string `json:"-"`
 	HasBillingServiceTier bool   `json:"-"`
 

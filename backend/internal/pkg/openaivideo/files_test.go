@@ -767,14 +767,24 @@ func TestSharedWorkingLeaseBoundsConcurrentFrameAndReplayMemory(t *testing.T) {
 	if err := l1.AddReadBytes(600); err != nil {
 		t.Fatalf("l1.AddReadBytes: %v", err)
 	}
-	if err := l1.PromoteReadToFrames(400); err != nil {
-		t.Fatalf("l1.PromoteReadToFrames: %v", err)
+	// Overlapping frame allocation while read buffer (600) is still live: 600 + 500 > 1024 -> fails!
+	if err := l1.AddFrameBytes(500); err == nil {
+		t.Fatal("expected overlapping AddFrameBytes(500) with 600 readHeld to fail against 1024 maxWorking")
 	}
-	l1.ClearReadBytes() // drops unused 200 read slack -> workingUsed == 400
-	if err := l1.SetReplayBytes(300); err != nil {
-		t.Fatalf("l1.SetReplayBytes: %v", err)
+	if err := l1.AddFrameBytes(400); err != nil {
+		t.Fatalf("l1.AddFrameBytes(400): %v", err)
 	}
-	// 400 + 300 = 700 held; reserving 400 on l2 must fail with MemoryLimitError (503).
+	if got := s.WorkingUsed(); got != 1000 {
+		t.Fatalf("overlapping WorkingUsed = %d, want 1000", got)
+	}
+	l1.ClearReadBytes() // drops 600 read buffer -> workingUsed == 400
+	if err := l1.SetDocBytes(200); err != nil {
+		t.Fatalf("l1.SetDocBytes: %v", err)
+	}
+	if err := l1.AddDocBytes(100); err != nil {
+		t.Fatalf("l1.AddDocBytes: %v", err)
+	}
+	// 400 (frames) + 300 (doc) = 700 held; reserving 400 on l2 must fail with MemoryLimitError (503).
 	err := l2.AddReadBytes(400)
 	if _, ok := errors.AsType[MemoryLimitError](err); !ok {
 		t.Fatalf("l2.AddReadBytes error = %#v, want MemoryLimitError", err)
@@ -784,10 +794,7 @@ func TestSharedWorkingLeaseBoundsConcurrentFrameAndReplayMemory(t *testing.T) {
 		t.Fatalf("l2.AddReadBytes after release: %v", err)
 	}
 	l2.ReleaseAll()
-	s.mu.Lock()
-	used := s.workingUsed
-	s.mu.Unlock()
-	if used != 0 {
+	if used := s.WorkingUsed(); used != 0 {
 		t.Fatalf("workingUsed = %d, want 0", used)
 	}
 }
