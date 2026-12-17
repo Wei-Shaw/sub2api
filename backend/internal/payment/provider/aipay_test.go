@@ -18,6 +18,20 @@ import (
 	"github.com/smartwalle/nsign"
 )
 
+func TestAIPayRejectsUnexpectedSecretMount(t *testing.T) {
+	for _, path := range []string{"relative-key", "/run/secrets/other", "/run/secrets/../aipay-key"} {
+		t.Setenv("SUB2API_AIPAY_KEY_FILE", path)
+		if _, err := NewAIPay("test", nil); err == nil || err.Error() != "invalid AI Pay secret mount" {
+			t.Fatalf("unexpected secret path was not rejected before reading credentials")
+		}
+	}
+	t.Setenv("SUB2API_AIPAY_KEY_FILE", aiPayKeyFile)
+	t.Setenv("SUB2API_AIPAY_INSTANCE", "other")
+	if _, err := NewAIPay("test", nil); err == nil || err.Error() != "aipay merchant does not match mounted credentials" {
+		t.Fatal("unexpected instance was not rejected")
+	}
+}
+
 func TestNewAIPayKeepsIndependentProviderIdentity(t *testing.T) {
 	config := map[string]string{
 		"appId":      "app-test",

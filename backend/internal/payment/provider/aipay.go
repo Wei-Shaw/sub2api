@@ -19,20 +19,30 @@ type AIPay struct {
 	*Alipay
 }
 
+const aiPayKeyFile = "/run/secrets/aipay-key"
+
 func NewAIPay(instanceID string, config map[string]string) (*AIPay, error) {
 	isolatedConfig := make(map[string]string, len(config)+1)
 	for key, value := range config {
 		isolatedConfig[key] = value
 	}
 	isolatedConfig["paymentMode"] = "redirect"
-	// Only the process owner can select a secret file. Never read a path supplied by a provider record.
+	// File mode is restricted to a single deployment-managed secret mount.
 	if path := os.Getenv("SUB2API_AIPAY_KEY_FILE"); path != "" {
+		if path != aiPayKeyFile {
+			return nil, fmt.Errorf("invalid AI Pay secret mount")
+		}
 		if (instanceID != "_validate_" && instanceID != os.Getenv("SUB2API_AIPAY_INSTANCE")) || isolatedConfig["appId"] != os.Getenv("SUB2API_AIPAY_APP_ID") ||
 			isolatedConfig["sellerId"] != os.Getenv("SUB2API_AIPAY_SELLER_ID") ||
 			fmt.Sprintf("%x", sha256.Sum256([]byte(isolatedConfig["publicKey"]))) != os.Getenv("SUB2API_AIPAY_PUBLIC_SHA256") {
 			return nil, fmt.Errorf("aipay merchant does not match mounted credentials")
 		}
-		raw, err := os.ReadFile(path)
+		root, err := os.OpenRoot("/run/secrets")
+		if err != nil {
+			return nil, fmt.Errorf("aipay signing key unavailable")
+		}
+		defer func() { _ = root.Close() }()
+		raw, err := root.ReadFile("aipay-key")
 		if err != nil {
 			return nil, fmt.Errorf("aipay signing key unavailable")
 		}

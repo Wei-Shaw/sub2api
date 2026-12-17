@@ -9,7 +9,7 @@ AI付使用独立的 `aipay` 实例。桌面和移动浏览器均通过 `alipay.
 3. 使用 HTTPS 通知地址，路径为 `/api/v1/payment/webhook/aipay`。同步回跳路径为 `/payment/result`。配置单笔、每日、费率与余额倍率后，再启用支付总开关、余额充值、AI付和实例。
 4. 停收时先从支付方式中取消 AI付。保留原实例供在途订单验单和退款查单。核对未决订单后再停用或轮换实例。不要删除仍有退款需求的历史实例。
 
-也可通过进程环境变量 `SUB2API_AIPAY_KEY_FILE` 指定只读挂载的私钥文件，配合 `SUB2API_AIPAY_INSTANCE`、`SUB2API_AIPAY_APP_ID`、`SUB2API_AIPAY_SELLER_ID`、`SUB2API_AIPAY_PUBLIC_SHA256`（公钥配置原文的 SHA-256 小写十六进制）限定单个已预置的实例。文件路径只由运维配置。文件模式下，使用仅含公钥和商户身份的实例配置，避免再次录入私钥。
+也可设置进程环境变量 `SUB2API_AIPAY_KEY_FILE=/run/secrets/aipay-key` 使用该固定路径只读挂载的私钥文件，配合 `SUB2API_AIPAY_INSTANCE`、`SUB2API_AIPAY_APP_ID`、`SUB2API_AIPAY_SELLER_ID`、`SUB2API_AIPAY_PUBLIC_SHA256`（公钥配置原文的 SHA-256 小写十六进制）限定单个已预置的实例。其他路径会被拒绝。文件模式下，使用仅含公钥和商户身份的实例配置，避免再次录入私钥。
 
 ## 验单和恢复
 
