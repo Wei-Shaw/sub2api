@@ -3048,7 +3048,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	waiting := func() bool { return delivery != nil && !delivery.observed && best.Kind == geminiSignalNone }
 	writeLine := func(line string) {
 		if waiting() {
-			pending.WriteString(line)
+			_, _ = pending.WriteString(line)
 			return
 		}
 		if pending.Len() > 0 {
