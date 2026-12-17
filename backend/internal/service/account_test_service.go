@@ -215,44 +215,14 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 		}
 	}
 	// Codex discovery lists Responses drivers, not image_generation tool models.
-	// Add locally supported image choices only to the OAuth test picker; keep the
+	// Add locally supported image choices only for OAuth accounts; keep the
 	// shared upstream catalog and API-key discovery authoritative.
 	if account != nil && account.IsOpenAIOAuthLike() {
-		passthrough := account.IsOpenAIPassthroughEnabled()
-		seen := make(map[string]bool, len(payload.Data))
+		seen := make(map[string]struct{}, len(payload.Data))
 		for _, model := range payload.Data {
-			seen[model.ID] = true
+			seen[model.ID] = struct{}{}
 		}
-		for _, model := range openai.DefaultModels {
-			if IsGPTImageGenerationModel(model.ID) && account.IsModelSupported(model.ID) && !seen[model.ID] {
-				if !passthrough && !IsGPTImageGenerationModel(account.GetMappedModel(model.ID)) {
-					continue
-				}
-				payload.Data = append(payload.Data, model)
-				seen[model.ID] = true
-			}
-		}
-		// Image models that a configured alias points at are absent from the Codex
-		// manifest, so the projection alone cannot surface them. Resolve each public
-		// name to its target and keep the entry when that target is an image model.
-		// Judging by the target rather than the public name keeps a lookalike name
-		// (for example an alias spelled "gpt-image-*" that maps to a text model)
-		// from being synthesized into the picker.
-		// Passthrough keeps native image names without applying mapping targets.
-		for publicID := range account.GetModelMapping() {
-			if strings.Contains(publicID, "*") || seen[publicID] {
-				continue
-			}
-			target := publicID
-			if !passthrough {
-				target = account.GetMappedModel(publicID)
-			}
-			if !IsGPTImageGenerationModel(target) {
-				continue
-			}
-			payload.Data = append(payload.Data, openai.Model{ID: publicID, Object: "model", Type: "model", OwnedBy: "openai", DisplayName: openaiCodexDisplayName(publicID)})
-			seen[publicID] = true
-		}
+		payload.Data = append(payload.Data, openAIOAuthSupplementImageModels(account, seen)...)
 	}
 	return payload.Data, nil
 }
@@ -993,7 +963,13 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if isOAuth {
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
+	// A standard Platform API connectivity test must not identify as Codex:
+	// an organization can have Responses access without Codex API-key access.
+	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
+	if officialAPIKey {
+		delete(payload, "instructions")
+	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event once. A task-invalid Agent Identity response may
@@ -1010,7 +986,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Set common headers
 	req.Header.Set("Content-Type", "application/json")
-	if !isOAuth {
+	if !isOAuth && !officialAPIKey {
 		applyOpenAICodexProbeHeaders(req.Header)
 	}
 	if credentialAccount.IsOpenAIAgentIdentity() {
@@ -2907,7 +2883,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 		payload["store"] = false
 	}
 
-	// All accounts require instructions for Responses API
+	// Codex and compatible upstreams use the default Codex instructions.
 	payload["instructions"] = openai.DefaultInstructions
 
 	return payload
