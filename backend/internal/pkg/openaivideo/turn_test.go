@@ -425,4 +425,66 @@ func TestVideoTerminalValidationAndOverlappingReplayWorkingLease(t *testing.T) {
 			t.Fatalf("WorkingUsed after ReleaseAll = %d, want 0", got)
 		}
 	})
+
+	t.Run("restores parallel_tool_calls and tool_choice from original request or public defaults", func(t *testing.T) {
+		ctx := WithFile(t.Context(), "file-control", []byte("control"))
+		upstreamFinal := `{"id":"resp_settings","status":"completed","parallel_tool_calls":false,"tool_choice":"none","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}`
+
+		// Case 1: omitted parallel_tool_calls & tool_choice -> public defaults true & "auto".
+		calls := 0
+		outDefault, err := runVideoFixture(ctx, []byte(requestBody), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte(callBody), nil
+			}
+			return []byte(upstreamFinal), nil
+		})
+		if err != nil {
+			t.Fatalf("omitted settings Run() error: %v", err)
+		}
+		parsedDefault := ojson.ParseBytes(outDefault)
+		if !parsedDefault.Get("parallel_tool_calls").IsBool() || !parsedDefault.Get("parallel_tool_calls").Bool() {
+			t.Fatalf("omitted parallel_tool_calls = %s, want true", parsedDefault.Get("parallel_tool_calls").Raw)
+		}
+		if got := parsedDefault.Get("tool_choice").String(); got != "auto" {
+			t.Fatalf("omitted tool_choice = %q, want auto", got)
+		}
+
+		// Case 2: explicit parallel_tool_calls: true and false are both preserved while tool_choice restores "auto".
+		explicitTrueReq := strings.Replace(requestBody, `"model":"gpt-6.3-astra"`, `"model":"gpt-6.3-astra","parallel_tool_calls":true`, 1)
+		calls = 0
+		outTrue, err := runVideoFixture(ctx, []byte(explicitTrueReq), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte(callBody), nil
+			}
+			return []byte(upstreamFinal), nil
+		})
+		if err != nil {
+			t.Fatalf("explicit true parallel_tool_calls Run() error: %v", err)
+		}
+		if parsedTrue := ojson.ParseBytes(outTrue); !parsedTrue.Get("parallel_tool_calls").Bool() || parsedTrue.Get("tool_choice").String() != "auto" {
+			t.Fatalf("explicit true settings = %s", string(outTrue))
+		}
+
+		explicitFalseReq := strings.Replace(requestBody, `"model":"gpt-6.3-astra"`, `"model":"gpt-6.3-astra","parallel_tool_calls":false`, 1)
+		calls = 0
+		outFalse, err := runVideoFixture(ctx, []byte(explicitFalseReq), new(fakeViewer), func(_ []byte) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte(callBody), nil
+			}
+			return []byte(upstreamFinal), nil
+		})
+		if err != nil {
+			t.Fatalf("explicit false parallel_tool_calls Run() error: %v", err)
+		}
+		parsedFalse := ojson.ParseBytes(outFalse)
+		if !parsedFalse.Get("parallel_tool_calls").IsBool() || parsedFalse.Get("parallel_tool_calls").Bool() {
+			t.Fatalf("explicit false parallel_tool_calls = %s, want false", parsedFalse.Get("parallel_tool_calls").Raw)
+		}
+		if got := parsedFalse.Get("tool_choice").String(); got != "auto" {
+			t.Fatalf("tool_choice = %q, want auto", got)
+		}
+	})
 }

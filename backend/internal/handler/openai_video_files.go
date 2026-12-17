@@ -137,24 +137,12 @@ func (h *OpenAIGatewayHandler) prepareResponsesVideoRead(
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read requires an OpenAI OAuth model")
 		return true, nil, true
 	}
-	workingLease, leaseErr := store.AcquireWorkingLease()
-	if leaseErr != nil {
-		if releaseFileLease != nil {
-			releaseFileLease()
-		}
-		h.errorResponse(c, http.StatusServiceUnavailable, "server_error", leaseErr.Error())
-		return true, nil, true
-	}
 	releaseAll := sync.OnceFunc(func() {
-		if workingLease != nil {
-			workingLease.ReleaseAll()
-		}
 		if releaseFileLease != nil {
 			releaseFileLease()
 		}
 	})
 	ctx := openaivideo.WithFile(c.Request.Context(), fileID, videoBytes)
-	ctx = openaivideo.WithWorkingLease(ctx, workingLease)
 	ctx = openaivideo.WithClientModel(ctx, clientRequestedModel(c, reqModel))
 	if h.securityAuditCoordinator != nil || h.contentModerationService != nil {
 		ctx = openaivideo.WithFrameModerator(ctx, h.buildVideoFrameModerator(c, reqLog, apiKey, subject, reqModel))

@@ -307,12 +307,49 @@ func (r *videoRouteAccountRepo) SetTempUnschedulable(context.Context, int64, tim
 
 type videoRouteConcurrencyCache struct {
 	service.ConcurrencyCache
+	mu         sync.Mutex
+	userSlots  map[int64]map[string]struct{}
+	onUserWait func(userID int64)
 }
 
-func (c *videoRouteConcurrencyCache) AcquireUserSlot(context.Context, int64, int, string) (bool, error) {
+func (c *videoRouteConcurrencyCache) AcquireUserSlot(_ context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
+	if maxConcurrency <= 0 {
+		return true, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.userSlots == nil {
+		c.userSlots = make(map[int64]map[string]struct{})
+	}
+	slots := c.userSlots[userID]
+	if len(slots) >= maxConcurrency {
+		return false, nil
+	}
+	if slots == nil {
+		slots = make(map[string]struct{})
+		c.userSlots[userID] = slots
+	}
+	slots[requestID] = struct{}{}
 	return true, nil
 }
-func (c *videoRouteConcurrencyCache) ReleaseUserSlot(context.Context, int64, string) error {
+func (c *videoRouteConcurrencyCache) ReleaseUserSlot(_ context.Context, userID int64, requestID string) error {
+	c.mu.Lock()
+	if slots := c.userSlots[userID]; slots != nil {
+		delete(slots, requestID)
+	}
+	c.mu.Unlock()
+	return nil
+}
+func (c *videoRouteConcurrencyCache) IncrementWaitCount(_ context.Context, userID int64, _ int) (bool, error) {
+	c.mu.Lock()
+	fn := c.onUserWait
+	c.mu.Unlock()
+	if fn != nil {
+		fn(userID)
+	}
+	return true, nil
+}
+func (c *videoRouteConcurrencyCache) DecrementWaitCount(context.Context, int64) error {
 	return nil
 }
 func (c *videoRouteConcurrencyCache) AcquireAccountSlot(context.Context, int64, int, string) (bool, error) {
@@ -619,13 +656,14 @@ func (u *videoRouteUpstream) defaultVideoOrResponsesReply(accountID int64, req *
 }
 
 type videoRouteHarness struct {
-	router        *gin.Engine
-	upstream      *videoRouteUpstream
-	apiKeyRepo    *videoRouteAPIKeyRepo
-	accountRepo   *videoRouteAccountRepo
-	billingRaw    *videoRouteBillingCache
-	openAIGateway *service.OpenAIGatewayService
-	cfg           *config.Config
+	router         *gin.Engine
+	upstream       *videoRouteUpstream
+	apiKeyRepo     *videoRouteAPIKeyRepo
+	accountRepo    *videoRouteAccountRepo
+	billingRaw     *videoRouteBillingCache
+	concurrencyRaw *videoRouteConcurrencyCache
+	openAIGateway  *service.OpenAIGatewayService
+	cfg            *config.Config
 }
 
 type videoRouteOptions struct {
@@ -698,7 +736,8 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	pricingResolver := service.NewModelPricingResolver(opt.channelSvc, billingService)
 	billingRaw := &videoRouteBillingCache{}
 	billingCache := service.NewBillingCacheService(billingRaw, nil, nil, nil, nil, nil, cfg, &videoRouteQuotaRepo{})
-	concurrencyService := service.NewConcurrencyService(&videoRouteConcurrencyCache{})
+	concurrencyRaw := &videoRouteConcurrencyCache{}
+	concurrencyService := service.NewConcurrencyService(concurrencyRaw)
 	deferred := &service.DeferredService{}
 	compositeResolver := service.NewCompositeRouteResolver(nil)
 
@@ -743,13 +782,14 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	)
 
 	return &videoRouteHarness{
-		router:        router,
-		upstream:      upstream,
-		apiKeyRepo:    apiKeyRepo,
-		accountRepo:   accountRepo,
-		billingRaw:    billingRaw,
-		openAIGateway: openAIGateway,
-		cfg:           cfg,
+		router:         router,
+		upstream:       upstream,
+		apiKeyRepo:     apiKeyRepo,
+		accountRepo:    accountRepo,
+		billingRaw:     billingRaw,
+		concurrencyRaw: concurrencyRaw,
+		openAIGateway:  openAIGateway,
+		cfg:            cfg,
 	}
 }
 
@@ -1622,5 +1662,121 @@ func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInfligh
 		close(releaseTurn1)
 		w1 := <-done1
 		require.Equal(t, http.StatusOK, w1.Code, "%s", w1.Body.String())
+	})
+
+	t.Run("queued callers waiting on user concurrency do not exhaust shared video execution slots for other users", func(t *testing.T) {
+		acc1 := newOAuthVideoTestAccount(920, 1, nil)
+		acc2 := newOAuthVideoTestAccount(921, 2, nil)
+		h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc1, acc2})
+
+		// Alice has Concurrency = 1; Bob has Concurrency = 4.
+		h.apiKeyRepo.mu.Lock()
+		h.apiKeyRepo.keys["sk-video-alice"].User.Concurrency = 1
+		h.apiKeyRepo.mu.Unlock()
+
+		wUpAlice := httptest.NewRecorder()
+		h.router.ServeHTTP(wUpAlice, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
+		require.Equal(t, http.StatusOK, wUpAlice.Code)
+		aliceFileID := gjson.GetBytes(wUpAlice.Body.Bytes(), "id").String()
+
+		wUpBob := httptest.NewRecorder()
+		h.router.ServeHTTP(wUpBob, buildMultipartMP4Request(t, "/v1/files", "sk-video-bob", routeTestMP4Bytes()))
+		require.Equal(t, http.StatusOK, wUpBob.Code)
+		bobFileID := gjson.GetBytes(wUpBob.Body.Bytes(), "id").String()
+
+		aliceStarted := make(chan struct{})
+		releaseAlice := make(chan struct{})
+		var aliceOnce sync.Once
+		h.upstream.customReply = func(accountID int64, req *http.Request, body []byte) *http.Response {
+			if req.Method == http.MethodPost && strings.Contains(req.URL.String(), "/codex/responses") {
+				if strings.Contains(string(body), "Alice active.") {
+					aliceOnce.Do(func() {
+						close(aliceStarted)
+						<-releaseAlice
+					})
+				}
+				if !bytes.Contains(body, []byte("function_call_output")) {
+					sse := "event: response.completed\n" +
+						`data: {"type":"response.completed","response":{"id":"resp_q1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}` + "\n\n"
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}
+				}
+				sse := "event: response.completed\n" +
+					`data: {"type":"response.completed","response":{"id":"resp_q2","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"verified"}]}],"usage":{"input_tokens":80,"output_tokens":15,"total_tokens":95}}}` + "\n\n"
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}
+			}
+			return nil
+		}
+
+		makeBody := func(fileID, prompt string) string {
+			return fmt.Sprintf(`{
+				"model": "gpt-5.4",
+				"tools": [{"type": "video_read", "execution": "server"}],
+				"input": [{"type": "message", "role": "user", "content": [
+					{"type": "input_video_reference", "execution": "server", "file_id": %q},
+					{"type": "input_text", "text": %q}
+				]}]
+			}`, fileID, prompt)
+		}
+
+		aliceActiveDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(makeBody(aliceFileID, "Verify frames. Alice active.")))
+			req.Header.Set("Authorization", "Bearer sk-video-alice")
+			req.Header.Set("Content-Type", "application/json")
+			h.router.ServeHTTP(w, req)
+			aliceActiveDone <- w
+		}()
+		<-aliceStarted
+		require.Equal(t, 1, h.openAIGateway.VideoStore().ActiveReads())
+
+		// Queue 8 more requests from Alice behind Alice's Concurrency=1 limit, and cancel them once Bob succeeds.
+		const queuedCount = 8
+		waitCh := make(chan struct{}, queuedCount)
+		h.concurrencyRaw.mu.Lock()
+		h.concurrencyRaw.onUserWait = func(userID int64) {
+			if userID == 901 {
+				select {
+				case waitCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+		h.concurrencyRaw.mu.Unlock()
+
+		cancelQueued, cancelFn := context.WithCancel(context.Background())
+		var queuedWG sync.WaitGroup
+		for range queuedCount {
+			queuedWG.Add(1)
+			go func() {
+				defer queuedWG.Done()
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(makeBody(aliceFileID, "Verify frames. Alice queued."))).WithContext(cancelQueued)
+				req.Header.Set("Authorization", "Bearer sk-video-alice")
+				req.Header.Set("Content-Type", "application/json")
+				h.router.ServeHTTP(w, req)
+			}()
+		}
+		for range queuedCount {
+			<-waitCh
+		}
+
+		// None of Alice's 8 queued requests may hold a shared video execution slot.
+		require.Equal(t, 1, h.openAIGateway.VideoStore().ActiveReads())
+
+		// Unrelated user Bob must succeed (HTTP 200) instead of receiving 503.
+		wBob := httptest.NewRecorder()
+		reqBob := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(makeBody(bobFileID, "Verify frames. Bob independent.")))
+		reqBob.Header.Set("Authorization", "Bearer sk-video-bob")
+		reqBob.Header.Set("Content-Type", "application/json")
+		h.router.ServeHTTP(wBob, reqBob)
+		require.Equal(t, http.StatusOK, wBob.Code, "Bob must not receive 503 while Alice's requests wait on user concurrency: %s", wBob.Body.String())
+
+		cancelFn()
+		queuedWG.Wait()
+		close(releaseAlice)
+		wAlice := <-aliceActiveDone
+		require.Equal(t, http.StatusOK, wAlice.Code, "%s", wAlice.Body.String())
+		require.Zero(t, h.openAIGateway.VideoStore().ActiveReads())
 	})
 }

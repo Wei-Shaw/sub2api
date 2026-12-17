@@ -110,8 +110,18 @@ type openAIVideoSchedulingChannelScope struct {
 	groupGateVal   *bool
 }
 
+func sameOptionalInt64(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (s *OpenAIGatewayService) withOpenAIVideoSchedulingChannelContext(ctx context.Context, groupID *int64) context.Context {
 	if s == nil || ctx == nil {
+		return ctx
+	}
+	if existing, ok := openAIVideoSchedulingChannelFromContext(ctx); ok && existing.service == s && sameOptionalInt64(existing.groupID, groupID) {
 		return ctx
 	}
 	var enabled bool
@@ -324,7 +334,7 @@ func openAIVideoReadAccountBridgeVetoReason(
 	if svc == nil {
 		return ""
 	}
-	if hasScope && scope.service == svc && scope.groupID == groupID && scope.groupGateOnce != nil && scope.groupGateVal != nil {
+	if hasScope && scope.service == svc && sameOptionalInt64(scope.groupID, groupID) && scope.groupGateOnce != nil && scope.groupGateVal != nil {
 		scope.groupGateOnce.Do(func() {
 			*scope.groupGateVal = svc.isCodexVideoReadBridgeEnabledForGroupID(ctx, groupID)
 		})
@@ -519,11 +529,12 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	idleTimeout := resolveOpenAIVideoStreamIdleTimeout(s.cfg)
 	drainTimeout := resolveOpenAIVideoDrainTimeout(s.cfg)
 	remote := openaivideo.Remote{
-		Token:           token,
-		AccountID:       accountID,
-		FedRAMP:         account.IsChatGPTAccountFedRAMP(),
-		HeaderTimeout:   idleTimeout,
-		IdleReadTimeout: idleTimeout,
+		Token:                  token,
+		AccountID:              accountID,
+		FedRAMP:                account.IsChatGPTAccountFedRAMP(),
+		HeaderTimeout:          idleTimeout,
+		IdleReadTimeout:        idleTimeout,
+		DisableIdleReadTimeout: s.cfg != nil && idleTimeout == 0,
 		Do: func(req *http.Request) (*http.Response, error) {
 			return s.doOpenAIVideoDirectHTTP(req, proxyURL, account, false)
 		},
@@ -624,8 +635,10 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 				return nil, err
 			}
 		}
-		lastServiceTier = serviceTier
-		lastReasoningEffort = reasoningEffort
+		if len(turnUsages) == 0 {
+			lastServiceTier = serviceTier
+			lastReasoningEffort = reasoningEffort
+		}
 
 		turnView := newOpenAIRequestView(preparedBody)
 		syncOpenAIResponsesInstructionsEchoRaw(c, turnView.HasInstructions, turnView.InstructionsRaw)
@@ -759,7 +772,9 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			workingLease,
 		)
 		if readErr != nil {
-			if partialUsage, observedTier, ok := s.extractPartialOpenAIVideoTurnUsage(c, rawRespBody); ok {
+			if partialUsage, observedTier, ok := s.extractPartialOpenAIVideoTurnUsage(c, rawRespBody, len(turnUsages) == 0); ok {
+				lastServiceTier = serviceTier
+				lastReasoningEffort = reasoningEffort
 				recordTurnUsage(partialUsage, serviceTier, observedTier)
 			}
 			return nil, readErr
@@ -771,14 +786,21 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			}
 		}
 
-		turnJSON, turnUsage, hasTurnUsage, observedTurnTier, parseErr := s.extractOpenAIVideoTurnResponseJSON(c, resp, account, rawRespBody, finalTurnModel, &consumedUsage)
-		if hasTurnUsage {
+		turnJSON, turnUsage, hasTurnUsage, observedTurnTier, parseErr := s.extractOpenAIVideoTurnResponseJSON(c, resp, account, rawRespBody, finalTurnModel, &consumedUsage, len(turnUsages) == 0)
+		billableTurnUsage := hasTurnUsage && openAIUsageHasBillableTokens(turnUsage)
+		if billableTurnUsage {
+			lastServiceTier = serviceTier
+			lastReasoningEffort = reasoningEffort
 			recordTurnUsage(turnUsage, serviceTier, observedTurnTier)
 		}
 		if parseErr != nil {
 			lastRespHeader = resp.Header.Clone()
 			lastRequestID = resp.Header.Get("x-request-id")
 			return nil, parseErr
+		}
+		if billableTurnUsage || openAIVideoTurnPayloadIsUsable(turnJSON) {
+			lastServiceTier = serviceTier
+			lastReasoningEffort = reasoningEffort
 		}
 		if workingLease != nil {
 			// Retain the extracted turnJSON reservation across Run()'s parsing and synthesis.
@@ -850,12 +872,14 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	if workingLease != nil {
 		_ = workingLease.SetInferResponseBytes(0)
 	}
-	if clientModel != "" && (clientModel != upstreamModel || clientModel != forwardInputModel) {
+	if clientModel != "" {
 		fromModel := strings.TrimSpace(gjson.GetBytes(finalPayload, "model").String())
 		if fromModel == "" {
 			fromModel = firstNonEmpty(upstreamModel, forwardInputModel)
 		}
-		finalPayload = s.replaceModelInResponseBody(finalPayload, fromModel, clientModel)
+		if fromModel != "" && fromModel != clientModel {
+			finalPayload = s.replaceModelInResponseBody(finalPayload, fromModel, clientModel)
+		}
 	}
 	finalPayload = restoreOpenAIResponsesInstructionsEchoInResponse(c, finalPayload)
 	finalPayload = ensureOpenAIResponseObjectCreatedAt(finalPayload)
@@ -1094,10 +1118,13 @@ func ensureOpenAIVideoReasoningInclude(reqBody map[string]any) {
 }
 
 func resolveOpenAIVideoStreamIdleTimeout(cfg *config.Config) time.Duration {
-	if cfg != nil && cfg.Gateway.StreamDataIntervalTimeout > 0 {
-		return time.Duration(cfg.Gateway.StreamDataIntervalTimeout) * time.Second
+	if cfg == nil {
+		return openaivideo.DefaultIdleReadTimeout
 	}
-	return openaivideo.DefaultIdleReadTimeout
+	if cfg.Gateway.StreamDataIntervalTimeout <= 0 {
+		return 0
+	}
+	return time.Duration(cfg.Gateway.StreamDataIntervalTimeout) * time.Second
 }
 
 func resolveOpenAIVideoDrainTimeout(cfg *config.Config) time.Duration {
@@ -1242,7 +1269,7 @@ func readOpenAIVideoTurnResponseBody(reader io.Reader, isSSEHeader bool, maxByte
 	}
 }
 
-func (s *OpenAIGatewayService) extractPartialOpenAIVideoTurnUsage(c *gin.Context, rawBody []byte) (OpenAIUsage, string, bool) {
+func (s *OpenAIGatewayService) extractPartialOpenAIVideoTurnUsage(c *gin.Context, rawBody []byte, observeWhenUnbilled bool) (OpenAIUsage, string, bool) {
 	if len(rawBody) == 0 {
 		return OpenAIUsage{}, "", false
 	}
@@ -1250,11 +1277,14 @@ func (s *OpenAIGatewayService) extractPartialOpenAIVideoTurnUsage(c *gin.Context
 	if bodyHasSSEFraming(rawBody) {
 		bodyText := unsafe.String(unsafe.SliceData(rawBody), len(rawBody))
 		observeOpenAISSEBody(turnObserver, bodyText)
-		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-			observeOpenAISSEBody(observer, bodyText)
-		}
 		_, usage, ok := s.extractAuthoritativeOpenAIVideoSSEUsage(bodyText)
-		if ok && openAIUsageHasBillableTokens(usage) {
+		billable := ok && openAIUsageHasBillableTokens(usage)
+		if billable || observeWhenUnbilled {
+			if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+				observeOpenAISSEBody(observer, bodyText)
+			}
+		}
+		if billable {
 			return usage, turnObserver.ServiceTier(), true
 		}
 		return OpenAIUsage{}, turnObserver.ServiceTier(), false
@@ -1266,6 +1296,12 @@ func (s *OpenAIGatewayService) extractPartialOpenAIVideoTurnUsage(c *gin.Context
 			observer.ObserveOpenAI(rawBody, evType)
 		}
 		return usage, turnObserver.ServiceTier(), true
+	}
+	if observeWhenUnbilled && gjson.ValidBytes(rawBody) {
+		evType := strings.TrimSpace(gjson.GetBytes(rawBody, "type").String())
+		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+			observer.ObserveOpenAI(rawBody, evType)
+		}
 	}
 	return OpenAIUsage{}, "", false
 }
@@ -1356,6 +1392,7 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 	rawBody []byte,
 	mappedModel string,
 	priorUsage *OpenAIUsage,
+	observeWhenUnbilled bool,
 ) ([]byte, OpenAIUsage, bool, string, error) {
 	turnObserver := &upstreamResponseModelObserver{}
 	looksSSE := bodyHasSSEFraming(rawBody)
@@ -1364,19 +1401,26 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 			if usage, usageOK := extractOpenAIUsageFromJSONBytes(rawBody); usageOK {
 				evType := strings.TrimSpace(gjson.GetBytes(rawBody, "type").String())
 				turnObserver.ObserveOpenAI(rawBody, evType)
-				if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-					observer.ObserveOpenAI(rawBody, evType)
+				corrected := s.correctToolCallsInResponseBody(rawBody)
+				if openAIUsageHasBillableTokens(usage) || openAIVideoTurnPayloadIsUsable(corrected) || observeWhenUnbilled {
+					if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+						observer.ObserveOpenAI(rawBody, evType)
+					}
 				}
-				return s.correctToolCallsInResponseBody(rawBody), usage, true, turnObserver.ServiceTier(), nil
+				return corrected, usage, true, turnObserver.ServiceTier(), nil
 			}
 		}
 		bodyText := unsafe.String(unsafe.SliceData(rawBody), len(rawBody))
 		observeOpenAISSEBody(turnObserver, bodyText)
-		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-			observeOpenAISSEBody(observer, bodyText)
-		}
 		observedTier := turnObserver.ServiceTier()
 		rawSSEUsageJSON, sseUsage, hasSSEUsage := s.extractAuthoritativeOpenAIVideoSSEUsage(bodyText)
+		commitSSEObservation := func(hasBillable bool) {
+			if hasBillable || observeWhenUnbilled {
+				if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+					observeOpenAISSEBody(observer, bodyText)
+				}
+			}
+		}
 		terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
 		if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
 			failedUsage, hasFailedUsage := extractOpenAIUsageFromJSONBytes(terminalPayload)
@@ -1384,6 +1428,7 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 				failedUsage = sseUsage
 				hasFailedUsage = true
 			}
+			commitSSEObservation(hasFailedUsage && openAIUsageHasBillableTokens(failedUsage))
 			if hit, code, cyberMsg := detectOpenAICyberPolicy(terminalPayload); hit {
 				inTok := failedUsage.InputTokens
 				outTok := failedUsage.OutputTokens
@@ -1429,6 +1474,7 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 			finalResponse, ok = extractOpenAINonCompletedTerminalResponse(terminalType, terminalPayload)
 		}
 		if !ok {
+			commitSSEObservation(hasSSEUsage && openAIUsageHasBillableTokens(sseUsage))
 			return nil, sseUsage, hasSSEUsage, observedTier, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
 		}
 		termUsage, hasTermUsage := extractOpenAIUsageFromJSONBytes(finalResponse)
@@ -1452,6 +1498,7 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 			turnUsage = sseUsage
 			hasTurnUsage = true
 		}
+		commitSSEObservation((hasTurnUsage && openAIUsageHasBillableTokens(turnUsage)) || openAIVideoTurnPayloadIsUsable(corrected))
 		return corrected, turnUsage, hasTurnUsage, observedTier, nil
 	}
 
@@ -1460,12 +1507,29 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 	}
 	evType := strings.TrimSpace(gjson.GetBytes(rawBody, "type").String())
 	turnObserver.ObserveOpenAI(rawBody, evType)
-	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-		observer.ObserveOpenAI(rawBody, evType)
-	}
 	corrected := s.correctToolCallsInResponseBody(rawBody)
 	turnUsage, hasTurnUsage := extractOpenAIUsageFromJSONBytes(corrected)
+	if (hasTurnUsage && openAIUsageHasBillableTokens(turnUsage)) || openAIVideoTurnPayloadIsUsable(corrected) || observeWhenUnbilled {
+		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+			observer.ObserveOpenAI(rawBody, evType)
+		}
+	}
 	return corrected, turnUsage, hasTurnUsage, turnObserver.ServiceTier(), nil
+}
+
+func openAIVideoTurnPayloadIsUsable(payload []byte) bool {
+	if len(payload) == 0 || gjson.GetBytes(payload, "error").IsObject() {
+		return false
+	}
+	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "status").String()))
+	switch status {
+	case "failed", "cancelled", "canceled":
+		return false
+	case "incomplete":
+		return len(gjson.GetBytes(payload, "output").Array()) > 0 || gjson.GetBytes(payload, "incomplete_details").IsObject()
+	default:
+		return openAIResponsesOutputHasVisibleProduct(gjson.GetBytes(payload, "output"))
+	}
 }
 
 func (s *OpenAIGatewayService) writeOpenAIVideoLocalError(

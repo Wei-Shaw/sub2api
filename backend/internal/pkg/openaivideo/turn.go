@@ -338,7 +338,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 				}
 			}
 			final := ojson.NewDoc(response)
-			if err := final.SetRaw("tools", ojson.GetBytesNoCopy(body, "tools").Raw); err != nil {
+			if err := restoreFinalResponseRequestSettings(final, body, result); err != nil {
 				return nil, err
 			}
 			if len(totals) > 0 && !result.Get("usage").IsObject() {
@@ -482,6 +482,23 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 }
 
 const maxUsageAggregationDepth = 8
+
+func restoreFinalResponseRequestSettings(final *ojson.Doc, body []byte, _ ojson.Result) error {
+	if err := final.SetRaw("tools", ojson.GetBytesNoCopy(body, "tools").Raw); err != nil {
+		return err
+	}
+	parallelToolCalls := true
+	if origParallel := ojson.GetBytesNoCopy(body, "parallel_tool_calls"); origParallel.IsBool() {
+		parallelToolCalls = origParallel.Bool()
+	}
+	if err := final.Set("parallel_tool_calls", parallelToolCalls); err != nil {
+		return err
+	}
+	if origChoice := ojson.GetBytesNoCopy(body, "tool_choice"); origChoice.Exists() && origChoice.Type != ojson.Null {
+		return final.SetRaw("tool_choice", origChoice.Raw)
+	}
+	return final.Set("tool_choice", "auto")
+}
 
 func validateTerminalTurnResponse(result ojson.Result) error {
 	if result.Get("error").IsObject() {

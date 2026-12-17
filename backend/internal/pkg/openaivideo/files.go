@@ -267,6 +267,21 @@ func (l *WorkingLease) AddReadBytes(delta int64) error {
 	return nil
 }
 
+// ReleaseReadBytes refunds delta bytes from an replaced MCP response buffer
+// once its contents have been copied into the new backing array.
+func (l *WorkingLease) ReleaseReadBytes(delta int64) {
+	if l == nil || l.store == nil || delta <= 0 {
+		return
+	}
+	l.mu.Lock()
+	refund := min(delta, l.readHeld)
+	l.readHeld -= refund
+	l.mu.Unlock()
+	if refund > 0 {
+		l.store.releaseWorking(refund)
+	}
+}
+
 // ClearReadBytes refunds the MCP response buffer reservation once the raw MCP
 // payload slice is no longer live.
 func (l *WorkingLease) ClearReadBytes() {
@@ -512,6 +527,16 @@ func (s *Store) releaseWorkingAndSlot(n int64, releaseSlot bool) {
 		s.activeReads--
 	}
 	s.mu.Unlock()
+}
+
+// ActiveReads returns the number of currently held video_read execution slots.
+func (s *Store) ActiveReads() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeReads
 }
 
 // Stop halts any background expiry timer owned by the store.

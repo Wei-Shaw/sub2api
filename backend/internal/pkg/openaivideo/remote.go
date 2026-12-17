@@ -97,22 +97,29 @@ type HTTPDoFunc func(req *http.Request) (*http.Response, error)
 // Remote uploads video files and inspects sampled frames via the hosted video
 // understanding service associated with an OpenAI OAuth account.
 type Remote struct {
-	Do              HTTPDoFunc
-	Token           string
-	AccountID       string
-	FedRAMP         bool
-	HeaderTimeout   time.Duration
-	IdleReadTimeout time.Duration
+	Do                     HTTPDoFunc
+	Token                  string
+	AccountID              string
+	FedRAMP                bool
+	HeaderTimeout          time.Duration
+	IdleReadTimeout        time.Duration
+	DisableIdleReadTimeout bool
 }
 
 func (r Remote) effectiveHeaderTimeout() time.Duration {
 	if r.HeaderTimeout > 0 {
 		return r.HeaderTimeout
 	}
+	if r.DisableIdleReadTimeout {
+		return 0
+	}
 	return mcpHeaderTimeout
 }
 
 func (r Remote) effectiveIdleReadTimeout() time.Duration {
+	if r.DisableIdleReadTimeout {
+		return 0
+	}
 	if r.IdleReadTimeout > 0 {
 		return r.IdleReadTimeout
 	}
@@ -746,21 +753,25 @@ func readAllWithWorkingLease(r io.Reader, maxBytes int64, lease *WorkingLease) (
 	buf := make([]byte, 0, initialCap)
 	for {
 		if len(buf) == cap(buf) {
-			nextCap := cap(buf) * 2
+			oldCap := cap(buf)
+			nextCap := oldCap * 2
 			if maxBytes > 0 && int64(nextCap) > maxBytes+1 {
 				nextCap = int(maxBytes + 1)
 			}
-			if nextCap <= cap(buf) {
-				nextCap = cap(buf) + 512
+			if nextCap <= oldCap {
+				nextCap = oldCap + 512
 			}
 			if lease != nil {
-				if err := lease.AddReadBytes(int64(nextCap - cap(buf))); err != nil {
+				if err := lease.AddReadBytes(int64(nextCap)); err != nil {
 					return nil, err
 				}
 			}
 			grown := make([]byte, len(buf), nextCap)
 			copy(grown, buf)
 			buf = grown
+			if lease != nil && oldCap > 0 {
+				lease.ReleaseReadBytes(int64(oldCap))
+			}
 		}
 		n, err := r.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
@@ -782,7 +793,8 @@ func appendWithWorkingLease(dst, src []byte, maxBytes int, lease *WorkingLease) 
 		return nil, bufio.ErrTooLong
 	}
 	if need > cap(dst) {
-		nextCap := max(cap(dst)*2, sseReaderBufBytes)
+		oldCap := cap(dst)
+		nextCap := max(oldCap*2, sseReaderBufBytes)
 		if nextCap < need {
 			nextCap = need
 		}
@@ -790,13 +802,16 @@ func appendWithWorkingLease(dst, src []byte, maxBytes int, lease *WorkingLease) 
 			nextCap = maxBytes
 		}
 		if lease != nil {
-			if err := lease.AddReadBytes(int64(nextCap - cap(dst))); err != nil {
+			if err := lease.AddReadBytes(int64(nextCap)); err != nil {
 				return nil, err
 			}
 		}
 		grown := make([]byte, len(dst), nextCap)
 		copy(grown, dst)
 		dst = grown
+		if lease != nil && oldCap > 0 {
+			lease.ReleaseReadBytes(int64(oldCap))
+		}
 	}
 	return append(dst, src...), nil
 }

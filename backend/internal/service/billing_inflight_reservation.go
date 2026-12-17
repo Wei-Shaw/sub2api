@@ -378,6 +378,10 @@ type InflightEstimateRequest struct {
 	Turns int
 	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
 	ExtraTurnBodyBytes int
+	// ServiceTier 请求声明的服务层级（如 priority / fast），用于在多轮估算中保守计入高阶层倍率。
+	ServiceTier string
+	// ReasoningEffort 请求声明的推理强度，用于保守计入等级倍率。
+	ReasoningEffort string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -584,7 +588,25 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	}
 
 	inputTokens, outputTokens := tokenCounts(cfg, req.BodyBytes, req.MaxTokens)
+	effectiveTier := ""
+	switch normalizeBillingServiceTier(req.ServiceTier) {
+	case "ultrafast":
+		effectiveTier = "ultrafast"
+	case "priority", "fast":
+		if apiKey == nil || apiKey.Group == nil || !apiKey.Group.FreeOpenAIFast {
+			effectiveTier = "priority"
+		}
+	}
+	if (req.Turns > 1 || req.ExtraTurnBodyBytes > 0) && apiKey != nil && apiKey.Group != nil {
+		if apiKey.Group.ForceOpenAIUltrafast && openAIModelSupportsUltrafast(model) {
+			effectiveTier = "ultrafast"
+		} else if effectiveTier == "" && apiKey.Group.ForceOpenAIFast && !apiKey.Group.FreeOpenAIFast {
+			effectiveTier = "priority"
+		}
+	}
+	useUnifiedTurnPricing := req.Turns > 1 || req.ExtraTurnBodyBytes > 0 || effectiveTier != "" || req.ReasoningEffort != ""
 	tokenCostForTurn := func(inTok, outTok int) float64 {
+		var baseCost float64
 		var pricing *ModelPricing
 		if resolved != nil && (resolved.Mode == BillingModeToken || resolved.Mode == "") && d.resolver != nil {
 			pricing = d.resolver.GetIntervalPricing(resolved, inTok)
@@ -592,10 +614,38 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if pricing == nil && d.billing != nil {
 			pricing, _ = d.billing.GetModelPricing(model)
 		}
-		if pricing == nil {
-			return 0
+		if pricing != nil {
+			baseCost = (float64(inTok)*pricing.InputPricePerToken + float64(outTok)*pricing.OutputPricePerToken) * textRate
 		}
-		return (float64(inTok)*pricing.InputPricePerToken + float64(outTok)*pricing.OutputPricePerToken) * textRate
+		if useUnifiedTurnPricing && d.billing != nil {
+			best := baseCost
+			evalEffort := func(effort string) {
+				costInput := CostInput{
+					Ctx:             ctx,
+					Model:           model,
+					Tokens:          UsageTokens{InputTokens: inTok, OutputTokens: outTok},
+					RequestCount:    1,
+					RateMultiplier:  textRate,
+					ServiceTier:     effectiveTier,
+					ReasoningEffort: effort,
+					Resolver:        d.resolver,
+					Resolved:        resolved,
+				}
+				if apiKey != nil && apiKey.Group != nil {
+					costInput.GroupID = &apiKey.Group.ID
+					costInput.Group = apiKey.Group
+				}
+				if b, err := d.billing.CalculateCostUnified(costInput); err == nil && b != nil && validCost(b.ActualCost) && b.ActualCost > best {
+					best = b.ActualCost
+				}
+			}
+			evalEffort(req.ReasoningEffort)
+			if strings.EqualFold(req.ReasoningEffort, "max") {
+				evalEffort("xhigh")
+			}
+			return best
+		}
+		return baseCost
 	}
 	tokenCost := func() float64 {
 		if req.Turns <= 1 && req.ExtraTurnBodyBytes <= 0 {
@@ -609,22 +659,16 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if extra < 0 {
 			extra = 0
 		}
-		followUpCfg := cfg
-		if followUpCfg.MaxInputTokens <= 0 {
-			followUpCfg.MaxInputTokens = max(inputTokens, defaultInflightMultiTurnMaxInputTokens)
-		}
+		extraTokens := min(extra/inflightInputBytesPerTokenEstimate, defaultInflightMultiTurnMaxInputTokens)
 		var sum float64
 		for turn := 0; turn < turns; turn++ {
-			turnBody := req.BodyBytes
 			if turn > 0 {
-				replayOutBytes := satMulInt(satMulInt(turn, outputTokens), inflightInputBytesPerTokenEstimate)
-				turnBody = satAddInt(turnBody, satAddInt(extra, replayOutBytes))
-				tIn, tOut := tokenCounts(followUpCfg, turnBody, req.MaxTokens)
-				sum += tokenCostForTurn(tIn, tOut)
+				replayTokens := satMulInt(turn, outputTokens)
+				tIn := satAddInt(inputTokens, satAddInt(extraTokens, replayTokens))
+				sum += tokenCostForTurn(tIn, outputTokens)
 				continue
 			}
-			tIn, tOut := tokenCounts(cfg, turnBody, req.MaxTokens)
-			sum += tokenCostForTurn(tIn, tOut)
+			sum += tokenCostForTurn(inputTokens, outputTokens)
 		}
 		return sum
 	}

@@ -749,4 +749,41 @@ func TestViewEnforcesRemainingFrameBudgetDuringReadAndDecodeAndIdleTimeout(t *te
 			t.Fatalf("putBlob attempts = %d, want %d", idx, len(statuses))
 		}
 	})
+
+	t.Run("reserves full replacement buffer capacity during JSON and SSE slice growth", func(t *testing.T) {
+		frameB64 := strings.Repeat("QUFB", 16*1024) // 64 KiB base64 -> total payload > 64 KiB triggers 64->128 KiB growth (192 KiB overlap)
+		jsonBody := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":"` + frameB64 + `"}]}}`
+		jsonTr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+			return response(http.StatusOK, "application/json", jsonBody)
+		})}
+		store := NewStore()
+		// 180 KiB fits final 128 KiB capacity alone, but NOT 64 KiB old + 128 KiB replacement coexistence (192 KiB).
+		store.maxWorking = 180 << 10
+		lease := store.NewWorkingLease()
+		ctx := WithWorkingLease(t.Context(), lease)
+		if _, err := newRemote(jsonTr).View(ctx, "sediment://file_abc", 0, 1, 1); !errors.As(err, new(MemoryLimitError)) {
+			t.Fatalf("JSON growth with 180 KiB budget = %#v, want MemoryLimitError for 192 KiB overlap", err)
+		}
+		if got := store.WorkingUsed(); got != 0 {
+			t.Fatalf("WorkingUsed after rejected JSON growth = %d, want 0", got)
+		}
+
+		sseBody := "event: message\ndata: " + jsonBody + "\n\n"
+		sseTr := &fakeTransport{handle: mcpHandler(t, func() *http.Response {
+			return response(http.StatusOK, "text/event-stream", sseBody)
+		})}
+		// 200 KiB fits 32 KiB reader + 128 KiB grown buffer (160 KiB), but NOT 32 KiB reader + 64 KiB old + 128 KiB replacement (224 KiB).
+		store.maxWorking = 200 << 10
+		if _, err := newRemote(sseTr).View(ctx, "sediment://file_abc", 0, 1, 1); !errors.As(err, new(MemoryLimitError)) {
+			t.Fatalf("SSE growth with 200 KiB budget = %#v, want MemoryLimitError for 224 KiB overlap", err)
+		}
+		lease.ReleaseAll()
+
+		if got := (Remote{DisableIdleReadTimeout: true}).effectiveIdleReadTimeout(); got != 0 {
+			t.Fatalf("DisableIdleReadTimeout effectiveIdleReadTimeout = %v, want 0", got)
+		}
+		if got := (Remote{DisableIdleReadTimeout: true}).effectiveHeaderTimeout(); got != 0 {
+			t.Fatalf("DisableIdleReadTimeout effectiveHeaderTimeout = %v, want 0", got)
+		}
+	})
 }
