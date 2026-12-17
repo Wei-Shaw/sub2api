@@ -963,7 +963,13 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if isOAuth {
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
+	// A standard Platform API connectivity test must not identify as Codex:
+	// an organization can have Responses access without Codex API-key access.
+	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
+	if officialAPIKey {
+		delete(payload, "instructions")
+	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event once. A task-invalid Agent Identity response may
@@ -980,7 +986,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Set common headers
 	req.Header.Set("Content-Type", "application/json")
-	if !isOAuth {
+	if !isOAuth && !officialAPIKey {
 		applyOpenAICodexProbeHeaders(req.Header)
 	}
 	if credentialAccount.IsOpenAIAgentIdentity() {
@@ -2877,7 +2883,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 		payload["store"] = false
 	}
 
-	// All accounts require instructions for Responses API
+	// Codex and compatible upstreams use the default Codex instructions.
 	payload["instructions"] = openai.DefaultInstructions
 
 	return payload
