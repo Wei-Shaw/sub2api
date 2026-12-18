@@ -1011,24 +1011,32 @@ func (s *Store) commit(owner OwnerHash, data []byte, filename string, reserved i
 // immediately, while owner and global memory quotas are refunded only after the
 // last active lease is released.
 func (s *Store) Acquire(owner OwnerHash, hasOwner bool, id string) ([]byte, func(), bool) {
+	data, _, release, ok := s.AcquireWithFilename(owner, hasOwner, id)
+	return data, release, ok
+}
+
+// AcquireWithFilename behaves like Acquire and also returns the sanitized
+// filename originally supplied during upload.
+func (s *Store) AcquireWithFilename(owner OwnerHash, hasOwner bool, id string) ([]byte, string, func(), bool) {
 	if s == nil || !hasOwner || !validStoreFileID(id) {
-		return nil, nil, false
+		return nil, "", nil, false
 	}
 	s.mu.Lock()
 	entry := s.files[id]
 	if entry == nil || !entry.owner.matches(owner) {
 		s.mu.Unlock()
-		return nil, nil, false
+		return nil, "", nil, false
 	}
 	if !s.now().Before(entry.expires) {
 		s.removeLocked(id)
 		s.mu.Unlock()
-		return nil, nil, false
+		return nil, "", nil, false
 	}
 	entry.refs++
 	data := entry.data
+	filename := entry.filename
 	s.mu.Unlock()
-	return data, sync.OnceFunc(func() {
+	return data, filename, sync.OnceFunc(func() {
 		s.releaseLease(entry)
 	}), true
 }
