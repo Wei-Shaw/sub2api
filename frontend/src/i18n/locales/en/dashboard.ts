@@ -113,18 +113,6 @@ export default {
     importToCcSwitch: 'Import to CCS',
     copyAgentConfig: 'Copy AgentConfig',
     agentConfigCopied: 'AgentConfig link copied',
-    agentConfigKeyCopied: 'Encrypted AgentConfig link with API key copied',
-    agentConfigPasswordRequired: 'Enter an export password to include the API key',
-    agentConfigDialog: {
-      title: 'Copy AgentConfig link',
-      description:
-        'Set a password to encrypt this key into an AgentConfig self bundle. The importer enters the same password to decrypt the API key; the link never contains a plaintext key.',
-      passwordLabel: 'Export password',
-      passwordPlaceholder: 'Password for the encrypted bundle',
-      note: 'Keep this password separate from the link.',
-      copyWithKey: 'Copy link with API key',
-      copyWithoutKey: 'Copy gateway only'
-    },
     agentConfigCopyFailed: 'Failed to copy AgentConfig link',
     agentConfigTooLarge: 'This configuration is too large for an AgentConfig link',
     enable: 'Enable',

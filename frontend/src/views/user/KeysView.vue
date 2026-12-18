@@ -422,7 +422,7 @@
               </button>
               <!-- Copy AgentConfig Link Button -->
               <button
-                @click="openAgentConfigDialog(row)"
+                @click="copyAgentConfigLink(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-sky-900/20 dark:hover:text-sky-400"
                 :title="t('keys.copyAgentConfig')"
               >
@@ -1100,50 +1100,6 @@
       @close="closeUseKeyModal"
     />
 
-    <!-- AgentConfig export dialog -->
-    <BaseDialog
-      :show="agentConfigRow !== null"
-      :title="t('keys.agentConfigDialog.title')"
-      width="narrow"
-      @close="closeAgentConfigDialog"
-    >
-      <div class="space-y-4">
-        <p class="text-sm text-gray-600 dark:text-gray-400">
-          {{ t('keys.agentConfigDialog.description') }}
-        </p>
-        <div>
-          <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-dark-300">
-            {{ t('keys.agentConfigDialog.passwordLabel') }}
-          </label>
-          <input
-            v-model="agentConfigPassword"
-            type="password"
-            autocomplete="new-password"
-            data-test="agentconfig-password"
-            class="input w-full"
-            :placeholder="t('keys.agentConfigDialog.passwordPlaceholder')"
-            @keyup.enter="copyAgentConfigLink(true)"
-          />
-          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('keys.agentConfigDialog.note') }}
-          </p>
-        </div>
-      </div>
-      <template #footer>
-        <div class="flex flex-wrap justify-end gap-2">
-          <button type="button" class="btn btn-secondary" @click="closeAgentConfigDialog">
-            {{ t('common.cancel') }}
-          </button>
-          <button type="button" class="btn btn-secondary" @click="copyAgentConfigLink(false)">
-            {{ t('keys.agentConfigDialog.copyWithoutKey') }}
-          </button>
-          <button type="button" class="btn btn-primary" @click="copyAgentConfigLink(true)">
-            {{ t('keys.agentConfigDialog.copyWithKey') }}
-          </button>
-        </div>
-      </template>
-    </BaseDialog>
-
     <!-- CC Switch import options -->
     <BaseDialog
       :show="pendingCcsRow !== null"
@@ -1464,8 +1420,6 @@ const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
 const showColumnDropdown = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
-const agentConfigRow = ref<ApiKey | null>(null)
-const agentConfigPassword = ref('')
 const selectingCodexTransport = computed(() => pendingCcsRow.value?.group?.platform === 'openai')
 const ccsClientOptions = computed(() => {
   if (selectingCodexTransport.value) {
@@ -1660,50 +1614,21 @@ const copyToClipboard = async (text: string, keyId: number) => {
   }
 }
 
-const openAgentConfigDialog = (row: ApiKey) => {
-  agentConfigRow.value = row
-  agentConfigPassword.value = ''
-}
-
-const closeAgentConfigDialog = () => {
-  agentConfigRow.value = null
-  agentConfigPassword.value = ''
-}
-
-const copyAgentConfigLink = async (includeKey: boolean) => {
-  const row = agentConfigRow.value
-  if (!row) return
+const copyAgentConfigLink = async (row: ApiKey) => {
   const baseUrl = publicSettings.value?.api_base_url || window.location.origin
   const label = row.name || (publicSettings.value?.site_name || 'Sub2API').trim() || 'Sub2API'
-  const password = includeKey ? agentConfigPassword.value : undefined
-  if (includeKey && !password) {
-    appStore.showError(t('keys.agentConfigPasswordRequired'))
-    return
-  }
   try {
-    const link = await buildAgentConfigImportUrl({
-      baseUrl,
-      label,
-      apiKey: includeKey ? row.key : undefined,
-      password
-    })
-    const success = await clipboardCopy(
-      link,
-      t(includeKey ? 'keys.agentConfigKeyCopied' : 'keys.agentConfigCopied')
-    )
-    if (success) {
-      closeAgentConfigDialog()
-      return
+    const link = buildAgentConfigImportUrl({ baseUrl, label, apiKey: row.key })
+    const success = await clipboardCopy(link, t('keys.agentConfigCopied'))
+    if (!success) {
+      appStore.showError(t('keys.agentConfigCopyFailed'))
     }
-    appStore.showError(t('keys.agentConfigCopyFailed'))
   } catch (error) {
     appStore.showError(
       t(
         error instanceof AgentConfigLinkError && error.code === 'too-large'
           ? 'keys.agentConfigTooLarge'
-          : error instanceof AgentConfigLinkError && error.code === 'missing-password'
-            ? 'keys.agentConfigPasswordRequired'
-            : 'keys.agentConfigCopyFailed'
+          : 'keys.agentConfigCopyFailed'
       )
     )
   }

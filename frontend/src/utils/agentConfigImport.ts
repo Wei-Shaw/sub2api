@@ -2,10 +2,9 @@
  * vibeunion AgentConfig Bundle export (`.acfg` and
  * `agentconfig://import?v=1&bundle=...`).
  *
- * Without an API key the bundle is `trust: "shared"` and credential-free.
- * With an API key it becomes a password-encrypted `trust: "self"` bundle
- * (PBKDF2-SHA256 + AES-256-GCM) so the importer only needs the password and
- * gets a ready-to-use gateway credential after decrypting.
+ * The link carries the gateway endpoint, model IDs and, when supplied, the API
+ * key in a ready-to-use `trust: "self"` secret section (no export password),
+ * matching ccswitch-style one-click import.
  * https://github.com/vibeunion/agentconfig
  */
 
@@ -14,12 +13,11 @@ export const AGENTCONFIG_LINK_PREFIX = 'agentconfig://import?v=1&bundle='
 const SCHEMA = 'agentconfig-bundle'
 const VERSION = 1
 const SOURCE = 'sub2api'
-const PBKDF2_ITERATIONS = 100_000
 const MAX_BUNDLE_BYTES = 1_000_000
 const MAX_LINK_BUNDLE_CHARS = 20_000
 const MAX_MODEL_ID_CHARS = 256
 
-export type AgentConfigLinkErrorCode = 'missing-base-url' | 'missing-password' | 'too-large'
+export type AgentConfigLinkErrorCode = 'missing-base-url' | 'too-large'
 
 export class AgentConfigLinkError extends Error {
   readonly code: AgentConfigLinkErrorCode
@@ -38,10 +36,8 @@ export interface AgentConfigExportInput {
   models?: readonly string[]
   /** Key name shown as the bundle label. */
   label?: string
-  /** API key to export in the encrypted secret section. */
+  /** API key embedded in the `trust: "self"` secret section. */
   apiKey?: string
-  /** Password required when exporting an API key. */
-  password?: string
   now?: number
 }
 
@@ -49,7 +45,12 @@ const fail = (code: AgentConfigLinkErrorCode, message: string): never => {
   throw new AgentConfigLinkError(code, message)
 }
 
-const utf8 = (value: string): Uint8Array => new TextEncoder().encode(value)
+const utf8 = (value: string): Uint8Array => {
+  const encoded = new TextEncoder().encode(value)
+  const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength))
+  copy.set(encoded)
+  return copy
+}
 
 const bytesToBase64 = (bytes: Uint8Array): string => {
   let binary = ''
@@ -120,64 +121,18 @@ export function collectAgentConfigModelIds(models: readonly string[] | undefined
   return ids
 }
 
-interface EncryptedPayload {
-  alg: string
-  iterations?: number
-  salt?: string
-  iv?: string
-  ct: string
-}
-
-async function encryptSecret(plaintext: string, password: string): Promise<EncryptedPayload> {
-  const salt = crypto.getRandomValues(new Uint8Array(16))
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const material = await crypto.subtle.importKey(
-    'raw',
-    utf8(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  )
-  const key = await crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
-    material,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt']
-  )
-  const ciphertext = new Uint8Array(
-    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, utf8(plaintext))
-  )
-  return {
-    alg: 'PBKDF2-SHA256-AES-256-GCM',
-    iterations: PBKDF2_ITERATIONS,
-    salt: bytesToBase64(salt),
-    iv: bytesToBase64(iv),
-    ct: bytesToBase64(ciphertext)
-  }
-}
-
 /** Build the `.acfg` JSON envelope. */
-export async function buildAgentConfigBundle(input: AgentConfigExportInput): Promise<string> {
+export function buildAgentConfigBundle(input: AgentConfigExportInput): string {
   const endpoint = agentConfigGatewayEndpoint(input.baseUrl)
   const modelIds = collectAgentConfigModelIds(input.models)
   const label = (input.label?.trim() || 'Sub2API').slice(0, 80)
   const apiKey = input.apiKey?.trim() ?? ''
-  const secrets: Record<string, { apiKey: string }> = {}
-  if (apiKey) {
-    if (!input.password) fail('missing-password', 'A password is required to export an API key')
-    secrets[SUB2API_AGENTCONFIG_PROVIDER] = { apiKey }
-  }
   const secret = {
     endpoints: { [SUB2API_AGENTCONFIG_PROVIDER]: endpoint },
     customPrompts: {},
     providerHints: [{ provider: SUB2API_AGENTCONFIG_PROVIDER, baseUrl: endpoint }],
-    secrets
+    secrets: apiKey ? { [SUB2API_AGENTCONFIG_PROVIDER]: { apiKey } } : {}
   }
-  const secretJson = JSON.stringify(secret)
-  const payload = apiKey
-    ? await encryptSecret(secretJson, input.password as string)
-    : { alg: 'none', ct: bytesToBase64(utf8(secretJson)) }
   const pub = modelIds.length
     ? { models: modelIds.map((id) => ({ provider: SUB2API_AGENTCONFIG_PROVIDER, id })) }
     : {}
@@ -189,7 +144,7 @@ export async function buildAgentConfigBundle(input: AgentConfigExportInput): Pro
     src: SOURCE,
     trust: apiKey ? ('self' as const) : ('shared' as const),
     capabilities: modelIds.length ? ['models'] : [],
-    payload,
+    payload: { alg: 'none' as const, ct: bytesToBase64(utf8(JSON.stringify(secret))) },
     pub
   }
   const json = JSON.stringify(bundle)
@@ -198,8 +153,8 @@ export async function buildAgentConfigBundle(input: AgentConfigExportInput): Pro
 }
 
 /** `agentconfig://import?v=1&bundle=...` ready to paste into a vibeunion importer. */
-export async function buildAgentConfigImportUrl(input: AgentConfigExportInput): Promise<string> {
-  const json = await buildAgentConfigBundle(input)
+export function buildAgentConfigImportUrl(input: AgentConfigExportInput): string {
+  const json = buildAgentConfigBundle(input)
   const encoded = bytesToBase64Url(utf8(json))
   if (encoded.length > MAX_LINK_BUNDLE_CHARS) {
     fail('too-large', 'Bundle is too large for an agentconfig deep link')
