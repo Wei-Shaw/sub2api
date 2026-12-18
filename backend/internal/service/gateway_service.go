@@ -507,6 +507,13 @@ var allowedHeaders = map[string]bool{
 	"accept-encoding":                           true,
 	"x-claude-code-session-id":                  true,
 	"x-client-request-id":                       true,
+
+	// Claude Code 2.1.332 新增 request-class 头（真实 CC 客户端透传用）
+	"x-claude-1p-request-class":   true,
+	"x-claude-code-request-class": true,
+	"x-claude-code-prompt-id":     true,
+	"x-claude-code-sandy-plover":  true,
+	"x-claude-code-agent-type":    true,
 }
 
 // ErrStickySessionNotFound is returned by GatewayCache.GetSessionAccountID
@@ -919,6 +926,11 @@ type GatewayService struct {
 	tlsFPProfileService   *TLSFingerprintProfileService
 	balanceNotifyService  *BalanceNotifyService
 	userPlatformQuotaRepo UserPlatformQuotaRepository
+	// claudePrevMessageIDs 记录每个 mimic 会话最近一次上游响应的 assistant message id，
+	// 供下一跳 diagnostics.previous_message_id 使用（2.1.346 抓包：首请求 null、
+	// 续跳为上一响应 message.id）。零值可用；条目带过期时间，按需惰性清理。
+	claudePrevMessageIDs   sync.Map
+	claudePrevMessageIDOps atomic.Uint64
 }
 
 // NewGatewayService creates a new GatewayService

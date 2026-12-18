@@ -42,6 +42,13 @@ var headerWireCasing = map[string]string{
 	"x-claude-code-session-id": "X-Claude-Code-Session-Id",
 	"x-client-request-id":      "x-client-request-id",
 	"content-length":           "content-length",
+
+	// Claude Code 2.1.332 新增 header（基线 linux-2.1.332-sdkcli-http.json，全小写）
+	"x-claude-1p-request-class":   "x-claude-1p-request-class",
+	"x-claude-code-request-class": "x-claude-code-request-class",
+	"x-claude-code-prompt-id":     "x-claude-code-prompt-id",
+	"x-claude-code-sandy-plover":  "x-claude-code-sandy-plover",
+	"x-claude-code-agent-type":    "x-claude-code-agent-type",
 }
 
 // headerWireOrder 定义真实 Claude CLI 发送 header 的顺序（基于抓包）。

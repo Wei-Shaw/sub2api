@@ -1112,6 +1112,11 @@ type GatewayConfig struct {
 	// 取反义命名是为了让零值安全：该开关会发布为进程级快照，未经 viper 加载而手工构造的
 	// Config（测试、工具）其零值必须落在「强制统一开启」这一侧，否则会静默丢掉这层保护。
 	DisableCodexIdentityEnforcement bool `mapstructure:"disable_codex_identity_enforcement"`
+	// ClaudeClientProfile 选择 Claude OAuth 出站（anthropic 平台 OAuth 账号，含 mimic 与
+	// 真实 CC 透传）的线缆画像。留空 / "claude_cli"（默认）复现官方 Claude Code CLI 2.1.332
+	// 主 API 握手（Bun fetch 栈，HTTP/1.1，见 pkg/claudecode/testdata）并按官方顺序重写请求头；
+	// "off" 关闭对齐，退回 Go 默认 transport（隐式 h2、无 TLS 指纹）。
+	ClaudeClientProfile string `mapstructure:"claude_client_profile"`
 	// DisableCodexOriginatorNormalization: 已废弃，等价于 DisableCodexIdentityEnforcement。
 	// 保留以兼容既有配置文件；加载时会折叠进新键，不要在新代码里直接读取。
 	DisableCodexOriginatorNormalization bool `mapstructure:"disable_codex_originator_normalization"`

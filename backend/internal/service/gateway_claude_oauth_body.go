@@ -282,6 +282,39 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 		}
 	}
 
+	// output_config.effort：官方 2.1.332 恒带（基线 medium）。客户端未传且模型支持
+	// effort 档位时补 {"effort":"medium"}；不支持 effort 的老模型不注入——上游按
+	// 模型族校验 output_config，老模型（如 sonnet-4-5 时代）收到该字段直接 400。
+	// 客户端显式传了（含无 effort 的其他形态）一律透传。
+	if !gjson.GetBytes(out, "output_config").Exists() && len(claude.EffortLevelsForModel(modelID)) > 0 {
+		if next, ok := setJSONRawBytes(out, "output_config", []byte(`{"effort":"medium"}`)); ok {
+			out = next
+			modified = true
+		}
+	}
+
+	// diagnostics：官方 2.1.332 第一方凭据恒带 {previous_message_id}（新会话为 null，
+	// 续传时为 msg_xxx）。网关无上游消息 id 轨迹，补 null（与官方首请求形态一致）；
+	// 客户端显式传了一律透传。
+	if !gjson.GetBytes(out, "diagnostics").Exists() {
+		if next, ok := setJSONRawBytes(out, "diagnostics", []byte(`{"previous_message_id":null}`)); ok {
+			out = next
+			modified = true
+		}
+	}
+
+	// thinking：官方 2.1.332 恒带 {"type":"adaptive","display":"omitted"}。
+	// 客户端未传且模型支持 effort 档位（2026 模型族）时补齐；老模型不注入
+	// （adaptivethinking 语义随模型族变化，保持客户端缺省行为）。
+	// 注入必须发生在 context_management 补齐之前——thinking adaptive 在场时
+	// 官方连带 {"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}。
+	if !gjson.GetBytes(out, "thinking").Exists() && len(claude.EffortLevelsForModel(modelID)) > 0 {
+		if next, ok := setJSONRawBytes(out, "thinking", []byte(`{"type":"adaptive","display":"omitted"}`)); ok {
+			out = next
+			modified = true
+		}
+	}
+
 	// context_management：thinking.type 为 enabled/adaptive 时，真实 CLI 会自动
 	// 附带 {"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}。
 	// 客户端显式传了就透传；否则按 CLI 行为补齐。
@@ -807,9 +840,10 @@ func defaultClaudeOAuthSystemPromptBlockConfig() []claudeOAuthSystemPromptBlockC
 			Enabled: &enabled,
 			Type:    "text",
 			Text:    "{claude_code_expansion_prompt}",
-			CacheControl: json.RawMessage(
-				fmt.Sprintf(`{"type":"ephemeral","ttl":%q}`, claude.DefaultCacheControlTTL),
-			),
+			// 官方 2.1.332 基线系统第三块为 {"type":"ephemeral","scope":"global"}
+			// （org 级共享缓存，无显式 ttl → 上游默认 5m）。scope:"global" 使断点
+			// 稳定命中 org 共享缓存，同时与官方线缆逐字对齐。
+			CacheControl: json.RawMessage(`{"type":"ephemeral","scope":"global"}`),
 		},
 	}
 }
@@ -925,8 +959,9 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 	//    接近真实，同时不注入会污染被代理用户行为的工具专属指令。
 	//
 	//    缺失 billing block 的系统 payload 是 Anthropic 判定第三方的关键信号之一
-	//    （真实 CLI 每个请求都带）。新版 CLI 已取消 cch=... 签名字段，故 block 不再注入
-	//    cch（见 buildBillingAttributionText）。
+	//    （真实 CLI 每个请求都带）。cch 字段在 2.1.332 回归为常量 `cch=00000;`
+	//    （issue #3358 的移除规则已作废），billing 模板始终注入 cch（见
+	//    gateway_billing_block.go 的 buildBillingAttributionText）。
 	systemBlocks, blockErr := buildClaudeOAuthSystemPromptBlocksJSON(body, expansionPrompt, blocksConfig)
 	if blockErr != nil {
 		logger.LegacyPrintf("service.gateway", "Warning: failed to build configured Claude OAuth system blocks: %v", blockErr)
@@ -942,36 +977,32 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 		return body
 	}
 
-	// 3. 将原始 system prompt 作为 user/assistant 消息对注入到 messages 开头
-	//    模型仍通过 messages 接收完整指令，保留客户端功能
+	// 3. 将原始 system prompt 作为 role:"system" 消息注入 messages 开头
+	//    （官方 2.1.332 中段系统提示形态：messages 允许 role:"system" 条目，
+	//    带 cache_control 与消息级 output_config；不再用 user+ack 对——那会让
+	//    wire 上多出官方从不发送的 ack 文本）。指令仍完整进入上下文，客户端功能保留。
 	ccPromptTrimmed := strings.TrimSpace(claudeCodeSystemPrompt)
 	if originalSystemText != "" && originalSystemText != ccPromptTrimmed && !hasClaudeCodePrefix(originalSystemText) {
 		instructionBlock := map[string]any{
 			"type": "text",
-			"text": "[System Instructions]\n" + originalSystemText,
+			"text": originalSystemText,
 		}
 		if originalSystemCacheControl != nil {
 			instructionBlock["cache_control"] = originalSystemCacheControl
 		}
-		instrMsg, err1 := json.Marshal(map[string]any{
-			"role": "user",
-			"content": []map[string]any{
-				instructionBlock,
-			},
+		sysMsg, err := json.Marshal(map[string]any{
+			"role":    "system",
+			"content": []map[string]any{instructionBlock},
+			// 官方 system 消息带消息级 output_config（基线 conn5 messages[1] 逐字）
+			"output_config": map[string]any{"effort": "medium"},
 		})
-		ackMsg, err2 := json.Marshal(map[string]any{
-			"role": "assistant",
-			"content": []map[string]any{
-				{"type": "text", "text": "Understood. I will follow these instructions."},
-			},
-		})
-		if err1 != nil || err2 != nil {
+		if err != nil {
 			logger.LegacyPrintf("service.gateway", "Warning: failed to marshal system-to-messages injection")
 			return out
 		}
 
-		// 重建 messages 数组：[instruction, ack, ...originalMessages]
-		items := [][]byte{instrMsg, ackMsg}
+		// 重建 messages 数组：[system, ...originalMessages]
+		items := [][]byte{sysMsg}
 		messagesResult := gjson.GetBytes(out, "messages")
 		if messagesResult.IsArray() {
 			messagesResult.ForEach(func(_, msg gjson.Result) bool {

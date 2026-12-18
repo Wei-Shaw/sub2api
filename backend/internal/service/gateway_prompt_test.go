@@ -334,10 +334,9 @@ func TestRewriteSystemForNonClaudeCode(t *testing.T) {
 			body:             `{"model":"claude-3","messages":[{"role":"user","content":"hello"}]}`,
 			system:           "You are a personal assistant running inside OpenClaw.",
 			wantSystemText:   claudeCodeSystemPrompt,
-			wantMessagesLen:  3, // instruction + ack + original
-			wantFirstMsgRole: "user",
-			wantFirstMsgText: "[System Instructions]\nYou are a personal assistant running inside OpenClaw.",
-			wantAckMsgText:   "Understood. I will follow these instructions.",
+			wantMessagesLen:  2, // system 注入 + original
+			wantFirstMsgRole: "system",
+			wantFirstMsgText: "You are a personal assistant running inside OpenClaw.",
 		},
 		{
 			name:            "system equals Claude Code prompt - no messages injected",
@@ -354,10 +353,9 @@ func TestRewriteSystemForNonClaudeCode(t *testing.T) {
 				map[string]any{"type": "text", "text": "Second instruction"},
 			},
 			wantSystemText:   claudeCodeSystemPrompt,
-			wantMessagesLen:  3,
-			wantFirstMsgRole: "user",
-			wantFirstMsgText: "[System Instructions]\nFirst instruction\n\nSecond instruction",
-			wantAckMsgText:   "Understood. I will follow these instructions.",
+			wantMessagesLen:  2, // system 注入 + original
+			wantFirstMsgRole: "system",
+			wantFirstMsgText: "First instruction\n\nSecond instruction",
 		},
 		{
 			name:            "empty array system - no messages injected",
@@ -371,10 +369,9 @@ func TestRewriteSystemForNonClaudeCode(t *testing.T) {
 			body:             `{"model":"claude-3","system":"Custom prompt","messages":[{"role":"user","content":"hello"}]}`,
 			system:           json.RawMessage(`"Custom prompt"`),
 			wantSystemText:   claudeCodeSystemPrompt,
-			wantMessagesLen:  3,
-			wantFirstMsgRole: "user",
-			wantFirstMsgText: "[System Instructions]\nCustom prompt",
-			wantAckMsgText:   "Understood. I will follow these instructions.",
+			wantMessagesLen:  2, // system 注入 + original
+			wantFirstMsgRole: "system",
+			wantFirstMsgText: "Custom prompt",
 		},
 		{
 			name:            "json.RawMessage nil system",
@@ -388,10 +385,9 @@ func TestRewriteSystemForNonClaudeCode(t *testing.T) {
 			body:             `{"model":"claude-3","messages":[{"role":"user","content":"msg1"},{"role":"assistant","content":"resp1"},{"role":"user","content":"msg2"}]}`,
 			system:           "Be helpful",
 			wantSystemText:   claudeCodeSystemPrompt,
-			wantMessagesLen:  5, // 2 injected + 3 original
-			wantFirstMsgRole: "user",
-			wantFirstMsgText: "[System Instructions]\nBe helpful",
-			wantAckMsgText:   "Understood. I will follow these instructions.",
+			wantMessagesLen:  4, // system 注入 + 3 original
+			wantFirstMsgRole: "system",
+			wantFirstMsgText: "Be helpful",
 		},
 	}
 
@@ -417,8 +413,9 @@ func TestRewriteSystemForNonClaudeCode(t *testing.T) {
 			require.Contains(t, billingBlock["text"], "x-anthropic-billing-header:")
 			require.Contains(t, billingBlock["text"], "cc_version=")
 			require.Contains(t, billingBlock["text"], "cc_entrypoint=cli")
-			// 新版 CLI 已取消 cch=... 签名字段，注入的 billing block 不应再带 cch。
-			require.NotContains(t, billingBlock["text"], "cch=")
+			// 2.1.332 对齐：官方 billing 模板回归常量 cch=00000;（firstParty 门控，
+			// OAuth 伪装属第一方必带）。issue #3358 时代的"移除 cch"规则作废。
+			require.Contains(t, billingBlock["text"], "cch=00000;")
 
 			systemBlock, ok := systemArr[1].(map[string]any)
 			require.True(t, ok)
@@ -453,17 +450,6 @@ func TestRewriteSystemForNonClaudeCode(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, tt.wantFirstMsgText, firstBlock["text"])
 
-				// 检查注入的 ack 消息
-				ackMsg, ok := messages[1].(map[string]any)
-				require.True(t, ok)
-				require.Equal(t, "assistant", ackMsg["role"])
-
-				ackContent, ok := ackMsg["content"].([]any)
-				require.True(t, ok)
-				require.Len(t, ackContent, 1)
-				ackBlock, ok := ackContent[0].(map[string]any)
-				require.True(t, ok)
-				require.Equal(t, tt.wantAckMsgText, ackBlock["text"])
 			}
 		})
 	}
@@ -494,7 +480,7 @@ func TestRewriteSystemForNonClaudeCode_PreservesSystemCacheControlOnMigratedMess
 
 	result := rewriteSystemForNonClaudeCode(body, system)
 
-	require.Equal(t, "[System Instructions]\nStable project instructions", gjson.GetBytes(result, "messages.0.content.0.text").String())
+	require.Equal(t, "Stable project instructions", gjson.GetBytes(result, "messages.0.content.0.text").String())
 	require.Equal(t, "ephemeral", gjson.GetBytes(result, "messages.0.content.0.cache_control.type").String())
 	require.Equal(t, "1h", gjson.GetBytes(result, "messages.0.content.0.cache_control.ttl").String())
 }

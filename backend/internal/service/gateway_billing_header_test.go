@@ -88,14 +88,23 @@ func TestSyncBillingHeaderVersion_RecomputesSuffixAndIsIdempotent(t *testing.T) 
 }
 
 func TestSyncBillingHeaderVersion_UnicodeSuffix(t *testing.T) {
-	for _, initialVersion := range []string{"2.1.81.df2", "2.1.283.000", "2.1.283.c7e"} {
-		t.Run(initialVersion, func(t *testing.T) {
-			body := []byte(`{"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=` + initialVersion + `; cc_entrypoint=cli;"},{"type":"text","text":"Keep this prompt."}],"messages":[{"role":"user","content":"这是一个用于验证中文指纹计算的测试消息，请保持一致。"}],"unknown":{"keep":true}}`)
+	for _, tc := range []struct {
+		initialVersion string
+		want           string
+	}{
+		// 版本变化（2.1.81 → 2.1.283）→ 重算指纹。
+		{initialVersion: "2.1.81.df2", want: "cc_version=2.1.283.c7e"},
+		// 版本未变 → 保留原有指纹（2.1.346 修正：真实 CLI 已算好的指纹不得被网关重算覆盖）。
+		{initialVersion: "2.1.283.000", want: "cc_version=2.1.283.000"},
+		{initialVersion: "2.1.283.c7e", want: "cc_version=2.1.283.c7e"},
+	} {
+		t.Run(tc.initialVersion, func(t *testing.T) {
+			body := []byte(`{"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=` + tc.initialVersion + `; cc_entrypoint=cli;"},{"type":"text","text":"Keep this prompt."}],"messages":[{"role":"user","content":"这是一个用于验证中文指纹计算的测试消息，请保持一致。"}],"unknown":{"keep":true}}`)
 			result := syncBillingHeaderVersion(body, "claude-cli/2.1.283")
 			// Node.js reference output; do not derive this from the helper under test.
-			require.Equal(t, "x-anthropic-billing-header: cc_version=2.1.283.c7e; cc_entrypoint=cli;", gjson.GetBytes(result, "system.0.text").String())
+			require.Equal(t, "x-anthropic-billing-header: "+tc.want+"; cc_entrypoint=cli;", gjson.GetBytes(result, "system.0.text").String())
 			require.Equal(t, result, syncBillingHeaderVersion(result, "claude-cli/2.1.283"))
-			if initialVersion == "2.1.283.c7e" {
+			if tc.initialVersion == "2.1.283.c7e" {
 				require.Equal(t, body, result)
 			}
 			for _, path := range []string{"messages", "system.1", "unknown"} {
@@ -103,6 +112,18 @@ func TestSyncBillingHeaderVersion_UnicodeSuffix(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 2.1.341/2.1.346 抓包向量：首条 user 消息以 <system-reminder> 开头时，
+// 指纹取"用户输入文本"（非内部块）。版本相同时网关必须保留原指纹，不得重写。
+func TestSyncBillingHeaderVersion_PreservesCLIFingerprintOnSystemReminder(t *testing.T) {
+	body := []byte(`{"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.8a5; cc_entrypoint=sdk-cli;"}],"messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>\nAttribution for git commits and pull requests you create from here on.\n</system-reminder>"},{"type":"text","text":"say ok"}]}]}`)
+	// version 相同 → 原样保留（不能按首块重算成错误后缀）。
+	require.Equal(t, string(body), string(syncBillingHeaderVersion(body, "claude-cli/2.1.341")))
+	// 版本变化 → 按用户输入文本 "say ok" 重算：say ok + 2.1.346 = 5fd。
+	got := syncBillingHeaderVersion(body, "claude-cli/2.1.346")
+	require.Equal(t, "x-anthropic-billing-header: cc_version=2.1.346.5fd; cc_entrypoint=sdk-cli;",
+		gjson.GetBytes(got, "system.0.text").String())
 }
 
 func TestBuildOAuthRequest_BillingMatchesWireUserAgent(t *testing.T) {

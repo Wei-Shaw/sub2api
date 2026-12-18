@@ -33,6 +33,24 @@ const (
 	BetaMidConversationOutputConfig = "mid-conversation-output-config-2026-07-01"
 	BetaPerTurnControl              = "per-turn-control-2026-07-01"
 	BetaExtendedCacheTTL            = "extended-cache-ttl-2025-04-11"
+	// BetaThinkingDisplayUpdates 是 2.1.346 抓包（登录态 TUI 主请求）新增的 beta。
+	BetaThinkingDisplayUpdates = "thinking-display-updates-2026-08-18"
+
+	// 新增（对齐官方 CLI 2.1.332 抓包基线，2026-11-26）。
+	// 逐字来自基线 anthropic-beta 线缆值（见 pkg/claudecode/testdata）。
+	BetaThinkingTokenCount           = "thinking-token-count-2026-05-13"
+	BetaAdvancedToolUse              = "advanced-tool-use-2025-11-20"
+	BetaMidConversationSystemClearAt = "mid-conversation-system-clear-at-2026-08-21"
+	BetaCacheDiagnosis               = "cache-diagnosis-2026-04-07"
+
+	// x-stainless 指纹值（2.1.332 基线）。identity_service 的默认指纹从这里取，
+	// 保证 UA 与 stainless 头永远同源。
+	StainlessPackageVersion = "0.128.0"
+	StainlessRuntimeVersion = "v26.12.1"
+	StainlessArch           = "x64"
+	StainlessOS             = "Linux"
+	StainlessRuntime        = "node"
+	StainlessLang           = "js"
 
 	// server-side refusal fallback beta 字段族（beta Messages API 专有）。
 	// 客户端（Claude Code / SDK / OpenCode 等）会默认透传 body.fallbacks /
@@ -86,13 +104,28 @@ const DefaultCacheControlTTL = "5m"
 // 用于 billing attribution block 中的 cc_version=X.Y.Z.{fp} 前缀以及 fingerprint 计算。
 // 必须与 DefaultHeaders["User-Agent"] 中的版本号严格一致；不一致会被 Anthropic 判第三方。
 //
+// 2026-12-15 对齐官方 npm latest 2.1.346（抓包：cap346 requests_1p_live_tools.jsonl）。
+//
 // ⚠️ 读取实际生效的版本号请用 CLIVersion()，它会叠加 SUB2API_CLAUDE_CLI_VERSION 覆盖。
 // 直接引用本常量只在"表达内置基线"时才正确（例如覆盖值的下限校验）。
-const CLICurrentVersion = "2.1.321"
+const CLICurrentVersion = "2.1.346"
 
 // FullClaudeCodeMimicryBetas 返回最"像"真实 Claude Code CLI 的完整 beta 列表，
 // 用于 OAuth 账号伪装成 Claude Code 时使用。
-// 顺序与真实 CLI 抓包一致。
+// 顺序与真实 CLI 抓包一致（基线：linux-2.1.332-sdkcli-http.json，2026-11-26）：
+// 官方 12 token 线缆顺序逐字复刻；OAuth 伪装路径在其后追加 oauth token
+// （抓包用 x-api-key 认证故无 oauth token，OAuth 凭据必须有它，位置沿用仓库惯例
+// 紧跟 claude-code）。
+//
+// 相对 2.1.9x 旧表的变更：移除 mid-conversation-output-config-2026-07-01
+// （2.1.332 线缆上不再出现）；mid-conversation-tool-changes 由"仅客户端显式
+// 透传"改为固定表成员（基线含它）；新增 per-turn-control / thinking-token-count /
+// advanced-tool-use / mid-conversation-system-clear-at / cache-diagnosis。
+//
+// 2.1.346 对齐（抓包 cap346/requests_1p_live_tools.jsonl，登录态 TUI 主请求
+// 实测 15 token）：新增 thinking-display-updates-2026-08-18，
+// extended-cache-ttl-2025-04-11 回归；per-turn-control 仍在
+// （整表顺序与抓包逐字一致）。
 //
 // 使用建议：
 //   - OAuth mimic：所有模型（包括 Haiku）都使用这整份列表。
@@ -104,12 +137,18 @@ func FullClaudeCodeMimicryBetas() []string {
 		BetaClaudeCode,
 		BetaOAuth,
 		BetaInterleavedThinking,
-		BetaPromptCachingScope,
-		BetaEffort,
 		BetaContextManagement,
+		BetaPromptCachingScope,
+		BetaPerTurnControl,
+		BetaMidConversationToolChanges,
+		BetaThinkingTokenCount,
+		BetaAdvancedToolUse,
+		BetaMidConversationSystemClearAt,
+		BetaEffort,
 		BetaThinkingBindingControls,
-		BetaMidConversationOutputConfig,
+		BetaThinkingDisplayUpdates,
 		BetaExtendedCacheTTL,
+		BetaCacheDiagnosis,
 	}
 }
 
@@ -121,14 +160,14 @@ func DefaultHeaders() map[string]string {
 	return map[string]string{
 		// Keep these in sync with recent Claude CLI traffic to reduce the chance
 		// that Claude Code-scoped OAuth credentials are rejected as "non-CLI" usage.
-		// 版本参考：对齐 Parrot (src/transform/cc_mimicry.py:49) 的 CLI_USER_AGENT。
+		// 值对齐 2.1.332 官方抓包基线（stainless 常量见上，来源单一防漂移）。
 		"User-Agent":                                DefaultUserAgent(),
-		"X-Stainless-Lang":                          "js",
-		"X-Stainless-Package-Version":               "0.94.0",
-		"X-Stainless-OS":                            "Linux",
-		"X-Stainless-Arch":                          "arm64",
-		"X-Stainless-Runtime":                       "node",
-		"X-Stainless-Runtime-Version":               "v24.3.0",
+		"X-Stainless-Lang":                          StainlessLang,
+		"X-Stainless-Package-Version":               StainlessPackageVersion,
+		"X-Stainless-OS":                            StainlessOS,
+		"X-Stainless-Arch":                          StainlessArch,
+		"X-Stainless-Runtime":                       StainlessRuntime,
+		"X-Stainless-Runtime-Version":               StainlessRuntimeVersion,
 		"X-Stainless-Retry-Count":                   "0",
 		"X-Stainless-Timeout":                       "600",
 		"X-App":                                     "cli",
