@@ -36,9 +36,9 @@ Please read the following carefully before using this project:
 
 <p align="center"><a href="https://wandapi.com/go/sub2api"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/partners/banners/wandapi-en-dark.svg"><img src="assets/partners/banners/wandapi-en.svg" alt="WandAPI" width="100%"></picture></a></p>
 
-**[WandAPI](https://wandapi.com/go/sub2api)** — an enterprise-grade, stable AI model API gateway built by a core contributor to this project. One API key gives you access to Claude, GPT, Gemini and other leading models, natively compatible with the OpenAI and Anthropic protocols, so Claude Code, Codex and your existing SDKs work by simply changing the Base URL. Real-time routing by latency and upstream health with millisecond-level automatic failover keeps requests online, backed by 99.99% service availability. Pay as you go, with per-request token and cost breakdowns.
+**[WandAPI](https://wandapi.com/go/sub2api)** — an enterprise-grade AI model API gateway built by a core contributor to this project, dedicated to providing developers with high-quality, highly reliable AI model services. **Committed to genuine model fidelity — no dilution, no quality degradation, and no model substitution — ensuring every call delivers the model's true capability.** One API key gives you access to 30+ leading global models including Claude, GPT, and Gemini, with deep integration for popular AI coding tools like Claude Code and Codex. Whether for large-scale refactoring, long-context reasoning, or extended autonomous agent coding, you get a consistently stable model experience. Multi-channel smart routing and millisecond-level automatic failover keep high-intensity AI coding and enterprise production workloads running smoothly.
 
-**Free trial credits**: sign up via [this exclusive link](https://wandapi.com/go/sub2api) to claim free trial credits.
+🎁 **Exclusive Offer**: Sign up via [this exclusive link](https://wandapi.com/go/sub2api) to claim free trial credits and experience the model quality firsthand.
 
 ---
 
@@ -175,6 +175,11 @@ Please read the following carefully before using this project:
 <tr>
 <td width="180"><a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api"><img src="assets/partners/logos/flewip.jpg" alt="FlewIP" width="150"></a></td>
 <td><a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api">FlewIP</a> provides reliable global proxy solutions for developers, businesses, and data-driven projects. With residential and static ISP proxies covering 190+ countries, flexible rotating and sticky sessions, and HTTP(S)/SOCKS5 support, FlewIP helps power web scraping, AI workflows, automation, SEO monitoring, and e-commerce research. Residential proxies start at just $0.18/GB, while US static ISP proxies are available from $2/IP/month. Non-expiring residential traffic and flexible unlimited bandwidth plans make it easier to scale your operations. <a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api">Start your free trial today</a> and explore FlewIP's global proxy network.</td>
+</tr>
+
+<tr>
+<td width="180"><a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=sub2api"><img src="assets/partners/logos/modelflare.png" alt="Modelflare" width="150"></a></td>
+<td>Modelflare: Full strength, stable, nothing watered down. Global SOTA models at a lower cost. Operated by US-based Havenbyte LLC, Modelflare supports GPT, Claude, Gemini, Grok, and other leading models through common compatible protocols, plus 40+ image and video models. Cache compensation is a highlight: selected OpenAI groups (price-first, stable, and premium) guarantee daily cache hit rates of 65%, 75%, or 85%, and if eligible requests fall short, Modelflare refunds the difference, visible on the usage dashboard after settlement. Special offers: a single top-up of US$20 unlocks the GPT discount group at a 0.015x price multiplier, and a single top-up of US$50 unlocks the Claude discount group at a 0.03x multiplier. Register via <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=sub2api">this exclusive link</a> to get started.</td>
 </tr>
 
 </table>
