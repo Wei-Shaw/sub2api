@@ -420,6 +420,15 @@
                 <Icon name="upload" size="sm" />
                 <span class="text-xs">{{ t('keys.importToCcSwitch') }}</span>
               </button>
+              <!-- Copy AgentConfig Link Button -->
+              <button
+                @click="copyAgentConfigLink(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-sky-900/20 dark:hover:text-sky-400"
+                :title="t('keys.copyAgentConfig')"
+              >
+                <Icon name="link" size="sm" />
+                <span class="text-xs">{{ t('keys.copyAgentConfig') }}</span>
+              </button>
               <!-- Toggle Status Button -->
               <button
                 @click="toggleKeyStatus(row)"
@@ -1238,6 +1247,10 @@ import {
   buildCcSwitchImportDeeplink,
   type CcSwitchClientType
 } from '@/utils/ccswitchImport'
+import {
+  AgentConfigLinkError,
+  buildAgentConfigImportUrl
+} from '@/utils/agentConfigImport'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -1598,6 +1611,26 @@ const copyToClipboard = async (text: string, keyId: number) => {
     setTimeout(() => {
       copiedKeyId.value = null
     }, 800)
+  }
+}
+
+const copyAgentConfigLink = async (row: ApiKey) => {
+  const baseUrl = publicSettings.value?.api_base_url || window.location.origin
+  const label = row.name || (publicSettings.value?.site_name || 'Sub2API').trim() || 'Sub2API'
+  try {
+    const link = buildAgentConfigImportUrl({ baseUrl, label, apiKey: row.key })
+    const success = await clipboardCopy(link, t('keys.agentConfigCopied'))
+    if (!success) {
+      appStore.showError(t('keys.agentConfigCopyFailed'))
+    }
+  } catch (error) {
+    appStore.showError(
+      t(
+        error instanceof AgentConfigLinkError && error.code === 'too-large'
+          ? 'keys.agentConfigTooLarge'
+          : 'keys.agentConfigCopyFailed'
+      )
+    )
   }
 }
 
