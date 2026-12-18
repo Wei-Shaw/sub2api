@@ -25,6 +25,12 @@ func TestResponsesBodySharingReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := formatted.Bytes()
+	if parts := shareResponsesBody(base, bytes.Clone(base)); len(parts) != 1 || &parts[0][0] != &base[0] {
+		t.Fatal("identical payload did not reuse the base")
+	}
+	if shareResponsesBody(base[:1], body) != nil {
+		t.Fatal("snapshot created with no reusable segments")
+	}
 	ctx := WithResponsesBase(t.Context(), base)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", bytes.NewReader(body))
 	if err != nil {
@@ -34,9 +40,18 @@ func TestResponsesBodySharingReplay(t *testing.T) {
 	if shareResponsesUpload(t.Context(), req, body, state) != nil {
 		t.Fatal("shared without base")
 	}
-	if matchesResponsesUpload(req, append([]byte(" "), body[:len(body)-1]...)) {
-		t.Fatal("accepted equal-length rewrite")
+	original := req.GetBody
+	for _, wire := range [][]byte{
+		body[:len(body)-1],
+		append(bytes.Clone(body), ' '),
+		append([]byte(" "), body[:len(body)-1]...),
+	} {
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(wire)), nil }
+		if shareResponsesUpload(ctx, req, body, state) != nil || state.initialBody == nil {
+			t.Fatal("replaced a rewritten upload or discarded retry state")
+		}
 	}
+	req.GetBody = original
 	parts := shareResponsesUpload(ctx, req, body, state)
 	if len(parts) < 3 || state.initialBody != nil {
 		t.Fatal("expected shared segments and released retry body")

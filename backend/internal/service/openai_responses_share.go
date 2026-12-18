@@ -23,31 +23,24 @@ func shareResponsesBody(base, body []byte) net.Buffers {
 		return net.Buffers{base}
 	}
 	var parts net.Buffers
-	gap, shared := 0, 0
-	for start, pos := 0, 0; pos < len(body); {
-		n := bytes.IndexByte(body[pos:], '"')
-		if n < 0 {
-			break
-		}
-		end := pos + n
-		pos = end + 1
-		if end > 0 && body[end-1] == '\\' {
+	start, end, gap, shared := 0, 0, 0, 0
+	for token := range bytes.SplitAfterSeq(body, []byte{'"'}) {
+		end += len(token)
+		if bytes.HasSuffix(token, []byte(`\"`)) {
 			continue
 		}
-		chunkStart := start
-		chunk := body[start:end]
-		start = pos
-		if len(chunk) < 1024 {
-			continue
+		if end-start > 1024 {
+			chunk := body[start:end]
+			i := bytes.Index(base, chunk)
+			if i < 0 {
+				break
+			}
+			parts = append(parts, body[gap:start], base[i:i+len(chunk)])
+			base = base[i+len(chunk):]
+			shared += len(chunk)
+			gap = end
 		}
-		i := bytes.Index(base, chunk)
-		if i < 0 {
-			break
-		}
-		parts = append(parts, body[gap:chunkStart], base[i:i+len(chunk)])
-		base = base[i+len(chunk):]
-		shared += len(chunk)
-		gap = end
+		start = end
 	}
 	if shared*2 < len(body) {
 		return nil
@@ -72,12 +65,11 @@ func matchesResponsesUpload(req *http.Request, body []byte) bool {
 	}
 	defer r.Close()
 	var buf [32 << 10]byte
-	for len(body) > 0 {
-		n := min(len(buf), len(body))
-		if _, err := io.ReadFull(r, buf[:n]); err != nil || !bytes.Equal(buf[:n], body[:n]) {
+	for chunk := range slices.Chunk(body, len(buf)) {
+		dst := buf[:len(chunk)]
+		if _, err := io.ReadFull(r, dst); err != nil || !bytes.Equal(dst, chunk) {
 			return false
 		}
-		body = body[n:]
 	}
 	n, err := r.Read(buf[:1])
 	return n == 0 && err == io.EOF
@@ -96,13 +88,14 @@ func shareResponsesUpload(ctx context.Context, req *http.Request, body []byte, s
 	state.mu.Lock()
 	state.ensureInitialHashLocked()
 	state.mu.Unlock()
-	req.GetBody = func() (io.ReadCloser, error) {
+	open := func() io.ReadCloser {
 		// Buffers.Read consumes the slice headers. Give each replay its own cursor
 		// and hide WriteTo so HTTP can coalesce small gaps into buffered writes.
 		p := slices.Clone(parts)
-		return io.NopCloser(struct{ io.Reader }{&p}), nil
+		return io.NopCloser(struct{ io.Reader }{&p})
 	}
 	_ = req.Body.Close()
-	req.Body, _ = req.GetBody()
+	req.Body = open()
+	req.GetBody = func() (io.ReadCloser, error) { return open(), nil }
 	return parts
 }
