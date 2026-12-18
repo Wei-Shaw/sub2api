@@ -194,7 +194,7 @@ import { saveAs } from 'file-saver'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
-import { isCalendarDate, usageExportName, useUsageRange, type UsageRangeSelection } from '@/composables/useUsageRange'
+import { isCalendarDate, usageExportName, useLinkedUsageRange, type UsageRangeSelection } from '@/composables/useUsageRange'
 import { formatReasoningEffort } from '@/utils/format'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
@@ -219,14 +219,16 @@ type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 const route = useRoute()
 const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
-const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
+const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const modelDistributionSource = ref<ModelDistributionSource>('requested')
-const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
-  requested: false,
-  upstream: false,
-  mapping: false,
+const modelStatsBySource = { requested: requestedModelStats, upstream: upstreamModelStats, mapping: mappingModelStats }
+const modelLoadState = reactive<Record<ModelDistributionSource, 'idle' | 'loading' | 'loaded'>>({
+  requested: 'idle',
+  upstream: 'idle',
+  mapping: 'idle',
 })
+const modelStatsLoading = computed(() => modelLoadState[modelDistributionSource.value] === 'loading')
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
@@ -237,15 +239,17 @@ const endpointStatsLoading = ref(false)
 let abortController: AbortController | null = null; let exportAbortController: AbortController | null = null
 let chartReqSeq = 0
 let statsReqSeq = 0
-let modelStatsReqSeq = 0
+let modelStatsGeneration = 0
 const exportProgress = reactive({ show: false, progress: 0, current: 0, total: 0, estimatedTime: '' })
 const cleanupDialogVisible = ref(false)
 // Balance history modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)
 
-const { asOf, dates, rangeKey, rangeParams, select, selectRolling, refresh } = useUsageRange()
-const hasExplicitDates = ref(false)
+const { asOf, dates, rangeKey, rangeParams, select, selectRolling, refresh } = useLinkedUsageRange(
+  () => appStore.showWarning(t('dates.invalidRollingCutoff')), true
+)
+const hasExplicitDates = ref(!asOf.value && Boolean(route.query.start_date && route.query.end_date))
 const canCleanUp = computed(() => {
   const { startDate, endDate } = dates.value
   return !asOf.value && hasExplicitDates.value && isCalendarDate(startDate) && isCalendarDate(endDate) && startDate <= endDate
@@ -263,9 +267,12 @@ const breakdownFilters = computed(() => {
   return f
 })
 
-const modelNameOptions = computed(() =>
-  Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
-)
+const modelNameOptions = computed(() => {
+  const names = new Set(requestedModelStats.value.map(m => m.model).filter(Boolean))
+  // The active filter still applies when its model has no rows in this window.
+  if (filters.value.model) names.add(filters.value.model)
+  return Array.from(names).sort()
+})
 
 const handleUserClick = async (userId: number) => {
   try {
@@ -310,26 +317,6 @@ const getNumericQueryValue = (value: string | null | Array<string | null> | unde
   if (!raw) return undefined
   const parsed = Number(raw)
   return Number.isFinite(parsed) ? parsed : undefined
-}
-
-const applyRouteQueryFilters = () => {
-  const queryStartDate = getSingleQueryValue(route.query.start_date)
-  const queryEndDate = getSingleQueryValue(route.query.end_date)
-  const cutoff = getSingleQueryValue(route.query.as_of)
-  filters.value.user_id = getNumericQueryValue(route.query.user_id)
-
-  if (queryStartDate || queryEndDate) {
-    // Even yesterday through today is a calendar range when supplied as dates.
-    hasExplicitDates.value = Boolean(queryStartDate && queryEndDate && !cutoff && route.query.period !== '24h')
-    select({
-      startDate: queryStartDate ?? dates.value.startDate,
-      endDate: queryEndDate ?? dates.value.endDate,
-      preset: null
-    })
-    granularity.value = getGranularityForRange(dates.value.startDate, dates.value.endDate)
-  } else if (getSingleQueryValue(route.query.period) === '24h' && (!cutoff || !selectRolling(cutoff))) {
-    appStore.showWarning(t('dates.invalidRollingCutoff'))
-  }
 }
 
 const loadRouteUserFilterLabel = async () => {
@@ -425,18 +412,18 @@ const loadStats = async (force = false) => {
 
 // 失效模型统计缓存:仅标记需要重取,保留旧数据直到新数据到达(避免刷新时图表闪空)。
 const invalidateModelStatsCache = () => {
-  loadedModelSources.requested = false
-  loadedModelSources.upstream = false
-  loadedModelSources.mapping = false
+  // Switching chart sources must not invalidate the filter's pending requested models.
+  modelStatsGeneration++
+  modelLoadState.requested = 'idle'
+  modelLoadState.upstream = 'idle'
+  modelLoadState.mapping = 'idle'
 }
 
-const loadModelStats = async (source: ModelDistributionSource, force = false) => {
-  if (!force && loadedModelSources[source]) {
-    return
-  }
+const loadModelStats = async (source: ModelDistributionSource) => {
+  if (modelLoadState[source] !== 'idle') return
 
-  const seq = ++modelStatsReqSeq
-  modelStatsLoading.value = true
+  const generation = modelStatsGeneration
+  modelLoadState[source] = 'loading'
   try {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
@@ -456,35 +443,22 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 
     const response = await adminAPI.dashboard.getModelStats({ ...baseParams, model_source: source })
 
-    if (seq !== modelStatsReqSeq) return
+    if (generation !== modelStatsGeneration) return
 
-    const models = response.models || []
-    if (source === 'requested') {
-      requestedModelStats.value = models
-    } else if (source === 'upstream') {
-      upstreamModelStats.value = models
-    } else {
-      mappingModelStats.value = models
-    }
-    loadedModelSources[source] = true
+    modelStatsBySource[source].value = response.models || []
+    modelLoadState[source] = 'loaded'
   } catch (error) {
-    if (seq !== modelStatsReqSeq) return
+    if (generation !== modelStatsGeneration) return
     console.error('Failed to load model stats:', error)
-    if (source === 'requested') {
-      requestedModelStats.value = []
-    } else if (source === 'upstream') {
-      upstreamModelStats.value = []
-    } else {
-      mappingModelStats.value = []
-    }
-    loadedModelSources[source] = false
-  } finally {
-    if (seq === modelStatsReqSeq) modelStatsLoading.value = false
+    modelStatsBySource[source].value = []
+    modelLoadState[source] = 'idle'
   }
 }
 
 const loadChartData = async () => {
   const seq = ++chartReqSeq
+  // The filter uses requested models even when the chart shows another source.
+  const includeRequestedModels = modelDistributionSource.value !== 'requested' && modelLoadState.requested === 'idle'
   chartsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -504,13 +478,17 @@ const loadChartData = async () => {
 	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
       include_stats: false,
       include_trend: true,
-      include_model_stats: false,
+      include_model_stats: includeRequestedModels,
       include_group_stats: true,
       include_users_trend: false
     })
     if (seq !== chartReqSeq) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
+    if (includeRequestedModels && modelLoadState.requested === 'idle') {
+      requestedModelStats.value = snapshot.models || []
+      modelLoadState.requested = 'loaded'
+    }
   } catch (error) {
     if (seq !== chartReqSeq) return
     console.error('Failed to load chart data:', error)
@@ -523,7 +501,7 @@ const applyFilters = () => {
   invalidateModelStatsCache()
   loadLogs()
   loadStats()
-  loadModelStats(modelDistributionSource.value, true)
+  loadModelStats(modelDistributionSource.value)
   loadChartData()
   errPage.value = 1
   refreshErrors()
@@ -537,7 +515,7 @@ const refreshData = () => {
   invalidateModelStatsCache()
   loadLogs()
   loadStats(true)
-  loadModelStats(modelDistributionSource.value, true)
+  loadModelStats(modelDistributionSource.value)
   loadChartData()
   if (activeTab.value === 'errors' || changed) refreshErrors()
   // A changed cutoff already triggers the ranking's shared-filter watcher.
@@ -887,11 +865,12 @@ const handleColumnClickOutside = (event: MouseEvent) => {
 }
 
 onMounted(() => {
-  applyRouteQueryFilters()
+  filters.value.user_id = getNumericQueryValue(route.query.user_id)
+  if (!asOf.value) granularity.value = getGranularityForRange(dates.value.startDate, dates.value.endDate)
   void loadRouteUserFilterLabel()
   loadLogs()
   loadStats()
-  loadModelStats(modelDistributionSource.value, true)
+  loadModelStats(modelDistributionSource.value)
   window.setTimeout(() => {
     void loadChartData()
   }, 120)

@@ -53,6 +53,7 @@ type dashboardSnapshotV2Filters struct {
 
 type dashboardSnapshotV2CacheKey struct {
 	Rolling               bool   `json:"rolling,omitempty"`
+	Timezone              string `json:"timezone,omitempty"`
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
 	Granularity           string `json:"granularity"`
@@ -104,6 +105,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 
 	keyRaw, _ := json.Marshal(dashboardSnapshotV2CacheKey{
 		Rolling:               window.rolling,
+		Timezone:              window.cacheTimezone(),
 		StartTime:             window.start.Format(time.RFC3339),
 		EndTime:               window.end.Format(time.RFC3339),
 		Granularity:           granularity,
@@ -253,7 +255,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	}
 
 	if includeUsersTrend {
-		usersTrend, _, err := h.getUserUsageTrendCached(ctx, startTime, endTime, granularity, usersTrendLimit, "tokens")
+		usersTrend, _, err := h.getUserUsageTrendCached(ctx, window, granularity, usersTrendLimit, "tokens")
 		if err != nil {
 			return nil, errors.New("failed to get user usage trend")
 		}

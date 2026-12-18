@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -594,6 +596,32 @@ type BatchUpdateRedeemCodeFields struct {
 type BatchUpdateRedeemCodesRequest struct {
 	IDs    []int64                     `json:"ids" binding:"required,min=1"`
 	Fields BatchUpdateRedeemCodeFields `json:"fields" binding:"required"`
+}
+
+type UsagePage struct {
+	response.PaginatedData
+	UsageBounds
+}
+
+type UsageStatsResponse struct {
+	*usagestats.UsageStats
+	UsageBounds
+}
+
+// UsageBounds 属于本次请求，不能写入按 UTC 区间共享的统计缓存。
+type UsageBounds struct {
+	StartTime string `json:"start_time,omitempty"`
+	EndTime   string `json:"end_time,omitempty"`
+}
+
+func UsageBoundsFromFilters(filters *usagestats.UsageLogFilters) UsageBounds {
+	if !filters.Rolling24h {
+		return UsageBounds{}
+	}
+	return UsageBounds{
+		StartTime: filters.StartTime.Format(time.RFC3339),
+		EndTime:   filters.EndTime.Format(time.RFC3339),
+	}
 }
 
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。

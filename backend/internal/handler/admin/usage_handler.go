@@ -159,7 +159,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		upstreamModelMismatch = &value
 	}
 
-	startTime, endTime, ok := parseAdminUsageRange(c, false)
+	startTime, endTime, rolling, ok := parseAdminUsageRange(c, false)
 	if !ok {
 		return
 	}
@@ -186,6 +186,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             startTime,
 		EndTime:               endTime,
+		Rolling24h:            rolling,
 		ExactTotal:            exactTotal,
 	}
 
@@ -195,7 +196,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	response.Paginated(c, adminUsageLogResponses(c, records), result.Total, page, pageSize)
+	response.Success(c, dto.UsagePage{
+		PaginatedData: response.NewPaginatedData(adminUsageLogResponses(c, records), result.Total, page, pageSize),
+		UsageBounds:   dto.UsageBoundsFromFilters(&filters),
+	})
 }
 
 // Stats handles getting usage statistics with filters
@@ -288,7 +292,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		upstreamModelMismatch = &value
 	}
 
-	startTime, endTime, ok := parseAdminUsageRange(c, true)
+	startTime, endTime, rolling, ok := parseAdminUsageRange(c, true)
 	if !ok {
 		return
 	}
@@ -309,6 +313,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             startTime,
 		EndTime:               endTime,
+		Rolling24h:            rolling,
 	}
 
 	var stats *usagestats.UsageStats
@@ -331,19 +336,22 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		c.Header("X-Usage-Stats-Cache", cacheStatusValue(hit))
 	}
 
-	response.Success(c, stats)
+	response.Success(c, dto.UsageStatsResponse{
+		UsageStats:  stats,
+		UsageBounds: dto.UsageBoundsFromFilters(&filters),
+	})
 }
 
-func parseAdminUsageRange(c *gin.Context, requireRange bool) (start, end *time.Time, ok bool) {
+func parseAdminUsageRange(c *gin.Context, requireRange bool) (start, end *time.Time, rolling, ok bool) {
 	userTZ := c.Query("timezone")
 	now := timezone.NowInUserLocation(userTZ)
 	from, until, rolling, err := usagestats.RollingWindowFromQuery(c.GetQuery, now)
 	if err != nil {
 		response.BadRequest(c, err.Error())
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	if rolling {
-		return &from, &until, true
+		return &from, &until, true, true
 	}
 
 	// Stats historically fall back to period for incomplete date pairs; lists allow either bound.
@@ -358,13 +366,13 @@ func parseAdminUsageRange(c *gin.Context, requireRange bool) (start, end *time.T
 		default:
 			from = timezone.StartOfDayInUserLocation(now, userTZ)
 		}
-		return &from, &now, true
+		return &from, &now, false, true
 	}
 	if startDate != "" {
 		t, err := time.ParseInLocation(time.DateOnly, startDate, now.Location())
 		if err != nil {
 			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return nil, nil, false
+			return nil, nil, false, false
 		}
 		start = &t
 	}
@@ -372,13 +380,13 @@ func parseAdminUsageRange(c *gin.Context, requireRange bool) (start, end *time.T
 		t, err := time.ParseInLocation(time.DateOnly, endDate, now.Location())
 		if err != nil {
 			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return nil, nil, false
+			return nil, nil, false, false
 		}
 		// Half-open upper bound: next local midnight, including across DST.
 		t = t.AddDate(0, 0, 1)
 		end = &t
 	}
-	return start, end, true
+	return start, end, false, true
 }
 
 // SearchUsers handles searching users by email keyword

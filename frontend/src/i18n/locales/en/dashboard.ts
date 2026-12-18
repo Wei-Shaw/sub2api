@@ -44,7 +44,6 @@ export default {
     output: 'Output',
     cache: 'Cache',
     recentUsage: 'Recent Usage',
-    last7Days: 'Last 7 days',
     noUsageRecords: 'No usage records',
     startUsingApi: 'Start using the API to see your usage history here.',
     viewAllUsage: 'View all usage',

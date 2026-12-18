@@ -243,7 +243,7 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
-import { usageExportName, useUsageRange, type UsageRangeSelection } from '@/composables/useUsageRange'
+import { usageExportName, useLinkedUsageRange, type UsageRangeSelection } from '@/composables/useUsageRange'
 import { formatReasoningEffort } from '@/utils/format'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
@@ -339,8 +339,11 @@ let statsReqSeq = 0
 let errorReqSeq = 0
 let modelStatsReqSeq = 0
 
-const { asOf, dates, rangeKey, rangeParams, select, selectRolling, refresh } = useUsageRange()
-const granularity = ref<'day' | 'hour'>('hour')
+const { asOf, dates, rangeKey, rangeParams, select, selectRolling, refresh } = useLinkedUsageRange(
+  () => appStore.showWarning(t('dates.invalidRollingCutoff'))
+)
+const rangeGranularity = () => asOf.value || Date.parse(dates.value.endDate) - Date.parse(dates.value.startDate) <= 86400000 ? 'hour' : 'day'
+const granularity = ref<'day' | 'hour'>(rangeGranularity())
 
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
@@ -565,8 +568,7 @@ const resetFilters = () => {
 
 const onDateRangeChange = (range: UsageRangeSelection) => {
   select(range)
-  const { startDate, endDate } = range
-  granularity.value = asOf.value || Date.parse(endDate) - Date.parse(startDate) <= 86400000 ? 'hour' : 'day'
+  granularity.value = rangeGranularity()
   applyFilters()
 }
 
@@ -926,6 +928,7 @@ watch(rangeKey, () => {
   errorRows.value = []
   errorTotal.value = 0
   requestedModelStats.value = []
+  modelOptionValues.value = filters.value.model ? [filters.value.model] : []
   inboundEndpointStats.value = []
   trendData.value = []
   groupStats.value = []

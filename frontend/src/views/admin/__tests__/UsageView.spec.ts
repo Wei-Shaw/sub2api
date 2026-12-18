@@ -110,7 +110,7 @@ vi.mock('vue-router', () => ({
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const UsageFiltersStub = defineComponent({
-  props: { modelValue: { type: Object, required: true } },
+  props: { modelValue: { type: Object, required: true }, modelOptions: Array },
   setup(_, { expose }) {
     const userKeyword = ref('')
     let userSearchRevision = 0
@@ -270,12 +270,114 @@ describe('admin UsageView route filters', () => {
     wrapper.unmount()
   })
 
+  it.each(['upstream', 'mapping'])('refreshes requested model options while showing the %s chart', async (source) => {
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'old' }] })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    expect(getSnapshotV2.mock.lastCall![0].include_model_stats).toBe(false)
+
+    const chart = wrapper.getComponent({ name: 'ModelDistributionChart' })
+    const controls = wrapper.getComponent(UsageFiltersStub)
+    chart.vm.$emit('update:source', source)
+    await flushPromises()
+    getModelStats.mockResolvedValue({ models: [{ model: 'chart-only' }] })
+    getSnapshotV2.mockImplementation(({ include_model_stats }) => ({
+      models: include_model_stats ? [{ model: 'new' }] : []
+    }))
+    if (source === 'upstream') {
+      vi.advanceTimersByTime(60_000)
+      controls.vm.$emit('refresh')
+    } else {
+      wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+        startDate: '2026-08-01', endDate: '2026-08-07', preset: null
+      })
+    }
+    await flushPromises()
+    expect(controls.props('modelOptions')).toEqual(['new'])
+    expect(chart.props(`${source}ModelStats`)).toEqual([{ model: 'chart-only' }])
+    chart.vm.$emit('update:source', 'requested')
+    await flushPromises()
+    expect(chart.props('modelStats')).toEqual([{ model: 'new' }])
+    wrapper.unmount()
+  })
+
+  it.each(['upstream', 'mapping'])('keeps current filter options when switching to %s during a range change', async (source) => {
+    let resolveOld!: (data: { models: { model: string }[] }) => void
+    let resolveCurrent!: typeof resolveOld
+    getModelStats.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+      .mockReturnValueOnce(new Promise(resolve => { resolveCurrent = resolve }))
+      .mockResolvedValueOnce({ models: [{ model: 'chart-only' }] })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const controls = wrapper.getComponent(UsageFiltersStub)
+    const chart = wrapper.getComponent({ name: 'ModelDistributionChart' })
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+      startDate: '2026-08-01', endDate: '2026-08-07', preset: null
+    })
+    chart.vm.$emit('update:source', source)
+    await flushPromises()
+    expect(chart.props('loading')).toBe(false)
+    expect(chart.props(`${source}ModelStats`)).toEqual([{ model: 'chart-only' }])
+    resolveCurrent({ models: [{ model: 'current' }] })
+    await flushPromises()
+    expect(controls.props('modelOptions')).toEqual(['current'])
+    resolveOld({ models: [{ model: 'stale' }] })
+    await flushPromises()
+    expect(controls.props('modelOptions')).toEqual(['current'])
+    wrapper.unmount()
+  })
+
+  it('ignores a late snapshot after switching back to requested models', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const chart = wrapper.getComponent({ name: 'ModelDistributionChart' })
+    chart.vm.$emit('update:source', 'mapping')
+    await flushPromises()
+    let resolveSnapshot!: (data: { models: { model: string }[] }) => void
+    getSnapshotV2.mockReturnValueOnce(new Promise(resolve => { resolveSnapshot = resolve }))
+    const controls = wrapper.getComponent(UsageFiltersStub)
+    controls.vm.$emit('refresh')
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'latest' }] })
+    chart.vm.$emit('update:source', 'requested')
+    await flushPromises()
+    resolveSnapshot({ models: [{ model: 'older' }] })
+    await flushPromises()
+    expect(controls.props('modelOptions')).toEqual(['latest'])
+    wrapper.unmount()
+  })
+
+  it('drops previous model options but keeps the active filter when the window changes', async () => {
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'retired' }, { model: 'selected' }] })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    const controls = wrapper.getComponent(UsageFiltersStub)
+    expect(controls.props('modelOptions')).toEqual(['retired', 'selected'])
+    controls.vm.$emit('update:modelValue', { model: 'selected' })
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-08-01', endDate: '2026-08-01', preset: null })
+    await flushPromises()
+    expect(controls.props('modelOptions')).toEqual(['selected'])
+    expect(list.mock.lastCall![0]).toMatchObject({ model: 'selected', start_date: '2026-08-01' })
+    wrapper.unmount()
+  })
+
   it('falls back to the current rolling minute for an impossible date in a link', async () => {
     vi.setSystemTime(new Date('2026-08-05T00:01:22Z'))
     Object.assign(routeQuery, { period: '24h', as_of: '2026-02-30T12:34:00Z' })
     const wrapper = mountRouteFilteredUsageView()
     await flushPromises()
     expect(list.mock.lastCall![0]).toMatchObject({ period: '24h', as_of: '2026-08-05T00:01:00.000Z' })
+    wrapper.unmount()
+  })
+
+  it('never passes dates from a mixed rolling link to cleanup', async () => {
+    Object.assign(routeQuery, { period: '24h', as_of: '2026-01-01T12:00:00Z', start_date: '2026-01-01', end_date: '2026-01-07', user_id: '42' })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    expect(list.mock.calls[0][0]).toMatchObject({ period: '24h', user_id: 42 })
+    expect(wrapper.getComponent({ name: 'UsageCleanupDialog' }).props()).toMatchObject({ startDate: '', endDate: '' })
     wrapper.unmount()
   })
 

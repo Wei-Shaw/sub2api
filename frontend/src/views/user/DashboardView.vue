@@ -17,7 +17,7 @@
           @refresh="refreshAll"
         />
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div class="lg:col-span-2"><UserDashboardRecentUsage :data="recentUsage" :loading="loadingUsage" /></div>
+          <div class="lg:col-span-2"><UserDashboardRecentUsage :data="recentUsage" :loading="loadingUsage" :range="rangeParams" /></div>
           <div class="lg:col-span-1"><UserDashboardQuickActions /></div>
         </div>
       </template>

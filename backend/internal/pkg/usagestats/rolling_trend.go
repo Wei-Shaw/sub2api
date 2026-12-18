@@ -28,19 +28,34 @@ func (f UsageLogFilters) RollingTrendHours(start, end time.Time, granularity str
 	_, startOffset := start.Zone()
 	_, endOffset := end.Zone()
 	loc := timezone.Location()
-	_, writerStart := start.In(loc).Zone()
+	writerTime := start.In(loc)
+	_, writerStart := writerTime.Zone()
 	_, writerEnd := end.In(loc).Zone()
-	if startOffset%3600 != 0 || startOffset != endOffset || writerStart%3600 != 0 || writerStart != writerEnd {
+	_, requestChange := start.ZoneBounds()
+	writerSince, writerChange := writerTime.ZoneBounds()
+	if startOffset%3600 != 0 || startOffset != endOffset || writerStart%3600 != 0 || writerStart != writerEnd ||
+		(!requestChange.IsZero() && requestChange.Before(end)) || (!writerChange.IsZero() && writerChange.Before(end)) {
 		return time.Time{}, time.Time{}, false
 	}
 	first, last = start.Truncate(time.Hour), end.Truncate(time.Hour)
 	if first.Before(start) {
 		first = first.Add(time.Hour)
-	} else {
-		// A fall-back instant can start the window. The writer folds the
-		// preceding occurrence into this same wall-clock bucket.
-		_, previous := start.Add(-time.Nanosecond).In(loc).Zone()
-		if previous > writerStart {
+	}
+	// The writer folds both occurrences of a repeated wall hour into one
+	// bucket. A multi-hour rollback can affect even the next whole hour.
+	if !writerSince.IsZero() {
+		_, previous := writerSince.Add(-time.Nanosecond).Zone()
+		repeated := time.Duration(previous-writerStart) * time.Second
+		if first.Sub(writerSince) < repeated {
+			return time.Time{}, time.Time{}, false
+		}
+	}
+	// Before a rollback the writer can move the first occurrence into a
+	// later bucket outside [first, last). A raw tail alone is unaffected.
+	if !writerChange.IsZero() {
+		_, next := writerChange.Zone()
+		repeated := time.Duration(writerStart-next) * time.Second
+		if writerChange.Sub(last) < repeated {
 			return time.Time{}, time.Time{}, false
 		}
 	}

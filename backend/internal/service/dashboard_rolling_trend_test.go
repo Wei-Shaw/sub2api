@@ -82,47 +82,41 @@ func TestRollingTrendWatermark(t *testing.T) {
 	}
 }
 
-func TestRollingTrendHourlyRetention(t *testing.T) {
-	useGroupUsageTestTimezone(t, "America/New_York")
-	// Subtracting three local days across fall-back would retain an extra hour.
-	base := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
-	const day = 24 * time.Hour
+func TestRollingTrendCurrentWindow(t *testing.T) {
+	useGroupUsageTestTimezone(t, "Asia/Shanghai")
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name       string
-		hourlyDays int
-		endOffset  time.Duration // relative to base
-		elapsed    time.Duration // since base at query time
-		readDelay  time.Duration
-		wantReads  int
-		wantHybrid bool
+		name   string
+		end    time.Time
+		delay  time.Duration
+		reads  int
+		hybrid bool
 	}{
-		{name: "aligned exactly at cutoff", hourlyDays: 1, wantReads: 1, wantHybrid: true},
-		{name: "aligned just expired", hourlyDays: 1, elapsed: time.Nanosecond},
-		{name: "only raw leading edge expired", hourlyDays: 1, endOffset: time.Minute, elapsed: 30 * time.Minute, wantReads: 1, wantHybrid: true},
-		{name: "rounded first hour expired", hourlyDays: 1, endOffset: time.Minute, elapsed: time.Hour + time.Nanosecond},
-		{name: "expired during watermark read", hourlyDays: 1, readDelay: time.Nanosecond, wantReads: 1},
-		{name: "UTC cutoff across fall-back", hourlyDays: 3, endOffset: -2 * day, elapsed: time.Minute},
-		{name: "default retains 180 days", endOffset: -179 * day, wantReads: 1, wantHybrid: true},
-		{name: "default expires beyond 180 days", endOffset: -179 * day, elapsed: time.Nanosecond},
+		{name: "current minute", end: base, reads: 1, hybrid: true},
+		{name: "minute changes during watermark read", end: base, delay: time.Second, reads: 1},
+		{name: "pinned previous minute", end: base.Add(-time.Minute)},
+		{name: "extended log retention cannot restore deleted rows", end: base.Add(-48 * time.Hour)},
+		{name: "extended hourly retention cannot restore old buckets", end: base.Add(-60 * time.Hour)},
+		{name: "before startup backfill", end: base.Add(-36 * time.Hour)},
+		{name: "future", end: base.Add(time.Minute)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				time.Sleep(time.Until(base.Add(tc.elapsed)))
-				end := base.Add(tc.endOffset)
+				time.Sleep(time.Until(base.Add(59 * time.Second)))
 				cfg := &config.Config{}
 				cfg.DashboardAgg.Enabled = true
-				cfg.DashboardAgg.Retention.HourlyDays = tc.hourlyDays
-				usage := &rollingTrendUsageRepo{points: []usagestats.TrendDataPoint{{Requests: 1}}}
-				agg := &rollingTrendWatermarkRepo{delay: tc.readDelay}
+				cfg.DashboardAgg.Retention.UsageLogsDays = 7
+				cfg.DashboardAgg.Retention.HourlyDays = 30
+				usage := &rollingTrendUsageRepo{}
+				agg := &rollingTrendWatermarkRepo{delay: tc.delay}
 				agg.watermark = time.Now()
 				svc := NewDashboardService(usage, agg, nil, cfg)
 				filters := usagestats.UsageLogFilters{Rolling24h: true, RollingHourlyFresh: true}
-				points, err := svc.GetUsageTrendWithUsageFilters(t.Context(), end.Add(-day), end, "hour", filters)
+				_, err := svc.GetUsageTrendWithUsageFilters(t.Context(), tc.end.Add(-24*time.Hour), tc.end, "hour", filters)
 				require.NoError(t, err)
-				require.Equal(t, tc.wantReads, agg.reads)
-				filters.RollingHourlyFresh = tc.wantHybrid
+				require.Equal(t, tc.reads, agg.reads)
+				filters.RollingHourlyFresh = tc.hybrid
 				require.Equal(t, []usagestats.UsageLogFilters{filters}, usage.filters)
-				require.Equal(t, usage.points, points)
 			})
 		})
 	}

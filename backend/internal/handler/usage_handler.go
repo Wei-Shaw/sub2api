@@ -21,12 +21,11 @@ type userUsageFilters struct {
 	Filters   usagestats.UsageLogFilters
 	StartTime time.Time
 	EndTime   time.Time
-	Rolling   bool
 }
 
 func (p *userUsageFilters) dashboardResponse(data gin.H) gin.H {
 	data["start_date"] = p.StartTime.Format(time.DateOnly)
-	if p.Rolling {
+	if p.Filters.Rolling24h {
 		// The exclusive end can be anywhere in the local day, including midnight.
 		data["end_date"] = p.EndTime.Add(-time.Nanosecond).Format(time.DateOnly)
 		data["start_time"] = p.StartTime.Format(time.RFC3339)
@@ -251,10 +250,10 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			BillingMode:        billingMode,
 			StartTime:          startPtr,
 			EndTime:            endPtr,
+			Rolling24h:         rolling,
 		},
 		StartTime: derefTime(startPtr),
 		EndTime:   derefTime(endPtr),
-		Rolling:   rolling,
 	}, true
 }
 
@@ -324,7 +323,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	response.Paginated(c, h.userUsageLogs(c, records), result.Total, page, pageSize)
+	response.Success(c, dto.UsagePage{
+		PaginatedData: response.NewPaginatedData(h.userUsageLogs(c, records), result.Total, page, pageSize),
+		UsageBounds:   dto.UsageBoundsFromFilters(&parsed.Filters),
+	})
 }
 
 // ListErrors handles listing the current user's failed requests (redacted).
@@ -480,7 +482,10 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	stats.UpstreamEndpoints = nil
 	stats.EndpointPaths = nil
 
-	response.Success(c, stats)
+	response.Success(c, dto.UsageStatsResponse{
+		UsageStats:  stats,
+		UsageBounds: dto.UsageBoundsFromFilters(&parsed.Filters),
+	})
 }
 
 const (

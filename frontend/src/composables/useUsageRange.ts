@@ -1,4 +1,5 @@
 import { computed, shallowRef } from 'vue'
+import { useRoute } from 'vue-router'
 import type { UsageRangeParams } from '@/types'
 import { formatDateLocalInput } from '@/utils/format'
 
@@ -72,4 +73,22 @@ export function useUsageRange(initialDates?: CalendarDates) {
   }
 
   return { asOf, dates, rangeKey, rangeParams, select, selectRolling, refresh }
+}
+
+// Read the dashboard link once. Subsequent selections belong to this page.
+export function useLinkedUsageRange(onInvalidCutoff: () => void, allowPartialDates = false) {
+  const range = useUsageRange()
+  const { period, as_of, start_date, end_date } = useRoute().query
+  if (period === '24h' || as_of !== undefined) {
+    if (start_date !== undefined || end_date !== undefined || period !== '24h' ||
+        typeof as_of !== 'string' || !range.selectRolling(as_of)) onInvalidCutoff()
+  } else if (start_date !== undefined || end_date !== undefined) {
+    // Older admin links may supply only one date. Cleanup still requires both.
+    const startDate = start_date === undefined && allowPartialDates ? range.dates.value.startDate : start_date
+    const endDate = end_date === undefined && allowPartialDates ? range.dates.value.endDate : end_date
+    if (typeof startDate === 'string' && typeof endDate === 'string' && startDate && endDate) {
+      range.select({ startDate, endDate, preset: null })
+    }
+  }
+  return range
 }

@@ -44,7 +44,6 @@ export default {
     output: '输出',
     cache: '缓存',
     recentUsage: '最近使用',
-    last7Days: '近 7 天',
     noUsageRecords: '暂无使用记录',
     startUsingApi: '开始使用 API 后，您的使用历史将显示在这里。',
     viewAllUsage: '查看全部',

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,6 +19,16 @@ func TestAdminUsageRollingWindow(t *testing.T) {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+query, nil))
 		require.Equal(t, http.StatusOK, rec.Code)
+		var response struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		require.Equal(t, "2026-10-31T19:30:00-04:00", response.Data["start_time"])
+		require.Equal(t, "2026-11-01T18:30:00-05:00", response.Data["end_time"])
+		if path == "/admin/usage" {
+			require.Equal(t, []any{}, response.Data["items"])
+			require.Equal(t, float64(1), response.Data["pages"])
+		} else {
+			require.Contains(t, response.Data, "total_requests")
+		}
 	}
 	for _, f := range []usagestats.UsageLogFilters{repo.listFilters, repo.statsFilters} {
 		require.Equal(t, int64(7), f.UserID)
@@ -25,6 +36,35 @@ func TestAdminUsageRollingWindow(t *testing.T) {
 		require.NotNil(t, f.EndTime)
 		require.Equal(t, "2026-10-31T19:30:00-04:00", f.StartTime.Format(time.RFC3339))
 		require.Equal(t, "2026-11-01T18:30:00-05:00", f.EndTime.Format(time.RFC3339))
+	}
+}
+
+func TestAdminUsageStatsRollingBoundsOnCacheHit(t *testing.T) {
+	previous := usageStatsCache
+	usageStatsCache = newSnapshotCache(time.Minute)
+	t.Cleanup(func() { usageStatsCache = previous })
+	router := newAdminUsageRequestTypeTestRouter(&adminUsageRepoCapture{})
+	const rolling = "period=24h&as_of=2026-01-02T00:00:45Z&timezone="
+	const calendar = "start_date=2026-01-01&end_date=2026-01-01&timezone=UTC"
+	for _, tc := range []struct{ path, query, cache, start, end string }{
+		{"/admin/usage/stats", rolling + "UTC", "miss", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"},
+		{"/admin/usage/stats", rolling + "Asia/Kathmandu", "hit", "2026-01-01T05:45:00+05:45", "2026-01-02T05:45:00+05:45"},
+		{"/admin/usage/stats", calendar, "hit", "", ""},
+		{"/admin/usage", calendar, "", "", ""},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path+"?"+tc.query, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, tc.cache, rec.Header().Get("X-Usage-Stats-Cache"))
+		var response struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		if tc.start == "" {
+			require.NotContains(t, response.Data, "start_time")
+			require.NotContains(t, response.Data, "end_time")
+		} else {
+			require.Equal(t, tc.start, response.Data["start_time"])
+			require.Equal(t, tc.end, response.Data["end_time"])
+		}
 	}
 }
 

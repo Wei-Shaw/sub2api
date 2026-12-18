@@ -32,6 +32,9 @@ const {
   showInfo: vi.fn(),
 }))
 
+const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
+vi.mock('vue-router', () => ({ useRoute: () => route }))
+
 const messages: Record<string, string> = {
   'admin.dashboard.timeRange': 'Time range',
   'admin.dashboard.granularity': 'Granularity',
@@ -173,6 +176,7 @@ function mountUsageView() {
 
 describe('user UsageView', () => {
   beforeEach(() => {
+    route.query = {}
     query.mockReset()
     getStats.mockReset()
     getDashboardModels.mockReset()
@@ -215,6 +219,38 @@ describe('user UsageView', () => {
     listMyErrorRequests.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     list.mockResolvedValue({ items: [{ id: 1, name: 'demo-key' }], total: 1, page: 1, page_size: 100, pages: 1 })
     getAvailable.mockResolvedValue([{ id: 1, name: 'default' }])
+  })
+
+  it.each([
+    { range: { period: '24h', as_of: '2026-09-13T23:59:00.000Z' }, granularity: 'hour' },
+    { range: { start_date: '2026-09-12', end_date: '2026-09-12' }, granularity: 'hour' },
+    { range: { start_date: '2026-09-07', end_date: '2026-09-13' }, granularity: 'day' },
+  ])('uses the dashboard range $range on the first load', async ({ range, granularity }) => {
+    route.query = { ...range }
+    const wrapper = mountUsageView()
+    await flushPromises()
+    for (const fn of [query, getStats, getDashboardModels, getDashboardSnapshotV2]) {
+      expect(fn).toHaveBeenCalledTimes(1)
+      const params = fn.mock.calls[0][0]
+      expect(params).toMatchObject(range)
+      expect(params).not.toHaveProperty(range.period ? 'start_date' : 'as_of')
+    }
+    expect(getDashboardSnapshotV2.mock.calls[0][0].granularity).toBe(granularity)
+    wrapper.unmount()
+  })
+
+  it.each([
+    { period: '24h', as_of: '2026-02-30T12:00:00Z' },
+    { period: '24h', as_of: '2024-02-29T12:00:00Z', start_date: '2024-02-01', end_date: '2024-02-29' },
+    { period: '24h', as_of: '2024-02-29T12:00:00Z', start_date: '' },
+  ])('falls back to rolling usage for an invalid dashboard range %o', async (params) => {
+    route.query = { ...params }
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(showWarning).toHaveBeenCalledWith('dates.invalidRollingCutoff')
+    expect(query.mock.calls[0][0].period).toBe('24h')
+    expect(query.mock.calls[0][0].as_of).not.toBe(route.query.as_of)
+    wrapper.unmount()
   })
 
   it('shares a cutoff across both tabs and invalidates cached errors when refreshing usage', async () => {
@@ -600,7 +636,8 @@ describe('user UsageView', () => {
     }
     const cutoff = query.mock.lastCall![0].as_of
 
-    const { promise: firstPage, resolve: resolveFirstPage } = Promise.withResolvers<typeof pageResponse>()
+    let resolveFirstPage!: (value: typeof pageResponse) => void
+    const firstPage = new Promise<typeof pageResponse>((resolve) => { resolveFirstPage = resolve })
     query.mockClear()
     query.mockImplementation((params, options) =>
       !options && params.page === 1 ? firstPage : Promise.resolve(pageResponse)

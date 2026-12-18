@@ -78,7 +78,8 @@ describe('ModelDistributionChart', () => {
 
   it('discards late user rows when the same model is reopened in a new window', async () => {
     const user = { user_id: 1, requests: 1, total_tokens: 10, actual_cost: 1, account_cost: 1, cost: 1 }
-    const { promise, resolve: finishOld } = Promise.withResolvers<object>()
+    let finishOld!: (value: object) => void
+    const promise = new Promise<object>((resolve) => { finishOld = resolve })
     getUserBreakdown.mockReturnValueOnce(promise)
       .mockResolvedValueOnce({ users: [{ ...user, email: 'current@example.test' }] })
     const wrapper = mount(ModelDistributionChart, {

@@ -36,16 +36,16 @@ func TestUserUsageRollingWindow(t *testing.T) {
 			switch path {
 			case "/usage":
 				check(repo.listFilters)
-				return
 			case "/usage/stats":
 				check(repo.statsFilters)
-				return
 			case "/usage/dashboard/trend":
 				check(repo.trendFilters)
+				require.True(t, repo.trendFilters.Rolling24h)
 			case "/usage/dashboard/models":
 				check(repo.modelFilters)
 			case "/usage/dashboard/snapshot-v2":
 				check(repo.trendFilters)
+				require.True(t, repo.trendFilters.Rolling24h)
 				check(repo.modelFilters)
 				check(repo.groupFilters)
 			}
@@ -53,9 +53,30 @@ func TestUserUsageRollingWindow(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
 			require.Equal(t, start, response.Data["start_time"])
 			require.Equal(t, end, response.Data["end_time"])
-			require.Equal(t, "2026-03-07", response.Data["start_date"])
-			require.Equal(t, "2026-03-08", response.Data["end_date"])
+			switch path {
+			case "/usage":
+				require.Equal(t, float64(2), response.Data["page"])
+				require.Contains(t, response.Data, "items")
+			case "/usage/stats":
+				require.Contains(t, response.Data, "total_requests")
+			default:
+				require.Equal(t, "2026-03-07", response.Data["start_date"])
+				require.Equal(t, "2026-03-08", response.Data["end_date"])
+			}
 		})
+	}
+}
+
+func TestUserUsageCalendarOmitsRollingBounds(t *testing.T) {
+	router := newUserUsageRequestTypeTestRouter(&userUsageRepoCapture{})
+	for _, path := range []string{"/usage", "/usage/stats"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"?start_date=2026-01-01&end_date=2026-01-01&timezone=UTC", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var response struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		require.NotContains(t, response.Data, "start_time")
+		require.NotContains(t, response.Data, "end_time")
 	}
 }
 
