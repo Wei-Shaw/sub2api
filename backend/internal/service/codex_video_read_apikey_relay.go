@@ -77,16 +77,15 @@ func sanitizeMultipartHeaderFilename(name string) string {
 	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
 		name = name[i+1:]
 	}
-	var b strings.Builder
-	b.Grow(len(name))
+	buf := make([]byte, 0, len(name))
 	for i := 0; i < len(name); i++ {
 		c := name[i]
 		if c < 0x20 || c == 0x7f || c == '"' || c == '\\' {
 			continue
 		}
-		b.WriteByte(c)
+		buf = append(buf, c)
 	}
-	cleaned := strings.TrimSpace(b.String())
+	cleaned := strings.TrimSpace(string(buf))
 	if cleaned == "" || cleaned == "." || cleaned == ".." {
 		return "video.mp4"
 	}
@@ -97,18 +96,13 @@ func buildZeroCopyVideoMultipartBody(filename string, videoData []byte) (content
 	boundary := multipart.NewWriter(io.Discard).Boundary()
 	safeFilename := sanitizeMultipartHeaderFilename(filename)
 
-	var prefix bytes.Buffer
-	prefix.WriteString("--")
-	prefix.WriteString(boundary)
-	prefix.WriteString("\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\n")
-	prefix.WriteString(openAIVideoAPIKeyFilesPurpose)
-	prefix.WriteString("\r\n--")
-	prefix.WriteString(boundary)
-	prefix.WriteString("\r\nContent-Disposition: form-data; name=\"file\"; filename=\"")
-	prefix.WriteString(safeFilename)
-	prefix.WriteString("\"\r\nContent-Type: video/mp4\r\n\r\n")
-
-	prefixBytes := prefix.Bytes()
+	prefixBytes := []byte("--" + boundary +
+		"\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\n" +
+		openAIVideoAPIKeyFilesPurpose +
+		"\r\n--" + boundary +
+		"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" +
+		safeFilename +
+		"\"\r\nContent-Type: video/mp4\r\n\r\n")
 	suffixBytes := []byte("\r\n--" + boundary + "--\r\n")
 	contentType = "multipart/form-data; boundary=" + boundary
 	contentLength = int64(len(prefixBytes)) + int64(len(videoData)) + int64(len(suffixBytes))
