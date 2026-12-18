@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -123,5 +124,68 @@ func TestABCardImportRejectsBrokenPayload(t *testing.T) {
 	badType.Type = "not-a-type"
 	if err := validateDataAccount(badType); err == nil {
 		t.Error("expected invalid account type to be rejected")
+	}
+}
+
+// TestABCardImportDataThroughHandler 走 Sub2API 真实的 importData 逻辑（DB 层用
+// stubAdminService 顶替），验证 ABCard 导出文件能被「账号管理 → 导入数据」整条流程吃下去：
+// 代理先建好、账号的 proxy_key 能解析到刚建的代理、账号字段原样落到 CreateAccountInput。
+func TestABCardImportDataThroughHandler(t *testing.T) {
+	path := strings.TrimSpace(os.Getenv("ABCARD_SUB2API_IMPORT"))
+	if path == "" {
+		t.Skip("ABCARD_SUB2API_IMPORT not set")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var req DataImportRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatalf("json unmarshal: %v", err)
+	}
+
+	stub := newStubAdminService()
+	h := &AccountHandler{adminService: stub}
+	res, err := h.importData(context.Background(), req)
+	if err != nil {
+		t.Fatalf("importData returned error: %v", err)
+	}
+	if res.ProxyFailed != 0 || res.AccountFailed != 0 || len(res.Errors) != 0 {
+		t.Fatalf("importData reported failures: %+v", res)
+	}
+	if res.ProxyCreated != len(req.Data.Proxies) {
+		t.Errorf("ProxyCreated = %d, want %d", res.ProxyCreated, len(req.Data.Proxies))
+	}
+	if res.AccountCreated != len(req.Data.Accounts) {
+		t.Errorf("AccountCreated = %d, want %d", res.AccountCreated, len(req.Data.Accounts))
+	}
+	if len(stub.createdProxies) != len(req.Data.Proxies) {
+		t.Errorf("CreateProxy called %d times, want %d", len(stub.createdProxies), len(req.Data.Proxies))
+	}
+	if len(stub.createdAccounts) != len(req.Data.Accounts) {
+		t.Errorf("CreateAccount called %d times, want %d", len(stub.createdAccounts), len(req.Data.Accounts))
+	}
+
+	for i, in := range stub.createdProxies {
+		if strings.TrimSpace(in.Host) == "" || in.Port <= 0 {
+			t.Errorf("created proxy[%d] has bad endpoint: %+v", i, in)
+		}
+		if strings.TrimSpace(in.Username) == "" {
+			t.Errorf("created proxy[%d] lost its session username (per-account egress would collide)", i)
+		}
+	}
+	for i, in := range stub.createdAccounts {
+		if in.ProxyID == nil {
+			t.Errorf("account[%d] %q created without ProxyID (egress binding lost)", i, in.Name)
+		}
+		if in.Platform != "openai" || in.Type != "oauth" {
+			t.Errorf("account[%d] %q platform/type = %s/%s", i, in.Name, in.Platform, in.Type)
+		}
+		if tok, _ := in.Credentials["access_token"].(string); strings.TrimSpace(tok) == "" {
+			t.Errorf("account[%d] %q lost access_token", i, in.Name)
+		}
+		if by, _ := in.Extra["abc_reviewed_by"].(string); strings.TrimSpace(by) == "" {
+			t.Errorf("account[%d] %q lost extra.abc_reviewed_by", i, in.Name)
+		}
 	}
 }
