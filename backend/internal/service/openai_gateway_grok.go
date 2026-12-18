@@ -924,6 +924,11 @@ func sanitizeGrokResponsesInput(body []byte) ([]byte, error) {
 // view_image tool in the same turn can make Grok announce a tool call without
 // actually calling it, so remove only that redundant automatic choice.
 func stripRedundantGrokViewImageTool(body []byte) ([]byte, error) {
+	// Check tools before materializing a potentially large input array.
+	tools := gjson.GetBytes(body, "tools")
+	if !tools.IsArray() {
+		return body, nil
+	}
 	input := gjson.GetBytes(body, "input")
 	if !input.IsArray() {
 		return body, nil
@@ -949,10 +954,6 @@ func stripRedundantGrokViewImageTool(body []byte) ([]byte, error) {
 		}
 	}
 
-	tools := gjson.GetBytes(body, "tools")
-	if !tools.IsArray() {
-		return body, nil
-	}
 	filtered := make([]json.RawMessage, 0, len(tools.Array()))
 	changed := false
 	for _, tool := range tools.Array() {
@@ -1002,6 +1003,11 @@ func grokResponsesToolDedupKey(tool gjson.Result) string {
 // input items. xAI's untagged ModelInput decoder 422s on those fields.
 // Compaction items stay unmodified per the compact contract.
 func sanitizeGrokReasoningNullContent(body []byte) ([]byte, error) {
+	// An explicit null value cannot be escaped in JSON. No decode is needed
+	// when the literal is absent; false positives use the normal parser.
+	if !bytes.Contains(body, []byte("null")) {
+		return body, nil
+	}
 	input := gjson.GetBytes(body, "input")
 	if !input.Exists() || (!input.IsArray() && !input.IsObject()) {
 		return body, nil
