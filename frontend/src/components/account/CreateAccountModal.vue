@@ -3769,6 +3769,67 @@
         </div>
       </div>
 
+      <div
+        v-if="platformUsesGateway(form.platform, 'openai') && accountCategory === 'apikey'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.responsesImageFileOffload') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.responsesImageFileOffloadDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            data-testid="create-responses-image-file-offload-toggle"
+            :aria-checked="responsesImageFileOffloadEnabled"
+            @click="responsesImageFileOffloadEnabled = !responsesImageFileOffloadEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              responsesImageFileOffloadEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                responsesImageFileOffloadEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <div v-if="responsesImageFileOffloadEnabled" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label class="input-label">{{ t('admin.accounts.openai.responsesImageFileOffloadMaxImages') }}</label>
+            <input
+              v-model.number="responsesImageFileOffloadMaxImages"
+              type="number"
+              min="0"
+              step="1"
+              class="input"
+              data-testid="create-responses-image-file-offload-max-images-input"
+              :placeholder="t('admin.accounts.openai.responsesImageFileOffloadMaxImagesPlaceholder')"
+            />
+            <p class="input-hint">{{ t('admin.accounts.openai.responsesImageFileOffloadMaxImagesHint') }}</p>
+          </div>
+          <div>
+            <label class="input-label">{{ t('admin.accounts.openai.responsesImageFileOffloadTTLHours') }}</label>
+            <input
+              v-model.number="responsesImageFileOffloadTTLHours"
+              type="number"
+              min="1"
+              max="720"
+              step="1"
+              class="input"
+              data-testid="create-responses-image-file-offload-ttl-hours-input"
+              :placeholder="t('admin.accounts.openai.responsesImageFileOffloadTTLHoursPlaceholder')"
+            />
+            <p class="input-hint">{{ t('admin.accounts.openai.responsesImageFileOffloadTTLHoursHint') }}</p>
+          </div>
+        </div>
+      </div>
+
       <!-- Codex 视频读取桥接（仅 OpenAI OAuth） -->
       <div
         v-if="form.platform === 'openai' && form.type === 'oauth'"
@@ -4472,7 +4533,7 @@ import {
   type OpenCodeAccountMode,
   type OpenCodeGoProtocolRule
 } from '@/components/account/credentialsBuilder'
-import { listPlatforms } from '@/constants/platformCatalog'
+import { listPlatforms, platformUsesGateway } from '@/constants/platformCatalog'
 import {
   formatDateTimeLocalInput,
   getBrowserTimeZone,
@@ -4527,6 +4588,33 @@ const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefin
   const name = upstreamRequestIdHeader.value.trim()
   if (!name) return extra
   return { ...(extra || {}), upstream_request_id_header: name }
+}
+const DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_MAX_IMAGES = 512
+const DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS = 72
+const MIN_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS = 1
+const MAX_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS = 720
+const normalizeResponsesImageFileOffloadMaxImages = (raw: number | string | null | undefined): number => {
+  if (raw === null || raw === undefined || raw === '') return 0
+  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim())
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0
+  return Math.floor(parsed)
+}
+const normalizeResponsesImageFileOffloadTTLHours = (raw: number | string | null | undefined): number => {
+  if (raw === null || raw === undefined || raw === '') return DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS
+  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim())
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS
+  return Math.min(MAX_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS, Math.max(MIN_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS, Math.floor(parsed)))
+}
+const withResponsesImageFileOffload = <T extends Record<string, unknown> | undefined>(extra: T): T | Record<string, unknown> => {
+  if (!platformUsesGateway(form.platform, 'openai') || accountCategory.value !== 'apikey' || !responsesImageFileOffloadEnabled.value) {
+    return extra
+  }
+  return {
+    ...(extra || {}),
+    responses_image_file_offload: true,
+    responses_image_file_offload_max_images: normalizeResponsesImageFileOffloadMaxImages(responsesImageFileOffloadMaxImages.value),
+    responses_image_file_offload_ttl_hours: normalizeResponsesImageFileOffloadTTLHours(responsesImageFileOffloadTTLHours.value),
+  }
 }
 
 const baseUrlHint = computed(() => {
@@ -5070,6 +5158,9 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
+const responsesImageFileOffloadEnabled = ref(false)
+const responsesImageFileOffloadMaxImages = ref<number | string | null>(DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_MAX_IMAGES)
+const responsesImageFileOffloadTTLHours = ref<number | string | null>(DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS)
 type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
 const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
 const codexVideoReadBridgeModeOptions = computed(() => [
@@ -5625,6 +5716,11 @@ watch(
     if (platform !== 'openai' || category !== 'apikey') {
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
     }
+    if (!platformUsesGateway(platform, 'openai') || category !== 'apikey') {
+      responsesImageFileOffloadEnabled.value = false
+      responsesImageFileOffloadMaxImages.value = DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_MAX_IMAGES
+      responsesImageFileOffloadTTLHours.value = DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS
+    }
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
       anthropicAPIKeyAuthScheme.value = 'x_api_key'
@@ -6065,6 +6161,9 @@ const resetForm = () => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  responsesImageFileOffloadEnabled.value = false
+  responsesImageFileOffloadMaxImages.value = DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_MAX_IMAGES
+  responsesImageFileOffloadTTLHours.value = DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS
   codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
@@ -6650,7 +6749,7 @@ const handleSubmit = async () => {
   await doCreateAccount({
     ...form,
     group_ids: form.group_ids,
-    extra: withUpstreamRequestIdHeader(extra),
+    extra: withResponsesImageFileOffload(withUpstreamRequestIdHeader(extra)),
     upstream_billing_probe_enabled: upstreamBillingAutoProbeEnabled.value,
     upstream_billing_group_sync_enabled: upstreamGroupSyncEnabled.value,
     auto_pause_on_expired: autoPauseOnExpired.value
