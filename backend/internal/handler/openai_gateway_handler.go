@@ -771,6 +771,28 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return requestPayloadHashValue
 	}
 
+	// Preserve the original bytes for account failover. The first attempt
+	// still uses the in-memory slice; later attempts reload only on demand.
+	canonical := service.SpoolResponsesBody(h.cfg, reqStream && !videoRead, forwardBody)
+	var session *service.ResponsesBodySpool
+	if canonical != nil {
+		defer canonical.Close()
+		if bytes.Equal(sessionHashBody, forwardBody) {
+			session = canonical
+		} else {
+			session = service.SpoolResponsesBody(h.cfg, reqStream, sessionHashBody)
+			defer session.Close()
+		}
+		if session != nil {
+			sessionHashBody = nil
+		}
+		getRequestPayloadHash()
+		body = nil
+		if _, ok := c.Request.Body.(*pkghttputil.PrereadBody); ok {
+			c.Request.Body = http.NoBody
+		}
+	}
+
 	for {
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
@@ -942,7 +964,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 放在槽位获取前，deny/over-limit 可直接终止而不占槽。canonical
 		// forwardBody 保持不可变，策略结果只用于本次尝试的派生。
 		poolPolicyBody := forwardBody
-		if cappedBody, changed, err := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody); err != nil {
+		if canonical != nil && poolPolicyBody == nil {
+			poolPolicyBody, err = canonical.Bytes()
+			if err != nil {
+				releaseCompositePoolSelection(selection)
+				h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted)
+				return
+			}
+		}
+		if canonical != nil {
+			forwardBody = nil
+		}
+		if cappedBody, changed, err := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, poolPolicyBody); err != nil {
 			releaseCompositePoolSelection(selection)
 			respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
 				h.handleStreamingAwareError(cc, status, code, message, streamStarted)
@@ -1046,6 +1079,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
+			if canonical != nil {
+				forwardCtx = service.WithResponsesBodySpools(forwardCtx, canonical, session)
+			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
 		if videoSlotErr != nil {
@@ -1056,6 +1092,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if service.GetOpsCyberPolicy(c) != nil {
+			if session != nil {
+				var readErr error
+				sessionHashBody, readErr = session.Bytes()
+				if readErr != nil {
+					reqLog.Warn("cannot reload session body", zap.Error(readErr))
+				}
+			}
 			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, sessionHashBody, clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, ""), getRequestPayloadHash())
 		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
@@ -4427,7 +4470,7 @@ func (h *OpenAIGatewayHandler) mapUpstreamError(statusCode int) (int, string, st
 // handleForwardRequestBodyMemoryOverload ends a request when rewriting exhausts
 // local buffering capacity, without retrying or penalizing the upstream account.
 func (h *OpenAIGatewayHandler) handleForwardRequestBodyMemoryOverload(c *gin.Context, err error, streamStarted bool) bool {
-	if !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
+	if !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) && !errors.Is(err, service.ErrResponsesBodySpool) {
 		return false
 	}
 	// Stop compact heartbeats before inspecting or writing the response headers.

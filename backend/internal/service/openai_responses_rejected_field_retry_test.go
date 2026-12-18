@@ -767,3 +767,21 @@ func TestNormalizeOpenAIResponsesRejectedFieldRetryBodyClearsUntypedStatusAtInde
 	require.Equal(t, "keep_a", gjson.GetBytes(retryBody, "input.0.status").String())
 	require.False(t, gjson.GetBytes(retryBody, "input.1.status").Exists())
 }
+
+func TestResponsesSpoolRejectedFieldRetry(t *testing.T) {
+	input := strings.Repeat("x", 3<<20)
+	body := []byte(`{"model":"gpt-5.5","stream":true,"truncation":"auto","input":"` + input + `"}`)
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, `{"error":{"code":"unsupported_parameter","message":"Unsupported parameter: 'truncation'.","param":"truncation"}}`),
+		openAIResetRetryStreamResponse("retry", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+	}}
+	svc := newOpenAIRejectedFieldTestService(upstream)
+	svc.cfg.Gateway.ResponsesBodySpool = true
+	result, err := svc.Forward(context.Background(), newOpenAIRejectedFieldTestContext(body), newOpenAIRejectedFieldTestAccount(), body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, upstream.bodies, 2)
+	require.True(t, gjson.GetBytes(upstream.bodies[0], "truncation").Exists())
+	require.False(t, gjson.GetBytes(upstream.bodies[1], "truncation").Exists())
+	require.True(t, input == gjson.GetBytes(upstream.bodies[1], "input").String())
+}

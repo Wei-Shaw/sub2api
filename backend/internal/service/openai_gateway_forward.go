@@ -1137,6 +1137,23 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	// retry stays on the same account and is invisible to failover accounting.
 	connectionResetRetryUsed := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
+	var spool *ResponsesBodySpool
+	defer func() { spool.Close() }()
+	reload := func() error {
+		if spool == nil {
+			return nil
+		}
+		restored, readErr := spool.Bytes()
+		if readErr != nil {
+			return readErr
+		}
+		body = restored
+		requestView = newOpenAIRequestView(body)
+		if lineageEntryBody == nil {
+			lineageEntryBody = body
+		}
+		return nil
+	}
 	for {
 		// Build upstream request
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
@@ -1165,6 +1182,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		// Send request
+		spool = s.spoolResponsesAttempt(ctx, spool, account, upstreamReq, body, reqStream)
+		serviceTier := normalizeOpenAIServiceTier(requestView.ServiceTier)
+		if spool != nil {
+			rejectedFieldRetryState.releaseInitialBody()
+			reqBody = nil
+			requestView = openAIRequestView{}
+			if bytes.Equal(lineageEntryBody, body) {
+				lineageEntryBody = nil
+			}
+			body = nil
+		}
 		upstreamStart := time.Now()
 		// Snapshot the client-visible byte count before the attempt so the reset
 		// retry below can prove this attempt wrote nothing (keepalive comments are
@@ -1197,6 +1225,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
+				if readErr := reload(); readErr != nil {
+					return nil, readErr
+				}
 				connectionResetRetryUsed = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream connection reset before any client output (account: %s): %v", account.Name, err)
 				continue
@@ -1212,6 +1243,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Handle error response
 		if resp.StatusCode >= 400 {
+			if readErr := reload(); readErr != nil {
+				_ = resp.Body.Close()
+				return nil, readErr
+			}
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -1331,7 +1366,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			resp.Body = newResponsesClientToolStreamBody(resp.Body, mapping, maxLineSize, s.cfg)
 		}
 
-		serviceTier := normalizeOpenAIServiceTier(requestView.ServiceTier)
 		// 上游接受后只保留计费需要的标量，避免响应处理期间继续保活完整 input/tools map。
 		reqBody = nil
 
@@ -1345,6 +1379,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if reqStream {
 			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
 			if err != nil {
+				if readErr := reload(); readErr != nil {
+					return nil, readErr
+				}
 				// #8933: the upstream stream was reset after the connection was
 				// established but before any byte reached the client. Replay once on
 				// the same account; the reset is a transport incident, not an account

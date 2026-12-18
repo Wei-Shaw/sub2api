@@ -2879,3 +2879,15 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesBodySpoolEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	for _, value := range []string{"", "1", "0"} {
+		t.Setenv("GATEWAY_RESPONSES_BODY_SPOOL", value)
+		t.Setenv("GATEWAY_RESPONSES_BODY_SPOOL_DIR", "/var/tmp/spool")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, value == "1", cfg.Gateway.ResponsesBodySpool)
+		require.Equal(t, "/var/tmp/spool", cfg.Gateway.ResponsesBodySpoolDir)
+	}
+}

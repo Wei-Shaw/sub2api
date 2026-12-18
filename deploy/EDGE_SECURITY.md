@@ -123,6 +123,17 @@ CPU can remain quadratic for large arguments delivered in many small deltas.
 Measure this separately from allocation savings; cumulative bytes allocated in
 benchmarks are not retained heap or RSS.
 
+### Temporary storage for streamed Responses
+
+Set `GATEWAY_RESPONSES_BODY_SPOOL=1` to spool replay copies of large HTTP
+Responses requests (at least 2 MiB) during streaming. This is off by default.
+Set `GATEWAY_RESPONSES_BODY_SPOOL_DIR` to an existing writable directory inside
+the container or leave it empty for the OS temporary directory. Restart to apply.
+Use disk-backed storage with a quota. Up to three snapshots may coexist when
+the original, mapped and outbound bodies differ. Files are unlinked before
+writing private data. If creation or writing fails, the gateway logs a warning
+and retains the in-memory body. Ingress memory limits and parsing still apply.
+
 ## Trusted client IPs
 
 `security.trust_forwarded_ip_for_api_key_acl` is enabled by default for upgrade

@@ -335,3 +335,76 @@ func TestOpenAIStreamReadErrorMarksConnectionResetOnlyBeforeOutput(t *testing.T)
 		})
 	}
 }
+
+func TestResponsesSpoolResetBeforeOutput(t *testing.T) {
+	upstream := &openAIResetRetryUpstream{responses: []*http.Response{
+		openAIResetRetryStreamResponse("reset", &openAIStreamReadThenErrorCloser{reader: strings.NewReader(""), err: syscall.ECONNRESET}),
+		openAIResetRetryStreamResponse("replayed", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+	}}
+	c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+	svc.cfg.Gateway.ResponsesBodySpool = true
+	body = bytes.Replace(body, []byte("hi"), bytes.Repeat([]byte("x"), 3<<20), 1)
+	result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
+	require.NoError(t, err)
+	require.Len(t, upstream.bodies, 2)
+	require.Greater(t, len(upstream.bodies[0]), 3<<20)
+	require.True(t, bytes.Equal(upstream.bodies[0], upstream.bodies[1]))
+	require.Equal(t, 5, result.Usage.InputTokens)
+	require.Contains(t, rec.Body.String(), "response.completed")
+}
+
+func TestResponsesSpoolDirectory(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.ResponsesBodySpool = true
+	cfg.Gateway.ResponsesBodySpoolDir = t.TempDir()
+	t.Setenv("TMPDIR", cfg.Gateway.ResponsesBodySpoolDir+"/missing")
+	body := bytes.Repeat([]byte("x"), responsesSpoolThreshold)
+	require.Nil(t, SpoolResponsesBody(cfg, false, body))
+	require.Nil(t, SpoolResponsesBody(cfg, true, body[1:]))
+	spool := SpoolResponsesBody(cfg, true, body)
+	require.NotNil(t, spool)
+	defer spool.Close()
+	require.NoFileExists(t, spool.file.Name())
+	restored, err := spool.Bytes()
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(restored, body))
+	cfg.Gateway.ResponsesBodySpoolDir += "/missing"
+	require.Nil(t, SpoolResponsesBody(cfg, true, body))
+}
+
+func TestResponsesSpoolReuse(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.ResponsesBodySpool = true
+	cfg.Gateway.ResponsesBodySpoolDir = t.TempDir()
+	svc := &OpenAIGatewayService{cfg: cfg}
+	body := bytes.Repeat([]byte("x"), responsesSpoolThreshold)
+	canonical := SpoolResponsesBody(cfg, true, body)
+	require.NotNil(t, canonical)
+	defer canonical.Close()
+	ctx := WithResponsesBodySpools(context.Background(), canonical, nil)
+	attempt := func(prev *ResponsesBodySpool, b []byte) *ResponsesBodySpool {
+		req, err := http.NewRequest("POST", "https://example.invalid", bytes.NewReader(b))
+		require.NoError(t, err)
+		spool := svc.spoolResponsesAttempt(ctx, prev, newOpenAIResetRetryAccount(), req, b, true)
+		require.NotNil(t, spool)
+		defer req.Body.Close()
+		got, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(got, b))
+		return spool
+	}
+	shared := attempt(nil, bytes.Clone(body))
+	require.Same(t, canonical.file, shared.file)
+	changed := bytes.Clone(body)
+	changed[0] = 'y'
+	own := attempt(shared, changed)
+	defer own.Close()
+	require.NotSame(t, canonical.file, own.file)
+	require.Same(t, own, attempt(own, bytes.Clone(changed)))
+	again := attempt(own, body)
+	again.Close()
+	_, err := own.file.Stat()
+	require.Error(t, err)
+	_, err = canonical.file.Stat()
+	require.NoError(t, err)
+}

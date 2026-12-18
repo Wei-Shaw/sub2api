@@ -362,12 +362,15 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
+	var spool *ResponsesBodySpool
+	defer func() { spool.Close() }()
 	var resp *http.Response
 	var usage *OpenAIUsage
 	var firstTokenMs *int
 	responseID := ""
 	imageCount := 0
 	var imageOutputSizes []string
+	var serviceTier *string
 	for {
 		actualModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		if actualModel == "" {
@@ -382,6 +385,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			return nil, buildErr
 		}
 
+		spool = s.spoolResponsesAttempt(ctx, spool, account, upstreamReq, body, reqStream)
+		serviceTier = extractOpenAIServiceTierFromBody(body)
+		if spool != nil {
+			rejectedFieldRetryState.releaseInitialBody()
+			body = nil
+		}
 		upstreamStart := time.Now()
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -391,6 +400,13 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 		}
 		if resp.StatusCode >= 400 {
+			if spool != nil {
+				body, err = spool.Bytes()
+				if err != nil {
+					_ = resp.Body.Close()
+					return nil, err
+				}
+			}
 			// Peek only to identify an invalid task. Restore the body so the existing
 			// passthrough error handling sees the same response after recovery fails.
 			probeBody := s.readUpstreamErrorBody(resp)
@@ -456,6 +472,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if reqStream {
 			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
 			if handleErr != nil {
+				if spool != nil {
+					var readErr error
+					body, readErr = spool.Bytes()
+					if readErr != nil {
+						_ = resp.Body.Close()
+						return nil, readErr
+					}
+				}
 				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
 				); retry {
@@ -510,7 +534,6 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		break
 	}
 	defer func() { _ = resp.Body.Close() }()
-	serviceTier := extractOpenAIServiceTierFromBody(body)
 	s.bindHTTPResponseAccount(ctx, c, account, responseID)
 
 	// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
