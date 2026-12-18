@@ -130,18 +130,22 @@ func TestGetModelPricing_CaseInsensitive(t *testing.T) {
 	require.Equal(t, p1.InputPricePerToken, p2.InputPricePerToken)
 }
 
-func TestGetModelPricing_JevLatestInputOnlyAndChannelOverride(t *testing.T) {
-	svc := newTestBillingService()
-	pricing, err := svc.GetModelPricing("jev-latest")
-	require.NoError(t, err)
-	require.InDelta(t, 0.042/1_000_000, pricing.InputPricePerToken, 1e-15)
-	require.Zero(t, pricing.OutputPricePerToken)
+func TestGetModelPricing_JevInputOnlyAndChannelOverride(t *testing.T) {
+	for _, model := range []string{"jev-latest", "jev-preview"} {
+		t.Run(model, func(t *testing.T) {
+			svc := newTestBillingService()
+			pricing, err := svc.GetModelPricing(model)
+			require.NoError(t, err)
+			require.InDelta(t, 0.042/1_000_000, pricing.InputPricePerToken, 1e-15)
+			require.Zero(t, pricing.OutputPricePerToken)
 
-	input, output := 0.25/1_000_000, 0.5/1_000_000
-	pricing, err = svc.GetModelPricingWithChannel("jev-latest", &ChannelModelPricing{InputPrice: &input, OutputPrice: &output})
-	require.NoError(t, err)
-	require.Equal(t, input, pricing.InputPricePerToken)
-	require.Equal(t, output, pricing.OutputPricePerToken)
+			input, output := 0.25/1_000_000, 0.5/1_000_000
+			pricing, err = svc.GetModelPricingWithChannel(model, &ChannelModelPricing{InputPrice: &input, OutputPrice: &output})
+			require.NoError(t, err)
+			require.Equal(t, input, pricing.InputPricePerToken)
+			require.Equal(t, output, pricing.OutputPricePerToken)
+		})
+	}
 }
 
 // issue #3394: fallback warn 应按模型名去重,每个模型每进程最多打一条,

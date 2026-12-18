@@ -34,6 +34,13 @@ func TestValidateSystemOneRequestValidQuestionTypes(t *testing.T) {
 	}
 }
 
+func TestValidateSystemOneRequestAcceptsJevPreview(t *testing.T) {
+	body := []byte(`{"model":"jev-preview","state":"sample","questions":{"q":{"type":"noul"}}}`)
+	model, err := ValidateSystemOneRequest(body)
+	require.NoError(t, err)
+	require.Equal(t, JevPreviewModel, model)
+}
+
 func TestValidateSystemOneRequestRejectsInvalidRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string

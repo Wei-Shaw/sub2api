@@ -71,34 +71,38 @@ func newSystemOneTestContext() *gin.Context {
 }
 
 func TestForwardSystemOneForwardsNativeProtocolAndUsage(t *testing.T) {
-	requestBody := []byte(`{"model":"jev-latest","state":{"text":"sample"},"questions":{"q":{"type":"choice","instructions":"Pick","criteria":{"a":"A","b":"B"}}}}`)
-	responseBody := []byte(`{"model":"jev-1.13.0","answers":{"q":{"type":"choice","choice":"a"}},"usage":{"input_tokens":123,"output_tokens":7},"provider_extension":{"kept":true}}`)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, typesafeSystemOnePathForTest, r.URL.Path)
-		require.Equal(t, "Bearer ts-secret", r.Header.Get("Authorization"))
-		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
-		got, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
-		require.Equal(t, requestBody, got)
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("x-request-id", "req-jev")
-		_, err = w.Write(responseBody)
-		require.NoError(t, err)
-	}))
-	defer server.Close()
+	for _, model := range []string{typesafe.JevLatestModel, typesafe.JevPreviewModel} {
+		t.Run(model, func(t *testing.T) {
+			requestBody := []byte(`{"model":"` + model + `","state":{"text":"sample"},"questions":{"q":{"type":"choice","instructions":"Pick","criteria":{"a":"A","b":"B"}}}}`)
+			responseBody := []byte(`{"model":"jev-1.13.0","answers":{"q":{"type":"choice","choice":"a"}},"usage":{"input_tokens":123,"output_tokens":7},"provider_extension":{"kept":true}}`)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, typesafeSystemOnePathForTest, r.URL.Path)
+				require.Equal(t, "Bearer ts-secret", r.Header.Get("Authorization"))
+				require.Equal(t, "application/json", r.Header.Get("Content-Type"))
+				got, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.Equal(t, requestBody, got)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("x-request-id", "req-jev")
+				_, err = w.Write(responseBody)
+				require.NoError(t, err)
+			}))
+			defer server.Close()
 
-	svc := newSystemOneTestService(&systemOneHTTPUpstream{do: server.Client().Do})
-	account := &Account{ID: 7, Platform: PlatformTypeSafe, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": server.URL, "api_key": "ts-secret"}}
-	result, err := svc.ForwardSystemOne(context.Background(), newSystemOneTestContext(), account, requestBody)
-	require.NoError(t, err)
-	require.Equal(t, responseBody, result.Body)
-	require.Equal(t, http.StatusOK, result.StatusCode)
-	require.Equal(t, "application/json; charset=utf-8", result.ContentType)
-	require.Equal(t, "req-jev", result.RequestID)
-	require.Equal(t, "jev-latest", result.Model)
-	require.Equal(t, "jev-1.13.0", result.UpstreamResponseModel)
-	require.Equal(t, 123, result.Usage.InputTokens)
-	require.Equal(t, 7, result.Usage.OutputTokens)
+			svc := newSystemOneTestService(&systemOneHTTPUpstream{do: server.Client().Do})
+			account := &Account{ID: 7, Platform: PlatformTypeSafe, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": server.URL, "api_key": "ts-secret"}}
+			result, err := svc.ForwardSystemOne(context.Background(), newSystemOneTestContext(), account, requestBody)
+			require.NoError(t, err)
+			require.Equal(t, responseBody, result.Body)
+			require.Equal(t, http.StatusOK, result.StatusCode)
+			require.Equal(t, "application/json; charset=utf-8", result.ContentType)
+			require.Equal(t, "req-jev", result.RequestID)
+			require.Equal(t, model, result.Model)
+			require.Equal(t, "jev-1.13.0", result.UpstreamResponseModel)
+			require.Equal(t, 123, result.Usage.InputTokens)
+			require.Equal(t, 7, result.Usage.OutputTokens)
+		})
+	}
 }
 
 func TestForwardSystemOneAllowsSuccessfulResponseWithoutModel(t *testing.T) {

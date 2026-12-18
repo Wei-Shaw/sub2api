@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	DefaultBaseURL = "https://api.typesafe.ai"
-	SystemOnePath  = "/v1/systemone"
-	JevLatestModel = "jev-latest"
+	DefaultBaseURL  = "https://api.typesafe.ai"
+	SystemOnePath   = "/v1/systemone"
+	JevLatestModel  = "jev-latest"
+	JevPreviewModel = "jev-preview"
 )
 
 type Question struct {
