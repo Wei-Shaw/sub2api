@@ -214,7 +214,10 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Accept", "application/json")
-	applyOpenAICodexProbeHeaders(req.Header)
+	// No synthetic Codex identity: this probes generic Responses tool-call
+	// support for a plain API Key, and Codex headers make official Keys
+	// backed by ChatGPT subscription API-credit promos fail as Codex usage
+	// (#9506).
 
 	// 账号级请求头覆写：能力探测与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
