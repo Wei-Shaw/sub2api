@@ -69,8 +69,9 @@ func NewTurnError(reason string) TurnError {
 }
 
 // ErrUnsupported indicates that the selected account cannot execute server-side
-// video inspection because direct OpenAI OAuth credentials are required.
-var ErrUnsupported = TurnError{reason: "video_read requires a direct OpenAI OAuth credential"}
+// video inspection because either a direct OpenAI OAuth credential or an
+// explicitly enabled OpenAI API key credential is required.
+var ErrUnsupported = TurnError{reason: "video_read requires a direct OpenAI OAuth credential or an OpenAI API key with video_read bridge enabled"}
 
 func (e TurnError) Error() string       { return e.reason }
 func (TurnError) StatusCode() int       { return http.StatusUnprocessableEntity }

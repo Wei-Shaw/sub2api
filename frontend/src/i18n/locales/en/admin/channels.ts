@@ -217,7 +217,7 @@ export default {
         codexImageGenerationBridge: 'Codex Image Generation Bridge',
         codexImageGenerationBridgeHint: 'When enabled, only non-Responses Lite Codex /responses text requests in OpenAI groups receive the hosted image_generation tool. The bridge does not inject tools for Responses Lite; local image_gen handling follows the client and account policy. Leave this off unless routed accounts support image generation.',
         codexVideoReadBridge: 'Codex video_read Bridge',
-        codexVideoReadBridgeHint: 'Controls /v1/files in-memory MP4 staging and server-side video_read bridging for non-streaming /v1/responses requests in OpenAI groups (direct OpenAI OAuth only; account-level overrides take precedence). "Follow global" leaves no channel override.',
+        codexVideoReadBridgeHint: 'Controls /v1/files in-memory MP4 staging and server-side video_read bridging for non-streaming /v1/responses requests in OpenAI groups (applies to direct OpenAI OAuth by default; API key accounts require explicit per-account opt-in; account-level overrides take precedence). "Follow global" leaves no channel override.',
         codexVideoReadBridgeInherit: 'Follow global',
         codexVideoReadBridgeEnabled: 'Enable',
         codexVideoReadBridgeDisabled: 'Disable',
