@@ -137,9 +137,9 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		})
 		return fmt.Errorf("invalid paid amount from provider: %v", paid)
 	}
-	if math.Abs(paid-o.PayAmount) > paymentAmountToleranceForCurrency(PaymentOrderCurrency(o)) {
+	if err := s.validateOrderPaymentAmount(ctx, o, tradeNo, paid, pk); err != nil {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_AMOUNT_MISMATCH", pk, map[string]any{"expected": o.PayAmount, "paid": paid, "tradeNo": tradeNo})
-		return fmt.Errorf("amount mismatch: expected %s, got %s", strconv.FormatFloat(o.PayAmount, 'f', -1, 64), strconv.FormatFloat(paid, 'f', -1, 64))
+		return err
 	}
 	return s.toPaid(ctx, o, tradeNo, paid, pk)
 }
@@ -190,6 +190,17 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 		return fmt.Errorf("update to PAID: %w", err)
 	}
 	if c == 0 {
+		if strings.EqualFold(pk, payment.TypeEasyPay) {
+			current, loadErr := s.entClient.PaymentOrder.Get(ctx, o.ID)
+			if loadErr != nil {
+				return fmt.Errorf("reload recorded payment: %w", loadErr)
+			}
+			if paymentOrderHasRecordedAmount(current) {
+				if err := validateRecordedEasyPayAmount(current, tradeNo, paid); err != nil {
+					return err
+				}
+			}
+		}
 		return s.alreadyProcessed(ctx, o)
 	}
 	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired {

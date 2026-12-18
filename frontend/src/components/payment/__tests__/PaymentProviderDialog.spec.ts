@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import PaymentProviderDialog from '@/components/payment/PaymentProviderDialog.vue'
 import { STRIPE_SDK_API_VERSION } from '@/components/payment/providerConfig'
@@ -10,6 +10,9 @@ const messages: Record<string, string> = {
   'admin.settings.payment.easypayCustomMethods': 'Custom EasyPay methods',
   'admin.settings.payment.easypayCustomMethodsHint': 'Add provider-specific EasyPay type values.',
   'admin.settings.payment.addCustomMethod': 'Add method',
+  'admin.settings.payment.field_maxAmountAdjustment': 'Maximum payment tail adjustment (CNY)',
+  'admin.settings.payment.field_maxAmountAdjustmentHint': 'Disabled by default; only upward tails are permitted after signature and upstream confirmation, without increasing credited balance.',
+  'admin.settings.payment.validationEasyPayMaxAmountAdjustment': 'Enter a maximum adjustment from 0 to 0.99 CNY.',
   'admin.settings.payment.customMethodType': 'Payment type',
   'admin.settings.payment.customMethodUpstreamType': 'Upstream type',
   'admin.settings.payment.customMethodDisplayName': 'Display name',
@@ -22,6 +25,10 @@ const messages: Record<string, string> = {
   'admin.settings.payment.stripeWebhookApiVersionHint': 'Use Stripe API version {version}.',
   'admin.settings.payment.airwallexWebhookHint': 'Select payment_intent.succeeded and use the latest stable API version.',
 }
+
+const { showError } = vi.hoisted(() => ({ showError: vi.fn() }))
+
+vi.mock('@/stores', () => ({ useAppStore: () => ({ showError }) }))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -118,6 +125,80 @@ describe('PaymentProviderDialog callback URLs', () => {
     const payload = wrapper.emitted('save')?.[0]?.[0] as { config: Record<string, string> }
     expect(payload.config.notifyUrl).toBe(expectedNotify + '/api/v1/payment/webhook/easypay')
     expect(payload.config.returnUrl).toBe(expectedReturn + '/payment/result')
+    wrapper.unmount()
+  })
+})
+
+describe('PaymentProviderDialog EasyPay tail adjustment', () => {
+  function amountInput(wrapper: ReturnType<typeof mountDialog>) {
+    const label = wrapper.findAll('label').find(label =>
+      label.text().includes(messages['admin.settings.payment.field_maxAmountAdjustment']),
+    )
+    const element = label?.element.parentElement?.querySelector('input')
+    const input = wrapper.findAll('input').find(input => input.element === element)
+    if (!input) throw new Error('maximum amount adjustment input not found')
+    return input
+  }
+
+  function easyPayProvider(config: Record<string, string> = {}) {
+    return providerFactory({
+      provider_key: 'easypay', name: 'EasyPay', supported_types: ['alipay'],
+      config: { pid: 'pid-1', pkey: 'test-secret', apiBase: 'https://pay.example.com', ...config },
+    })
+  }
+
+  it('defaults new providers to disabled and saves an explicitly enabled adjustment', async () => {
+    const wrapper = mountDialog()
+    const provider = easyPayProvider()
+    ;(wrapper.vm as unknown as { reset: (key: string) => void }).reset('easypay')
+    await nextTick()
+    expect(amountInput(wrapper).element.value).toBe('0')
+    expect(wrapper.text()).toContain(messages['admin.settings.payment.field_maxAmountAdjustmentHint'])
+
+    ;(wrapper.vm as unknown as { loadProvider: (provider: ProviderInstance) => void }).loadProvider(provider)
+    await nextTick()
+    await amountInput(wrapper).setValue('0.03')
+    await wrapper.find('form').trigger('submit')
+    const payload = wrapper.emitted('save')?.[0]?.[0] as { config: Record<string, string> }
+    expect(payload.config.maxAmountAdjustment).toBe('0.03')
+    wrapper.unmount()
+  })
+
+  it.each([undefined, '0', '0.01', '0.03', '0.99'])('loads and preserves an existing adjustment %s', async stored => {
+    const provider = easyPayProvider(stored === undefined ? {} : { maxAmountAdjustment: stored })
+    const wrapper = mountDialog({ editing: provider })
+    ;(wrapper.vm as unknown as { loadProvider: (provider: ProviderInstance) => void }).loadProvider(provider)
+    await nextTick()
+    expect(amountInput(wrapper).element.value).toBe(stored ?? '0')
+    await wrapper.find('form').trigger('submit')
+    const payload = wrapper.emitted('save')?.[0]?.[0] as { config: Record<string, string> }
+    expect(payload.config.maxAmountAdjustment).toBe(stored ?? '0')
+    wrapper.unmount()
+  })
+
+  it.each(['', '0'])('explicitly disables a previously configured adjustment with %j', async value => {
+    const provider = easyPayProvider({ maxAmountAdjustment: '0.03' })
+    const wrapper = mountDialog({ editing: provider })
+    ;(wrapper.vm as unknown as { loadProvider: (provider: ProviderInstance) => void }).loadProvider(provider)
+    await nextTick()
+    await amountInput(wrapper).setValue(value)
+    await wrapper.find('form').trigger('submit')
+    const payload = wrapper.emitted('save')?.[0]?.[0] as { config: Record<string, string> }
+    expect(payload.config.maxAmountAdjustment).toBe('0')
+    wrapper.unmount()
+  })
+
+  it.each(['-0.01', '1', '0.999', 'NaN', 'Infinity', '1e-2'])('rejects invalid adjustment %s before saving', async value => {
+    showError.mockClear()
+    const provider = easyPayProvider()
+    const wrapper = mountDialog({ editing: provider })
+    ;(wrapper.vm as unknown as { loadProvider: (provider: ProviderInstance) => void }).loadProvider(provider)
+    await nextTick()
+    await amountInput(wrapper).setValue(value)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.emitted('save')).toBeUndefined()
+    expect(showError).toHaveBeenCalledWith(messages['admin.settings.payment.validationEasyPayMaxAmountAdjustment'])
     wrapper.unmount()
   })
 })

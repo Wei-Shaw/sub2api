@@ -195,15 +195,23 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 			resp = retriedResp
 		}
 		notificationTradeNo := o.PaymentTradeNo
-		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
-			if _, updateErr := s.entClient.PaymentOrder.Update().
-				Where(paymentorder.IDEQ(o.ID)).
-				SetPaymentTradeNo(upstreamTradeNo).
-				Save(ctx); updateErr != nil {
-				slog.Error("persist upstream trade no during checkPaid failed", "orderID", o.ID, "tradeNo", upstreamTradeNo, "error", updateErr)
-			} else {
-				o.PaymentTradeNo = upstreamTradeNo
+		if tradeNo := resp.Metadata["trade_no"]; prov.ProviderKey() == payment.TypeEasyPay && tradeNo != "" {
+			// Keep the upstream identifier exact, including case. It can also
+			// legitimately equal out_trade_no, unlike a query fallback value.
+			notificationTradeNo = tradeNo
+		} else if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
+			if prov.ProviderKey() != payment.TypeEasyPay {
+				if _, updateErr := s.entClient.PaymentOrder.Update().
+					Where(paymentorder.IDEQ(o.ID)).
+					SetPaymentTradeNo(upstreamTradeNo).
+					Save(ctx); updateErr != nil {
+					slog.Error("persist upstream trade no during checkPaid failed", "orderID", o.ID, "tradeNo", upstreamTradeNo, "error", updateErr)
+				} else {
+					o.PaymentTradeNo = upstreamTradeNo
+				}
 			}
+			// EasyPay persists the trade number atomically with PAID, after
+			// validating the amount and the existing order binding.
 			notificationTradeNo = upstreamTradeNo
 		}
 		if err := s.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
