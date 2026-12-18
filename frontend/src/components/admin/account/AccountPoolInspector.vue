@@ -79,6 +79,7 @@
         <div
           v-for="group in visibleGroups"
           :key="group.key"
+          :data-testid="`pool-group-${group.key}`"
           class="rounded-lg border p-3 dark:border-dark-700"
           :class="group.overLimit
             ? 'border-amber-300 bg-amber-50/60 dark:border-amber-700/60 dark:bg-amber-900/10'
