@@ -1046,6 +1046,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
+			if reqStream && !videoRead && account.IsOpenAI() && h.cfg != nil && h.cfg.Gateway.ResponsesBodySharing && len(forwardBody) >= 512<<10 {
+				forwardCtx = service.WithResponsesBase(forwardCtx, forwardBody)
+			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
 		if videoSlotErr != nil {
