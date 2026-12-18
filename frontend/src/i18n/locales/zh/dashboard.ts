@@ -113,6 +113,18 @@ export default {
     importToCcSwitch: '导入到 CCS',
     copyAgentConfig: '复制 AgentConfig',
     agentConfigCopied: '已复制 AgentConfig 链接',
+    agentConfigKeyCopied: '已复制含 API Key 的加密 AgentConfig 链接',
+    agentConfigPasswordRequired: '请输入导出密码以包含 API Key',
+    agentConfigDialog: {
+      title: '复制 AgentConfig 链接',
+      description:
+        '设置一个密码，将 API Key 加密进 AgentConfig self bundle。导入时输入同一密码即可解密并直接使用 API Key；链接中不会出现明文 Key。',
+      passwordLabel: '导出密码',
+      passwordPlaceholder: '用于加密 bundle 的密码',
+      note: '请将此密码与链接分开保存。',
+      copyWithKey: '复制含 API Key 的链接',
+      copyWithoutKey: '仅复制网关'
+    },
     agentConfigCopyFailed: '复制 AgentConfig 链接失败',
     agentConfigTooLarge: '配置过大，无法生成 AgentConfig 链接',
     enable: '启用',
