@@ -371,31 +371,58 @@ func sanitizeGrokCompactionReplayBody(body []byte) ([]byte, bool, error) {
 }
 
 func dropEmptyGrokReplayReasoning(requestBody map[string]any) bool {
-	items, ok := requestBody["input"].([]any)
-	if !ok {
+	switch input := requestBody["input"].(type) {
+	case []any:
+		filtered := input[:0]
+		changed := false
+		for _, rawItem := range input {
+			if isEmptyGrokReplayReasoningItem(rawItem) {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, rawItem)
+		}
+		if !changed {
+			return false
+		}
+		if len(filtered) == 0 {
+			delete(requestBody, "input")
+			return true
+		}
+		requestBody["input"] = filtered
+		return true
+	case map[string]any:
+		if !isEmptyGrokReplayReasoningItem(input) {
+			return false
+		}
+		delete(requestBody, "input")
+		return true
+	default:
 		return false
 	}
-	filtered := items[:0]
-	changed := false
-	for _, rawItem := range items {
-		item, ok := rawItem.(map[string]any)
-		if !ok || strings.TrimSpace(grokStringValue(item["type"])) != "reasoning" {
-			filtered = append(filtered, rawItem)
-			continue
-		}
-		summary, _ := item["summary"].([]any)
-		content, hasContent := item["content"]
-		_, hasEncrypted := item["encrypted_content"]
-		if hasEncrypted || len(summary) > 0 || (hasContent && content != nil) {
-			filtered = append(filtered, rawItem)
-			continue
-		}
-		changed = true
+}
+
+func isEmptyGrokReplayReasoningItem(rawItem any) bool {
+	item, ok := rawItem.(map[string]any)
+	if !ok || !strings.EqualFold(strings.TrimSpace(grokStringValue(item["type"])), "reasoning") {
+		return false
 	}
-	if changed {
-		requestBody["input"] = filtered
+	summary, _ := item["summary"].([]any)
+	_, hasEncrypted := item["encrypted_content"]
+	return !hasEncrypted && len(summary) == 0 && !grokReasoningItemHasContent(item["content"])
+}
+
+func grokReasoningItemHasContent(content any) bool {
+	switch typed := content.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case []any:
+		return len(typed) > 0
+	default:
+		return true
 	}
-	return changed
 }
 
 // requestHasGrokEncryptedReasoning reports whether the outbound Responses body
@@ -509,6 +536,11 @@ func trimGrokInvalidEncryptedContentRetryBody(body []byte) ([]byte, bool, error)
 	if !trimOpenAIEncryptedReasoningItems(requestBody) {
 		return body, false, nil
 	}
+	// sanitizeGrokResponsesModelInput injects an empty summary array on reasoning
+	// items for xAI's ModelInput decoder. Drop reasoning items that become empty
+	// after stripping encrypted_content so retry payloads do not retain hollow
+	// reasoning shells.
+	dropEmptyGrokReplayReasoning(requestBody)
 
 	retryBody, err := marshalOpenAIUpstreamJSON(requestBody)
 	if err != nil {
