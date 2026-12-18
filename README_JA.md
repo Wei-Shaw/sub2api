@@ -169,6 +169,11 @@
 <td><a href="https://www.dataeyes.vip/?promoter_code=9dkfv2r3">DataEyesAI</a> は、開発者と企業向けのワンストップ AI API プラットフォームです。統一 API を通じて OpenAI、Claude、Gemini などの主要モデルを利用でき、AI コーディングからテキスト・画像・音声・動画の生成まで幅広く対応しています。Claude Code や Codex などの主要な AI コーディングツールに対応し、従量課金、リアルタイムの利用状況・コスト監視、24時間365日のテクニカルサポートを提供。モデル連携をより手軽にし、開発コストを管理しやすくします。<a href="https://www.dataeyes.vip/?promoter_code=9dkfv2r3">こちらのリンク</a>から新規登録すると、利用クレジットを受け取れます。コード開発からマルチモーダル制作まで、AI 活用をここから始めましょう！</td>
 </tr>
 
+<tr>
+<td width="180"><a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api"><img src="assets/partners/logos/flewip.jpg" alt="FlewIP" width="150"></a></td>
+<td><a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api">FlewIP</a> は、開発者・企業・データ駆動型プロジェクト向けに、信頼性の高いグローバルプロキシソリューションを提供しています。190 以上の国をカバーするレジデンシャルプロキシおよび静的 ISP プロキシ、柔軟なローテーション／スティッキーセッション、HTTP(S)/SOCKS5 対応により、Web スクレイピング、AI ワークフロー、自動化、SEO モニタリング、EC リサーチを強力にサポートします。レジデンシャルプロキシはわずか $0.18/GB から、米国静的 ISP プロキシは $2/IP/月 から利用可能です。有効期限なしのレジデンシャルトラフィックと柔軟な無制限帯域プランにより、運用のスケールも容易になります。<a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api">今すぐ無料トライアルを開始</a>して、FlewIP のグローバルプロキシネットワークをお試しください。</td>
+</tr>
+
 </table>
 
 </details>
