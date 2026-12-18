@@ -1151,6 +1151,88 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
   return data
 }
 
+/**
+ * 降智检测（模型指纹检测）请求参数。
+ * 后端用账号自己的 base_url + api_key 直连上游，发一轮挑战并与参考库比对。
+ */
+export type DegradeCheckAPI = 'auto' | 'responses' | 'chat_completions' | 'messages' | 'gemini'
+
+export interface DegradeCheckRequest {
+  model: string
+  api?: DegradeCheckAPI
+  count?: number
+  no_stream?: boolean
+  effort?: string
+  strict?: boolean
+}
+
+export interface DegradeCheckCandidate {
+  model: string
+  display_name: string
+  family: string
+  family_name: string
+  score: number
+  probability: number | null
+}
+
+export interface DegradeCheckSample {
+  state: string
+  count: number
+  expected_count: number
+  first_byte_ms: number | null
+  response_model: string | null
+  error: string | null
+}
+
+export interface DegradeCheckResult {
+  account_id: number
+  platform: string
+  api: string
+  base_url: string
+  model: string
+  decision: string
+  prediction: string
+  prediction_name: string
+  family_prediction_name: string
+  probability: number | null
+  probability_status: string
+  ranking_score: number | null
+  used_outputs: number
+  evidence_label: string
+  evidence_reason: string
+  candidates: DegradeCheckCandidate[]
+  samples: DegradeCheckSample[]
+  error: string | null
+  effective_model?: string
+  degrade_suspect?: boolean
+  bank_built_at: string
+  duration_ms: number
+}
+
+/** 一轮检测可能需要等待上游生成几百个整数，远超默认 30s 请求超时。 */
+export const DEGRADE_CHECK_TIMEOUT_MS = 200_000
+
+/**
+ * Run one model-fingerprint (degrade) detection round against the account upstream.
+ * @param id - Account ID
+ * @param payload - Model name and optional sampling options
+ */
+export async function degradeCheck(id: number, payload: DegradeCheckRequest): Promise<DegradeCheckResult> {
+  const { data } = await apiClient.post<DegradeCheckResult>(`/admin/accounts/${id}/degrade-check`, payload, {
+    timeout: DEGRADE_CHECK_TIMEOUT_MS
+  })
+  return data
+}
+
+/**
+ * Clear the "suspected degrade" marker written by a detection round.
+ * Restores scheduling only when the detection itself turned it off.
+ */
+export async function clearDegradeSuspect(id: number): Promise<Account> {
+  const { data } = await apiClient.post<Account>(`/admin/accounts/${id}/clear-degrade-suspect`)
+  return data
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,
@@ -1220,7 +1302,9 @@ export const accountsAPI = {
   updateOpenCodeGoUsageSettings,
   getOpenCodeGoUsage,
   setOpenCodeGoUsageAutoRefresh,
-  refreshOpenCodeGoUsage
+  refreshOpenCodeGoUsage,
+  degradeCheck,
+  clearDegradeSuspect
 }
 
 export default accountsAPI

@@ -27,7 +27,7 @@
           {{ tempUnschedRecoveryText }}
         </span>
       </div>
-      <span v-else :class="['badge text-xs', statusClass]">
+      <span v-else :class="['badge text-xs', statusClass]" :title="degradeSuspect ? degradeSuspectTitle : undefined">
         {{ statusText }}
       </span>
     </template>
@@ -286,6 +286,21 @@ const hasError = computed(() => {
   return props.account.status === 'error'
 })
 
+// Computed: 疑似降智标记（由降智检测写入 account.extra.degrade_suspect）
+const degradeSuspect = computed<Record<string, unknown> | null>(() => {
+  const extra = props.account.extra as Record<string, unknown> | undefined
+  const marker = extra?.degrade_suspect
+  return marker && typeof marker === 'object' ? (marker as Record<string, unknown>) : null
+})
+
+const degradeSuspectTitle = computed(() => {
+  const marker = degradeSuspect.value
+  if (!marker) return ''
+  const requested = String(marker.effective_model || marker.requested_model || '')
+  const prediction = String(marker.prediction_name || marker.prediction || '')
+  return t('admin.accounts.status.degradeSuspectDetail', { requested, prediction })
+})
+
 const isQuotaExceeded = computed(() => {
   const exceeded = (used?: number | null, limit?: number | null) =>
     typeof limit === 'number' && limit > 0 && typeof used === 'number' && used >= limit
@@ -323,6 +338,9 @@ const statusClass = computed(() => {
   if (hasError.value) {
     return 'badge-danger'
   }
+  if (degradeSuspect.value) {
+    return 'badge-warning'
+  }
   if (isTempUnschedulable.value) {
     return 'badge-warning'
   }
@@ -342,6 +360,9 @@ const statusClass = computed(() => {
 const statusText = computed(() => {
   if (hasError.value) {
     return t('admin.accounts.status.error')
+  }
+  if (degradeSuspect.value) {
+    return t('admin.accounts.status.degradeSuspect')
   }
   if (isTempUnschedulable.value) {
     return t('admin.accounts.status.tempUnschedulable')

@@ -69,6 +69,7 @@ type AccountHandler struct {
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	cfg                     *config.Config
 	opencodeGoUsage         *service.OpenCodeGoUsageService
+	degradeCheck            *service.AccountDegradeCheckService
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.
@@ -116,6 +117,7 @@ func NewAccountHandler(
 		sessionLimitCache:       sessionLimitCache,
 		rpmCache:                rpmCache,
 		tokenCacheInvalidator:   tokenCacheInvalidator,
+		degradeCheck:            service.NewAccountDegradeCheckService(degradeCheckSampler(accountTestService)),
 	}
 }
 
