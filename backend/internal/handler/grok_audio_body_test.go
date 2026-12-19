@@ -32,6 +32,7 @@ func TestGrokVoiceRequestBodyMemoryOverload(t *testing.T) {
 	for _, endpoint := range []string{"tts", "stt", "custom-voices"} {
 		t.Run(endpoint, func(t *testing.T) {
 			router := gin.New()
+			// A 1-byte budget can never hold the body: the request is too large to buffer.
 			router.Use(middleware.RequestBodyLimit(1024, pkghttputil.NewBodyMemoryBudget(1)))
 			router.Use(func(c *gin.Context) {
 				c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{
@@ -49,9 +50,9 @@ func TestGrokVoiceRequestBodyMemoryOverload(t *testing.T) {
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 
-			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-			require.Equal(t, "1", rec.Header().Get("Retry-After"))
-			require.Contains(t, rec.Body.String(), "Request body buffering capacity is exhausted")
+			require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+			require.Empty(t, rec.Header().Get("Retry-After"))
+			require.Contains(t, rec.Body.String(), "request_too_large")
 		})
 	}
 }

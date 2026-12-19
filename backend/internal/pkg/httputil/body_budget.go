@@ -3,12 +3,18 @@ package httputil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 )
 
 // ErrRequestBodyMemoryBudget means this instance cannot buffer another request
 // body yet. It is transient overload, not a malformed or oversized request.
 var ErrRequestBodyMemoryBudget = errors.New("request body memory budget exhausted")
+
+// ErrRequestBodyExceedsMemoryBudget means one request alone needs more than the
+// whole budget, so retrying can never succeed. It still matches
+// ErrRequestBodyMemoryBudget for callers that only stop work on exhaustion.
+var ErrRequestBodyExceedsMemoryBudget = fmt.Errorf("%w: request needs more than the whole budget", ErrRequestBodyMemoryBudget)
 
 // BodyMemoryBudget bounds buffered ingress allocations across requests. It
 // counts chunks, their contiguous copy, decoded output and the decoder window;
@@ -26,6 +32,7 @@ func NewBodyMemoryBudget(limit int64) *BodyMemoryBudget {
 type bodyMemoryReservation struct {
 	mu     sync.Mutex
 	budget *BodyMemoryBudget
+	parent *bodyMemoryReservation
 	bytes  int64
 	closed bool
 }
@@ -57,7 +64,7 @@ func WithRequestBodyMemoryScope(ctx context.Context) (context.Context, func()) {
 	parent.mu.Lock()
 	closed := parent.closed
 	parent.mu.Unlock()
-	r := &bodyMemoryReservation{budget: parent.budget, closed: closed}
+	r := &bodyMemoryReservation{budget: parent.budget, parent: parent, closed: closed}
 	return context.WithValue(ctx, bodyMemoryReservationKey{}, r), r.release
 }
 
@@ -105,6 +112,20 @@ func DetachRequestBodyMemory(ctx context.Context, n int64) (context.Context, fun
 	return detached, release, nil
 }
 
+// heldByParents sums the bytes held by the reservations enclosing r. Locks are
+// taken child first, then parent, one at a time.
+func (r *bodyMemoryReservation) heldByParents() int64 {
+	var held int64
+	for p := r.parent; p != nil; p = p.parent {
+		p.mu.Lock()
+		if !p.closed {
+			held += p.bytes
+		}
+		p.mu.Unlock()
+	}
+	return held
+}
+
 func (r *bodyMemoryReservation) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -146,6 +167,11 @@ func reserveBodyMemory(ctx context.Context, n int64) error {
 	defer r.mu.Unlock()
 	if r.closed {
 		return ErrRequestBodyMemoryBudget
+	}
+	// What this request already holds (its own reservation plus the enclosing
+	// ones) plus n can never fit, however many other requests finish first.
+	if n > r.budget.limit-r.bytes-r.heldByParents() {
+		return ErrRequestBodyExceedsMemoryBudget
 	}
 	r.budget.mu.Lock()
 	defer r.budget.mu.Unlock()
