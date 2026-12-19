@@ -426,6 +426,12 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		upstreamMsg,
 		retryableOnSameAccount || oauth429Retry,
 	)
+	if statusCode == http.StatusServiceUnavailable && failoverErr.RequestScopedTransient &&
+		!openAICapacityShedAllowsSameAccountRetry(failoverErr.UpstreamRetryAfter) &&
+		account != nil && account.Platform == PlatformOpenAI && !account.IsPoolMode() &&
+		s.cfg != nil && s.cfg.Gateway.OpenAICapacityShedLongRetryAfterPolicy == config.OpenAICapacityShedLongRetryAfterPolicyRetry {
+		failoverErr.RetryableOnSameAccount = true
+	}
 	if shouldDisable && account != nil && account.Platform == PlatformOpenAI && failoverErr.RequestScopedTransient {
 		// A configured model cooldown takes precedence over capacity-shed replay.
 		failoverErr.RetryableOnSameAccount = false
