@@ -101,15 +101,15 @@ func TestGenerateSessionHash_SystemPlusMessages(t *testing.T) {
 	h2 := svc.GenerateSessionHash(withoutSystem)
 	require.NotEmpty(t, h1)
 	require.NotEmpty(t, h2)
-	require.NotEqual(t, h1, h2, "system prompt should be part of digest, producing different hash")
+	require.Equal(t, h1, h2, "the top-level system prompt is not part of the anchor")
 }
 
-func TestGenerateSessionHash_SystemOnlyProducesHash(t *testing.T) {
+func TestGenerateSessionHash_SystemOnlyWithoutContextHasNoAnchor(t *testing.T) {
 	svc := &GatewayService{}
 	parsed := mustParseSessionHashRequest(t, anthropicSessionBody("You are a helpful assistant.", nil, ""), nil)
 
 	hash := svc.GenerateSessionHash(parsed)
-	require.NotEmpty(t, hash, "system prompt alone should produce a hash as part of full digest")
+	require.Empty(t, hash)
 }
 
 func TestGenerateSessionHash_DifferentSystemsSameMessages(t *testing.T) {
@@ -119,7 +119,7 @@ func TestGenerateSessionHash_DifferentSystemsSameMessages(t *testing.T) {
 
 	h1 := svc.GenerateSessionHash(parsed1)
 	h2 := svc.GenerateSessionHash(parsed2)
-	require.NotEqual(t, h1, h2, "different system prompts with same messages should produce different hashes")
+	require.Equal(t, h1, h2, "changing the top-level system prompt should keep the hash")
 }
 
 func TestGenerateSessionHash_SameSystemSameMessages(t *testing.T) {
@@ -196,7 +196,7 @@ func TestGenerateSessionHash_NilSessionContextBackwardCompatible(t *testing.T) {
 	require.Equal(t, h1, h2, "nil SessionContext should produce same hash as no SessionContext")
 }
 
-func TestGenerateSessionHash_ContinuousConversation_HashChangesWithMessages(t *testing.T) {
+func TestGenerateSessionHash_ContinuousConversation_HashStaysStable(t *testing.T) {
 	svc := &GatewayService{}
 	ctx := &SessionContext{ClientIP: "1.2.3.4", UserAgent: "test", APIKeyID: 1}
 	round1 := mustParseSessionHashRequest(t, anthropicSessionBody("You are a helpful assistant.", []any{msg("user", "hello")}, ""), ctx)
@@ -209,9 +209,9 @@ func TestGenerateSessionHash_ContinuousConversation_HashChangesWithMessages(t *t
 	require.NotEmpty(t, h1)
 	require.NotEmpty(t, h2)
 	require.NotEmpty(t, h3)
-	require.NotEqual(t, h1, h2, "different conversation rounds should produce different hashes")
-	require.NotEqual(t, h2, h3, "each new round should produce a different hash")
-	require.NotEqual(t, h1, h3, "round 1 and round 3 should differ")
+	require.Equal(t, h1, h2)
+	require.Equal(t, h2, h3)
+	require.Equal(t, h1, h3)
 }
 
 func TestGenerateSessionHash_ContinuousConversation_SameRoundSameHash(t *testing.T) {
@@ -287,7 +287,16 @@ func TestGenerateSessionHash_MessageRollback(t *testing.T) {
 
 	hOrig := svc.GenerateSessionHash(original)
 	hRollback := svc.GenerateSessionHash(rollback)
-	require.NotEqual(t, hOrig, hRollback, "rollback with different last message should produce different hash")
+	require.NotEmpty(t, hOrig)
+	require.Equal(t, hOrig, hRollback, "editing the last message keeps the key")
+
+	hash := func(first, reply string, rest ...any) string {
+		messages := append([]any{msg("user", first), msg("assistant", reply), msg("user", "msg2")}, rest...)
+		return svc.GenerateSessionHash(mustParseSessionHashRequest(t, anthropicSessionBody("System prompt", messages, ""), ctx))
+	}
+	require.Equal(t, hOrig, hash("msg1", "reply1"), "rolling back keeps the key")
+	require.Equal(t, hOrig, hash("msg1", "edited reply1", msg("assistant", "reply2"), msg("user", "msg3")))
+	require.NotEqual(t, hOrig, hash("edited msg1", "reply1", msg("assistant", "reply2"), msg("user", "msg3")))
 }
 
 func TestGenerateSessionHash_MessageRollbackSameContent(t *testing.T) {
@@ -410,7 +419,7 @@ func TestGenerateSessionHash_SameUserGrowingConversation(t *testing.T) {
 		h := svc.GenerateSessionHash(parsed)
 		require.NotEmpty(t, h, "round %d hash should not be empty", round)
 		if prevHash != "" {
-			require.NotEqual(t, prevHash, h, "round %d hash should differ from previous round", round)
+			require.Equal(t, prevHash, h, "round %d should keep the previous hash", round)
 		}
 		prevHash = h
 		h2 := svc.GenerateSessionHash(parsed)
@@ -427,7 +436,14 @@ func TestGenerateSessionHash_MultipleUserMessages(t *testing.T) {
 
 	parsed2 := mustParseSessionHashRequest(t, anthropicSessionBody(nil, []any{msg("user", "first"), msg("user", "CHANGED"), msg("user", "third"), msg("user", "fourth"), msg("user", "fifth")}, ""), ctx)
 	h2 := svc.GenerateSessionHash(parsed2)
-	require.NotEqual(t, h, h2, "changing any message should change the hash")
+	require.Equal(t, h, h2, "changing a later user message keeps the key")
+
+	hash := func(messages ...any) string {
+		return svc.GenerateSessionHash(mustParseSessionHashRequest(t, anthropicSessionBody(nil, messages, ""), ctx))
+	}
+	require.Equal(t, h, hash(msg("user", "first"), msg("user", "second")), "fewer user messages keep the key")
+	require.Equal(t, h, hash(msg("user", "first"), msg("user", "second"), msg("user", "third"), msg("user", "fourth"), msg("user", "fifth"), msg("assistant", "ok"), msg("user", "one more")), "more messages keep the key")
+	require.NotEqual(t, h, hash(msg("user", "CHANGED first"), msg("user", "second"), msg("user", "third"), msg("user", "fourth"), msg("user", "fifth")), "changing the first user message is another conversation")
 }
 
 func TestGenerateSessionHash_MessageOrderMatters(t *testing.T) {
@@ -516,7 +532,7 @@ func TestGenerateSessionHash_LongConversation(t *testing.T) {
 	moreMessages := append(append([]any{}, messages...), msg("user", "one more"), msg("assistant", "ok"))
 	parsed2 := mustParseSessionHashRequest(t, anthropicSessionBody("System prompt", moreMessages, ""), ctx)
 	h2 := svc.GenerateSessionHash(parsed2)
-	require.NotEqual(t, h, h2, "adding more messages to long conversation should change hash")
+	require.Equal(t, h, h2, "adding more messages to a long conversation should keep the hash")
 }
 
 func TestGenerateSessionHash_GeminiContentsProducesHash(t *testing.T) {
