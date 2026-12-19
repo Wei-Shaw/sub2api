@@ -34,10 +34,11 @@ func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const input = `[{"role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":%q}}]`
+			const wantInput = `[{"type":"message","role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":%q}}]`
 			body := fmt.Sprintf(`{"model":%q,"input":%s,"reasoning":{"effort":%q}}`, tc.model, fmt.Sprintf(input, tc.requested), tc.pinned)
 			wire, usage := captureResponsesEffortUsage(t, tc.model, body, tc.ceiling)
 			require.Equal(t, tc.pinned, gjson.GetBytes(wire, "reasoning.effort").String())
-			require.JSONEq(t, fmt.Sprintf(input, tc.forwarded), gjson.GetBytes(wire, "input").Raw)
+			require.JSONEq(t, fmt.Sprintf(wantInput, tc.forwarded), gjson.GetBytes(wire, "input").Raw)
 			require.NotNil(t, usage.RequestedReasoningEffort)
 			require.Equal(t, tc.requested, *usage.RequestedReasoningEffort)
 			require.NotNil(t, usage.ReasoningEffort)
