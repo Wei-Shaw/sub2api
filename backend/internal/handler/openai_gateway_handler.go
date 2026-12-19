@@ -84,7 +84,8 @@ func newOpenAIWSUnsupportedModelSwitchError(model string) error {
 
 func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
-		!errors.Is(err, service.ErrResponsesWSBridgeHistoryLimit) && !service.IsOpenAIWSSessionPreemptedError(err)
+		!errors.Is(err, service.ErrResponsesWSBridgeHistoryLimit) && !service.IsOpenAIWSSessionPreemptedError(err) &&
+		!service.IsOpenAIWSUpstreamNormalClose(err)
 }
 
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
@@ -125,6 +126,9 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 func openAIWSIngressEndedByClient(err error) bool {
 	if err == nil {
 		return true
+	}
+	if service.IsOpenAIWSUpstreamNormalClose(err) {
+		return false
 	}
 	var closeErr *service.OpenAIWSClientCloseError
 	if errors.As(err, &closeErr) && closeErr.StatusCode() == coderws.StatusNormalClosure {
