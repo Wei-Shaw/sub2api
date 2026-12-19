@@ -2,7 +2,7 @@
   <BaseDialog
     :show="show"
     :title="t('admin.accounts.testAccountConnection')"
-    width="normal"
+    width="wide"
     @close="handleClose"
   >
     <div class="space-y-4">
@@ -49,26 +49,26 @@
         <Select
           v-model="grokTestMode"
           :options="grokTestModeOptions"
-          :disabled="status === 'connecting'"
+          :disabled="isBatchRunning"
         />
         <p class="text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.grok.testModeHint') }}
         </p>
       </div>
 
-      <div v-if="showModelSelect" class="space-y-1.5">
-        <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-          {{ t('admin.accounts.selectTestModel') }}
-        </label>
-        <Select
-          v-model="selectedModelId"
-          :options="modelOptionsForMode"
-          :disabled="loadingModels || status === 'connecting'"
-          value-key="id"
-          label-key="display_name"
-          :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
-        />
-      </div>
+      <AccountTestModels
+        v-if="showModelSelect"
+        v-model="selectedModelIds"
+        :models="modelOptionsForMode"
+        :results="modelResults"
+        :busy="loadingModels || isBatchRunning"
+        :active="isBatchRunning ? selectedModelId : ''"
+        @run="startTest"
+      />
+
+      <p v-if="batchTotal > 1" role="status" class="text-xs text-gray-500 dark:text-gray-400">
+        {{ t('admin.accounts.batchTest.progress', { completed: batchCompleted, total: batchTotal }) }}
+      </p>
 
       <div v-if="isOpenAIAccount" class="space-y-1.5">
         <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -77,7 +77,7 @@
         <Select
           v-model="testMode"
           :options="openAITestModeOptions"
-          :disabled="status === 'connecting'"
+          :disabled="isBatchRunning"
         />
       </div>
 
@@ -87,7 +87,7 @@
           :label="promptInputLabel"
           :placeholder="promptInputPlaceholder"
           :hint="promptInputHint"
-          :disabled="status === 'connecting'"
+          :disabled="isBatchRunning"
           rows="3"
         />
       </div>
@@ -107,7 +107,7 @@
           <button
             type="button"
             class="btn btn-secondary btn-sm shrink-0"
-            :disabled="status === 'connecting'"
+            :disabled="isBatchRunning"
             @click="imageFileInput?.click()"
           >
             {{ t('admin.accounts.grok.chooseImageFile') }}
@@ -124,7 +124,7 @@
             type="file"
             accept="image/png,image/jpeg,image/webp,image/gif"
             class="hidden"
-            :disabled="status === 'connecting'"
+            :disabled="isBatchRunning"
             @change="onImageFileChange"
           />
         </div>
@@ -146,7 +146,7 @@
           <button
             type="button"
             class="btn btn-secondary btn-sm shrink-0"
-            :disabled="status === 'connecting'"
+            :disabled="isBatchRunning"
             @click="audioFileInput?.click()"
           >
             {{ t('admin.accounts.grok.chooseAudioFile') }}
@@ -163,7 +163,7 @@
             type="file"
             accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm"
             class="hidden"
-            :disabled="status === 'connecting'"
+            :disabled="isBatchRunning"
             @change="onAudioFileChange"
           />
         </div>
@@ -181,7 +181,7 @@
             <Icon name="play" size="sm" :stroke-width="2" />
             <span>{{ t('admin.accounts.readyToTest') }}</span>
           </div>
-          <div v-else-if="status === 'connecting'" class="flex items-center gap-2 text-yellow-400">
+          <div v-else-if="isBatchRunning" class="flex items-center gap-2 text-yellow-400">
             <Icon name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
             <span>{{ t('admin.accounts.connectingToApi') }}</span>
           </div>
@@ -327,7 +327,7 @@
           {{ t('common.close') }}
         </button>
         <button
-          @click="startTest"
+          @click="startTest()"
           :disabled="!canStartTest"
           :class="[
             'flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-all',
@@ -341,7 +341,7 @@
           ]"
         >
           <Icon
-            v-if="status === 'connecting'"
+            v-if="isBatchRunning"
             name="refresh"
             size="sm"
             class="animate-spin"
@@ -351,11 +351,11 @@
           <Icon v-else name="refresh" size="sm" :stroke-width="2" />
           <span>
             {{
-              status === 'connecting'
+              isBatchRunning
                 ? t('admin.accounts.testing')
-                : status === 'idle'
-                  ? t('admin.accounts.startTest')
-                  : t('admin.accounts.retry')
+                : showModelSelect
+                  ? t('admin.accounts.batchTest.runSelected', { count: selectedModelIds.length })
+                  : status === 'idle' ? t('admin.accounts.startTest') : t('admin.accounts.retry')
             }}
           </span>
         </button>
@@ -365,9 +365,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import AccountTestModels from './AccountTestModels.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import { Icon } from '@/components/icons'
@@ -406,6 +407,12 @@ const streamingContent = ref('')
 const errorMessage = ref('')
 const availableModels = ref<ClaudeModel[]>([])
 const selectedModelId = ref('')
+const selectedModelIds = ref<string[]>([])
+const modelResults = ref(new Map<string, { success: boolean; message: string }>())
+const isBatchRunning = ref(false)
+const batchTotal = ref(0)
+const batchCompleted = ref(0)
+let runVersion = 0
 const testPrompt = ref('')
 const loadingModels = ref(false)
 let abortController: AbortController | null = null
@@ -438,16 +445,15 @@ const grokTestModeOptions = computed(() => [
   { value: 'realtime', label: t('admin.accounts.grok.testModeRealtime') }
 ])
 const prioritizedGeminiModels = ['gemini-3.1-flash-image', 'gemini-2.5-flash-image', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3-flash-preview', 'gemini-3-pro-preview', 'gemini-2.0-flash']
+const imageTestModelIDs = computed(() => isBatchRunning.value ? [selectedModelId.value] : selectedModelIds.value)
 const supportsGeminiImageTest = computed(() => {
-  const modelID = selectedModelId.value.toLowerCase()
-  if (!modelID.startsWith('gemini-') || !modelID.includes('-image')) return false
+  if (!imageTestModelIDs.value.some(id => id.toLowerCase().startsWith('gemini-') && id.toLowerCase().includes('-image'))) return false
 
   return props.account?.platform === 'gemini' || props.account?.platform === 'antigravity'
 })
 
 const supportsOpenAIImageTest = computed(() => {
-  const modelID = selectedModelId.value.toLowerCase()
-  if (!modelID.startsWith('gpt-image-')) return false
+  if (!imageTestModelIDs.value.some(id => id.toLowerCase().startsWith('gpt-image-'))) return false
   return props.account?.platform === 'openai'
 })
 
@@ -673,21 +679,9 @@ const testModeSummary = computed(() => {
   return t('admin.accounts.testPrompt')
 })
 
-const canStartTest = computed(() => {
-  if (status.value === 'connecting') return false
-  if (isGrokAccount.value) {
-    if (
-      grokTestMode.value === 'search' ||
-      grokTestMode.value === 'tts' ||
-      grokTestMode.value === 'stt' ||
-      grokTestMode.value === 'realtime'
-    ) {
-      return true // standalone modes (prompt/model optional)
-    }
-    return Boolean(selectedModelId.value)
-  }
-  return Boolean(selectedModelId.value)
-})
+const canStartTest = computed(() =>
+  !isBatchRunning.value && !loadingModels.value && (!showModelSelect.value || selectedModelIds.value.length > 0)
+)
 
 const sortTestModels = (models: ClaudeModel[]) => {
   const priorityMap = new Map(prioritizedGeminiModels.map((id, index) => [id, index]))
@@ -734,39 +728,57 @@ const pickDefaultModelForMode = () => {
 }
 
 watch(
-  () => props.show,
-  async (newVal) => {
+  () => [props.show, props.account?.id] as const,
+  async ([newVal]) => {
+    abortStream()
+    modelResults.value.clear()
+    batchTotal.value = 0
+    selectedModelIds.value = []
     if (newVal && props.account) {
       testPrompt.value = ''
       testMode.value = 'default'
       grokTestMode.value = 'text'
+      clearMediaUploads()
       resetState()
+      const version = runVersion
       await loadAvailableModels()
+      if (version !== runVersion) return
       if (isGrokAccount.value) {
         pickDefaultModelForMode()
         applyDefaultPromptForMode()
       }
-    } else {
-      abortStream()
+      selectedModelIds.value = selectedModelId.value ? [selectedModelId.value] : []
     }
   }
 )
 
+watch(testMode, () => {
+  modelResults.value.clear()
+  batchTotal.value = 0
+})
+
 watch(grokTestMode, () => {
   if (!isGrokAccount.value) return
+  modelResults.value.clear()
+  batchTotal.value = 0
   testPrompt.value = ''
   clearMediaUploads()
   pickDefaultModelForMode()
   applyDefaultPromptForMode()
+  selectedModelIds.value = selectedModelId.value ? [selectedModelId.value] : []
 })
 
 const loadAvailableModels = async () => {
   if (!props.account) return
 
+  const account = props.account
+  const version = runVersion
   loadingModels.value = true
+  availableModels.value = []
   selectedModelId.value = '' // Reset selection before loading
   try {
-    const models = await adminAPI.accounts.getAvailableModels(props.account.id)
+    const models = await adminAPI.accounts.getAvailableModels(account.id)
+    if (runVersion !== version || !props.show || props.account?.id !== account.id) return
     availableModels.value = props.account.platform === 'gemini' || props.account.platform === 'antigravity'
       ? sortTestModels(models)
       : models
@@ -781,12 +793,13 @@ const loadAvailableModels = async () => {
       }
     }
   } catch (error) {
+    if (runVersion !== version) return
     console.error('Failed to load available models:', error)
     // Fallback to empty list
     availableModels.value = []
     selectedModelId.value = ''
   } finally {
-    loadingModels.value = false
+    if (runVersion === version) loadingModels.value = false
   }
 }
 
@@ -807,6 +820,9 @@ const handleClose = () => {
 }
 
 const abortStream = () => {
+  runVersion++
+  isBatchRunning.value = false
+  if (status.value === 'connecting') status.value = 'idle'
   if (abortController) {
     abortController.abort()
     abortController = null
@@ -825,9 +841,44 @@ const scrollToBottom = async () => {
   }
 }
 
-const startTest = async () => {
-  if (!props.account || !canStartTest.value) return
+const startTest = async (ids = selectedModelIds.value) => {
+  if (!props.account) return
+  if (loadingModels.value || isBatchRunning.value) return
+  const allowed = new Set(modelOptionsForMode.value.map(m => m.id))
+  const queue = showModelSelect.value ? [...new Set(ids)].filter(id => allowed.has(id)) : ['']
+  if (!queue.length) return
+  const version = ++runVersion
+  isBatchRunning.value = true
+  batchTotal.value = queue.length
+  batchCompleted.value = 0
+  for (const id of queue) modelResults.value.delete(id)
+  let failed = 0
+  try {
+    for (const model of queue) {
+      if (version !== runVersion) return
+      selectedModelId.value = model
+      const startedAt = performance.now()
+      await runSingleTest()
+      if (version !== runVersion) return
+      batchCompleted.value++
+      const success = status.value === 'success'
+      if (!success) failed++
+      if (model) modelResults.value.set(model, {
+        success,
+        message: success
+          ? t('admin.accounts.batchTest.seconds', { seconds: ((performance.now() - startedAt) / 1000).toFixed(2) })
+          : errorMessage.value
+      })
+    }
+    status.value = failed ? 'error' : 'success'
+    if (failed && queue.length > 1) errorMessage.value = t('admin.accounts.batchTest.failures', { failed, count: queue.length })
+  } finally {
+    if (version === runVersion) isBatchRunning.value = false
+  }
+}
 
+const runSingleTest = async () => {
+  if (!props.account) return
   resetState()
   status.value = 'connecting'
   addLine(t('admin.accounts.startingTestForAccount', { name: props.account.name }), 'text-blue-400')
@@ -839,10 +890,14 @@ const startTest = async () => {
   }
   addLine('', 'text-gray-300')
 
-  abortStream()
-
-  abortController = new AbortController()
-
+  const controller = new AbortController()
+  abortController = controller
+  const timeout = setTimeout(() => {
+    if (controller.signal.aborted) return
+    status.value = 'error'
+    errorMessage.value = t('admin.accounts.batchTest.timeout')
+    controller.abort()
+  }, 180_000)
   try {
     const requestBody: {
       model_id: string
@@ -889,9 +944,10 @@ const startTest = async () => {
         [ADMIN_UI_REQUEST_HEADER]: '1'
       },
       body: JSON.stringify(requestBody),
-      signal: abortController.signal
+      signal: controller.signal
     })
 
+    if (controller.signal.aborted) return
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`)
     }
@@ -906,9 +962,8 @@ const startTest = async () => {
 
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
-
-      buffer += decoder.decode(value, { stream: true })
+      if (controller.signal.aborted) return
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
@@ -919,24 +974,31 @@ const startTest = async () => {
             try {
               const event = JSON.parse(jsonStr)
               handleEvent(event)
+              if (event.type === 'test_complete' || event.type === 'error') {
+                controller.abort()
+                return
+              }
             } catch (e) {
               console.error('Failed to parse SSE event:', e)
             }
           }
         }
       }
+      if (done) throw new Error(t('admin.accounts.testFailed'))
     }
   } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      status.value = 'idle'
-      return
-    }
+    if (controller.signal.aborted) return
     status.value = 'error'
     const msg = error instanceof Error ? error.message : t('common.unknownError')
     errorMessage.value = msg
     addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
+  } finally {
+    clearTimeout(timeout)
+    if (abortController === controller) abortController = null
   }
 }
+
+onBeforeUnmount(abortStream)
 
 const handleEvent = (event: {
   type: string
