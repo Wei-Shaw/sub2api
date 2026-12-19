@@ -1525,6 +1525,11 @@ export interface GrokBillingSummary {
 
 export interface AccountUsageInfo {
   source?: 'passive' | 'active'
+  cleared_rate_limit?: {
+    account_id: number
+    rate_limited_at: string
+    rate_limit_reset_at: string
+  }
   updated_at: string | null
   five_hour: UsageProgress | null
   seven_day: UsageProgress | null

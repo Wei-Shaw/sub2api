@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"math/rand/v2"
@@ -218,8 +220,17 @@ type AICredit struct {
 	MinimumBalance float64 `json:"minimum_balance,omitempty"`
 }
 
+// ClearedRateLimit identifies the exact cooldown removed by a live probe.
+type ClearedRateLimit struct {
+	AccountID int64     `json:"account_id"`
+	LimitedAt time.Time `json:"rate_limited_at"`
+	ResetAt   time.Time `json:"rate_limit_reset_at"`
+}
+
 // UsageInfo 账号使用量信息
 type UsageInfo struct {
+	ClearedRateLimit *ClearedRateLimit `json:"cleared_rate_limit,omitempty"`
+
 	Source             string         `json:"source,omitempty"`               // "passive" or "active"
 	UpdatedAt          *time.Time     `json:"updated_at,omitempty"`           // 更新时间
 	FiveHour           *UsageProgress `json:"five_hour"`                      // 5小时窗口
@@ -841,7 +852,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 				}
 			}
 		} else {
-			if updates, err := s.probeOpenAICodexSnapshot(ctx, account); err == nil && hasOpenAIQuotaObservation(updates) {
+			if updates, err := s.probeOpenAICodexSnapshot(ctx, account, usage); err == nil && hasOpenAIQuotaObservation(updates) {
 				mergeAccountExtra(account, updates)
 				applyExtraToUsage(usage, account.Extra, now)
 				usage.Source = "active"
@@ -933,7 +944,7 @@ func (s *AccountUsageService) shouldProbeOpenAICodexSnapshot(accountID int64, no
 	return true
 }
 
-func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account) (map[string]any, error) {
+func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account, usage *UsageInfo) (map[string]any, error) {
 	if account == nil || !account.IsOAuth() {
 		return nil, nil
 	}
@@ -1013,9 +1024,70 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 	}
 	if hasOpenAIQuotaObservation(updates) {
 		s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
+		usage.ClearedRateLimit = s.recoverOpenAICodexRateLimit(ctx, account, resp, updates)
 		return updates, nil
 	}
 	return nil, nil
+}
+
+type openAIRateLimitRecoveryRepository interface {
+	ClearOpenAIRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error)
+}
+
+// A 429 can carry fresh quota headers and a 200 stream can still fail. Only a
+// completed inference with available quota proves that the cooldown is stale.
+func (s *AccountUsageService) recoverOpenAICodexRateLimit(ctx context.Context, account *Account, resp *http.Response, updates map[string]any) *ClearedRateLimit {
+	if !account.IsOpenAIOAuth() || account.IsShadow() || account.RateLimitedAt == nil || !account.IsRateLimited() ||
+		resp.StatusCode != http.StatusOK || !hasOpenAIQuotaObservation(updates) {
+		return nil
+	}
+	for _, key := range []string{"codex_5h_used_percent", "codex_7d_used_percent"} {
+		if value, present := updates[key]; present {
+			if used, ok := value.(float64); !ok || !(used >= 0 && used < 100) {
+				return nil
+			}
+		}
+	}
+	repo, ok := s.accountRepo.(openAIRateLimitRecoveryRepository)
+	if !ok || !codexProbeCompleted(resp.Body) {
+		return nil
+	}
+	observed := &ClearedRateLimit{AccountID: account.ID, LimitedAt: *account.RateLimitedAt, ResetAt: *account.RateLimitResetAt}
+	cleared, err := repo.ClearOpenAIRateLimitIfObserved(ctx, account.ID, observed.LimitedAt, observed.ResetAt)
+	if err != nil {
+		slog.Warn("openai_codex_probe_recovery_failed", "account_id", account.ID, "error", err)
+		return nil
+	}
+	if !cleared {
+		return nil
+	}
+	return observed
+}
+
+func codexProbeCompleted(body io.Reader) bool {
+	// The probe requests a short reply. Bound the read even for a broken stream.
+	scanner := bufio.NewScanner(io.LimitReader(body, 1<<20))
+	for scanner.Scan() {
+		data, ok := extractOpenAISSEDataLine(scanner.Text())
+		if !ok {
+			continue
+		}
+		var event struct {
+			Type     string `json:"type"`
+			Response struct {
+				Status string `json:"status"`
+			} `json:"response"`
+		}
+		if json.Unmarshal([]byte(data), &event) != nil {
+			return false
+		}
+		if openAIStreamEventTypeIsTerminal(event.Type) {
+			return (event.Type == "response.completed" || event.Type == "response.done") &&
+				(event.Response.Status == "" || event.Response.Status == "completed") &&
+				!openAIResponsesCompletedHasError([]byte(data))
+		}
+	}
+	return false
 }
 
 func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(accountID int64, updates map[string]any) {

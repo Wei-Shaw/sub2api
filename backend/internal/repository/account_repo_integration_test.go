@@ -942,6 +942,41 @@ func (s *AccountRepoSuite) TestClearRateLimitIfObservedProtectsRearmed429Generat
 	s.Require().WithinDuration(rearmedReset, *retyped.RateLimitResetAt, time.Second)
 }
 
+func (s *AccountRepoSuite) TestClearOpenAIRateLimitIfObserved() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "codex-probe", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+	})
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	limited := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	overload := reset.Add(time.Minute)
+	_, err := s.client.Account.UpdateOneID(account.ID).
+		SetRateLimitedAt(limited).SetRateLimitResetAt(reset).
+		SetSchedulable(false).SetOverloadUntil(overload).Save(s.ctx)
+	s.Require().NoError(err)
+
+	// A stale probe can have the same reset deadline as a new 429.
+	cleared, err := s.repo.ClearOpenAIRateLimitIfObserved(s.ctx, account.ID, limited.Add(-time.Minute), reset)
+	s.Require().NoError(err)
+	s.Require().False(cleared)
+	cleared, err = s.repo.ClearOpenAIRateLimitIfObserved(s.ctx, account.ID, limited, reset.Add(-time.Minute))
+	s.Require().NoError(err)
+	s.Require().False(cleared)
+	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, limited, reset)
+	s.Require().NoError(err)
+	s.Require().False(cleared, "Grok recovery must stay scoped to Grok")
+
+	cleared, err = s.repo.ClearOpenAIRateLimitIfObserved(s.ctx, account.ID, limited, reset)
+	s.Require().NoError(err)
+	s.Require().True(cleared)
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Nil(got.RateLimitedAt)
+	s.Require().Nil(got.RateLimitResetAt)
+	s.Require().False(got.Schedulable)
+	s.Require().NotNil(got.OverloadUntil)
+	s.Require().True(got.OverloadUntil.Equal(overload))
+}
+
 func (s *AccountRepoSuite) TestClearRateLimit() {
 	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-clear"})
 	until := time.Now().Add(1 * time.Hour)

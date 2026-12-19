@@ -2427,14 +2427,22 @@ func (r *accountRepository) SetRateLimitedIfLater(ctx context.Context, id int64,
 	return nil
 }
 
-// ClearRateLimitIfObserved clears exactly the Grok rate-limit generation seen
-// by a successful request. Matching both timestamps prevents a stale success
-// from erasing a later clear/re-arm generation with an equal or shorter reset.
 func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	return r.clearOAuthRateLimitIfObserved(ctx, id, observedLimitedAt, observedResetAt, dbaccount.PlatformEQ(service.PlatformGrok))
+}
+
+func (r *accountRepository) ClearOpenAIRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	return r.clearOAuthRateLimitIfObserved(ctx, id, observedLimitedAt, observedResetAt,
+		dbaccount.And(dbaccount.PlatformEQ(service.PlatformOpenAI), dbaccount.ParentAccountIDIsNil()))
+}
+
+// Matching both timestamps prevents a stale success from erasing a later
+// clear/re-arm generation with an equal or shorter reset.
+func (r *accountRepository) clearOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time, scope dbpredicate.Account) (bool, error) {
 	updated, err := r.client.Account.Update().
 		Where(
 			dbaccount.IDEQ(id),
-			dbaccount.PlatformEQ(service.PlatformGrok),
+			scope,
 			dbaccount.TypeEQ(service.AccountTypeOAuth),
 			dbaccount.RateLimitedAtEQ(observedLimitedAt),
 			dbaccount.RateLimitResetAtEQ(observedResetAt),

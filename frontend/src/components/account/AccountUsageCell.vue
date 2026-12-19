@@ -852,7 +852,18 @@ const activeQueryLoading = ref(false)
 const error = ref<string | null>(null)
 const usageInfo = ref<AccountUsageInfo | null>(null)
 watch(usageInfo, (usage) => {
-  if (usage) emit('usage-loaded', usage)
+  if (!usage) return
+  emit('usage-loaded', usage)
+  // A cached or late probe must never dismiss a newer 429 on the same row.
+  const cleared = usage.cleared_rate_limit
+  const account = props.account
+  if (
+    cleared && account.id === cleared.account_id &&
+    account.rate_limited_at === cleared.rate_limited_at &&
+    account.rate_limit_reset_at === cleared.rate_limit_reset_at
+  ) {
+    emit('account-updated', { ...account, rate_limited_at: null, rate_limit_reset_at: null })
+  }
 })
 const rootRef = ref<HTMLElement | null>(null)
 const isDesktopViewport = ref(
@@ -1868,6 +1879,13 @@ watch(
 watch(usageRefreshKey, (nextKey, prevKey) => {
   if (!prevKey || nextKey === prevKey) return
   if (!shouldFetchUsage.value) return
+
+  // Applying this probe's own recovery changes the key. Avoid a second probe.
+  const cleared = usageInfo.value?.cleared_rate_limit
+  if (
+    cleared && cleared.account_id === props.account.id && !props.account.rate_limit_reset_at &&
+    prevKey === buildAccountUsageRefreshKey({ ...props.account, rate_limit_reset_at: cleared.rate_limit_reset_at })
+  ) return
 
   if (isBatchManaged.value) {
     requestParentBatchUsage(props.account.platform === 'openai' ? { force: true } : undefined)
