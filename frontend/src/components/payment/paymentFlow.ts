@@ -12,13 +12,14 @@ export const PAYMENT_RECOVERY_STORAGE_KEY = 'payment.recovery.current'
 const VISIBLE_METHOD_ALIASES = {
   alipay: 'alipay',
   alipay_direct: 'alipay',
+  aipay: 'aipay',
   wxpay: 'wxpay',
   wxpay_direct: 'wxpay',
   stripe: 'stripe',
   airwallex: 'airwallex',
 } as const
 
-export type VisiblePaymentMethod = 'alipay' | 'wxpay' | 'stripe' | 'airwallex'
+export type VisiblePaymentMethod = 'alipay' | 'aipay' | 'wxpay' | 'stripe' | 'airwallex'
 export type StripeVisibleMethod = 'alipay' | 'wechat_pay'
 export type PaymentLaunchKind =
   | 'qr_waiting'
@@ -101,6 +102,19 @@ export function normalizeVisibleMethod(method: string): VisiblePaymentMethod | '
   return normalized ?? ''
 }
 
+function isAIPayCheckout(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    return url.origin === 'https://openapi.alipay.com'
+      && !url.username && !url.password && url.pathname === '/gateway.do'
+      && url.searchParams.get('method') === 'alipay.trade.page.pay'
+      && url.searchParams.get('sign_type') === 'RSA2'
+      && !!url.searchParams.get('sign')
+  } catch {
+    return false
+  }
+}
+
 export function getVisibleMethods(methods: Record<string, MethodLimit>): Record<string, MethodLimit> {
   const visible: Record<string, MethodLimit> = {}
 
@@ -170,6 +184,11 @@ export function decidePaymentLaunch(
     resumeToken: result.resume_token || '',
     alipayMobilePrecreateDeepLink: result.alipay_mobile_precreate_deep_link === true,
   }, context.now)
+
+  if (visibleMethod === 'aipay') {
+    const valid = context.orderType === 'balance' && isAIPayCheckout(baseState.payUrl)
+    return { kind: valid ? 'redirect_waiting' : 'unhandled', paymentState: baseState, recovery: baseState }
+  }
 
   if (visibleMethod === 'airwallex' && baseState.clientSecret && baseState.intentId) {
     if (!context.airwallexRouteUrl) {
@@ -303,6 +322,10 @@ export function readPaymentRecoverySnapshot(
 
     const now = options.now ?? Date.now()
     const expiresAt = Date.parse(parsed.expiresAt)
+    if (parsed.paymentType === 'aipay'
+      && (parsed.orderType !== 'balance' || !Number.isFinite(expiresAt) || !isAIPayCheckout(parsed.payUrl))) {
+      return null
+    }
     if (Number.isFinite(expiresAt) && expiresAt <= now) {
       return null
     }

@@ -178,13 +178,25 @@ func roundAmount(amount float64) float64 {
 // --- Audit Logs ---
 
 func (s *PaymentService) writeAuditLog(ctx context.Context, oid int64, action, op string, detail map[string]any) {
+	slog.Info("payment audit event", "orderID", oid, "action", action)
 	dj, _ := json.Marshal(detail)
 	_, err := s.entClient.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(oid, 10)).SetAction(action).SetDetail(string(dj)).SetOperator(op).Save(ctx)
 	if err != nil {
+		if dbent.IsConstraintError(err) && s.hasAuditLog(ctx, oid, action) {
+			return
+		}
 		slog.Error("audit log failed", "orderID", oid, "action", action, "error", err)
 	}
 }
 
 func (s *PaymentService) GetOrderAuditLogs(ctx context.Context, oid int64) ([]*dbent.PaymentAuditLog, error) {
 	return s.entClient.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10))).Order(paymentauditlog.ByCreatedAt()).All(ctx)
+}
+
+func aiPayAuditTx(ctx context.Context, client *dbent.Client, oid int64, action, operator string, details map[string]any) error {
+	raw, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	return client.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(oid, 10)).SetAction(action).SetOperator(operator).SetDetail(string(raw)).Exec(ctx)
 }

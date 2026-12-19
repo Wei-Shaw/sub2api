@@ -37,6 +37,14 @@ func TestValidateOrderInputKeepsBalanceDisabledSwitch(t *testing.T) {
 	require.Nil(t, plan)
 }
 
+func TestAIPayRejectsSubscriptionOrders(t *testing.T) {
+	err := validateAIPayOrderType(payment.TypeAIPay, payment.OrderTypeSubscription)
+	require.Error(t, err)
+	require.Equal(t, "AIPAY_BALANCE_ONLY", infraerrors.Reason(err))
+	require.NoError(t, validateAIPayOrderType(payment.TypeAIPay, payment.OrderTypeBalance))
+	require.NoError(t, validateAIPayOrderType(payment.TypeAlipay, payment.OrderTypeSubscription))
+}
+
 func TestFulfillmentRejectsUnknownOrderType(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
@@ -77,4 +85,13 @@ func TestFulfillmentRejectsUnknownOrderType(t *testing.T) {
 
 	err = svc.RetryFulfillment(ctx, order.ID)
 	require.Equal(t, "INVALID_ORDER_TYPE", infraerrors.Reason(err))
+}
+
+func TestAIPayExactAmount(t *testing.T) {
+	require.True(t, aiPayExactAmount(0.01, 0.01))
+	require.True(t, aiPayExactAmount(29.99, 29.99))
+	for _, amount := range []float64{0, 0.001, 0.009, 0.011, 0.02, 1.0, 1e15} {
+		require.False(t, aiPayExactAmount(amount, 0.01))
+	}
+	require.False(t, aiPayExactAmount(0.01, 0.02))
 }

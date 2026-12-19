@@ -29,7 +29,7 @@
             {{ statusTitle }}
           </h2>
           <p v-if="isPending" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
-            {{ t('payment.result.processingHint') }}
+            {{ t(creditPending ? 'payment.result.creditPendingHint' : 'payment.result.processingHint') }}
           </p>
         </div>
         <!-- Order Info -->
@@ -173,15 +173,28 @@ const localeCode = computed(() => {
   return undefined
 })
 
+const creditPending = computed(() => {
+  const current = order.value
+  if (!hasPaymentType(current) || current.payment_type !== 'aipay') return false
+  return current.status === 'PAID' || current.status === 'RECHARGING'
+    || (current.status === 'FAILED' && !!current.paid_at)
+})
+
 const isSuccess = computed(() => {
+  if (creditPending.value) return false
   return isSuccessStatus(order.value?.status)
 })
 
 const isPending = computed(() => {
-  return isPendingStatus(order.value?.status)
+  return creditPending.value || isPendingStatus(order.value?.status)
 })
 
 const statusTitle = computed(() => {
+  if (creditPending.value) return t('payment.result.creditPending')
+  if (hasPaymentType(order.value) && order.value.payment_type === 'aipay') {
+    if (order.value.status === 'CANCELLED') return t('payment.qr.cancelled')
+    if (order.value.status === 'EXPIRED') return t('payment.qr.expired')
+  }
   if (isSuccess.value) {
     return t('payment.result.success')
   }
@@ -340,7 +353,7 @@ function clearRecoverySnapshot(): void {
 
 function clearRecoverySnapshotForTerminalStatus(status: string | null | undefined): void {
   if (!status) return
-  if (!isPendingStatus(status)) {
+  if (!creditPending.value && !isPendingStatus(status)) {
     clearRecoverySnapshot()
   }
 }
@@ -359,7 +372,7 @@ function scheduleStatusRefresh(refreshOrder: (() => Promise<ResolvedOrder | null
       clearRecoverySnapshotForTerminalStatus(refreshedOrder.status)
     }
 
-    if (isPendingStatus(order.value?.status)) {
+    if (isPending.value) {
       scheduleStatusRefresh(refreshOrder)
     }
   }, STATUS_REFRESH_INTERVAL_MS)
@@ -457,7 +470,7 @@ onMounted(async () => {
     return null
   }
 
-  if (isPendingStatus(order.value?.status)) {
+  if (isPending.value) {
     scheduleStatusRefresh(refreshOrder)
   } else if (order.value) {
     clearRecoverySnapshotForTerminalStatus(order.value.status)

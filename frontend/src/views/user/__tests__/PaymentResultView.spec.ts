@@ -107,6 +107,21 @@ describe('PaymentResultView', () => {
     vi.useRealTimers()
   })
 
+  it('continues polling a paid AI Pay order after an interrupted credit', async () => {
+    vi.useFakeTimers()
+    routeState.query = { order_id: '42' }
+    pollOrderStatus
+      .mockResolvedValueOnce({ ...orderFactory('FAILED'), payment_type: 'aipay', paid_at: '2026-01-01T00:00:00Z' })
+      .mockResolvedValueOnce({ ...orderFactory('COMPLETED'), payment_type: 'aipay' })
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('payment.result.creditPending')
+    expect(wrapper.text()).not.toContain('payment.result.failed')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('payment.result.success')
+    wrapper.unmount()
+  })
+
   it('renders a pending state instead of a failure state when the restored order is still pending', async () => {
     routeState.query = {
       resume_token: 'resume-42',

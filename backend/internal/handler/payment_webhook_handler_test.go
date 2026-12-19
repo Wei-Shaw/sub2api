@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -142,8 +143,12 @@ func TestWebhookConstants(t *testing.T) {
 		assert.Equal(t, int64(1<<20), int64(maxWebhookBodySize))
 	})
 
-	t.Run("webhookLogTruncateLen is 200", func(t *testing.T) {
-		assert.Equal(t, 200, webhookLogTruncateLen)
+	t.Run("oversize notification is rejected before verification", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/aipay", strings.NewReader(strings.Repeat("x", maxWebhookBodySize+1)))
+		(&PaymentWebhookHandler{}).AIPayNotify(c)
+		require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
 	})
 }
 
@@ -165,6 +170,12 @@ func TestExtractOutTradeNo(t *testing.T) {
 			providerKey: "alipay",
 			rawBody:     "notify_time=2026-04-20+12%3A00%3A00&out_trade_no=sub2_456",
 			want:        "sub2_456",
+		},
+		{
+			name:        "AI付 query payload is isolated",
+			providerKey: payment.TypeAIPay,
+			rawBody:     "notify_time=2026-04-20+12%3A00%3A00&out_trade_no=sub2_aipay_456",
+			want:        "sub2_aipay_456",
 		},
 		{
 			name:        "unknown provider",

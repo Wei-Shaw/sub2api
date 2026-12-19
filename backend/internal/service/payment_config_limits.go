@@ -23,6 +23,18 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 	}
 	typeInstances := pcGroupByPaymentType(instances)
 	typeInstances = s.pcApplyEnabledVisibleMethodInstances(ctx, typeInstances, instances)
+	if _, exists := typeInstances[payment.TypeAIPay]; exists && s.settingRepo == nil {
+		delete(typeInstances, payment.TypeAIPay)
+	}
+	if _, exists := typeInstances[payment.TypeAIPay]; exists {
+		cfg, err := s.GetPaymentConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !cfg.Enabled || cfg.BalanceDisabled || !psSliceContains(cfg.EnabledTypes, payment.TypeAIPay) {
+			delete(typeInstances, payment.TypeAIPay)
+		}
+	}
 	resp := &MethodLimitsResponse{
 		Methods: make(map[string]MethodLimits, len(typeInstances)),
 	}
@@ -50,7 +62,7 @@ func (s *PaymentConfigService) pcApplyEnabledVisibleMethodInstances(ctx context.
 		filtered[paymentType] = groupedInstances
 	}
 
-	for _, method := range []string{payment.TypeAlipay, payment.TypeWxpay} {
+	for _, method := range []string{payment.TypeAlipay, payment.TypeAIPay, payment.TypeWxpay} {
 		matching := filterEnabledVisibleMethodInstances(instances, method)
 		providerKey, err := s.resolveVisibleMethodProviderKey(ctx, method, matching)
 		if err != nil {
@@ -221,6 +233,9 @@ func pcGroupByPaymentType(instances []*dbent.PaymentProviderInstance) map[string
 	typeInstances := make(map[string][]*dbent.PaymentProviderInstance)
 	seen := make(map[string]map[int64]bool)
 	add := func(key string, inst *dbent.PaymentProviderInstance) {
+		if (key == payment.TypeAIPay) != (inst.ProviderKey == payment.TypeAIPay) {
+			return
+		}
 		if seen[key] == nil {
 			seen[key] = make(map[int64]bool)
 		}
@@ -236,7 +251,7 @@ func pcGroupByPaymentType(instances []*dbent.PaymentProviderInstance) map[string
 			continue
 		}
 		for _, t := range splitTypes(inst.SupportedTypes) {
-			add(t, inst)
+			add(payment.GetBasePaymentType(t), inst)
 		}
 	}
 	return typeInstances

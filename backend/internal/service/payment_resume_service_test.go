@@ -509,6 +509,7 @@ func TestNormalizeVisibleMethodSource(t *testing.T) {
 		want   string
 	}{
 		{name: "alipay official alias", method: payment.TypeAlipay, input: "alipay", want: VisibleMethodSourceOfficialAlipay},
+		{name: "AI付 remains independent", method: payment.TypeAIPay, input: payment.TypeAIPay, want: payment.TypeAIPay},
 		{name: "alipay easypay alias", method: payment.TypeAlipay, input: "easypay", want: VisibleMethodSourceEasyPayAlipay},
 		{name: "wxpay official alias", method: payment.TypeWxpay, input: "wxpay", want: VisibleMethodSourceOfficialWechat},
 		{name: "wxpay easypay alias", method: payment.TypeWxpay, input: "easypay", want: VisibleMethodSourceEasyPayWechat},
@@ -536,6 +537,7 @@ func TestVisibleMethodProviderKeyForSource(t *testing.T) {
 		ok     bool
 	}{
 		{name: "official alipay", method: payment.TypeAlipay, source: VisibleMethodSourceOfficialAlipay, want: payment.TypeAlipay, ok: true},
+		{name: "AI付", method: payment.TypeAIPay, source: payment.TypeAIPay, want: payment.TypeAIPay, ok: true},
 		{name: "easypay alipay", method: payment.TypeAlipay, source: VisibleMethodSourceEasyPayAlipay, want: payment.TypeEasyPay, ok: true},
 		{name: "official wechat", method: payment.TypeWxpay, source: VisibleMethodSourceOfficialWechat, want: payment.TypeWxpay, ok: true},
 		{name: "easypay wechat", method: payment.TypeWxpay, source: VisibleMethodSourceEasyPayWechat, want: payment.TypeEasyPay, ok: true},
@@ -582,6 +584,42 @@ func TestVisibleMethodLoadBalancerUsesEnabledProviderInstance(t *testing.T) {
 	}
 	if inner.lastProviderKey != payment.TypeAlipay {
 		t.Fatalf("lastProviderKey = %q, want %q", inner.lastProviderKey, payment.TypeAlipay)
+	}
+}
+
+func TestVisibleMethodLoadBalancerRoutesAIPayToItsOwnInstance(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	for _, tc := range []struct {
+		key      string
+		name     string
+		typeName string
+	}{
+		{key: payment.TypeAlipay, name: "Alipay", typeName: payment.TypeAlipay},
+		{key: payment.TypeAIPay, name: "AI Pay", typeName: payment.TypeAIPay},
+	} {
+		_, err := client.PaymentProviderInstance.Create().
+			SetProviderKey(tc.key).
+			SetName(tc.name).
+			SetConfig("{}").
+			SetSupportedTypes(tc.typeName).
+			SetEnabled(true).
+			Save(ctx)
+		if err != nil {
+			t.Fatalf("create %s provider: %v", tc.name, err)
+		}
+	}
+
+	inner := &captureLoadBalancer{}
+	configService := &PaymentConfigService{entClient: client}
+	lb := newVisibleMethodLoadBalancer(inner, configService)
+	if _, err := lb.SelectInstance(ctx, "", payment.TypeAIPay, payment.StrategyRoundRobin, 12.5); err != nil {
+		t.Fatalf("SelectInstance returned error: %v", err)
+	}
+	if inner.lastProviderKey != payment.TypeAIPay {
+		t.Fatalf("lastProviderKey = %q, want %q", inner.lastProviderKey, payment.TypeAIPay)
 	}
 }
 

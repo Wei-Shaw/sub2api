@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-4">
     <!-- Quick Amount Buttons -->
-    <div>
+    <div v-if="filteredAmounts.length">
       <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
         {{ t('payment.quickAmounts') }}
       </label>
@@ -55,11 +55,12 @@
       </label>
       <div class="relative">
         <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-500">
-          $
+          {{ currency === 'CNY' ? '¥' : '$' }}
         </span>
         <input
           type="text"
           inputmode="decimal"
+          :readonly="min > 0 && min === max && modelValue === min"
           :value="customText"
           :placeholder="placeholderText"
           class="input w-full py-3 pl-8 pr-4"

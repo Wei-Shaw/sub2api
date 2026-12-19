@@ -148,6 +148,9 @@ func psLegacyOrderMatchesInstance(orderPaymentType string, inst *dbent.PaymentPr
 	if instanceProviderKey == payment.TypeStripe {
 		return false
 	}
+	if baseType == payment.TypeAIPay {
+		return instanceProviderKey == payment.TypeAIPay
+	}
 	if instanceProviderKey == baseType {
 		return true
 	}
@@ -176,7 +179,11 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if c == 0 {
 		return infraerrors.Conflict("CONFLICT", "order status changed")
 	}
-	s.writeAuditLog(ctx, oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d", uid), map[string]any{"amount": o.Amount, "reason": nr})
+	details := map[string]any{"amount": o.Amount}
+	if o.PaymentType != payment.TypeAIPay {
+		details["reason"] = nr
+	}
+	s.writeAuditLog(ctx, oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d", uid), details)
 	return nil
 }
 
@@ -231,6 +238,12 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	if math.IsNaN(amt) || math.IsInf(amt, 0) {
 		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "invalid refund amount")
 	}
+	if o.PaymentType == payment.TypeAIPay && o.Status == OrderStatusRefundFailed {
+		return nil, nil, infraerrors.Conflict("REFUND_REVIEW_REQUIRED", "check the original AI Pay refund before any new request")
+	}
+	if o.PaymentType == payment.TypeAIPay && (amt < 0 || amt > o.Amount || (amt != 0 && !aiPayExactAmount(amt, amt))) {
+		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "invalid AI Pay refund amount")
+	}
 	if amt <= 0 {
 		amt = o.Amount
 	}
@@ -239,6 +252,12 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
+	if o.PaymentType == payment.TypeAIPay {
+		ga, err = aiPayRefundAmount(o, amt)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	rr := strings.TrimSpace(reason)
 	if rr == "" && o.RefundRequestReason != nil {
 		rr = *o.RefundRequestReason
@@ -305,6 +324,9 @@ func (s *PaymentService) invalidateRefundBalanceCache(ctx context.Context, userI
 }
 
 func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
+	if p.Order.PaymentType == payment.TypeAIPay {
+		return s.executeAIPayRefund(ctx, p)
+	}
 	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed)).SetStatus(OrderStatusRefunding).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("lock: %w", err)
@@ -441,6 +463,11 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	if err != nil {
 		return nil, fmt.Errorf("get refund provider: %w", err)
 	}
+	if o.PaymentType == payment.TypeAIPay {
+		if prov.ProviderKey() != payment.TypeAIPay || validateProviderSnapshotMetadata(o, payment.TypeAIPay, providerMerchantIdentityMetadata(prov)) != nil {
+			return nil, fmt.Errorf("aipay refund merchant mismatch")
+		}
+	}
 	queryProvider, ok := prov.(payment.RefundQueryProvider)
 	if !ok {
 		return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "this payment provider does not support refund status query; please verify manually")
@@ -451,16 +478,30 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		return nil, err
 	}
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
+	queryAmount := o.RefundAmount
+	if o.PaymentType == payment.TypeAIPay {
+		queryAmount, err = aiPayRefundAmount(o, o.RefundAmount)
+		if err != nil || !pendingDetail.DeductionHeld || pendingDetail.RefundAmount != o.RefundAmount || pendingDetail.RefundID != provider.AIPayRefundID(o.OutTradeNo, formatGatewayRefundAmount(queryAmount, o)) {
+			finishProviderCall()
+			return nil, fmt.Errorf("aipay refund audit mismatch")
+		}
+	}
 	resp, err := queryProvider.QueryRefund(ctx, payment.RefundQueryRequest{
 		TradeNo:     o.PaymentTradeNo,
 		OrderID:     o.OutTradeNo,
 		RefundID:    pendingDetail.RefundID,
-		Amount:      formatGatewayRefundAmount(o.RefundAmount, o),
+		Amount:      formatGatewayRefundAmount(queryAmount, o),
 		RequestedAt: pendingDetail.requestedAt,
 	})
 	finishProviderCall()
 	if err != nil {
+		if o.PaymentType == payment.TypeAIPay {
+			s.writeAuditLog(ctx, oid, "REFUND_QUERY_ERROR", "admin", map[string]any{"provider": payment.TypeAIPay})
+		}
 		return nil, fmt.Errorf("query refund: %w", err)
+	}
+	if o.PaymentType == payment.TypeAIPay && (resp == nil || resp.RefundID != pendingDetail.RefundID || (resp.Status != payment.ProviderStatusSuccess && resp.Status != payment.ProviderStatusPending && resp.Status != payment.ProviderStatusFailed)) {
+		return nil, fmt.Errorf("aipay refund identity mismatch")
 	}
 	plan := s.refundFinalizePlan(o)
 	switch {
@@ -786,7 +827,11 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
 	}
-	detail, err := json.Marshal(map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force})
+	details := map[string]any{"refundAmount": p.RefundAmount, "balanceDeducted": p.BalanceToDeduct, "force": p.Force}
+	if p.Order.PaymentType != payment.TypeAIPay {
+		details["reason"] = p.Reason
+	}
+	detail, err := json.Marshal(details)
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund audit: %w", err)
 	}

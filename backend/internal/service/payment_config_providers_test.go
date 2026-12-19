@@ -59,6 +59,12 @@ func TestValidateProviderRequest(t *testing.T) {
 			wantErr:        false,
 		},
 		{
+			name:           "valid independent aipay provider",
+			providerKey:    payment.TypeAIPay,
+			providerName:   "AI Pay",
+			supportedTypes: payment.TypeAIPay,
+		},
+		{
 			name:           "valid wxpay provider",
 			providerKey:    "wxpay",
 			providerName:   "WeChat Pay",
@@ -179,13 +185,19 @@ func TestValidateEasyPayCustomMethods(t *testing.T) {
 			name:           "custom type uses alipay prefix",
 			config:         map[string]string{"customMethods": `[{"type":"alipay_hk","upstreamType":"hkpay"}]`},
 			supportedTypes: "alipay,wxpay,alipay_hk",
-			wantErr:        "customMethods type cannot start with alipay or wxpay",
+			wantErr:        "customMethods type cannot start with alipay, aipay, or wxpay",
 		},
 		{
 			name:           "custom type uses wxpay prefix",
 			config:         map[string]string{"customMethods": `[{"type":"wxpay_usdt","upstreamType":"usdt"}]`},
 			supportedTypes: "alipay,wxpay,wxpay_usdt",
-			wantErr:        "customMethods type cannot start with alipay or wxpay",
+			wantErr:        "customMethods type cannot start with alipay, aipay, or wxpay",
+		},
+		{
+			name:           "custom type cannot shadow AI付",
+			config:         map[string]string{"customMethods": `[{"type":"aipay_custom","upstreamType":"custom"}]`},
+			supportedTypes: "aipay_custom",
+			wantErr:        "customMethods type cannot start with alipay, aipay, or wxpay",
 		},
 		{
 			name:           "supported custom type missing mapping",
@@ -239,6 +251,9 @@ func TestIsSensitiveProviderConfigField(t *testing.T) {
 		{"alipay", "alipayPublicKey", true},
 		{"alipay", "appId", false},
 		{"alipay", "notifyUrl", false},
+		{payment.TypeAIPay, "privateKey", true},
+		{payment.TypeAIPay, "publicKey", true},
+		{payment.TypeAIPay, "appId", false},
 
 		// Wxpay
 		{"wxpay", "privateKey", true},
@@ -733,6 +748,8 @@ func providerPendingOrderPaymentType(providerKey string) string {
 		return payment.TypeWxpay
 	case payment.TypeAlipay:
 		return payment.TypeAlipay
+	case payment.TypeAIPay:
+		return payment.TypeAIPay
 	case payment.TypeAirwallex:
 		return payment.TypeAirwallex
 	case payment.TypeStripe:
