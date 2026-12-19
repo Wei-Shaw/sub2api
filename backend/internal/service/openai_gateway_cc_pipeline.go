@@ -118,6 +118,11 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	upstreamMsg string,
 	upstreamModel string,
 ) *UpstreamFailoverError {
+	// A configured request-scoped rejection switches accounts without any of the
+	// account error handling below.
+	if rejectErr := s.openAIUpstreamRejectFailover(c, account, resp, respBody, upstreamMsg); rejectErr != nil {
+		return rejectErr
+	}
 	shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 	tempUnscheduled := false
 	if c != nil && account != nil && account.Platform != PlatformGrok && !shouldFailover && !IsResponseCommitted(c) && s.rateLimitService != nil {
