@@ -16,6 +16,7 @@ import (
 
 const (
 	PluginCapabilityOpenAIOAuthOutbound = "openai.oauth.outbound_transport.v1"
+	PluginCapabilityWebApplication      = pluginv1.WebPluginCapability
 	PluginStateDisabled                 = "disabled"
 	PluginStateStarting                 = "starting"
 	PluginStateEnabled                  = "enabled"
@@ -31,17 +32,22 @@ var ErrPluginStateChanged = errors.New("插件状态已在其他实例中变化�
 
 // PluginManifest 是 .s2plugin 包中可在执行二进制前检查的声明。
 type PluginManifest struct {
-	SchemaVersion int                      `json:"schema_version"`
-	ID            string                   `json:"id"`
-	Name          string                   `json:"name"`
-	Version       string                   `json:"version"`
-	Description   string                   `json:"description,omitempty"`
-	Author        string                   `json:"author,omitempty"`
-	Requires      PluginRequirements       `json:"requires"`
-	Capabilities  []PluginCapability       `json:"capabilities"`
-	Runtimes      map[string]PluginRuntime `json:"runtimes"`
-	UI            PluginUIManifest         `json:"ui"`
-	Files         map[string]string        `json:"files"`
+	SchemaVersion int                `json:"schema_version"`
+	ID            string             `json:"id"`
+	Name          string             `json:"name"`
+	Version       string             `json:"version"`
+	Description   string             `json:"description,omitempty"`
+	Author        string             `json:"author,omitempty"`
+	Requires      PluginRequirements `json:"requires"`
+	Capabilities  []PluginCapability `json:"capabilities"`
+	// Type controls the host bridge used by the plugin. Empty means transport
+	// for backwards compatibility with v1 packages.
+	Type        string                   `json:"type,omitempty"`
+	Routes      []string                 `json:"routes,omitempty"`
+	Permissions []string                 `json:"permissions,omitempty"`
+	Runtimes    map[string]PluginRuntime `json:"runtimes"`
+	UI          PluginUIManifest         `json:"ui"`
+	Files       map[string]string        `json:"files"`
 }
 
 type PluginRequirements struct {
@@ -168,9 +174,38 @@ func (m PluginManifest) Validate() error {
 	if len(m.Capabilities) == 0 {
 		return errors.New("插件必须声明至少一个能力")
 	}
+	pluginType := strings.TrimSpace(m.Type)
+	if pluginType == "" {
+		pluginType = "transport"
+	}
+	if pluginType != "transport" && pluginType != "web" {
+		return fmt.Errorf("不支持的插件类型: %s", pluginType)
+	}
 	for _, capability := range m.Capabilities {
-		if capability.ID != PluginCapabilityOpenAIOAuthOutbound || capability.Platform != PlatformOpenAI || capability.AccountType != AccountTypeOAuth {
-			return fmt.Errorf("初期仅支持能力 %s", PluginCapabilityOpenAIOAuthOutbound)
+		if pluginType == "transport" && (capability.ID != PluginCapabilityOpenAIOAuthOutbound || capability.Platform != PlatformOpenAI || capability.AccountType != AccountTypeOAuth) {
+			return fmt.Errorf("传输插件仅支持能力 %s", PluginCapabilityOpenAIOAuthOutbound)
+		}
+		if pluginType == "web" && capability.ID != PluginCapabilityWebApplication {
+			return fmt.Errorf("Web 插件仅支持能力 %s", PluginCapabilityWebApplication)
+		}
+	}
+	if pluginType == "web" && len(m.Routes) == 0 {
+		return errors.New("Web 插件必须声明至少一个 routes 路由")
+	}
+	for _, route := range m.Routes {
+		cleaned := strings.TrimSpace(route)
+		if !strings.HasPrefix(cleaned, "/plugins/") || strings.Contains(cleaned, "..") || strings.Contains(cleaned, "?") || strings.Contains(cleaned, "#") {
+			return fmt.Errorf("Web 插件路由无效: %s", route)
+		}
+	}
+	if pluginType == "web" {
+		allowed := map[string]bool{pluginv1.HostCapabilityAuth: true, pluginv1.HostCapabilityPluginStore: true, pluginv1.HostCapabilityObjectStore: true, pluginv1.HostCapabilityGateway: true, pluginv1.HostCapabilityProxy: true}
+		seen := make(map[string]bool, len(m.Permissions))
+		for _, permission := range m.Permissions {
+			if !allowed[permission] || seen[permission] {
+				return fmt.Errorf("Web 插件权限无效: %s", permission)
+			}
+			seen[permission] = true
 		}
 	}
 	runtimeEntry, ok := m.Runtimes[m.RuntimeKey()]
