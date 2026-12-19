@@ -1838,17 +1838,28 @@ func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, er
 		}
 		changed = true
 	}
-	if include := gjson.GetBytes(out, "include"); include.IsArray() {
-		items := include.Array()
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i].String() != "message.output_text.logprobs" {
-				continue
+	if include := parseRawJSONView(out).Get("include"); include.IsArray() {
+		var kept []string
+		removed := false
+		include.ForEach(func(_, item gjson.Result) bool {
+			if item.String() == "message.output_text.logprobs" {
+				removed = true
+				return true
 			}
-			var err error
-			out, err = sjson.DeleteBytes(out, fmt.Sprintf("include.%d", i))
-			if err != nil {
-				return body, false, fmt.Errorf("remove GPT-6 logprobs include: %w", err)
+			kept = append(kept, item.Raw)
+			return true
+		})
+		if removed {
+			rewrittenInclude := "[" + strings.Join(kept, ",") + "]"
+			edit, ok := newJSONSpanEdit(include, rewrittenInclude)
+			if !ok {
+				return body, false, fmt.Errorf("remove GPT-6 logprobs include: invalid span")
 			}
+			next, applied := applyJSONSpanEdits(out, []jsonSpanEdit{edit})
+			if !applied {
+				return body, false, fmt.Errorf("remove GPT-6 logprobs include: splice failed")
+			}
+			out = next
 			changed = true
 		}
 	}
