@@ -687,6 +687,17 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 			}
 			return nil, s.writeOpenAIVideoPostUploadFailure(c, openaivideo.NewModerationError(http.StatusForbidden, "Request blocked by content policy"))
 		}
+		if resp.StatusCode == http.StatusUnprocessableEntity {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			msg := upstreamMsg
+			if msg == "" {
+				msg = openaivideo.ErrUnsupported.Error()
+			}
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalModelConfiguration)
+			return nil, s.writeOpenAIVideoLocalError(c, http.StatusUnprocessableEntity, "invalid_request_error", msg, openaivideo.NewTurnError(msg))
+		}
 
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
