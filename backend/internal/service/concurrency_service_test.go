@@ -34,6 +34,10 @@ type stubConcurrencyCacheForTest struct {
 	apiKeyReleaseErr     error
 	apiKeyConcurrency    map[int64]int
 	apiKeyConcurrencyErr error
+	apiKeyAcquireResult  bool
+	apiKeyAcquireErr     error
+	apiKeyWaitAllowed    bool
+	apiKeyWaitErr        error
 
 	// 记录调用
 	releasedAccountIDs       []int64
@@ -43,6 +47,7 @@ type stubConcurrencyCacheForTest struct {
 	trackedAPIKeyRequestIDs  []string
 	releasedAPIKeyIDs        []int64
 	releasedAPIKeyRequestIDs []string
+	userReleaseCalls         int
 }
 
 type ingressLeaseCacheForTest struct {
@@ -121,6 +126,7 @@ func (c *stubConcurrencyCacheForTest) AcquireUserSlot(_ context.Context, _ int64
 	return c.acquireResult, c.acquireErr
 }
 func (c *stubConcurrencyCacheForTest) ReleaseUserSlot(_ context.Context, _ int64, _ string) error {
+	c.userReleaseCalls++
 	return c.releaseErr
 }
 func (c *stubConcurrencyCacheForTest) GetUserConcurrency(_ context.Context, _ int64) (int, error) {
@@ -130,6 +136,17 @@ func (c *stubConcurrencyCacheForTest) TrackAPIKeySlot(_ context.Context, apiKeyI
 	c.trackedAPIKeyIDs = append(c.trackedAPIKeyIDs, apiKeyID)
 	c.trackedAPIKeyRequestIDs = append(c.trackedAPIKeyRequestIDs, requestID)
 	return c.apiKeyTrackErr
+}
+func (c *stubConcurrencyCacheForTest) AcquireAPIKeySlot(_ context.Context, apiKeyID int64, _ int, requestID string) (bool, error) {
+	c.trackedAPIKeyIDs = append(c.trackedAPIKeyIDs, apiKeyID)
+	c.trackedAPIKeyRequestIDs = append(c.trackedAPIKeyRequestIDs, requestID)
+	return c.apiKeyAcquireResult, c.apiKeyAcquireErr
+}
+func (c *stubConcurrencyCacheForTest) IncrementAPIKeyWaitCount(_ context.Context, _ int64, _ int) (bool, error) {
+	return c.apiKeyWaitAllowed, c.apiKeyWaitErr
+}
+func (c *stubConcurrencyCacheForTest) DecrementAPIKeyWaitCount(_ context.Context, _ int64) error {
+	return nil
 }
 func (c *stubConcurrencyCacheForTest) ReleaseAPIKeySlot(_ context.Context, apiKeyID int64, requestID string) error {
 	c.releasedAPIKeyIDs = append(c.releasedAPIKeyIDs, apiKeyID)

@@ -33,6 +33,15 @@ type helperConcurrencyCacheStub struct {
 	apiKeyTrackCalls    int
 	apiKeyReleaseCalls  int
 	apiKeyTrackIDs      []int64
+
+	// API Key 准入槽（limit>0 时走组合抢占）
+	apiKeySeq           []bool // 为空时默认允许
+	apiKeyAcquireCalls  int
+	apiKeyAcquireIDs    []int64
+	apiKeyWaitIncrement int
+	apiKeyWaitDecrement int
+	apiKeyWaitAllowed   bool
+	apiKeyWaitMaxWait   int
 }
 
 func (s *helperConcurrencyCacheStub) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
@@ -106,6 +115,34 @@ func (s *helperConcurrencyCacheStub) TrackAPIKeySlot(ctx context.Context, apiKey
 	defer s.mu.Unlock()
 	s.apiKeyTrackCalls++
 	s.apiKeyTrackIDs = append(s.apiKeyTrackIDs, apiKeyID)
+	return nil
+}
+
+func (s *helperConcurrencyCacheStub) AcquireAPIKeySlot(ctx context.Context, apiKeyID int64, maxConcurrency int, requestID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apiKeyAcquireCalls++
+	s.apiKeyAcquireIDs = append(s.apiKeyAcquireIDs, apiKeyID)
+	if len(s.apiKeySeq) == 0 {
+		return true, nil
+	}
+	v := s.apiKeySeq[0]
+	s.apiKeySeq = s.apiKeySeq[1:]
+	return v, nil
+}
+
+func (s *helperConcurrencyCacheStub) IncrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64, maxWait int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apiKeyWaitIncrement++
+	s.apiKeyWaitMaxWait = maxWait
+	return s.apiKeyWaitAllowed, nil
+}
+
+func (s *helperConcurrencyCacheStub) DecrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apiKeyWaitDecrement++
 	return nil
 }
 
@@ -319,6 +356,26 @@ func TestAcquireUserSlotWithWait_TracksAPIKeySlot(t *testing.T) {
 	require.Equal(t, 1, cache.apiKeyReleaseCalls)
 }
 
+func TestTryAcquireUserSlotForAPIKey_TracksAPIKeySlot(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq: []bool{true},
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+
+	release, acquired, err := helper.TryAcquireUserSlotForAPIKey(context.Background(), 202, 3, 77, 0)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, release)
+	require.Equal(t, 1, cache.apiKeyTrackCalls)
+	require.Equal(t, []int64{77}, cache.apiKeyTrackIDs)
+
+	release()
+
+	require.Equal(t, 1, cache.userReleaseCalls)
+	require.Equal(t, 1, cache.apiKeyReleaseCalls)
+}
+
 func TestAcquireUserSlotWithWait_WaitSuccessDecrementsBeforeReturn(t *testing.T) {
 	cache := &helperConcurrencyCacheStub{
 		userSeq:     []bool{false, true},
@@ -495,4 +552,176 @@ func TestSetClaudeCodeClientContext_ParsedRequestProbeWithoutSystemPrompt(t *tes
 	c2.Request.Header.Set("User-Agent", "claude-cli/2.1.260 (external, cli)")
 	SetClaudeCodeClientContext(c2, nil, &service.ParsedRequest{Model: "claude-sonnet-4-5", MaxTokens: 64})
 	require.False(t, service.IsClaudeCodeClient(c2.Request.Context()))
+}
+
+func TestAcquireUserSlotWithWait_ConfiguredAPIKeyLimitUsesCombinedPath(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq:   []bool{true},
+		apiKeySeq: []bool{true},
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+	c, _ := newHelperTestContext(http.MethodPost, "/v1/messages")
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 77, Concurrency: 3})
+	streamStarted := false
+
+	release, err := helper.AcquireUserSlotWithWait(c, 202, 10, false, &streamStarted)
+	require.NoError(t, err)
+	require.NotNil(t, release)
+
+	require.Equal(t, 1, cache.apiKeyAcquireCalls, "configured limit must acquire a real API key slot")
+	require.Equal(t, 0, cache.apiKeyTrackCalls, "enforced keys must not double count via Track")
+
+	release()
+
+	require.Equal(t, 1, cache.userReleaseCalls)
+	require.Equal(t, 1, cache.apiKeyReleaseCalls)
+}
+
+func TestAcquireUserSlotWithWait_APIKeySaturatedEntersAPIKeyWaitQueue(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq:           []bool{true},
+		apiKeySeq:         []bool{false, true},
+		apiKeyWaitAllowed: true,
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+	c, _ := newHelperTestContext(http.MethodPost, "/v1/messages")
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 77, Concurrency: 2})
+	streamStarted := false
+
+	release, err := helper.acquireUserAndAPIKeySlotWithWait(c, 202, 10, 77, 2, time.Second, false, &streamStarted)
+	require.NoError(t, err)
+	require.NotNil(t, release)
+
+	require.GreaterOrEqual(t, cache.apiKeyAcquireCalls, 2)
+	require.Equal(t, 1, cache.apiKeyWaitIncrement, "waiting on the API key must use the API key queue")
+	require.Equal(t, 1, cache.apiKeyWaitDecrement)
+	require.Equal(t, 0, cache.waitIncrementCalls, "the user queue must stay untouched")
+
+	release()
+}
+
+func TestAcquireUserSlotWithWait_APIKeyWaitQueueFull(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq:           []bool{true},
+		apiKeySeq:         []bool{false},
+		apiKeyWaitAllowed: false,
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+	c, _ := newHelperTestContext(http.MethodPost, "/v1/messages")
+
+	_, err := helper.acquireUserAndAPIKeySlotWithWait(c, 202, 10, 77, 2, time.Second, false, new(bool))
+
+	var queueFull *WaitQueueFullError
+	require.ErrorAs(t, err, &queueFull)
+	require.Equal(t, "api_key", queueFull.SlotType)
+}
+
+func TestAcquireUserSlotForAPIKeyWithWait_ConfiguredLimitUsesCombinedPath(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq: []bool{true},
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+
+	release, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 202, 3, 77, 2, time.Second)
+	require.NoError(t, err)
+	require.NotNil(t, release)
+	// 配了 AK 上限：走组合抢占，AK 槽位必须真被占用（不是只做统计）。
+	require.Equal(t, 1, cache.apiKeyAcquireCalls)
+	require.Equal(t, []int64{77}, cache.apiKeyAcquireIDs)
+	require.Equal(t, 0, cache.apiKeyTrackCalls)
+
+	release()
+
+	require.Equal(t, 1, cache.userReleaseCalls)
+	require.Equal(t, 1, cache.apiKeyReleaseCalls)
+}
+
+func TestAcquireUserSlotForAPIKeyWithWait_ReleasesAPIKeySlotOnUserWaitTimeout(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq:     []bool{false},
+		waitAllowed: true,
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+
+	_, err := helper.AcquireUserSlotForAPIKeyWithWait(context.Background(), 202, 3, 77, 2, 250*time.Millisecond)
+	require.Error(t, err)
+	var concurrencyErr *ConcurrencyError
+	require.ErrorAs(t, err, &concurrencyErr)
+	require.Equal(t, "user", concurrencyErr.SlotType)
+	require.True(t, concurrencyErr.IsTimeout)
+	// 用户槽一直抢不到：每轮抢到的 AK 槽必须立刻释放，不能泄漏。
+	require.GreaterOrEqual(t, cache.apiKeyReleaseCalls, 1)
+	// 等待队列计数必须在超时退出时撤销。
+	require.Equal(t, 1, cache.waitIncrementCalls)
+	require.Equal(t, 1, cache.waitDecrementCalls)
+}
+
+func TestTryAcquireUserSlotForAPIKey_ConfiguredLimitSkipsTrack(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq:   []bool{true},
+		apiKeySeq: []bool{true},
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+
+	release, acquired, err := helper.TryAcquireUserSlotForAPIKey(context.Background(), 202, 10, 77, 3)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, release)
+	require.Equal(t, 1, cache.apiKeyAcquireCalls)
+	require.Equal(t, 0, cache.apiKeyTrackCalls)
+
+	release()
+
+	require.Equal(t, 1, cache.apiKeyReleaseCalls)
+}
+
+func TestTryAcquireUserSlotForAPIKey_RejectedAPIKey(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		userSeq:   []bool{true},
+		apiKeySeq: []bool{false},
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+
+	release, acquired, err := helper.TryAcquireUserSlotForAPIKey(context.Background(), 202, 10, 77, 3)
+	require.NoError(t, err)
+	require.False(t, acquired)
+	require.Nil(t, release)
+	require.Equal(t, 0, cache.userAcquireCalls, "the user slot must not be taken when the API key is saturated")
+}
+
+func TestAcquireUserSlotWithWait_SwitchesWaitQueueFromAPIKeyToUser(t *testing.T) {
+	cache := &helperConcurrencyCacheStub{
+		// 第一次：AK 满（进 AK 队列）；第二次：AK 有空位但 user 满（切到 user 队列）；
+		// 第三次：两级都拿到。
+		apiKeySeq:         []bool{false, true, true},
+		userSeq:           []bool{false, true},
+		apiKeyWaitAllowed: true,
+		waitAllowed:       true,
+	}
+	concurrency := service.NewConcurrencyService(cache)
+	helper := NewConcurrencyHelper(concurrency, SSEPingFormatNone, 5*time.Millisecond)
+	c, _ := newHelperTestContext(http.MethodPost, "/v1/messages")
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 77, Concurrency: 2})
+
+	release, err := helper.acquireUserAndAPIKeySlotWithWait(c, 202, 10, 77, 2, time.Second, false, new(bool))
+	require.NoError(t, err)
+	require.NotNil(t, release)
+
+	require.Equal(t, 1, cache.apiKeyWaitIncrement, "must wait in the API key queue first")
+	require.Equal(t, 1, cache.apiKeyWaitDecrement, "must leave the API key queue when switching")
+	require.Equal(t, 1, cache.waitIncrementCalls, "must switch to the user queue when the API key frees up")
+	require.Equal(t, 1, cache.waitDecrementCalls)
+
+	release()
+
+	require.Equal(t, 1, cache.userReleaseCalls)
+	// AK 槽释放两次：一次是 user 槽抢占失败时的立即回滚，一次是最终组合释放。
+	require.Equal(t, 2, cache.apiKeyReleaseCalls)
 }
