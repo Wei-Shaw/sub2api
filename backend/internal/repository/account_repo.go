@@ -1723,6 +1723,41 @@ func (r *accountRepository) updateOAuthCredentialsIfUnchanged(
 	return true, nil
 }
 
+func (r *accountRepository) SetOpenAIOAuthRefreshErrorIfUnchanged(
+	ctx context.Context, expected *service.Account, message string,
+) (bool, error) {
+	credentials, err := json.Marshal(normalizeJSONMap(expected.Credentials))
+	if err != nil {
+		return false, err
+	}
+	result, err := r.sql.ExecContext(ctx, `
+		WITH updated AS (
+		UPDATE accounts AS a
+		SET status = $1, error_message = $2, schedulable = FALSE, updated_at = NOW()
+		WHERE a.id = $3
+			AND a.deleted_at IS NULL
+			AND a.platform = $4 AND a.type = $5 AND a.parent_account_id IS NULL
+			AND a.credentials = $6::jsonb AND a.proxy_id IS NOT DISTINCT FROM $7
+			AND a.status = $8 AND COALESCE(a.error_message, '') = ''
+			AND a.schedulable = $9
+		RETURNING a.id
+		)
+		INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload)
+		SELECT $10, updated.id, NULL, NULL FROM updated
+	`, service.StatusError, message, expected.ID, service.PlatformOpenAI, service.AccountTypeOAuth,
+		string(credentials), expected.ProxyID, service.StatusActive, expected.Schedulable,
+		service.SchedulerOutboxEventAccountChanged)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	r.syncSchedulerAccountSnapshotDetached(ctx, expected.ID)
+	return true, nil
+}
+
 // SetGrokOAuthRefreshErrorIfCredentialsUnchanged is the background-refresh
 // counterpart to reconciliation's stricter missing-refresh-token mutation. It
 // matches the complete credential document used by the failed upstream attempt
