@@ -569,10 +569,12 @@ func TestOpenAIGatewayServiceProactivelyStripsCrossProviderReasoningContent(t *t
 		newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"output":[],"usage":{"input_tokens":1,"output_tokens":1,"input_tokens_details":{"cached_tokens":0}}}`),
 	}}
 
+	account := newOpenAIRejectedFieldTestAccount()
+	account.Credentials["base_url"] = "https://api.openai.com/v1"
 	result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
 		context.Background(),
 		newOpenAIRejectedFieldTestContext(body),
-		newOpenAIRejectedFieldTestAccount(),
+		account,
 		body,
 	)
 
@@ -582,6 +584,50 @@ func TestOpenAIGatewayServiceProactivelyStripsCrossProviderReasoningContent(t *t
 	require.Equal(t, "reasoning", gjson.GetBytes(upstream.bodies[0], "input.5.type").String())
 	require.False(t, gjson.GetBytes(upstream.bodies[0], "input.5.content").Exists())
 	require.Equal(t, "keep", gjson.GetBytes(upstream.bodies[0], "input.5.summary.0.text").String())
+}
+
+func TestOpenAIGatewayServicePreservesReasoningContentForCustomBaseURL(t *testing.T) {
+	body := []byte(`{"model":"custom-reasoning","stream":false,"max_output_tokens":100,"input":[` +
+		`{"role":"user","content":"1+1"},` +
+		`{"type":"reasoning","summary":[{"type":"summary_text","text":"x"}],"content":[{"type":"reasoning_text","text":"addition"}]},` +
+		`{"role":"assistant","content":"2"},` +
+		`{"role":"user","content":"plus 3"}` +
+		`]}`)
+
+	t.Run("preserved on first request", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{
+			newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"output":[],"usage":{"input_tokens":1,"output_tokens":1}}`),
+		}}
+		result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
+			context.Background(),
+			newOpenAIRejectedFieldTestContext(body),
+			newOpenAIRejectedFieldTestAccount(),
+			body,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Len(t, upstream.bodies, 1)
+		require.Equal(t, "addition", gjson.GetBytes(upstream.bodies[0], "input.1.content.0.text").String())
+	})
+
+	t.Run("reactively stripped if custom relay rejects with array_above_max_length", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{
+			newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, `{"error":{"code":"array_above_max_length","message":"Invalid 'input[1].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead.","param":"input[1].content","type":"invalid_request_error"}}`),
+			newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"output":[],"usage":{"input_tokens":1,"output_tokens":1}}`),
+		}}
+		result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
+			context.Background(),
+			newOpenAIRejectedFieldTestContext(body),
+			newOpenAIRejectedFieldTestAccount(),
+			body,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Len(t, upstream.bodies, 2)
+		require.True(t, gjson.GetBytes(upstream.bodies[0], "input.1.content").Exists())
+		require.False(t, gjson.GetBytes(upstream.bodies[1], "input.1.content").Exists())
+		require.Equal(t, "x", gjson.GetBytes(upstream.bodies[1], "input.1.summary.0.text").String())
+	})
 }
 
 func TestOpenAIGatewayService_OpenAIHTTPStripsInputNamespacesBeforeFirstForward(t *testing.T) {
