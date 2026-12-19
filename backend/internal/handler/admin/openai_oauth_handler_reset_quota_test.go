@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -26,9 +27,10 @@ type openAIQuotaWorkflowStub struct {
 	creditsCacheCalls  int
 	cachedCreditsUsage *service.OpenAIQuotaUsage
 
-	resetCalls int
-	queryCalls int
-	cacheCalls int
+	resetCalls   int
+	queryCalls   int
+	refreshCalls int
+	cacheCalls   int
 
 	queryCtxErr error
 	cacheCtxErr error
@@ -43,6 +45,11 @@ func (s *openAIQuotaWorkflowStub) QueryUsage(ctx context.Context, _ int64) (*ser
 	s.queryCalls++
 	s.queryCtxErr = ctx.Err()
 	return s.queryResult, s.queryErr
+}
+
+func (s *openAIQuotaWorkflowStub) RefreshUsage(ctx context.Context, accountID int64) (*service.OpenAIQuotaUsage, error) {
+	s.refreshCalls++
+	return s.QueryUsage(ctx, accountID)
 }
 
 func (s *openAIQuotaWorkflowStub) CacheResetCreditsSnapshot(ctx context.Context, _ int64, _ *service.OpenAIRateLimitResetCredits) error {
@@ -97,8 +104,10 @@ type openAIQuotaResetEnvelope struct {
 }
 
 type openAIQuotaRefreshEnvelope struct {
-	Code int                        `json:"code"`
-	Data openAIQuotaRefreshResponse `json:"data"`
+	Code     int                        `json:"code"`
+	Data     openAIQuotaRefreshResponse `json:"data"`
+	Reason   string                     `json:"reason"`
+	Metadata map[string]string          `json:"metadata"`
 }
 
 func performOpenAIQuotaResetRequest(t *testing.T, handler *OpenAIOAuthHandler) (int, openAIQuotaResetEnvelope) {
@@ -485,6 +494,20 @@ func TestOpenAIQuotaEmptyUsageIsHandledWithoutPanic(t *testing.T) {
 	})
 }
 
+func TestOpenAIRefreshQuota_ReportsRevokedCredentialOwner(t *testing.T) {
+	quota := &openAIQuotaWorkflowStub{
+		queryErr: infraerrors.New(http.StatusUnauthorized, "OPENAI_QUOTA_UPSTREAM_ERROR", "Token revoked (401)").
+			WithMetadata(map[string]string{"account_error_id": "42"}),
+	}
+	status, envelope := performOpenAIQuotaRefreshRequest(t, &OpenAIOAuthHandler{quotaService: quota})
+	require.Equal(t, http.StatusUnauthorized, status)
+	require.Equal(t, "OPENAI_QUOTA_UPSTREAM_ERROR", envelope.Reason)
+	require.Equal(t, "42", envelope.Metadata["account_error_id"])
+	require.Equal(t, 1, quota.refreshCalls)
+	require.Zero(t, quota.creditsCacheCalls)
+	require.Zero(t, quota.cacheCalls)
+}
+
 func TestOpenAIRefreshQuota_QueryFailureIsReported(t *testing.T) {
 	quota := &openAIQuotaWorkflowStub{queryErr: errors.New("upstream query failed")}
 	handler := &OpenAIOAuthHandler{
@@ -495,6 +518,7 @@ func TestOpenAIRefreshQuota_QueryFailureIsReported(t *testing.T) {
 	status, _ := performOpenAIQuotaRefreshRequest(t, handler)
 
 	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, 1, quota.refreshCalls)
 	require.Equal(t, 1, quota.queryCalls)
 	require.Zero(t, quota.cacheCalls)
 }
