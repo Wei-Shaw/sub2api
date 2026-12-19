@@ -229,4 +229,38 @@ describe('OllamaCloudUsageCell', () => {
     expect(wrapper.find('[data-testid="ollama-cloud-usage-cell"]').exists()).toBe(false)
     expect(wrapper.get('span').classes()).toContain('text-sm')
   })
+
+  it('renders monthly window and no_plan badge and allows query without session on ollama_cloud', async () => {
+    const monthlyState = usageState()
+    monthlyState.configured = false
+    monthlyState.snapshot = {
+      status: 'no_plan',
+      last_attempt_at: '2026-07-22T12:00:00Z',
+      next_refresh_at: '2026-07-22T13:00:00Z',
+      data: {
+        monthly: { used_percent: 32.5, reset_at: '2026-08-01T00:00:00Z' },
+        balance: '$0.00'
+      }
+    }
+    const nextState = usageState()
+    nextState.configured = false
+    refreshOllamaCloudUsage.mockResolvedValueOnce(nextState)
+
+    const ollamaAccount = { ...account(monthlyState), platform: 'ollama_cloud' as Account['platform'] }
+    const wrapper = mount(OllamaCloudUsageCell, { props: { account: ollamaAccount } })
+
+    expect(wrapper.get('[data-testid="ollama-cloud-monthly"]').exists()).toBe(true)
+    expect(wrapper.findComponent(UsageProgressBar).props()).toMatchObject({
+      label: 'admin.accounts.ollamaCloud.monthlyShort',
+      utilization: 32.5,
+      resetsAt: '2026-08-01T00:00:00Z'
+    })
+    expect(wrapper.get('[data-testid="ollama-cloud-no-plan"]').text()).toBe('admin.accounts.ollamaCloud.noPlan')
+
+    const query = wrapper.get('[data-testid="ollama-cloud-usage-query"]')
+    await query.trigger('click')
+    await flushPromises()
+    expect(refreshOllamaCloudUsage).toHaveBeenCalledWith(7)
+    expect(wrapper.emitted<OllamaCloudUsageState[]>('updated')?.[0]?.[0]).toEqual(nextState)
+  })
 })

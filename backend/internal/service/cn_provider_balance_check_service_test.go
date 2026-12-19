@@ -154,3 +154,49 @@ func TestAllCNBalancesBelowThreshold(t *testing.T) {
 	singleOK := &CNProviderBalanceResult{Balance: 10.0, Currency: "CNY"}
 	require.False(t, allCNBalancesBelowThreshold(singleOK, 5.0))
 }
+
+type fakeCNCheckOllamaProber struct {
+	probed []int64
+}
+
+func (f *fakeCNCheckOllamaProber) ProbeRefresh(_ context.Context, account *Account) error {
+	if account != nil {
+		f.probed = append(f.probed, account.ID)
+	}
+	return nil
+}
+
+func TestCNProviderBalanceCheckProbesCookieLessOllamaCloudAccounts(t *testing.T) {
+	cookieLess := Account{
+		ID:          11,
+		Platform:    PlatformOllamaCloud,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"api_key": "key-11"},
+		Extra:       map[string]any{},
+	}
+	withCookie := Account{
+		ID:          12,
+		Platform:    PlatformOllamaCloud,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"api_key": "key-12"},
+		Extra:       map[string]any{OllamaCloudUsageSessionExtraKey: "cipher:wos-session=secret"},
+	}
+
+	repo := &fakeCNCheckRepo{byPlatform: map[string][]Account{
+		PlatformOllamaCloud: {cookieLess, withCookie},
+	}}
+	ollamaProber := &fakeCNCheckOllamaProber{}
+	svc := &CNProviderBalanceCheckService{
+		accountRepo: repo,
+		ollamaUsage: ollamaProber,
+		cfg:         &config.Config{},
+	}
+
+	svc.runOnce()
+
+	require.Equal(t, []int64{11}, ollamaProber.probed)
+}
