@@ -661,6 +661,12 @@ function handleSave() {
     return
   }
   if (form.provider_key === 'easypay') {
+    const maxAmountAdjustment = (config.maxAmountAdjustment || '').trim()
+    if (maxAmountAdjustment && !/^0(?:\.\d{1,2})?$/.test(maxAmountAdjustment)) {
+      emitValidationError(t('admin.settings.payment.validationEasyPayMaxAmountAdjustment'))
+      return
+    }
+    config.maxAmountAdjustment = maxAmountAdjustment || '0'
     const validationError = validateEasyPayCustomMethods()
     if (validationError) {
       emitValidationError(validationError)

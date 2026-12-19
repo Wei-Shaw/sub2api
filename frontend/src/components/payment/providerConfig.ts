@@ -134,6 +134,10 @@ export const PROVIDER_CONFIG_FIELDS: Record<string, ConfigFieldDef[]> = {
       hintKey: 'admin.settings.payment.field_refundSuccessCodeHint',
       options: [{ value: '1', label: '1' }, { value: '0', label: '0' }],
     },
+    {
+      key: 'maxAmountAdjustment', label: '', sensitive: false, optional: true, defaultValue: '0',
+      hintKey: 'admin.settings.payment.field_maxAmountAdjustmentHint',
+    },
     { key: 'cidAlipay', label: '', sensitive: false, optional: true },
     { key: 'cidWxpay', label: '', sensitive: false, optional: true },
   ],
