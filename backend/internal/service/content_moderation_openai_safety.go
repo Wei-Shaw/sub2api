@@ -15,7 +15,12 @@ import (
 
 const opsOpenAISafetyKey = "ops_openai_safety"
 
-var openAIContentFilterMarkerBytes = []byte("content_filter")
+var (
+	openAIContentFilterMarkerBytes = []byte("content_filter")
+	openAIIncompleteMarkerBytes    = []byte("incomplete")
+	openAIErrorMarkerBytes         = []byte("error")
+	openAIFailedMarkerBytes        = []byte("failed")
+)
 
 // OpenAISafetyMark carries upstream evidence for a non-cyber OpenAI model
 // safety/policy rejection (e.g. invalid_prompt, content_policy_violation,
@@ -88,6 +93,13 @@ var openAISafetyRefusalMessageMarkers = []string{
 // explicit content-filter code).
 func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool, errType string, code string, category string, message string) {
 	if len(payload) == 0 {
+		return false, "", "", "", ""
+	}
+	if statusCode == http.StatusOK &&
+		!bytes.Contains(payload, openAIContentFilterMarkerBytes) &&
+		!bytes.Contains(payload, openAIIncompleteMarkerBytes) &&
+		!bytes.Contains(payload, openAIErrorMarkerBytes) &&
+		!bytes.Contains(payload, openAIFailedMarkerBytes) {
 		return false, "", "", "", ""
 	}
 	if cyberHit, _, _ := detectOpenAICyberPolicy(payload); cyberHit {
@@ -260,7 +272,7 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 	if provider == "" {
 		provider = PlatformOpenAI
 	}
-	category := strings.TrimSpace(in.Category)
+	category := trimRunes(strings.TrimSpace(in.Category), maxModerationCategoryRunes)
 	if category == "" {
 		category = ContentModerationActionOpenAISafety
 	}

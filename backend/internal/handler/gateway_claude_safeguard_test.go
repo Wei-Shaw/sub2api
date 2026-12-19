@@ -4,12 +4,17 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -203,4 +208,75 @@ func TestGatewayHandler_RecordClaudeSafeguardParityWithCyberPolicy(t *testing.T)
 	require.Contains(t, log.InputExcerpt, "分析 https://corp.example.com/exploit.bin 样本")
 	require.Contains(t, log.Error, "Declined for cyber safety.")
 	require.NotContains(t, log.Error, "tk_ref_secret999")
+}
+
+func TestGatewayHandler_ResponsesRejectsCyberSessionBlockedForNonPoolGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	gatewayCache := testutil.NewRedisGatewayCache(t)
+	settingRepo := &staticHandlerSettingRepo{values: map[string]string{
+		service.SettingKeyCyberSessionBlockEnabled:    "true",
+		service.SettingKeyCyberSessionBlockTTLSeconds: "60",
+	}}
+	settingSvc := service.NewSettingService(settingRepo, nil)
+	cfg := &config.Config{}
+	cfg.RunMode = config.RunModeSimple
+	cfg.Default.RateMultiplier = 1
+
+	groupID := int64(3101)
+	anthropicGroup := &service.Group{
+		ID:               groupID,
+		Name:             "anthropic-non-pool",
+		Platform:         service.PlatformAnthropic,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard,
+		RateMultiplier:   1,
+	}
+	bs := service.NewBillingService(cfg, nil)
+	gwSvc := service.NewGatewayService(
+		nil, nil, nil, nil, nil, nil, nil, gatewayCache, cfg, nil, nil, bs, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, settingSvc, nil, nil, nil, nil, nil, nil,
+	)
+	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingCache.Stop)
+
+	h := &GatewayHandler{
+		gatewayService:      gwSvc,
+		settingService:      settingSvc,
+		billingCacheService: billingCache,
+		concurrencyHelper: NewConcurrencyHelper(service.NewConcurrencyService(&concurrencyCacheMock{
+			acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+		}), SSEPingFormatClaude, 0),
+		cfg: cfg,
+	}
+
+	body := `{"model":"claude-opus-4-6","input":"continue blocked session"}`
+	seedReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	seedReq.Header.Set("X-Claude-Code-Session-Id", "550e8400-e29b-41d4-a716-446655440000")
+	seedCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	seedCtx.Request = seedReq
+
+	apiKey := &service.APIKey{
+		ID:      88,
+		UserID:  501,
+		GroupID: &groupID,
+		Group:   anthropicGroup,
+		User:    &service.User{ID: 501, Concurrency: 5, Balance: 100, Status: service.StatusActive},
+	}
+	block := buildCyberSessionBlock(apiKey.ID, seedCtx, []byte(body))
+	require.NotEmpty(t, block.Keys)
+	h.markGatewayCyberSessionBlocked(context.Background(), block)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("X-Claude-Code-Session-Id", "550e8400-e29b-41d4-a716-446655440000")
+	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, anthropicGroup))
+	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 501, Concurrency: 5})
+
+	h.Responses(c)
+
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "session_blocked_by_cyber_policy")
 }

@@ -115,19 +115,47 @@ func redactContentModerationNonURLSegment(segment string) string {
 }
 
 // looksLikePlainSlashFilePath avoids wiping multi-segment relative file paths
-// such as "backend/internal/service/openai/gateway/responses" while still
-// redacting high-entropy base64 secrets containing '/'.
+// such as "backend/internal/service/openai/gateway/responses/handler" while
+// still redacting high-entropy base64 secrets containing '/'.
 func looksLikePlainSlashFilePath(s string) bool {
 	if strings.Contains(s, "+") || strings.HasSuffix(s, "=") {
 		return false
 	}
-	if strings.Count(s, "/") < 2 {
+	if strings.Count(s, "/") < 3 {
 		return false
 	}
+	totalDigits := 0
+	hasUpper := false
+	hasLower := false
 	for _, seg := range strings.Split(s, "/") {
-		if len(seg) >= 32 {
+		if len(seg) == 0 || len(seg) > 24 {
 			return false
 		}
+		first := seg[0]
+		if (first < 'a' || first > 'z') && (first < 'A' || first > 'Z') {
+			return false
+		}
+		segUpper, segLower, segDigit := false, false, false
+		for i := 0; i < len(seg); i++ {
+			ch := seg[i]
+			switch {
+			case ch >= 'A' && ch <= 'Z':
+				hasUpper = true
+				segUpper = true
+			case ch >= 'a' && ch <= 'z':
+				hasLower = true
+				segLower = true
+			case ch >= '0' && ch <= '9':
+				totalDigits++
+				segDigit = true
+			}
+		}
+		if segUpper && segLower && segDigit {
+			return false
+		}
+	}
+	if totalDigits >= 4 && hasUpper && hasLower {
+		return false
 	}
 	return true
 }

@@ -291,7 +291,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	}
 
 	usage := parseClaudeUsageFromResponseBody(body)
-	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, usage)
+	MarkNativeAnthropicRefusalOrSafety(c, claudeAccountPlatform(account), body, usage, originalModel, billingModel, upstreamModel)
 	if IsForceCacheBilling(ctx) && usage.InputTokens > 0 {
 		body, err = classifyAnthropicResponseInputAsCacheRead(body, usage)
 		if err != nil {
@@ -510,7 +510,12 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					firstTokenMs = &ms
 				}
 				parseSSEUsagePassthrough(data, usage)
-				if MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), []byte(trimmed), usage) {
+				trimmedBytes := []byte(trimmed)
+				if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(trimmedBytes, "type").String()), "error") {
+					if !MarkClaudeSafeguardErrorForAccount(c, account, http.StatusOK, trimmedBytes, usage, originalModel, billingModel, upstreamModel) {
+						MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, trimmedBytes, resp.Header.Get("x-request-id"))
+					}
+				} else if MarkNativeAnthropicRefusalOrSafety(c, claudeAccountPlatform(account), trimmedBytes, usage, originalModel, billingModel, upstreamModel) {
 					UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 				}
 			} else {

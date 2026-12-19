@@ -18,8 +18,9 @@ func TestRedactContentModerationSecrets_PreservesNormalURLsAndRedactsCredentials
 		"带参链接 https://claude.com/form/cyber-use-case?token=sec_tok_987654&utm_source=cli",
 		"内网认证 https://admin:MyP@ssw0rd123@internal.corp.example:8443/v1/login",
 		"UUID 550e8400-e29b-41d4-a716-446655440000 哈希 cf5bbdc4cd508f3aaf0d2070d529d4a4ac29099f8ecc357f696df28e1df91554",
-		`JSON {"api_key":"sk-ant-api03-abcdefghijk123456","fallback_credit_token":"tk_ref_01XFDUDY12345","password":"superSecretPassword"}`,
+		"JSON {\"api_key\":\"sk-ant-api03-abcdefghijk123456\",\"fallback_credit_token\":\"tk_ref_01XFDUDY12345\",\"password\":\"superSecretPassword\"}",
 		"路径 backend/internal/service/openai/gateway/responses/handler.go",
+		"带斜杠密钥 aB3dE9fG1hJ2kL4m/N5pQ6rS7tU8vW9xY/z0Ab1Cd2Ef3Gh4Ij5K",
 	}, "\n")
 
 	out := redactContentModerationSecrets(input)
@@ -28,6 +29,7 @@ func TestRedactContentModerationSecrets_PreservesNormalURLsAndRedactsCredentials
 	require.Contains(t, out, "https://www.anthropic.com/legal/aup")
 	require.Contains(t, out, "https://platform.openai.com/docs/guides/safety/moderation/overview/quickstart")
 	require.Contains(t, out, "backend/internal/service/openai/gateway/responses/handler.go")
+	require.NotContains(t, out, "aB3dE9fG1hJ2kL4m/N5pQ6rS7tU8vW9xY/z0Ab1Cd2Ef3Gh4Ij5K")
 
 	// URL 敏感参数与 userinfo 脱敏，非敏感参数保留
 	require.Contains(t, out, "https://claude.com/form/cyber-use-case?token=[已脱敏]&utm_source=cli")
@@ -380,4 +382,115 @@ func TestGatewayServiceHandleErrorResponse_MarksClaudeSafeguard(t *testing.T) {
 	require.Equal(t, ContentModerationActionClaudeSafeguard, mark.EffectiveAction())
 	require.Equal(t, "claude_safeguard:cyber", mark.EffectiveCategory())
 	require.Equal(t, PlatformAnthropic, mark.EffectiveProvider(""))
+}
+
+func TestOpenAIGatewayErrorHandlers_IsolateOrdinaryOpenAISafetyFromClaudeSafeguard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{}
+	openAIAccount := &Account{ID: 10, Name: "oai-key", Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	cases := []struct {
+		name         string
+		payload      string
+		wantCategory string
+	}{
+		{
+			name:         "content_policy_violation_code_with_violates_usage_policy",
+			payload:      `{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Your request violates our usage policy."}}`,
+			wantCategory: "openai_safety:content_policy",
+		},
+		{
+			name:         "azure_content_filter_code",
+			payload:      `{"error":{"type":"invalid_request_error","code":"content_filter","message":"The response was filtered due to the prompt triggering Azure OpenAI's content management policy."}}`,
+			wantCategory: "openai_safety:content_filter",
+		},
+		{
+			name:         "usage_policy_message_without_code",
+			payload:      `{"error":{"type":"invalid_request_error","message":"Your request was rejected by the safety system because it violates our usage policy."}}`,
+			wantCategory: "openai_safety",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("responses_"+tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req_oai_400"}},
+				Body:       io.NopCloser(strings.NewReader(tc.payload)),
+			}
+			_, err := svc.handleErrorResponse(context.Background(), resp, c, openAIAccount, nil, "gpt-5.4")
+			require.Error(t, err)
+			require.Nil(t, GetOpsCyberPolicy(c), "ordinary OpenAI safety error must not trigger cyber/claude_safeguard penalties")
+			safetyMark := GetOpsOpenAISafety(c)
+			require.NotNil(t, safetyMark)
+			require.Equal(t, tc.wantCategory, safetyMark.Category)
+		})
+
+		t.Run("compat_"+tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req_oai_cc_400"}},
+				Body:       io.NopCloser(strings.NewReader(tc.payload)),
+			}
+			_, err := svc.handleCompatErrorResponse(resp, c, openAIAccount, writeChatCompletionsError, "gpt-5.4")
+			require.Error(t, err)
+			require.Nil(t, GetOpsCyberPolicy(c), "ordinary OpenAI compat safety error must not trigger cyber/claude_safeguard penalties")
+			safetyMark := GetOpsOpenAISafety(c)
+			require.NotNil(t, safetyMark)
+			require.Equal(t, tc.wantCategory, safetyMark.Category)
+		})
+	}
+
+	t.Run("claude_model_on_compat_relay_still_marks_claude_safeguard", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		relayAccount := &Account{ID: 11, Name: "cmd-relay", Platform: PlatformCommandCode, Type: AccountTypeAPIKey}
+		resp := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"error":{"type":"invalid_request_error","message":"This request triggered cyber-related safeguards (https://www.anthropic.com/legal/aup)."}}`,
+			)),
+		}
+		_, err := svc.handleCompatErrorResponse(resp, c, relayAccount, writeChatCompletionsError, "claude-opus-4-6")
+		require.Error(t, err)
+		mark := GetOpsCyberPolicy(c)
+		require.NotNil(t, mark)
+		require.Equal(t, ContentModerationActionClaudeSafeguard, mark.EffectiveAction())
+		require.Equal(t, PlatformCommandCode, mark.EffectiveProvider(relayAccount.Platform))
+		require.Nil(t, GetOpsOpenAISafety(c))
+	})
+}
+
+func TestNativeAnthropicScopingAndCategoryTruncation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("non_claude_cn_model_bare_refusal_falls_back_to_openai_safety", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		payload := []byte(`{"type":"message_delta","delta":{"stop_reason":"refusal"}}`)
+		require.True(t, MarkNativeAnthropicRefusalOrSafety(c, PlatformKimi, payload, &ClaudeUsage{InputTokens: 10, OutputTokens: 2}, "kimi-k2"))
+		require.Nil(t, GetOpsCyberPolicy(c))
+		safety := GetOpsOpenAISafety(c)
+		require.NotNil(t, safety)
+		require.Equal(t, "openai_safety:refusal", safety.Category)
+	})
+
+	t.Run("claude_refusal_preserves_account_fallback_provider_and_truncates_category", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		longCat := strings.Repeat("cyber_sub_category_", 6)
+		payload := []byte(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"` + longCat + `","explanation":"Declined."}}}`)
+		require.True(t, MarkNativeAnthropicRefusalOrSafety(c, "", payload, &ClaudeUsage{InputTokens: 10, OutputTokens: 2}, "claude-sonnet-4-6"))
+		mark := GetOpsCyberPolicy(c)
+		require.NotNil(t, mark)
+		require.LessOrEqual(t, len([]rune(mark.EffectiveCategory())), maxModerationCategoryRunes)
+		require.Equal(t, PlatformCommandCode, mark.EffectiveProvider(PlatformCommandCode))
+		require.Equal(t, PlatformAnthropic, mark.EffectiveProvider(""))
+	})
 }

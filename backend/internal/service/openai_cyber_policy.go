@@ -52,7 +52,7 @@ func (m *CyberPolicyMark) EffectiveCategory() string {
 	return m.EffectiveAction()
 }
 
-// EffectiveProvider 返回风控日志使用的 provider（优先 mark.Provider，其次 fallback，最后 "openai"）。
+// EffectiveProvider 返回风控日志使用的 provider（优先 mark.Provider，其次 fallback，最后按 action 回退）。
 func (m *CyberPolicyMark) EffectiveProvider(fallback string) string {
 	if m != nil {
 		if p := strings.TrimSpace(m.Provider); p != "" {
@@ -61,6 +61,9 @@ func (m *CyberPolicyMark) EffectiveProvider(fallback string) string {
 	}
 	if fb := strings.TrimSpace(fallback); fb != "" {
 		return fb
+	}
+	if m != nil && m.EffectiveAction() == ContentModerationActionClaudeSafeguard {
+		return PlatformAnthropic
 	}
 	return PlatformOpenAI
 }

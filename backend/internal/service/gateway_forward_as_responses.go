@@ -182,12 +182,14 @@ func (s *GatewayService) ForwardAsResponses(
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
+		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
+
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false
-		if s.rateLimitService != nil {
+		if !safeguardHit && s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) {
+		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode)) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -209,7 +211,6 @@ func (s *GatewayService) ForwardAsResponses(
 		// Non-failover error: keep the upstream status in Ops, but do not leak
 		// upstream-only statuses or messages (for example 410 Gone from a
 		// migrated base URL) to the client. Configured passthrough rules win.
-		MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
 		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
@@ -231,6 +232,9 @@ func (s *GatewayService) ForwardAsResponses(
 		}
 
 		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
+		if account != nil && account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, respBody) && upstreamMsg != "" {
+			statusCode, message = http.StatusBadRequest, upstreamMsg
+		}
 		errCode := "server_error"
 		if statusCode == http.StatusBadRequest && GetOpsCyberPolicy(c) != nil {
 			errCode = "invalid_request_error"
@@ -255,6 +259,8 @@ func (s *GatewayService) ForwardAsResponses(
 			var partialUsage *ClaudeUsage
 			if result != nil {
 				partialUsage = &result.Usage
+			} else if sseErr.ObservedUsage != nil {
+				partialUsage = sseErr.ObservedUsage
 			}
 			if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(sseErr.RawData), partialUsage) {
 				msg := ""
@@ -555,7 +561,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		}
 
 		observer.ObserveAnthropic([]byte(payload))
-		MarkClaudeRefusalPayload(c, PlatformAnthropic, []byte(payload), &usage)
+		MarkClaudeRefusalPayload(c, "", []byte(payload), &usage)
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
 			break
@@ -611,7 +617,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
 		statusCode, errCode := http.StatusBadGateway, "server_error"
-		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, PlatformAnthropic, http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
+		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
 			statusCode, errCode = http.StatusBadRequest, "invalid_request_error"
 		}
 		writeResponsesError(c, statusCode, errCode, failure.message)
@@ -851,7 +857,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			}
 
 			observer.ObserveAnthropic(payload)
-			MarkClaudeRefusalPayload(c, PlatformAnthropic, payload, &usage)
+			MarkClaudeRefusalPayload(c, "", payload, &usage)
 			stream.observe(&event, string(payload))
 			if stream.upstreamErrType != "" {
 				break

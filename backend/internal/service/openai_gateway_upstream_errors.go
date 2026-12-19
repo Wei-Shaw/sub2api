@@ -755,7 +755,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
 	if isOpenAIDeterministicClientError(resp.StatusCode) {
-		if !MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, body, nil) {
+		if !MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, body, nil, requestedModel...) {
 			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 		}
 		// xAI reports an oversized prompt as a flat invalid-argument body that the
@@ -977,7 +977,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	errType := "api_error"
 	switch {
 	case resp.StatusCode == 400:
-		if !MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, body, nil) {
+		if !MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, body, nil, requestedModel...) {
 			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 		}
 		errType = "invalid_request_error"

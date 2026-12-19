@@ -3420,7 +3420,7 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	if action == "" {
 		action = ContentModerationActionCyberPolicy
 	}
-	category := strings.TrimSpace(in.Category)
+	category := trimRunes(strings.TrimSpace(in.Category), maxModerationCategoryRunes)
 	if category == "" {
 		category = action
 	}

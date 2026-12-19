@@ -221,6 +221,10 @@ func (st *anthropicCompatStream) failure() *anthropicCompatStreamFailure {
 func finishAnthropicCompatStreamFailure(c *gin.Context, writerSizeBeforeStream int, failure *anthropicCompatStreamFailure, result *ForwardResult, writeFailure func()) (*ForwardResult, error) {
 	var sseErr *sseStreamErrorEventError
 	if errors.As(failure.err, &sseErr) {
+		if result != nil && result.Usage.hasObservedTokens() {
+			usageCopy := result.Usage
+			sseErr.ObservedUsage = &usageCopy
+		}
 		if c.Writer.Size() != writerSizeBeforeStream {
 			writeFailure()
 		}

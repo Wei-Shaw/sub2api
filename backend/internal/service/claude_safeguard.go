@@ -10,7 +10,25 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+const maxModerationCategoryRunes = 64
+
 var claudeRefusalMarkerBytes = []byte("refusal")
+
+// Unambiguous Anthropic / Claude / Bedrock safeguard signatures that never
+// appear in ordinary OpenAI / CN-provider generic content filters.
+var unambiguousClaudeSafeguardMessageMarkers = []string{
+	"triggered cyber-related safeguards",
+	"cyber-related safeguards",
+	"triggered bio-related safeguards",
+	"bio-related safeguards",
+	"safeguards flagged this",
+	"cyber verification program",
+	"claude.com/form/cyber-use-case",
+	"violate anthropic's usage policy",
+	"violates anthropic's usage policy",
+	"anthropic.com/legal/aup",
+	"blocked by content filtering policy",
+}
 
 // Account-level or parameter-validation markers that must never be classified
 // as a user-content Claude Safeguard violation.
@@ -170,7 +188,7 @@ func DetectClaudeRefusalPayload(payload []byte) (hit bool, category string, mess
 		explanation = strings.TrimSpace(details.Get("explanation").String())
 	}
 	if rawCat != "" {
-		category = "refusal:" + rawCat
+		category = trimRunes("refusal:"+rawCat, maxModerationCategoryRunes)
 	} else {
 		category = "refusal"
 	}
@@ -229,10 +247,7 @@ func sanitizeClaudeSafeguardBodyForMark(payload []byte) string {
 }
 
 func effectiveClaudeSafeguardProvider(platform string) string {
-	if p := strings.TrimSpace(platform); p != "" {
-		return p
-	}
-	return PlatformAnthropic
+	return strings.TrimSpace(platform)
 }
 
 func claudeAccountPlatform(account *Account) string {
@@ -240,6 +255,92 @@ func claudeAccountPlatform(account *Account) string {
 		return strings.TrimSpace(account.Platform)
 	}
 	return PlatformAnthropic
+}
+
+func isClaudeModelName(models ...string) bool {
+	for _, m := range models {
+		if strings.Contains(strings.ToLower(strings.TrimSpace(m)), "claude") {
+			return true
+		}
+	}
+	return false
+}
+
+func isClaudeFamilyTarget(account *Account, models ...string) bool {
+	if account != nil && (account.Platform == PlatformAnthropic || account.IsBedrock()) {
+		return true
+	}
+	return isClaudeModelName(models...)
+}
+
+func isUnambiguousClaudeSafeguardPayload(statusCode int, payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	if isBedrockContentFilterError(statusCode, payload) {
+		return true
+	}
+	lowerMsg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(payload)))
+	if lowerMsg == "" {
+		return false
+	}
+	for _, marker := range unambiguousClaudeSafeguardMessageMarkers {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkClaudeSafeguardErrorForAccount applies full Claude Safeguard detection
+// when the target account/model belongs to the Anthropic/Claude family, and
+// restricts non-Claude OpenAI/compat accounts to unambiguous Anthropic/Bedrock
+// safeguard signatures so ordinary OpenAI/CN content_filter or
+// content_policy_violation errors stay on openai_safety (log-only).
+func MarkClaudeSafeguardErrorForAccount(c *gin.Context, account *Account, statusCode int, payload []byte, usage *ClaudeUsage, models ...string) bool {
+	if !isClaudeFamilyTarget(account, models...) && !isUnambiguousClaudeSafeguardPayload(statusCode, payload) {
+		return false
+	}
+	platform := ""
+	if account != nil {
+		platform = strings.TrimSpace(account.Platform)
+	}
+	return MarkClaudeSafeguardError(c, platform, statusCode, payload, usage)
+}
+
+// MarkClaudeSafeguardErrorForModels scopes Claude Safeguard detection when only
+// model names (without an Account pointer) are in scope.
+func MarkClaudeSafeguardErrorForModels(c *gin.Context, platform string, statusCode int, payload []byte, usage *ClaudeUsage, models ...string) bool {
+	if !isClaudeModelName(models...) && !isUnambiguousClaudeSafeguardPayload(statusCode, payload) {
+		return false
+	}
+	return MarkClaudeSafeguardError(c, platform, statusCode, payload, usage)
+}
+
+// MarkNativeAnthropicRefusalOrSafety classifies stop_reason=="refusal" on
+// multi-provider Anthropic-protocol paths: Claude targets (or frames carrying
+// Anthropic stop_details) use Claude Safeguard governance, while non-Claude CN
+// models fall back to log-only openai_safety.
+func MarkNativeAnthropicRefusalOrSafety(c *gin.Context, platform string, payload []byte, usage *ClaudeUsage, models ...string) bool {
+	hit, category, msg := DetectClaudeRefusalPayload(payload)
+	if !hit {
+		return false
+	}
+	hasClaudeStopDetails := gjson.GetBytes(payload, "stop_details").IsObject() ||
+		gjson.GetBytes(payload, "delta.stop_details").IsObject() ||
+		gjson.GetBytes(payload, "message.stop_details").IsObject()
+	if isClaudeModelName(models...) || strings.EqualFold(strings.TrimSpace(platform), PlatformAnthropic) || hasClaudeStopDetails {
+		return MarkClaudeRefusalPayload(c, platform, payload, usage)
+	}
+	MarkOpsOpenAISafety(c, OpenAISafetyMark{
+		UpstreamStatus: http.StatusOK,
+		ErrorType:      "refusal",
+		Code:           "refusal",
+		Category:       trimRunes(ContentModerationActionOpenAISafety+":"+category, maxModerationCategoryRunes),
+		Message:        sanitizeUpstreamErrorMessage(msg),
+		Body:           sanitizeClaudeSafeguardBodyForMark(payload),
+	})
+	return true
 }
 
 // MarkClaudeSafeguardError detects and marks an Anthropic / Bedrock Safeguard
