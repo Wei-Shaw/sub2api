@@ -63,7 +63,7 @@ func matchesResponsesUpload(req *http.Request, body []byte) bool {
 	if err != nil {
 		return false
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	var buf [32 << 10]byte
 	for chunk := range slices.Chunk(body, len(buf)) {
 		dst := buf[:len(chunk)]

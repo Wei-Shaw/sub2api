@@ -62,7 +62,7 @@ func TestResponsesBodySharingReplay(t *testing.T) {
 		t.Fatal("snapshot retained mutable output bytes")
 	}
 	check := func(r io.ReadCloser) {
-		defer r.Close()
+		defer func() { _ = r.Close() }()
 		got, err := io.ReadAll(r)
 		if err != nil || !bytes.Equal(got, want) {
 			t.Error("replay mismatch")
