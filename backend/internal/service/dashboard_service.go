@@ -137,11 +137,33 @@ func (s *DashboardService) GetUsageTrendWithUsageFilters(ctx context.Context, st
 		GetUsageTrendWithUsageFilters(context.Context, time.Time, time.Time, string, usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error)
 	}
 	if repo, ok := s.usageRepo.(usageTrendWithFiltersRepo); ok {
+		if filters.Rolling24h {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			filters.RollingHourlyFresh = false
+			now := time.Now()
+			// A longer retention policy cannot restore deleted logs or prove
+			// historical coverage. Only accelerate the current minute's preset.
+			if _, fullEnd, ok := filters.RollingTrendHours(startTime, endTime, granularity); ok &&
+				s.aggEnabled && endTime.Equal(now.Truncate(time.Minute)) {
+				updatedAt, err := s.fetchAggregationUpdatedAt(ctx)
+				if interrupted := usagestats.TrendQueryInterruption(ctx, err); interrupted != nil {
+					return nil, interrupted
+				}
+				now = time.Now()
+				filters.RollingHourlyFresh = endTime.Equal(now.Truncate(time.Minute)) &&
+					!updatedAt.After(now) && !updatedAt.Before(fullEnd) && !s.isAggregationStale(updatedAt, now)
+			}
+		}
 		trend, err := repo.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, filters)
 		if err != nil {
 			return nil, fmt.Errorf("get usage trend with usage filters: %w", err)
 		}
 		return trend, nil
+	}
+	if filters.Rolling24h {
+		return nil, errors.New("usage repository does not support rolling trends")
 	}
 	return s.GetUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType)
 }
@@ -333,7 +355,7 @@ func (s *DashboardService) applyAggregationStatus(ctx context.Context, stats *us
 	if stats == nil {
 		return
 	}
-	updatedAt := s.fetchAggregationUpdatedAt(ctx)
+	updatedAt, _ := s.fetchAggregationUpdatedAt(ctx)
 	stats.StatsUpdatedAt = updatedAt.UTC().Format(time.RFC3339)
 	stats.StatsStale = s.isAggregationStale(updatedAt, time.Now().UTC())
 }
@@ -346,19 +368,19 @@ func (s *DashboardService) refreshAggregationStaleness(stats *usagestats.Dashboa
 	stats.StatsStale = s.isAggregationStale(updatedAt, time.Now().UTC())
 }
 
-func (s *DashboardService) fetchAggregationUpdatedAt(ctx context.Context) time.Time {
+func (s *DashboardService) fetchAggregationUpdatedAt(ctx context.Context) (time.Time, error) {
 	if s.aggRepo == nil {
-		return time.Unix(0, 0).UTC()
+		return time.Unix(0, 0).UTC(), nil
 	}
 	updatedAt, err := s.aggRepo.GetAggregationWatermark(ctx)
 	if err != nil {
 		logger.LegacyPrintf("service.dashboard", "[Dashboard] 读取聚合水位失败: %v", err)
-		return time.Unix(0, 0).UTC()
+		return time.Unix(0, 0).UTC(), err
 	}
 	if updatedAt.IsZero() {
-		return time.Unix(0, 0).UTC()
+		return time.Unix(0, 0).UTC(), nil
 	}
-	return updatedAt.UTC()
+	return updatedAt.UTC(), nil
 }
 
 func (s *DashboardService) isAggregationStale(updatedAt, now time.Time) bool {
@@ -384,16 +406,16 @@ func parseStatsUpdatedAt(raw string) time.Time {
 	return parsed.UTC()
 }
 
-func (s *DashboardService) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) ([]usagestats.APIKeyUsageTrendPoint, error) {
-	trend, err := s.usageRepo.GetAPIKeyUsageTrend(ctx, startTime, endTime, granularity, limit)
+func (s *DashboardService) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, rolling24h bool) ([]usagestats.APIKeyUsageTrendPoint, error) {
+	trend, err := s.usageRepo.GetAPIKeyUsageTrend(ctx, startTime, endTime, granularity, limit, rolling24h)
 	if err != nil {
 		return nil, fmt.Errorf("get api key usage trend: %w", err)
 	}
 	return trend, nil
 }
 
-func (s *DashboardService) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string) ([]usagestats.UserUsageTrendPoint, error) {
-	trend, err := s.usageRepo.GetUserUsageTrend(ctx, startTime, endTime, granularity, limit, metric)
+func (s *DashboardService) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string, rolling24h bool) ([]usagestats.UserUsageTrendPoint, error) {
+	trend, err := s.usageRepo.GetUserUsageTrend(ctx, startTime, endTime, granularity, limit, metric, rolling24h)
 	if err != nil {
 		return nil, fmt.Errorf("get user usage trend: %w", err)
 	}

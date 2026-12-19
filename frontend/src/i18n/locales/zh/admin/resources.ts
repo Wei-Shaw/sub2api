@@ -576,6 +576,7 @@ export default {
       },
       cleanup: {
         button: '清理',
+        requiresDateRange: '如需创建清理任务，请先在使用记录页面选择起止日期。',
         title: '清理使用记录',
         warning: '清理不可恢复，且会影响历史统计回看。',
         submit: '提交清理',

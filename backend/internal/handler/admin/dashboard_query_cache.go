@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
@@ -18,6 +19,8 @@ var (
 )
 
 type dashboardTrendCacheKey struct {
+	Rolling               bool   `json:"rolling,omitempty"`
+	Timezone              string `json:"timezone,omitempty"`
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
 	Granularity           string `json:"granularity"`
@@ -49,6 +52,8 @@ type dashboardModelGroupCacheKey struct {
 }
 
 type dashboardEntityTrendCacheKey struct {
+	Rolling     bool   `json:"rolling,omitempty"`
+	Timezone    string `json:"timezone,omitempty"`
 	StartTime   string `json:"start_time"`
 	EndTime     string `json:"end_time"`
 	Granularity string `json:"granularity"`
@@ -82,7 +87,7 @@ func snapshotPayloadAs[T any](payload any) (T, error) {
 
 func (h *DashboardHandler) getUsageTrendCached(
 	ctx context.Context,
-	startTime, endTime time.Time,
+	window dashboardRange,
 	granularity string,
 	userID, apiKeyID, accountID, groupID int64,
 	model string,
@@ -93,8 +98,10 @@ func (h *DashboardHandler) getUsageTrendCached(
 	upstreamModelMismatch *bool,
 ) ([]usagestats.TrendDataPoint, bool, error) {
 	key := mustMarshalDashboardCacheKey(dashboardTrendCacheKey{
-		StartTime:             startTime.UTC().Format(time.RFC3339),
-		EndTime:               endTime.UTC().Format(time.RFC3339),
+		Rolling:               window.rolling,
+		Timezone:              window.cacheTimezone(),
+		StartTime:             window.start.Format(time.RFC3339),
+		EndTime:               window.end.Format(time.RFC3339),
 		Granularity:           granularity,
 		UserID:                userID,
 		APIKeyID:              apiKeyID,
@@ -108,8 +115,9 @@ func (h *DashboardHandler) getUsageTrendCached(
 		UpstreamModelMismatch: upstreamModelMismatch,
 	})
 	entry, hit, err := dashboardTrendCache.GetOrLoad(key, func() (any, error) {
-		return h.dashboardService.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, usagestats.UsageLogFilters{
-			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
+		return h.dashboardService.GetUsageTrendWithUsageFilters(ctx, window.start, window.end, granularity, usagestats.UsageLogFilters{
+			Rolling24h: window.rolling,
+			UserID:     userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			Model: model, RequestType: requestType, Stream: stream, NativeCompactionV2: nativeCompactionV2, BillingType: billingType,
 			UpstreamModelMismatch: upstreamModelMismatch,
 		})
@@ -197,15 +205,33 @@ func (h *DashboardHandler) getGroupStatsCached(
 	return stats, hit, err
 }
 
-func (h *DashboardHandler) getAPIKeyUsageTrendCached(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) ([]usagestats.APIKeyUsageTrendPoint, bool, error) {
-	key := mustMarshalDashboardCacheKey(dashboardEntityTrendCacheKey{
-		StartTime:   startTime.UTC().Format(time.RFC3339),
-		EndTime:     endTime.UTC().Format(time.RFC3339),
+func (window dashboardRange) cacheTimezone() string {
+	if !window.rolling {
+		return ""
+	}
+	return path.Clean(window.start.Location().String())
+}
+
+func (window dashboardRange) entityTrendCacheKey(granularity string, limit int, metric string) string {
+	start, end := window.start, window.end
+	if !window.rolling {
+		start, end = start.UTC(), end.UTC()
+	}
+	return mustMarshalDashboardCacheKey(dashboardEntityTrendCacheKey{
+		Rolling:     window.rolling,
+		Timezone:    window.cacheTimezone(),
+		StartTime:   start.Format(time.RFC3339),
+		EndTime:     end.Format(time.RFC3339),
 		Granularity: granularity,
 		Limit:       limit,
+		Metric:      metric,
 	})
+}
+
+func (h *DashboardHandler) getAPIKeyUsageTrendCached(ctx context.Context, window dashboardRange, granularity string, limit int) ([]usagestats.APIKeyUsageTrendPoint, bool, error) {
+	key := window.entityTrendCacheKey(granularity, limit, "")
 	entry, hit, err := dashboardAPIKeysTrendCache.GetOrLoad(key, func() (any, error) {
-		return h.dashboardService.GetAPIKeyUsageTrend(ctx, startTime, endTime, granularity, limit)
+		return h.dashboardService.GetAPIKeyUsageTrend(ctx, window.start, window.end, granularity, limit, window.rolling)
 	})
 	if err != nil {
 		return nil, hit, err
@@ -214,16 +240,10 @@ func (h *DashboardHandler) getAPIKeyUsageTrendCached(ctx context.Context, startT
 	return trend, hit, err
 }
 
-func (h *DashboardHandler) getUserUsageTrendCached(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string) ([]usagestats.UserUsageTrendPoint, bool, error) {
-	key := mustMarshalDashboardCacheKey(dashboardEntityTrendCacheKey{
-		StartTime:   startTime.UTC().Format(time.RFC3339),
-		EndTime:     endTime.UTC().Format(time.RFC3339),
-		Granularity: granularity,
-		Limit:       limit,
-		Metric:      metric,
-	})
+func (h *DashboardHandler) getUserUsageTrendCached(ctx context.Context, window dashboardRange, granularity string, limit int, metric string) ([]usagestats.UserUsageTrendPoint, bool, error) {
+	key := window.entityTrendCacheKey(granularity, limit, metric)
 	entry, hit, err := dashboardUsersTrendCache.GetOrLoad(key, func() (any, error) {
-		return h.dashboardService.GetUserUsageTrend(ctx, startTime, endTime, granularity, limit, metric)
+		return h.dashboardService.GetUserUsageTrend(ctx, window.start, window.end, granularity, limit, metric, window.rolling)
 	})
 	if err != nil {
 		return nil, hit, err

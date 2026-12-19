@@ -34,7 +34,7 @@ const formatLocalDate = (date: Date): string => {
 }
 
 describe('DateRangePicker', () => {
-  it('uses last 24 hours as the default recognized preset', () => {
+  it('does not infer last 24 hours from a pair of dates without a cutoff', () => {
     const now = new Date()
     const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000)
 
@@ -50,7 +50,7 @@ describe('DateRangePicker', () => {
       }
     })
 
-    expect(wrapper.text()).toContain('Last 24 Hours')
+    expect(wrapper.text()).not.toContain('Last 24 Hours')
   })
 
   it('emits range updates with last24Hours preset when applied', async () => {

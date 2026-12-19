@@ -159,27 +159,9 @@ func (h *UsageHandler) List(c *gin.Context) {
 		upstreamModelMismatch = &value
 	}
 
-	// Parse date range
-	var startTime, endTime *time.Time
-	userTZ := c.Query("timezone") // Get user's timezone from request
-	if startDateStr := c.Query("start_date"); startDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return
-		}
-		startTime = &t
-	}
-
-	if endDateStr := c.Query("end_date"); endDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return
-		}
-		// Use half-open range [start, end), move to next calendar day start (DST-safe).
-		t = t.AddDate(0, 0, 1)
-		endTime = &t
+	startTime, endTime, rolling, ok := parseAdminUsageRange(c, false)
+	if !ok {
+		return
 	}
 
 	params := pagination.PaginationParams{
@@ -204,6 +186,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             startTime,
 		EndTime:               endTime,
+		Rolling24h:            rolling,
 		ExactTotal:            exactTotal,
 	}
 
@@ -213,7 +196,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	response.Paginated(c, adminUsageLogResponses(c, records), result.Total, page, pageSize)
+	response.Success(c, dto.UsagePage{
+		PaginatedData: response.NewPaginatedData(adminUsageLogResponses(c, records), result.Total, page, pageSize),
+		UsageBounds:   dto.UsageBoundsFromFilters(&filters),
+	})
 }
 
 // Stats handles getting usage statistics with filters
@@ -306,41 +292,9 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		upstreamModelMismatch = &value
 	}
 
-	// Parse date range
-	userTZ := c.Query("timezone")
-	now := timezone.NowInUserLocation(userTZ)
-	var startTime, endTime time.Time
-
-	startDateStr := c.Query("start_date")
-	endDateStr := c.Query("end_date")
-
-	if startDateStr != "" && endDateStr != "" {
-		var err error
-		startTime, err = timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return
-		}
-		endTime, err = timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return
-		}
-		// 与 SQL 条件 created_at < end 对齐，使用次日 00:00 作为上边界（DST-safe）。
-		endTime = endTime.AddDate(0, 0, 1)
-	} else {
-		period := c.DefaultQuery("period", "today")
-		switch period {
-		case "today":
-			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
-		case "week":
-			startTime = now.AddDate(0, 0, -7)
-		case "month":
-			startTime = now.AddDate(0, -1, 0)
-		default:
-			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
-		}
-		endTime = now
+	startTime, endTime, rolling, ok := parseAdminUsageRange(c, true)
+	if !ok {
+		return
 	}
 
 	// Build filters and call GetStatsWithFilters
@@ -357,8 +311,9 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		BillingType:           billingType,
 		BillingMode:           billingMode,
 		UpstreamModelMismatch: upstreamModelMismatch,
-		StartTime:             &startTime,
-		EndTime:               &endTime,
+		StartTime:             startTime,
+		EndTime:               endTime,
+		Rolling24h:            rolling,
 	}
 
 	var stats *usagestats.UsageStats
@@ -381,7 +336,57 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		c.Header("X-Usage-Stats-Cache", cacheStatusValue(hit))
 	}
 
-	response.Success(c, stats)
+	response.Success(c, dto.UsageStatsResponse{
+		UsageStats:  stats,
+		UsageBounds: dto.UsageBoundsFromFilters(&filters),
+	})
+}
+
+func parseAdminUsageRange(c *gin.Context, requireRange bool) (start, end *time.Time, rolling, ok bool) {
+	userTZ := c.Query("timezone")
+	now := timezone.NowInUserLocation(userTZ)
+	from, until, rolling, err := usagestats.RollingWindowFromQuery(c.GetQuery, now)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return nil, nil, false, false
+	}
+	if rolling {
+		return &from, &until, true, true
+	}
+
+	// Stats historically fall back to period for incomplete date pairs; lists allow either bound.
+	startDate := c.Query("start_date")
+	endDate := c.Query("end_date")
+	if requireRange && (startDate == "" || endDate == "") {
+		switch c.DefaultQuery("period", "today") {
+		case "week":
+			from = now.AddDate(0, 0, -7)
+		case "month":
+			from = now.AddDate(0, -1, 0)
+		default:
+			from = timezone.StartOfDayInUserLocation(now, userTZ)
+		}
+		return &from, &now, false, true
+	}
+	if startDate != "" {
+		t, err := time.ParseInLocation(time.DateOnly, startDate, now.Location())
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return nil, nil, false, false
+		}
+		start = &t
+	}
+	if endDate != "" {
+		t, err := time.ParseInLocation(time.DateOnly, endDate, now.Location())
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return nil, nil, false, false
+		}
+		// Half-open upper bound: next local midnight, including across DST.
+		t = t.AddDate(0, 0, 1)
+		end = &t
+	}
+	return start, end, false, true
 }
 
 // SearchUsers handles searching users by email keyword

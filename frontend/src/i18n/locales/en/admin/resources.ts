@@ -579,6 +579,7 @@ export default {
       },
       cleanup: {
         button: 'Cleanup',
+        requiresDateRange: 'To create a cleanup task, select start and end dates on the usage page first.',
         title: 'Cleanup Usage Records',
         warning: 'Cleanup is irreversible and will affect historical stats.',
         submit: 'Submit Cleanup',

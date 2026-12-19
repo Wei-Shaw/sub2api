@@ -5,23 +5,24 @@ import UsageCleanupDialog from '../UsageCleanupDialog.vue'
 import UsageFilters from '../UsageFilters.vue'
 import Pagination from '@/components/common/Pagination.vue'
 
-const { listCleanupTasks, createCleanupTask, showError } = vi.hoisted(() => ({
+const { listCleanupTasks, cancelCleanupTask, createCleanupTask, showError } = vi.hoisted(() => ({
   listCleanupTasks: vi.fn(),
+  cancelCleanupTask: vi.fn(),
   createCleanupTask: vi.fn(),
   showError: vi.fn()
 }))
 vi.mock('@/api/admin', () => ({ adminAPI: { groups: { list: async () => ({ items: [] }) } } }))
-vi.mock('@/api/admin/usage', () => ({ adminUsageAPI: { listCleanupTasks, createCleanupTask } }))
+vi.mock('@/api/admin/usage', () => ({ adminUsageAPI: { listCleanupTasks, cancelCleanupTask, createCleanupTask } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess: vi.fn() }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
 beforeEach(() => { vi.clearAllMocks(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
 afterEach(() => { vi.restoreAllMocks() })
 const page = (number: number) => ({ items: [{ id: number, status: 'succeeded', deleted_rows: number, filters: {} }], total: 15, page: number, page_size: 5 })
-async function openDialog(filters: AdminUsageQueryParams = {}) {
+async function openDialog(filters: AdminUsageQueryParams = {}, startDate = '2026-09-01', endDate = '2026-09-02') {
   listCleanupTasks.mockResolvedValue(page(1))
   const wrapper = mount(UsageCleanupDialog, {
-    props: { show: false, filters, startDate: '2026-09-01', endDate: '2026-09-02' },
+    props: { show: false, filters, startDate, endDate },
     global: {
       stubs: {
         BaseDialog: { props: ['show'], template: '<div v-if="show"><slot/><slot name="footer"/></div>' },
@@ -34,12 +35,45 @@ async function openDialog(filters: AdminUsageQueryParams = {}) {
   return wrapper
 }
 
+describe('cleanup creation and cancellation', () => {
+  it('allows cancellation but not creation without explicit calendar dates', async () => {
+    const first = page(1)
+    first.items[0].status = 'running'
+    listCleanupTasks.mockResolvedValueOnce(first)
+    const wrapper = await openDialog({}, '', '')
+    expect(wrapper.findComponent(UsageFilters).exists()).toBe(false)
+    expect(wrapper.find('p.break-words').exists()).toBe(false)
+    expect(wrapper.text()).toContain('admin.usage.cleanup.range:')
+    expect(wrapper.text()).toContain('admin.usage.cleanup.requiresDateRange')
+    expect(wrapper.text()).not.toContain('admin.usage.cleanup.submit')
+    expect(wrapper.text()).toContain('#1')
+    await wrapper.findAll('button').find(b => b.text() === 'admin.usage.cleanup.cancel')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === 'admin.usage.cleanup.cancelConfirm')!.trigger('click')
+    await flushPromises()
+    expect(cancelCleanupTask).toHaveBeenCalledWith(1)
+    expect(createCleanupTask).not.toHaveBeenCalled()
+  })
+
+  it('blocks submission if the range switches to rolling during confirmation', async () => {
+    const wrapper = await openDialog()
+    await wrapper.get('button.btn-danger').trigger('click')
+    expect(wrapper.text()).toContain('admin.usage.cleanup.confirmSubmit')
+    await wrapper.setProps({ startDate: '', endDate: '' })
+    expect(wrapper.text()).not.toContain('admin.usage.cleanup.confirmSubmit')
+    expect(wrapper.text()).not.toContain('2026-09-01')
+    await wrapper.setProps({ startDate: '2026-09-03', endDate: '2026-09-04' })
+    expect(wrapper.text()).toContain('2026-09-03')
+    expect(wrapper.text()).not.toContain('admin.usage.cleanup.confirmSubmit')
+    expect(createCleanupTask).not.toHaveBeenCalled()
+  })
+})
+
 describe('cleanup filters', () => {
   const listOnly = { native_compaction_v2: true, billing_mode: 'image', upstream_model_mismatch: false }
 
   it('keeps list-only filters available on the usage list', () => {
     const wrapper = mount(UsageFilters, {
-      props: { modelValue: { ...listOnly }, startDate: '2026-09-01', endDate: '2026-09-02', exporting: false }
+      props: { modelValue: { ...listOnly }, exporting: false }
     })
     const choices = wrapper.findAll('button[aria-haspopup]').map(button => button.text())
     expect(choices).toEqual(expect.arrayContaining([
