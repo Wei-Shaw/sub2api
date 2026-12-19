@@ -209,7 +209,7 @@ func stripASCIIWhitespace(s string) string {
 		case ' ', '\t', '\r', '\n':
 			continue
 		default:
-			b.WriteByte(s[i])
+			_ = b.WriteByte(s[i])
 		}
 	}
 	return b.String()
