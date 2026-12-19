@@ -33,13 +33,17 @@ func adminAuth(
 	auditService *service.AuditLogService,
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		settings, users := settingService, userService
+		if access := usageExportAccess(c.Request.Context()); access != nil {
+			settings, users = access.settings, access.users
+		}
 		// WebSocket upgrade requests cannot set Authorization headers in browsers.
 		// For admin WebSocket endpoints (e.g. Ops realtime), allow passing the JWT via
 		// Sec-WebSocket-Protocol (subprotocol list) using a prefixed token item:
 		//   Sec-WebSocket-Protocol: sub2api-admin, jwt.<token>
 		if isWebSocketUpgradeRequest(c) {
 			if token := extractJWTFromWebSocketSubprotocol(c); token != "" {
-				if !validateJWTForAdmin(c, token, authService, userService, settingService, auditService) {
+				if !validateJWTForAdmin(c, token, authService, users, settings, auditService) {
 					return
 				}
 				c.Next()
@@ -51,7 +55,7 @@ func adminAuth(
 		apiKey := c.GetHeader("x-api-key")
 		if apiKey != "" {
 			if strings.HasPrefix(apiKey, "adm_sc_") {
-				authenticateScopedAdminRequest(c, apiKey, settingService, userService, auditService)
+				authenticateScopedAdminRequest(c, apiKey, settings, users, auditService)
 				return
 			}
 			if strings.Contains(c.FullPath(), "/settings/admin-api-key") {
@@ -60,7 +64,7 @@ func adminAuth(
 				return
 			}
 
-			if !validateAdminAPIKey(c, apiKey, settingService, userService) {
+			if !validateAdminAPIKey(c, apiKey, settings, users) {
 				return
 			}
 			c.Next()
@@ -77,7 +81,7 @@ func adminAuth(
 					AbortWithError(c, 401, "UNAUTHORIZED", "Authorization required")
 					return
 				}
-				if !validateJWTForAdmin(c, token, authService, userService, settingService, auditService) {
+				if !validateJWTForAdmin(c, token, authService, users, settings, auditService) {
 					return
 				}
 				c.Next()
