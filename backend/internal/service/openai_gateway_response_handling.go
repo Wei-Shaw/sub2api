@@ -381,7 +381,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		clientOutputStarted = true
 		lastDownstreamWriteAt = time.Now()
 	}
+	invalidDelta := false
 	finalizeStream := func() (*openaiStreamingResult, error) {
+		if invalidDelta {
+			return resultWithUsage(), errInvalidResponsesDelta
+		}
 		if stageFirstOutput && eventInProgress {
 			// EOF dispatches the final SSE event even without a trailing blank line.
 			completeGuardedEvent(true)
@@ -888,11 +892,72 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 	}
 
+	var event responsesEvent
+	dispatch := func(queueDrained bool) {
+		defer event.reset()
+		data, valid := event.payload()
+		if invalidDelta {
+			if strings.TrimSpace(data) == "[DONE]" {
+				sawTerminalEvent = true
+			} else if valid && gjson.Valid(data) {
+				kind := effectiveOpenAISSEEventType([]byte(data), event.name)
+				if openAIStreamEventTypeIsTerminal(kind) {
+					s.parseSSEUsageBytesWithType([]byte(data), kind, usage)
+					sawTerminalEvent = true
+				}
+			}
+			return
+		}
+		if !valid {
+			invalidDelta = true
+			stopFirstOutputTimer()
+			firstOutputScanGuard.Store(false)
+			sendErrorEvent("invalid_upstream_delta", "Invalid upstream Responses delta")
+			return
+		}
+		for _, line := range event.lines {
+			processSSELine(line, queueDrained)
+		}
+	}
+	consume := func(line string, queueDrained bool, processed chan struct{}) {
+		if !stageFirstOutput {
+			processSSELine(line, queueDrained)
+		} else if line != "" {
+			event.add(line)
+		} else {
+			dispatch(queueDrained)
+		}
+		// Release the scanner before a potentially blocking downstream flush.
+		if processed != nil {
+			close(processed)
+		}
+		if stageFirstOutput && line == "" && !invalidDelta {
+			processSSELine("", queueDrained)
+		}
+	}
+	finish := func(scanErr error) (*openaiStreamingResult, error) {
+		// Preserve legacy EOF handling for ordinary streams, but never bill a
+		// pending terminal after a rejected delta without its SSE delimiter.
+		if !invalidDelta && len(event.lines) > 0 && !errors.Is(scanErr, bufio.ErrTooLong) && !errors.Is(scanErr, errOpenAIFirstOutputScannerLimit) {
+			dispatch(true)
+		}
+		if invalidDelta {
+			return finalizeStream()
+		}
+		if streamEarlyErr != nil {
+			return resultWithUsage(), streamEarlyErr
+		}
+		if result, err, done := handleScanErr(scanErr); done {
+			return result, err
+		}
+		return finalizeStream()
+	}
+
 	// 无超时/无 keepalive 的常见路径走同步扫描，减少 goroutine 与 channel 开销。
 	if streamInterval <= 0 && keepaliveInterval <= 0 && firstOutputTimeout <= 0 {
 		defer putSSEScannerBuf64K(scanBuf)
 		for documentScanner.Scan() {
-			processSSELine(documentScanner.Text(), true)
+			consume(documentScanner.Text(), true, nil)
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}
@@ -903,10 +968,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return finalizeStream()
 			}
 		}
-		if result, err, done := handleScanErr(documentScanner.Err()); done {
-			return result, err
-		}
-		return finalizeStream()
+		return finish(documentScanner.Err())
 	}
 
 	type scanEvent struct {
@@ -981,20 +1043,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if ok {
 				queueBudget.release(len(ev.line))
 			}
-			if !ok {
-				if stageFirstOutput && eventInProgress {
-					// EOF dispatches the final SSE event even without a trailing blank
-					// line. Do not synthesize extra bytes on the downstream wire.
-					completeGuardedEvent(true)
-				}
-				return finalizeStream()
-			}
-			if result, err, done := handleScanErr(ev.err); done {
+			if !ok || ev.err != nil {
 				markEventProcessed(ev)
-				return result, err
+				return finish(ev.err)
 			}
-			processSSELine(ev.line, len(events) == 0)
-			markEventProcessed(ev)
+			consume(ev.line, len(events) == 0, ev.processed)
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}
@@ -1018,7 +1071,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				intervalTimer.Reset(remaining)
 				continue
 			}
-			if codexFailureTerminal && sawBareError && !sawResponseFailed {
+			if invalidDelta || (codexFailureTerminal && sawBareError && !sawResponseFailed) {
 				_ = resp.Body.Close()
 				return finalizeStream()
 			}
@@ -1077,7 +1130,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			)
 
 		case <-keepaliveCh:
-			if clientDisconnected || failureDelivered {
+			if clientDisconnected || failureDelivered || invalidDelta || len(event.lines) > 0 {
 				continue
 			}
 			if eventInProgress {
