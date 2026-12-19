@@ -2427,17 +2427,18 @@ func (r *accountRepository) SetRateLimitedIfLater(ctx context.Context, id int64,
 	return nil
 }
 
-// ClearRateLimitIfObserved clears exactly the Grok rate-limit generation seen
-// by a successful request. Matching both timestamps prevents a stale success
-// from erasing a later clear/re-arm generation with an equal or shorter reset.
-func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+// ClearRateLimitIfObserved clears only the account cooldown seen before the
+// probe. A later 429 can have the same deadline, or even a shorter one.
+func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, observed service.ObservedRateLimit) (bool, error) {
+	id := observed.AccountID
 	updated, err := r.client.Account.Update().
 		Where(
 			dbaccount.IDEQ(id),
-			dbaccount.PlatformEQ(service.PlatformGrok),
-			dbaccount.TypeEQ(service.AccountTypeOAuth),
-			dbaccount.RateLimitedAtEQ(observedLimitedAt),
-			dbaccount.RateLimitResetAtEQ(observedResetAt),
+			dbaccount.PlatformEQ(observed.Platform),
+			dbaccount.TypeEQ(observed.AccountType),
+			dbaccount.ParentAccountIDIsNil(),
+			dbaccount.RateLimitedAtEQ(observed.LimitedAt),
+			dbaccount.RateLimitResetAtEQ(observed.ResetAt),
 		).
 		ClearRateLimitedAt().
 		ClearRateLimitResetAt().

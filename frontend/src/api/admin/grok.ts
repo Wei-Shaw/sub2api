@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../client'
-import type { GrokBillingSummary, GrokQuotaWindow, WindowStats } from '@/types'
+import type { GrokBillingSummary, GrokQuotaWindow, ObservedRateLimit, WindowStats } from '@/types'
 
 export type { GrokBillingSummary, GrokQuotaWindow } from '@/types'
 
@@ -109,6 +109,7 @@ export interface GrokQuotaSnapshot {
 }
 
 export interface GrokQuotaProbeResult {
+  cleared_rate_limit?: ObservedRateLimit
   source: 'active_probe' | 'billing_probe' | 'hybrid_probe'
   model?: string
   billing?: GrokBillingSummary | null

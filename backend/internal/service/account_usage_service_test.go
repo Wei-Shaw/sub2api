@@ -2,9 +2,13 @@ package service
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 type accountUsageCodexProbeRepo struct {
@@ -138,6 +142,55 @@ func TestExtractOpenAICodexProbeUpdatesAccepts429WithCodexHeaders(t *testing.T) 
 	}
 	if got := updates["codex_7d_used_percent"]; got != 100.0 {
 		t.Fatalf("codex_7d_used_percent = %v, want 100", got)
+	}
+}
+
+func TestAccountUsageService_RecoverOpenAICodexRateLimit(t *testing.T) {
+	t.Parallel()
+	limited, reset := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	const completed = "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+	for _, tc := range []struct {
+		name, primary, secondary, body string
+		status                         int
+		wantClear, rearmed             bool
+	}{
+		{"available", "0", "41", completed, 200, true, false},
+		{"single window", "12", "", `data: {"type":"response.done"}`, 200, true, false},
+		{"newer 429", "0", "41", completed, 200, false, true},
+		{"429 with fresh headers", "0", "0", completed, 429, false, false},
+		{"server busy", "0", "0", completed, 503, false, false},
+		{"no quota", "", "", completed, 200, false, false},
+		{"weekly exhausted", "100", "0", completed, 200, false, false},
+		{"short window exhausted", "0", "100", completed, 200, false, false},
+		{"invalid usage", "NaN", "1", completed, 200, false, false},
+		{"incomplete", "0", "1", "data: [DONE]", 200, false, false},
+		{"failed stream", "0", "1", `data: {"type":"response.failed"}`, 200, false, false},
+		{"error in done", "0", "1", `data: {"type":"response.done","response":{"error":{"code":"rate_limit_exceeded"}}}`, 200, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{
+				ID: 42, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+				RateLimitedAt: &limited, RateLimitResetAt: &reset,
+			}
+			repo := &quotaRecoveryRepo{cleared: !tc.rearmed}
+			svc := &AccountUsageService{accountRepo: repo}
+			resp := &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}
+			resp.Header.Set("x-codex-primary-used-percent", tc.primary)
+			resp.Header.Set("x-codex-secondary-used-percent", tc.secondary)
+			updates, err := extractOpenAICodexProbeUpdates(resp)
+			require.NoError(t, err)
+			got := svc.recoverOpenAICodexRateLimit(context.Background(), account, resp, updates)
+			if tc.wantClear || tc.rearmed {
+				require.Equal(t, &ObservedRateLimit{AccountID: 42, Platform: PlatformOpenAI, AccountType: AccountTypeOAuth, LimitedAt: limited, ResetAt: reset}, repo.observed)
+			} else {
+				require.Nil(t, repo.observed)
+			}
+			if tc.wantClear {
+				require.Equal(t, repo.observed, got)
+			} else {
+				require.Nil(t, got)
+			}
+		})
 	}
 }
 

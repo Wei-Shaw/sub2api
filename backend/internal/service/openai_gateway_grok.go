@@ -1712,7 +1712,7 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.
 	if installRateLimit && hasActiveLimit && !account.IsPoolMode() {
 		s.rateLimitGrok(stateCtx, account, resetAt)
 	} else if recovery {
-		clearGrokRateLimitAfterRecovery(stateCtx, s.accountRepo, account)
+		clearObservedRateLimit(stateCtx, s.accountRepo, account)
 	}
 }
 
@@ -1728,7 +1728,7 @@ func (s *OpenAIGatewayService) updateGrokUsageFromResponse(ctx context.Context, 
 	// an empty one; only clear the exact observed cooldown generation.
 	recoverySnapshot := &xai.QuotaSnapshot{StatusCode: statusCode}
 	if isSuccessfulGrokRateLimitRecovery(account, recoverySnapshot) {
-		clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
+		clearObservedRateLimit(ctx, s.accountRepo, account)
 	}
 }
 
@@ -1864,10 +1864,6 @@ type grokRateLimitExtendingRepository interface {
 	SetRateLimitedIfLater(ctx context.Context, id int64, resetAt time.Time) error
 }
 
-type grokRateLimitRecoveryRepository interface {
-	ClearRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error)
-}
-
 func isSuccessfulGrokRateLimitRecovery(account *Account, snapshot *xai.QuotaSnapshot) bool {
 	return isGrokOAuthAccount(account) &&
 		account.RateLimitedAt != nil &&
@@ -1875,20 +1871,6 @@ func isSuccessfulGrokRateLimitRecovery(account *Account, snapshot *xai.QuotaSnap
 		snapshot != nil &&
 		snapshot.StatusCode >= http.StatusOK &&
 		snapshot.StatusCode < http.StatusMultipleChoices
-}
-
-func clearGrokRateLimitAfterRecovery(ctx context.Context, repo AccountRepository, account *Account) {
-	if repo == nil || account == nil || account.RateLimitedAt == nil || account.RateLimitResetAt == nil || ctx.Err() != nil {
-		return
-	}
-	recoveryRepo, ok := repo.(grokRateLimitRecoveryRepository)
-	if !ok {
-		return
-	}
-	_, err := recoveryRepo.ClearRateLimitIfObserved(ctx, account.ID, *account.RateLimitedAt, *account.RateLimitResetAt)
-	if err != nil {
-		slog.Warn("grok_rate_limit_recovery_clear_failed", "account_id", account.ID, "error", err)
-	}
 }
 
 func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *Account, resetAt time.Time) {
