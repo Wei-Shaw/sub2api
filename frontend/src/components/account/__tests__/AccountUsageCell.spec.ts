@@ -862,6 +862,28 @@ describe('AccountUsageCell', () => {
   })
 
 
+  it('applies an active Grok recovery only to the matching account type and platform', async () => {
+    const account = makeAccount({
+      id: 8106, platform: 'grok', rate_limited_at: '2026-11-11T03:33:55Z',
+      rate_limit_reset_at: '2099-11-11T03:33:55Z', overload_until: '2099-11-11T04:00:00Z'
+    })
+    const wrapper = mount(AccountUsageCell, {
+      props: { account, requestBatchedUsage: vi.fn() },
+      global: { stubs: { GrokQuotaProbeCell: true } }
+    })
+    const probe = wrapper.getComponent({ name: 'GrokQuotaProbeCell' })
+    const cleared = {
+      account_id: account.id, platform: account.platform, account_type: account.type,
+      rate_limited_at: account.rate_limited_at, rate_limit_reset_at: account.rate_limit_reset_at
+    }
+    probe.vm.$emit('probed', { cleared_rate_limit: { ...cleared, platform: 'openai' } })
+    probe.vm.$emit('probed', { cleared_rate_limit: { ...cleared, account_type: 'apikey' } })
+    expect(wrapper.emitted('account-updated')).toBeUndefined()
+    probe.vm.$emit('probed', { cleared_rate_limit: cleared })
+    expect(wrapper.emitted('account-updated')).toEqual([[{ ...account, rate_limited_at: null, rate_limit_reset_at: null }]])
+    wrapper.unmount()
+  })
+
   describe('OpenAI quota freshness', () => {
     const observedAt = '2026-11-11T03:33:55Z'
     const snapshot = (): AccountUsageInfo => ({
@@ -878,6 +900,41 @@ describe('AccountUsageCell', () => {
       },
       OpenAIQuotaResetCell: { template: '<div><slot name="pre-actions" /></div>' }
     }
+
+    it('applies only the matching cooldown recovery without probing twice', async () => {
+      const cleared = {
+        account_id: 8105,
+        platform: 'openai' as const,
+        account_type: 'oauth' as const,
+        rate_limited_at: observedAt,
+        rate_limit_reset_at: '2099-11-11T03:33:55Z'
+      }
+      const account = makeAccount({
+        id: cleared.account_id, platform: 'openai', schedulable: false,
+        rate_limited_at: cleared.rate_limited_at, rate_limit_reset_at: cleared.rate_limit_reset_at
+      })
+      const requestBatchedUsage = vi.fn()
+      const wrapper = mount(AccountUsageCell, {
+        props: { account, requestBatchedUsage, batchedUsage: snapshot() },
+        global: { stubs }
+      })
+      await flushPromises()
+      requestBatchedUsage.mockClear()
+      const usage = {
+        ...snapshot(), source: 'active' as const,
+        seven_day: { utilization: 0, resets_at: null, remaining_seconds: 0 }
+      }
+      await wrapper.setProps({
+        batchedUsage: { ...usage, cleared_rate_limit: { ...cleared, rate_limited_at: '2026-11-10T03:33:55Z' } }
+      })
+      expect(wrapper.emitted('account-updated')).toBeUndefined()
+      await wrapper.setProps({ batchedUsage: { ...usage, cleared_rate_limit: cleared } })
+      const updated = { ...account, rate_limited_at: null, rate_limit_reset_at: null }
+      expect(wrapper.emitted('account-updated')).toEqual([[updated]])
+      await wrapper.setProps({ account: updated })
+      expect(requestBatchedUsage).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
 
     it('marks a degraded HTTP 200 response as failed without hiding the last observation', async () => {
       getUsage.mockResolvedValue({

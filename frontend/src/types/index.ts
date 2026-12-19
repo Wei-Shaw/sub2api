@@ -1523,8 +1523,17 @@ export interface GrokBillingSummary {
   failed_windows?: string[]
 }
 
+export interface ObservedRateLimit {
+  account_id: number
+  platform: AccountPlatform
+  account_type: AccountType
+  rate_limited_at: string
+  rate_limit_reset_at: string
+}
+
 export interface AccountUsageInfo {
   source?: 'passive' | 'active'
+  cleared_rate_limit?: ObservedRateLimit
   updated_at: string | null
   five_hour: UsageProgress | null
   seven_day: UsageProgress | null
