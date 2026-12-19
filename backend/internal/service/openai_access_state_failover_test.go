@@ -40,6 +40,240 @@ func (r *openAIAuthPolicyAccountRepo) SetError(context.Context, int64, string) e
 	return nil
 }
 
+func TestOpenAIAPIKeyCreditBalanceExhaustedStopsScheduling(t *testing.T) {
+	const exhausted = `{"error":{"code":"credit_balance_exhausted","message":"You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.","param":null,"type":"insufficient_quota"}}`
+	for _, tt := range []struct {
+		name        string
+		credentials map[string]any
+		body        string
+		wantBlocked bool
+		wantTemp    bool
+	}{
+		{name: "ordinary account", body: exhausted, wantBlocked: true},
+		{name: "pool mode", credentials: map[string]any{"pool_mode": true}, body: exhausted, wantBlocked: true},
+		{
+			name: "custom error codes exclude 429",
+			credentials: map[string]any{
+				"custom_error_codes_enabled": true,
+				"custom_error_codes":         []any{float64(http.StatusUnauthorized)},
+			},
+			body: exhausted,
+		},
+		{
+			name: "pool mode custom error codes include 429",
+			credentials: map[string]any{
+				"pool_mode":                  true,
+				"custom_error_codes_enabled": true,
+				"custom_error_codes":         []any{float64(http.StatusTooManyRequests)},
+			},
+			body:        exhausted,
+			wantBlocked: true,
+		},
+		{
+			name: "temp unschedulable rule takes precedence",
+			credentials: map[string]any{
+				"temp_unschedulable_enabled": true,
+				"temp_unschedulable_rules": []any{map[string]any{
+					"error_code":       float64(http.StatusTooManyRequests),
+					"keywords":         []any{"no credits remaining"},
+					"duration_minutes": float64(30),
+					"description":      "wait for top-up",
+					"scope":            TempUnschedScopeAccount,
+				}},
+			},
+			body:        exhausted,
+			wantBlocked: true,
+			wantTemp:    true,
+		},
+		{name: "pool mode rate limit", credentials: map[string]any{"pool_mode": true}, body: `{"error":{"code":"rate_limit_exceeded"}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &openAIAuthPolicyAccountRepo{}
+			rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			gateway := &OpenAIGatewayService{rateLimitService: rateLimits}
+			rateLimits.SetAccountRuntimeBlocker(gateway)
+			account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: tt.credentials}
+			shouldDisable := gateway.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, nil, []byte(tt.body), "gpt-5")
+			require.Equal(t, tt.wantBlocked, shouldDisable)
+			require.Equal(t, tt.wantBlocked, gateway.isOpenAIAccountRuntimeBlocked(account))
+			if tt.wantBlocked && !tt.wantTemp {
+				require.Equal(t, 1, repo.setErrorCalls)
+			} else {
+				require.Zero(t, repo.setErrorCalls)
+			}
+			if tt.wantTemp {
+				require.Equal(t, 1, repo.tempCalls)
+			} else {
+				require.Zero(t, repo.tempCalls)
+			}
+		})
+	}
+}
+
+func TestOpenAIAPIKeyCreditBalanceExhaustedInResponsesStream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const upstreamError = `{"code":"credit_balance_exhausted","message":"You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.","param":null,"type":"insufficient_quota"}`
+	const errorEvent = "event: error\ndata: " + `{"error":` + upstreamError + `,"sequence_number":2,"type":"error"}` + "\n\n"
+	const failedEvent = "event: response.failed\ndata: " + `{"type":"response.failed","sequence_number":3,"response":{"id":"resp_credits","status":"failed","output":[],"error":` + upstreamError + `}}` + "\n\n"
+	const lifecycleEvents = "event: response.created\ndata: " +
+		`{"type":"response.created","sequence_number":0,"response":{"id":"resp_credits","status":"in_progress","output":[],"error":null}}` + "\n\n" +
+		"event: response.in_progress\ndata: " +
+		`{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_credits","status":"in_progress","output":[],"error":null}}` + "\n\n"
+	const partialOutput = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
+	const multilineCredit = "event: error\ndata: {\n" +
+		`data: "type":"error","code":"credit_balance_exhausted",` + "\n" +
+		`data: "error":"private billing message","billing_url":"private billing URL"}` + "\n\n"
+	for _, passthrough := range []bool{false, true} {
+		mode := "native"
+		if passthrough {
+			mode = "passthrough"
+		}
+		t.Run(mode, func(t *testing.T) {
+			for _, tt := range []struct {
+				name       string
+				stream     string
+				wantReplay bool
+			}{
+				{
+					name:       "multiline credit before output",
+					stream:     multilineCredit,
+					wantReplay: true,
+				},
+				{
+					name:   "multiline credit after output",
+					stream: partialOutput + multilineCredit,
+				},
+				{
+					name:       "OpenAI upstream event sequence",
+					stream:     lifecycleEvents + errorEvent + failedEvent,
+					wantReplay: true,
+				},
+				{
+					name:       "error before output",
+					stream:     errorEvent,
+					wantReplay: true,
+				},
+				{
+					name:       "top-level error code before output",
+					stream:     "event: error\ndata: " + `{"type":"error","code":"credit_balance_exhausted","message":"You have no credits remaining."}` + "\n\n",
+					wantReplay: true,
+				},
+				{
+					name:       "response.failed before output",
+					stream:     failedEvent,
+					wantReplay: true,
+				},
+				{
+					name:   "error after output",
+					stream: partialOutput + errorEvent,
+				},
+				{
+					name: "top-level error after output",
+					stream: partialOutput + "event: error\ndata: " +
+						`{"type":"error","status":429,"code":"credit_balance_exhausted","message":"You have no credits remaining."}` + "\n\n",
+				},
+				{
+					name:   "response.failed after output",
+					stream: partialOutput + failedEvent,
+				},
+				{
+					name:   "paired errors after output",
+					stream: partialOutput + errorEvent + failedEvent,
+				},
+				{
+					name: "generic terminal after credit error",
+					stream: partialOutput + errorEvent +
+						"data: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error"}}}` + "\n\n",
+				},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					repo := &openAIStream403AccountRepo{}
+					svc := &OpenAIGatewayService{
+						cfg:              &config.Config{},
+						toolCorrector:    NewCodexToolCorrector(),
+						rateLimitService: &RateLimitService{accountRepo: repo},
+					}
+					account := &Account{
+						ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+						Credentials: map[string]any{
+							"pool_mode":                    true,
+							"pool_mode_retry_status_codes": []any{float64(http.StatusTooManyRequests)},
+						},
+					}
+					require.True(t, account.IsPoolModeRetryableStatus(http.StatusTooManyRequests))
+					recorder := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(recorder)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"req_credits"}},
+						Body:       io.NopCloser(strings.NewReader(tt.stream)),
+					}
+
+					var err error
+					if passthrough {
+						_, err = svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), "gpt-5", "gpt-5")
+					} else {
+						_, err = svc.handleStreamingResponse(c.Request.Context(), resp, c, account, time.Now(), "gpt-5", "gpt-5")
+					}
+
+					require.Error(t, err)
+					require.Equal(t, 1, repo.setErrorCalls)
+					require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+					var failoverErr *UpstreamFailoverError
+					if tt.wantReplay {
+						require.ErrorAs(t, err, &failoverErr)
+						require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+						require.Equal(t, http.StatusBadGateway, failoverErr.ClientStatusCode)
+						require.Equal(t, OpenAICreditBalanceExhaustedReason, failoverErr.Reason)
+						require.True(t, failoverErr.IsCredentialFailure())
+						require.True(t, failoverErr.ShouldRetryNextAccount())
+						require.False(t, failoverErr.RetryableOnSameAccount)
+						require.False(t, c.Writer.Written())
+						events, ok := c.Get(OpsUpstreamErrorsKey)
+						require.True(t, ok)
+						upstreamErrors, ok := events.([]*OpsUpstreamErrorEvent)
+						require.True(t, ok, "unexpected ops events type %T", events)
+						require.Len(t, upstreamErrors, 1)
+						require.Equal(t, "failover", upstreamErrors[0].Kind)
+						require.Equal(t, http.StatusTooManyRequests, upstreamErrors[0].UpstreamStatusCode)
+						require.Equal(t, "req_credits", upstreamErrors[0].UpstreamRequestID)
+					} else {
+						require.NotErrorAs(t, err, &failoverErr)
+						require.True(t, c.Writer.Written())
+						body := recorder.Body.String()
+						require.Contains(t, body, `"type":"response.failed"`)
+						require.NotContains(t, body, "credit_balance_exhausted")
+						require.NotContains(t, body, "You have no credits remaining")
+						require.NotContains(t, body, "insufficient_quota")
+						require.NotContains(t, body, "private billing")
+						require.Equal(t, 1, strings.Count(body, `"type":"response.failed"`))
+						if tt.name != "generic terminal after credit error" {
+							require.Contains(t, body, openAIUpstreamAccessUnavailableClientMessage)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOpenAITopLevelCreditCodeIsAccountScoped(t *testing.T) {
+	apiKey := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	oauth := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	compatible := &Account{Platform: PlatformGrok, Type: AccountTypeAPIKey}
+	for _, code := range []string{"rate_limit_exceeded", "permission_denied", "slow_down", openAICreditBalanceExhaustedCode} {
+		payload := []byte(`{"type":"error","message":"failed","code":"` + code + `"}`)
+		require.Equal(t, http.StatusBadGateway, openAIStreamFailureStatus(oauth, payload, "failed"))
+		require.Equal(t, http.StatusBadGateway, openAIStreamFailureStatus(compatible, payload, "failed"))
+		require.False(t, isOpenAIUpstreamCapacityShedEvent(payload))
+		if code == openAICreditBalanceExhaustedCode {
+			require.Equal(t, http.StatusTooManyRequests, openAIStreamFailureStatus(apiKey, payload, "failed"))
+			require.True(t, openAIStreamErrorEventShouldFailover(apiKey, payload, "failed"))
+		}
+	}
+}
+
 type openAIAuthPolicy403Counter struct {
 	counts []int64
 }
@@ -133,7 +367,7 @@ func TestOpenAIStreamEchoedAccessStateMessageDoesNotDisableOrFailover(t *testing
 	message := extractOpenAISSEErrorMessage(payload)
 
 	require.False(t, isOpenAIUpstreamAccessStateError(message, payload))
-	require.False(t, openAIStreamFailedEventShouldFailover(payload, message))
+	require.False(t, openAIStreamFailedEventShouldFailover(nil, payload, message))
 	status, disabled := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, message, nil)
 	require.Equal(t, http.StatusBadGateway, status)
 	require.False(t, disabled)
@@ -220,8 +454,8 @@ func TestOpenAIStreamSemanticStatusesPreservedAcrossTerminalShapes(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			payload := []byte(tt.body)
 			message := extractOpenAISSEErrorMessage(payload)
-			require.Equal(t, tt.status, openAIStreamFailureStatus(payload, message))
-			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(payload, message))
+			require.Equal(t, tt.status, openAIStreamFailureStatus(nil, payload, message))
+			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(nil, payload, message))
 		})
 	}
 }
@@ -263,9 +497,9 @@ func TestOpenAIStreamSemanticStatusHonorsErrorStatusAlias(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			payload := []byte(tt.body)
 			message := extractOpenAISSEErrorMessage(payload)
-			require.Equal(t, tt.status, openAIStreamFailureStatus(payload, message))
-			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(payload, message))
-			require.Equal(t, tt.wantFailover, openAIStreamFailedEventShouldFailover(payload, message))
+			require.Equal(t, tt.status, openAIStreamFailureStatus(nil, payload, message))
+			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(nil, payload, message))
+			require.Equal(t, tt.wantFailover, openAIStreamFailedEventShouldFailover(nil, payload, message))
 		})
 	}
 }
@@ -281,14 +515,14 @@ func TestOpenAIStreamErrorStatusAliasKeepsGeneric5xxUnclassified(t *testing.T) {
 	payload := []byte(`{"type":"response.failed","response":{"error":{"code":"server_error","status":500,"type":"server_error","message":"rv_shape_invalid: temporary response validation failure after partial output; retry your request if your client can recover partial output."},"id":"resp_0","object":"response","status":"failed"},"sequence_number":80}`)
 	message := extractOpenAISSEErrorMessage(payload)
 
-	require.Equal(t, http.StatusBadGateway, openAIStreamFailureStatus(payload, message))
+	require.Equal(t, http.StatusBadGateway, openAIStreamFailureStatus(nil, payload, message))
 	require.False(t, openAIStreamCredentialAuthFailure(payload))
-	require.True(t, openAIStreamFailedEventShouldFailover(payload, message))
+	require.True(t, openAIStreamFailedEventShouldFailover(nil, payload, message))
 }
 
 func TestOpenAIStreamBareErrorUsesSemanticFailover(t *testing.T) {
 	payload := []byte(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"slow down"}}`)
-	require.True(t, openAIStreamErrorEventShouldFailover(payload, "slow down"))
+	require.True(t, openAIStreamErrorEventShouldFailover(nil, payload, "slow down"))
 }
 
 func TestOpenAIStream403FailoverRequiresStructuredAccountCredentialSignal(t *testing.T) {
@@ -326,9 +560,9 @@ func TestOpenAIStream403FailoverRequiresStructuredAccountCredentialSignal(t *tes
 		t.Run(tt.name, func(t *testing.T) {
 			payload := []byte(tt.payload)
 			message := extractOpenAISSEErrorMessage(payload)
-			require.Equal(t, http.StatusForbidden, openAIStreamFailureStatus(payload, message))
-			require.Equal(t, tt.want, openAIStreamFailedEventShouldFailover(payload, message))
-			require.Equal(t, tt.want, openAIStreamErrorEventShouldFailover(payload, message))
+			require.Equal(t, http.StatusForbidden, openAIStreamFailureStatus(nil, payload, message))
+			require.Equal(t, tt.want, openAIStreamFailedEventShouldFailover(nil, payload, message))
+			require.Equal(t, tt.want, openAIStreamErrorEventShouldFailover(nil, payload, message))
 		})
 	}
 }
