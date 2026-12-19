@@ -11,12 +11,13 @@ import (
 )
 
 const (
-	OpenAIAutoResetCreditEnabledExtraKey     = "auto_reset_credit_enabled"
-	OpenAIAutoResetCredit5hThresholdExtraKey = "auto_reset_credit_5h_threshold"
-	OpenAIAutoResetCredit7dThresholdExtraKey = "auto_reset_credit_7d_threshold"
-	OpenAIAutoResetCredit5hDisabledExtraKey  = "auto_reset_credit_5h_disabled"
-	OpenAIAutoResetCredit7dDisabledExtraKey  = "auto_reset_credit_7d_disabled"
-	OpenAIAutoResetCreditStateExtraKey       = "codex_auto_reset_credit_state"
+	OpenAIAutoResetCreditEnabledExtraKey       = "auto_reset_credit_enabled"
+	OpenAIAutoResetCredit5hThresholdExtraKey   = "auto_reset_credit_5h_threshold"
+	OpenAIAutoResetCredit7dThresholdExtraKey   = "auto_reset_credit_7d_threshold"
+	OpenAIAutoResetCredit5hDisabledExtraKey    = "auto_reset_credit_5h_disabled"
+	OpenAIAutoResetCredit7dDisabledExtraKey    = "auto_reset_credit_7d_disabled"
+	OpenAIAutoResetCreditExpiryMinutesExtraKey = "auto_reset_credit_expiry_minutes"
+	OpenAIAutoResetCreditStateExtraKey         = "codex_auto_reset_credit_state"
 
 	openAIAutoResetCreditDefaultThreshold = 1.0
 	openAIAutoResetCreditMinimumThreshold = 0.001
@@ -25,11 +26,12 @@ const (
 // OpenAIAutoResetCreditConfig 是账号级自动用卡配置。阈值采用 0-1 比例，
 // 避免后端调度与前端百分比展示混用同一数值语义。
 type OpenAIAutoResetCreditConfig struct {
-	Enabled     bool
-	Threshold5h float64
-	Threshold7d float64
-	Disabled5h  bool
-	Disabled7d  bool
+	Enabled       bool
+	Threshold5h   float64
+	Threshold7d   float64
+	Disabled5h    bool
+	Disabled7d    bool
+	ExpiryMinutes int
 }
 
 // ResolveOpenAIAutoResetCreditConfig 只接受 OpenAI OAuth 母账号；历史账号未配置时
@@ -45,6 +47,7 @@ func ResolveOpenAIAutoResetCreditConfig(account *Account) OpenAIAutoResetCreditC
 	config.Enabled = resolveAccountExtraBool(account.Extra, OpenAIAutoResetCreditEnabledExtraKey)
 	config.Disabled5h = resolveAccountExtraBool(account.Extra, OpenAIAutoResetCredit5hDisabledExtraKey)
 	config.Disabled7d = resolveAccountExtraBool(account.Extra, OpenAIAutoResetCredit7dDisabledExtraKey)
+	config.ExpiryMinutes = parseOpenAIAutoResetExpiryMinutes(account.Extra[OpenAIAutoResetCreditExpiryMinutesExtraKey])
 	if value, ok := resolveAccountExtraNumber(account.Extra, OpenAIAutoResetCredit5hThresholdExtraKey); ok && isValidOpenAIAutoResetThreshold(value) {
 		config.Threshold5h = value
 	}
@@ -72,7 +75,8 @@ func normalizeOpenAIAutoResetCreditExtra(platform, accountType string, isShadow 
 	_, has7d := normalized[OpenAIAutoResetCredit7dThresholdExtraKey]
 	_, hasDisabled5h := normalized[OpenAIAutoResetCredit5hDisabledExtraKey]
 	_, hasDisabled7d := normalized[OpenAIAutoResetCredit7dDisabledExtraKey]
-	if !hasEnabled && !has5h && !has7d && !hasDisabled5h && !hasDisabled7d {
+	expiry, hasExpiry := normalized[OpenAIAutoResetCreditExpiryMinutesExtraKey]
+	if !hasEnabled && !has5h && !has7d && !hasDisabled5h && !hasDisabled7d && !hasExpiry {
 		return normalized, nil
 	}
 	if platform != PlatformOpenAI || accountType != AccountTypeOAuth || isShadow {
@@ -97,7 +101,14 @@ func normalizeOpenAIAutoResetCreditExtra(platform, accountType string, isShadow 
 			}
 		}
 	}
-	if enabled && normalized[OpenAIAutoResetCredit5hDisabledExtraKey] == true && normalized[OpenAIAutoResetCredit7dDisabledExtraKey] == true {
+	if hasExpiry {
+		minutes := parseOpenAIAutoResetExpiryMinutes(expiry)
+		if minutes == 0 {
+			return nil, infraerrors.BadRequest("OPENAI_AUTO_RESET_CREDIT_EXPIRY_MINUTES_INVALID", "auto_reset_credit_expiry_minutes must be an integer between 1 and 1440")
+		}
+		normalized[OpenAIAutoResetCreditExpiryMinutesExtraKey] = minutes
+	}
+	if enabled && !hasExpiry && normalized[OpenAIAutoResetCredit5hDisabledExtraKey] == true && normalized[OpenAIAutoResetCredit7dDisabledExtraKey] == true {
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_AUTO_RESET_CREDIT_CONDITION_REQUIRED", "at least one automatic reset credit condition must be selected")
 	}
 	for _, key := range []string{
@@ -131,8 +142,20 @@ func stripOpenAIAutoResetCreditManagedExtra(extra map[string]any, stripConfig bo
 		delete(extra, OpenAIAutoResetCredit7dThresholdExtraKey)
 		delete(extra, OpenAIAutoResetCredit5hDisabledExtraKey)
 		delete(extra, OpenAIAutoResetCredit7dDisabledExtraKey)
+		delete(extra, OpenAIAutoResetCreditExpiryMinutesExtraKey)
 	}
 	return extra
+}
+
+func parseOpenAIAutoResetExpiryMinutes(value any) int {
+	if _, isString := value.(string); isString {
+		return 0
+	}
+	number, ok := parseOpenAIAutoResetThreshold(value)
+	if !ok || number < 1 || number > 1440 || math.Trunc(number) != number {
+		return 0
+	}
+	return int(number)
 }
 
 func parseOpenAIAutoResetThreshold(value any) (float64, bool) {
