@@ -766,6 +766,30 @@ token_refresh:
   # 单个后台刷新周期的总超时时间（秒，最大 3600）
   cycle_timeout_seconds: 240
 
+# Auto-extend model_mapping of whitelist-mode accounts with new upstream models.
+# Accounts opt in individually (account edit dialog, extra.model_mapping_auto_extend).
+# Each new model is probed on the account and added only when the probe succeeds.
+# 为白名单模式账号自动补充上游新模型。账号需单独开启（编辑账号弹窗）。
+# 每个新模型先在该账号上实测，成功才追加同名映射。
+model_mapping_auto_extend:
+  enabled: true
+  # Minimum minutes between two checks of the same account
+  # 同一账号两次检查的最小间隔（分钟）
+  interval_minutes: 1440
+  # Upstream probes per run across all accounts
+  # 每轮所有账号合计的实测次数上限
+  max_probes_per_run: 50
+  probe_timeout_seconds: 120
+  # Retry delay after the upstream rejects the model for the account (400/404)
+  # 上游对该账号拒绝该模型（400/404）后的重试间隔（小时）
+  rejected_backoff_hours: 336
+  # Retry delay after other failures (429, 5xx, timeout)
+  # 其他失败（429、5xx、超时）后的重试间隔（小时）
+  failed_backoff_hours: 12
+  # Never add these models; a trailing * matches a prefix
+  # 永不添加的模型，末尾 * 表示前缀匹配
+  exclude_models: []
+
 # =============================================================================
 # API Key Auth Cache Configuration
 # API Key 认证缓存配置

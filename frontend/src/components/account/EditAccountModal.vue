@@ -1960,6 +1960,12 @@
         :type="account.type"
       />
 
+      <ModelMappingAutoExtendToggle
+        v-if="account.platform !== 'ollama_cloud'"
+        v-model="modelMappingAutoExtendEnabled"
+        :state="(account.extra as Record<string, unknown> | undefined)?.model_mapping_auto_extend_state"
+      />
+
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
@@ -3615,6 +3621,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import ModelMappingAutoExtendToggle from '@/components/account/ModelMappingAutoExtendToggle.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4334,6 +4341,10 @@ const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
   return typeof value === 'string' ? value : ''
 }
+// 自动扩展模型映射（后台实测通过才加），只在值变化时写回 extra。
+const modelMappingAutoExtendEnabled = ref(false)
+const readModelMappingAutoExtend = (extra: unknown): boolean =>
+  (extra as Record<string, unknown> | undefined)?.model_mapping_auto_extend === true
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
 const antigravityProjectId = ref('')
 const antigravityModelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
@@ -4975,6 +4986,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+	modelMappingAutoExtendEnabled.value = readModelMappingAutoExtend(extra)
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	openAIImageSizeTiers.value = readOpenAIImageSizeTiers(extra)
 	autoPause5hThreshold.value = typeof extra?.auto_pause_5h_threshold === 'number' ? extra.auto_pause_5h_threshold * 100 : null
@@ -6906,6 +6918,17 @@ const handleSubmit = async () => {
         newExtra.upstream_request_id_header = nextUpstreamRequestIdHeader
       } else {
         delete newExtra.upstream_request_id_header
+      }
+      updatePayload.extra = newExtra
+    }
+
+    if (modelMappingAutoExtendEnabled.value !== readModelMappingAutoExtend(props.account.extra)) {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      if (modelMappingAutoExtendEnabled.value) {
+        newExtra.model_mapping_auto_extend = true
+      } else {
+        delete newExtra.model_mapping_auto_extend
       }
       updatePayload.extra = newExtra
     }
