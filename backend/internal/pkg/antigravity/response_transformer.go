@@ -207,6 +207,7 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 		if toolID == "" {
 			toolID = fmt.Sprintf("%s-%s", part.FunctionCall.Name, generateRandomID())
 		}
+		toolID = EncodeToolUseIDWithSignature(toolID, signature)
 
 		// 无参调用也要带 input 字段：Anthropic 的 tool_use 块要求 input 是对象。
 		input := part.FunctionCall.Args
@@ -218,10 +219,6 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 			ID:    toolID,
 			Name:  part.FunctionCall.Name,
 			Input: input,
-		}
-
-		if signature != "" {
-			item.Signature = signature
 		}
 
 		p.contentBlocks = append(p.contentBlocks, item)
