@@ -617,6 +617,15 @@ gateway:
   # Cap for the downstream Retry-After header in seconds (default: 300)
   # 下发 Retry-After 的最大秒数，避免客户端按超长上游恢复时间长时间挂起（默认：300）
   retry_after_max_seconds: 300
+  # Same-account replays for OpenAI capacity shed ("server_is_overloaded") whose upstream
+  # Retry-After is too long for the built-in replay (> 8s). Pre-output only; 0 = off (default), max 10.
+  # Effective count is also capped by the account retry budget (pool_mode_retry_count, default 3).
+  # OpenAI 上游容量降载且 Retry-After 过长（>8 秒）时，在同一账号上按固定间隔重放的次数。
+  # 仅在尚未向客户端输出内容时生效；0=关闭（默认），上限 10；实际次数还受账号同号重试预算约束（默认 3）。
+  openai_capacity_shed_same_account_retries: 0
+  # Fixed delay between the replays above in milliseconds (ignores upstream Retry-After; default: 1500, max 10000)
+  # 上述同号重放的固定间隔（毫秒，忽略上游 Retry-After；默认 1500，上限 10000）
+  openai_capacity_shed_retry_delay_ms: 1500
   # Auto inject anthropic-beta header for API-key accounts when needed (default: off)
   # 需要时自动为 API-key 账户注入 anthropic-beta 头（默认：关闭）
   inject_beta_for_apikey: false
