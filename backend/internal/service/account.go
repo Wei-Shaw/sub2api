@@ -91,6 +91,18 @@ type Account struct {
 
 type OpenAIEndpointCapability string
 
+type OpenAIResponsesForwardMode string
+
+const (
+	OpenAIResponsesForwardModeNormal      OpenAIResponsesForwardMode = "normal"
+	OpenAIResponsesForwardModePassthrough OpenAIResponsesForwardMode = "passthrough"
+	OpenAIResponsesForwardModeStrictRaw   OpenAIResponsesForwardMode = "strict_raw"
+)
+
+const (
+	OpenAIResponsesForwardModeExtraKey = "openai_responses_forward_mode"
+)
+
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 
 // OpenAIIgnoreDefaultServiceTierDowngradeExtraKey opts an OpenAI API-key account
@@ -120,6 +132,11 @@ const (
 	// 排除 PAT / Agent Identity / 透传 / 影子账号）或显式开启 codex_video_read_bridge 且支持
 	// Responses API 的 OpenAI API Key 账号，用于服务端 video_read 桥接/中继。
 	OpenAIEndpointCapabilityCodexVideoRead OpenAIEndpointCapability = "codex_video_read"
+	// OpenAIEndpointCapabilityStrictResponses limits scheduling to API-key
+	// accounts that explicitly opted into protocol-faithful HTTP Responses
+	// forwarding. It is used for stateful previous_response_id continuations so
+	// they can never fall through to a normal transforming account.
+	OpenAIEndpointCapabilityStrictResponses OpenAIEndpointCapability = "strict_responses"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -2161,11 +2178,16 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		// credentials 能力集。已探测确认不支持 /v1/responses 的 APIKey 上游
 		// 必须排除——否则会在 forward 阶段被静默降级为 Chat Completions，
 		// 无法完成生图（#4417）。未探测/OAuth 账号保留旧行为（不排除）。
-		if a.Type == AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(a.Extra) {
+		if a.Type == AccountTypeAPIKey && !a.IsOpenAIStrictResponsesPassthroughEnabled() && !openai_compat.ShouldUseResponsesAPI(a.Extra) {
 			return false
 		}
 		// 支持 Responses 的上游同样需具备 chat 能力：复用下方 chat_completions
 		// 配置集校验。
+		capability = OpenAIEndpointCapabilityChatCompletions
+	case OpenAIEndpointCapabilityStrictResponses:
+		if !a.IsOpenAIStrictResponsesPassthroughEnabled() {
+			return false
+		}
 		capability = OpenAIEndpointCapabilityChatCompletions
 	case OpenAIEndpointCapabilityAlphaSearch:
 		// alpha/search 的转发按账号类型分流：OAuth/PAT 走
@@ -2386,22 +2408,47 @@ func (a *Account) IsOveragesEnabled() bool {
 	return false
 }
 
+// OpenAIResponsesForwardMode returns the account's Responses forwarding mode.
+// The string setting is authoritative when valid; existing boolean settings
+// remain fully backward-compatible.
+func (a *Account) OpenAIResponsesForwardMode() OpenAIResponsesForwardMode {
+	if a == nil || !a.IsOpenAI() {
+		return OpenAIResponsesForwardModeNormal
+	}
+	if raw, ok := a.Extra[OpenAIResponsesForwardModeExtraKey].(string); ok {
+		mode := OpenAIResponsesForwardMode(strings.ToLower(strings.TrimSpace(raw)))
+		switch mode {
+		case OpenAIResponsesForwardModeNormal, OpenAIResponsesForwardModePassthrough:
+			return mode
+		case OpenAIResponsesForwardModeStrictRaw:
+			if a.Type == AccountTypeAPIKey {
+				return mode
+			}
+			return OpenAIResponsesForwardModeNormal
+		}
+	}
+	// Preserve the precedence of an explicit false over the older OAuth flag.
+	enabled, ok := a.Extra["openai_passthrough"].(bool)
+	if !ok {
+		enabled, _ = a.Extra["openai_oauth_passthrough"].(bool)
+	}
+	if enabled {
+		return OpenAIResponsesForwardModePassthrough
+	}
+	return OpenAIResponsesForwardModeNormal
+}
+
+func (a *Account) IsOpenAIStrictResponsesPassthroughEnabled() bool {
+	return a != nil && a.OpenAIResponsesForwardMode() == OpenAIResponsesForwardModeStrictRaw
+}
+
 // IsOpenAIPassthroughEnabled 返回 OpenAI 账号是否启用"自动透传（仅替换认证）"。
 //
 // 新字段：accounts.extra.openai_passthrough。
 // 兼容字段：accounts.extra.openai_oauth_passthrough（历史 OAuth 开关）。
 // 字段缺失或类型不正确时，按 false（关闭）处理。
 func (a *Account) IsOpenAIPassthroughEnabled() bool {
-	if a == nil || !a.IsOpenAI() || a.Extra == nil {
-		return false
-	}
-	if enabled, ok := a.Extra["openai_passthrough"].(bool); ok {
-		return enabled
-	}
-	if enabled, ok := a.Extra["openai_oauth_passthrough"].(bool); ok {
-		return enabled
-	}
-	return false
+	return a != nil && a.OpenAIResponsesForwardMode() == OpenAIResponsesForwardModePassthrough
 }
 
 // IsOpenAIPassthroughModelFilterEnabled reports the explicit opt-in to model
