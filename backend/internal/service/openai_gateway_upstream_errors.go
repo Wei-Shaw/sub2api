@@ -587,6 +587,15 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(resp.StatusCode, body) {
 		clientMsg := grokContentPolicyClientMessage(body)
+		MarkOpsOpenAISafety(c, OpenAISafetyMark{
+			UpstreamStatus:    resp.StatusCode,
+			ErrorType:         "invalid_request_error",
+			Code:              "content_policy_violation",
+			Category:          ContentModerationActionOpenAISafety + ":content_policy",
+			Message:           clientMsg,
+			Body:              truncateString(string(body), 4096),
+			UpstreamRequestID: resp.Header.Get("x-request-id"),
+		})
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		MarkResponseCommitted(c)
@@ -746,6 +755,9 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
 	if isOpenAIDeterministicClientError(resp.StatusCode) {
+		if !MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, body, nil) {
+			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
+		}
 		// xAI reports an oversized prompt as a flat invalid-argument body that the
 		// shared extractor cannot read; keep the explicit reason as the OpenAI code
 		// and the context window Grok Build needs to compact and resend.
@@ -856,6 +868,15 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(resp.StatusCode, body) {
 		clientMsg := grokContentPolicyClientMessage(body)
+		MarkOpsOpenAISafety(c, OpenAISafetyMark{
+			UpstreamStatus:    resp.StatusCode,
+			ErrorType:         "invalid_request_error",
+			Code:              "content_policy_violation",
+			Category:          ContentModerationActionOpenAISafety + ":content_policy",
+			Message:           clientMsg,
+			Body:              truncateString(string(body), 4096),
+			UpstreamRequestID: resp.Header.Get("x-request-id"),
+		})
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
 		MarkResponseCommitted(c)
 		writeError(c, http.StatusForbidden, "invalid_request_error", clientMsg)
@@ -956,6 +977,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	errType := "api_error"
 	switch {
 	case resp.StatusCode == 400:
+		if !MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, body, nil) {
+			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
+		}
 		errType = "invalid_request_error"
 	case resp.StatusCode == 404:
 		errType = "not_found_error"

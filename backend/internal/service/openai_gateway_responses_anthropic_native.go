@@ -230,8 +230,10 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 			continue
 		}
 
+		MarkClaudeRefusalPayload(c, "", []byte(payload), &usage)
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
+			MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage)
 			break
 		}
 
@@ -487,8 +489,10 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 			continue
 		}
 
+		MarkClaudeRefusalPayload(c, "", []byte(payload), &usage)
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
+			MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage)
 			break
 		}
 

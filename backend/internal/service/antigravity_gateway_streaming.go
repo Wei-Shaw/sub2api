@@ -989,6 +989,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, errType, errMsg)
 	}
+	if strings.Contains(strings.ToLower(originalModel), "claude") {
+		MarkClaudeRefusalPayload(c, PlatformAntigravity, claudeResp, streamRes.usage)
+	}
 	c.Data(http.StatusOK, "application/json", claudeResp)
 	return streamRes, nil
 }
@@ -1137,7 +1140,15 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			if !ok {
 				// 上游完成，发送结束事件
 				finalEvents, agUsage := processor.Finish()
+				convertedFinalUsage := convertUsage(agUsage)
 				if len(finalEvents) > 0 {
+					if strings.Contains(strings.ToLower(originalModel), "claude") {
+						for _, line := range strings.Split(string(finalEvents), "\n") {
+							if data, ok := extractAnthropicSSEDataLine(line); ok {
+								MarkClaudeRefusalPayload(c, PlatformAntigravity, []byte(strings.TrimSpace(data)), convertedFinalUsage)
+							}
+						}
+					}
 					cw.Write(finalEvents)
 				} else if !processor.MessageStartSent() && !cw.Disconnected() {
 					// 整个流未收到任何可解析的上游数据（全部 SSE 行均无法被 JSON 解析），

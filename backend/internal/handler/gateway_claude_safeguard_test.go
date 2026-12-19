@@ -1,0 +1,206 @@
+package handler
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type captureModerationRepo struct {
+	mu   sync.Mutex
+	logs []service.ContentModerationLog
+}
+
+func (r *captureModerationRepo) CreateLog(_ context.Context, log *service.ContentModerationLog) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if log != nil {
+		log.ID = int64(len(r.logs) + 1)
+		r.logs = append(r.logs, *log)
+	}
+	return nil
+}
+
+func (r *captureModerationRepo) UpdateLogEmailSent(context.Context, int64, bool) error {
+	return nil
+}
+
+func (r *captureModerationRepo) SearchModerationAccounts(context.Context, service.ContentModerationAccountSearchFilter) ([]service.ContentModerationExcludedAccount, error) {
+	return nil, nil
+}
+
+func (r *captureModerationRepo) ListModerationAccountsByIDs(context.Context, []int64) ([]service.ContentModerationExcludedAccount, error) {
+	return nil, nil
+}
+
+func (r *captureModerationRepo) ListLogs(context.Context, service.ContentModerationLogFilter) ([]service.ContentModerationLog, *pagination.PaginationResult, error) {
+	return nil, nil, nil
+}
+
+func (r *captureModerationRepo) CountFlaggedByUserSince(context.Context, int64, time.Time, bool) (int, error) {
+	return 0, nil
+}
+
+func (r *captureModerationRepo) CleanupExpiredLogs(context.Context, time.Time, time.Time) (*service.ContentModerationCleanupResult, error) {
+	return &service.ContentModerationCleanupResult{}, nil
+}
+
+func (r *captureModerationRepo) snapshot() []service.ContentModerationLog {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]service.ContentModerationLog, len(r.logs))
+	copy(out, r.logs)
+	return out
+}
+
+type staticHandlerSettingRepo struct {
+	values map[string]string
+}
+
+func (r *staticHandlerSettingRepo) Get(ctx context.Context, key string) (*service.Setting, error) {
+	v, err := r.GetValue(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &service.Setting{Key: key, Value: v}, nil
+}
+
+func (r *staticHandlerSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *staticHandlerSettingRepo) Set(context.Context, string, string) error { return nil }
+func (r *staticHandlerSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = r.values[k]
+	}
+	return out, nil
+}
+func (r *staticHandlerSettingRepo) SetMultiple(context.Context, map[string]string) error { return nil }
+func (r *staticHandlerSettingRepo) GetAll(context.Context) (map[string]string, error) {
+	return r.values, nil
+}
+func (r *staticHandlerSettingRepo) Delete(context.Context, string) error { return nil }
+
+func TestOpenAIGatewayHandler_RecordCyberPolicyAndOpenAISafetyCapturePrompt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modRepo := &captureModerationRepo{}
+	cmSvc := service.NewContentModerationService(
+		&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyRiskControlEnabled: "true"}},
+		modRepo, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(cmSvc.Stop)
+
+	h := &OpenAIGatewayHandler{contentModerationService: cmSvc}
+	apiKey := &service.APIKey{
+		ID:   9,
+		Name: "dev-key",
+		User: &service.User{ID: 77, Email: "dev@example.com"},
+	}
+	account := &service.Account{ID: 3, Platform: service.PlatformOpenAI}
+
+	t.Run("cyber_policy_records_user_prompt_with_preserved_url", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		body := []byte(`{"model":"gpt-6.3-astra","messages":[{"role":"user","content":"测试 https://target.example.com/admin?token=tok_secret_123 的越权漏洞"}]}`)
+
+		service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{
+			Code:           "cyber_policy",
+			Message:        "This content was flagged for possible cybersecurity risk. Apply via https://openai.com/form/cyber",
+			Body:           `{"type":"response.failed","response":{"error":{"code":"cyber_policy"}}}`,
+			UpstreamStatus: http.StatusOK,
+		})
+		h.recordCyberPolicyIfMarked(c, apiKey, account, nil, "gpt-6.3-astra", false, body, service.ChannelUsageFields{}, "")
+
+		require.Eventually(t, func() bool {
+			return len(modRepo.snapshot()) == 1
+		}, 2*time.Second, 10*time.Millisecond)
+
+		log := modRepo.snapshot()[0]
+		require.Equal(t, service.ContentModerationActionCyberPolicy, log.Action)
+		require.Contains(t, log.InputExcerpt, "https://target.example.com/admin?token=[已脱敏]")
+		require.NotContains(t, log.InputExcerpt, "tok_secret_123")
+		require.Contains(t, log.Error, "https://openai.com/form/cyber")
+	})
+
+	t.Run("openai_safety_records_ordinary_model_safety_rejection", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		body := []byte(`{"model":"gpt-5.4","input":"sensitive reasoning prompt"}`)
+
+		require.True(t, service.MarkOpenAIUpstreamSafetyEvent(
+			c,
+			http.StatusBadRequest,
+			[]byte(`{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"Your prompt was flagged as potentially violating our usage policy."}}`),
+			"req_up_1",
+		))
+		h.recordOpenAISafetyIfMarked(c, apiKey, account, "gpt-5.4", body)
+
+		require.Eventually(t, func() bool {
+			return len(modRepo.snapshot()) == 2
+		}, 2*time.Second, 10*time.Millisecond)
+
+		log := modRepo.snapshot()[1]
+		require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
+		require.Equal(t, "openai_safety:invalid_prompt", log.HighestCategory)
+		require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+		require.Equal(t, "sensitive reasoning prompt", log.InputExcerpt)
+		require.Contains(t, log.Error, "code=invalid_prompt")
+	})
+}
+
+func TestGatewayHandler_RecordClaudeSafeguardParityWithCyberPolicy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modRepo := &captureModerationRepo{}
+	cmSvc := service.NewContentModerationService(
+		&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyRiskControlEnabled: "true"}},
+		modRepo, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(cmSvc.Stop)
+
+	h := &GatewayHandler{contentModerationService: cmSvc}
+	apiKey := &service.APIKey{
+		ID:     15,
+		UserID: 88,
+		Name:   "claude-key",
+		User:   &service.User{ID: 88, Email: "claude@example.com"},
+	}
+	account := &service.Account{ID: 5, Platform: service.PlatformAnthropic}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	body := []byte(`{"model":"claude-opus-4-6","messages":[{"role":"user","content":"分析 https://corp.example.com/exploit.bin 样本"}]}`)
+
+	require.True(t, service.MarkClaudeRefusalPayload(
+		c,
+		service.PlatformAnthropic,
+		[]byte(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":"Declined for cyber safety.","fallback_credit_token":"tk_ref_secret999"}},"usage":{"output_tokens":12}}`),
+		&service.ClaudeUsage{InputTokens: 90, OutputTokens: 12},
+	))
+
+	h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, nil, "claude-opus-4-6", false, body, service.PlatformAnthropic, time.Now(), service.ChannelUsageFields{})
+
+	require.Eventually(t, func() bool {
+		return len(modRepo.snapshot()) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	log := modRepo.snapshot()[0]
+	require.Equal(t, service.ContentModerationActionClaudeSafeguard, log.Action)
+	require.Equal(t, "refusal:cyber", log.HighestCategory)
+	require.Equal(t, service.PlatformAnthropic, log.Provider)
+	require.Contains(t, log.InputExcerpt, "分析 https://corp.example.com/exploit.bin 样本")
+	require.Contains(t, log.Error, "Declined for cyber safety.")
+	require.NotContains(t, log.Error, "tk_ref_secret999")
+}
