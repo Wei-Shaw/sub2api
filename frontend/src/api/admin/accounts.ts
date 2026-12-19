@@ -1233,6 +1233,25 @@ export async function clearDegradeSuspect(id: number): Promise<Account> {
   return data
 }
 
+/** 全局自动降智检测配置。 */
+export interface DegradeCheckAutoSettings {
+  enabled: boolean
+  interval_minutes: number
+  model: string
+}
+
+export async function getDegradeCheckAutoSettings(): Promise<DegradeCheckAutoSettings> {
+  const { data } = await apiClient.get<DegradeCheckAutoSettings>('/admin/accounts/degrade-check/settings')
+  return data
+}
+
+export async function updateDegradeCheckAutoSettings(
+  settings: DegradeCheckAutoSettings
+): Promise<DegradeCheckAutoSettings> {
+  const { data } = await apiClient.put<DegradeCheckAutoSettings>('/admin/accounts/degrade-check/settings', settings)
+  return data
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,
@@ -1304,7 +1323,9 @@ export const accountsAPI = {
   setOpenCodeGoUsageAutoRefresh,
   refreshOpenCodeGoUsage,
   degradeCheck,
-  clearDegradeSuspect
+  clearDegradeSuspect,
+  getDegradeCheckAutoSettings,
+  updateDegradeCheckAutoSettings
 }
 
 export default accountsAPI

@@ -70,6 +70,7 @@ type AccountHandler struct {
 	cfg                     *config.Config
 	opencodeGoUsage         *service.OpenCodeGoUsageService
 	degradeCheck            *service.AccountDegradeCheckService
+	degradeCheckRunner      *service.AccountDegradeCheckRunnerService
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.

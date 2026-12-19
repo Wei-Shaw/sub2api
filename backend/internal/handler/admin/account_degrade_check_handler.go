@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -82,20 +81,8 @@ func (h *AccountHandler) DegradeCheck(c *gin.Context) {
 
 // markDegradeSuspect 写入疑似降智标记并停调度。
 func (h *AccountHandler) markDegradeSuspect(ctx context.Context, account *service.Account, result *service.DegradeCheckResult) error {
-	marker := map[string]any{
-		"requested_model": result.Model,
-		"effective_model": result.EffectiveModel,
-		"prediction":      result.Prediction,
-		"prediction_name": result.PredictionName,
-		"decision":        result.Decision,
-		"probability":     result.Probability,
-		"detected_at":     time.Now().Format(time.RFC3339),
-		"bank_built_at":   result.BankBuiltAt,
-		// 记录调度是否由本次检测关闭，解除时只恢复自己关掉的那部分。
-		"schedulable_disabled_by_check": account.Schedulable,
-	}
 	if err := h.adminService.UpdateAccountExtra(ctx, account.ID, map[string]any{
-		service.DegradeCheckSuspectExtraKey: marker,
+		service.DegradeCheckSuspectExtraKey: service.BuildDegradeSuspectMarker(account, result),
 	}); err != nil {
 		return err
 	}
@@ -105,6 +92,56 @@ func (h *AccountHandler) markDegradeSuspect(ctx context.Context, account *servic
 		}
 	}
 	return nil
+}
+
+// SetDegradeCheckServices 注入降智检测服务与自动检测调度器（由 wire 装配）。
+func (h *AccountHandler) SetDegradeCheckServices(
+	degradeCheck *service.AccountDegradeCheckService,
+	runner *service.AccountDegradeCheckRunnerService,
+) {
+	if degradeCheck != nil {
+		h.degradeCheck = degradeCheck
+	}
+	h.degradeCheckRunner = runner
+}
+
+// GetDegradeCheckAutoSettings 返回自动降智检测的全局配置。
+// GET /api/v1/admin/accounts/degrade-check/settings
+func (h *AccountHandler) GetDegradeCheckAutoSettings(c *gin.Context) {
+	if h.degradeCheckRunner == nil {
+		response.ErrorFrom(c, service.ErrDegradeCheckRunnerUnavailable)
+		return
+	}
+	settings, err := h.degradeCheckRunner.GetSettings(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, settings)
+}
+
+// UpdateDegradeCheckAutoSettings 更新自动降智检测的全局配置。
+// PUT /api/v1/admin/accounts/degrade-check/settings
+func (h *AccountHandler) UpdateDegradeCheckAutoSettings(c *gin.Context) {
+	if h.degradeCheckRunner == nil {
+		response.ErrorFrom(c, service.ErrDegradeCheckRunnerUnavailable)
+		return
+	}
+	var req service.DegradeCheckAutoSettings
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if err := h.degradeCheckRunner.UpdateSettings(c.Request.Context(), &req); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	settings, err := h.degradeCheckRunner.GetSettings(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, settings)
 }
 
 // ClearDegradeSuspect 解除疑似降智标记，并在标记是由检测关闭调度时恢复调度。

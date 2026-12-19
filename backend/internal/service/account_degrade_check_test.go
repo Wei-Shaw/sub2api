@@ -223,6 +223,52 @@ func TestEvaluateDegradeSuspect(t *testing.T) {
 	}
 }
 
+func TestBuildDegradeSuspectMarkerAndDetection(t *testing.T) {
+	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Schedulable: true}
+	result := &DegradeCheckResult{
+		Model:          "gpt-6.3-astra",
+		EffectiveModel: "gpt-6.3-astra",
+		Prediction:     "gpt-5.6-luna",
+		Decision:       "partial",
+	}
+	marker := BuildDegradeSuspectMarker(account, result)
+	if marker["prediction"] != "gpt-5.6-luna" {
+		t.Errorf("unexpected prediction in marker: %v", marker["prediction"])
+	}
+	if marker["schedulable_disabled_by_check"] != true {
+		t.Error("marker should record that scheduling was enabled before the check")
+	}
+
+	if IsDegradeSuspectAccount(account) {
+		t.Error("account without marker should not be suspect")
+	}
+	account.Extra = map[string]any{DegradeCheckSuspectExtraKey: marker}
+	if !IsDegradeSuspectAccount(account) {
+		t.Error("account with marker should be suspect")
+	}
+	account.Extra = map[string]any{DegradeCheckSuspectExtraKey: nil}
+	if IsDegradeSuspectAccount(account) {
+		t.Error("cleared marker should not be suspect")
+	}
+}
+
+func TestNormalizeDegradeCheckAutoSettings(t *testing.T) {
+	settings := &DegradeCheckAutoSettings{Enabled: true, IntervalMinutes: 1, Model: "  gpt-6.3-astra  "}
+	normalizeDegradeCheckAutoSettings(settings)
+	if settings.IntervalMinutes != degradeCheckAutoMinIntervalMinutes {
+		t.Errorf("interval = %d, want %d", settings.IntervalMinutes, degradeCheckAutoMinIntervalMinutes)
+	}
+	if settings.Model != "gpt-6.3-astra" {
+		t.Errorf("model = %q, want trimmed value", settings.Model)
+	}
+
+	tooLarge := &DegradeCheckAutoSettings{IntervalMinutes: degradeCheckAutoMaxIntervalMinutes + 1}
+	normalizeDegradeCheckAutoSettings(tooLarge)
+	if tooLarge.IntervalMinutes != degradeCheckAutoMaxIntervalMinutes {
+		t.Errorf("interval = %d, want %d", tooLarge.IntervalMinutes, degradeCheckAutoMaxIntervalMinutes)
+	}
+}
+
 func TestCreateOpenAITestPayloadOptions(t *testing.T) {
 	def := createOpenAITestPayload("gpt-5.6", true)
 	if _, ok := def["instructions"]; !ok {

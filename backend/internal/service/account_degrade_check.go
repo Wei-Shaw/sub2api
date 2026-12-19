@@ -143,6 +143,15 @@ func NewAccountDegradeCheckService(sampler DegradeCheckSampler) *AccountDegradeC
 	}
 }
 
+// ProvideAccountDegradeCheckService 构造降智检测服务，取样器为账号测试服务。
+func ProvideAccountDegradeCheckService(accountTestService *AccountTestService) *AccountDegradeCheckService {
+	var sampler DegradeCheckSampler
+	if accountTestService != nil {
+		sampler = accountTestService
+	}
+	return NewAccountDegradeCheckService(sampler)
+}
+
 // isOpenAIOAuthDegradeCheckAccount 报告账号是否为走 Codex 通道的 OpenAI OAuth 账号。
 func isOpenAIOAuthDegradeCheckAccount(account *Account) bool {
 	if account == nil || !account.IsOpenAI() || account.ParentAccountID != nil {
@@ -237,6 +246,35 @@ func (s *AccountDegradeCheckService) applyAnalysis(out *DegradeCheckResult, anal
 		reason := analysis.Evidence.Reason
 		out.Error = &reason
 	}
+}
+
+// BuildDegradeSuspectMarker 构造写入账号 extra 的疑似降智标记。
+// 手动检测（handler）与自动检测（runner）共用，保证标记结构一致。
+func BuildDegradeSuspectMarker(account *Account, result *DegradeCheckResult) map[string]any {
+	marker := map[string]any{
+		"requested_model": result.Model,
+		"effective_model": result.EffectiveModel,
+		"prediction":      result.Prediction,
+		"prediction_name": result.PredictionName,
+		"decision":        result.Decision,
+		"probability":     result.Probability,
+		"detected_at":     time.Now().Format(time.RFC3339),
+		"bank_built_at":   result.BankBuiltAt,
+	}
+	// 记录调度是否由检测关闭，解除时只恢复自己关掉的那部分。
+	if account != nil {
+		marker["schedulable_disabled_by_check"] = account.Schedulable
+	}
+	return marker
+}
+
+// IsDegradeSuspectAccount 报告账号是否已带疑似降智标记。
+func IsDegradeSuspectAccount(account *Account) bool {
+	if account == nil || account.Extra == nil {
+		return false
+	}
+	marker, ok := account.Extra[DegradeCheckSuspectExtraKey].(map[string]any)
+	return ok && marker != nil
 }
 
 // normalizeDegradeCheckModelName 归一化模型名用于比对：忽略大小写、首尾空白与 models/ 前缀。
