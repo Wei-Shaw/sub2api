@@ -10,6 +10,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSchedulerMetadataPreservesModelMappingAdmission(t *testing.T) {
+	for _, allowUnlisted := range []bool{false, true} {
+		account := service.Account{
+			Platform: service.PlatformAnthropic,
+			Type:     service.AccountTypeOAuth,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{"public-alias": "target-model"},
+				service.ModelMappingAllowUnlistedCredentialKey: allowUnlisted,
+			},
+		}
+		_, payload, err := marshalSchedulerCacheAccount(account)
+		require.NoError(t, err)
+		var metadata service.Account
+		require.NoError(t, json.Unmarshal([]byte(payload), &metadata))
+		require.Equal(t, "target-model", metadata.GetMappedModel("public-alias"))
+		require.Equal(t, allowUnlisted, metadata.IsModelSupported("unlisted-model"))
+	}
+}
+
 func TestFilterSchedulerCredentialsKeepsSubscriptionPlanType(t *testing.T) {
 	filtered := filterSchedulerCredentials(map[string]any{
 		"plan_type":     "plus",
