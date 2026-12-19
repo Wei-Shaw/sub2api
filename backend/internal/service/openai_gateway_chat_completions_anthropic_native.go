@@ -132,10 +132,23 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
-		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
-			return nil, foErr
+		safeguardHit := MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, respBody, nil, originalModel, billingModel, upstreamModel)
+		if !safeguardHit {
+			if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
+				return nil, foErr
+			}
+			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
-		writeChatCompletionsError(c, mapUpstreamStatusCode(resp.StatusCode), "server_error", upstreamMsg)
+		statusCode := mapUpstreamStatusCode(resp.StatusCode)
+		if safeguardHit && isBedrockContentFilterError(resp.StatusCode, respBody) {
+			statusCode = http.StatusBadRequest
+		}
+		errType := "server_error"
+		if (statusCode == http.StatusBadRequest || (safeguardHit && statusCode == http.StatusForbidden)) &&
+			(GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
+			errType = "invalid_request_error"
+		}
+		writeChatCompletionsError(c, statusCode, errType, upstreamMsg)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -232,8 +245,12 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 			continue
 		}
 
+		MarkNativeAnthropicRefusalOrSafety(c, "", []byte(payload), &usage, originalModel, billingModel, upstreamModel)
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
+			if !MarkClaudeSafeguardErrorForModels(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage, originalModel, billingModel, upstreamModel) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(streamStatus.upstreamErrPayload), requestID)
+			}
 			break
 		}
 
@@ -269,7 +286,12 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
-		writeChatCompletionsError(c, http.StatusBadGateway, "server_error", failure.message)
+		UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+		statusCode, errType := http.StatusBadGateway, "server_error"
+		if streamStatus.upstreamErrPayload != "" && (GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
+			statusCode, errType = http.StatusBadRequest, "invalid_request_error"
+		}
+		writeChatCompletionsError(c, statusCode, errType, failure.message)
 		return &OpenAIForwardResult{
 			RequestID: requestID, UpstreamHeaders: resp.Header, Usage: claudeUsageToOpenAIUsage(&usage),
 			Model: originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,
@@ -283,6 +305,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	}
 
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
+	UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
 	ccResp := apicompat.ResponsesToChatCompletions(responsesResp, originalModel)
@@ -488,8 +511,12 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 			continue
 		}
 
+		MarkNativeAnthropicRefusalOrSafety(c, "", []byte(payload), &usage, originalModel, billingModel, upstreamModel)
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
+			if !MarkClaudeSafeguardErrorForModels(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage, originalModel, billingModel, upstreamModel) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(streamStatus.upstreamErrPayload), requestID)
+			}
 			break
 		}
 
@@ -504,6 +531,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
+		UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 		if !clientDisconnected {
 			writeAnthropicCompatCCStreamFailure(c, failure)
 		}
@@ -511,6 +539,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	}
 
 	if clientDisconnected {
+		UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 		return resultWithUsage(), nil
 	}
 
@@ -532,5 +561,6 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		c.Writer.Flush()
 	}
 
+	UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 	return resultWithUsage(), nil
 }

@@ -565,21 +565,26 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	finalizeInBandError := func(appendBlankLine bool) *UpstreamFailoverError {
 		sawInBandError = true
 		rawBody := []byte(strings.TrimSpace(currentEventErrorData))
-		semanticStatus := anthropicPassthroughStreamErrorStatus(rawBody)
-		canFailover := s.shouldFailoverUpstreamError(semanticStatus)
-		allowAccountPolicy := canFailover || semanticStatus == http.StatusPaymentRequired
-		shouldDisable := s.applyAnthropicPassthroughStreamErrorSideEffects(ctx, c, account, semanticStatus, rawBody, model, allowAccountPolicy)
+		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, rawBody, usage)
+		if !safeguardHit {
+			semanticStatus := anthropicPassthroughStreamErrorStatus(rawBody)
+			canFailover := s.shouldFailoverUpstreamError(semanticStatus)
+			allowAccountPolicy := canFailover || semanticStatus == http.StatusPaymentRequired
+			shouldDisable := s.applyAnthropicPassthroughStreamErrorSideEffects(ctx, c, account, semanticStatus, rawBody, model, allowAccountPolicy)
 
-		if allowAccountPolicy {
-			s.recordAnthropicPassthroughStreamErrorOps(c, account, resp, semanticStatus, rawBody)
-		}
-
-		if isClientUncommitted() && canFailover {
-			return &UpstreamFailoverError{
-				StatusCode:             semanticStatus,
-				ResponseBody:           rawBody,
-				RetryableOnSameAccount: !shouldDisable && account != nil && account.IsPoolMode() && account.IsPoolModeRetryableStatus(semanticStatus),
+			if allowAccountPolicy {
+				s.recordAnthropicPassthroughStreamErrorOps(c, account, resp, semanticStatus, rawBody)
 			}
+
+			if isClientUncommitted() && canFailover {
+				return &UpstreamFailoverError{
+					StatusCode:             semanticStatus,
+					ResponseBody:           rawBody,
+					RetryableOnSameAccount: !shouldDisable && account != nil && account.IsPoolMode() && account.IsPoolModeRetryableStatus(semanticStatus),
+				}
+			}
+		} else if mark := GetOpsCyberPolicy(c); mark != nil {
+			setOpsUpstreamError(c, http.StatusBadRequest, mark.Message, truncateString(string(rawBody), 2048))
 		}
 
 		for _, pending := range pendingEventLines {
@@ -734,6 +739,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					sawNonPingData = true
 				}
 				observer.ObserveAnthropic([]byte(trimmed))
+				parseSSEUsagePassthrough(data, usage)
+				if MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), []byte(trimmed), usage) {
+					UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+				}
 				if anthropicStreamEventIsTerminal("", trimmed) {
 					sawTerminalEvent = true
 				}
@@ -741,7 +750,6 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
-				parseSSEUsagePassthrough(data, usage)
 
 				if clientModel != "" && dataType == "message_start" && gjson.Get(data, "message.model").Exists() {
 					if rewritten, err := sjson.Set(data, "message.model", clientModel); err == nil {
@@ -1200,6 +1208,7 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 
 	usage := parseClaudeUsageFromResponseBody(body)
+	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, usage)
 	if IsForceCacheBilling(ctx) && usage.InputTokens > 0 {
 		body, err = classifyAnthropicResponseInputAsCacheRead(body, usage)
 		if err != nil {
