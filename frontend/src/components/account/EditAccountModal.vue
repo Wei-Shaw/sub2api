@@ -2811,6 +2811,67 @@
         </div>
       </div>
 
+      <div
+        v-if="platformUsesGateway(account?.platform, 'openai') && account?.type === 'apikey'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.responsesImageFileOffload') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.responsesImageFileOffloadDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            data-testid="edit-responses-image-file-offload-toggle"
+            :aria-checked="responsesImageFileOffloadEnabled"
+            @click="responsesImageFileOffloadEnabled = !responsesImageFileOffloadEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              responsesImageFileOffloadEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                responsesImageFileOffloadEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <div v-if="responsesImageFileOffloadEnabled" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label class="input-label">{{ t('admin.accounts.openai.responsesImageFileOffloadMaxImages') }}</label>
+            <input
+              v-model.number="responsesImageFileOffloadMaxImages"
+              type="number"
+              min="0"
+              step="1"
+              class="input"
+              data-testid="edit-responses-image-file-offload-max-images-input"
+              :placeholder="t('admin.accounts.openai.responsesImageFileOffloadMaxImagesPlaceholder')"
+            />
+            <p class="input-hint">{{ t('admin.accounts.openai.responsesImageFileOffloadMaxImagesHint') }}</p>
+          </div>
+          <div>
+            <label class="input-label">{{ t('admin.accounts.openai.responsesImageFileOffloadTTLHours') }}</label>
+            <input
+              v-model.number="responsesImageFileOffloadTTLHours"
+              type="number"
+              min="1"
+              max="720"
+              step="1"
+              class="input"
+              data-testid="edit-responses-image-file-offload-ttl-hours-input"
+              :placeholder="t('admin.accounts.openai.responsesImageFileOffloadTTLHoursPlaceholder')"
+            />
+            <p class="input-hint">{{ t('admin.accounts.openai.responsesImageFileOffloadTTLHoursHint') }}</p>
+          </div>
+        </div>
+      </div>
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
         v-if="account?.platform === 'openai' && account?.type === 'oauth'"
@@ -3696,6 +3757,7 @@ import {
   isCustomOpenAIBaseUrl
 } from '@/components/account/openaiServiceTierBilling'
 import { VERTEX_LOCATION_OPTIONS } from '@/constants/account'
+import { platformUsesGateway } from '@/constants/platformCatalog'
 import {
   OPENAI_WS_MODE_CTX_POOL,
   OPENAI_WS_MODE_OFF,
@@ -4414,6 +4476,25 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
+const DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_MAX_IMAGES = 512
+const DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS = 72
+const MIN_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS = 1
+const MAX_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS = 720
+const normalizeResponsesImageFileOffloadMaxImages = (raw: number | string | null | undefined): number => {
+  if (raw === null || raw === undefined || raw === '') return 0
+  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim())
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0
+  return Math.floor(parsed)
+}
+const normalizeResponsesImageFileOffloadTTLHours = (raw: number | string | null | undefined): number => {
+  if (raw === null || raw === undefined || raw === '') return DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS
+  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim())
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS
+  return Math.min(MAX_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS, Math.max(MIN_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS, Math.floor(parsed)))
+}
+const responsesImageFileOffloadEnabled = ref(false)
+const responsesImageFileOffloadMaxImages = ref<number | string | null>(DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_MAX_IMAGES)
+const responsesImageFileOffloadTTLHours = ref<number | string | null>(DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS)
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
 type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
@@ -5010,6 +5091,20 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  responsesImageFileOffloadEnabled.value = false
+  responsesImageFileOffloadMaxImages.value = DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_MAX_IMAGES
+  responsesImageFileOffloadTTLHours.value = DEFAULT_RESPONSES_IMAGE_FILE_OFFLOAD_TTL_HOURS
+  if (platformUsesGateway(newAccount.platform, 'openai') && newAccount.type === 'apikey') {
+    responsesImageFileOffloadEnabled.value = extra?.responses_image_file_offload === true
+    const rawMax = extra?.responses_image_file_offload_max_images
+    if (rawMax !== undefined && rawMax !== null) {
+      responsesImageFileOffloadMaxImages.value = normalizeResponsesImageFileOffloadMaxImages(rawMax as number | string)
+    }
+    const rawTTL = extra?.responses_image_file_offload_ttl_hours
+    if (rawTTL !== undefined && rawTTL !== null) {
+      responsesImageFileOffloadTTLHours.value = normalizeResponsesImageFileOffloadTTLHours(rawTTL as number | string)
+    }
+  }
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   codexVideoReadBridgeMode.value = 'inherit'
@@ -6828,6 +6923,32 @@ const handleSubmit = async () => {
         }
       }
 
+      updatePayload.extra = newExtra
+    }
+
+    if (platformUsesGateway(props.account.platform, 'openai') && props.account.type === 'apikey') {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) ||
+        (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      const hadResponsesImageFileOffload = (props.account.extra as Record<string, unknown> | undefined)?.responses_image_file_offload === true
+      if (responsesImageFileOffloadEnabled.value) {
+        newExtra.responses_image_file_offload = true
+        newExtra.responses_image_file_offload_max_images = normalizeResponsesImageFileOffloadMaxImages(
+          responsesImageFileOffloadMaxImages.value
+        )
+        newExtra.responses_image_file_offload_ttl_hours = normalizeResponsesImageFileOffloadTTLHours(
+          responsesImageFileOffloadTTLHours.value
+        )
+      } else if (hadResponsesImageFileOffload) {
+        // Write false explicitly so the stored value is cleared.
+        newExtra.responses_image_file_offload = false
+        delete newExtra.responses_image_file_offload_max_images
+        delete newExtra.responses_image_file_offload_ttl_hours
+      } else {
+        delete newExtra.responses_image_file_offload
+        delete newExtra.responses_image_file_offload_max_images
+        delete newExtra.responses_image_file_offload_ttl_hours
+      }
       updatePayload.extra = newExtra
     }
 
