@@ -361,6 +361,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	invalidEncryptedReasoningRetried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
@@ -412,6 +413,17 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				continue
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
+			// 会话在其他账号（如 OAuth）产生的 encrypted reasoning 被 failover 带到本
+			// 透传账号时，上游无法解密并确定性返回 400；剥离加密 reasoning 输入项后
+			// 在同一账号重试一次，避免同一会话在粘性绑定下持续失败。
+			if !invalidEncryptedReasoningRetried && isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, probeBody) {
+				if sanitized, changed, sanitizeErr := SanitizeOpenAICrossModeFailoverReasoning(body); sanitizeErr == nil && changed {
+					invalidEncryptedReasoningRetried = true
+					body = sanitized
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once after invalid encrypted reasoning with encrypted reasoning items dropped (account: %s)", account.Name)
+					continue
+				}
+			}
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 				c, account, requestedModel, body, resp.StatusCode, upstreamMsg, probeBody, compactModelFallbackRetried,
 			); retry {
@@ -883,7 +895,18 @@ func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, bo
 		return strings.Contains(lowerMsg, "encrypted content") &&
 			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
 	}
-	return false
+	msg := upstreamMsg
+	if strings.TrimSpace(msg) == "" {
+		msg = extractUpstreamErrorMessage(body)
+	}
+	return isOpenAIInvalidEncryptedReasoningMessage(msg)
+}
+
+// isOpenAIInvalidEncryptedReasoningMessage 识别部分 OpenAI 兼容上游（如第三方
+// Responses 中转）不带 error.code、仅以 message 表达的密文失效错误，例如
+// {"error":{"message":"invalid encrypted reasoning"}}。语义与 invalid_encrypted_content 相同。
+func isOpenAIInvalidEncryptedReasoningMessage(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "invalid encrypted reasoning")
 }
 
 // sanitizeOpenAIPassthroughClientErrorText 脱敏透传错误字段，除常规敏感参数外，
