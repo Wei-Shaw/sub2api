@@ -140,7 +140,7 @@ func TestRateLimiterAllow(t *testing.T) {
 	require.Equal(t, time.Minute, res.RetryAfter)
 }
 
-func TestRateLimiterHonorsForwardedIPSnapshot(t *testing.T) {
+func TestRateLimiterIgnoresRawForwardedHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	callCounts := make(map[string]int64)
@@ -156,11 +156,55 @@ func TestRateLimiterHonorsForwardedIPSnapshot(t *testing.T) {
 	limiter := NewRateLimiter(redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"}))
 
 	router := gin.New()
-	// 模拟 SessionBindingContext：开启转发 IP 兼容模式快照
+	require.NoError(t, router.SetTrustedProxies(nil))
+	// 模拟 SessionBindingContext：兼容开关开启也不得让客户端可控请求头参与限流分桶。
 	router.Use(func(c *gin.Context) {
 		ippkg.SetForwardedIPSettings(c, true, nil)
 		c.Next()
 	})
+	router.Use(limiter.Limit("auth-login", 1, time.Minute))
+	router.GET("/test", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	send := func(headerName, headerValue string) int {
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req.RemoteAddr = "203.0.113.9:5678"
+		req.Header.Set(headerName, headerValue)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 第一个请求建立以 TCP 对端地址为键的桶。
+	require.Equal(t, http.StatusOK, send("CF-Connecting-IP", "198.51.100.1"))
+	// 轮换各种客户端可控的转发头仍应命中同一个桶，被限流拦截。
+	require.Equal(t, http.StatusTooManyRequests, send("CF-Connecting-IP", "198.51.100.2"))
+	require.Equal(t, http.StatusTooManyRequests, send("X-Real-IP", "198.51.100.3"))
+	require.Equal(t, http.StatusTooManyRequests, send("X-Forwarded-For", "198.51.100.4"))
+
+	// 四次请求都落到同一个以 TCP 对端地址为键的桶。
+	require.Len(t, callCounts, 1)
+	require.Equal(t, int64(4), callCounts["rate_limit:auth-login:203.0.113.9"])
+}
+
+func TestRateLimiterUsesTrustedProxyChain(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	callCounts := make(map[string]int64)
+	originalRun := rateLimitRun
+	rateLimitRun = func(ctx context.Context, client *redis.Client, key string, windowMillis int64) (int64, bool, error) {
+		callCounts[key]++
+		return callCounts[key], false, nil
+	}
+	t.Cleanup(func() {
+		rateLimitRun = originalRun
+	})
+
+	limiter := NewRateLimiter(redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"}))
+
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies([]string{"127.0.0.1"}))
 	router.Use(limiter.Limit("fwd", 1, time.Second))
 	router.GET("/test", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -168,7 +212,7 @@ func TestRateLimiterHonorsForwardedIPSnapshot(t *testing.T) {
 
 	send := func(xff string) int {
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		// 所有请求都来自同一个反代地址
+		// 请求都来自已配置的可信反代地址
 		req.RemoteAddr = "127.0.0.1:5678"
 		req.Header.Set("X-Forwarded-For", xff)
 		rec := httptest.NewRecorder()
@@ -176,7 +220,7 @@ func TestRateLimiterHonorsForwardedIPSnapshot(t *testing.T) {
 		return rec.Code
 	}
 
-	// 反代后两个不同的真实客户端应各自独立计数，不因共享代理地址被合并限流
+	// 可信反代之后的两个不同真实客户端应各自独立计数，不因共享代理地址被合并限流
 	require.Equal(t, http.StatusOK, send("198.51.100.1"))
 	require.Equal(t, http.StatusOK, send("198.51.100.2"))
 	// 同一真实客户端第二次请求应被限流

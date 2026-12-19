@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	ippkg "github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,8 +41,11 @@ type IngressRejectRecorder interface {
 	RecordIngressReject(reason, routeFamily, protocol, clientIP string, userID, apiKeyID int64)
 }
 
+// invalidAuthClientKey 返回无效凭据滥用限流的分桶键。
+// 与其它按 IP 限流一致，只使用可信代理链（server.trusted_proxies；未配置时
+// 直接 TCP 对端）解析出的地址，不采信客户端可控的转发头。
 func invalidAuthClientKey(c *gin.Context) string {
-	return normalizeIngressRejectIP(SecurityClientIP(c))
+	return normalizeIngressRejectIP(ippkg.GetTrustedClientIP(c))
 }
 
 func rejectInvalidAuthAbuse(c *gin.Context, apiKeyService interface {
