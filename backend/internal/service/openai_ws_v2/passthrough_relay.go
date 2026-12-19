@@ -44,6 +44,7 @@ type RelayResult struct {
 	RequestID               string
 	TerminalEventType       string
 	FirstTokenMs            *int
+	NonTerminalFirstTokenMs *int
 	Duration                time.Duration
 	ClientToUpstreamFrames  int64
 	UpstreamToClientFrames  int64
@@ -51,16 +52,17 @@ type RelayResult struct {
 }
 
 type RelayTurnResult struct {
-	RequestModel          string
-	ResponseModel         string
-	ResponseModelConflict bool
-	ResponseServiceTier   string
-	Usage                 Usage
-	RequestID             string
-	TerminalEventType     string
-	StartedAt             time.Time
-	Duration              time.Duration
-	FirstTokenMs          *int
+	RequestModel            string
+	ResponseModel           string
+	ResponseModelConflict   bool
+	ResponseServiceTier     string
+	Usage                   Usage
+	RequestID               string
+	TerminalEventType       string
+	StartedAt               time.Time
+	Duration                time.Duration
+	FirstTokenMs            *int
+	NonTerminalFirstTokenMs *int
 }
 
 type RelayExit struct {
@@ -116,6 +118,7 @@ type relayState struct {
 	responseConflict        bool
 	terminalEventType       string
 	firstTokenMs            *int
+	nonTerminalFirstTokenMs *int
 	turnTimingByID          map[string]*relayTurnTiming
 	activeTurn              *relayTurnTiming
 	pendingBareError        *observedUpstreamEvent
@@ -130,24 +133,26 @@ type relayExitSignal struct {
 }
 
 type observedUpstreamEvent struct {
-	terminal            bool
-	eventType           string
-	responseID          string
-	usage               Usage
-	startedAt           time.Time
-	responseModel       string
-	responseConflict    bool
-	responseServiceTier string
-	duration            time.Duration
-	firstToken          *int
+	terminal              bool
+	eventType             string
+	responseID            string
+	usage                 Usage
+	startedAt             time.Time
+	responseModel         string
+	responseConflict      bool
+	responseServiceTier   string
+	duration              time.Duration
+	firstToken            *int
+	nonTerminalFirstToken *int
 }
 
 type relayTurnTiming struct {
-	startAt               time.Time
-	firstTokenMs          *int
-	firstResponseModel    string
-	terminalResponseModel string
-	responseModelConflict bool
+	startAt                 time.Time
+	firstTokenMs            *int
+	nonTerminalFirstTokenMs *int
+	firstResponseModel      string
+	terminalResponseModel   string
+	responseModelConflict   bool
 	// terminalResponseServiceTier is only taken from terminal events: earlier
 	// events echo the requested tier, not the one the upstream actually used.
 	terminalResponseServiceTier string
@@ -772,10 +777,12 @@ func observeUpstreamMessage(
 	}
 	now := nowFn()
 
-	if state.firstTokenMs == nil && state.startsFirstToken(eventType, message) {
-		ms := int(now.Sub(startAt).Milliseconds())
-		if ms >= 0 {
-			state.firstTokenMs = &ms
+	terminal := isTerminalEvent(eventType)
+	var startsToken bool
+	if state.firstTokenMs == nil || state.nonTerminalFirstTokenMs == nil {
+		startsToken = state.startsFirstToken(eventType, message)
+		if startsToken {
+			setRelayFirstToken(now.Sub(startAt), terminal, &state.firstTokenMs, &state.nonTerminalFirstTokenMs)
 		}
 	}
 	parsedUsage := parseUsageAndAccumulate(state, message, eventType, onUsageParseFailure)
@@ -792,14 +799,13 @@ func observeUpstreamMessage(
 		turnTiming = state.activeTurn
 	}
 	// 每个 turn 独立记录首 token；连接级 firstTokenMs 只反映整条连接的第一个 token。
-	if turnTiming != nil && turnTiming.firstTokenMs == nil && state.startsFirstToken(eventType, message) {
-		ms := int(now.Sub(turnTiming.startAt).Milliseconds())
-		if ms >= 0 {
-			turnTiming.firstTokenMs = &ms
+	if turnTiming != nil && (turnTiming.firstTokenMs == nil || turnTiming.nonTerminalFirstTokenMs == nil) {
+		if startsToken || state.startsFirstToken(eventType, message) {
+			setRelayFirstToken(now.Sub(turnTiming.startAt), terminal, &turnTiming.firstTokenMs, &turnTiming.nonTerminalFirstTokenMs)
 		}
 	}
-	observeRelayTurnResponseModel(turnTiming, firstRelayResponseModel(message), isTerminalEvent(eventType))
-	if !isTerminalEvent(eventType) {
+	observeRelayTurnResponseModel(turnTiming, firstRelayResponseModel(message), terminal)
+	if !terminal {
 		return observed
 	}
 	observeRelayTurnResponseServiceTier(turnTiming, firstRelayResponseServiceTier(message))
@@ -872,6 +878,7 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 			observed.startedAt = turnTiming.startAt
 			observed.duration = duration
 			observed.firstToken = openAIWSRelayCloneIntPtr(turnTiming.firstTokenMs)
+			observed.nonTerminalFirstToken = openAIWSRelayCloneIntPtr(turnTiming.nonTerminalFirstTokenMs)
 		}
 	} else {
 		state.consumePendingTurnStartedAt()
@@ -897,16 +904,17 @@ func emitTurnComplete(
 		requestModel = state.currentRequestModel()
 	}
 	onTurnComplete(RelayTurnResult{
-		RequestModel:          requestModel,
-		ResponseModel:         observed.responseModel,
-		ResponseModelConflict: observed.responseConflict,
-		ResponseServiceTier:   observed.responseServiceTier,
-		Usage:                 observed.usage,
-		RequestID:             responseID,
-		TerminalEventType:     observed.eventType,
-		StartedAt:             observed.startedAt,
-		Duration:              observed.duration,
-		FirstTokenMs:          openAIWSRelayCloneIntPtr(observed.firstToken),
+		RequestModel:            requestModel,
+		ResponseModel:           observed.responseModel,
+		ResponseModelConflict:   observed.responseConflict,
+		ResponseServiceTier:     observed.responseServiceTier,
+		Usage:                   observed.usage,
+		RequestID:               responseID,
+		TerminalEventType:       observed.eventType,
+		StartedAt:               observed.startedAt,
+		Duration:                observed.duration,
+		FirstTokenMs:            openAIWSRelayCloneIntPtr(observed.firstToken),
+		NonTerminalFirstTokenMs: openAIWSRelayCloneIntPtr(observed.nonTerminalFirstToken),
 	})
 }
 
@@ -1271,6 +1279,7 @@ func enrichResult(result *RelayResult, state *relayState, duration time.Duration
 	result.RequestID = state.lastResponseID
 	result.TerminalEventType = state.terminalEventType
 	result.FirstTokenMs = state.firstTokenMs
+	result.NonTerminalFirstTokenMs = state.nonTerminalFirstTokenMs
 }
 
 func (s *relayState) setRequestModel(model string) {
@@ -1332,9 +1341,22 @@ func shouldParseUsage(eventType string) bool {
 
 func (s *relayState) startsFirstToken(eventType string, message []byte) bool {
 	if s.isFirstTokenEvent != nil {
-		return !isTerminalEvent(eventType) && s.isFirstTokenEvent(eventType, message)
+		return s.isFirstTokenEvent(eventType, message)
 	}
 	return isTokenEvent(eventType)
+}
+
+func setRelayFirstToken(elapsed time.Duration, terminal bool, firstToken, nonTerminalFirstToken **int) {
+	ms := int(elapsed.Milliseconds())
+	if ms < 0 {
+		return
+	}
+	if *firstToken == nil {
+		*firstToken = &ms
+	}
+	if !terminal && *nonTerminalFirstToken == nil {
+		*nonTerminalFirstToken = &ms
+	}
 }
 
 func isTokenEvent(eventType string) bool {
