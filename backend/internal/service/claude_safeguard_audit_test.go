@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -16,6 +18,8 @@ func TestRedactContentModerationSecrets_PreservesNormalURLsAndRedactsCredentials
 	input := strings.Join([]string{
 		"访问 https://www.anthropic.com/legal/aup 与 https://platform.openai.com/docs/guides/safety/moderation/overview/quickstart 排查",
 		"带参链接 https://claude.com/form/cyber-use-case?token=sec_tok_987654&utm_source=cli",
+		`JSON转义带参 https://claude.com/form/cyber-use-case?mode=1\u0026token=json_esc_tok_555\u0026api_key=json_esc_key_666\u0026utm_medium=web\n下一行`,
+		"HTML转义带参 https://claude.com/form/cyber-use-case?mode=1&amp;sig=html_esc_sig_777&amp;page=2",
 		"内网认证 https://admin:MyP@ssw0rd123@internal.corp.example:8443/v1/login",
 		"UUID 550e8400-e29b-41d4-a716-446655440000 哈希 cf5bbdc4cd508f3aaf0d2070d529d4a4ac29099f8ecc357f696df28e1df91554",
 		"JSON {\"api_key\":\"sk-ant-api03-abcdefghijk123456\",\"fallback_credit_token\":\"tk_ref_01XFDUDY12345\",\"password\":\"superSecretPassword\"}",
@@ -34,6 +38,11 @@ func TestRedactContentModerationSecrets_PreservesNormalURLsAndRedactsCredentials
 	// URL 敏感参数与 userinfo 脱敏，非敏感参数保留
 	require.Contains(t, out, "https://claude.com/form/cyber-use-case?token=[已脱敏]&utm_source=cli")
 	require.NotContains(t, out, "sec_tok_987654")
+	require.Contains(t, out, `https://claude.com/form/cyber-use-case?mode=1\u0026token=[已脱敏]\u0026api_key=[已脱敏]\u0026utm_medium=web\n下一行`)
+	require.NotContains(t, out, "json_esc_tok_555")
+	require.NotContains(t, out, "json_esc_key_666")
+	require.Contains(t, out, "https://claude.com/form/cyber-use-case?mode=1&amp;sig=[已脱敏]&amp;page=2")
+	require.NotContains(t, out, "html_esc_sig_777")
 	require.Contains(t, out, "https://[已脱敏]@internal.corp.example:8443/v1/login")
 	require.NotContains(t, out, "MyP@ssw0rd123")
 
@@ -492,5 +501,197 @@ func TestNativeAnthropicScopingAndCategoryTruncation(t *testing.T) {
 		require.LessOrEqual(t, len([]rune(mark.EffectiveCategory())), maxModerationCategoryRunes)
 		require.Equal(t, PlatformCommandCode, mark.EffectiveProvider(PlatformCommandCode))
 		require.Equal(t, PlatformAnthropic, mark.EffectiveProvider(""))
+	})
+}
+
+func TestOpenAIGatewayErrorOrdering_Passthrough403AndBedrock500(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+
+	t.Run("passthrough_rule_wins_response_but_still_marks_openai_safety", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		ruleSvc := &ErrorPassthroughService{}
+		ruleSvc.setLocalCache([]*model.ErrorPassthroughRule{
+			newNonFailoverPassthroughRule(http.StatusBadRequest, "violating our usage policy", http.StatusTeapot, "自定义拦截提示"),
+		})
+		BindErrorPassthroughService(c, ruleSvc)
+
+		openAIAccount := &Account{ID: 10, Name: "oai-key", Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		resp := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req_pt_1"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"Your prompt was flagged as potentially violating our usage policy."}}`,
+			)),
+		}
+		_, err := svc.handleErrorResponse(context.Background(), resp, c, openAIAccount, nil, "gpt-5.4")
+		require.Error(t, err)
+		require.Equal(t, http.StatusTeapot, rec.Code)
+		require.Contains(t, rec.Body.String(), "自定义拦截提示")
+		safety := GetOpsOpenAISafety(c)
+		require.NotNil(t, safety)
+		require.Equal(t, "openai_safety:invalid_prompt", safety.Category)
+	})
+
+	t.Run("claude_safeguard_403_and_bedrock_500_bypass_failover_and_mark_safeguard", func(t *testing.T) {
+		relayAccount := &Account{ID: 12, Name: "claude-relay", Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+		payload403 := []byte(`{"type":"error","error":{"type":"permission_error","message":"This request triggered cyber-related safeguards (https://www.anthropic.com/legal/aup)."}}`)
+		require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(relayAccount, http.StatusForbidden, "triggered cyber-related safeguards", payload403))
+
+		rec403 := httptest.NewRecorder()
+		c403, _ := gin.CreateTestContext(rec403)
+		c403.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		resp403 := &http.Response{
+			StatusCode: http.StatusForbidden,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(string(payload403))),
+		}
+		require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), c403, relayAccount, resp403, payload403, "triggered cyber-related safeguards", "claude-opus-4-6"))
+
+		resp403.Body = io.NopCloser(strings.NewReader(string(payload403)))
+		_, err := svc.handleCompatErrorResponse(resp403, c403, relayAccount, writeChatCompletionsError, "claude-opus-4-6")
+		require.Error(t, err)
+		require.Equal(t, http.StatusForbidden, rec403.Code)
+		require.Contains(t, rec403.Body.String(), "invalid_request_error")
+		mark403 := GetOpsCyberPolicy(c403)
+		require.NotNil(t, mark403)
+		require.Equal(t, "claude_safeguard:cyber", mark403.EffectiveCategory())
+
+		bedrockPayload := []byte(`{"message":"Output blocked by content filtering policy"}`)
+		require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(relayAccount, http.StatusInternalServerError, "Output blocked by content filtering policy", bedrockPayload))
+		rec500 := httptest.NewRecorder()
+		c500, _ := gin.CreateTestContext(rec500)
+		c500.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		resp500 := &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(string(bedrockPayload))),
+		}
+		_, err = svc.handleCompatErrorResponse(resp500, c500, relayAccount, writeChatCompletionsError, "claude-opus-4-6")
+		require.Error(t, err)
+		require.Equal(t, http.StatusBadRequest, rec500.Code)
+		mark500 := GetOpsCyberPolicy(c500)
+		require.NotNil(t, mark500)
+		require.Equal(t, "claude_safeguard:content_filter", mark500.EffectiveCategory())
+	})
+}
+
+func TestGatewayCompatErrorWriters_EmitSSEFramesWhenStreamAlreadyCommitted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("chat_completions_error_writer_after_keepalive", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.Write([]byte(": keepalive\n\n"))
+
+		writeGatewayCCError(c, http.StatusBadRequest, "invalid_request_error", "Output blocked by content filtering policy")
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		out := rec.Body.String()
+		require.Contains(t, out, "data: {")
+		require.Contains(t, out, `"invalid_request_error"`)
+		require.Contains(t, out, "Output blocked by content filtering policy")
+	})
+
+	t.Run("responses_error_writer_after_keepalive", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.Write([]byte(": keepalive\n\n"))
+
+		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", "Request blocked by safeguards")
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		out := rec.Body.String()
+		require.Contains(t, out, "event: response.failed\ndata: {")
+		require.Contains(t, out, `"invalid_request_error"`)
+		require.Contains(t, out, "Request blocked by safeguards")
+	})
+}
+
+func TestAntigravityForwardUpstream_MarksClaudeSafeguardOn400AndSSEError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("http_400_safeguard", func(t *testing.T) {
+		resp := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"type":"error","error":{"type":"invalid_request_error","message":"This request triggered cyber-related safeguards (https://www.anthropic.com/legal/aup)."}}`,
+			)),
+		}
+		svc := &AntigravityGatewayService{
+			httpUpstream:   &httpUpstreamStub{resp: resp},
+			settingService: &SettingService{cfg: &config.Config{}},
+		}
+		account := &Account{
+			ID:       91,
+			Name:     "ag-apikey",
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url": "https://upstream.example",
+				"api_key":  "test-key",
+			},
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		_, err := svc.ForwardUpstream(context.Background(), c, account, []byte(`{"model":"claude-opus-4-6","messages":[{"role":"user","content":"hi"}]}`))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		mark := GetOpsCyberPolicy(c)
+		require.NotNil(t, mark)
+		require.Equal(t, "claude_safeguard:cyber", mark.EffectiveCategory())
+		require.Equal(t, PlatformAntigravity, mark.EffectiveProvider(""))
+	})
+
+	t.Run("sse_inband_safeguard_error", func(t *testing.T) {
+		sseStream := strings.Join([]string{
+			`event: message_start`,
+			`data: {"type":"message_start","message":{"usage":{"input_tokens":25}}}`,
+			``,
+			`event: error`,
+			`data: {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}`,
+			``,
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sseStream)),
+		}
+		svc := &AntigravityGatewayService{
+			httpUpstream:   &httpUpstreamStub{resp: resp},
+			settingService: &SettingService{cfg: &config.Config{}},
+		}
+		account := &Account{
+			ID:       92,
+			Name:     "ag-apikey-stream",
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url": "https://upstream.example",
+				"api_key":  "test-key",
+			},
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		_, err := svc.ForwardUpstream(context.Background(), c, account, []byte(`{"model":"claude-opus-4-6","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		require.NoError(t, err)
+		mark := GetOpsCyberPolicy(c)
+		require.NotNil(t, mark)
+		require.Equal(t, "claude_safeguard:content_filter", mark.EffectiveCategory())
+		require.Equal(t, 25, mark.UpstreamInTok)
 	})
 }

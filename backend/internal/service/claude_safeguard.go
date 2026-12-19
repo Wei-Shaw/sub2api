@@ -292,6 +292,14 @@ func isUnambiguousClaudeSafeguardPayload(statusCode int, payload []byte) bool {
 	return false
 }
 
+func isClaudeSafeguardForAccount(account *Account, statusCode int, payload []byte, models ...string) bool {
+	if !isClaudeFamilyTarget(account, models...) && !isUnambiguousClaudeSafeguardPayload(statusCode, payload) {
+		return false
+	}
+	hit, _, _ := DetectClaudeSafeguardError(statusCode, payload)
+	return hit
+}
+
 // MarkClaudeSafeguardErrorForAccount applies full Claude Safeguard detection
 // when the target account/model belongs to the Anthropic/Claude family, and
 // restricts non-Claude OpenAI/compat accounts to unambiguous Anthropic/Bedrock

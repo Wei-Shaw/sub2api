@@ -280,3 +280,52 @@ func TestGatewayHandler_ResponsesRejectsCyberSessionBlockedForNonPoolGroup(t *te
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "session_blocked_by_cyber_policy")
 }
+
+func TestWriteCyberSessionBlockedResponse_EmitsSSEWhenStreamAlreadyCommitted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("responses_committed_sse", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.Write([]byte(": ping\n\n"))
+
+		writeCyberSessionBlockedResponse(c, cyberBlockFormatResponses)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "event: response.failed\ndata: {")
+		require.Contains(t, rec.Body.String(), "session_blocked_by_cyber_policy")
+	})
+
+	t.Run("anthropic_committed_sse", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.Write([]byte(": ping\n\n"))
+
+		writeCyberSessionBlockedResponse(c, cyberBlockFormatAnthropic)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "event:error")
+		require.Contains(t, rec.Body.String(), "permission_error")
+	})
+
+	t.Run("chat_completions_committed_sse", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.Write([]byte(": ping\n\n"))
+
+		writeCyberSessionBlockedResponse(c, cyberBlockFormatChat)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "data: {")
+		require.Contains(t, rec.Body.String(), "session_blocked_by_cyber_policy")
+	})
+}

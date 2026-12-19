@@ -15,9 +15,10 @@ var (
 	// greedy matching up to the last '@' in authority covers unencoded '@' in passwords.
 	contentModerationURLUserInfoPattern = regexp.MustCompile(`(?i)^(https?://)([^/?#\s"'<>]+@)`)
 
-	// Sensitive URL query or fragment parameters (?token=..., &api_key=..., etc.).
+	// Sensitive URL query or fragment parameters (?token=..., &api_key=...,
+	// \u0026token=... in JSON-encoded strings, or &amp;token=... in HTML-escaped strings).
 	contentModerationURLSensitiveParamPattern = regexp.MustCompile(
-		`(?i)([?&#](?:key|api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|security[_-]?token|x-amz-security-token|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|fallback[_-]?credit[_-]?token|token|auth|authorization|bearer|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|sig|signature|cookie)=)([^&#\s"'<>，。；、)\]]+)`,
+		`(?i)((?:[?&#]|\\u0026|&amp;)(?:key|api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|security[_-]?token|x-amz-security-token|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|fallback[_-]?credit[_-]?token|token|auth|authorization|bearer|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|sig|signature|cookie)=)([^&#\\\s"'<>，。；、)\]]+)`,
 	)
 
 	// Key/value credentials in plain text or JSON ("token": "xxx", api_key=xxx, password: xxx).

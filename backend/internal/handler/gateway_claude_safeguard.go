@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"net/http"
 	"strings"
 	"time"
 
@@ -77,19 +76,7 @@ func (h *GatewayHandler) rejectGatewayCyberSessionBlocked(c *gin.Context, apiKey
 	if key == "" {
 		return false
 	}
-	switch format {
-	case cyberBlockFormatAnthropic:
-		c.JSON(http.StatusForbidden, gin.H{"type": "error", "error": gin.H{
-			"type":    "permission_error",
-			"message": cyberSessionBlockedClientMsg,
-		}})
-	default:
-		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{
-			"type":    "permission_error",
-			"code":    "session_blocked_by_cyber_policy",
-			"message": cyberSessionBlockedClientMsg,
-		}})
-	}
+	writeCyberSessionBlockedResponse(c, format)
 	if opsSvc := h.gatewayOpsService(); opsSvc != nil {
 		c.Set(opsDedicatedErrorRecordedKey, true)
 		meta := cyberPolicyOpsErrorMeta{
@@ -103,6 +90,11 @@ func (h *GatewayHandler) rejectGatewayCyberSessionBlocked(c *gin.Context, apiKey
 			APIKeyPrefix:    keyPrefix(apiKey.Key, 8),
 			UserAgent:       userAgent,
 			ClientIP:        clientIP,
+		}
+		if v, ok := c.Get(opsStreamKey); ok {
+			if b, ok := v.(bool); ok {
+				meta.Stream = b
+			}
 		}
 		if c.Request != nil && c.Request.URL != nil {
 			meta.RequestPath = c.Request.URL.Path
