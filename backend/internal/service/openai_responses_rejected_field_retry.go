@@ -294,35 +294,55 @@ func openAIResponsesRejectedInputIndex(pattern *regexp.Regexp, param string) (in
 // request could succeed. Items of other types keep their status: the rejection
 // only proves that this type has no status field.
 func removeOpenAIResponsesRejectedStatusAtIndex(body []byte, index int) ([]byte, string, bool, error) {
+	root := parseRawJSONView(body)
 	itemPath := fmt.Sprintf("input.%d", index)
-	rejected := gjson.GetBytes(body, itemPath)
+	rejected := root.Get(itemPath)
 	if !rejected.IsObject() {
 		return nil, "", false, nil
 	}
-	if !gjson.GetBytes(body, itemPath+".status").Exists() {
+	if !rejected.Get("status").Exists() {
 		return nil, "", false, nil
 	}
 
 	retryBody := body
 	cleared := 0
 	rejectedType := strings.TrimSpace(rejected.Get("type").String())
-	if input := gjson.GetBytes(body, "input"); rejectedType != "" && input.IsArray() {
-		// Deleting a field never shifts array indexes, so positions read from
-		// the original body stay valid against the rewritten one.
-		for itemIndex, item := range input.Array() {
+	if input := root.Get("input"); rejectedType != "" && input.IsArray() {
+		var edits []jsonSpanEdit
+		var editErr error
+		itemIndex := 0
+		input.ForEach(func(_, item gjson.Result) bool {
+			idx := itemIndex
+			itemIndex++
 			if !item.IsObject() || strings.TrimSpace(item.Get("type").String()) != rejectedType {
-				continue
+				return true
 			}
-			statusPath := fmt.Sprintf("input.%d.status", itemIndex)
-			if !gjson.GetBytes(retryBody, statusPath).Exists() {
-				continue
+			if !item.Get("status").Exists() {
+				return true
 			}
-			next, err := sjson.DeleteBytes(retryBody, statusPath)
+			cleaned, err := sjson.Delete(item.Raw, "status")
 			if err != nil {
-				return nil, "", false, fmt.Errorf("delete rejected status at input[%d]: %w", itemIndex, err)
+				editErr = fmt.Errorf("delete rejected status at input[%d]: %w", idx, err)
+				return false
+			}
+			edit, ok := newJSONSpanEdit(item, cleaned)
+			if !ok {
+				editErr = fmt.Errorf("locate rejected status at input[%d]", idx)
+				return false
+			}
+			edits = append(edits, edit)
+			cleared++
+			return true
+		})
+		if editErr != nil {
+			return nil, "", false, editErr
+		}
+		if len(edits) > 0 {
+			next, ok := applyJSONSpanEdits(body, edits)
+			if !ok {
+				return nil, "", false, fmt.Errorf("apply rejected status edits on input")
 			}
 			retryBody = next
-			cleared++
 		}
 	}
 	if cleared == 0 {

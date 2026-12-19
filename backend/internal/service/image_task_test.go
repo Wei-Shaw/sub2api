@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -26,6 +27,17 @@ func (s *imageTaskMemoryStore) Save(_ context.Context, task *ImageTaskRecord, tt
 	s.task = &copy
 	s.ttl = ttl
 	return nil
+}
+
+func (s *imageTaskMemoryStore) CompareAndSwap(ctx context.Context, before, after *ImageTaskRecord, ttl time.Duration) (bool, error) {
+	if !reflect.DeepEqual(s.task, before) {
+		return false, nil
+	}
+	if ttl == 0 {
+		ttl = s.ttl
+	}
+	err := s.Save(ctx, after, ttl)
+	return err == nil, err
 }
 
 func (s *imageTaskMemoryStore) Get(_ context.Context, _ string) (*ImageTaskRecord, error) {

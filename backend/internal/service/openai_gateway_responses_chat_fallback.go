@@ -531,25 +531,29 @@ func requiresDeepSeekChatReasoning(account *Account, body []byte) bool {
 // 桥接会从 summary / 缓存回注真实明文；这里只填仍为空的缺口，不覆盖已有内容。
 // 判定见 requiresDeepSeekChatReasoning，不命中的上游原样返回（字节不变）。
 func ensureDeepSeekChatReasoningPlaceholders(account *Account, body []byte) []byte {
-	if !requiresDeepSeekChatReasoning(account, body) {
+	if len(body) == 0 || !requiresDeepSeekChatReasoning(account, body) || !gjson.ValidBytes(body) {
 		return body
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseRawJSONView(body).Get("messages")
 	if !messages.IsArray() {
 		return body
 	}
 	var edits []jsonObjectStringFieldEdit
 	var indexes []int
-	for i, msg := range messages.Array() {
+	idx := 0
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		i := idx
+		idx++
 		if strings.TrimSpace(msg.Get("role").String()) != "assistant" {
-			continue
+			return true
 		}
 		if msg.Get("reasoning_content").String() != "" {
-			continue
+			return true
 		}
 		edits = append(edits, jsonObjectStringFieldEdit{object: msg, value: deepSeekChatReasoningPlaceholderText})
 		indexes = append(indexes, i)
-	}
+		return true
+	})
 	if len(edits) == 0 {
 		return body
 	}

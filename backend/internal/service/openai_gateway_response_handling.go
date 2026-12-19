@@ -2372,24 +2372,37 @@ func normalizeCompletedImageGenerationStatus(data []byte) ([]byte, bool) {
 		}
 		return updated, true
 	case "response.completed", "response.done":
-		output := gjson.GetBytes(data, "response.output")
+		output := parseRawJSONView(data).Get("response.output")
 		if !output.Exists() || !output.IsArray() {
 			return data, false
 		}
-		updated := data
-		changed := false
-		for i, item := range output.Array() {
-			if !shouldNormalize(item) {
-				continue
+		var edits []jsonObjectStringFieldEdit
+		var indexes []int
+		idx := 0
+		output.ForEach(func(_, item gjson.Result) bool {
+			i := idx
+			idx++
+			if shouldNormalize(item) {
+				edits = append(edits, jsonObjectStringFieldEdit{object: item, value: "completed"})
+				indexes = append(indexes, i)
 			}
+			return true
+		})
+		if len(edits) == 0 {
+			return data, false
+		}
+		if updated, ok := setStringFieldInJSONObjects(data, "status", edits); ok {
+			return updated, true
+		}
+		updated := data
+		for _, i := range indexes {
 			next, err := sjson.SetBytes(updated, "response.output."+strconv.Itoa(i)+".status", "completed")
 			if err != nil {
 				return data, false
 			}
 			updated = next
-			changed = true
 		}
-		return updated, changed
+		return updated, true
 	default:
 		return data, false
 	}
