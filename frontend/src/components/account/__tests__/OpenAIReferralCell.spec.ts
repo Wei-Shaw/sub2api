@@ -6,6 +6,7 @@ import type { OpenAIReferralEligibility, OpenAIReferralRefreshResult } from '@/t
 import { refreshOpenAIReferrals, sendOpenAIReferralInvite } from '@/api/admin/accounts'
 
 vi.mock('@/api/admin/accounts', () => ({ refreshOpenAIReferrals: vi.fn(), sendOpenAIReferralInvite: vi.fn() }))
+vi.mock('@/i18n', () => ({ getLocale: () => 'ru' }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => params ? `${key}:${Object.values(params).join(',')}` : key }) }))
 
 const eligibility: OpenAIReferralEligibility = {
@@ -35,6 +36,14 @@ beforeEach(() => {
 })
 
 describe('OpenAIReferralCell', () => {
+  it('uses the interface locale and Unix seconds for the check time', () => {
+    const fetched = new Date(2026, 6, 4, 15, 5, 4)
+    const snapshot = { ...eligibility, fetched_at: fetched.getTime() / 1000 }
+    const wrapper = mountCell(account({ extra: { codex_referral_snapshot: snapshot } }))
+    expect(wrapper.get('[data-testid="referral-count"]').attributes('title')).toContain('04.07.2026, 15:05:04')
+    wrapper.unmount()
+  })
+
   it('shows cached capacity without sending requests, then refreshes when opening the form', async () => {
     const wrapper = mountCell(account({ extra: { codex_referral_snapshot: eligibility } }))
     expect(wrapper.get('[data-testid="referral-count"]').text()).toContain('2')

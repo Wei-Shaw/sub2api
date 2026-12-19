@@ -55,17 +55,22 @@
       </label>
       <div class="relative">
         <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-500">
-          $
+          {{ normalizePaymentCurrency(currency) }}
         </span>
         <input
           type="text"
           inputmode="decimal"
           :value="customText"
           :placeholder="placeholderText"
-          class="input w-full py-3 pl-8 pr-4"
+          class="input w-full py-3 pl-14 pr-4"
+          :aria-label="t('payment.customAmount')"
+          :aria-invalid="invalidCustomAmount"
           @input="handleInput"
         />
       </div>
+      <p v-if="invalidCustomAmount" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+        {{ t('common.invalidDecimalAmount') }}
+      </p>
     </div>
   </div>
 </template>
@@ -75,7 +80,8 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RechargeBonusTier } from '@/types/payment'
 import { formatRechargeBonusNumber, quoteRechargeBonus, type RechargeBonusMode } from '@/utils/rechargeBonus'
-import { formatPaymentAmount } from './currency'
+import { formatPaymentAmount, normalizePaymentCurrency } from './currency'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 
 const props = withDefaults(defineProps<{
   amounts?: number[]
@@ -104,9 +110,12 @@ const emit = defineEmits<{
   'update:modelValue': [value: number | null]
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const customText = ref('')
+const invalidCustomAmount = computed(() =>
+  locale.value === 'ru' && customText.value !== '' && parseDecimalAmount(customText.value) === null
+)
 
 // 0 = no limit
 const filteredAmounts = computed(() =>
@@ -141,9 +150,9 @@ function badgeText(amt: number): string {
 function secondLine(amt: number): string {
   const quote = quoteFor(amt)
   if (props.bonusMode === 'discount') {
-    return t('payment.rechargeBonus.payShort', { amount: formatPaymentAmount(quote.payBase, props.currency) })
+    return t('payment.rechargeBonus.payShort', { amount: formatPaymentAmount(quote.payBase, props.currency, locale.value) })
   }
-  return t('payment.rechargeBonus.creditedShort', { amount: '$' + quote.credited.toFixed(2) })
+  return t('payment.rechargeBonus.creditedShort', { amount: formatPaymentAmount(quote.credited, 'USD', locale.value) })
 }
 
 const placeholderText = computed(() => {
@@ -163,6 +172,14 @@ function selectAmount(amt: number) {
 function handleInput(e: Event) {
   const input = e.target as HTMLInputElement
   const val = input.value
+  if (locale.value === 'ru') {
+    // Preserve the actual text (including a trailing separator) while typing.
+    // Incomplete/invalid input must clear the previous quote and block checkout.
+    customText.value = val
+    const amount = parseDecimalAmount(val)
+    emit('update:modelValue', amount !== null && amount > 0 ? amount : null)
+    return
+  }
   if (!AMOUNT_PATTERN.test(val)) {
     input.value = customText.value
     return
@@ -181,6 +198,7 @@ function handleInput(e: Event) {
 }
 
 watch(() => props.modelValue, (v) => {
+  if (locale.value === 'ru' && v === parseDecimalAmount(customText.value)) return
   if (v !== null && String(v) !== customText.value) {
     customText.value = String(v)
   }

@@ -130,9 +130,9 @@
 
           <template #cell-value="{ value, row }">
             <span class="text-sm font-medium text-gray-900 dark:text-white">
-              <template v-if="row.type === 'balance'">${{ value.toFixed(2) }}</template>
+              <template v-if="row.type === 'balance'">{{ displayAmount(value) }}</template>
               <template v-else-if="row.type === 'subscription'">
-                {{ row.validity_days || 30 }} {{ t('admin.redeem.days') }}
+                {{ displayDays(row.validity_days || 30) }}
                 <span v-if="row.group" class="ml-1 text-xs text-gray-500 dark:text-gray-400"
                   >({{ row.group.name }})</span
                 >
@@ -152,7 +152,7 @@
                     : 'badge-danger'
               ]"
             >
-              {{ t('admin.redeem.status.' + value) }}
+              {{ displayStatus(value) }}
             </span>
           </template>
 
@@ -297,6 +297,17 @@
                 }}
               </label>
               <input
+                v-if="localizedBalance"
+                v-model="balanceDraft"
+                type="text"
+                inputmode="decimal"
+                :aria-label="t('admin.redeem.amount')"
+                :aria-invalid="invalidBalance"
+                required
+                class="input"
+              />
+              <input
+                v-else
                 v-model.number="generateForm.value"
                 type="number"
                 :step="generateForm.type === 'balance' ? '0.01' : '1'"
@@ -304,6 +315,9 @@
                 required
                 class="input"
               />
+              <p v-if="invalidBalance" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('admin.redeem.invalidBalanceAmount') }}
+              </p>
             </div>
             <!-- 邀请码类型：显示提示信息 -->
             <div v-if="generateForm.type === 'invitation'" class="rounded-lg bg-blue-50 p-3 dark:bg-blue-900/20">
@@ -613,13 +627,17 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
+import { getLocale } from '@/i18n'
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
 import {
+  formatCurrency,
   formatDateTime,
+  formatNumberLocaleString,
   getBrowserTimeZone,
   parseDateTimeLocalInput
 } from '@/utils/format'
@@ -642,10 +660,26 @@ import GroupBadge from '@/components/common/GroupBadge.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import Icon from '@/components/icons/Icon.vue'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const appStore = useAppStore()
 const { copyToClipboard: clipboardCopy } = useClipboard()
 const browserTimeZone = getBrowserTimeZone()
+
+function displayStatus(status: RedeemCode['status']): string {
+  const key = 'admin.redeem.status.' + status
+  return te(key) ? t(key) : status
+}
+
+function displayAmount(value: number): string {
+  if (getLocale() !== 'ru') return '$' + value.toFixed(2)
+  return formatCurrency(value, 'USD', { minimumFractionDigits: 2, fractionDigits: 8 })
+}
+
+function displayDays(days: number): string {
+  return getLocale() === 'ru'
+    ? t('redeem.days', { days: formatNumberLocaleString(days) }, Math.abs(days))
+    : `${days} ${t('admin.redeem.days')}`
+}
 
 interface GroupOption {
   value: number
@@ -845,6 +879,15 @@ const generateForm = reactive({
   custom_expiry_days: 7
 })
 
+// The localized balance is text while editing. All other code types keep
+// their native controls and the existing numeric request contract.
+const localizedBalance = computed(() => generateForm.type === 'balance' && getLocale() === 'ru')
+const balanceDraft = ref(String(generateForm.value))
+const balanceAmount = computed(() => parseDecimalAmount(balanceDraft.value))
+const invalidBalance = computed(() =>
+  localizedBalance.value && (balanceAmount.value === null || balanceAmount.value < 0.01)
+)
+
 // 监听类型变化，邀请码类型时自动设置 value 为 0
 watch(
   () => generateForm.type,
@@ -856,6 +899,12 @@ watch(
     }
   }
 )
+
+watch([localizedBalance, showGenerateDialog], () => {
+  if (localizedBalance.value && showGenerateDialog.value) {
+    balanceDraft.value = String(generateForm.value).replace('.', ',')
+  }
+})
 
 const buildRedeemQueryFilters = () => ({
   type: (filters.type || undefined) as RedeemCodeType | undefined,
@@ -1026,6 +1075,14 @@ const buildBatchUpdateFields = (): BatchUpdateRedeemCodeFields | null => {
 }
 
 const handleGenerateCodes = async () => {
+  if (localizedBalance.value) {
+    const amount = balanceAmount.value
+    if (amount === null || amount < 0.01) {
+      appStore.showError(t('admin.redeem.invalidBalanceAmount'))
+      return
+    }
+    generateForm.value = amount
+  }
   // 订阅类型必须选择分组
   if (generateForm.type === 'subscription' && !generateForm.group_id) {
     appStore.showError(t('admin.redeem.groupRequired'))

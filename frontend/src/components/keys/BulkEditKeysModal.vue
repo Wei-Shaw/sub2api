@@ -61,7 +61,8 @@
           <div v-if="enabled[field.key]">
             <input
               v-model="limits[field.key]"
-              type="number"
+              :type="localizedAmountInput ? 'text' : 'number'"
+              inputmode="decimal"
               min="0"
               step="any"
               required
@@ -151,6 +152,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 import { keysAPI } from '@/api'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -172,7 +174,8 @@ const emit = defineEmits<{
   updated: [succeededIds: number[]]
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const localizedAmountInput = computed(() => locale.value === 'ru')
 const appStore = useAppStore()
 const submitting = ref(false)
 const pendingKeys = ref<SelectedKey[]>([])
@@ -218,8 +221,7 @@ const validationError = computed(() => {
   }
   for (const { key } of limitFields) {
     if (!enabled[key]) continue
-    const value = String(limits[key]).trim()
-    if (!value || !Number.isFinite(Number(value)) || Number(value) < 0) {
+    if (parseDecimalAmount(limits[key], 'any') === null) {
       return t('keys.bulkEdit.invalidLimit')
     }
   }
@@ -261,7 +263,10 @@ const submit = async () => {
   if (enabled.group_id) updates.group_id = groupId.value
   if (enabled.status) updates.status = status.value
   for (const { key } of limitFields) {
-    if (enabled[key]) updates[key] = Number(limits[key])
+    if (!enabled[key]) continue
+    const amount = parseDecimalAmount(limits[key], 'any')
+    if (amount === null) return
+    updates[key] = amount
   }
   for (const { key } of ipFields) {
     if (enabled[key]) updates[key] = ipLists[key].split('\n').map((ip) => ip.trim()).filter(Boolean)

@@ -35,6 +35,7 @@ import {
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import type { TrendDataPoint } from '@/types'
+import { formatCompactNumber, formatCurrency, formatDate, formatNumberLocaleString } from '@/utils/format'
 
 ChartJS.register(
   CategoryScale,
@@ -47,7 +48,7 @@ ChartJS.register(
   Filler
 )
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   trendData: TrendDataPoint[]
@@ -72,10 +73,10 @@ const chartData = computed(() => {
   if (!props.trendData?.length) return null
 
   return {
-    labels: props.trendData.map((d) => d.date),
+    labels: props.trendData.map((d) => formatBucketLabel(d.date)),
     datasets: [
       {
-        label: 'Input',
+        label: t('admin.dashboard.input'),
         data: props.trendData.map((d) => d.input_tokens),
         borderColor: chartColors.value.input,
         backgroundColor: `${chartColors.value.input}20`,
@@ -83,7 +84,7 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Output',
+        label: t('admin.dashboard.output'),
         data: props.trendData.map((d) => d.output_tokens),
         borderColor: chartColors.value.output,
         backgroundColor: `${chartColors.value.output}20`,
@@ -91,7 +92,7 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Cache Creation',
+        label: t('usage.cacheCreationTokensLabel'),
         data: props.trendData.map((d) => d.cache_creation_tokens),
         borderColor: chartColors.value.cacheCreation,
         backgroundColor: `${chartColors.value.cacheCreation}20`,
@@ -99,7 +100,7 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Cache Read',
+        label: t('usage.cacheReadTokensLabel'),
         data: props.trendData.map((d) => d.cache_read_tokens),
         borderColor: chartColors.value.cacheRead,
         backgroundColor: `${chartColors.value.cacheRead}20`,
@@ -107,7 +108,7 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Cache Hit Rate',
+        label: t('usage.cacheHitRate'),
         data: props.trendData.map((d) => {
           const totalPromptTokens = d.input_tokens + d.cache_read_tokens + d.cache_creation_tokens
           return totalPromptTokens > 0 ? (d.cache_read_tokens / totalPromptTokens) * 100 : 0
@@ -147,7 +148,7 @@ const lineOptions = computed(() => ({
       callbacks: {
         label: (context: any) => {
           if (context.dataset.yAxisID === 'yPercent') {
-            return `${context.dataset.label}: ${context.raw.toFixed(1)}%`
+            return `${context.dataset.label}: ${formatPercent(context.raw, 1)}`
           }
           return `${context.dataset.label}: ${formatTokens(context.raw)}`
         },
@@ -155,7 +156,7 @@ const lineOptions = computed(() => ({
           const dataIndex = tooltipItems[0]?.dataIndex
           if (dataIndex !== undefined && props.trendData[dataIndex]) {
             const data = props.trendData[dataIndex]
-            return `Actual: $${formatCost(data.actual_cost)} | Standard: $${formatCost(data.cost)}`
+            return `${t('admin.dashboard.actualCost')}: ${formatCost(data.actual_cost)} | ${t('admin.dashboard.standardCost')}: ${formatCost(data.cost)}`
           }
           return ''
         }
@@ -198,31 +199,45 @@ const lineOptions = computed(() => ({
         font: {
           size: 10
         },
-        callback: (value: string | number) => `${value}%`
+        callback: (value: string | number) => locale.value === 'ru' ? formatPercent(Number(value)) : `${value}%`
       }
     }
   }
 }))
 
-const formatTokens = (value: number): string => {
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`
-  } else if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`
-  } else if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}K`
-  }
-  return value.toLocaleString()
+function formatBucketLabel(value: string): string {
+  if (locale.value !== 'ru') return value
+
+  const bucket = /^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?$/.exec(value)
+  if (!bucket) return value
+  const [, day, time] = bucket
+  return formatDate(day + 'T' + (time ?? '00:00') + ':00Z', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    ...(time ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}),
+    timeZone: 'UTC'
+  }, locale.value) || value
 }
 
-const formatCost = (value: number): string => {
-  if (value >= 1000) {
-    return (value / 1000).toFixed(2) + 'K'
-  } else if (value >= 1) {
-    return value.toFixed(2)
-  } else if (value >= 0.01) {
-    return value.toFixed(3)
-  }
-  return value.toFixed(4)
+function formatTokens(value: number): string {
+  if (value >= 1000) return formatCompactNumber(value, { fractionDigits: 2, locale: locale.value })
+  return formatNumberLocaleString(value, locale.value)
+}
+
+function formatPercent(value: number, fractionDigits?: number): string {
+  if (locale.value !== 'ru') return (fractionDigits == null ? value : value.toFixed(fractionDigits)) + '%'
+  return (value / 100).toLocaleString('ru-RU', {
+    style: 'percent',
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits
+  })
+}
+
+function formatCost(value: number): string {
+  const fractionDigits = value >= 1 ? 2 : value >= 0.01 ? 3 : 4
+  if (locale.value === 'ru') return formatCurrency(value, 'USD', { fractionDigits, locale: locale.value })
+  if (value >= 1000) return '$' + (value / 1000).toFixed(2) + 'K'
+  return '$' + value.toFixed(fractionDigits)
 }
 </script>

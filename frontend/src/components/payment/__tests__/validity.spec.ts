@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { planValiditySuffix } from '../validity'
 
-const t = (key: string): string =>
+const t = (key: string, values?: { count: number }): string =>
   ({
     'payment.perMonth': '月',
-    'payment.days': '天',
-    'payment.weeks': '周',
-    'payment.months': '个月',
+    'payment.days': String(values?.count) + '天',
+    'payment.weeks': String(values?.count) + '周',
+    'payment.months': String(values?.count) + '个月',
   })[key] ?? key
 
 const suffix = (validity_days: number, validity_unit: string) =>

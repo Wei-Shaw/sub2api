@@ -9,7 +9,7 @@
         <span class="max-w-64 truncate font-medium" :title="selectedUserLabel(userId)">
           {{ selectedUserLabel(userId) }}
         </span>
-        <span class="shrink-0 text-gray-400">#{{ userId }}</span>
+        <span v-if="selectedUsers[userId]?.email" class="shrink-0 text-gray-400">#{{ userId }}</span>
         <span
           v-if="selectedUsers[userId]?.deleted"
           class="shrink-0 text-gray-400"

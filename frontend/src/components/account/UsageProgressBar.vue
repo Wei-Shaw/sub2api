@@ -5,22 +5,22 @@
       v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)"
       class="mb-0.5 flex items-center"
     >
-      <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+      <div class="flex flex-wrap items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
         <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-          {{ formatRequests }} req
+          {{ t('usage.metricBadge.requests', { count: formatRequests }) }}
         </span>
         <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
           {{ formatTokens }}
         </span>
         <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-          A ${{ formatAccountCost }}
+          {{ t('usage.metricBadge.accountCost', { cost: formatAccountCost }) }}
         </span>
         <span
           v-if="windowStats?.user_cost != null"
           class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
           :title="t('usage.userBilled')"
         >
-          U ${{ formatUserCost }}
+          {{ t('usage.metricBadge.userCost', { cost: formatUserCost }) }}
         </span>
         <span
           v-if="estimatedTotalCost != null"
@@ -28,7 +28,7 @@
           class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
           :title="t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
         >
-          {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: estimatedTotalCost.toFixed(2) }) }}
+          {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: formatBadgeCost(estimatedTotalCost) }) }}
         </span>
       </div>
     </div>
@@ -49,7 +49,7 @@
       </div>
 
       <!-- Percentage -->
-      <span :class="['w-[32px] shrink-0 text-right text-[10px] font-medium', textClass]">
+      <span :class="[getLocale() === 'ru' ? 'min-w-[32px] whitespace-nowrap' : 'w-[32px]', 'shrink-0 text-right text-[10px] font-medium', textClass]">
         {{ displayPercent }}
       </span>
 
@@ -66,7 +66,9 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { WindowStats } from '@/types'
-import { formatCompactNumber } from '@/utils/format'
+import { formatQuotaAmount as formatBadgeCost } from '@/utils/quotaAmount'
+import { formatCompactNumber, formatPercent } from '@/utils/format'
+import { getLocale } from '@/i18n'
 
 const props = withDefaults(
   defineProps<{
@@ -182,6 +184,9 @@ const barWidth = computed(() => {
 const displayPercent = computed(() => {
   if (props.utilizationUnknown) return '—'
   if (props.precisePercent && props.utilization > 0 && props.utilization < 100) {
+    if (getLocale() === 'ru') {
+      return props.utilization < 0.01 ? '<0,01\u00a0%' : formatPercent(props.utilization / 100, 2)
+    }
     return props.utilization < 0.01 ? '<0.01%' : `${props.utilization.toFixed(2)}%`
   }
   const percent = Math.round(
@@ -189,6 +194,7 @@ const displayPercent = computed(() => {
       ? Math.min(Math.max(props.utilization, 0), 100)
       : props.utilization
   )
+  if (getLocale() === 'ru') return percent > 999 ? '>999\u00a0%' : formatPercent(percent / 100, 0)
   return percent > 999 ? '>999%' : `${percent}%`
 })
 
@@ -219,11 +225,11 @@ const formatResetTime = computed(() => {
 
   if (diffHours >= 24) {
     const days = Math.floor(diffHours / 24)
-    return `${days}d ${diffHours % 24}h`
+    return t('common.time.countdown.daysHours', { d: days, h: diffHours % 24 })
   } else if (diffHours > 0) {
-    return `${diffHours}h ${diffMins}m`
+    return t('common.time.countdown.hoursMinutes', { h: diffHours, m: diffMins })
   } else {
-    return `${diffMins}m`
+    return t('common.time.countdown.minutes', { m: diffMins })
   }
 })
 
@@ -238,14 +244,7 @@ const formatTokens = computed(() => {
   return formatCompactNumber(props.windowStats.tokens)
 })
 
-const formatAccountCost = computed(() => {
-  if (!props.windowStats) return '0.00'
-  return props.windowStats.cost.toFixed(2)
-})
-
-const formatUserCost = computed(() => {
-  if (!props.windowStats || props.windowStats.user_cost == null) return '0.00'
-  return props.windowStats.user_cost.toFixed(2)
-})
+const formatAccountCost = computed(() => formatBadgeCost(props.windowStats?.cost ?? 0))
+const formatUserCost = computed(() => formatBadgeCost(props.windowStats?.user_cost ?? 0))
 
 </script>

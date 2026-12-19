@@ -38,11 +38,14 @@ export default {
         cacheWrite1hPrice: 'Cache Write (1h)',
         cacheWrite12hPrice: 'Cache Write (12h)',
         cacheReadPrice: 'Cache Read',
+        imageInputPrice: 'Image Input Tokens',
         imageOutputPrice: 'Image Output',
+        imagePrice: 'Image Price',
         perRequestPrice: 'Per Request',
         intervals: 'Tiered Pricing',
         unitPerMillion: '/ 1M tokens',
-        unitPerRequest: '/ request'
+        unitPerRequest: '/ request',
+        unitPerImage: '/ image'
       }
     },
 
@@ -186,7 +189,10 @@ export default {
         noTiersYet: 'No tiers yet. Click add to configure per-request pricing.',
         noPricingRules: 'No pricing rules yet. Click "Add" to create one.',
         perRequestPrice: 'Price per Request',
+        perImagePrice: 'Price per Image',
+        perSecondVideoPrice: 'Price per Second of Video',
         perRequestPriceRequired: 'Per-request price or billing tiers required for per-request/image billing mode',
+        perImagePriceRequired: 'Set a price per image or add billing tiers.',
         tierLabel: 'Tier',
         resolution: 'Resolution',
         modelMapping: 'Model Mapping',
@@ -671,6 +677,7 @@ export default {
         applyHint: 'Picking a template copies its headers and body to this monitor (snapshot). Later template edits are not auto-synced.'
       },
       template: {
+        disabledBadge: "Disabled",
         manageButton: 'Templates',
         managerTitle: 'Request template manager',
         createButton: 'New template',
@@ -711,6 +718,8 @@ export default {
         selected: '{count} users added',
         removeUser: 'Remove {email}',
         result: 'Assignment complete: {success} succeeded, {failed} failed',
+        serverDetails: 'Server details',
+        existingHint: 'If the user already has a subscription in this group, check whether the term matches and whether the subscription has a note.',
         retryHint: 'Successful users have been removed. Resolve any errors and submit the remaining users again.'
       },
       bulk: {

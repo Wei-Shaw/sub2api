@@ -8,9 +8,9 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { opsAPI, type AlertEventsQuery } from '@/api/admin/ops'
 import type { AlertEvent } from '../types'
-import { formatDateTime } from '../utils/opsFormatters'
+import { formatDateTime, formatOpsDurationUnit } from '../utils/opsFormatters'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 
 // 与 DataTable 一致：< 768px 切换为卡片视图，避免宽表在移动端被截断。
@@ -159,13 +159,13 @@ function getDimensionString(event: AlertEvent | null | undefined, key: string): 
 function formatDurationMs(ms: number): string {
   const safe = Math.max(0, Math.floor(ms))
   const sec = Math.floor(safe / 1000)
-  if (sec < 60) return `${sec}s`
+  if (sec < 60) return formatOpsDurationUnit(sec, 'second', locale.value)
   const min = Math.floor(sec / 60)
-  if (min < 60) return `${min}m`
+  if (min < 60) return formatOpsDurationUnit(min, 'minute', locale.value)
   const hr = Math.floor(min / 60)
-  if (hr < 24) return `${hr}h`
+  if (hr < 24) return formatOpsDurationUnit(hr, 'hour', locale.value)
   const day = Math.floor(hr / 24)
-  return `${day}d`
+  return formatOpsDurationUnit(day, 'day', locale.value)
 }
 
 function formatDurationLabel(event: AlertEvent): string {

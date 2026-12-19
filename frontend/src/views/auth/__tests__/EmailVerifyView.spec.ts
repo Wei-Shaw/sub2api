@@ -56,11 +56,13 @@ vi.mock('vue-router', () => ({
 vi.mock('vue-i18n', () => ({
   createI18n: () => ({
     global: {
+      locale: { value: 'en' },
       t: (key: string) => key,
     },
   }),
   useI18n: () => ({
     t: (key: string, params?: Record<string, string | number>) => {
+      if (key === 'auth.sendCodeDesc') return `Send code to ${params?.email}`
       if (key === 'auth.accountCreatedSuccess') {
         return `Account created for ${params?.siteName ?? 'Sub2API'}`
       }
@@ -134,6 +136,28 @@ describe('EmailVerifyView', () => {
     sendPendingOAuthVerifyCodeMock.mockResolvedValue({ countdown: 60 })
     setTokenMock.mockResolvedValue({})
   })
+
+  it.each([null, { email: '   ', password: 'secret' }, { email: 'stale@example.com' }])(
+    'omits the delivery promise for missing or incomplete registration data (%j)',
+    async data => {
+      if (data) sessionStorage.setItem('register_data', JSON.stringify(data))
+      const wrapper = mount(EmailVerifyView, {
+        global: {
+          stubs: {
+            AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+      expect(wrapper.text()).toContain('auth.sessionExpired')
+      expect(wrapper.text()).toContain('auth.backToRegistration')
+      expect(wrapper.text()).not.toContain('Send code to')
+      expect(wrapper.text()).not.toContain('stale@example.com')
+      expect(sendVerifyCodeMock).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
 
   it('acquires a fresh Tencent proof for each resend action', async () => {
     getPublicSettingsMock.mockResolvedValue({
@@ -824,6 +848,7 @@ describe('EmailVerifyView', () => {
     })
 
     await flushPromises()
+    expect(wrapper.text()).toContain('Send code to normal@example.com')
     await wrapper.get('#code').setValue('654321')
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()

@@ -498,6 +498,7 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { adminAPI } from '@/api/admin'
+import { formatCompactNumber, formatCostFixed, getDisplayLocale } from '@/utils/format'
 import type { Account, AccountUsageStatsResponse } from '@/types'
 
 ChartJS.register(
@@ -721,40 +722,22 @@ const handleClose = () => {
 
 // Format helpers
 const formatCost = (value: number): string => {
-  if (value >= 1000) {
-    return (value / 1000).toFixed(2) + 'K'
-  } else if (value >= 1) {
-    return value.toFixed(2)
-  } else if (value >= 0.01) {
-    return value.toFixed(3)
-  }
-  return value.toFixed(4)
+  if (value >= 1000) return formatCompactNumber(value, { fractionDigits: 2 })
+  return formatCostFixed(value, value >= 1 ? 2 : value >= 0.01 ? 3 : 4)
 }
 
-const formatNumber = (value: number): string => {
-  if (value >= 1_000_000) {
-    return (value / 1_000_000).toFixed(2) + 'M'
-  } else if (value >= 1_000) {
-    return (value / 1_000).toFixed(2) + 'K'
-  }
-  return value.toLocaleString()
-}
-
-const formatTokens = (value: number): string => {
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`
-  } else if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`
-  } else if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}K`
-  }
-  return value.toLocaleString()
-}
+const formatNumber = (value: number) => formatCompactNumber(value, { allowBillions: false, fractionDigits: 2 })
+const formatTokens = (value: number) => formatCompactNumber(value, { fractionDigits: 2 })
 
 const formatDuration = (ms: number): string => {
   if (ms >= 1000) {
-    return `${(ms / 1000).toFixed(2)}s`
+    const seconds = (ms / 1000).toLocaleString(getDisplayLocale(), {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+      useGrouping: false
+    })
+    return t('admin.accounts.durationSeconds', { s: seconds })
   }
-  return `${Math.round(ms)}ms`
+  return t('admin.accounts.durationMilliseconds', { ms: Math.round(ms) })
 }
 </script>

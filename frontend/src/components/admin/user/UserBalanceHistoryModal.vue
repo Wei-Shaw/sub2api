@@ -301,13 +301,13 @@ const getValueColor = (item: BalanceHistoryItem) => {
 const getItemTitle = (item: BalanceHistoryItem) => {
   switch (item.type) {
     case 'balance':
-      return t('redeem.balanceAddedRedeem')
+      return item.value < 0 ? t('redeem.balanceAdjustmentRedeem') : t('redeem.balanceAddedRedeem')
     case 'affiliate_balance':
       return t('redeem.balanceAddedAffiliate')
     case 'admin_balance':
       return item.value >= 0 ? t('redeem.balanceAddedAdmin') : t('redeem.balanceDeductedAdmin')
     case 'concurrency':
-      return t('redeem.concurrencyAddedRedeem')
+      return item.value < 0 ? t('redeem.concurrencyAdjustmentRedeem') : t('redeem.concurrencyAddedRedeem')
     case 'admin_concurrency':
       return item.value >= 0 ? t('redeem.concurrencyAddedAdmin') : t('redeem.concurrencyReducedAdmin')
     case 'subscription':

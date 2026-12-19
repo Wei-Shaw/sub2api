@@ -149,7 +149,7 @@ import type { UserAffiliateDetail } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
-import { formatCurrency, formatDateTime } from '@/utils/format'
+import { formatCurrency, formatDateTime, formatNumberLocaleString } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
@@ -172,11 +172,11 @@ const inviteLink = computed(() => {
 const formattedRebateRate = computed(() => {
   const v = detail.value?.effective_rebate_rate_percent ?? 0
   const rounded = Math.round(v * 100) / 100
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toString()
+  return formatNumberLocaleString(rounded)
 })
 
 function formatCount(value: number): string {
-  return value.toLocaleString()
+  return formatNumberLocaleString(value)
 }
 
 async function loadAffiliateDetail(silent = false): Promise<void> {

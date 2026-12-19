@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
+import { createI18n } from 'vue-i18n'
+import en from '@/i18n/locales/en'
+import ru from '@/i18n/locales/ru'
 import type { DashboardStats } from '@/types'
 import DashboardView from '../DashboardView.vue'
 
@@ -37,15 +40,9 @@ vi.mock('vue-router', () => ({
   })
 }))
 
-vi.mock('vue-i18n', async () => {
-  const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
-  return {
-    ...actual,
-    useI18n: () => ({
-      t: (key: string) => key
-    })
-  }
-})
+function dashboardI18n(locale = 'en') {
+  return createI18n({ legacy: false, locale, messages: { en, ru } })
+}
 
 const formatLocalDate = (date: Date): string => {
   const year = date.getFullYear()
@@ -119,20 +116,40 @@ describe('admin DashboardView', () => {
     })
   })
 
+  function mountDashboard(locale = 'en') {
+    return mount(DashboardView, {
+      global: {
+        plugins: [dashboardI18n(locale)],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true,
+          Icon: true, DateRangePicker: true, Select: true, ModelDistributionChart: true,
+          TokenUsageTrend: true
+        }
+      }
+    })
+  }
+
+  it.each([0, 1, 2, 5, 11, 21, 22])('separates active accounts from %i accounts with errors', async (count) => {
+    getSnapshotV2.mockResolvedValueOnce({
+      stats: { ...createDashboardStats(), total_accounts: 8 + count, normal_accounts: 8, error_accounts: count },
+      trend: [], models: []
+    })
+    const wrapper = mountDashboard('ru')
+    await flushPromises()
+    const rows = wrapper.findAll('p').map(p => p.text())
+    expect(rows).toContain('Активных: 8')
+    if (count) expect(rows).toContain(`С ошибками: ${count}`)
+    else expect(rows.join(' ')).not.toContain('С ошибками:')
+  })
+
   it('switches metrics and ignores a stale tokens response', async () => {
     let resolveTokens!: (value: any) => void
     getUserUsageTrend.mockImplementationOnce(() => new Promise(resolve => { resolveTokens = resolve }))
     getUserUsageTrend.mockResolvedValueOnce({ trend: [{ date: '2026-01-01', user_id: 2, username: 'spender', email: '', requests: 1, tokens: 10, cost: 5, actual_cost: 5 }] })
-    const wrapper = mount(DashboardView, {
-      global: { stubs: {
-        AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true,
-        Icon: true, DateRangePicker: true, Select: true, ModelDistributionChart: true,
-        TokenUsageTrend: true
-      } }
-    })
+    const wrapper = mountDashboard()
     await flushPromises()
     expect(getUserUsageTrend).toHaveBeenCalledWith(expect.objectContaining({ metric: 'tokens', limit: 12 }))
-    await wrapper.findAll('button').find(button => button.text() === 'admin.dashboard.actualSpending')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === en.admin.dashboard.actualSpending)!.trigger('click')
     expect(getUserUsageTrend).toHaveBeenCalledWith(expect.objectContaining({ metric: 'actual_cost', limit: 12 }))
     await flushPromises()
     const chart = wrapper.findComponent({ name: 'Line' })
@@ -146,6 +163,7 @@ describe('admin DashboardView', () => {
   it('uses last 24 hours as default dashboard range', async () => {
     mount(DashboardView, {
       global: {
+        plugins: [dashboardI18n()],
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
           LoadingSpinner: true,

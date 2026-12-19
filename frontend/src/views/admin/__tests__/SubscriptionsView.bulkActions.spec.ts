@@ -134,6 +134,8 @@ describe('subscription bulk operations', () => {
     expect(form.get('[data-test="assign-users"]').text()).not.toContain('user11@example.com')
     expect(form.get('[data-test="assign-users"]').text()).toContain('user22@example.com')
     expect(form.get('[data-test="batch-assign-result"]').text()).toContain('User 22: conflict')
+    expect(form.get('[data-test="batch-assign-result"]').text()).toContain('admin.subscriptions.batchAssign.serverDetails')
+    expect(form.get('[data-test="batch-assign-result"]').text()).toContain('admin.subscriptions.batchAssign.existingHint')
     bulkAssign.mockResolvedValueOnce({ success_count: 1, failed_count: 0, subscriptions: [{ user_id: 22 }], errors: [] })
     await form.trigger('submit')
     await flushPromises()

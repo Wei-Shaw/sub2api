@@ -159,7 +159,7 @@
               <button
                 :ref="(el) => setGroupButtonRef(row.id, el)"
                 @click="openGroupSelector(row)"
-                class="-mx-2 -my-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-all duration-200 hover:bg-gray-100 dark:hover:bg-dark-700"
+                class="-my-1 flex max-w-full cursor-pointer flex-wrap items-center justify-end gap-2 rounded-lg px-2 py-1 transition-all duration-200 hover:bg-gray-100 sm:-mx-2 sm:justify-start dark:hover:bg-dark-700"
                 :title="t('keys.clickToChangeGroup')"
               >
                 <GroupBadge
@@ -177,7 +177,7 @@
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
                 }}</span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
+                <span :class="[row.group && 'sr-only sm:not-sr-only', 'text-xs text-gray-500 dark:text-gray-400']">{{ t('keys.selectGroup') }}</span>
                 <svg
                   class="h-3.5 w-3.5 text-gray-400 opacity-60 transition-opacity group-hover/dropdown:opacity-100"
                   fill="none"
@@ -218,7 +218,7 @@
                   class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600"
                 />
                 <span v-else-if="usageStats[row.id]" class="font-medium text-gray-900 dark:text-white">
-                  ${{ usageStats[row.id].today_actual_cost.toFixed(4) }}
+                  {{ formatKeyCost(usageStats[row.id].today_actual_cost, 4) }}
                 </span>
                 <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
@@ -229,7 +229,7 @@
                   class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600"
                 />
                 <span v-else-if="usageStats[row.id]" class="font-medium text-gray-900 dark:text-white">
-                  ${{ usageStats[row.id].total_actual_cost.toFixed(4) }}
+                  {{ formatKeyCost(usageStats[row.id].total_actual_cost, 4) }}
                 </span>
                 <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
@@ -243,7 +243,7 @@
                     row.quota_used >= row.quota * 0.8 ? 'text-yellow-500' :
                     'text-gray-900 dark:text-white'
                   ]">
-                    ${{ row.quota_used?.toFixed(2) || '0.00' }} / ${{ row.quota?.toFixed(2) }}
+                    {{ formatKeyCost(row.quota_used, 2) }} / {{ formatKeyCost(row.quota, 2) }}
                   </span>
                 </div>
                 <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -273,7 +273,7 @@
                     row.usage_5h >= row.rate_limit_5h * 0.8 ? 'text-yellow-500' :
                     'text-gray-700 dark:text-gray-300'
                   ]">
-                    ${{ row.usage_5h?.toFixed(2) || '0.00' }}/${{ row.rate_limit_5h?.toFixed(2) }}
+                    {{ formatKeyCost(row.usage_5h, 2) }}/{{ formatKeyCost(row.rate_limit_5h, 2) }}
                   </span>
                 </div>
                 <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -301,7 +301,7 @@
                     row.usage_1d >= row.rate_limit_1d * 0.8 ? 'text-yellow-500' :
                     'text-gray-700 dark:text-gray-300'
                   ]">
-                    ${{ row.usage_1d?.toFixed(2) || '0.00' }}/${{ row.rate_limit_1d?.toFixed(2) }}
+                    {{ formatKeyCost(row.usage_1d, 2) }}/{{ formatKeyCost(row.rate_limit_1d, 2) }}
                   </span>
                 </div>
                 <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -329,7 +329,7 @@
                     row.usage_7d >= row.rate_limit_7d * 0.8 ? 'text-yellow-500' :
                     'text-gray-700 dark:text-gray-300'
                   ]">
-                    ${{ row.usage_7d?.toFixed(2) || '0.00' }}/${{ row.rate_limit_7d?.toFixed(2) }}
+                    {{ formatKeyCost(row.usage_7d, 2) }}/{{ formatKeyCost(row.rate_limit_7d, 2) }}
                   </span>
                 </div>
                 <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -402,7 +402,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1 md:flex-nowrap">
               <!-- Use Key Button -->
               <button
                 @click="openUseKeyModal(row)"
@@ -708,14 +708,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.quota"
-                  type="number"
+                  v-model="formData.quota"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.quota) === null"
+                  :aria-label="t('keys.quotaAmount')"
+                  data-test="quota-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="t('keys.quotaAmountPlaceholder')"
                 />
               </div>
+              <p v-if="limitAmount(formData.quota) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <p class="input-hint">{{ t('keys.quotaAmountHint') }}</p>
             </div>
 
@@ -725,11 +732,11 @@
               <div class="flex items-center gap-2">
                 <div class="flex-1 rounded-lg bg-gray-100 px-3 py-2 dark:bg-dark-700">
                   <span class="font-medium text-gray-900 dark:text-white">
-                    ${{ selectedKey.quota_used?.toFixed(4) || '0.0000' }}
+                    {{ formatKeyCost(selectedKey.quota_used, 4) }}
                   </span>
                   <span class="mx-2 text-gray-400">/</span>
                   <span class="text-gray-500 dark:text-gray-400">
-                    ${{ selectedKey.quota?.toFixed(2) || '0.00' }}
+                    {{ formatKeyCost(selectedKey.quota, 2) }}
                   </span>
                 </div>
                 <button
@@ -774,14 +781,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.rate_limit_5h"
-                  type="number"
+                  v-model="formData.rate_limit_5h"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.rate_limit_5h) === null"
+                  :aria-label="t('keys.rateLimit5h')"
+                  data-test="rate_limit_5h-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="'0'"
                 />
               </div>
+              <p v-if="limitAmount(formData.rate_limit_5h) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <!-- Usage info (edit mode only) -->
               <div v-if="showEditModal && selectedKey && selectedKey.rate_limit_5h > 0" class="mt-2">
                 <div class="flex items-center gap-2">
@@ -792,11 +806,11 @@
                       selectedKey.usage_5h >= selectedKey.rate_limit_5h * 0.8 ? 'text-yellow-500' :
                       'text-gray-900 dark:text-white'
                     ]">
-                      ${{ selectedKey.usage_5h?.toFixed(4) || '0.0000' }}
+                      {{ formatKeyCost(selectedKey.usage_5h, 4) }}
                     </span>
                     <span class="mx-2 text-gray-400">/</span>
                     <span class="text-gray-500 dark:text-gray-400">
-                      ${{ selectedKey.rate_limit_5h?.toFixed(2) || '0.00' }}
+                      {{ formatKeyCost(selectedKey.rate_limit_5h, 2) }}
                     </span>
                   </div>
                 </div>
@@ -820,14 +834,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.rate_limit_1d"
-                  type="number"
+                  v-model="formData.rate_limit_1d"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.rate_limit_1d) === null"
+                  :aria-label="t('keys.rateLimit1d')"
+                  data-test="rate_limit_1d-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="'0'"
                 />
               </div>
+              <p v-if="limitAmount(formData.rate_limit_1d) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <!-- Usage info (edit mode only) -->
               <div v-if="showEditModal && selectedKey && selectedKey.rate_limit_1d > 0" class="mt-2">
                 <div class="flex items-center gap-2">
@@ -838,11 +859,11 @@
                       selectedKey.usage_1d >= selectedKey.rate_limit_1d * 0.8 ? 'text-yellow-500' :
                       'text-gray-900 dark:text-white'
                     ]">
-                      ${{ selectedKey.usage_1d?.toFixed(4) || '0.0000' }}
+                      {{ formatKeyCost(selectedKey.usage_1d, 4) }}
                     </span>
                     <span class="mx-2 text-gray-400">/</span>
                     <span class="text-gray-500 dark:text-gray-400">
-                      ${{ selectedKey.rate_limit_1d?.toFixed(2) || '0.00' }}
+                      {{ formatKeyCost(selectedKey.rate_limit_1d, 2) }}
                     </span>
                   </div>
                 </div>
@@ -866,14 +887,21 @@
               <div class="relative">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
-                  v-model.number="formData.rate_limit_7d"
-                  type="number"
+                  v-model="formData.rate_limit_7d"
+                  :type="localizedAmountInput ? 'text' : 'number'"
+                  inputmode="decimal"
+                  :aria-invalid="limitAmount(formData.rate_limit_7d) === null"
+                  :aria-label="t('keys.rateLimit7d')"
+                  data-test="rate_limit_7d-input"
                   step="0.01"
                   min="0"
                   class="input pl-7"
                   :placeholder="'0'"
                 />
               </div>
+              <p v-if="limitAmount(formData.rate_limit_7d) === null" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+                {{ t('common.invalidDecimalAmount') }}
+              </p>
               <!-- Usage info (edit mode only) -->
               <div v-if="showEditModal && selectedKey && selectedKey.rate_limit_7d > 0" class="mt-2">
                 <div class="flex items-center gap-2">
@@ -884,11 +912,11 @@
                       selectedKey.usage_7d >= selectedKey.rate_limit_7d * 0.8 ? 'text-yellow-500' :
                       'text-gray-900 dark:text-white'
                     ]">
-                      ${{ selectedKey.usage_7d?.toFixed(4) || '0.0000' }}
+                      {{ formatKeyCost(selectedKey.usage_7d, 4) }}
                     </span>
                     <span class="mx-2 text-gray-400">/</span>
                     <span class="text-gray-500 dark:text-gray-400">
-                      ${{ selectedKey.rate_limit_7d?.toFixed(2) || '0.00' }}
+                      {{ formatKeyCost(selectedKey.rate_limit_7d, 2) }}
                     </span>
                   </div>
                 </div>
@@ -1060,7 +1088,7 @@
     <ConfirmDialog
       :show="showResetQuotaDialog"
       :title="t('keys.resetQuotaTitle')"
-      :message="t('keys.resetQuotaConfirmMessage', { name: selectedKey?.name, used: selectedKey?.quota_used?.toFixed(4) })"
+      :message="t('keys.resetQuotaConfirmMessage', { name: selectedKey?.name, used: formatKeyCost(selectedKey?.quota_used, 4) })"
       :confirm-text="t('keys.reset')"
       :cancel-text="t('common.cancel')"
       :danger="true"
@@ -1201,6 +1229,8 @@
 </template>
 
 <script setup lang="ts">
+import { extractLocalizedApiErrorMessage } from '@/utils/apiError'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
@@ -1208,7 +1238,7 @@
 	import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -1228,7 +1258,8 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
-import { formatDateTime } from '@/utils/format'
+import { formatCurrency, formatDateTime } from '@/utils/format'
+import { getRemainingDurationParts } from '@/utils/subscriptionQuota'
 import { maskApiKey } from '@/utils/maskApiKey'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformBadgeLightClass } from '@/utils/platformColors'
@@ -1239,7 +1270,14 @@ import {
   type CcSwitchClientType
 } from '@/utils/ccswitchImport'
 
-// Helper to format date for datetime-local input
+const formatKeyCost = (amount: number | null | undefined, fractionDigits: number) => {
+  const value = amount ?? 0
+  if (locale.value !== 'ru') return `$${value.toFixed(fractionDigits)}`
+  const abs = Math.abs(value)
+  const digits = abs > 0 && abs < 0.01 ? 8 : fractionDigits
+  return formatCurrency(value, 'USD', { fractionDigits: digits, locale: locale.value })
+}
+
 const formatDateTimeLocal = (isoDate: string): string => {
   const date = new Date(isoDate)
   const pad = (n: number) => n.toString().padStart(2, '0')
@@ -1464,12 +1502,12 @@ const formData = ref({
   ip_blacklist: '',
   // Quota settings (empty = unlimited)
   enable_quota: false,
-  quota: null as number | null,
+  quota: null as string | number | null,
   // Rate limit settings
   enable_rate_limit: false,
-  rate_limit_5h: null as number | null,
-  rate_limit_1d: null as number | null,
-  rate_limit_7d: null as number | null,
+  rate_limit_5h: null as string | number | null,
+  rate_limit_1d: null as string | number | null,
+  rate_limit_7d: null as string | number | null,
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
   expiration_date: ''
@@ -1831,6 +1869,14 @@ const confirmDelete = (key: ApiKey) => {
   showDeleteDialog.value = true
 }
 
+const localizedAmountInput = computed(() => locale.value === 'ru')
+
+// Only an actually empty field means unlimited. Reject malformed text before
+// creating or updating a key; never convert it into an unlimited quota.
+function limitAmount(value: string | number | null): number | null {
+  return value == null || value === '' ? 0 : parseDecimalAmount(value)
+}
+
 const handleSubmit = async () => {
   // Validate group_id is required
   if (formData.value.group_id === null) {
@@ -1857,7 +1903,14 @@ const handleSubmit = async () => {
   const ipBlacklist = formData.value.enable_ip_restriction ? parseIPList(formData.value.ip_blacklist) : []
 
   // Calculate quota value (null/empty/0 = unlimited, stored as 0)
-  const quota = formData.value.quota && formData.value.quota > 0 ? formData.value.quota : 0
+  const quota = limitAmount(formData.value.quota)
+  const limit5h = formData.value.enable_rate_limit ? limitAmount(formData.value.rate_limit_5h) : 0
+  const limit1d = formData.value.enable_rate_limit ? limitAmount(formData.value.rate_limit_1d) : 0
+  const limit7d = formData.value.enable_rate_limit ? limitAmount(formData.value.rate_limit_7d) : 0
+  if (quota === null || limit5h === null || limit1d === null || limit7d === null) {
+    appStore.showError(t('common.invalidDecimalAmount'))
+    return
+  }
 
   // Calculate expiration
   let expiresInDays: number | undefined
@@ -1878,12 +1931,7 @@ const handleSubmit = async () => {
     expiresAt = ''
   }
 
-  // Calculate rate limit values (send 0 when toggle is off)
-  const rateLimitData = formData.value.enable_rate_limit ? {
-    rate_limit_5h: formData.value.rate_limit_5h && formData.value.rate_limit_5h > 0 ? formData.value.rate_limit_5h : 0,
-    rate_limit_1d: formData.value.rate_limit_1d && formData.value.rate_limit_1d > 0 ? formData.value.rate_limit_1d : 0,
-    rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
-  } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
+  const rateLimitData = { rate_limit_5h: limit5h, rate_limit_1d: limit1d, rate_limit_7d: limit7d }
 
   submitting.value = true
   try {
@@ -1925,7 +1973,7 @@ const handleSubmit = async () => {
     closeModals()
     loadApiKeys()
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToSave')
+    const errorMsg = extractLocalizedApiErrorMessage(error) || error.response?.data?.detail || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {
@@ -1948,7 +1996,7 @@ const handleDelete = async () => {
     loadApiKeys()
   } catch (error: any) {
     // 优先使用后端返回的错误消息，提供更具体的错误信息给用户
-    const errorMsg = error?.message || t('keys.failedToDelete')
+    const errorMsg = extractLocalizedApiErrorMessage(error) || error?.message || t('keys.failedToDelete')
     appStore.showError(errorMsg)
   }
 }
@@ -2007,7 +2055,7 @@ const resetQuotaUsed = async () => {
       }
     }
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToResetQuota')
+    const errorMsg = extractLocalizedApiErrorMessage(error) || error.response?.data?.detail || t('keys.failedToResetQuota')
     appStore.showError(errorMsg)
   }
 }
@@ -2038,7 +2086,7 @@ const resetRateLimitUsage = async () => {
       selectedKey.value = refreshedKey
     }
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToResetRateLimit')
+    const errorMsg = extractLocalizedApiErrorMessage(error) || error.response?.data?.detail || t('keys.failedToResetRateLimit')
     appStore.showError(errorMsg)
   }
 }
@@ -2096,14 +2144,14 @@ const closeCcsClientSelect = () => {
 
 function formatResetTime(resetAt: string | null): string {
   if (!resetAt) return ''
-  const diff = new Date(resetAt).getTime() - now.value.getTime()
-  if (diff <= 0) return t('keys.resetNow')
-  const days = Math.floor(diff / 86400000)
-  const hours = Math.floor((diff % 86400000) / 3600000)
-  const mins = Math.floor((diff % 3600000) / 60000)
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${mins}m`
-  return `${mins}m`
+  const target = new Date(resetAt)
+  if (target <= now.value) return t('keys.resetNow')
+  const parts = getRemainingDurationParts(target, now.value)
+  if (!parts) return ''
+  const { days, hours, minutes } = parts
+  if (days > 0) return t('common.time.countdown.daysHours', { d: days, h: hours })
+  if (hours > 0) return t('common.time.countdown.hoursMinutes', { h: hours, m: minutes })
+  return t('common.time.countdown.minutes', { m: minutes })
 }
 
 onMounted(() => {

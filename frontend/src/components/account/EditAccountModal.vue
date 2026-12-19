@@ -381,6 +381,7 @@
               :refresh-failed="diagnosticsRefreshFailed"
               :can-sync="Boolean(account.id)"
               :syncing="isGrokCatalogSyncing"
+              :add-models="modelRestrictionMode === 'whitelist'"
               @sync="requestGrokCatalogSync"
             />
 
@@ -535,7 +536,7 @@
                   @click="addPresetMapping(preset.from, preset.to)"
                   :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
                 >
-                  + {{ preset.label }}
+                  + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
                 </button>
               </div>
             </div>
@@ -978,6 +979,7 @@
             :refresh-failed="diagnosticsRefreshFailed"
             :can-sync="Boolean(account.id)"
             :syncing="isGrokCatalogSyncing"
+            :add-models="modelRestrictionMode === 'whitelist'"
             @sync="requestGrokCatalogSync"
           />
 
@@ -1104,7 +1106,7 @@
                 @click="addPresetMapping(preset.from, preset.to)"
                 :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
               >
-                + {{ preset.label }}
+                + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
               </button>
             </div>
           </div>
@@ -1365,7 +1367,7 @@
                 @click="addPresetMapping(preset.from, preset.to)"
                 :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
               >
-                + {{ preset.label }}
+                + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
               </button>
             </div>
           </div>
@@ -1614,6 +1616,7 @@
               {{ isSyncingAntigravityUpstream ? t('admin.accounts.syncUpstreamModelsLoading') : t('admin.accounts.syncUpstreamModels') }}
             </button>
           </div>
+          <p class="input-hint mb-3">{{ t('admin.accounts.syncAntigravityUpstreamModelsHint') }}</p>
 
           <div v-if="antigravityModelMappings.length > 0" class="mb-3 space-y-2">
             <div
@@ -1688,7 +1691,7 @@
               @click="addAntigravityPresetMapping(preset.from, preset.to)"
               :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
             >
-              + {{ preset.label }}
+              + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
             </button>
           </div>
         </div>
@@ -1985,12 +1988,12 @@
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
         <div>
-          <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
+          <label for="edit-account-rate-multiplier" class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
           <input
-            v-model.number="form.rate_multiplier"
-            type="number"
-            min="0"
-            step="0.001"
+            id="edit-account-rate-multiplier"
+            v-model="form.rate_multiplier"
+            type="text"
+            inputmode="decimal"
             class="input disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="account-rate-multiplier"
             :disabled="upstreamBillingRateSyncEnabled"
@@ -2252,8 +2255,8 @@
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="min-w-0 flex-1 basis-64 break-words">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.wsMode') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.wsModeDesc') }}
@@ -2261,9 +2264,12 @@
             <p v-if="openAIWSModeHintKey" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t(openAIWSModeHintKey) }}
             </p>
+            <p v-if="openaiPassthroughEnabled" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.responsesWebsocketsV2PassthroughHint') }}
+            </p>
           </div>
-          <div class="w-52">
-            <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" />
+          <div class="w-full min-w-0 sm:w-64">
+            <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" :aria-label="t('admin.accounts.openai.wsMode')" />
           </div>
         </div>
       </div>
@@ -3589,6 +3595,7 @@
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 
 import { adminAPI } from '@/api/admin'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
@@ -4818,7 +4825,7 @@ const form = reactive({
   concurrency: 1,
   load_factor: null as number | null,
   priority: 1,
-  rate_multiplier: 1,
+  rate_multiplier: 1 as number | string,
   status: 'active' as 'active' | 'inactive' | 'error',
   group_ids: [] as number[],
   expires_at: null as number | null
@@ -6035,7 +6042,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
       })
       return
     }
-    appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.failedToUpdate')))
   } finally {
     submitting.value = false
   }
@@ -6077,6 +6084,17 @@ const handleSubmit = async () => {
   }
 
   const updatePayload: Record<string, unknown> = { ...form }
+  if (props.account.type === 'apikey' && upstreamBillingRateSyncEnabled.value) {
+    delete updatePayload.rate_multiplier
+  } else {
+    const raw = form.rate_multiplier
+    const rate = parseDecimalAmount(raw, 'any')
+    if (rate === null || (typeof raw === 'string' && (raw.split(/[.,]/)[1]?.length ?? 0) > 3)) {
+      appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+      return
+    }
+    updatePayload.rate_multiplier = rate
+  }
   try {
     // 后端期望 proxy_id: 0 表示清除代理，而不是 null
     if (updatePayload.proxy_id === null) {
@@ -6097,9 +6115,6 @@ const handleSubmit = async () => {
       updatePayload.upstream_billing_group_sync_enabled = upstreamGroupSyncEnabled.value
       updatePayload.upstream_billing_probe_enabled = upstreamBillingAutoProbeEnabled.value
       updatePayload.upstream_billing_rate_sync_enabled = upstreamBillingRateSyncEnabled.value
-      if (upstreamBillingRateSyncEnabled.value) {
-        delete updatePayload.rate_multiplier
-      }
     }
 
     // For apikey type, handle credentials update
