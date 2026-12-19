@@ -460,6 +460,9 @@ func (s *OpenCodeGoUsageService) GetState(ctx context.Context, accountID int64) 
 		return nil, ErrOpenCodeGoUsageUnavailable
 	}
 	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if accessErr := scopedAccountAccess(ctx, s.accountRepo, account, "accounts.usage.read", true); accessErr != nil {
+		return nil, accessErr
+	}
 	if err != nil {
 		return nil, err
 	}
