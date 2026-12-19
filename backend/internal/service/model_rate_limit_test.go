@@ -256,6 +256,7 @@ func TestIsModelRateLimited_OpenAIImageGenerationIntentBlocksTextModelImageTool(
 }
 
 func TestIsModelRateLimited_AntigravityImageDoesNotInheritGeminiFamilyLimit(t *testing.T) {
+	require.Equal(t, []string{"gemini-nano-banana-3"}, antigravityModelRateLimitKeys(nil, "gemini-nano-banana-3"))
 	future := time.Now().Add(10 * time.Minute).Format(time.RFC3339)
 	account := &Account{
 		Platform: PlatformAntigravity,
