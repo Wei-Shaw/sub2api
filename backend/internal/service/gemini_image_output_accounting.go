@@ -98,7 +98,7 @@ func countGeminiImageOutputs(payload []byte) int {
 	count := 0
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if geminiPartIsImage(part) {
+			if !part.Get("thought").Bool() && geminiPartIsImage(part) {
 				count++
 			}
 			return true
