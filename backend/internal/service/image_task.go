@@ -89,6 +89,7 @@ type ImageTaskService struct {
 	enabled          bool
 	resolve          ImageStorageResolver
 	ttl              time.Duration
+	resultTTL        time.Duration
 	executionTimeout time.Duration
 }
 
@@ -97,13 +98,20 @@ func NewImageTaskService(store ImageTaskStore) *ImageTaskService {
 }
 
 func NewImageTaskServiceWithOptions(store ImageTaskStore, ttl, executionTimeout time.Duration) *ImageTaskService {
+	return NewImageTaskServiceWithResultTTL(store, ttl, executionTimeout, ttl)
+}
+
+func NewImageTaskServiceWithResultTTL(store ImageTaskStore, ttl, executionTimeout, resultTTL time.Duration) *ImageTaskService {
 	if ttl <= 0 {
 		ttl = defaultImageTaskTTL
+	}
+	if resultTTL <= 0 {
+		resultTTL = defaultImageTaskTTL
 	}
 	if executionTimeout <= 0 {
 		executionTimeout = defaultImageTaskExecutionTimeout
 	}
-	return &ImageTaskService{store: store, ttl: ttl, executionTimeout: executionTimeout}
+	return &ImageTaskService{store: store, ttl: ttl, resultTTL: resultTTL, executionTimeout: executionTimeout}
 }
 
 // NewImageTaskServiceWithUploader 构造一个已启用的图片任务服务：结果会先经 uploader
@@ -119,6 +127,12 @@ func NewImageTaskServiceWithUploader(store ImageTaskStore, uploader *ImageResult
 // 开关与凭证来自后台设置，保存后立即生效，无需重启。
 func NewImageTaskServiceWithResolver(store ImageTaskStore, resolve ImageStorageResolver, ttl, executionTimeout time.Duration) *ImageTaskService {
 	s := NewImageTaskServiceWithOptions(store, ttl, executionTimeout)
+	s.resolve = resolve
+	return s
+}
+
+func NewImageTaskServiceWithResolverAndResultTTL(store ImageTaskStore, resolve ImageStorageResolver, ttl, executionTimeout, resultTTL time.Duration) *ImageTaskService {
+	s := NewImageTaskServiceWithResultTTL(store, ttl, executionTimeout, resultTTL)
 	s.resolve = resolve
 	return s
 }
@@ -310,8 +324,8 @@ func (s *ImageTaskService) finish(ctx context.Context, task *ImageTaskRecord, st
 	next.Status, next.HTTPStatus = status, statusCode
 	next.Result, next.Error = result, taskErr
 	next.CompletedAt = &completedAt
-	next.ExpiresAt = now.Add(s.ttl).Unix()
-	if _, err := s.store.CompareAndSwap(ctx, task, &next, s.ttl); err != nil {
+	next.ExpiresAt = now.Add(s.resultTTL).Unix()
+	if _, err := s.store.CompareAndSwap(ctx, task, &next, s.resultTTL); err != nil {
 		return imageTaskStoreError(err)
 	}
 	return nil
