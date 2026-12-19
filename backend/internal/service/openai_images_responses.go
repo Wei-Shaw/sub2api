@@ -398,14 +398,17 @@ func buildOpenAIImagesResponsesRequest(parsed *OpenAIImagesRequest, toolModel st
 	req, _ = sjson.SetBytes(req, "model", openAIImagesResponsesMainModelValue())
 	req, _ = sjson.SetBytes(req, "instructions", openAIImagesVerbatimPromptInstructions)
 
-	input := []byte(`[{"type":"message","role":"user","content":[{"type":"input_text","text":""}]}]`)
-	input, _ = sjson.SetBytes(input, "0.content.0.text", prompt)
-	for index, imageURL := range inputImages {
-		part := []byte(`{"type":"input_image","image_url":""}`)
-		part, _ = sjson.SetBytes(part, "image_url", imageURL)
-		input, _ = sjson.SetRawBytes(input, fmt.Sprintf("0.content.%d", index+1), part)
+	var inputBuf bytes.Buffer
+	_, _ = inputBuf.WriteString(`[{"type":"message","role":"user","content":[{"type":"input_text","text":`)
+	_, _ = inputBuf.Write(appendSJSONString(nil, prompt))
+	_ = inputBuf.WriteByte('}')
+	for _, imageURL := range inputImages {
+		_, _ = inputBuf.WriteString(`,{"type":"input_image","image_url":`)
+		_, _ = inputBuf.Write(appendSJSONString(nil, imageURL))
+		_ = inputBuf.WriteByte('}')
 	}
-	req, _ = sjson.SetRawBytes(req, "input", input)
+	_, _ = inputBuf.WriteString(`]}]`)
+	req, _ = sjson.SetRawBytes(req, "input", inputBuf.Bytes())
 
 	action := "generate"
 	if parsed.IsEdits() || len(inputImages) > 0 {

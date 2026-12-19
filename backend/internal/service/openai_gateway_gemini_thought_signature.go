@@ -2,7 +2,6 @@ package service
 
 import (
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -37,33 +36,47 @@ func targetsGeminiAIStudio(account *Account) bool {
 // Google backend and AI Studio rejects it as "Corrupted thought signature".
 // Existing signatures are kept, and other upstreams get the body unchanged.
 func ensureGeminiChatThoughtSignatures(account *Account, body []byte) []byte {
-	if !targetsGeminiAIStudio(account) {
+	if !targetsGeminiAIStudio(account) || len(body) == 0 {
 		return body
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseRawJSONView(body).Get("messages")
 	if !messages.IsArray() {
 		return body
 	}
-	updated := body
-	for i, msg := range messages.Array() {
+	var edits []jsonSpanEdit
+	failed := false
+	messages.ForEach(func(_, msg gjson.Result) bool {
 		if msg.Get("role").String() != "assistant" {
-			continue
+			return true
 		}
 		calls := msg.Get("tool_calls")
 		if !calls.IsArray() {
-			continue
+			return true
 		}
-		for j, call := range calls.Array() {
+		calls.ForEach(func(_, call gjson.Result) bool {
 			if call.Get("extra_content.google.thought_signature").String() != "" {
-				continue
+				return true
 			}
-			path := "messages." + strconv.Itoa(i) + ".tool_calls." + strconv.Itoa(j) + ".extra_content.google.thought_signature"
-			next, err := sjson.SetBytes(updated, path, geminiDummyThoughtSignature)
+			rewritten, err := sjson.Set(call.Raw, "extra_content.google.thought_signature", geminiDummyThoughtSignature)
 			if err != nil {
-				return body
+				failed = true
+				return false
 			}
-			updated = next
-		}
+			edit, ok := newJSONSpanEdit(call, rewritten)
+			if !ok {
+				failed = true
+				return false
+			}
+			edits = append(edits, edit)
+			return true
+		})
+		return !failed
+	})
+	if failed || len(edits) == 0 {
+		return body
 	}
-	return updated
+	if out, ok := applyJSONSpanEdits(body, edits); ok {
+		return out
+	}
+	return body
 }
