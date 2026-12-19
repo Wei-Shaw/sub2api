@@ -45,44 +45,68 @@ var hopByHopHeaders = map[string]struct{}{
 }
 
 type CompiledHeaderFilter struct {
-	allowed     map[string]struct{}
-	forceRemove map[string]struct{}
+	allowed             map[string]struct{}
+	allowedPrefixes     []string
+	forceRemove         map[string]struct{}
+	forceRemovePrefixes []string
 }
 
 var defaultCompiledHeaderFilter = CompileHeaderFilter(config.ResponseHeaderConfig{})
 
+// CompileHeaderFilter builds the response header filter. Entries of
+// additional_allowed / force_remove may be exact names or trailing-wildcard
+// prefix rules (see config.ParseResponseHeaderRule). Invalid entries are
+// rejected by config.Validate at startup; they are skipped here as a defensive
+// fallback for configs that bypass validation.
 func CompileHeaderFilter(cfg config.ResponseHeaderConfig) *CompiledHeaderFilter {
 	allowed := make(map[string]struct{}, len(defaultAllowed)+len(cfg.AdditionalAllowed))
 	for key := range defaultAllowed {
 		allowed[key] = struct{}{}
 	}
-	// 关闭时只使用默认白名单，additional/force_remove 不生效
-	if cfg.Enabled {
-		for _, key := range cfg.AdditionalAllowed {
-			normalized := strings.ToLower(strings.TrimSpace(key))
-			if normalized == "" {
-				continue
-			}
-			allowed[normalized] = struct{}{}
-		}
-	}
-
-	forceRemove := map[string]struct{}{}
-	if cfg.Enabled {
-		forceRemove = make(map[string]struct{}, len(cfg.ForceRemove))
-		for _, key := range cfg.ForceRemove {
-			normalized := strings.ToLower(strings.TrimSpace(key))
-			if normalized == "" {
-				continue
-			}
-			forceRemove[normalized] = struct{}{}
-		}
-	}
-
-	return &CompiledHeaderFilter{
+	filter := &CompiledHeaderFilter{
 		allowed:     allowed,
-		forceRemove: forceRemove,
+		forceRemove: map[string]struct{}{},
 	}
+	// 关闭时只使用默认白名单，additional/force_remove 不生效
+	if !cfg.Enabled {
+		return filter
+	}
+
+	for _, entry := range cfg.AdditionalAllowed {
+		rule, err := config.ParseResponseHeaderRule(entry, true)
+		if err != nil {
+			continue
+		}
+		if rule.Prefix {
+			filter.allowedPrefixes = append(filter.allowedPrefixes, rule.Name)
+		} else {
+			filter.allowed[rule.Name] = struct{}{}
+		}
+	}
+	for _, entry := range cfg.ForceRemove {
+		rule, err := config.ParseResponseHeaderRule(entry, false)
+		if err != nil {
+			continue
+		}
+		if rule.Prefix {
+			filter.forceRemovePrefixes = append(filter.forceRemovePrefixes, rule.Name)
+		} else {
+			filter.forceRemove[rule.Name] = struct{}{}
+		}
+	}
+	return filter
+}
+
+func matchesHeaderRule(lower string, exact map[string]struct{}, prefixes []string) bool {
+	if _, ok := exact[lower]; ok {
+		return true
+	}
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func FilterHeaders(src http.Header, filter *CompiledHeaderFilter) http.Header {
@@ -93,10 +117,11 @@ func FilterHeaders(src http.Header, filter *CompiledHeaderFilter) http.Header {
 	filtered := make(http.Header, len(src))
 	for key, values := range src {
 		lower := strings.ToLower(key)
-		if _, blocked := filter.forceRemove[lower]; blocked {
+		// force_remove 优先于 allowed（精确与前缀规则均如此）
+		if matchesHeaderRule(lower, filter.forceRemove, filter.forceRemovePrefixes) {
 			continue
 		}
-		if _, ok := filter.allowed[lower]; !ok {
+		if !matchesHeaderRule(lower, filter.allowed, filter.allowedPrefixes) {
 			continue
 		}
 		// 跳过 hop-by-hop 头部，这些由 HTTP 库自动处理
