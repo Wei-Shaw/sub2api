@@ -16,6 +16,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type countTokensCountingReader struct {
+	data      []byte
+	offset    int
+	bytesRead int
+}
+
+func (r *countTokensCountingReader) Read(p []byte) (int, error) {
+	if r.offset >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.offset:])
+	r.offset += n
+	r.bytesRead += n
+	return n, nil
+}
+
 func countTokensLimitConfig(limit int64) *config.Config {
 	return &config.Config{
 		Gateway: config.GatewayConfig{UpstreamResponseReadMaxBytes: limit},
@@ -32,7 +48,7 @@ func TestForwardResponsesInputTokensBoundsUpstreamResponse(t *testing.T) {
 	base := `{"object":"response.input_tokens","input_tokens":42}`
 	limit := int64(len(base) + 8)
 	exact := base + strings.Repeat(" ", int(limit)-len(base))
-	tooLarge := exact + " "
+	tooLarge := exact + strings.Repeat(" ", 4096)
 	body := []byte(`{"model":"gpt-5.4","instructions":"Be concise.","input":"hello world"}`)
 	account := &Account{
 		ID:          171,
@@ -82,9 +98,13 @@ func TestForwardResponsesInputTokensBoundsUpstreamResponse(t *testing.T) {
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/input_tokens", bytes.NewReader(body))
 
-			var reader io.Reader = strings.NewReader(tc.response)
+			var reader io.Reader
+			var counting *countTokensCountingReader
 			if tc.readErr != nil {
 				reader = iotest.ErrReader(tc.readErr)
+			} else {
+				counting = &countTokensCountingReader{data: []byte(tc.response)}
+				reader = counting
 			}
 			responseStatus := tc.responseStatus
 			if responseStatus == 0 {
@@ -99,6 +119,9 @@ func TestForwardResponsesInputTokensBoundsUpstreamResponse(t *testing.T) {
 
 			err := svc.ForwardResponsesInputTokens(context.Background(), c, account, body)
 			require.NotNil(t, upstream.lastReq, "fixture must reach upstream rather than local estimation")
+			if counting != nil {
+				require.LessOrEqual(t, counting.bytesRead, int(limit)+1, "must stop reading after limit+1 bytes")
+			}
 			if tc.wantTokens > 0 {
 				require.NoError(t, err)
 				require.Equal(t, tc.wantStatus, rec.Code)
@@ -118,7 +141,7 @@ func TestForwardCountTokensAsAnthropicBoundsUpstreamResponse(t *testing.T) {
 	base := `{"object":"response.input_tokens","input_tokens":42}`
 	limit := int64(len(base) + 8)
 	exact := base + strings.Repeat(" ", int(limit)-len(base))
-	tooLarge := exact + " "
+	tooLarge := exact + strings.Repeat(" ", 4096)
 	body := []byte(`{"model":"claude-sonnet-4-5","system":"You are helpful.","messages":[{"role":"user","content":"hello"}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`)
 	account := &Account{
 		ID:          101,
@@ -172,9 +195,13 @@ func TestForwardCountTokensAsAnthropicBoundsUpstreamResponse(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(body))
 			c.Request.Header.Set("Content-Type", "application/json")
 
-			var reader io.Reader = strings.NewReader(tc.response)
+			var reader io.Reader
+			var counting *countTokensCountingReader
 			if tc.readErr != nil {
 				reader = iotest.ErrReader(tc.readErr)
+			} else {
+				counting = &countTokensCountingReader{data: []byte(tc.response)}
+				reader = counting
 			}
 			responseStatus := tc.responseStatus
 			if responseStatus == 0 {
@@ -189,6 +216,9 @@ func TestForwardCountTokensAsAnthropicBoundsUpstreamResponse(t *testing.T) {
 
 			err := svc.ForwardCountTokensAsAnthropic(context.Background(), c, account, body, "gpt-5.3-codex")
 			require.NotNil(t, upstream.lastReq, "fixture must reach upstream rather than local estimation")
+			if counting != nil {
+				require.LessOrEqual(t, counting.bytesRead, int(limit)+1, "must stop reading after limit+1 bytes")
+			}
 			if tc.wantTokens > 0 {
 				require.NoError(t, err)
 				require.Equal(t, tc.wantStatus, rec.Code)
