@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/setup"
 	"github.com/Wei-Shaw/sub2api/internal/web"
@@ -183,13 +184,35 @@ func runMainServer() {
 	<-quit
 
 	log.Println("Shutting down server...")
+	shutdownServer(app.Server, cfg.Server, quit)
+	log.Println("Server exited")
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := app.Server.Shutdown(ctx); err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
+// shutdownServer stops serving. With server.shutdown_drain_seconds set (blue-green
+// deploys) /health reports 503 while the instance keeps serving for
+// that long, so the proxy moves new requests away before the listener closes;
+// it then waits for in-flight requests, WebSocket sessions included. A second
+// signal skips the drain wait. Without it: close at once and wait for ordinary
+// requests only, as before.
+func shutdownServer(server *http.Server, cfg config.ServerConfig, quit <-chan os.Signal) {
+	drain.Begin()
+	drainDelay := time.Duration(cfg.ShutdownDrainSeconds) * time.Second
+	if drainDelay > 0 {
+		log.Printf("Draining: /health reports 503, serving for %s before closing the listener", drainDelay)
+		select {
+		case <-time.After(drainDelay):
+		case <-quit:
+		}
 	}
 
-	log.Println("Server exited")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		log.Printf("Server forced to shutdown: %v", err)
+	}
+	if drainDelay > 0 {
+		if open := drain.WaitWebSocketSessions(ctx); open > 0 {
+			log.Printf("Shutdown timeout reached with %d WebSocket sessions still open", open)
+		}
+	}
 }

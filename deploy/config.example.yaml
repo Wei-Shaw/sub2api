@@ -50,6 +50,17 @@ server:
   # Applies to all requests, especially important for h2c first request memory protection
   # 适用于所有请求，对 h2c 第一请求的内存保护尤为重要
   max_request_body_size: 268435456
+  # Graceful drain for blue-green deploys (see deploy/BLUEGREEN.md). On SIGTERM /health
+  # answers 503 at once; the server keeps serving for shutdown_drain_seconds so the proxy
+  # in front moves new requests away, then closes the listener and waits up to
+  # shutdown_timeout_seconds for in-flight requests (and, with the drain on, WebSocket
+  # sessions). The defaults keep the old behaviour: close at once, wait 5 s.
+  # 优雅排空（蓝绿发版用，见 deploy/BLUEGREEN.md）。收到 SIGTERM 后 /health 立即返回 503；
+  # 在 shutdown_drain_seconds 内照常服务，让前面的代理把新请求切走，然后关闭监听，
+  # 最多再等 shutdown_timeout_seconds 让在途请求（开启排空时也包括 WebSocket 会话）结束。
+  # 默认值与原来的行为一致：立即关闭监听，等 5 秒。
+  shutdown_drain_seconds: 0
+  shutdown_timeout_seconds: 5
   # HTTP/2 Cleartext (h2c) configuration
   # HTTP/2 Cleartext (h2c) 配置
   h2c:
@@ -651,6 +662,11 @@ gateway:
     # Slot cleanup interval (duration)
     # 并发槽位清理周期（时间段）
     slot_cleanup_interval: 30s
+    # Do not clear other processes' slots at startup (blue-green deploys: the old instance
+    # still serves while the new one starts). Stale slots still expire via slot_cleanup_interval.
+    # 启动时不清理其他进程留下的并发槽位（蓝绿发版用：新实例启动时旧实例还在服务）。
+    # 过期槽位仍由 slot_cleanup_interval 的周期任务清理。
+    skip_startup_slot_cleanup: false
     # 是否允许受控回源到 DB（默认 true，保持现有行为）
     db_fallback_enabled: true
     # 受控回源超时（秒），0 表示不额外收紧超时

@@ -3,6 +3,7 @@ package routes
 import (
 	"net/http"
 
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	"github.com/gin-gonic/gin"
 )
 
@@ -10,6 +11,11 @@ import (
 func RegisterCommonRoutes(r *gin.Engine) {
 	// 健康检查
 	r.GET("/health", func(c *gin.Context) {
+		if drain.Draining() {
+			// Stopping (blue-green deploys): the proxy moves new requests elsewhere.
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "draining"})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 

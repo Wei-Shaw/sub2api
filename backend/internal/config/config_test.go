@@ -2904,3 +2904,39 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadGracefulDrainConfig(t *testing.T) {
+	t.Run("defaults keep the old shutdown", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Zero(t, cfg.Server.ShutdownDrainSeconds)
+		require.Equal(t, 5, cfg.Server.ShutdownTimeoutSeconds)
+		require.False(t, cfg.Gateway.Scheduling.SkipStartupSlotCleanup)
+	})
+
+	t.Run("environment override", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "10")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "600")
+		t.Setenv("GATEWAY_SCHEDULING_SKIP_STARTUP_SLOT_CLEANUP", "true")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 10, cfg.Server.ShutdownDrainSeconds)
+		require.Equal(t, 600, cfg.Server.ShutdownTimeoutSeconds)
+		require.True(t, cfg.Gateway.Scheduling.SkipStartupSlotCleanup)
+	})
+
+	t.Run("invalid values are rejected", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "-1")
+		_, err := Load()
+		require.ErrorContains(t, err, "server.shutdown_drain_seconds")
+
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "0")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "0")
+		_, err = Load()
+		require.ErrorContains(t, err, "server.shutdown_timeout_seconds")
+	})
+}

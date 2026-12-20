@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -191,6 +192,19 @@ func TestCleanupStaleProcessSlots_DelegatesPrefix(t *testing.T) {
 	svc := NewConcurrencyService(cache)
 	require.NoError(t, svc.CleanupStaleProcessSlots(context.Background()))
 	require.Equal(t, RequestIDPrefix(), cache.cleanupPrefix)
+}
+
+// A blue-green start leaves the serving instance's slots alone.
+func TestProvideConcurrencyServiceStartupSlotCleanupSwitch(t *testing.T) {
+	cfg := &config.Config{}
+	cache := &trackingConcurrencyCache{}
+	ProvideConcurrencyService(cache, nil, cfg)
+	require.Equal(t, RequestIDPrefix(), cache.cleanupPrefix, "cleans up by default")
+
+	cfg.Gateway.Scheduling.SkipStartupSlotCleanup = true
+	cache = &trackingConcurrencyCache{}
+	ProvideConcurrencyService(cache, nil, cfg)
+	require.Empty(t, cache.cleanupPrefix, "skipped when configured")
 }
 
 func TestAcquireAccountSlot_Success(t *testing.T) {
