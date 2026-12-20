@@ -48,6 +48,17 @@ const toolSearchAfterReveal = `{"model":"gpt-6-astra","max_tokens":64,
   {"role":"assistant","content":[{"type":"tool_use","id":"toolu_search","name":"ToolSearch","input":{"query":"select:WebFetch","max_results":5}}]},
   {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_search","content":[{"type":"tool_reference","tool_name":"WebFetch"},{"type":"tool_reference","tool_name":"WebFetch"},{"type":"tool_reference","tool_name":"Unknown"}]}]}]}`
 
+func TestApplyNativeToolSearch_SkipsServerTools(t *testing.T) {
+	req := toolSearchTestRequest(t, toolSearchAfterReveal)
+	req.Tools = append([]AnthropicTool{{Name: "advisor", Type: "advisor_20260301"}}, req.Tools...)
+	req.Tools = append(req.Tools, AnthropicTool{Name: "Read"})
+	req.Messages[2].Content = json.RawMessage(`[{"type":"tool_result","tool_use_id":"toolu_search","content":[{"type":"tool_reference","tool_name":"advisor"},{"type":"tool_reference","tool_name":"WebFetch"}]}]`)
+	body := nativeToolSearchJSON(t, req)
+	require.JSONEq(t, `["function","tool_search","function"]`, gjson.GetBytes(body, "tools.#.type").Raw)
+	require.JSONEq(t, `["Bash","Read"]`, gjson.GetBytes(body, "tools.#.name").Raw)
+	require.JSONEq(t, `["WebFetch"]`, gjson.GetBytes(body, `input.#(type=="tool_search_output").tools.#.name`).Raw)
+}
+
 func TestApplyNativeToolSearch_TopLevelToolsStableAcrossReveal(t *testing.T) {
 	before := nativeToolSearchJSON(t, toolSearchTestRequest(t, toolSearchBeforeReveal))
 	after := nativeToolSearchJSON(t, toolSearchTestRequest(t, toolSearchAfterReveal))
