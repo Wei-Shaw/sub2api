@@ -2983,11 +2983,23 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 	}
 
 	// TypeSafe accounts serve the native System One protocol. An explicit
-	// model_mapping exposes its public keys; the empty mapping keeps the
-	// backward-compatible jev-latest default.
+	// model_mapping exposes its public keys; an empty mapping exposes the
+	// configured extra.allowed_models list (public == outbound there), and
+	// without a valid list keeps the backward-compatible jev-latest default.
 	if account.IsTypeSafe() {
 		mapping := account.GetModelMapping()
 		if len(mapping) == 0 {
+			allowed := account.GetConfiguredAllowedModels()
+			if len(allowed) > 0 {
+				ids := append([]string(nil), allowed...)
+				sort.Strings(ids)
+				models := make([]claude.Model, 0, len(ids))
+				for _, id := range ids {
+					models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id})
+				}
+				response.Success(c, models)
+				return
+			}
 			response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
 			return
 		}

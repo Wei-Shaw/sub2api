@@ -34,7 +34,7 @@ func TestFilterSchedulerExtra_KeepsOllamaCloudAllowedModels(t *testing.T) {
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(payload, &decoded))
 
-	account := service.Account{ID: 1, Platform: service.PlatformOllamaCloud, Extra: decoded}
+	account := service.Account{ID: 1, Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey, Extra: decoded}
 	require.True(t, account.IsModelSupported("gpt-oss:120b"))
 	require.False(t, account.IsModelSupported("totally-unpriced-model"))
 }
