@@ -217,3 +217,39 @@ func TestAdminService_CNProviderModelsListCandidatesKeepClaudeDefaults(t *testin
 		require.Equal(t, want, defaultModelsListCandidateIDs(platform), "platform=%s", platform)
 	}
 }
+
+func TestAdminService_OllamaCloudAllowedModelsListCandidates(t *testing.T) {
+	accountRepo := &accountRepoStubForCompositeModelsList{
+		accounts: []Account{
+			{
+				ID:       1,
+				Platform: PlatformOllamaCloud,
+				Extra: map[string]any{
+					OllamaCloudAllowedModelsExtraKey: []any{"clef-2"},
+				},
+			},
+		},
+	}
+	groupRepo := &groupRepoStubForAdmin{
+		getByIDByID: map[int64]*Group{
+			5:  {ID: 5, Platform: PlatformOllamaCloud},
+			99: {ID: 99, Platform: PlatformComposite},
+		},
+	}
+	svc := &adminServiceImpl{accountRepo: accountRepo, groupRepo: groupRepo}
+
+	for _, tc := range []struct {
+		name     string
+		groupID  int64
+		platform string
+	}{
+		{name: "concrete ollama cloud group", groupID: 5},
+		{name: "composite group", groupID: 99, platform: PlatformComposite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidates, err := svc.GetGroupModelsListCandidates(context.Background(), tc.groupID, tc.platform)
+			require.NoError(t, err)
+			require.Contains(t, candidates, "clef-2")
+		})
+	}
+}

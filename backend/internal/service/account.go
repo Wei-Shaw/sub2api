@@ -1097,6 +1097,11 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 			}
 			return false
 		}
+		// TypeSafe 空映射是向后兼容的 fail-closed 默认：只放行 jev-latest。
+		// 要开放更多公开模型必须显式配置 model_mapping（其键即公开名）。
+		if a.Platform == PlatformTypeSafe {
+			return requestedModel == typesafe.JevLatestModel
+		}
 		return true // 无映射 = 允许所有
 	}
 	if a.IsOllamaCloud() {
