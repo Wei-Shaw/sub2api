@@ -530,6 +530,16 @@ func writeOpenAIOAuthInputTokensFallback(c *gin.Context, account *Account, prepa
 	})
 }
 
+// isOpenAIMissingScopeError reports whether an upstream error body says the OAuth grant lacks a scope.
+func isOpenAIMissingScopeError(body []byte) bool {
+	bodyLower := strings.ToLower(string(body))
+	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
+	return code == "missing_scope" ||
+		strings.Contains(bodyLower, "api.responses.write") ||
+		strings.Contains(bodyLower, "missing scopes") ||
+		strings.Contains(bodyLower, "insufficient_scope")
+}
+
 func isOpenAIOAuthInputTokensUnsupported(statusCode int, body []byte) bool {
 	switch statusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
@@ -537,14 +547,9 @@ func isOpenAIOAuthInputTokensUnsupported(statusCode int, body []byte) bool {
 		return false
 	}
 
-	bodyLower := strings.ToLower(string(body))
 	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
-	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
 
-	if code == "missing_scope" ||
-		strings.Contains(bodyLower, "api.responses.write") ||
-		strings.Contains(bodyLower, "missing scopes") ||
-		strings.Contains(bodyLower, "insufficient_scope") {
+	if isOpenAIMissingScopeError(body) {
 		return true
 	}
 
