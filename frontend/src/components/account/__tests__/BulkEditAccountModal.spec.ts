@@ -1020,6 +1020,25 @@ describe('BulkEditAccountModal', () => {
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { status: 'active' })
   })
 
+  it('can bulk-toggle passthrough native client tool preservation for OpenAI API Key accounts only', async () => {
+    const mixedWrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey', 'oauth'] })
+    expect(mixedWrapper.find('#bulk-edit-openai-passthrough-preserve-client-tools-enabled').exists()).toBe(false)
+    mixedWrapper.unmount()
+
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
+    const valueCheckbox = wrapper.get('[data-testid="bulk-openai-passthrough-preserve-client-tools"]')
+    expect(valueCheckbox.attributes('disabled')).toBeDefined()
+    await wrapper.get('#bulk-edit-openai-passthrough-preserve-client-tools-enabled').setValue(true)
+    await valueCheckbox.setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { openai_passthrough_preserve_client_tools: true }
+    })
+  })
+
   it('resets model filtering and its modification checkbox when reopened', async () => {
     const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
     await wrapper.get('#bulk-edit-openai-passthrough-model-filter-enabled').setValue(true)

@@ -87,6 +87,12 @@ const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 // upstreams so Fast/Ultrafast requests are not downgraded to Standard billing.
 const OpenAIIgnoreDefaultServiceTierDowngradeExtraKey = "openai_ignore_default_service_tier_downgrade"
 
+// OpenAIPassthroughPreserveClientToolsExtraKey opts an OpenAI API-key passthrough
+// account into forwarding native Responses client tools (custom, tool_search,
+// namespace) verbatim instead of lowering them to function tools. Intended for
+// API-key accounts backed by Codex-native Responses upstreams or relays.
+const OpenAIPassthroughPreserveClientToolsExtraKey = "openai_passthrough_preserve_client_tools"
+
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
 	OpenAIEndpointCapabilityEmbeddings      OpenAIEndpointCapability = "embeddings"
@@ -2398,6 +2404,17 @@ func (a *Account) IsOpenAIPassthroughEnabled() bool {
 // preserve the default behavior of ignoring leftover model_mapping entries.
 func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
 	return a.IsOpenAIPassthroughEnabled() && a.Extra["openai_passthrough_model_filter"] == true
+}
+
+// IsOpenAIPassthroughPreserveClientToolsEnabled reports the explicit opt-in for
+// an OpenAI API-key passthrough account to forward native Responses client
+// tools (custom, tool_search, namespace) without lowering them to function tools.
+func (a *Account) IsOpenAIPassthroughPreserveClientToolsEnabled() bool {
+	return a != nil &&
+		a.Platform == PlatformOpenAI &&
+		a.Type == AccountTypeAPIKey &&
+		a.IsOpenAIPassthroughEnabled() &&
+		a.Extra[OpenAIPassthroughPreserveClientToolsExtraKey] == true
 }
 
 // IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启 Responses WebSocket v2。

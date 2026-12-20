@@ -127,6 +127,51 @@
         </div>
       </div>
 
+      <!-- OpenAI API Key passthrough native client tool preservation -->
+      <div
+        v-if="allOpenAIAPIKey"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between">
+          <div class="flex-1 pr-4">
+            <label
+              id="bulk-edit-openai-passthrough-preserve-client-tools-label"
+              class="input-label mb-0"
+              for="bulk-edit-openai-passthrough-preserve-client-tools-enabled"
+            >
+              {{ t('admin.accounts.openai.passthroughPreserveClientTools') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.passthroughPreserveClientToolsDesc') }}
+            </p>
+          </div>
+          <input
+            v-model="enableOpenAIPassthroughPreserveClientTools"
+            id="bulk-edit-openai-passthrough-preserve-client-tools-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-passthrough-preserve-client-tools-body"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <div
+          id="bulk-edit-openai-passthrough-preserve-client-tools-body"
+          :class="!enableOpenAIPassthroughPreserveClientTools && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-openai-passthrough-preserve-client-tools-label"
+        >
+          <label class="flex items-center gap-2 text-sm">
+            <input
+              v-model="openaiPassthroughPreserveClientToolsEnabled"
+              type="checkbox"
+              data-testid="bulk-openai-passthrough-preserve-client-tools"
+              :disabled="!enableOpenAIPassthroughPreserveClientTools"
+              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+            />
+            {{ t('common.enabled') }}
+          </label>
+        </div>
+      </div>
+
       <!-- OpenAI Codex namespace 工具摊平（兼容开关，仅 OAuth） -->
       <div
         v-if="allOpenAIOAuthOnly"
@@ -1856,6 +1901,7 @@ const enableStatus = ref(false)
 const enableGroups = ref(false)
 const enableOpenAIPassthrough = ref(false)
 const enableOpenAIPassthroughModelFilter = ref(false)
+const enableOpenAIPassthroughPreserveClientTools = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
 const enableOpenAIIgnoreDefaultServiceTierDowngrade = ref(false)
@@ -1894,6 +1940,7 @@ const status = ref<'active' | 'inactive'>('active')
 const groupIds = ref<number[]>([])
 const openaiPassthroughEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
+const openaiPassthroughPreserveClientToolsEnabled = ref(false)
 // Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
@@ -2229,6 +2276,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     ensureExtra().openai_passthrough_model_filter = openaiPassthroughModelFilterEnabled.value
   }
 
+  if (enableOpenAIPassthroughPreserveClientTools.value && allOpenAIAPIKey.value) {
+    ensureExtra().openai_passthrough_preserve_client_tools =
+      openaiPassthroughPreserveClientToolsEnabled.value
+  }
+
   // 同时校验可见性：勾选后又改了目标筛选条件时，不应把该键写到非 OAuth 账号上
   if (enableOpenAIFlattenNamespaces.value && allOpenAIOAuthOnly.value) {
     const extra = ensureExtra()
@@ -2478,6 +2530,7 @@ const handleSubmit = async () => {
     enableBaseUrl.value ||
     enableOpenAIPassthrough.value ||
     (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
+    (enableOpenAIPassthroughPreserveClientTools.value && allOpenAIAPIKey.value) ||
     enableOpenAIFlattenNamespaces.value ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) ||
@@ -2648,6 +2701,7 @@ watch(
       enableOpenAIPassthroughModelFilter.value = false
       enableOpenAIFlattenNamespaces.value = false
       enableOpenAILongContextBilling.value = false
+      enableOpenAIPassthroughPreserveClientTools.value = false
       enableOpenAIIgnoreDefaultServiceTierDowngrade.value = false
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIEndpointCapabilities.value = false
@@ -2669,6 +2723,7 @@ watch(
       baseUrl.value = ''
       openaiPassthroughEnabled.value = false
       openaiPassthroughModelFilterEnabled.value = false
+      openaiPassthroughPreserveClientToolsEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAILongContextBillingEnabled.value = false
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false

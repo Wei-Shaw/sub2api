@@ -71,6 +71,63 @@ func TestAccount_IsOpenAIOAuthPassthroughEnabled(t *testing.T) {
 	})
 }
 
+func TestAccount_IsOpenAIPassthroughPreserveClientToolsEnabled(t *testing.T) {
+	t.Run("enabled only for OpenAI API-key accounts with passthrough on", func(t *testing.T) {
+		account := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra: map[string]any{
+				"openai_passthrough":                         true,
+				OpenAIPassthroughPreserveClientToolsExtraKey: true,
+			},
+		}
+		require.True(t, account.IsOpenAIPassthroughPreserveClientToolsEnabled())
+	})
+
+	t.Run("disabled by default when flag is absent or false", func(t *testing.T) {
+		absent := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra: map[string]any{
+				"openai_passthrough": true,
+			},
+		}
+		require.False(t, absent.IsOpenAIPassthroughPreserveClientToolsEnabled())
+
+		explicitFalse := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra: map[string]any{
+				"openai_passthrough":                         true,
+				OpenAIPassthroughPreserveClientToolsExtraKey: false,
+			},
+		}
+		require.False(t, explicitFalse.IsOpenAIPassthroughPreserveClientToolsEnabled())
+	})
+
+	t.Run("disabled when passthrough is off or account type is not apikey", func(t *testing.T) {
+		passthroughOff := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra: map[string]any{
+				"openai_passthrough":                         false,
+				OpenAIPassthroughPreserveClientToolsExtraKey: true,
+			},
+		}
+		require.False(t, passthroughOff.IsOpenAIPassthroughPreserveClientToolsEnabled())
+
+		oauthAccount := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Extra: map[string]any{
+				"openai_passthrough":                         true,
+				OpenAIPassthroughPreserveClientToolsExtraKey: true,
+			},
+		}
+		require.False(t, oauthAccount.IsOpenAIPassthroughPreserveClientToolsEnabled())
+	})
+}
+
 func TestAccount_IsCodexCLIOnlyEnabled(t *testing.T) {
 	t.Run("OpenAI OAuth 开启", func(t *testing.T) {
 		account := &Account{

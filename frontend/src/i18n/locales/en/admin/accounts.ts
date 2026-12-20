@@ -675,6 +675,9 @@ export default {
         passthroughModelFilter: 'Filter passthrough accounts by model',
         passthroughModelFilterDesc:
           'Use the account model whitelist and mapping source names to select this account. Mapping targets do not rename passthrough requests. An empty list allows all models. Disabled by default.',
+        passthroughPreserveClientTools: 'Preserve native client tools in passthrough',
+        passthroughPreserveClientToolsDesc:
+          'Keep Codex-native Responses client tools (custom, tool_search, namespace) as-is instead of lowering them to function tools in passthrough and WS HTTP bridge paths. Enable only for OpenAI API-key upstreams or relays that natively support these tools. Disabled by default.',
         flattenNamespaces: 'Flatten Codex namespace tools (compatibility)',
         flattenNamespacesDesc:
           'Disabled by default: Codex namespace tool declarations are forwarded as-is on /responses, which is what the ChatGPT Codex backend expects. Enable only when this OAuth account is routed to a relay that rejects namespace tools — flattening renames them to namespace__tool, which breaks models that address collaboration tools as functions.<namespace>.<tool>. Compaction requests always flatten regardless of this switch.',

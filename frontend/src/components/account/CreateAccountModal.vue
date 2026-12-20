@@ -3478,6 +3478,23 @@
             </span>
           </span>
         </label>
+        <label
+          v-if="openaiPassthroughEnabled && accountCategory === 'apikey'"
+          class="mt-3 flex items-start gap-2"
+        >
+          <input
+            v-model="openaiPassthroughPreserveClientToolsEnabled"
+            type="checkbox"
+            data-testid="create-openai-passthrough-preserve-client-tools"
+            class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+          <span class="text-sm">
+            {{ t('admin.accounts.openai.passthroughPreserveClientTools') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.passthroughPreserveClientToolsDesc') }}
+            </span>
+          </span>
+        </label>
       </div>
 
       <!-- OpenAI Codex namespace 工具摊平（兼容开关，仅 OAuth） -->
@@ -5052,6 +5069,7 @@ const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(true)
 const openaiPassthroughEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
+const openaiPassthroughPreserveClientToolsEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
@@ -5591,6 +5609,7 @@ watch(
     if (newPlatform !== 'openai') {
       openaiPassthroughEnabled.value = false
       openaiPassthroughModelFilterEnabled.value = false
+      openaiPassthroughPreserveClientToolsEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
@@ -6067,6 +6086,7 @@ const resetForm = () => {
   autoPauseOnExpired.value = true
   openaiPassthroughEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
+  openaiPassthroughPreserveClientToolsEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
   openAILongContextBillingTouched.value = false
@@ -6163,6 +6183,15 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_passthrough_model_filter = true
   } else {
     delete extra.openai_passthrough_model_filter
+  }
+  if (
+    accountCategory.value === 'apikey' &&
+    openaiPassthroughEnabled.value &&
+    openaiPassthroughPreserveClientToolsEnabled.value
+  ) {
+    extra.openai_passthrough_preserve_client_tools = true
+  } else {
+    delete extra.openai_passthrough_preserve_client_tools
   }
   // 缺省即保留 namespace，不写空值，避免 extra 里堆积默认项
   if (form.type === 'oauth' && openaiFlattenNamespacesEnabled.value) {
