@@ -76,6 +76,9 @@ func TestGeminiOAuthService_RefreshToken_StopsOnContextCancellation(t *testing.T
 	require.Less(t, elapsed, 2*time.Second, "a canceled refresh must not sit through the 1s+2s+4s retry backoff")
 }
 
+// The cancellation tests above exercise the error path. This test guards the
+// complementary contract: a normal retry still waits through the configured
+// ~1s first backoff before calling upstream again.
 func TestGeminiOAuthService_RefreshToken_PreservesRetryBackoff(t *testing.T) {
 	calls := 0
 	client := &mockGeminiOAuthClient{
