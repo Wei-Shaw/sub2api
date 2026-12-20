@@ -1,0 +1,80 @@
+# =============================================================================
+# Sub2API blue-green deployment: overlay for docker-compose.yml
+# =============================================================================
+# Releases without interrupting requests: a resident proxy in front of two app
+# containers, one serving at a time. See BLUEGREEN.md before using it.
+#
+#   sub2api        HAProxy (deploy/bluegreen/haproxy.cfg). Keeps the container
+#                  name, port and network of the former app container, so
+#                  nothing in front of it changes. Never recreated by releases.
+#   sub2api-blue   the application (the "sub2api" service of docker-compose.yml
+#   sub2api-green  plus the settings below). Normally only one of them runs.
+#
+# Enable it by adding this line to .env (Docker Compose 2.24.4 or newer):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.bluegreen.yml
+# (with docker-compose.local.yml: use it in COMPOSE_FILE instead and also set
+#  SUB2API_BLUEGREEN_BASE=docker-compose.local.yml)
+# then switch over once with "./bluegreen.sh init" and release with
+# "./bluegreen.sh deploy <image>". Do not use "docker compose pull" /
+# "docker compose up -d" to upgrade the app any more: the colours run the local
+# images sub2api-bluegreen:blue / :green that bluegreen.sh tags.
+# =============================================================================
+
+x-bluegreen-app: &bluegreen-app
+  extends:
+    # The file this overlay is used with (docker-compose.local.yml works too;
+    # set SUB2API_BLUEGREEN_BASE to it in .env).
+    file: ${SUB2API_BLUEGREEN_BASE:-docker-compose.yml}
+    service: sub2api
+  # Only bluegreen.sh starts a colour (by name); a plain "docker compose up -d"
+  # leaves them alone instead of starting both.
+  profiles: ["bluegreen-app"]
+  pull_policy: never
+  environment:
+    # On SIGTERM: /health answers 503 while requests are still served for this
+    # many seconds (the proxy checks every 2 s), then the listener closes.
+    SERVER_SHUTDOWN_DRAIN_SECONDS: "${SUB2API_DRAIN_SECONDS:-10}"
+    # Then in-flight requests and WebSocket sessions get this long to finish.
+    SERVER_SHUTDOWN_TIMEOUT_SECONDS: "${SUB2API_SHUTDOWN_TIMEOUT_SECONDS:-600}"
+    # A starting colour must not clear the concurrency slots of the one serving.
+    GATEWAY_SCHEDULING_SKIP_STARTUP_SLOT_CLEANUP: "true"
+  # Must exceed drain + shutdown timeout + 10 s of background cleanup.
+  stop_grace_period: ${SUB2API_STOP_GRACE_PERIOD:-11m}
+
+services:
+  sub2api:
+    image: haproxy:3.4.9-alpine
+    environment: !reset {}
+    depends_on: !reset {}
+    volumes: !override
+      - ./bluegreen:/usr/local/etc/haproxy:ro
+    labels:
+      sub2api.role: proxy
+    healthcheck: !override
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8404/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  sub2api-blue:
+    <<: *bluegreen-app
+    image: sub2api-bluegreen:blue
+    container_name: sub2api-blue
+    # No published ports: everything comes through the proxy. (Kept out of the
+    # anchor above: a YAML merge loses the !reset tag.)
+    ports: !reset []
+    labels:
+      sub2api.role: app
+      sub2api.colour: blue
+
+  sub2api-green:
+    <<: *bluegreen-app
+    image: sub2api-bluegreen:green
+    container_name: sub2api-green
+    # No published ports: everything comes through the proxy. (Kept out of the
+    # anchor above: a YAML merge loses the !reset tag.)
+    ports: !reset []
+    labels:
+      sub2api.role: app
+      sub2api.colour: green

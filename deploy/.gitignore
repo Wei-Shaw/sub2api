@@ -17,3 +17,6 @@ redis_data/
 # Temporary files
 *.tmp
 *.log
+
+# bluegreen.sh run lock
+.bluegreen.lock
