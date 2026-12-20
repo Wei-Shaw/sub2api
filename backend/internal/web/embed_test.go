@@ -1061,3 +1061,57 @@ func BenchmarkFrontendServerServeIndexHTML(b *testing.B) {
 		server.serveIndexHTML(c)
 	}
 }
+
+// A build asked for an asset it does not have (a page from another version,
+// e.g. during a blue-green switch) must answer 404 with no-store, never the SPA
+// shell: the shell under a script URL breaks the page and may get cached.
+func TestMissingAssetsAreNotFoundAndUncached(t *testing.T) {
+	provider := &mockSettingsProvider{settings: map[string]string{"test": "value"}}
+	server, err := NewFrontendServer(provider)
+	require.NoError(t, err)
+
+	handlers := map[string]gin.HandlerFunc{
+		"frontend_server": server.Middleware(),
+		"legacy":          ServeEmbeddedFrontend(),
+	}
+	for name, handler := range handlers {
+		t.Run(name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(handler)
+
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				for _, path := range []string{"/assets/index-Zz9Yy8Xx.js", "/assets/index-Zz9Yy8Xx.css", "/assets/no-hash.js", "/assets/sub/dir.js"} {
+					w := httptest.NewRecorder()
+					router.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+					assert.Equal(t, http.StatusNotFound, w.Code, "%s %s", method, path)
+					assert.Equal(t, "no-store", w.Header().Get("Cache-Control"), "%s %s", method, path)
+					assert.NotContains(t, w.Header().Get("Content-Type"), "text/html", "%s %s", method, path)
+					assert.NotContains(t, strings.ToLower(w.Body.String()), "<!doctype html>", "%s %s", method, path)
+				}
+			}
+
+			// SPA routes keep falling back to the shell.
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
+
+			// A path that only starts with "assets" is a route, not an asset.
+			w = httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assetsfoo", nil))
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
+		})
+	}
+
+	entries, err := fs.ReadDir(server.distFS, "assets")
+	if err != nil || len(entries) == 0 {
+		t.Skip("no built assets embedded; existing-asset case needs a frontend build")
+	}
+	router := gin.New()
+	router.Use(server.Middleware())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/"+entries[0].Name(), nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.NotEqual(t, "no-store", w.Header().Get("Cache-Control"))
+}

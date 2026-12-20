@@ -12,6 +12,20 @@ import (
 // immutable caching without relying on a reverse proxy to classify paths.
 const staticAssetsCacheControl = "public, max-age=31536000, immutable"
 
+// missingAssetCacheControl keeps a 404 for a file under assets/ out of every
+// cache. Only build output lives under assets/, so a miss there is never an SPA
+// route. It happens when a page built by one version asks a server running
+// another version for its files, e.g. while two versions serve side by side
+// during a rolling or blue-green deploy. Answering with the SPA shell (200,
+// text/html) breaks the page, and a CDN or the browser may keep that HTML
+// under the script URL; a 404 nobody stores lets a proxy retry elsewhere.
+const missingAssetCacheControl = "no-store"
+
+// isEmbeddedAssetPath reports whether a cleaned URL path is under assets/.
+func isEmbeddedAssetPath(cleanPath string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(cleanPath, "/"), "assets/")
+}
+
 // isFingerprintedEmbeddedAssetPath reports whether a cleaned URL path refers to
 // a Vite asset whose filename contains the default eight-character build hash.
 func isFingerprintedEmbeddedAssetPath(cleanPath string) bool {

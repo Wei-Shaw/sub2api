@@ -101,6 +101,10 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 
 		// For index.html or SPA routes, serve with injected settings
 		if cleanPath == "index.html" || !s.fileExists(cleanPath) {
+			if cleanPath != "index.html" && isEmbeddedAssetPath(cleanPath) {
+				serveMissingAsset(c)
+				return
+			}
 			s.serveIndexHTML(c)
 			return
 		}
@@ -340,8 +344,21 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 			return
 		}
 
+		if isEmbeddedAssetPath(cleanPath) {
+			serveMissingAsset(c)
+			return
+		}
 		serveIndexHTML(c, distFS)
 	}
+}
+
+// serveMissingAsset answers a request for a file under assets/ that this build
+// does not have with a 404 that no cache keeps, never the SPA shell (see
+// missingAssetCacheControl).
+func serveMissingAsset(c *gin.Context) {
+	c.Header("Cache-Control", missingAssetCacheControl)
+	c.String(http.StatusNotFound, "asset not found")
+	c.Abort()
 }
 
 // tryServeOverrideFile is a standalone version of tryServeOverride for legacy usage.
