@@ -15,7 +15,9 @@ import (
 
 func TestWaitOAuthRetry(t *testing.T) {
 	t.Run("delay elapses", func(t *testing.T) {
-		require.NoError(t, waitOAuthRetry(context.Background(), 5*time.Millisecond))
+		started := time.Now()
+		require.NoError(t, waitOAuthRetry(context.Background(), 30*time.Millisecond))
+		require.GreaterOrEqual(t, time.Since(started), 25*time.Millisecond, "a normal retry wait must preserve the requested delay")
 	})
 
 	t.Run("zero delay", func(t *testing.T) {
@@ -72,6 +74,31 @@ func TestGeminiOAuthService_RefreshToken_StopsOnContextCancellation(t *testing.T
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, calls, "a canceled refresh must not issue another upstream call")
 	require.Less(t, elapsed, 2*time.Second, "a canceled refresh must not sit through the 1s+2s+4s retry backoff")
+}
+
+func TestGeminiOAuthService_RefreshToken_PreservesRetryBackoff(t *testing.T) {
+	calls := 0
+	client := &mockGeminiOAuthClient{
+		refreshTokenFunc: func(context.Context, string, string, string) (*geminicli.TokenResponse, error) {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("temporary network error")
+			}
+			return &geminicli.TokenResponse{AccessToken: "recovered", ExpiresIn: 3600}, nil
+		},
+	}
+	svc := NewGeminiOAuthService(nil, client, nil, nil, &config.Config{})
+	t.Cleanup(svc.Stop)
+
+	started := time.Now()
+	info, err := svc.RefreshToken(context.Background(), "code_assist", "rt", "")
+	elapsed := time.Since(started)
+
+	require.NoError(t, err)
+	require.Equal(t, "recovered", info.AccessToken)
+	require.Equal(t, 2, calls)
+	require.GreaterOrEqual(t, elapsed, 900*time.Millisecond, "the first retry must keep its ~1s backoff")
+	require.Less(t, elapsed, 2*time.Second)
 }
 
 func TestGeminiOAuthService_FetchProjectID_StopsOnboardingOnContextCancellation(t *testing.T) {
