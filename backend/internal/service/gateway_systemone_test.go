@@ -210,14 +210,16 @@ func TestForwardSystemOneRejectsUnpricedModelBeforeUpstream(t *testing.T) {
 		"base_url": "http://typesafe.test",
 		"api_key":  "ts-fixture",
 	}}
-	requestBody := []byte(`{"model":"jev-1.16.0","state":"sample","questions":{"q":{"type":"noul","instructions":"Evaluate"}}}`)
+	// jev-* 已内置回退价，这里用一个仍未定价的模型名验证同样的门禁。
+	const unpricedModel = "unpriced-decision-model"
+	requestBody := []byte(`{"model":"` + unpricedModel + `","state":"sample","questions":{"q":{"type":"noul","instructions":"Evaluate"}}}`)
 
-	result, err := svc.ForwardSystemOne(context.Background(), newSystemOneTestContext(), account, requestBody, "jev-1.16.0")
+	result, err := svc.ForwardSystemOne(context.Background(), newSystemOneTestContext(), account, requestBody, unpricedModel)
 	require.Nil(t, result)
 	var pricingErr *SystemOnePricingError
 	require.ErrorAs(t, err, &pricingErr)
-	require.Equal(t, "jev-1.16.0", pricingErr.Model)
-	require.Contains(t, err.Error(), "jev-1.16.0")
+	require.Equal(t, unpricedModel, pricingErr.Model)
+	require.Contains(t, err.Error(), unpricedModel)
 	require.Zero(t, upstreamCalls, "unpriced models must be rejected before any upstream I/O")
 }
 
