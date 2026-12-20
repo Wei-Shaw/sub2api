@@ -56,8 +56,12 @@ func TestSessionStoreSetGetDelete(t *testing.T) {
 
 func TestSessionStoreRejectsExpiredSessions(t *testing.T) {
 	store := newTestSessionStore(t)
+	now := time.Now()
 
-	store.Set("stale", &OAuthSession{CreatedAt: time.Now().Add(-SessionTTL - time.Second)})
+	// Pin the documented 30-minute lifetime independently of the production
+	// SessionTTL constant so a mistaken constant change is caught here.
+	require.Equal(t, 30*time.Minute, SessionTTL)
+	store.Set("stale", &OAuthSession{CreatedAt: now.Add(-31 * time.Minute)})
 	got, ok := store.Get("stale")
 	require.False(t, ok)
 	require.Nil(t, got)
@@ -67,7 +71,13 @@ func TestSessionStoreRejectsExpiredSessions(t *testing.T) {
 	require.False(t, ok)
 	require.Nil(t, got)
 
-	fresh := &OAuthSession{CreatedAt: time.Now()}
+	justWithin := &OAuthSession{CreatedAt: now.Add(-29 * time.Minute)}
+	store.Set("just_within_ttl", justWithin)
+	got, ok = store.Get("just_within_ttl")
+	require.True(t, ok)
+	require.Same(t, justWithin, got)
+
+	fresh := &OAuthSession{CreatedAt: now}
 	store.Set("fresh", fresh)
 	got, ok = store.Get("fresh")
 	require.True(t, ok)
