@@ -144,6 +144,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 	scanner.Split(newBoundedSSESplit(s.settingService.cfg, maxLineSize, nil))
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 
@@ -276,7 +277,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				}
 
 				// 解析 usage
-				if u := extractGeminiUsage(inner); u != nil {
+				if u := counters.observe(inner); u != nil {
 					usage = u
 				}
 				var parsed map[string]any
@@ -365,6 +366,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 	scanner.Split(newBoundedSSESplit(s.settingService.cfg, maxLineSize, nil))
 
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	var last map[string]any
@@ -475,7 +477,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			last = parsed
 
 			// 提取 usage
-			if u := extractGeminiUsage(inner); u != nil {
+			if u := counters.observe(inner); u != nil {
 				usage = u
 			}
 

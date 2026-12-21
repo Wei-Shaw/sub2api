@@ -2205,6 +2205,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 // handleStreamingResponseWithAntigravity 用 antigravity 的流式处理器把上游 SSE 渲染为 Claude SSE。
 // 计费所需的用量（含图片输出 token）、图片张数与结束标记，按 handleStreamingResponse 的口径逐行取自上游。
 func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+	var counters geminiUsageCounters
 	var usage *ClaudeUsage
 	finished := false
 	observeLine := func(line string) {
@@ -2226,7 +2227,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 		observer.ObserveGemini(unwrappedBytes)
 		observeGeminiImageOutputs(c, unwrappedBytes)
-		if u := extractGeminiUsage(unwrappedBytes); u != nil {
+		if u := counters.observe(unwrappedBytes); u != nil {
 			usage = u
 		}
 		if gjson.GetBytes(unwrappedBytes, "candidates.0.finishReason").String() != "" {
@@ -2286,6 +2287,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	flusher.Flush()
 
 	var firstTokenMs *int
+	var counters geminiUsageCounters
 	var usage ClaudeUsage
 	finishReason := ""
 	sawToolUse := false
@@ -2528,7 +2530,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			}
 		}
 
-		if u := extractGeminiUsage(unwrappedBytes); u != nil {
+		if u := counters.observe(unwrappedBytes); u != nil {
 			usage = *u
 		}
 
@@ -2690,6 +2692,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	var lastWithParts map[string]any
 	var collectedTextParts []string // Collect all text parts for aggregation
 	var grounding geminiGroundingAccumulator
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
 
@@ -2730,7 +2733,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 					if parsed != nil {
 						last = parsed
 						grounding.Observe(parsed)
-						if u := extractGeminiUsage(rawBytes); u != nil {
+						if u := counters.observe(rawBytes); u != nil {
 							usage = u
 						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
@@ -3017,6 +3020,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	}
 
 	reader := newBoundedSSELineReader(resp.Body, s.cfg)
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -3059,7 +3063,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 						best = sig
 					}
-					if u := extractGeminiUsage(rawBytes); u != nil {
+					if u := counters.observe(rawBytes); u != nil {
 						usage = u
 					}
 					observer.ObserveGemini(rawBytes)
@@ -3252,6 +3256,18 @@ func geminiUsageField(obj gjson.Result, name, alias string) gjson.Result {
 }
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
+	var counters geminiUsageCounters
+	return counters.observe(data)
+}
+
+// Gemini counters are cumulative, but a frame can contain only a subset of
+// them. Keep the raw counts separate so a later cache or thought correction
+// can update the totals without adding a repeated frame twice.
+type geminiUsageCounters struct {
+	prompt, candidates, cached, thoughts, images int
+}
+
+func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 	usage := gjson.GetBytes(data, "usageMetadata")
 	if usage.Type == gjson.Null {
 		usage = gjson.GetBytes(data, "usage_metadata")
@@ -3284,15 +3300,30 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 		return nil
 	}
 
+	if prompt.Type != gjson.Null {
+		c.prompt = int(prompt.Int())
+	}
+	if cand.Type != gjson.Null {
+		c.candidates = int(cand.Int())
+	}
+	if cached.Type != gjson.Null {
+		c.cached = int(cached.Int())
+	}
+	if thoughts.Type != gjson.Null {
+		c.thoughts = int(thoughts.Int())
+	}
+	if imageTokens.Type != gjson.Null {
+		c.images = int(imageTokens.Int())
+	}
+
 	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
 	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去。
 	// prompt 被拦截时上游可能只报 cachedContentTokenCount，差值下限为 0。
-	cacheReadTokens := int(cached.Int())
 	return &ClaudeUsage{
-		InputTokens:          max(int(prompt.Int())-cacheReadTokens, 0),
-		OutputTokens:         int(cand.Int() + thoughts.Int()),
-		CacheReadInputTokens: cacheReadTokens,
-		ImageOutputTokens:    int(imageTokens.Int()),
+		InputTokens:          max(c.prompt-c.cached, 0),
+		OutputTokens:         c.candidates + c.thoughts,
+		CacheReadInputTokens: c.cached,
+		ImageOutputTokens:    c.images,
 	}
 }
 
