@@ -21,10 +21,13 @@ import (
 type chatFirstOutputUpstream struct {
 	headerDelay, outputDelay, tailDelay time.Duration
 	request                             *http.Request
+	rejectFirst                         bool
+	requests                            int
 }
 
 func (u *chatFirstOutputUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	u.request = req
+	u.requests++
 	wait := func(d time.Duration) bool {
 		select {
 		case <-req.Context().Done():
@@ -35,6 +38,9 @@ func (u *chatFirstOutputUpstream) Do(req *http.Request, _ string, _ int64, _ int
 	}
 	if !wait(u.headerDelay) {
 		return nil, req.Context().Err()
+	}
+	if u.rejectFirst && u.requests == 1 {
+		return newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, `{"error":{"code":"unsupported_parameter","message":"Unsupported parameter: max_output_tokens","param":"max_output_tokens","type":"invalid_request_error"}}`), nil
 	}
 	reader, writer := io.Pipe()
 	go func() {
@@ -53,6 +59,32 @@ func (u *chatFirstOutputUpstream) Do(req *http.Request, _ string, _ int64, _ int
 
 func (u *chatFirstOutputUpstream) DoWithTLS(req *http.Request, proxy string, id int64, limit int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	return u.Do(req, proxy, id, limit)
+}
+
+func TestOpenAIChatFirstOutputDeadlineAcrossRejectedFieldRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := structuredInputRetryTestConfig()
+				cfg.Gateway.OpenAIChatFirstOutputTimeoutEnabled = true
+				cfg.Gateway.OpenAIFirstOutputTimeoutSeconds = 30
+				upstream := &chatFirstOutputUpstream{headerDelay: 20 * time.Second, rejectFirst: true}
+				svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+				body := []byte(fmt.Sprintf(`{"model":"gpt-5.6-sol","messages":[{"role":"user","content":"hi"}],"max_tokens":32,"stream":%t}`, stream))
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+				start := time.Now()
+				_, err := svc.ForwardAsChatCompletions(c.Request.Context(), c, newCodexMaxOutputTokensTestOAuthAccount(), body, "", "")
+				var failover *UpstreamFailoverError
+				require.ErrorAs(t, err, &failover)
+				require.Equal(t, http.StatusGatewayTimeout, failover.StatusCode)
+				require.Equal(t, 2, upstream.requests)
+				require.Equal(t, 30*time.Second, time.Since(start))
+				require.Error(t, upstream.request.Context().Err())
+			})
+		})
+	}
 }
 
 func TestOpenAIChatFirstOutputDeadline(t *testing.T) {

@@ -397,6 +397,11 @@ func (m *Manager) getOrCreateHTTPClient(proxyURL string) (*http.Client, error) {
 		return c, nil
 	}
 	if len(m.clientCache) >= maxCachedClients {
+		for _, client := range m.clientCache {
+			if client != nil {
+				client.CloseIdleConnections()
+			}
+		}
 		m.clientCache = make(map[string]*http.Client)
 	}
 	c, err := newHTTPClient(proxyURL)

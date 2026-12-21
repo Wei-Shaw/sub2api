@@ -362,9 +362,9 @@ func createClaudeAccountTestPayload(account *Account, modelID string) (map[strin
 	return createTestPayload(modelID)
 }
 
-func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken string) {
+func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken, requestModel string) error {
 	if req == nil || account == nil {
-		return
+		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
@@ -390,8 +390,24 @@ func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToke
 		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
 	}
 
+	// Test the betas actually requested by the probe. As in Forward, policy
+	// matches the original model and account-level overrides are applied last.
+	header := req.Header.Get("anthropic-beta")
+	if header != "" && account.Platform == PlatformAnthropic && !account.IsAnthropicAPIKeyPassthroughEnabled() {
+		policy := evaluateAnthropicBetaPolicy(req.Context(), s.settingService, header, account, requestModel)
+		if policy.blockErr != nil {
+			return policy.blockErr
+		}
+		if filtered := stripBetaTokensWithSet(header, mergeDropSets(policy.filterSet)); filtered != "" {
+			req.Header.Set("anthropic-beta", filtered)
+		} else {
+			req.Header.Del("anthropic-beta")
+		}
+	}
+
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	return nil
 }
 
 // TestAccountConnection tests an account's connection by sending a test request.
@@ -599,6 +615,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		testModelID = claude.DefaultTestModel
 	}
 
+	requestModel := testModelID
 	// API Key 账号测试连接时也需要应用通配符模型映射。
 	if account.Type == "apikey" {
 		testModelID = account.GetMappedModel(testModelID)
@@ -662,7 +679,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Failed to create request")
 	}
 
-	applyClaudeAccountTestHeaders(req, account, authToken)
+	if err := s.applyClaudeAccountTestHeaders(req, account, authToken, requestModel); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 
 	// Get proxy URL
 	proxyURL := ""

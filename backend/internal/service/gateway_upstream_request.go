@@ -132,9 +132,7 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	mimicUserAgent := claude.DefaultUserAgent()
 
 	// Mimicry may override the cached User-Agent later, even without a fingerprint.
-	if billingUA := effectiveBillingUserAgent(mimicUserAgent, tokenType, mimicClaudeCode, fingerprint); billingUA != "" {
-		body = syncBillingHeaderVersion(body, billingUA)
-	}
+	body = syncOAuthBillingHeader(body, mimicUserAgent, tokenType, mimicClaudeCode, fingerprint, clientHeaders.Get("User-Agent"))
 
 	// === 计算最终 anthropic-beta header（先于 body sanitize 与 CCH 签名）===
 	//
@@ -214,7 +212,7 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		setHeaderRaw(req.Header, "anthropic-version", "2023-06-01")
 	}
 	if tokenType == "oauth" {
-		applyClaudeOAuthHeaderDefaults(req)
+		applyClaudeOAuthHeaderDefaults(req, mimicUserAgent)
 	}
 
 	// OAuth + mimic Claude Code：强制注入 CLI 指纹相关 header
@@ -522,9 +520,13 @@ func filterSonnet55ToolsetBetaHeader(headers http.Header, body []byte, modelID s
 	}
 }
 
-func applyClaudeOAuthHeaderDefaults(req *http.Request) {
+func applyClaudeOAuthHeaderDefaults(req *http.Request, fallbackUA string) {
 	if req == nil {
 		return
+	}
+	if ua := getHeaderRaw(req.Header, "User-Agent"); hasClaudeCLIThirdPartyMarker(ua) {
+		sanitized, _ := sanitizeClaudeOAuthUserAgentWithFallback(ua, fallbackUA)
+		setHeaderRaw(req.Header, "User-Agent", sanitized)
 	}
 	if getHeaderRaw(req.Header, "Accept") == "" {
 		setHeaderRaw(req.Header, "Accept", "application/json")
@@ -752,10 +754,14 @@ type betaPolicyResult struct {
 
 // evaluateBetaPolicy loads settings once and evaluates all rules against the given request.
 func (s *GatewayService) evaluateBetaPolicy(ctx context.Context, betaHeader string, account *Account, model string) betaPolicyResult {
-	if s.settingService == nil {
+	return evaluateAnthropicBetaPolicy(ctx, s.settingService, betaHeader, account, model)
+}
+
+func evaluateAnthropicBetaPolicy(ctx context.Context, settingsService *SettingService, betaHeader string, account *Account, model string) betaPolicyResult {
+	if settingsService == nil {
 		return betaPolicyResult{}
 	}
-	settings, err := s.settingService.GetBetaPolicySettings(ctx)
+	settings, err := settingsService.GetBetaPolicySettings(ctx)
 	if err != nil || settings == nil {
 		return betaPolicyResult{}
 	}
@@ -986,7 +992,7 @@ func applyClaudeCodeMimicHeaders(req *http.Request, isStream bool, mimicUserAgen
 		return
 	}
 	// Start with the standard defaults (fill missing).
-	applyClaudeOAuthHeaderDefaults(req)
+	applyClaudeOAuthHeaderDefaults(req, mimicUserAgent)
 	// Then force key headers to match Claude Code fingerprint regardless of what the client sent.
 	// 使用 resolveWireCasing 确保 key 与真实 wire format 一致（如 "x-app" 而非 "X-App"）
 	for key, value := range claude.DefaultHeaders() {

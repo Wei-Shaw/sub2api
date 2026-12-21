@@ -641,6 +641,7 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
+import { buildGatewayUrl } from '@/api/url'
 import {
   performUpdate,
   restartService,
@@ -848,6 +849,8 @@ async function handleRollback() {
   }
 }
 
+let stopRestartPolling: (() => void) | undefined
+
 async function handleRestart() {
   if (restarting.value) return
 
@@ -863,93 +866,64 @@ async function handleRestart() {
     console.log('Service restarting...')
   }
 
-  // Under zero-downtime blue-green reload, /health stays 200 on the retiring worker
-  // while the new worker boots; poll early and reload as soon as X-Sub2API-Boot-ID changes.
-  if (previousBootId) {
-    const countdownInterval = setInterval(() => {
-      if (restartCountdown.value > 1) {
-        restartCountdown.value--
-      }
-    }, 1000)
-    await waitForWorkerSwitchAndReload(previousBootId, countdownInterval)
-    return
-  }
+  // The component may have unmounted while the restart request was in flight.
+  if (!restarting.value) return
 
-  // Legacy unsupervised fallback: wait countdown then check /health
-  const countdownInterval = setInterval(() => {
-    restartCountdown.value--
-    if (restartCountdown.value <= 0) {
-      clearInterval(countdownInterval)
-      checkServiceAndReload()
-    }
+  // The retiring worker can still serve /health during a rolling restart.
+  // Older servers have no boot ID, so keep their initial 8 second delay.
+  const initialDelay = previousBootId ? 600 : 8000
+  const interval = previousBootId ? 500 : 1000
+  const healthUrl = buildGatewayUrl('/health')
+  const countdown = setInterval(() => {
+    restartCountdown.value = Math.max(previousBootId ? 1 : 0, restartCountdown.value - 1)
   }, 1000)
-}
+  let nextProbe: ReturnType<typeof setTimeout>
+  let probe: AbortController | undefined
 
-async function waitForWorkerSwitchAndReload(
-  previousBootId: string,
-  countdownInterval: ReturnType<typeof setInterval>
-) {
-  const maxAttempts = 60 // Up to ~30s for slow migrations on small servers
-  const pollIntervalMs = 500
-
-  try {
-    // Brief initial delay so supervisor spawns replacement worker
-    await new Promise((resolve) => setTimeout(resolve, 600))
-
-    for (let i = 0; i < maxAttempts; i++) {
-      try {
-        const response = await fetch('/health', {
-          method: 'GET',
-          cache: 'no-store'
-        })
-        if (response.ok) {
-          const currentBootId = response.headers.get('x-sub2api-boot-id')
-          // Reload once a new worker (different boot ID) or rolled-back legacy binary (no header) answers
-          if (!currentBootId || currentBootId !== previousBootId) {
-            clearInterval(countdownInterval)
-            restartCountdown.value = 0
-            window.location.reload()
-            return
-          }
-        }
-      } catch {
-        // Transient disconnect during legacy exec handoff, keep polling
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
-    }
-  } finally {
-    clearInterval(countdownInterval)
+  function reload() {
+    if (!restarting.value) return
+    stopRestartPolling?.()
+    restartCountdown.value = 0
+    window.location.reload()
   }
 
-  window.location.reload()
-}
+  // Preserve the fallback reload even when a reverse proxy stalls a probe.
+  const deadline = setTimeout(reload, initialDelay + (previousBootId ? 30000 : 10000))
+  stopRestartPolling = () => {
+    restarting.value = false
+    clearInterval(countdown)
+    clearTimeout(nextProbe)
+    clearTimeout(deadline)
+    probe?.abort()
+    stopRestartPolling = undefined
+  }
 
-async function checkServiceAndReload() {
-  const maxRetries = 10
-  const retryDelay = 1000
-
-  for (let i = 0; i < maxRetries; i++) {
+  async function poll() {
+    const controller = new AbortController()
+    probe = controller
+    const timeout = setTimeout(() => controller.abort(), 2500)
     try {
-      const response = await fetch('/health', {
-        method: 'GET',
-        cache: 'no-store'
-      })
-      if (response.ok) {
-        window.location.reload()
+      const response = await fetch(healthUrl, { cache: 'no-store', signal: controller.signal })
+      const bootId = response.headers.get('x-sub2api-boot-id')
+      // A rollback may restore a server without the header. Require a real
+      // health response so a proxy's HTML fallback cannot signal readiness.
+      if (
+        response.ok &&
+        (!previousBootId || bootId !== previousBootId) &&
+        (await response.json())?.status === 'ok'
+      ) {
+        reload()
         return
       }
     } catch {
-      // Service not ready yet
+      // Disconnects, probe timeouts and non-JSON proxy responses are transient.
+    } finally {
+      clearTimeout(timeout)
     }
-
-    if (i < maxRetries - 1) {
-      await new Promise((resolve) => setTimeout(resolve, retryDelay))
-    }
+    if (restarting.value) nextProbe = setTimeout(poll, interval)
   }
 
-  // After retries, reload anyway
-  window.location.reload()
+  nextProbe = setTimeout(poll, initialDelay)
 }
 
 function handleClickOutside(event: MouseEvent) {
@@ -969,6 +943,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  restarting.value = false
+  stopRestartPolling?.()
   document.removeEventListener('click', handleClickOutside)
 })
 </script>
