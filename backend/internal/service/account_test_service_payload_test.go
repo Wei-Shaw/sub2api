@@ -19,6 +19,8 @@ func TestCreateTestPayload_Temperature(t *testing.T) {
 		{model: "claude-haiku-5-5", wantTemperature: true},
 		{model: "claude-opus-4-7", wantTemperature: false},
 		{model: "claude-opus-4-8", wantTemperature: false},
+		{model: "claude-opus-5-6", wantTemperature: false},
+		{model: "claude-sonnet-5-6", wantTemperature: false},
 		{model: "claude-opus-5-5", wantTemperature: false},
 		{model: "claude-fable-5-2", wantTemperature: false},
 		{model: "claude-mythos-5-2", wantTemperature: false},

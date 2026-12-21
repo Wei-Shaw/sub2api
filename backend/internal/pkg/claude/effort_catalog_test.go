@@ -76,3 +76,18 @@ func TestIsHaiku55(t *testing.T) {
 		require.False(t, IsHaiku55(model), model)
 	}
 }
+
+func TestClaude56ModelID(t *testing.T) {
+	t.Parallel()
+	for model, id := range map[string]string{
+		"claude-opus-5-6":                 "claude-opus-5-6",
+		"anthropic/claude-sonnet-5.6":     "claude-sonnet-5-6",
+		"models/claude-opus-5-6-thinking": "claude-opus-5-6",
+		"claude-sonnet-5-6-20261221":      "claude-sonnet-5-6",
+		"claude-opus-5-5":                 "",
+		"claude-sonnet-5-6-preview":       "",
+		"claude-opus-5-60":                "",
+	} {
+		require.Equal(t, id, Claude56ModelID(model), model)
+	}
+}

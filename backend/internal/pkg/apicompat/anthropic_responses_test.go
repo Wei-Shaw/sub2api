@@ -1950,9 +1950,15 @@ func TestOpus55ResponsesAdaptiveThinkingAndToolChoice(t *testing.T) {
 	require.Equal(t, "enabled", old.Thinking.Type)
 }
 
-func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
+func TestClaudeSignedThinkingResponsesRoundTrip(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) { testSignedThinkingResponsesRoundTrip(t, model) })
+	}
+}
+
+func testSignedThinkingResponsesRoundTrip(t *testing.T, model string) {
 	block := AnthropicContentBlock{Type: "thinking", Thinking: "", Signature: "upstream-signed-block"}
-	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: "claude-opus-5-5", Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
+	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: model, Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
 	require.Len(t, response.Output, 2)
 	require.NotEmpty(t, response.Output[0].EncryptedContent)
 	raw, err := json.Marshal(response.Output)
@@ -1962,7 +1968,7 @@ func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
 	items = append(items, ResponsesInputItem{Type: "function_call_output", CallID: response.Output[1].CallID, Output: "ok"})
 	raw, err = json.Marshal(items)
 	require.NoError(t, err)
-	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-opus-5-5", Input: raw})
+	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: model, Input: raw})
 	require.NoError(t, err)
 	require.Len(t, converted.Messages, 2)
 	var blocks []AnthropicContentBlock
@@ -2148,5 +2154,23 @@ func TestGPT61SolCacheOptionsAndBreakpointsSurviveChatBridge(t *testing.T) {
 		require.Equal(t, effort, out.Reasoning.Effort)
 		require.JSONEq(t, `{"ttl":"30m","mode":"explicit"}`, string(out.PromptCacheOptions))
 		require.Contains(t, string(out.Input), "prompt_cache_breakpoint")
+	}
+}
+
+func TestClaude56ResponsesAdaptiveThinking(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		req := &ResponsesRequest{Model: model, Input: json.RawMessage(`"hello"`)}
+		out, err := ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, "adaptive", out.Thinking.Type)
+		require.Equal(t, "medium", out.OutputConfig.Effort)
+		req.Reasoning = &ResponsesReasoning{Effort: "none"}
+		_, err = ResponsesToAnthropicRequest(req)
+		require.Error(t, err)
+		req.Reasoning = nil
+		temp := 1.0
+		req.Temperature = &temp
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "temperature")
 	}
 }

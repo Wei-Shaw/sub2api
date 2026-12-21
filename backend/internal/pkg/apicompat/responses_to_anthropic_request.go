@@ -14,11 +14,10 @@ import (
 // enables Anthropic platform groups to accept OpenAI Responses API requests
 // by converting them to the native /v1/messages format before forwarding upstream.
 func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, error) {
-	isOpus55 := claude.IsOpus55(req.Model)
 	isSonnet55 := claude.IsSonnet55(req.Model)
 	isHaiku55 := claude.IsHaiku55(req.Model)
 	isFableOrMythos52 := claude.IsFable52(req.Model) || claude.IsMythos52(req.Model)
-	isAdaptiveModel := isOpus55 || isSonnet55 || isHaiku55 || isFableOrMythos52
+	isAdaptiveModel := claude.PreservesThinkingSignatures(req.Model)
 	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input, isAdaptiveModel)
 	if err != nil {
 		return nil, err
@@ -59,14 +58,17 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 		out.ToolChoice = tc
 	}
 
-	// The 5.5 models and Fable/Mythos 5.2 reject manual thinking.
-	// Fable/Mythos 5.2 and Opus/Sonnet 5.5 additionally reject
+	// Claude 5.5/5.6 and Fable/Mythos 5.2 reject manual thinking.
+	// Fable/Mythos 5.2 and Opus/Sonnet 5.5/5.6 additionally reject
 	// forced tool use; Haiku 5.5 accepts it (starts with the tool call, no thinking
 	// block). Sonnet 5.5 supports between_tools to disable up-front thinking;
 	// Haiku 5.5 uses disabled (at high effort or below) instead.
 	// Resolve the upstream model before conversion: client aliases need not
 	// identify a Claude model.
 	if isAdaptiveModel {
+		if claude.Claude56ModelID(req.Model) != "" && (req.Temperature != nil || req.TopP != nil) {
+			return nil, fmt.Errorf("%s does not support temperature or top_p; omit both", req.Model)
+		}
 		var choice struct {
 			Type string `json:"type"`
 		}

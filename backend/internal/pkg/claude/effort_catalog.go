@@ -42,6 +42,27 @@ func EffortLevelsForModel(model string) []string {
 	return nil
 }
 
+// Claude56ModelID returns the exact 5.6 catalog ID, or an empty string for other models.
+func Claude56ModelID(model string) string {
+	id := normalizeEffortModelID(model)
+	switch id {
+	case "claude-opus-5-6", "claude-sonnet-5-6":
+		return id
+	}
+	return ""
+}
+
+// PreservesThinkingSignatures identifies models whose signed thinking history
+// must survive request filtering and protocol conversion.
+func PreservesThinkingSignatures(model string) bool {
+	switch normalizeEffortModelID(model) {
+	case "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5",
+		"claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5-2":
+		return true
+	}
+	return false
+}
+
 // IsOpus55 identifies the fixed Opus 5.5 ID after provider/local suffix normalization.
 func IsOpus55(model string) bool {
 	return normalizeEffortModelID(model) == "claude-opus-5-5"
@@ -80,8 +101,14 @@ func normalizeEffortModelID(model string) string {
 	id = strings.TrimSuffix(id, "-thinking")
 	// OpenRouter uses dotted minor versions for some models. Normalize them
 	// before effort, thinking, and billing family lookups.
+	if id == "claude-opus-5.6" {
+		id = "claude-opus-5-6"
+	}
 	if id == "claude-opus-5.5" {
 		id = "claude-opus-5-5"
+	}
+	if id == "claude-sonnet-5.6" {
+		id = "claude-sonnet-5-6"
 	}
 	if id == "claude-sonnet-5.5" {
 		id = "claude-sonnet-5-5"
