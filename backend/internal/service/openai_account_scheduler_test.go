@@ -2356,7 +2356,7 @@ func TestOpenAILoadAwarenessRechecksBindingsBeforeHydrating(t *testing.T) {
 
 	// Callers that return the recheck result directly still use the full reader.
 	full := svc.recheckSelectedOpenAIAccountFromDB(t.Context(), cached, &groupID, PlatformOpenAI, "gpt-5.1", false, "")
-	require.Equal(t, cached, full)
+	require.Same(t, &repo.accounts[0], full)
 }
 
 func TestOpenAIGatewayService_SelectAccountWithLoadAwareness_DBFreshGroupRecheckWaitsOnValidAccount(t *testing.T) {
