@@ -36,11 +36,22 @@ const (
 	featureKeyCodexVideoReadBridge     = CodexVideoReadBridgeExtraKey
 	openAIVideoGroupOptInCacheTTL      = 5 * time.Second
 	openAIVideoGroupOptInCacheMaxSize  = 1024
+	openAIVideoToolPositiveCacheTTL    = 30 * time.Minute
+	openAIVideoToolNegativeCacheTTL    = 15 * time.Minute
+	openAIVideoToolSupportCacheMaxSize = 2048
+	openAIVideoToolProbeTimeout        = 15 * time.Second
 	// maxOpenAIVideoTurnResponseBytes bounds a single inference turn's buffered
 	// SSE/JSON response (text, reasoning, and video_read tool call) so one turn
 	// can never claim the general 128 MiB response ceiling.
 	maxOpenAIVideoTurnResponseBytes int64 = 8 << 20
 	videoTurnInitialBufferBytes           = 32 * 1024
+
+	// OpenAIVideoReadToolUnsupportedReason marks pre-upload failover when an
+	// upstream OAuth account's MCP runtime does not expose video_understanding.
+	OpenAIVideoReadToolUnsupportedReason GatewayFailureReason = "openai_video_read_tool_unsupported"
+	// OpenAIVideoReadToolUnsupportedMessage is returned when no eligible account
+	// in the pool exposes the hosted video_understanding tool on its plan/workspace.
+	OpenAIVideoReadToolUnsupportedMessage = "video_read is not available on the upstream ChatGPT account plan (video_understanding tool is not enabled for this workspace or subscription; use a ChatGPT Plus or Pro account)"
 )
 
 type openAIVideoOptInCacheKey struct {
@@ -141,12 +152,248 @@ func (c *openAIVideoGroupOptInCache) clear() {
 }
 
 // InvalidateVideoOptInCache clears cached per-group persistent account opt-in
-// results for server-side video_read.
+// and per-account upstream video_understanding tool availability results.
 func (s *OpenAIGatewayService) InvalidateVideoOptInCache() {
 	if s == nil {
 		return
 	}
 	s.openaiVideoOptInCache.clear()
+	s.openaiVideoToolSupportCache.clear()
+}
+
+type openAIVideoToolSupportCacheKey struct {
+	accountID        int64
+	chatgptAccountID string
+	normalizedPlan   string
+}
+
+func (k openAIVideoToolSupportCacheKey) singleflightKey() string {
+	return strconv.FormatInt(k.accountID, 10) + "|" + k.chatgptAccountID + "|" + k.normalizedPlan
+}
+
+type openAIVideoToolSupportCacheEntry struct {
+	supported bool
+	expiresAt time.Time
+}
+
+type openAIVideoToolSupportCache struct {
+	mu      sync.Mutex
+	gen     uint64
+	entries map[openAIVideoToolSupportCacheKey]openAIVideoToolSupportCacheEntry
+	sf      singleflight.Group
+}
+
+func (c *openAIVideoToolSupportCache) get(key openAIVideoToolSupportCacheKey, now time.Time) (supported bool, found bool) {
+	if c == nil {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return false, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(c.entries, key)
+		return false, false
+	}
+	return entry.supported, true
+}
+
+func (c *openAIVideoToolSupportCache) set(key openAIVideoToolSupportCacheKey, supported bool, now time.Time) {
+	if c == nil {
+		return
+	}
+	ttl := openAIVideoToolNegativeCacheTTL
+	if supported {
+		ttl = openAIVideoToolPositiveCacheTTL
+	}
+	c.mu.Lock()
+	c.storeLocked(c.gen, key, supported, now.Add(ttl), now)
+	c.mu.Unlock()
+}
+
+func (c *openAIVideoToolSupportCache) storeLocked(
+	expectedGen uint64,
+	key openAIVideoToolSupportCacheKey,
+	supported bool,
+	expiresAt time.Time,
+	now time.Time,
+) {
+	if c.gen != expectedGen {
+		return
+	}
+	if c.entries == nil {
+		c.entries = make(map[openAIVideoToolSupportCacheKey]openAIVideoToolSupportCacheEntry)
+	} else if len(c.entries) >= openAIVideoToolSupportCacheMaxSize {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= openAIVideoToolSupportCacheMaxSize {
+			clear(c.entries)
+		}
+	}
+	c.entries[key] = openAIVideoToolSupportCacheEntry{
+		supported: supported,
+		expiresAt: expiresAt,
+	}
+}
+
+func (c *openAIVideoToolSupportCache) clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.gen++
+	clear(c.entries)
+	c.mu.Unlock()
+}
+
+func normalizeOpenAIOAuthPlanType(plan string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '-', '_':
+			return -1
+		}
+		return r
+	}, strings.ToLower(strings.TrimSpace(plan)))
+}
+
+func buildOpenAIVideoToolSupportCacheKey(account *Account) (openAIVideoToolSupportCacheKey, bool) {
+	if account == nil || account.Type != AccountTypeOAuth {
+		return openAIVideoToolSupportCacheKey{}, false
+	}
+	chatgptAccountID := strings.TrimSpace(account.GetChatGPTAccountID())
+	if account.ID <= 0 && chatgptAccountID == "" {
+		return openAIVideoToolSupportCacheKey{}, false
+	}
+	return openAIVideoToolSupportCacheKey{
+		accountID:        account.ID,
+		chatgptAccountID: chatgptAccountID,
+		normalizedPlan:   normalizeOpenAIOAuthPlanType(account.GetCredential("plan_type")),
+	}, true
+}
+
+// shouldPreProbeOpenAIVideoTool reports whether an OAuth account's plan_type
+// should be preflight-checked via MCP tools/list before uploading media bytes.
+// Personal Plus/Pro plans (and accounts without plan_type metadata) skip the
+// preflight RTT on cache miss; workspace/Team/Business/Free plans probe first
+// so mixed pools fail over cleanly without uploading media or burning tokens,
+// while automatically picking up support if OpenAI enables it in the future.
+func shouldPreProbeOpenAIVideoTool(account *Account) bool {
+	if account == nil || account.Type != AccountTypeOAuth {
+		return false
+	}
+	switch normalizeOpenAIOAuthPlanType(account.GetCredential("plan_type")) {
+	case "", "plus", "chatgptplus", "pro", "chatgptpro", "promax":
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *OpenAIGatewayService) isOpenAIVideoToolCachedUnsupported(account *Account) bool {
+	if s == nil {
+		return false
+	}
+	key, ok := buildOpenAIVideoToolSupportCacheKey(account)
+	if !ok {
+		return false
+	}
+	supported, found := s.openaiVideoToolSupportCache.get(key, time.Now())
+	return found && !supported
+}
+
+func (s *OpenAIGatewayService) recordOpenAIVideoToolSupport(account *Account, supported bool) {
+	if s == nil {
+		return
+	}
+	key, ok := buildOpenAIVideoToolSupportCacheKey(account)
+	if !ok {
+		return
+	}
+	s.openaiVideoToolSupportCache.set(key, supported, time.Now())
+}
+
+func (s *OpenAIGatewayService) hasManagedOpenAIAccountSelector() bool {
+	return s != nil && (s.accountRepo != nil || s.schedulerSnapshot != nil)
+}
+
+func newOpenAIVideoToolUnsupportedFailoverError() *UpstreamFailoverError {
+	return &UpstreamFailoverError{
+		StatusCode:        http.StatusUnprocessableEntity,
+		Stage:             GatewayFailureStageRequestCompatibility,
+		Scope:             GatewayFailureScopeRequest,
+		Reason:            OpenAIVideoReadToolUnsupportedReason,
+		NextAccountAction: NextAccountRetry,
+		ClientStatusCode:  http.StatusUnprocessableEntity,
+		ClientMessage:     OpenAIVideoReadToolUnsupportedMessage,
+	}
+}
+
+func (s *OpenAIGatewayService) probeOpenAIVideoToolSupportBeforeUpload(
+	ctx context.Context,
+	account *Account,
+	remote openaivideo.Remote,
+) (bool, error) {
+	key, ok := buildOpenAIVideoToolSupportCacheKey(account)
+	if !ok {
+		return true, nil
+	}
+	if supported, found := s.openaiVideoToolSupportCache.get(key, time.Now()); found {
+		return supported, nil
+	}
+	if !shouldPreProbeOpenAIVideoTool(account) {
+		return true, nil
+	}
+
+	type probeOutcome struct {
+		supported bool
+		err       error
+	}
+	val, _, _ := s.openaiVideoToolSupportCache.sf.Do(key.singleflightKey(), func() (any, error) {
+		now := time.Now()
+		if supported, found := s.openaiVideoToolSupportCache.get(key, now); found {
+			return probeOutcome{supported: supported}, nil
+		}
+		s.openaiVideoToolSupportCache.mu.Lock()
+		loadGen := s.openaiVideoToolSupportCache.gen
+		s.openaiVideoToolSupportCache.mu.Unlock()
+
+		// Start from a clean background context with its own working-memory lease
+		// so a shared singleflight probe never inherits request-scoped Gin/trace
+		// state or races against an early-disconnecting caller's lease release.
+		probeLease := s.VideoStore().NewWorkingLease()
+		defer probeLease.ReleaseAll()
+		probeBaseCtx := openaivideo.WithWorkingLease(context.Background(), probeLease)
+		probeCtx, cancel := context.WithTimeout(probeBaseCtx, openAIVideoToolProbeTimeout)
+		defer cancel()
+
+		supported, err := remote.ProbeVideoTool(probeCtx)
+		if err != nil {
+			if !errors.Is(err, openaivideo.ErrVideoToolUnsupported) {
+				return probeOutcome{supported: false, err: err}, nil
+			}
+			supported = false
+		}
+
+		storeNow := time.Now()
+		ttl := openAIVideoToolNegativeCacheTTL
+		if supported {
+			ttl = openAIVideoToolPositiveCacheTTL
+		}
+		s.openaiVideoToolSupportCache.mu.Lock()
+		s.openaiVideoToolSupportCache.storeLocked(loadGen, key, supported, storeNow.Add(ttl), storeNow)
+		s.openaiVideoToolSupportCache.mu.Unlock()
+		return probeOutcome{supported: supported}, nil
+	})
+	if ctx != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	outcome, _ := val.(probeOutcome)
+	return outcome.supported, outcome.err
 }
 
 type openAIVideoSchedulingChannelCtxKey struct{}
@@ -397,6 +644,9 @@ func openAIVideoReadAccountBridgeVetoReason(
 	if svc != nil && svc.IsOpenAIOAuthRoutedToPlugin(account) {
 		return "video_read_plugin_routed"
 	}
+	if account.Type == AccountTypeOAuth && svc != nil && svc.isOpenAIVideoToolCachedUnsupported(account) {
+		return "video_read_tool_unsupported"
+	}
 	if override := account.CodexVideoReadBridgeOverride(); override != nil {
 		if !*override {
 			return "video_read_bridge_disabled"
@@ -511,6 +761,52 @@ func (s *OpenAIGatewayService) OpenAIVideoReadSparkModelUnsupported(ctx context.
 	return "", false
 }
 
+// OpenAIVideoReadPlanToolUnsupported reports whether requestedModel failed
+// video_read account selection solely because every eligible non-Spark video
+// account in the group that supports requestedModel is currently cached as
+// lacking the upstream MCP video_understanding tool.
+func (s *OpenAIGatewayService) OpenAIVideoReadPlanToolUnsupported(ctx context.Context, apiKey *APIKey, requestedModel string) (string, bool) {
+	requestedModel = strings.TrimSpace(requestedModel)
+	if s == nil || apiKey == nil || requestedModel == "" {
+		return "", false
+	}
+	accounts, err := s.listPersistentOpenAIVideoCandidates(ctx, apiKey.GroupID)
+	if err != nil || len(accounts) == 0 {
+		return "", false
+	}
+	sawUnsupportedToolAccount := false
+	for i := range accounts {
+		acc := &accounts[i]
+		if !acc.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
+			continue
+		}
+		if s.IsOpenAIOAuthRoutedToPlugin(acc) || !s.IsCodexVideoReadBridgeEnabled(ctx, acc, apiKey) {
+			continue
+		}
+		effectiveModel := resolveOpenAIVideoReadSchedulingModel(ctx, s.channelService, apiKey.GroupID, acc, requestedModel)
+		if !openAISchedulingModelSupported(ctx, acc, effectiveModel, false) && !openAISchedulingModelSupported(ctx, acc, requestedModel, false) {
+			continue
+		}
+		if apiKey.GroupID != nil && s.needsUpstreamChannelRestrictionCheck(ctx, apiKey.GroupID) &&
+			s.isUpstreamModelRestrictedByChannel(ctx, *apiKey.GroupID, acc, requestedModel, false) {
+			continue
+		}
+		_, upstreamModel := resolveOpenAIForwardMappedModels(acc, effectiveModel, false)
+		if isCodexSparkModel(upstreamModel) {
+			continue
+		}
+		if acc.Type == AccountTypeOAuth && s.isOpenAIVideoToolCachedUnsupported(acc) {
+			sawUnsupportedToolAccount = true
+			continue
+		}
+		return "", false
+	}
+	if sawUnsupportedToolAccount {
+		return OpenAIVideoReadToolUnsupportedMessage, true
+	}
+	return "", false
+}
+
 func resolveOpenAIVideoClientModel(ctx context.Context, forwardInputModel string) string {
 	if m := strings.TrimSpace(openaivideo.ClientModel(ctx)); m != "" {
 		return m
@@ -612,6 +908,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	remote := openaivideo.Remote{
 		Token:                  token,
 		AccountID:              accountID,
+		UserAgent:              CodexCanonicalUserAgent(),
 		FedRAMP:                account.IsChatGPTAccountFedRAMP(),
 		HeaderTimeout:          idleTimeout,
 		IdleReadTimeout:        idleTimeout,
@@ -631,6 +928,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		turnUsages          []OpenAIUsage
 		fastBlockedErr      *OpenAIFastBlockedError
 		validationInputErr  error
+		preUploadFailover   *UpstreamFailoverError
 	)
 
 	resultModel := forwardInputModel
@@ -742,6 +1040,51 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			upstreamReq.Header.Get("ChatGPT-Account-ID") != accountID ||
 			(upstreamReq.Header.Get("X-OpenAI-FedRAMP") == "true") != remote.FedRAMP {
 			return nil, openaivideo.ErrUnsupported
+		}
+
+		if !videoTurn.Uploaded() {
+			supported, probeErr := s.probeOpenAIVideoToolSupportBeforeUpload(ctx, account, remote)
+			if probeErr != nil {
+				if _, isStatus := errors.AsType[openaivideo.UpstreamStatusError](probeErr); isStatus {
+					return nil, probeErr
+				}
+				if ctx.Err() == nil && s.hasManagedOpenAIAccountSelector() {
+					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+						ProxyID:            opsUpstreamProxyID(account),
+						ProxyName:          opsUpstreamProxyName(account),
+						Platform:           account.Platform,
+						AccountID:          account.ID,
+						AccountName:        account.Name,
+						UpstreamStatusCode: http.StatusBadGateway,
+						Kind:               "failover",
+						Message:            "Video MCP preflight check failed",
+					})
+					preUploadFailover = newOpenAIUpstreamFailoverError(
+						http.StatusBadGateway,
+						nil,
+						nil,
+						"Video MCP preflight check failed",
+						false,
+					)
+				}
+				return nil, probeErr
+			}
+			if !supported {
+				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+					ProxyID:            opsUpstreamProxyID(account),
+					ProxyName:          opsUpstreamProxyName(account),
+					Platform:           account.Platform,
+					AccountID:          account.ID,
+					AccountName:        account.Name,
+					UpstreamStatusCode: http.StatusUnprocessableEntity,
+					Kind:               "failover",
+					Message:            OpenAIVideoReadToolUnsupportedMessage,
+				})
+				if s.hasManagedOpenAIAccountSelector() {
+					preUploadFailover = newOpenAIVideoToolUnsupportedFailoverError()
+				}
+				return nil, openaivideo.ErrVideoToolUnsupported
+			}
 		}
 
 		if prepareErr := videoTurn.Prepare(ctx, preparedBody); prepareErr != nil {
@@ -923,6 +1266,21 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 				return partialResultOrNil(false), validationInputErr
 			}
 			return partialResultOrNil(false), s.writeOpenAIVideoLocalError(c, http.StatusBadRequest, "invalid_request_error", validationInputErr.Error(), openaivideo.NewTurnError(validationInputErr.Error()))
+		}
+		if preUploadFailover != nil {
+			return nil, preUploadFailover
+		}
+		if errors.Is(runErr, openaivideo.ErrVideoToolUnsupported) {
+			s.recordOpenAIVideoToolSupport(account, false)
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalModelConfiguration)
+			setOpsUpstreamError(c, http.StatusUnprocessableEntity, OpenAIVideoReadToolUnsupportedMessage, "")
+			return partialResultOrNil(false), s.writeOpenAIVideoLocalError(
+				c,
+				http.StatusUnprocessableEntity,
+				"invalid_request_error",
+				OpenAIVideoReadToolUnsupportedMessage,
+				openaivideo.ErrVideoToolUnsupported,
+			)
 		}
 		if statusErr, ok := errors.AsType[openaivideo.UpstreamStatusError](runErr); ok && statusErr.BeforeUpload() {
 			respHeaders := statusErr.ResponseHeaders()
@@ -1714,6 +2072,11 @@ func (s *OpenAIGatewayService) writeOpenAIVideoLocalError(
 }
 
 func (s *OpenAIGatewayService) writeOpenAIVideoPostUploadFailure(c *gin.Context, err error) error {
+	if errors.Is(err, openaivideo.ErrVideoToolUnsupported) {
+		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalModelConfiguration)
+		setOpsUpstreamError(c, http.StatusUnprocessableEntity, OpenAIVideoReadToolUnsupportedMessage, "")
+		return s.writeOpenAIVideoLocalError(c, http.StatusUnprocessableEntity, "invalid_request_error", OpenAIVideoReadToolUnsupportedMessage, openaivideo.ErrVideoToolUnsupported)
+	}
 	if modErr, ok := errors.AsType[openaivideo.ModerationError](err); ok {
 		return s.writeOpenAIVideoLocalError(c, modErr.StatusCode(), "content_policy_violation", modErr.Error(), modErr)
 	}
