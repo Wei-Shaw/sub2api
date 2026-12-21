@@ -897,13 +897,17 @@ export default {
         codexImageToolBadgeBlock: '客户端图片工具已移除',
         codexVideoReadBridge: 'Codex 视频读取桥接（video_read）',
         codexVideoReadBridgeDesc:
-          '控制直连 OpenAI OAuth 账号的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接。账号级设置优先于渠道和全局配置；仅对直连 OAuth 账号生效。',
+          '控制直连 OpenAI OAuth 账号的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接。账号级设置优先于渠道和全局配置。',
+        codexVideoReadBridgeApiKeyDesc:
+          '控制 OpenAI API Key 账号的 /v1/files 上游转存与非流式 /v1/responses video_read 中继（仅适用于上游本身为 OAuth 或支持 video_read 的网关）。默认关闭且不会随渠道/全局隐式开启。',
         codexVideoReadBridgeInherit: '跟随渠道 / 全局',
         codexVideoReadBridgeInheritDesc: '不写入账号覆盖；由所属渠道配置或全局配置决定。',
         codexVideoReadBridgeEnabled: '启用视频读取桥接',
         codexVideoReadBridgeEnabledDesc: '显式开启 /v1/files 内存暂存与服务端 video_read 抽帧桥接（全局关闭时也会放行所属分组）。',
+        codexVideoReadBridgeApiKeyEnabledDesc: '显式开启本 API Key 账号的 /v1/files 转存与 /v1/responses video_read 转发（请确认上游支持 video_read；全局关闭时也会放行所属分组）。',
         codexVideoReadBridgeDisabled: '禁用视频读取桥接',
         codexVideoReadBridgeDisabledDesc: '显式禁止本账号参与 video_read 桥接调度，即使渠道或全局已开启。',
+        codexVideoReadBridgeApiKeyDisabledDesc: '默认关闭；本 API Key 账号不参与 video_read 桥接调度。',
         codexVideoReadBridgeBadgeInherit: '渠道 / 全局策略',
         codexVideoReadBridgeBadgeEnabled: '视频桥接已开启',
         codexVideoReadBridgeBadgeDisabled: '视频桥接已关闭',

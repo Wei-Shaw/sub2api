@@ -793,10 +793,17 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 
-	// TypeSafe Jev bills input tokens only: $0.042 per million tokens.
-	s.fallbackPrices["jev-latest"] = &ModelPricing{
+	// TypeSafe Jev（System One 决策模型）：输入 $0.042/M、输出免费。仅输入计费，不设缓存价。
+	// Source: https://docs.typesafe.ai/models（当前版本 1.16.0 / 1.14.0 / 1.13.0）
+	// 按标准列表价记账，不采用 docs 对 jev-1.16.0 的限时 50% 促销价（至 2026-12-31），
+	// 与仓库其它模型采用列表价的口径一致，避免回退价随促销到期失效。
+	// 任意 jev-* 版本/别名另由 getFallbackPricing 按家族匹配。
+	jevPricing := &ModelPricing{
 		InputPricePerToken:  0.042 / 1_000_000,
 		OutputPricePerToken: 0,
+	}
+	for _, model := range []string{"jev-latest", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0", "jev-preview"} {
+		s.fallbackPrices[model] = jevPricing
 	}
 
 	// ---- 智谱 GLM（Z.AI）----
@@ -1059,6 +1066,16 @@ func (s *BillingService) initFallbackPricing() {
 	// 语义，getFallbackPricing 末尾 return nil），显式拒绝而非误配。
 	// gpt-oss 两档（120b / 20b）价差约 4 倍，匹配必须按完整 tag 前缀分开，
 	// 禁止裸 "gpt-oss" 前缀（见 getFallbackPricing）。
+	// Clef / Clef-2（System One 决策模型）：输入 $0.24/M、输出免费（定价页输出标 "-"）。
+	// Source: https://ollama.com/pricing
+	// 无已公布缓存输入价，System One 只回报 input/output token，故仅输入计费、
+	// 不设 CacheReadPricePerToken（与 Jev 一致，不臆造缓存价）。
+	clefPricing := &ModelPricing{
+		InputPricePerToken:  0.24 / 1_000_000,
+		OutputPricePerToken: 0,
+	}
+	s.fallbackPrices["clef"] = clefPricing
+	s.fallbackPrices["clef-2"] = clefPricing
 	s.fallbackPrices["gpt-oss:120b"] = &ModelPricing{
 		InputPricePerToken:     0.15e-6,  // $0.15 per MTok
 		OutputPricePerToken:    0.60e-6,  // $0.60 per MTok
@@ -1232,7 +1249,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 			ImageOutputPricePerToken: p.OutputCostPerImageToken,
 		}
 	}
-	if modelLower == "jev-latest" {
+	// TypeSafe Jev：jev-latest、带版本 jev-* 与 jev-preview 别名统一按输入 $0.042/M。
+	// Source: https://docs.typesafe.ai/models
+	if modelLower == "jev-latest" || strings.HasPrefix(modelLower, "jev-") {
 		return s.fallbackPrices["jev-latest"]
 	}
 
@@ -1449,6 +1468,15 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// 兜底。前缀/子串规则天然覆盖 "-cloud" 变体（真实请求形态，见
 	// openai_gateway_ollama_cloud_max_tokens_test.go）与其它 tag 后缀。未列出的
 	// ollama 模型名沿用白名单语义：落到函数末尾 return nil（拒绝计费）。
+	// Clef / Clef-2（System One 决策模型）：输入 $0.24/M、输出免费。
+	// Source: https://ollama.com/pricing
+	// 仅精确名与 tag 前缀匹配，禁止裸 "clef" 子串以免误命中无关模型。
+	if modelLower == "clef" || strings.HasPrefix(modelLower, "clef:") {
+		return s.fallbackPrices["clef"]
+	}
+	if modelLower == "clef-2" || strings.HasPrefix(modelLower, "clef-2:") {
+		return s.fallbackPrices["clef-2"]
+	}
 	if strings.HasPrefix(modelLower, "gpt-oss:120b") {
 		return s.fallbackPrices["gpt-oss:120b"]
 	}

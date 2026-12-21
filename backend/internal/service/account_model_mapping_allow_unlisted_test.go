@@ -63,7 +63,7 @@ func TestAccountModelMappingAllowUnlistedKeepsPlatformFallbackRules(t *testing.T
 }
 
 func TestAccountModelMappingAllowUnlistedKeepsExplicitPlatformFilters(t *testing.T) {
-	for _, platform := range []string{PlatformOllamaCloud, PlatformOpenAI} {
+	for _, platform := range []string{PlatformOllamaCloud, PlatformTypeSafe, PlatformOpenAI} {
 		t.Run(platform, func(t *testing.T) {
 			account := Account{ID: 1, Platform: platform, Type: AccountTypeAPIKey, Credentials: map[string]any{
 				"model_mapping":                        map[string]any{"public-alias": "outbound"},

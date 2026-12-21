@@ -1913,16 +1913,51 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('codex_video_read_bridge_enabled')
   })
 
-  it('hides Codex video_read bridge control for setup-token, apikey, and spark shadow accounts', () => {
+  it('hydrates and submits Codex video_read bridge explicit opt-in for OpenAI API Key accounts', async () => {
+    const account = buildAccount()
+    account.type = 'apikey'
+    account.extra = {
+      openai: { codex_video_read_bridge_enabled: true, keep_me: 'ok' }
+    }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    expect(wrapper.text()).toContain('admin.accounts.openai.codexVideoReadBridge')
+    expect(wrapper.text()).toContain('admin.accounts.openai.codexVideoReadBridgeApiKeyDesc')
+    expect(wrapper.text()).toContain('admin.accounts.openai.codexVideoReadBridgeBadgeEnabled')
+    expect(wrapper.find('button[data-testid="codex-video-read-bridge-inherit"]').exists()).toBe(false)
+    expect(wrapper.find('button[data-testid="codex-video-read-bridge-enabled"]').exists()).toBe(true)
+    expect(wrapper.find('button[data-testid="codex-video-read-bridge-disabled"]').exists()).toBe(true)
+
+    await wrapper.get('button[data-testid="codex-video-read-bridge-disabled"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('codex_video_read_bridge')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('codex_video_read_bridge_enabled')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai).toEqual({ keep_me: 'ok' })
+
+    updateAccountMock.mockClear()
+    await wrapper.get('button[data-testid="codex-video-read-bridge-enabled"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.codex_video_read_bridge).toBe(true)
+    wrapper.unmount()
+
+    // Unset API key defaults to disabled badge.
+    const defaultAPIKey = buildAccount()
+    defaultAPIKey.type = 'apikey'
+    defaultAPIKey.extra = {}
+    const defaultWrapper = mountModal(defaultAPIKey)
+    expect(defaultWrapper.text()).toContain('admin.accounts.openai.codexVideoReadBridgeBadgeDisabled')
+    defaultWrapper.unmount()
+  })
+
+  it('hides Codex video_read bridge control for setup-token and spark shadow accounts', () => {
     const setupTokenWrapper = mountModal(buildOpenAISetupTokenAccount())
     expect(setupTokenWrapper.find('[data-testid="codex-video-read-bridge-enabled"]').exists()).toBe(false)
     setupTokenWrapper.unmount()
-
-    const apiKeyAccount = buildAccount()
-    apiKeyAccount.type = 'apikey'
-    const apiKeyWrapper = mountModal(apiKeyAccount)
-    expect(apiKeyWrapper.find('[data-testid="codex-video-read-bridge-enabled"]').exists()).toBe(false)
-    apiKeyWrapper.unmount()
 
     const shadowAccount = buildAccount()
     shadowAccount.parent_account_id = 99
@@ -2518,11 +2553,11 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
   })
 
-  it('does not offer unrestricted fallback for an Ollama Cloud mapping', () => {
+  it.each(['ollama_cloud', 'typesafe'] as const)('does not offer unrestricted fallback for a %s mapping', (platform) => {
     const account = buildAccount()
-    account.platform = 'ollama_cloud'
+    account.platform = platform
     account.type = 'apikey'
-    account.credentials.model_mapping = { 'public-alias': 'gpt-oss:120b' }
+    account.credentials.model_mapping = { 'public-alias': 'outbound' }
     const wrapper = mountModal(account)
     expect(wrapper.findAll('input').some(input => input.element.value === 'public-alias')).toBe(true)
     expect(wrapper.find('[data-testid="model-mapping-allow-unlisted-toggle"]').exists()).toBe(false)
@@ -2744,6 +2779,48 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     expect(
       wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').attributes('aria-checked')
     ).toBe('false')
+    wrapper.unmount()
+  })
+})
+
+describe('EditAccountModal typesafe regressions', () => {
+  beforeEach(() => {
+    resetPlatformCatalog()
+    authIsSimpleMode.value = true
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+  })
+
+  it('loads extra.allowed_models whitelist for typesafe accounts', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'typesafe',
+      type: 'apikey',
+      credentials: {
+        api_key: 'ts-secret',
+        base_url: 'https://api.typesafe.ai'
+      },
+      extra: {
+        allowed_models: ['jev-1.16.0', 'clef-2']
+      }
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('jev-1.16.0,clef-2')
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    const submitted = payload?.credentials
+    expect(submitted).toMatchObject({
+      base_url: 'https://api.typesafe.ai',
+      model_mapping: {
+        'jev-1.16.0': 'jev-1.16.0',
+        'clef-2': 'clef-2'
+      }
+    })
+    expect(payload?.extra?.allowed_models).toBeUndefined()
     wrapper.unmount()
   })
 })
