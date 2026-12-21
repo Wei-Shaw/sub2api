@@ -125,17 +125,20 @@ func TestGetAvailableModels_MergesOllamaCloudAllowedModels(t *testing.T) {
 				{
 					ID:          1,
 					Platform:    PlatformOllamaCloud,
+					Type:        AccountTypeAPIKey,
 					Credentials: map[string]any{},
 					Extra:       map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"gpt-oss:120b", "qwen3:32b"}},
 				},
 				{
 					ID:          2,
 					Platform:    PlatformOllamaCloud,
+					Type:        AccountTypeAPIKey,
 					Credentials: map[string]any{"model_mapping": map[string]any{"alias:latest": "gpt-oss:120b"}},
 				},
 				{
 					ID:          3,
 					Platform:    PlatformOllamaCloud,
+					Type:        AccountTypeAPIKey,
 					Credentials: map[string]any{},
 				},
 			},
@@ -149,7 +152,7 @@ func TestGetAvailableModels_MergesOllamaCloudAllowedModels(t *testing.T) {
 	// 全部账号都是 deny-all（无 mapping 无清单）→ 无可用模型列表。
 	denyAllGroup := int64(9103)
 	repo.byGroup[denyAllGroup] = []Account{
-		{ID: 4, Platform: PlatformOllamaCloud, Credentials: map[string]any{}},
+		{ID: 4, Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey, Credentials: map[string]any{}},
 	}
 	require.Nil(t, svc.GetAvailableModels(context.Background(), &denyAllGroup, PlatformOllamaCloud))
 

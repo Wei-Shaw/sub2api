@@ -144,6 +144,38 @@ func TestGetModelPricing_JevLatestInputOnlyAndChannelOverride(t *testing.T) {
 	require.Equal(t, output, pricing.OutputPricePerToken)
 }
 
+func TestGetModelPricing_JevAndClefFallback(t *testing.T) {
+	svc := newTestBillingService()
+
+	tests := []struct {
+		model string
+		input float64
+	}{
+		{"jev-latest", 0.042 / 1_000_000},
+		{"jev-1.16.0", 0.042 / 1_000_000},
+		{"jev-1.14.0", 0.042 / 1_000_000},
+		{"jev-1.13.0", 0.042 / 1_000_000},
+		{"jev-preview", 0.042 / 1_000_000},
+		{"clef", 0.24 / 1_000_000},
+		{"clef-2", 0.24 / 1_000_000},
+		{"clef:27b", 0.24 / 1_000_000},
+		{"clef-2:35b-a3b", 0.24 / 1_000_000},
+	}
+
+	for _, tt := range tests {
+		pricing, err := svc.GetModelPricing(tt.model)
+		require.NoError(t, err, "模型 %s", tt.model)
+		require.InDelta(t, tt.input, pricing.InputPricePerToken, 1e-15, "模型 %s 输入价格", tt.model)
+		require.Zero(t, pricing.OutputPricePerToken, "模型 %s 输出价格", tt.model)
+	}
+
+	// 未列出的模型仍须拒绝，避免 clef/jev 匹配过度放宽。
+	for _, model := range []string{"clef-unknown", "xclef", "jev"} {
+		_, err := svc.GetModelPricing(model)
+		require.Error(t, err, "模型 %s 不应匹配内置回退价", model)
+	}
+}
+
 // issue #3394: fallback warn 应按模型名去重,每个模型每进程最多打一条,
 // 避免热路径每请求刷屏 ops_system_logs。
 func TestGetModelPricing_FallbackWarnLoggedOncePerModel(t *testing.T) {
