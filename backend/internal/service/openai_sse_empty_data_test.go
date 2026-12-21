@@ -75,8 +75,9 @@ func TestOpenAISSEScannerPreservesNonemptyEvents(t *testing.T) {
 			scanner := newOpenAISSEJSONDocumentScanner(bufio.NewScanner(strings.NewReader(tc.input)))
 			var lines strings.Builder
 			for scanner.Scan() {
-				lines.WriteString(scanner.Text())
-				lines.WriteByte('\n')
+				_, err := lines.WriteString(scanner.Text())
+				require.NoError(t, err)
+				require.NoError(t, lines.WriteByte('\n'))
 			}
 			require.NoError(t, scanner.Err())
 			require.Equal(t, tc.want, lines.String())
