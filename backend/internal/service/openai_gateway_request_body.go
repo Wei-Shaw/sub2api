@@ -758,6 +758,57 @@ func normalizeOpenAICompactRequestBody(body []byte) ([]byte, bool, error) {
 	return normalized, true, nil
 }
 
+func isOpenAIPlaceholderToolType(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == "" || strings.EqualFold(name, "none") || strings.EqualFold(name, "null")
+}
+
+// Some clients emit placeholder entries alongside real tools. Limit cleanup
+// to explicit top-level declarations. In particular, tool_choice:"none" is
+// meaningful, and a tool without a type may still be a legacy definition.
+func dropOpenAIPlaceholderTools(body []byte) ([]byte, bool, error) {
+	if !bytes.Contains(body, []byte(`"tools"`)) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
+	tools := parseRawJSONView(body).Get("tools")
+	if !tools.IsArray() {
+		return body, false, nil
+	}
+	isPlaceholder := func(tool gjson.Result) bool {
+		if tool.Type == gjson.Null {
+			return true
+		}
+		kind := tool.Get("type")
+		return (kind.Type == gjson.Null && kind.Exists()) ||
+			(kind.Type == gjson.String && isOpenAIPlaceholderToolType(kind.Str))
+	}
+	// Do not allocate a replacement or re-encode a normal payload.
+	found := false
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		found = isPlaceholder(tool)
+		return !found
+	})
+	if !found {
+		return body, false, nil
+	}
+	kept := make([]byte, 0, len(tools.Raw))
+	kept = append(kept, '[')
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		if !isPlaceholder(tool) {
+			if len(kept) > 1 {
+				kept = append(kept, ',')
+			}
+			kept = append(kept, tool.Raw...)
+		}
+		return true
+	})
+	out, err := sjson.SetRawBytes(body, "tools", append(kept, ']'))
+	if err != nil {
+		return body, false, fmt.Errorf("remove placeholder Responses tools: %w", err)
+	}
+	return out, true, nil
+}
+
 func normalizeOpenAIParallelToolCallsWithoutTools(body []byte, responsesLite bool) ([]byte, bool, error) {
 	if responsesLite {
 		return body, false, nil
@@ -2075,6 +2126,12 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 				changed = true
 			}
 		}
+	}
+	if next, dropped, err := dropOpenAIPlaceholderTools(normalized); err != nil {
+		return body, false, err
+	} else if dropped {
+		normalized = next
+		changed = true
 	}
 	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
 		return body, false, err
