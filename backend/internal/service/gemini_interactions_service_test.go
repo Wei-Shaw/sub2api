@@ -374,3 +374,138 @@ func TestGeminiForwardInteractions_ImageGenerationDisabledGroupRejects(t *testin
 	require.Zero(t, stub.calls)
 	requireGeminiImagePermissionError(t, rec, "INVALID_ARGUMENT")
 }
+
+func TestGeminiForwardInteractions_ResponseFormat8KBillingAndCamelCaseUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	respJSON := `{
+		"id": "v1_rf_8k",
+		"object": "interaction",
+		"model": "gemini-nano-banana-3",
+		"status": "completed",
+		"outputs": [
+			{"type": "image", "mimeType": "image/png", "data": "` + geminiTestPNG + `"}
+		],
+		"usage_metadata": {
+			"totalInputTokens": 200,
+			"totalCachedTokens": 50,
+			"totalOutputTokens": 4500,
+			"totalThoughtTokens": 300,
+			"outputTokensByModality": [
+				{"modality": "IMAGE", "tokenCount": 4200}
+			]
+		}
+	}`
+	stub := &interactionsHTTPStub{
+		resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(respJSON)),
+		},
+	}
+	svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: stub}
+	account := &Account{
+		ID:          49,
+		Platform:    PlatformGemini,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "k", "base_url": "https://generativelanguage.googleapis.com"},
+	}
+
+	reqBody := []byte(`{"model":"gemini-nano-banana-3","input":"upscale","response_format":{"type":"image","image_size":"8K"}}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(string(reqBody)))
+
+	result, interactionID, err := svc.ForwardInteractions(context.Background(), c, account, "gemini-nano-banana-3", false, reqBody)
+	require.NoError(t, err)
+	require.Equal(t, "v1_rf_8k", interactionID)
+	require.Equal(t, 1, result.ImageCount)
+	require.Equal(t, ImageBillingSize8K, result.ImageSize)
+	require.Equal(t, 150, result.Usage.InputTokens)
+	require.Equal(t, 50, result.Usage.CacheReadInputTokens)
+	require.Equal(t, 4800, result.Usage.OutputTokens)
+	require.Equal(t, 4200, result.Usage.ImageOutputTokens)
+}
+
+func TestGeminiForwardInteractions_FailedStreamAndTextOnlyDoNotPhantomChargeImage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("sse error or failed interaction does not fall back to 1 image and records ops stream error", func(t *testing.T) {
+		sseBody := strings.Join([]string{
+			"event: interaction.created",
+			`data: {"event_type":"interaction.created","interaction":{"id":"v1_fail_1","model":"gemini-nano-banana-3","status":"in_progress"}}`,
+			"",
+			"event: error",
+			`data: {"event_type":"error","error":{"code":"invalid_request","message":"Unsupported SVG parameter combination"}}`,
+			"",
+		}, "\n")
+		stub := &interactionsHTTPStub{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream; charset=utf-8"}},
+				Body:       io.NopCloser(strings.NewReader(sseBody)),
+			},
+		}
+		svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: stub}
+		account := &Account{
+			ID:          50,
+			Platform:    PlatformGemini,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "k", "base_url": "https://generativelanguage.googleapis.com"},
+		}
+		reqBody := []byte(`{"model":"gemini-nano-banana-3","stream":true,"input":"bad","response_format":{"type":"image","image_size":"8K"}}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(string(reqBody)))
+
+		result, interactionID, err := svc.ForwardInteractions(context.Background(), c, account, "gemini-nano-banana-3", true, reqBody)
+		require.NoError(t, err)
+		require.Empty(t, interactionID, "failed interaction must not be bound for continuation")
+		require.Zero(t, result.ImageCount, "failed stream with 0 images must not trigger 1-image fallback")
+		require.False(t, result.ImageEndpoint)
+
+		streamErr, ok := GetOpsStreamError(c)
+		require.True(t, ok)
+		require.True(t, streamErr.RequestScoped)
+		require.Equal(t, http.StatusBadRequest, streamErr.IntendedStatus)
+		require.Contains(t, streamErr.Message, "Unsupported SVG parameter combination")
+	})
+
+	t.Run("completed text-only output on image model bills zero images", func(t *testing.T) {
+		respJSON := `{
+			"id": "v1_text_only",
+			"object": "interaction",
+			"model": "gemini-nano-banana-3",
+			"status": "completed",
+			"outputs": [
+				{"type": "text", "text": "I can answer your text question without generating an image."}
+			],
+			"usage": {"total_input_tokens": 12, "total_output_tokens": 18}
+		}`
+		stub := &interactionsHTTPStub{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(respJSON)),
+			},
+		}
+		svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: stub}
+		account := &Account{
+			ID:          51,
+			Platform:    PlatformGemini,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "k", "base_url": "https://generativelanguage.googleapis.com"},
+		}
+		reqBody := []byte(`{"model":"gemini-nano-banana-3","input":"hello"}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(string(reqBody)))
+
+		result, interactionID, err := svc.ForwardInteractions(context.Background(), c, account, "gemini-nano-banana-3", false, reqBody)
+		require.NoError(t, err)
+		require.Equal(t, "v1_text_only", interactionID)
+		require.Zero(t, result.ImageCount)
+		require.False(t, result.ImageEndpoint)
+		require.Equal(t, 12, result.Usage.InputTokens)
+		require.Equal(t, 18, result.Usage.OutputTokens)
+	})
+}

@@ -4588,7 +4588,8 @@ func (s *GeminiMessagesCompatService) extractImageInputSize(body []byte) string 
 }
 
 // extractGeminiImageInputSize extracts image resolution/size from Gemini generateContent
-// and Interactions request bodies (supporting camelCase, snake_case, and top-level image_config).
+// and Interactions request bodies (supporting camelCase, snake_case, top-level image_config,
+// and Interactions response_format object/array).
 func extractGeminiImageInputSize(body []byte) string {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return ""
@@ -4605,6 +4606,34 @@ func extractGeminiImageInputSize(body []byte) string {
 		}
 		return ""
 	}
+	extractFromResponseFormat := func(rf gjson.Result) string {
+		if rf.IsObject() {
+			return extractFromImageConfig(rf)
+		}
+		if rf.IsArray() {
+			fallback := ""
+			found := ""
+			rf.ForEach(func(_, item gjson.Result) bool {
+				val := extractFromImageConfig(item)
+				if val == "" {
+					return true
+				}
+				if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "image") {
+					found = val
+					return false
+				}
+				if fallback == "" {
+					fallback = val
+				}
+				return true
+			})
+			if found != "" {
+				return found
+			}
+			return fallback
+		}
+		return ""
+	}
 	for _, genKey := range []string{"generationConfig", "generation_config"} {
 		gen := root.Get(genKey)
 		if !gen.IsObject() {
@@ -4615,9 +4644,19 @@ func extractGeminiImageInputSize(body []byte) string {
 				return val
 			}
 		}
+		for _, rfKey := range []string{"responseFormat", "response_format"} {
+			if val := extractFromResponseFormat(gen.Get(rfKey)); val != "" {
+				return val
+			}
+		}
 	}
 	for _, imgKey := range []string{"imageConfig", "image_config"} {
 		if val := extractFromImageConfig(root.Get(imgKey)); val != "" {
+			return val
+		}
+	}
+	for _, rfKey := range []string{"responseFormat", "response_format"} {
+		if val := extractFromResponseFormat(root.Get(rfKey)); val != "" {
 			return val
 		}
 	}

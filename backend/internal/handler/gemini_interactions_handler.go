@@ -215,6 +215,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 			if selection.Acquired && selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
+			stickyGuard.MarkAccountCleared(apiKey.GroupID, account.ID)
 			fs.FailedAccountIDs[account.ID] = struct{}{}
 			skippedIncompatible = true
 			continue
@@ -363,9 +364,12 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 			}
 		})
 		stickyGuard.MarkServed()
-		if stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) {
+		if sessionKey != "" && (stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) || skippedIncompatible) {
 			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 			replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
+			if sessionBoundAccountID > 0 && skippedIncompatible && sessionBoundAccountID != account.ID {
+				replaceable = append(replaceable, sessionBoundAccountID)
+			}
 			_ = h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable)
 			cancelBind()
 		}

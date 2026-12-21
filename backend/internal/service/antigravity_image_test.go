@@ -79,6 +79,13 @@ func TestExtractImageSize_ValidSizes(t *testing.T) {
 
 	body = []byte(`{"generation_config":{"image_config":{"resolution":"8K"}}}`)
 	require.Equal(t, "8K", NormalizeImageBillingTierOrDefault(svc.extractImageInputSize(body)))
+
+	// response_format object & array (Interactions API ImageResponseFormat)
+	body = []byte(`{"response_format":{"type":"image","image_size":"8K"}}`)
+	require.Equal(t, "8K", NormalizeImageBillingTierOrDefault(svc.extractImageInputSize(body)))
+
+	body = []byte(`{"response_format":[{"type":"text"},{"type":"image","imageSize":"4K"}]}`)
+	require.Equal(t, "4K", NormalizeImageBillingTierOrDefault(svc.extractImageInputSize(body)))
 }
 
 // TestExtractImageSize_CaseInsensitive 测试大小写不敏感
