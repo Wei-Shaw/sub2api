@@ -1219,7 +1219,7 @@ func groupCodexModelSupportsImageInput(
 		}
 	}
 	switch platform {
-	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud,
+	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud,
 		PlatformAnthropic:
 	default:
 		return false
@@ -1405,12 +1405,40 @@ func isClaudeCodexImageInputFallbackModel(modelID string) bool {
 	return strings.HasPrefix(normalized, "claude-")
 }
 
+// The MiniMax Codex catalog declares text and image input. Infer this only
+// for documented models on the actual official route. Relays can declare
+// their own capabilities through metadata or image_input_models.
+// https://platform.minimax.io/docs/m-plan/codex
+func officialMiniMaxCodexImageInput(account *Account, upstreamModel string) bool {
+	if account.Type != AccountTypeAPIKey || (account.Platform != PlatformMiniMax && account.Platform != PlatformOpenAI) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(upstreamModel)) {
+	case "minimax-m3", "minimax-m3.1-flash", "minimax-m4", "minimax-m4-highspeed":
+	default:
+		return false
+	}
+	baseURL := account.GetOpenAIBaseURL()
+	if account.IsMiniMax() && account.IsAdaptiveAPIProtocol() {
+		baseURL = account.GetCNProtocolBaseURL(APIProtocolResponses)
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return false
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "api.minimaxi.com", "api.minimax.cn", "api.minimax.io", "api-us.minimax.io":
+		return true
+	}
+	return false
+}
+
 func accountCodexModelSupportsImageInput(account *Account, upstreamModel string) bool {
 	if account == nil {
 		return false
 	}
 	switch account.Platform {
-	case PlatformOpenAI, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
+	case PlatformOpenAI, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
 		if accountDeclaresImageInputModel(account, upstreamModel) {
 			return true
 		}
@@ -1426,6 +1454,9 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 				return stringSliceContains(modalities, "image")
 			}
 		}
+		if officialMiniMaxCodexImageInput(account, upstreamModel) {
+			return true
+		}
 		if account.IsCommandCode() {
 			// Only infer capabilities for the provider's own endpoints when a
 			// synced model has no input modalities.
@@ -1433,6 +1464,9 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 			return model == "deepseek-v4.1-flash" &&
 				strings.TrimRight(account.GetOpenAIBaseURL(), "/") == DefaultCommandCodeBaseURL &&
 				strings.TrimRight(account.GetCNProtocolBaseURL(APIProtocolResponses), "/") == DefaultCommandCodeBaseURL
+		}
+		if account.IsMiniMax() {
+			return false
 		}
 		if strings.EqualFold(strings.TrimSpace(upstreamModel), "deepseek-v4-flash-vision-exp") {
 			return account.Type == AccountTypeAPIKey
