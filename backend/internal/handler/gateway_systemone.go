@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"errors"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
@@ -54,7 +56,18 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		zap.Any("group_id", apiKey.GroupID),
 	)
 
-	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	mediaType, params, parseErr := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	var wire []byte
+	var err error
+	if mediaType == "multipart/form-data" {
+		if parseErr != nil || params["boundary"] == "" {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "missing or invalid multipart boundary")
+			return
+		}
+		wire, err = pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+	} else {
+		wire, err = readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	}
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -63,7 +76,14 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		h.errorResponse(c, status, "invalid_request_error", message)
 		return
 	}
-	model, err := typesafe.ValidateSystemOneRequest(body)
+	body := wire
+	var model, contentType string
+	if mediaType == "multipart/form-data" {
+		body, model, err = typesafe.ValidateMultipart(wire, params["boundary"])
+		contentType = mime.FormatMediaType(mediaType, map[string]string{"boundary": params["boundary"]})
+	} else {
+		model, err = typesafe.ValidateSystemOneRequest(body)
+	}
 	if err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -197,7 +217,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		service.SetOpsUpstreamModel(c, model)
 
 		forwardStart := time.Now()
-		result, forwardErr := h.gatewayService.ForwardSystemOne(c.Request.Context(), c, account, body)
+		result, forwardErr := h.gatewayService.ForwardSystemOne(c.Request.Context(), c, account, service.SystemOneRequest{Model: model, Body: wire, ContentType: contentType})
 		if accountRelease != nil {
 			accountRelease()
 		}
@@ -244,7 +264,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		}
 
 		c.Data(result.StatusCode, result.ContentType, result.Body)
-		h.recordSystemOneUsage(c, apiKey, account, subscription, channelMapping, model, body, result, subject.UserID, pricingAt)
+		h.recordSystemOneUsage(c, apiKey, account, subscription, channelMapping, model, wire, result, subject.UserID, pricingAt)
 		return
 	}
 }

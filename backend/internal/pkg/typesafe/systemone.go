@@ -12,17 +12,22 @@ var ErrStreamingUnsupported = errors.New("typesafe system one does not support s
 
 type systemOneEnvelope struct {
 	Model     json.RawMessage `json:"model"`
+	Assets    json.RawMessage `json:"assets"`
 	State     json.RawMessage `json:"state"`
 	Questions json.RawMessage `json:"questions"`
 	Stream    json.RawMessage `json:"stream"`
 }
 
 var (
-	systemOneRequestFields  = []string{"model", "state", "questions", "stream"}
+	systemOneRequestFields  = []string{"model", "state", "assets", "questions", "stream"}
 	systemOneQuestionFields = []string{"type", "instructions", "criteria"}
 )
 
 func ValidateSystemOneRequest(body []byte) (string, error) {
+	return validateSystemOneRequest(body, nil)
+}
+
+func validateSystemOneRequest(body []byte, parts map[string]bool) (string, error) {
 	var envelope systemOneEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return "", errors.New("invalid JSON request")
@@ -44,6 +49,9 @@ func ValidateSystemOneRequest(body []byte) (string, error) {
 	if err := validateStringObjectOrArray(envelope.State, "state"); err != nil {
 		return "", err
 	}
+	if err := validateAssets(envelope.Assets, parts); err != nil {
+		return "", err
+	}
 	questionsRaw := bytes.TrimSpace(envelope.Questions)
 	var questions map[string]json.RawMessage
 	if len(questionsRaw) == 0 || questionsRaw[0] != '{' || json.Unmarshal(questionsRaw, &questions) != nil || len(questions) == 0 {
@@ -62,14 +70,14 @@ func ValidateSystemOneRequest(body []byte) (string, error) {
 		}
 	}
 	for id, raw := range questions {
-		if err := validateQuestion(id, raw); err != nil {
+		if err := validateQuestion(id, raw, len(envelope.Assets) > 0); err != nil {
 			return "", err
 		}
 	}
 	return model, nil
 }
 
-func validateQuestion(id string, raw json.RawMessage) error {
+func validateQuestion(id string, raw json.RawMessage, hasAssets bool) error {
 	raw = bytes.TrimSpace(raw)
 	var question struct {
 		Type         json.RawMessage `json:"type"`
@@ -93,6 +101,10 @@ func validateQuestion(id string, raw json.RawMessage) error {
 	}
 
 	switch typ {
+	case "box":
+		if !hasAssets {
+			return fmt.Errorf("question %q: box requires image assets", id)
+		}
 	case "noul":
 		criteria := bytes.TrimSpace(question.Criteria)
 		if len(criteria) == 0 || bytes.Equal(criteria, []byte("null")) {

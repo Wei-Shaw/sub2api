@@ -31,9 +31,15 @@ func (e *SystemOneUpstreamError) Error() string {
 	return fmt.Sprintf("typesafe upstream rejected request with status %d", e.StatusCode)
 }
 
-func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, account *Account, body []byte) (*SystemOneForwardResult, error) {
+type SystemOneRequest struct {
+	Model       string
+	Body        []byte
+	ContentType string
+}
+
+func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, account *Account, input SystemOneRequest) (*SystemOneForwardResult, error) {
 	started := time.Now()
-	model := gjson.GetBytes(body, "model").String()
+	model, body := input.Model, input.Body
 	if account == nil || !account.IsTypeSafe() || account.Type != AccountTypeAPIKey {
 		return nil, errors.New("invalid typesafe account")
 	}
@@ -48,6 +54,13 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, key, body)
 	if err != nil {
 		return nil, err
+	}
+	if input.ContentType != "" {
+		req.Header.Set("Content-Type", input.ContentType)
+	}
+	// Only forward the image opt-in, never arbitrary client headers.
+	if input.ContentType != "" || gjson.GetBytes(body, "assets").Exists() || (c != nil && c.Request != nil && strings.EqualFold(c.GetHeader(typesafe.ImagesHeader), "true")) {
+		req.Header.Set(typesafe.ImagesHeader, "true")
 	}
 	upstreamURL := req.URL.Scheme + "://" + req.URL.Host + req.URL.Path
 	proxyURL := ""
