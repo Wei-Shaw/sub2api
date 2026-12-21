@@ -4584,20 +4584,81 @@ func convertClaudeGenerationConfig(req map[string]any) map[string]any {
 }
 
 func (s *GeminiMessagesCompatService) extractImageInputSize(body []byte) string {
-	var req struct {
-		GenerationConfig *struct {
-			ImageConfig *struct {
-				ImageSize string `json:"imageSize"`
-			} `json:"imageConfig"`
-		} `json:"generationConfig"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
+	return extractGeminiImageInputSize(body)
+}
+
+// extractGeminiImageInputSize extracts image resolution/size from Gemini generateContent
+// and Interactions request bodies (supporting camelCase, snake_case, top-level image_config,
+// and Interactions response_format object/array).
+func extractGeminiImageInputSize(body []byte) string {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return ""
 	}
-
-	if req.GenerationConfig != nil && req.GenerationConfig.ImageConfig != nil {
-		return strings.TrimSpace(req.GenerationConfig.ImageConfig.ImageSize)
+	root := gjson.ParseBytes(body)
+	extractFromImageConfig := func(img gjson.Result) string {
+		if !img.IsObject() {
+			return ""
+		}
+		for _, sizeKey := range []string{"imageSize", "image_size", "resolution"} {
+			if val := strings.TrimSpace(img.Get(sizeKey).String()); val != "" {
+				return val
+			}
+		}
+		return ""
 	}
-
+	extractFromResponseFormat := func(rf gjson.Result) string {
+		if rf.IsObject() {
+			return extractFromImageConfig(rf)
+		}
+		if rf.IsArray() {
+			fallback := ""
+			found := ""
+			rf.ForEach(func(_, item gjson.Result) bool {
+				val := extractFromImageConfig(item)
+				if val == "" {
+					return true
+				}
+				if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "image") {
+					found = val
+					return false
+				}
+				if fallback == "" {
+					fallback = val
+				}
+				return true
+			})
+			if found != "" {
+				return found
+			}
+			return fallback
+		}
+		return ""
+	}
+	for _, genKey := range []string{"generationConfig", "generation_config"} {
+		gen := root.Get(genKey)
+		if !gen.IsObject() {
+			continue
+		}
+		for _, imgKey := range []string{"imageConfig", "image_config"} {
+			if val := extractFromImageConfig(gen.Get(imgKey)); val != "" {
+				return val
+			}
+		}
+		for _, rfKey := range []string{"responseFormat", "response_format"} {
+			if val := extractFromResponseFormat(gen.Get(rfKey)); val != "" {
+				return val
+			}
+		}
+	}
+	for _, imgKey := range []string{"imageConfig", "image_config"} {
+		if val := extractFromImageConfig(root.Get(imgKey)); val != "" {
+			return val
+		}
+	}
+	for _, rfKey := range []string{"responseFormat", "response_format"} {
+		if val := extractFromResponseFormat(root.Get(rfKey)); val != "" {
+			return val
+		}
+	}
 	return ""
 }
