@@ -12,6 +12,9 @@
     "version": { "type": "string", "pattern": "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$" },
     "description": { "type": "string" },
     "author": { "type": "string", "maxLength": 160 },
+    "type": { "enum": ["transport", "web"] },
+    "routes": { "type": "array", "items": { "type": "string", "pattern": "^/plugins/[a-z0-9._-]+(?:/.*)?$" }, "uniqueItems": true },
+    "permissions": { "type": "array", "items": { "enum": ["host.auth.current_user.v1", "host.storage.plugin_namespace.v1", "host.storage.object_namespace.v1", "host.gateway.openai.v1", "host.proxy.resolve.v1"] }, "uniqueItems": true },
     "requires": {
       "type": "object",
       "additionalProperties": false,
@@ -31,9 +34,9 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "platform", "account_type"],
+        "required": ["id"],
         "properties": {
-          "id": { "const": "openai.oauth.outbound_transport.v1" },
+          "id": { "enum": ["openai.oauth.outbound_transport.v1", "web.application.v1"] },
           "platform": { "const": "openai" },
           "account_type": { "const": "oauth" }
         }
