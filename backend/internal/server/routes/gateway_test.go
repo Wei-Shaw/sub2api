@@ -106,6 +106,43 @@ func TestGatewayRoutesAlphaSearchRejectsUnsupportedGroup(t *testing.T) {
 	require.Contains(t, w.Body.String(), "only available for OpenAI and Composite groups")
 }
 
+func TestGatewayRoutesTranscribePathIsRegistered(t *testing.T) {
+	router := newGatewayRoutesTestRouter()
+	registered := make(map[string]bool)
+	for _, route := range router.Routes() {
+		if route.Method == http.MethodPost {
+			registered[route.Path] = true
+		}
+	}
+
+	require.True(t, registered["/backend-api/transcribe"], "POST /backend-api/transcribe should be registered")
+}
+
+func TestGatewayRoutesTranscribeRejectsUnsupportedGroup(t *testing.T) {
+	router := newGatewayRoutesTestRouter(service.PlatformGrok)
+	req := httptest.NewRequest(http.MethodPost, "/backend-api/transcribe", strings.NewReader("--x\r\n"))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), "Transcribe is not supported for this platform")
+}
+
+func TestGatewayRoutesTranscribeRespectsBodyLimit(t *testing.T) {
+	router := newGatewayRoutesTestRouterWithConfig(&config.Config{
+		Gateway: config.GatewayConfig{MaxBodySize: 1024, TextMaxBodySize: 1024},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/backend-api/transcribe", strings.NewReader(strings.Repeat("a", 4096)))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+}
+
 func TestGatewayRoutesOpenAIImagesPathsAreRegistered(t *testing.T) {
 	router := newGatewayRoutesTestRouter()
 

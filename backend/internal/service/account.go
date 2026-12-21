@@ -107,6 +107,9 @@ const (
 	// 排除 PAT / Agent Identity / 透传 / 影子账号）或显式开启 codex_video_read_bridge 且支持
 	// Responses API 的 OpenAI API Key 账号，用于服务端 video_read 桥接/中继。
 	OpenAIEndpointCapabilityCodexVideoRead OpenAIEndpointCapability = "codex_video_read"
+	// OpenAIEndpointCapabilityTranscribe 对应 chatgpt.com/backend-api/transcribe（ChatGPT 听写转写），
+	// 只有 ChatGPT 登录态才能调用：与 Live 相同，仅直连 OpenAI OAuth 账号（排除 PAT / Agent Identity）。
+	OpenAIEndpointCapabilityTranscribe OpenAIEndpointCapability = "transcribe"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -2114,7 +2117,7 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	}
 	switch capability {
 	case OpenAIEndpointCapabilityChatCompletions:
-	case OpenAIEndpointCapabilityLive:
+	case OpenAIEndpointCapabilityLive, OpenAIEndpointCapabilityTranscribe:
 		return a.Platform == PlatformOpenAI &&
 			a.Type == AccountTypeOAuth &&
 			!a.IsOpenAIPersonalAccessToken() &&
