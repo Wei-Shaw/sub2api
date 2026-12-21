@@ -23,6 +23,8 @@ import (
 	"go.uber.org/zap"
 )
 
+var errChatFirstOutputTimeout = errors.New("chat bridge timed out waiting for Responses output")
+
 // The Responses-shaped shortcut forwards a raw body. Strip fields that the
 // typed Chat Completions → Responses conversion omits for this upstream.
 var cursorResponsesUnsupportedFields = []string{
@@ -394,14 +396,35 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 
 	// 6. Build upstream request
+	// Both streaming and buffered Chat clients use a streaming Responses
+	// upstream. Budget one attempt using the final, policy-adjusted effort.
+	var firstOutputTimeout time.Duration
+	var effort string
+	if s.cfg != nil && s.cfg.Gateway.OpenAIChatFirstOutputTimeoutEnabled && account.Platform == PlatformOpenAI {
+		effort = optionalStringValue(extractOpenAIReasoningEffortFromBody(responsesBody, upstreamModel, billingModel, originalModel))
+		firstOutputTimeout = s.openAIFirstOutputTimeout(effort)
+	}
+	timeoutError := func(phase string, headers http.Header) error {
+		if c.Request != nil && c.Request.Context().Err() != nil {
+			return c.Request.Context().Err()
+		}
+		return s.newOpenAIFirstOutputTimeoutError(ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account),
+			startTime, originalModel, effort, firstOutputTimeout, phase, headers)
+	}
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	cancelUpstream := func() {}
-	if clientStream {
+	var headerGuard *openAIFirstOutputHeaderGuard
+	if firstOutputTimeout > 0 {
+		upstreamCtx, headerGuard = newOpenAIFirstOutputHeaderGuard(upstreamCtx, releaseUpstreamCtx, startTime.Add(firstOutputTimeout))
+		cancelUpstream = headerGuard.close
+	} else if clientStream {
 		upstreamCtx, cancelUpstream = context.WithCancel(upstreamCtx)
 	}
 	defer cancelUpstream()
 	upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, responsesBody, token, true, promptCacheKey, false)
-	releaseUpstreamCtx()
+	if headerGuard == nil {
+		releaseUpstreamCtx()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}
@@ -421,6 +444,13 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		proxyURL = account.Proxy.URL()
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	if headerGuard != nil && headerGuard.stopHeaderWait() {
+		cancelUpstream()
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, timeoutError("response_headers", nil)
+	}
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 	}
@@ -474,12 +504,22 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 
 	// 9. Handle normal response
+	var firstOutput <-chan time.Time
+	if firstOutputTimeout > 0 {
+		timer := time.NewTimer(time.Until(startTime.Add(firstOutputTimeout)))
+		defer timer.Stop()
+		firstOutput = timer.C
+	}
 	var result *OpenAIForwardResult
 	var handleErr error
 	if clientStream {
-		result, handleErr = s.handleChatStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime, len(body))
+		result, handleErr = s.handleChatStreamingResponseWithFirstOutput(resp, c, account, originalModel, billingModel, upstreamModel, startTime, len(body), firstOutput)
 	} else {
-		result, handleErr = s.handleChatBufferedStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
+		result, handleErr = s.handleChatBufferedStreamingResponseWithFirstOutput(resp, c, account, originalModel, billingModel, upstreamModel, startTime, firstOutput)
+	}
+	if errors.Is(handleErr, errChatFirstOutputTimeout) {
+		cancelUpstream()
+		return nil, timeoutError("semantic_output", resp.Header)
 	}
 	stampOpenAIResponsesUpstreamEndpoint(c, result)
 
@@ -733,9 +773,22 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	upstreamModel string,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
+	return s.handleChatBufferedStreamingResponseWithFirstOutput(resp, c, account, originalModel, billingModel, upstreamModel, startTime, nil)
+}
+
+func (s *OpenAIGatewayService) handleChatBufferedStreamingResponseWithFirstOutput(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	startTime time.Time,
+	firstOutput <-chan time.Time,
+) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, priorModels, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai chat_completions buffered", requestID)
+	finalResponse, usage, acc, priorModels, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminalWithFirstOutput(resp, c, account, "openai chat_completions buffered", requestID, firstOutput)
 	if err != nil {
 		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err)
 	}
@@ -910,6 +963,20 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	startTime time.Time,
 	requestBodyLen int,
 ) (*OpenAIForwardResult, error) {
+	return s.handleChatStreamingResponseWithFirstOutput(resp, c, account, originalModel, billingModel, upstreamModel, startTime, requestBodyLen, nil)
+}
+
+func (s *OpenAIGatewayService) handleChatStreamingResponseWithFirstOutput(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	startTime time.Time,
+	requestBodyLen int,
+	firstOutput <-chan time.Time,
+) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
@@ -1001,6 +1068,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
+		if firstOutput != nil && (isTerminalEvent || openAIStreamDataStartsClientOutput(payload, event.Type)) {
+			firstOutput = nil
+		}
 		if isTerminalEvent {
 			terminalEventType = strings.TrimSpace(event.Type)
 			if event.Usage != nil {
@@ -1112,6 +1182,14 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 						zap.Error(err),
 						zap.String("request_id", requestID),
 					)
+					continue
+				}
+				// Hold only the initial role while waiting. Discard repeated empty
+				// deltas so a metadata-only stream cannot grow this buffer.
+				if firstOutput != nil {
+					if event.Type == "response.created" && len(pendingSSE) == 0 {
+						pendingSSE = append(pendingSSE, sse)
+					}
 					continue
 				}
 				if !clientOutputStarted && !refusalDetector.ShouldReleaseClientOutput() {
@@ -1260,7 +1338,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	}
 
 	// No keepalive: fast synchronous path
-	if streamInterval <= 0 && keepaliveInterval <= 0 {
+	if streamInterval <= 0 && keepaliveInterval <= 0 && firstOutput == nil {
 		var parser openAICompatSSEFrameParser
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -1378,6 +1456,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				return finalizeStream()
 			}
 
+		case <-firstOutput:
+			if clientDisconnected {
+				return nil, context.Canceled
+			}
+			return nil, errChatFirstOutputTimeout
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {
@@ -1403,9 +1486,19 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if time.Since(lastDataAt) < keepaliveInterval {
 				continue
 			}
-			// Send SSE comment as keepalive
-			writeStreamHeaders()
-			if _, err := fmt.Fprint(c.Writer, ":\n\n"); err != nil {
+			// Keep attempt-specific headers private until semantic output.
+			if firstOutput != nil {
+				if !c.Writer.Written() {
+					s.newStreamHeaderWriter(c, nil)()
+				}
+			} else {
+				writeStreamHeaders()
+			}
+			n, err := fmt.Fprint(c.Writer, ":\n\n")
+			if firstOutput != nil {
+				recordOpenAIStreamKeepaliveBytes(c, n)
+			}
+			if err != nil {
 				logger.L().Info("openai chat_completions stream: client disconnected during keepalive",
 					zap.String("request_id", requestID),
 				)

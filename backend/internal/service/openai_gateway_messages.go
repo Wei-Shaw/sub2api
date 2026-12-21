@@ -890,6 +890,17 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	logPrefix string,
 	requestID string,
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, error) {
+	return s.readOpenAICompatBufferedTerminalWithFirstOutput(resp, c, account, logPrefix, requestID, nil)
+}
+
+func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithFirstOutput(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	logPrefix string,
+	requestID string,
+	firstOutput <-chan time.Time,
+) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, error) {
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
@@ -1034,6 +1045,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				)
 				continue
 			}
+			if firstOutput != nil && openAIStreamDataStartsClientOutput(payload, event.Type) {
+				firstOutput = nil
+			}
 			s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
 			acc.ProcessEvent(&event)
@@ -1053,6 +1067,8 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				return response, usage, acc, prior, event.Type, []byte(payload), nil
 			}
 
+		case <-firstOutput:
+			return nil, usage, acc, prior, "", nil, errChatFirstOutputTimeout
 		case <-timeoutCh:
 			_ = resp.Body.Close()
 			logger.L().Warn(logPrefix+": data interval timeout",
