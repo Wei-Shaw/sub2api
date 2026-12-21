@@ -243,11 +243,14 @@ func (s *SettingService) IsTotpEncryptionKeyConfigured() bool {
 // 开启时会话与登录时的 IP/User-Agent 绑定，任一变化立即失效并撤销该会话。
 // 默认关闭：移动网络/多出口 IP 场景下 IP 频繁变化会导致登录后立即掉线。
 func (s *SettingService) IsSessionBindingEnabled(ctx context.Context) bool {
+	enabled, _ := s.ReadSessionBindingEnabled(ctx)
+	return enabled
+}
+
+// ReadSessionBindingEnabled lets sensitive operations distinguish missing settings from a failed read.
+func (s *SettingService) ReadSessionBindingEnabled(ctx context.Context) (bool, error) {
 	value, err := s.settingRepo.GetValue(ctx, SettingKeySessionBindingEnabled)
-	if err != nil {
-		return false // 默认关闭
-	}
-	return value == "true"
+	return value == "true" && err == nil, err
 }
 
 // IsStepUpEnabled 检查敏感操作 step-up 2FA 门控是否启用（默认关闭）。

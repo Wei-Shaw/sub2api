@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -51,9 +53,26 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	schedulerSnapshotSvc := service.NewSchedulerSnapshotService(nil, nil, nil, nil, cfg)
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
 
+	dbConfig := &config.Config{Database: config.DatabaseConfig{
+		Host: "127.0.0.1", Port: 1, User: "unused", DBName: "unused", SSLMode: "disable",
+	}}
+	exportDB, err := repository.ProvideUsageExportDB(dbConfig)
+	require.NoError(t, err)
+	defer func() { _ = exportDB.Close() }()
+	exportAuthDB, err := repository.ProvideUsageExportAuthDB(dbConfig)
+	require.NoError(t, err)
+	defer func() { _ = exportAuthDB.Close() }()
+	// Construct the lazy pool without issuing any queries or opening a socket.
+	settings, users := exportAuthDB.Services()
+	require.NotNil(t, settings)
+	require.NotNil(t, users)
+
 	cleanup := provideCleanup(
 		nil, // entClient
 		nil, // redis
+		nil, // panel rate limiter
+		exportDB,
+		exportAuthDB,
 		&service.OpsMetricsCollector{},
 		&service.OpsAggregationService{},
 		&service.OpsAlertEvaluatorService{},
@@ -109,4 +128,13 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	require.NotPanics(t, func() {
 		cleanup()
 	})
+	reader, ok := repository.ProvideUsageLogRepository(nil, nil, exportDB).(interface {
+		ListUsageExportRows(context.Context, service.UsageExportQuery) ([]service.UsageExportRow, error)
+	})
+	require.True(t, ok)
+	_, err = reader.ListUsageExportRows(context.Background(), service.UsageExportQuery{})
+	require.ErrorContains(t, err, "usage export database is closed")
+	settings, users = exportAuthDB.Services()
+	require.Nil(t, settings)
+	require.Nil(t, users)
 }

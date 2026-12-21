@@ -10,6 +10,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// RegisterUsageExportRoute registers the REST-only export. It is not part of
+// the administrative router used by management MCP.
+func RegisterUsageExportRoute(v1 *gin.RouterGroup, h *handler.Handlers, adminAuth middleware.AdminAuthMiddleware,
+	auditLog middleware.AuditLogMiddleware, panel *middleware.PanelRateLimiter, exportAccess, compliance gin.HandlerFunc,
+) {
+	beforeAuth, afterAuth := middleware.UsageExportAuthBudget()
+	// Keep auditing outside the limiter and run compliance only after admission.
+	v1.GET("/admin/usage/export", beforeAuth, exportAccess, gin.HandlerFunc(adminAuth), afterAuth,
+		gin.HandlerFunc(auditLog), panel.UsageExport(), compliance, h.Admin.Usage.Export)
+}
+
 // RegisterAdminRoutes 注册管理员路由
 func RegisterAdminRoutes(
 	v1 *gin.RouterGroup,

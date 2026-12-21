@@ -36,16 +36,44 @@ type panelRateLimitAllower interface {
 //   - 配置走进程内缓存（60s TTL），热路径零 DB 访问。
 //   - Redis 异常一律 fail-open：限流是保护措施，不能反过来把面板打挂。
 type PanelRateLimiter struct {
-	limiter        panelRateLimitAllower
-	settingService *service.SettingService
+	limiter            panelRateLimitAllower
+	usageExportLimiter panelRateLimitAllower
+	usageExportClient  *redis.Client
+	settingService     *service.SettingService
 }
 
 // NewPanelRateLimiter 创建面板限流器。
 func NewPanelRateLimiter(redisClient *redis.Client, settingService *service.SettingService) *PanelRateLimiter {
-	return &PanelRateLimiter{
+	p := &PanelRateLimiter{
 		limiter:        middleware.NewRateLimiter(redisClient),
 		settingService: settingService,
 	}
+	if redisClient != nil {
+		// An isolated, small pool prevents ordinary Redis I/O policy from overriding the export deadline.
+		options := *redisClient.Options()
+		options.ContextTimeoutEnabled = true
+		options.Dialer = usageExportRedisDialer(options.TLSConfig)
+		options.MaxRetries = -1
+		options.DialTimeout = usageExportRedisTimeout
+		options.PoolTimeout = usageExportRedisTimeout
+		options.ReadTimeout = usageExportRedisTimeout
+		options.WriteTimeout = usageExportRedisTimeout
+		options.PoolSize = usageExportConcurrency
+		options.MaxActiveConns = usageExportConcurrency
+		options.MinIdleConns = 0
+		options.MaxIdleConns = usageExportConcurrency
+		p.usageExportClient = redis.NewClient(&options)
+		p.usageExportLimiter = middleware.NewRateLimiter(p.usageExportClient)
+	}
+	return p
+}
+
+// Close releases the export limiter's own connection pool, not the shared Redis client.
+func (p *PanelRateLimiter) Close() error {
+	if p == nil || p.usageExportClient == nil {
+		return nil
+	}
+	return p.usageExportClient.Close()
 }
 
 // Global 认证面板接口的全局按用户限流（宽松档，覆盖所有登录后端点）。
