@@ -92,9 +92,21 @@
       ]"
     >
       <div v-for="item in activeModelStatuses" :key="`${item.kind}-${item.model}`" class="group relative mb-1 break-inside-avoid">
+        <!-- 高阶模型静默降智隔离（可点击打开指纹检测弹窗） -->
+        <button
+          v-if="item.kind === 'model_downgrade'"
+          type="button"
+          class="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/35 dark:text-amber-300 dark:hover:bg-amber-900/55"
+          data-testid="model-downgrade-badge"
+          @click.stop="emit('show-model-fingerprint', account)"
+        >
+          <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
+          {{ t('admin.accounts.modelFingerprint.badgeDowngraded', { model: item.model }) }}
+          <span class="text-[10px] opacity-75">{{ formatCountdown(item.reset_at) }}</span>
+        </button>
         <!-- 积分已用尽 -->
         <span
-          v-if="item.kind === 'credits_exhausted'"
+          v-else-if="item.kind === 'credits_exhausted'"
           class="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/30 dark:text-red-400"
         >
           <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
@@ -124,7 +136,9 @@
           class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[320px] -translate-x-1/2 whitespace-nowrap rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
         >
           {{
-            item.kind === 'credits_exhausted'
+            item.kind === 'model_downgrade'
+              ? t('admin.accounts.modelFingerprint.badgeTooltip', { model: item.model, time: formatDateTimeToMinute(item.reset_at) })
+              : item.kind === 'credits_exhausted'
               ? t('admin.accounts.status.creditsExhaustedUntil', { time: formatDateTimeToMinute(item.reset_at) })
               : item.kind === 'credits_active'
                 ? t('admin.accounts.status.modelCreditOveragesUntil', { model: formatScopeName(item.model), time: formatDateTimeToMinute(item.reset_at) })
@@ -134,6 +148,32 @@
             class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
           ></div>
         </div>
+      </div>
+    </div>
+
+    <!-- Observe-only Model Downgrade Indicator (不停止工作，仅列表可见提醒) -->
+    <div v-if="observeOnlyDowngrade" class="group relative">
+      <button
+        type="button"
+        class="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/35 dark:text-amber-300 dark:hover:bg-amber-900/55"
+        data-testid="model-downgrade-observe-badge"
+        @click.stop="emit('show-model-fingerprint', account)"
+      >
+        <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
+        {{ t('admin.accounts.modelFingerprint.badgeDowngradedObserve', { model: observeOnlyDowngrade.model }) }}
+      </button>
+      <div
+        class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[320px] -translate-x-1/2 whitespace-nowrap rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
+      >
+        {{
+          t('admin.accounts.modelFingerprint.badgeObserveTooltip', {
+            model: observeOnlyDowngrade.model,
+            time: observeOnlyDowngrade.checked_at ? formatDateTimeToMinute(observeOnlyDowngrade.checked_at) : '-'
+          })
+        }}
+        <div
+          class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
+        ></div>
       </div>
     </div>
 
@@ -173,6 +213,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'show-temp-unsched', account: Account): void
+  (e: 'show-model-fingerprint', account: Account): void
 }>()
 
 // Computed: is rate limited (429)
@@ -182,10 +223,12 @@ const isRateLimited = computed(() => {
 })
 
 type AccountModelStatusItem = {
-  kind: 'rate_limit' | 'credits_exhausted' | 'credits_active'
+  kind: 'rate_limit' | 'credits_exhausted' | 'credits_active' | 'model_downgrade'
   model: string
   reset_at: string
 }
+
+const MODEL_DOWNGRADE_SCOPE_PREFIX = 'openai:downgrade_above:'
 
 // Computed: active model statuses (普通模型限流 + 积分耗尽 + 走积分中)
 const activeModelStatuses = computed<AccountModelStatusItem[]>(() => {
@@ -206,7 +249,10 @@ const activeModelStatuses = computed<AccountModelStatusItem[]>(() => {
   for (const [model, info] of Object.entries(modelLimits)) {
     if (new Date(info.rate_limit_reset_at) <= now) continue
 
-    if (model === 'AICredits') {
+    if (model.startsWith(MODEL_DOWNGRADE_SCOPE_PREFIX)) {
+      const ceiling = model.slice(MODEL_DOWNGRADE_SCOPE_PREFIX.length).trim() || 'gpt-5.6-luna'
+      items.push({ kind: 'model_downgrade', model: ceiling, reset_at: info.rate_limit_reset_at })
+    } else if (model === 'AICredits') {
       // AICredits key → 积分已用尽
       items.push({ kind: 'credits_exhausted', model, reset_at: info.rate_limit_reset_at })
     } else if (allowOverages && !hasActiveAICredits) {
@@ -219,6 +265,26 @@ const activeModelStatuses = computed<AccountModelStatusItem[]>(() => {
   }
 
   return items
+})
+
+// Computed: observe-only silent downgrade badge from extra.openai_model_fingerprint
+// Shown whenever an account is detected as downgraded without an active isolation badge.
+const observeOnlyDowngrade = computed<{ model: string; checked_at?: string } | null>(() => {
+  if (activeModelStatuses.value.some(item => item.kind === 'model_downgrade')) {
+    return null
+  }
+  const extra = props.account.extra as Record<string, unknown> | undefined
+  const fp = extra?.openai_model_fingerprint as
+    | { status?: string; downgraded?: boolean; detected_model?: string; checked_at?: string }
+    | undefined
+  if (!fp) return null
+  if (fp.downgraded === true || fp.status === 'downgraded') {
+    return {
+      model: fp.detected_model || 'gpt-5.6-luna',
+      checked_at: fp.checked_at
+    }
+  }
+  return null
 })
 
 const formatScopeName = (scope: string): string => {
