@@ -8,13 +8,32 @@ import { buildModelMappingObject, claudeModels, getModelsByPlatform, getPresetMa
 import { BUILTIN_PLATFORM_CATALOG, resetPlatformCatalog, setPlatformCatalog } from '@/constants/platformCatalog'
 
 describe('useModelWhitelist', () => {
-  it('Kimi Coding Plan model options include exact K3.1 IDs', () => {
+  it('Kimi model options include the API Platform and Coding Plan IDs', () => {
     for (const platform of ['kimi', 'moonshot']) {
       const models = getModelsByPlatform(platform)
       expect(models).toContain('k3.1-pro')
       expect(models).toContain('k3.1-pro-highspeed')
+      expect(models).toContain('kimi-k3.1-pro')
+      expect(models).toContain('kimi-k3.1-pro-highspeed')
+      expect(models).toContain('kimi-k3')
+      expect(models).toEqual(expect.arrayContaining([
+        'kimi-k2.7-code', 'kimi-k2.7-code-highspeed', 'kimi-k2.6', 'kimi-for-coding-highspeed'
+      ]))
       expect(models).not.toContain('k3.1')
     }
+  })
+
+  it('lists Zhipu vision models and current GLM-5 models by API ID', () => {
+    expect(getModelsByPlatform('zhipu')).toEqual(expect.arrayContaining([
+      'glm-4.5v', 'glm-4.6v', 'glm-4.6v-flash', 'glm-4.6v-flashx',
+      'glm-5.3-flashx', 'glm-5.3-flashx-legal', 'glm-5.4'
+    ]))
+  })
+
+  it('lists both MiniMax M4 models with the official capitalization', () => {
+    expect(getModelsByPlatform('minimax')).toEqual(expect.arrayContaining([
+      'MiniMax-M4', 'MiniMax-M4-Highspeed'
+    ]))
   })
 
   // ollama_cloud 与后端同源静态表（backend/internal/service/ollama_cloud_models.go
