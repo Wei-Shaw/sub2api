@@ -89,6 +89,11 @@ func TestNormalizeOpenAIResponsesRejectedFieldRetryBodyRejectsAmbiguousErrors(t 
 			body:         []byte(`{"max_output_tokens":4096,"truncation":"auto"}`),
 			responseBody: []byte(`{"error":{"code":"unsupported_parameter","message":"Unsupported parameter: truncation.","param":"max_output_tokens"}}`),
 		},
+		{
+			name:         "max tool calls validation error",
+			body:         []byte(`{"max_tool_calls":0}`),
+			responseBody: []byte(`{"error":{"code":"invalid_request_error","message":"max_tool_calls must be at least 1","param":"max_tool_calls"}}`),
+		},
 	}
 
 	for _, tt := range tests {
@@ -347,6 +352,45 @@ func TestOpenAIGatewayService_APIKeyRetriesExplicitlyRejectedTopLevelTruncation(
 	require.Len(t, upstream.bodies, 2)
 	require.Equal(t, "auto", gjson.GetBytes(upstream.bodies[0], "truncation").String())
 	require.False(t, gjson.GetBytes(upstream.bodies[1], "truncation").Exists())
+	require.Equal(t, "keep", gjson.GetBytes(upstream.bodies[1], "input").String())
+}
+
+func TestNormalizeOpenAIResponsesRejectedFieldRetryBodyRemovesExplicitlyRejectedTopLevelMaxToolCalls(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.5","max_tool_calls":1,"tools":[{"type":"web_search"}],"input":"keep"}`)
+	responses := [][]byte{
+		[]byte(`{"error":{"code":"unsupported_parameter","message":"Unsupported parameter: max_tool_calls","param":"max_tool_calls"}}`),
+		[]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported parameter: max_tool_calls"}}`),
+		[]byte(`{"detail":"Unsupported parameter: max_tool_calls"}`),
+		[]byte(`{"error":{"code":"unknown_parameter","message":"Unknown parameter: 'max_tool_calls'."}}`),
+	}
+	for _, responseBody := range responses {
+		retryBody, reason, changed, err := normalizeOpenAIResponsesRejectedFieldRetryBody(http.StatusBadRequest, body, responseBody)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "max_tool_calls parameter rejection", reason)
+		require.False(t, gjson.GetBytes(retryBody, "max_tool_calls").Exists())
+		require.Equal(t, "web_search", gjson.GetBytes(retryBody, "tools.0.type").String())
+		require.Equal(t, "keep", gjson.GetBytes(retryBody, "input").String())
+	}
+}
+
+func TestOpenAIGatewayService_APIKeyRetriesExplicitlyRejectedTopLevelMaxToolCalls(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.5","stream":false,"max_tool_calls":1,"tools":[{"type":"web_search"}],"input":"keep"}`)
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"Unsupported parameter: max_tool_calls"}}`),
+		newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"output":[],"usage":{"input_tokens":1,"output_tokens":1,"input_tokens_details":{"cached_tokens":0}}}`),
+	}}
+
+	result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
+		context.Background(), newOpenAIRejectedFieldTestContext(body), newOpenAIRejectedFieldTestAccount(), body,
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, upstream.bodies, 2)
+	require.Equal(t, int64(1), gjson.GetBytes(upstream.bodies[0], "max_tool_calls").Int())
+	require.False(t, gjson.GetBytes(upstream.bodies[1], "max_tool_calls").Exists())
+	require.Equal(t, "web_search", gjson.GetBytes(upstream.bodies[1], "tools.0.type").String())
 	require.Equal(t, "keep", gjson.GetBytes(upstream.bodies[1], "input").String())
 }
 
