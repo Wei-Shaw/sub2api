@@ -853,38 +853,89 @@ async function handleRestart() {
 
   restarting.value = true
   restartCountdown.value = 8
+  let previousBootId: string | undefined
 
   try {
-    await restartService()
-    // Service will restart, page will reload automatically or show disconnected
-  } catch (error) {
-    // Expected - connection will be lost during restart
+    const res = await restartService()
+    previousBootId = res?.boot_id
+  } catch {
+    // Expected if unsupervised process exits immediately
     console.log('Service restarting...')
   }
 
-  // Start countdown
+  // Under zero-downtime blue-green reload, /health stays 200 on the retiring worker
+  // while the new worker boots; poll early and reload as soon as X-Sub2API-Boot-ID changes.
+  if (previousBootId) {
+    const countdownInterval = setInterval(() => {
+      if (restartCountdown.value > 1) {
+        restartCountdown.value--
+      }
+    }, 1000)
+    await waitForWorkerSwitchAndReload(previousBootId, countdownInterval)
+    return
+  }
+
+  // Legacy unsupervised fallback: wait countdown then check /health
   const countdownInterval = setInterval(() => {
     restartCountdown.value--
     if (restartCountdown.value <= 0) {
       clearInterval(countdownInterval)
-      // Try to check if service is back before reload
       checkServiceAndReload()
     }
   }, 1000)
 }
 
+async function waitForWorkerSwitchAndReload(
+  previousBootId: string,
+  countdownInterval: ReturnType<typeof setInterval>
+) {
+  const maxAttempts = 60 // Up to ~30s for slow migrations on small servers
+  const pollIntervalMs = 500
+
+  try {
+    // Brief initial delay so supervisor spawns replacement worker
+    await new Promise((resolve) => setTimeout(resolve, 600))
+
+    for (let i = 0; i < maxAttempts; i++) {
+      try {
+        const response = await fetch('/health', {
+          method: 'GET',
+          cache: 'no-store'
+        })
+        if (response.ok) {
+          const currentBootId = response.headers.get('x-sub2api-boot-id')
+          // Reload once a new worker (different boot ID) or rolled-back legacy binary (no header) answers
+          if (!currentBootId || currentBootId !== previousBootId) {
+            clearInterval(countdownInterval)
+            restartCountdown.value = 0
+            window.location.reload()
+            return
+          }
+        }
+      } catch {
+        // Transient disconnect during legacy exec handoff, keep polling
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+    }
+  } finally {
+    clearInterval(countdownInterval)
+  }
+
+  window.location.reload()
+}
+
 async function checkServiceAndReload() {
-  const maxRetries = 5
+  const maxRetries = 10
   const retryDelay = 1000
 
   for (let i = 0; i < maxRetries; i++) {
     try {
       const response = await fetch('/health', {
         method: 'GET',
-        cache: 'no-cache'
+        cache: 'no-store'
       })
       if (response.ok) {
-        // Service is back, reload page
         window.location.reload()
         return
       }
