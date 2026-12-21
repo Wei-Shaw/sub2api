@@ -86,10 +86,10 @@ func TestCodexMiniMaxImageForwarding(t *testing.T) {
 	for _, protocol := range []string{APIProtocolResponses, APIProtocolAdaptive, APIProtocolChatCompletions, APIProtocolAnthropic} {
 		t.Run(protocol, func(t *testing.T) {
 			events := "data: " + `{"type":"response.completed","response":{"id":"result","model":"MiniMax-M4","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1}}}` + "\n\n"
-			if protocol == APIProtocolChatCompletions {
+			switch protocol {
+			case APIProtocolChatCompletions:
 				events = "data: " + `{"id":"chat","object":"chat.completion.chunk","model":"MiniMax-M4","choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
-			}
-			if protocol == APIProtocolAnthropic {
+			case APIProtocolAnthropic:
 				events = miniAnthropicSSEStream()
 			}
 			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(events))}}
@@ -101,13 +101,14 @@ func TestCodexMiniMaxImageForwarding(t *testing.T) {
 			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
 			_, err := svc.Forward(context.Background(), c, account, []byte(body))
 			require.NoError(t, err)
-			if protocol == APIProtocolAnthropic {
+			switch protocol {
+			case APIProtocolAnthropic:
 				require.True(t, strings.HasSuffix(upstream.lastReq.URL.Path, "/v1/messages"))
 				require.Equal(t, imageURL, gjson.GetBytes(upstream.lastBody, "messages.0.content.1.source.url").String())
-			} else if protocol == APIProtocolChatCompletions {
+			case APIProtocolChatCompletions:
 				require.Equal(t, "/v1/chat/completions", upstream.lastReq.URL.Path)
 				require.Equal(t, imageURL, gjson.GetBytes(upstream.lastBody, "messages.0.content.1.image_url.url").String())
-			} else {
+			default:
 				require.Equal(t, "/v1/responses", upstream.lastReq.URL.Path)
 				require.Equal(t, imageURL, gjson.GetBytes(upstream.lastBody, "input.0.content.1.image_url").String())
 			}
