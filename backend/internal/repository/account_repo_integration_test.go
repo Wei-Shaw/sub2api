@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -168,6 +170,56 @@ func (s *AccountRepoSuite) TestCreate() {
 	got, err := s.repo.GetByID(s.ctx, account.ID)
 	s.Require().NoError(err, "GetByID")
 	s.Require().Equal("test-create", got.Name)
+}
+
+func TestSchedulingRecheckKeepsBindingsWithoutQueryingGroups(t *testing.T) {
+	// Interceptors are shared by a client's transactions. Keep the counter local to this test.
+	root := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, integrationDB)))
+	tx, err := root.Tx(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	client := tx.Client()
+	repo := newAccountRepositoryWithSQL(root, integrationDB, nil)
+	ctx := dbent.NewTxContext(t.Context(), tx)
+	check := require.New(t)
+	proxy := mustCreateProxy(t, client, &service.Proxy{Name: "recheck"})
+	account := mustCreateAccount(t, client, &service.Account{
+		Name: "recheck", ProxyID: &proxy.ID,
+		Credentials: map[string]any{"api_key": "fixture"}, Extra: map[string]any{"flag": true},
+	})
+	first := mustCreateGroup(t, client, &service.Group{Name: "first"})
+	second := mustCreateGroup(t, client, &service.Group{Name: "second"})
+	mustBindAccountToGroup(t, client, account.ID, second.ID, 2)
+	mustBindAccountToGroup(t, client, account.ID, first.ID, 1)
+
+	groupReads := 0
+	client.Group.Intercept(dbent.InterceptFunc(func(next dbent.Querier) dbent.Querier {
+		return dbent.QuerierFunc(func(ctx context.Context, query dbent.Query) (dbent.Value, error) {
+			groupReads++
+			return next.Query(ctx, query)
+		})
+	}))
+	got, err := repo.GetByIDForSchedulingRecheck(ctx, account.ID)
+	check.NoError(err)
+	check.Zero(groupReads)
+	check.Equal([]int64{first.ID, second.ID}, got.GroupIDs)
+	check.NotNil(got.Proxy)
+	full, err := repo.GetByID(ctx, account.ID)
+	check.NoError(err)
+	check.Positive(groupReads)
+	check.Len(full.Groups, 2)
+	full.Groups = nil
+	for i := range full.AccountGroups {
+		full.AccountGroups[i].Group = nil
+	}
+	check.Equal(full, got)
+
+	check.NoError(newAccountRepositoryWithSQL(client, tx, nil).RemoveFromGroup(ctx, account.ID, first.ID))
+	updated, err := repo.GetByIDForSchedulingRecheck(ctx, account.ID)
+	check.NoError(err)
+	check.Equal([]int64{second.ID}, updated.GroupIDs)
+	_, err = repo.GetByIDForSchedulingRecheck(ctx, -1)
+	check.ErrorIs(err, service.ErrAccountNotFound)
 }
 
 func (s *AccountRepoSuite) TestGetByID_NotFound() {
