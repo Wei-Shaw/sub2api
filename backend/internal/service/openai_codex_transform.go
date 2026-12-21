@@ -172,7 +172,6 @@ var openAIChatGPTInternalUnsupportedFields = []string{
 }
 
 var openAICodexOAuthUnsupportedFields = append([]string{
-	"max_output_tokens",
 	"max_completion_tokens",
 	"temperature",
 	"top_p",
@@ -209,13 +208,11 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 	}
 
 	if opts.IsCompact {
-		if _, ok := reqBody["store"]; ok {
-			delete(reqBody, "store")
-			result.Modified = true
-		}
-		if _, ok := reqBody["stream"]; ok {
-			delete(reqBody, "stream")
-			result.Modified = true
+		for _, key := range []string{"store", "stream", "max_output_tokens"} {
+			if _, ok := reqBody[key]; ok {
+				delete(reqBody, key)
+				result.Modified = true
+			}
 		}
 	} else {
 		// OAuth 走 ChatGPT internal API 时，store 必须为 false；显式 true 也会强制覆盖。
@@ -226,6 +223,13 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		}
 		if v, ok := reqBody["stream"].(bool); !ok || !v {
 			reqBody["stream"] = true
+			result.Modified = true
+		}
+		// ChatGPT internal Codex endpoint supports max_output_tokens, but drop an
+		// explicit JSON null so it stays equivalent to omitting the limit and
+		// cannot trigger type-validation 400s.
+		if val, ok := reqBody["max_output_tokens"]; ok && val == nil {
+			delete(reqBody, "max_output_tokens")
 			result.Modified = true
 		}
 	}
