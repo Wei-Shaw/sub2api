@@ -29,9 +29,12 @@ func TestNormalizeTier(t *testing.T) {
 	}{
 		{name: "empty string", raw: "", expected: ""},
 		{name: "free-tier", raw: "free-tier", expected: "FREE"},
+		{name: "g1-plus-tier", raw: "g1-plus-tier", expected: "PLUS"},
 		{name: "g1-pro-tier", raw: "g1-pro-tier", expected: "PRO"},
+		{name: "g1-pro-plus-tier stays PRO", raw: "g1-pro-plus-tier", expected: "PRO"},
 		{name: "g1-ultra-tier", raw: "g1-ultra-tier", expected: "ULTRA"},
 		{name: "unknown-something", raw: "unknown-something", expected: "UNKNOWN"},
+		{name: "Google AI Plus contains plus keyword", raw: "Google AI Plus", expected: "PLUS"},
 		{name: "Google AI Pro contains pro keyword", raw: "Google AI Pro", expected: "PRO"},
 		{name: "case insensitive FREE", raw: "FREE-TIER", expected: "FREE"},
 		{name: "case insensitive Ultra", raw: "Ultra Plan", expected: "ULTRA"},
