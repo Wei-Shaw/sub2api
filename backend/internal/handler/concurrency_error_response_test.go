@@ -32,6 +32,15 @@ func TestConcurrencyErrorResponse(t *testing.T) {
 			wantMessage: "Concurrency limit exceeded for account, please retry later",
 		},
 		{
+			name:        "api key concurrency timeout keeps the api key slot type",
+			err:         &ConcurrencyError{SlotType: "api_key", IsTimeout: true},
+			slotType:    "user",
+			wantStatus:  http.StatusTooManyRequests,
+			wantType:    "rate_limit_error",
+			wantCode:    gatewayConcurrencyLimitCode,
+			wantMessage: "Concurrency limit exceeded for api_key, please retry later",
+		},
+		{
 			name:        "full local wait queue has gateway code",
 			err:         &WaitQueueFullError{SlotType: "account"},
 			slotType:    "account",

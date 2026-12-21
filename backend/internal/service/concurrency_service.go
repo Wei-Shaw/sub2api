@@ -56,9 +56,16 @@ type ConcurrencyCache interface {
 }
 
 type APIKeyConcurrencyCache interface {
+	// AcquireAPIKeySlot 原子抢占 API Key 并发槽位（maxConcurrency>0 时由调用方保证）。
+	// 与账号/用户槽位使用同一 Lua 脚本与同一套 key 语义，因此多实例下计数一致。
+	AcquireAPIKeySlot(ctx context.Context, apiKeyID int64, maxConcurrency int, requestID string) (bool, error)
 	TrackAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error
 	ReleaseAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error
 	GetAPIKeyConcurrencyBatch(ctx context.Context, apiKeyIDs []int64) (map[int64]int, error)
+
+	// API Key 级等待队列计数（与用户/账号级同构，但使用独立 key 命名空间）。
+	IncrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64, maxWait int) (bool, error)
+	DecrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64) error
 }
 
 // OpenAIWSIngressLeaseCache owns the short-lived distributed lease used to
@@ -77,6 +84,11 @@ const (
 )
 
 var ErrOpenAIWSIngressLeaseLost = errors.New("openai websocket ingress lease lost")
+
+// ErrAPIKeyConcurrencyUnsupported 表示当前装配的 ConcurrencyCache 不支持 API Key 槽位。
+// 出现即说明实现与装配不一致，属于编程错误；对配置了上限的 key 必须显式失败，
+// 不能静默放行（否则等于静默取消限流）。
+var ErrAPIKeyConcurrencyUnsupported = errors.New("concurrency cache does not support api key slots")
 
 // OpenAIWSIngressLease keeps a Redis-backed ingress lease alive and cancels
 // its context if Redis cannot confirm ownership for a full lease lifetime.
@@ -445,6 +457,121 @@ func (s *ConcurrencyService) TrackAPIKeySlot(ctx context.Context, apiKeyID int64
 		if err := cache.ReleaseAPIKeySlot(bgCtx, apiKeyID, requestID); err != nil {
 			logger.LegacyPrintf("service.concurrency", "Warning: failed to release api key slot for %d (req=%s): %v", apiKeyID, requestID, err)
 		}
+	}
+}
+
+// AcquireAPIKeySlot attempts to acquire one concurrency slot for an API key.
+// It mirrors AcquireUserSlot/AcquireAccountSlot: the same Lua script, the same
+// slot TTL, the same fail-closed error policy. maxConcurrency<=0 is a no-op so
+// callers that keep the stats-only Track path can never be rejected by mistake.
+func (s *ConcurrencyService) AcquireAPIKeySlot(ctx context.Context, apiKeyID int64, maxConcurrency int) (*AcquireResult, error) {
+	if apiKeyID <= 0 || maxConcurrency <= 0 {
+		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
+	}
+	if s == nil || s.cache == nil {
+		// 配置了上限却没有并发缓存，属于装配错误：必须显式失败，不能静默放行。
+		return nil, ErrAPIKeyConcurrencyUnsupported
+	}
+	cache, ok := s.cache.(APIKeyConcurrencyCache)
+	if !ok {
+		return nil, ErrAPIKeyConcurrencyUnsupported
+	}
+
+	requestID := generateRequestID()
+	acquired, err := cache.AcquireAPIKeySlot(ctx, apiKeyID, maxConcurrency, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return &AcquireResult{Acquired: false}, nil
+	}
+
+	return &AcquireResult{
+		Acquired: true,
+		ReleaseFunc: func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := cache.ReleaseAPIKeySlot(bgCtx, apiKeyID, requestID); err != nil {
+				logger.LegacyPrintf("service.concurrency", "Warning: failed to release api key slot for %d (req=%s): %v", apiKeyID, requestID, err)
+			}
+		},
+	}, nil
+}
+
+// AcquireUserAndAPIKeySlot 在一轮内先抢 API Key 槽、再抢用户槽；用户槽抢不到时
+// 立即释放 API Key 槽，避免请求在「等待用户槽 + 选号 + 等待账号槽」期间长期占用
+// API Key 配额。waitOn 返回本次未抢到的那一级（"api_key" / "user"），供调用方
+// 选择有界等待队列与错误文案；两级都抢到则 waitOn 为空。
+func (s *ConcurrencyService) AcquireUserAndAPIKeySlot(
+	ctx context.Context,
+	userID int64,
+	userMaxConcurrency int,
+	apiKeyID int64,
+	apiKeyMaxConcurrency int,
+) (*AcquireResult, string, error) {
+	apiKeyResult, err := s.AcquireAPIKeySlot(ctx, apiKeyID, apiKeyMaxConcurrency)
+	if err != nil {
+		return nil, "", err
+	}
+	if apiKeyResult == nil || !apiKeyResult.Acquired {
+		return nil, "api_key", nil
+	}
+
+	userResult, err := s.AcquireUserSlot(ctx, userID, userMaxConcurrency)
+	if err != nil {
+		apiKeyResult.ReleaseFunc()
+		return nil, "", err
+	}
+	if userResult == nil || !userResult.Acquired {
+		apiKeyResult.ReleaseFunc()
+		return nil, "user", nil
+	}
+
+	return &AcquireResult{
+		Acquired: true,
+		ReleaseFunc: func() {
+			// 释放顺序与抢占顺序相反：先用户槽，再 API Key 槽。
+			if userResult.ReleaseFunc != nil {
+				userResult.ReleaseFunc()
+			}
+			if apiKeyResult.ReleaseFunc != nil {
+				apiKeyResult.ReleaseFunc()
+			}
+		},
+	}, "", nil
+}
+
+// IncrementAPIKeyWaitCount 与 IncrementWaitCount 同构：Redis 错误 fail-open。
+func (s *ConcurrencyService) IncrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64, maxWait int) (bool, error) {
+	if s == nil || s.cache == nil {
+		return true, nil
+	}
+	cache, ok := s.cache.(APIKeyConcurrencyCache)
+	if !ok {
+		return true, nil
+	}
+	result, err := cache.IncrementAPIKeyWaitCount(ctx, apiKeyID, maxWait)
+	if err != nil {
+		logger.LegacyPrintf("service.concurrency", "Warning: increment api key wait count failed for %d: %v", apiKeyID, err)
+		return true, nil
+	}
+	return result, nil
+}
+
+// DecrementAPIKeyWaitCount 与 DecrementWaitCount 同构：后台 ctx 保证一定执行。
+func (s *ConcurrencyService) DecrementAPIKeyWaitCount(ctx context.Context, apiKeyID int64) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	cache, ok := s.cache.(APIKeyConcurrencyCache)
+	if !ok {
+		return
+	}
+
+	bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cache.DecrementAPIKeyWaitCount(bgCtx, apiKeyID); err != nil {
+		logger.LegacyPrintf("service.concurrency", "Warning: decrement api key wait count failed for %d: %v", apiKeyID, err)
 	}
 }
 
