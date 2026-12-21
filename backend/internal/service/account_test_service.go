@@ -2998,7 +2998,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil && !(err == io.EOF && len(line) > 0) {
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
 				if seenFinish {
 					return complete()
@@ -3071,7 +3071,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil && !(err == io.EOF && len(line) > 0) {
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
 				return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 			}
@@ -3104,11 +3104,11 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			}
 		case "response.output_text.done":
 			if text, ok := data["text"].(string); ok && !seenText {
-				doneText.WriteString(text)
+				_, _ = doneText.WriteString(text)
 			}
 		case "response.output_item.done":
 			if !seenText && doneText.Len() == 0 {
-				itemText.WriteString(extractOpenAIResponsesCompletedText(map[string]any{"output": []any{data["item"]}}))
+				_, _ = itemText.WriteString(extractOpenAIResponsesCompletedText(map[string]any{"output": []any{data["item"]}}))
 			}
 		case "response.completed", "response.done":
 			response, _ := data["response"].(map[string]any)
