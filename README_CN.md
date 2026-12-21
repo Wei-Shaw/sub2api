@@ -607,6 +607,7 @@ default:
 - `security.url_allowlist.allow_insecure_http` 关闭校验时允许 HTTP URL
 - `security.url_allowlist.allow_private_hosts` 允许私有/本地 IP 地址
 - `security.response_headers.enabled` 可启用可配置响应头过滤（关闭时使用默认白名单）
+- `security.response_headers.additional_allowed` / `force_remove` 支持精确名称或尾部通配前缀（如 `anthropic-ratelimit-unified-*`，环境变量 `SECURITY_RESPONSE_HEADERS_ADDITIONAL_ALLOWED` 用逗号分隔）；`force_remove` 始终优先，放行前缀若为裸 `*`、少于 4 个字符或覆盖凭据类响应头（`set-cookie`、`authorization`、`x-api-key` 等）会在启动时报错
 - `security.csp` 配置 Content-Security-Policy
 - `billing.circuit_breaker` 计费异常时 fail-closed
 - `security.trust_forwarded_ip_for_api_key_acl` 控制旧版原始转发头接管（为升级兼容默认开启）；关闭后严格使用 `server.trusted_proxies`，其中只应填写直接连接 Sub2API 的精确代理 CIDR

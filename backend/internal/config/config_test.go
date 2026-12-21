@@ -2904,3 +2904,77 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestParseResponseHeaderRule(t *testing.T) {
+	valid := []struct {
+		raw   string
+		allow bool
+		want  ResponseHeaderRule
+	}{
+		{raw: " X-Extra ", allow: true, want: ResponseHeaderRule{Name: "x-extra"}},
+		{raw: "set-cookie", allow: true, want: ResponseHeaderRule{Name: "set-cookie"}},
+		{raw: "Anthropic-Ratelimit-Unified-*", allow: true, want: ResponseHeaderRule{Name: "anthropic-ratelimit-unified-", Prefix: true}},
+		{raw: "x-codex-*", allow: true, want: ResponseHeaderRule{Name: "x-codex-", Prefix: true}},
+		{raw: "x-*", allow: false, want: ResponseHeaderRule{Name: "x-", Prefix: true}},
+		{raw: "set-cookie*", allow: false, want: ResponseHeaderRule{Name: "set-cookie", Prefix: true}},
+	}
+	for _, tc := range valid {
+		got, err := ParseResponseHeaderRule(tc.raw, tc.allow)
+		require.NoError(t, err, tc.raw)
+		require.Equal(t, tc.want, got, tc.raw)
+	}
+
+	invalid := []struct {
+		raw   string
+		allow bool
+	}{
+		{raw: "*", allow: true},
+		{raw: " * ", allow: false},
+		{raw: "**", allow: true},
+		{raw: "x-*-foo", allow: true},
+		{raw: "x-*-foo*", allow: false},
+		{raw: "x y*", allow: true},
+		{raw: "x-*", allow: true},
+		{raw: "set-cookie*", allow: true},
+		{raw: "Set-*", allow: true},
+		{raw: "authorization*", allow: true},
+		{raw: "proxy-*", allow: true},
+		{raw: "x-api-key*", allow: true},
+		{raw: "x-api*", allow: true},
+		{raw: "cookie*", allow: true},
+	}
+	for _, tc := range invalid {
+		_, err := ParseResponseHeaderRule(tc.raw, tc.allow)
+		require.Error(t, err, tc.raw)
+	}
+}
+
+func TestValidateResponseHeaderRules(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+
+	cfg.Security.ResponseHeaders.AdditionalAllowed = []string{"x-extra", "anthropic-ratelimit-unified-*"}
+	cfg.Security.ResponseHeaders.ForceRemove = []string{"x-codex-internal-*"}
+	require.NoError(t, cfg.Validate())
+
+	cfg.Security.ResponseHeaders.AdditionalAllowed = []string{"*"}
+	require.ErrorContains(t, cfg.Validate(), "security.response_headers.additional_allowed")
+
+	cfg.Security.ResponseHeaders.AdditionalAllowed = nil
+	cfg.Security.ResponseHeaders.ForceRemove = []string{"x-*-foo"}
+	require.ErrorContains(t, cfg.Validate(), "security.response_headers.force_remove")
+}
+
+func TestLoadResponseHeaderPrefixRulesFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("SECURITY_RESPONSE_HEADERS_ADDITIONAL_ALLOWED", "anthropic-ratelimit-unified-*,x-codex-*")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, []string{"anthropic-ratelimit-unified-*", "x-codex-*"}, cfg.Security.ResponseHeaders.AdditionalAllowed)
+
+	resetViperWithJWTSecret(t)
+	t.Setenv("SECURITY_RESPONSE_HEADERS_ADDITIONAL_ALLOWED", "set-cookie*")
+	_, err = Load()
+	require.ErrorContains(t, err, "sensitive header")
+}
