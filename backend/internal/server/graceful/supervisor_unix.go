@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -63,6 +64,7 @@ type managedWorker struct {
 	gen       int
 	startedAt time.Time
 	cmd       *exec.Cmd
+	readySeen atomic.Bool
 	ctrlMu    sync.Mutex
 	ctrlWrite *os.File
 	closed    bool
@@ -582,6 +584,19 @@ func RunSupervisor(cfg SupervisorConfig) int {
 				spawningSwitchedLn = false
 
 				if !initialBootDone {
+					if failed.readySeen.Load() {
+						// Worker emitted READY just before dying (e.g. immediate OOM SIGKILL
+						// racing with READY delivery); treat cold boot as succeeded and respawn.
+						initialBootDone = true
+						if !shuttingDown {
+							log.Printf("[Supervisor] Worker (pid=%d, gen=%d) exited right after READY (%v)",
+								failed.pid, failed.gen, ex.err)
+							if done, code := scheduleCrashRespawn(ex.err); done {
+								return code
+							}
+						}
+						continue
+					}
 					_ = ln.Close()
 					return exitCodeFromError(ex.err)
 				}
@@ -707,12 +722,15 @@ func spawnWorkerProcess(
 		ctrlWrite: ctrlWrite,
 	}
 
+	evtDone := make(chan struct{})
 	go func() {
+		defer close(evtDone)
 		defer func() { _ = evtRead.Close() }()
 		scanner := bufio.NewScanner(evtRead)
 		for scanner.Scan() {
 			switch strings.TrimSpace(scanner.Text()) {
 			case evtReady:
+				w.readySeen.Store(true)
 				evtCh <- workerEvent{pid: pid, kind: workerEvtReady}
 			case evtReload:
 				evtCh <- workerEvent{pid: pid, kind: workerEvtReload}
@@ -722,6 +740,12 @@ func spawnWorkerProcess(
 
 	go func() {
 		waitErr := cmd.Wait()
+		// Wait briefly for the event pipe reader to reach EOF so any READY event
+		// written right before exit is recorded on w.readySeen before exitCh fires.
+		select {
+		case <-evtDone:
+		case <-time.After(200 * time.Millisecond):
+		}
 		exitCh <- workerExit{pid: pid, err: waitErr}
 	}()
 

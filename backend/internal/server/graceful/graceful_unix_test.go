@@ -4,6 +4,7 @@ package graceful_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -388,13 +389,52 @@ func fetchVersion(addr string) (*versionPayload, error) {
 	return &p, nil
 }
 
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	_, _ = b.buf.Write(p)
+	b.mu.Unlock()
+	return os.Stderr.Write(p)
+}
+
+func (b *syncLogBuffer) hasWorkerReady(pid int) bool {
+	b.mu.Lock()
+	content := b.buf.String()
+	b.mu.Unlock()
+	prefix := fmt.Sprintf("(pid=%d, gen=", pid)
+	for {
+		idx := strings.Index(content, prefix)
+		if idx < 0 {
+			return false
+		}
+		rest := content[idx+len(prefix):]
+		closeIdx := strings.IndexByte(rest, ')')
+		if closeIdx >= 0 && strings.HasPrefix(rest[closeIdx:], ") is READY") {
+			return true
+		}
+		content = rest
+	}
+}
+
+func waitSupervisorWorkerReady(t *testing.T, logs *syncLogBuffer, pid int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return logs.hasWorkerReady(pid)
+	}, 5*time.Second, 15*time.Millisecond, "supervisor never marked worker pid=%d READY", pid)
+}
+
 func startHelperSupervisor(t *testing.T, binPath, cfgPath string) *exec.Cmd {
-	cmd, _ := startHelperSupervisorWithWait(t, binPath, cfgPath)
+	cmd, _, _ := startHelperSupervisorFull(t, binPath, cfgPath)
 	return cmd
 }
 
-func startHelperSupervisorWithWait(t *testing.T, binPath, cfgPath string) (*exec.Cmd, <-chan error) {
+func startHelperSupervisorFull(t *testing.T, binPath, cfgPath string) (*exec.Cmd, <-chan error, *syncLogBuffer) {
 	t.Helper()
+	logs := &syncLogBuffer{}
 	cmd := exec.Command(binPath)
 	cmd.Env = append(sysutil.CleanSupervisorEnv(os.Environ()),
 		helperEnvKey+"=1",
@@ -402,7 +442,7 @@ func startHelperSupervisorWithWait(t *testing.T, binPath, cfgPath string) (*exec
 		graceful.NoSupervisorEnv+"=",
 	)
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = logs
 	require.NoError(t, cmd.Start())
 
 	waitDone := make(chan error, 1)
@@ -429,7 +469,7 @@ func startHelperSupervisorWithWait(t *testing.T, binPath, cfgPath string) (*exec
 			}
 		}
 	})
-	return cmd, waitDone
+	return cmd, waitDone, logs
 }
 
 func TestGracefulSupervisor_BlueGreenHotUpgrade_ZeroDroppedRequestsAndDrainsStreamsAndWS(t *testing.T) {
@@ -587,7 +627,7 @@ func TestGracefulSupervisor_FailedUpgradeAndCorruptedBinaryKeepBlueWorkerAlive(t
 
 	copyTestBinary(t, binPath)
 	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "1.0.0", Address: addr})
-	supCmd := startHelperSupervisor(t, binPath, cfgPath)
+	supCmd, _, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 
 	var v1 *versionPayload
 	require.Eventually(t, func() bool {
@@ -598,6 +638,7 @@ func TestGracefulSupervisor_FailedUpgradeAndCorruptedBinaryKeepBlueWorkerAlive(t
 		}
 		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v1.PID)
 
 	// Case A: corrupted / wrong-arch binary on disk -> preflight rejects, v1 stays alive.
 	require.NoError(t, os.WriteFile(binPath+".bad", []byte(strings.Repeat("not-an-executable-", 20)), 0o755))
@@ -638,13 +679,19 @@ func TestGracefulSupervisor_LegacyBinaryRollbackExecHandoff(t *testing.T) {
 
 	copyTestBinary(t, binPath)
 	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "2.0.0", Address: addr})
-	supCmd := startHelperSupervisor(t, binPath, cfgPath)
+	supCmd, _, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 	supervisorPID := supCmd.Process.Pid
 
+	var v2Init *versionPayload
 	require.Eventually(t, func() bool {
 		p, err := fetchVersion(addr)
-		return err == nil && p.Version == "2.0.0"
+		if err == nil && p.Version == "2.0.0" {
+			v2Init = p
+			return true
+		}
+		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v2Init.PID)
 
 	// Simulate rolling back on disk to a legacy pre-feature release (fails -graceful-check, passes -version).
 	copyTestBinary(t, binPath)
@@ -674,7 +721,7 @@ func TestGracefulSupervisor_UnexpectedWorkerCrashRespawnsAutomatically(t *testin
 
 	copyTestBinary(t, binPath)
 	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "1.0.0", Address: addr})
-	_ = startHelperSupervisor(t, binPath, cfgPath)
+	_, _, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 
 	var v1 *versionPayload
 	require.Eventually(t, func() bool {
@@ -685,6 +732,7 @@ func TestGracefulSupervisor_UnexpectedWorkerCrashRespawnsAutomatically(t *testin
 		}
 		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v1.PID)
 
 	// Kill active worker with SIGKILL (simulating OOM kill).
 	require.NoError(t, syscall.Kill(v1.PID, syscall.SIGKILL))
@@ -735,12 +783,18 @@ func TestGracefulSupervisor_PortChangeOnReload(t *testing.T) {
 
 	copyTestBinary(t, binPath)
 	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "1.0.0", Address: addrA})
-	supCmd := startHelperSupervisor(t, binPath, cfgPath)
+	supCmd, _, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 
+	var v1 *versionPayload
 	require.Eventually(t, func() bool {
 		p, err := fetchVersion(addrA)
-		return err == nil && p.Version == "1.0.0"
+		if err == nil && p.Version == "1.0.0" {
+			v1 = p
+			return true
+		}
+		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v1.PID)
 
 	// Reconfigure to addrB and reload.
 	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "1.1.0", Address: addrB})
@@ -815,7 +869,7 @@ func TestGracefulSupervisor_H2CMultiplexedStreamDrain(t *testing.T) {
 
 	copyTestBinary(t, binPath)
 	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "1.0.0-h2c", Address: addr, EnableH2C: true})
-	supCmd := startHelperSupervisor(t, binPath, cfgPath)
+	supCmd, _, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 
 	var v1 *versionPayload
 	require.Eventually(t, func() bool {
@@ -826,6 +880,7 @@ func TestGracefulSupervisor_H2CMultiplexedStreamDrain(t *testing.T) {
 		}
 		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v1.PID)
 
 	clientProtocols := new(http.Protocols)
 	clientProtocols.SetUnencryptedHTTP2(true)
@@ -889,7 +944,7 @@ func TestGracefulSupervisor_HungReplacementWorkerTimesOutAndKeepsBlueAlive(t *te
 		Address:        addr,
 		ReadyTimeoutMs: 400,
 	})
-	supCmd := startHelperSupervisor(t, binPath, cfgPath)
+	supCmd, _, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 
 	var v1 *versionPayload
 	require.Eventually(t, func() bool {
@@ -900,6 +955,7 @@ func TestGracefulSupervisor_HungReplacementWorkerTimesOutAndKeepsBlueAlive(t *te
 		}
 		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v1.PID)
 
 	// Configure replacement worker to deadlock before READY; supervisor must time out,
 	// terminate the hung child, and keep v1 alive without leaking processes.
@@ -932,7 +988,7 @@ func TestGracefulSupervisor_FirstSIGTERMHonorsDrainWindowAndSecondForcesAbort(t 
 		ShutdownTimeoutMs: 2000,
 		HardStopTimeoutMs: 10000,
 	})
-	supCmd, waitDone := startHelperSupervisorWithWait(t, binPath, cfgPath)
+	supCmd, waitDone, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 
 	var v1 *versionPayload
 	require.Eventually(t, func() bool {
@@ -943,6 +999,7 @@ func TestGracefulSupervisor_FirstSIGTERMHonorsDrainWindowAndSecondForcesAbort(t 
 		}
 		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v1.PID)
 
 	// Simulate systemd KillMode=control-group / terminal Ctrl+C: first stop signal
 	// arrives at both supervisor and worker simultaneously. ForceAbortCh must stay open.
@@ -993,7 +1050,7 @@ func TestGracefulSupervisor_BlueGreenDrainPreemptedByFirstSIGTERMHonorsShutdownT
 		ShutdownTimeoutMs: 3000,
 		HardStopTimeoutMs: 10000,
 	})
-	supCmd, waitDone := startHelperSupervisorWithWait(t, binPath, cfgPath)
+	supCmd, waitDone, supLogs := startHelperSupervisorFull(t, binPath, cfgPath)
 
 	var v1 *versionPayload
 	require.Eventually(t, func() bool {
@@ -1004,6 +1061,7 @@ func TestGracefulSupervisor_BlueGreenDrainPreemptedByFirstSIGTERMHonorsShutdownT
 		}
 		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v1.PID)
 
 	// Open an active stream on v1 that outlives the blue-green switch and overlaps full stop.
 	streamStarted := make(chan struct{})
@@ -1033,10 +1091,16 @@ func TestGracefulSupervisor_BlueGreenDrainPreemptedByFirstSIGTERMHonorsShutdownT
 		HardStopTimeoutMs: 10000,
 	})
 	require.NoError(t, supCmd.Process.Signal(syscall.SIGUSR2))
+	var v2 *versionPayload
 	require.Eventually(t, func() bool {
 		p, err := fetchVersion(addr)
-		return err == nil && p.Version == "2.0.0"
+		if err == nil && p.Version == "2.0.0" {
+			v2 = p
+			return true
+		}
+		return false
 	}, 5*time.Second, 25*time.Millisecond)
+	waitSupervisorWorkerReady(t, supLogs, v2.PID)
 
 	// First full service stop arrives (including systemd-style SIGTERM directly to retiring v1).
 	// PreemptCh must tighten drain to ShutdownTimeoutMs (3s) WITHOUT prematurely closing ForceAbortCh.
