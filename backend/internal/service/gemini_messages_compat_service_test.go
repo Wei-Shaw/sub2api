@@ -1254,6 +1254,16 @@ func TestExtractGeminiUsage(t *testing.T) {
 			wantUsage: &ClaudeUsage{ImageOutputTokens: 12},
 		},
 		{
+			name:      "mixed casing with an incomplete image detail",
+			input:     `{"usageMetadata":{"candidatesTokenCount":45,"candidatesTokensDetails":[{"modality":"IMAGE"},{"modality":" Image ","token_count":42}]}}`,
+			wantUsage: &ClaudeUsage{OutputTokens: 45, ImageOutputTokens: 42},
+		},
+		{
+			name:      "canonical zero counters take precedence over aliases",
+			input:     `{"usageMetadata":{"promptTokenCount":0,"prompt_token_count":79,"candidates_tokens_details":[{"modality":"IMAGE","tokenCount":0,"token_count":59}]},"usage_metadata":{"candidates_token_count":99}}`,
+			wantUsage: &ClaudeUsage{},
+		},
+		{
 			name:    "零值字段",
 			input:   `{"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"cachedContentTokenCount":0}}`,
 			wantNil: false,
