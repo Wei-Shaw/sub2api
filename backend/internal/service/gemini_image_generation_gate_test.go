@@ -23,6 +23,12 @@ func TestIsGeminiImageGenerationIntent(t *testing.T) {
 		want   bool
 	}{
 		{name: "pro image", models: []string{"gemini-3-pro-image"}, want: true},
+		{name: "nano banana 3", models: []string{"gemini-nano-banana-3"}, want: true},
+		{name: "nano banana 3 with models prefix", models: []string{"models/gemini-nano-banana-3"}, want: true},
+		{name: "svg layering task without modalities", body: `{"generationConfig":{"imageConfig":{"task":"SVG_LAYERING"}}}`, models: []string{"my-alias"}, want: true},
+		{name: "interactions svg_layering task", body: `{"generation_config":{"image_config":{"task":"svg_layering"}}}`, models: []string{"my-alias"}, want: true},
+		{name: "top-level response_modalities image", body: `{"response_modalities":["image"]}`, models: []string{"my-alias"}, want: true},
+		{name: "empty imageConfig object is not image intent", body: `{"generationConfig":{"imageConfig":{}}}`, models: []string{"gemini-3.7-flash"}, want: false},
 		{name: "flash image preview with prefix", models: []string{"models/gemini-3.1-flash-image-preview"}, want: true},
 		{name: "image generation experimental", models: []string{"gemini-2.0-flash-exp-image-generation"}, want: true},
 		{name: "imageless suffix", models: []string{"gemini-3-pro-imageless"}, want: false},

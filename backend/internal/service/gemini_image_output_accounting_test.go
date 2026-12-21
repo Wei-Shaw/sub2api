@@ -122,6 +122,37 @@ func TestCountGeminiImageOutputs(t *testing.T) {
 			payload: geminiImageResponse(`{"fileData":{"mimeType":"image/png","fileUri":123}}`),
 			want:    0,
 		},
+		{
+			name:    "svg layering with png preview counts as one",
+			payload: geminiImageResponse(`{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}},{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want:    1,
+		},
+		{
+			name:    "svg only counts as one",
+			payload: geminiImageResponse(`{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}}`),
+			want:    1,
+		},
+		{
+			name: "raster layer decomposition counts all non-thought layers",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want: 4,
+		},
+		{
+			name: "thought image parts are excluded from billing count",
+			payload: geminiImageResponse(
+				`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want: 1,
+		},
+		{
+			name:    "thought only image parts count as zero",
+			payload: geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want:    0,
+		},
 		{name: "empty payload", payload: "", want: 0},
 		{name: "invalid json", payload: "not-json", want: 0},
 		{name: "error response", payload: `{"error":{"code":429,"message":"quota"}}`, want: 0},

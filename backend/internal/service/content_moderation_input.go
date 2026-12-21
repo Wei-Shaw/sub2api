@@ -63,6 +63,8 @@ func extractContentModerationInputCore(protocol string, body []byte, filterRemin
 		collector.collectLastResponsesInput(gjson.GetBytes(body, "input"), &parts, imagesPtr)
 	case ContentModerationProtocolGemini:
 		collector.collectLastGeminiContent(gjson.GetBytes(body, "contents"), &parts, imagesPtr)
+		collector.collectGeminiInteractionInput(gjson.GetBytes(body, "input"), &parts, imagesPtr)
+		collector.addModerationText(&parts, gjson.GetBytes(body, "prompt").String())
 	case ContentModerationProtocolOpenAIImages:
 		collector.addModerationText(&parts, gjson.GetBytes(body, "prompt").String())
 		collector.collectContentValue(gjson.GetBytes(body, "images"), &parts, imagesPtr)
@@ -392,6 +394,74 @@ func (collector moderationTextCollector) collectLastGeminiContent(contents gjson
 	}
 }
 
+func (collector moderationTextCollector) collectGeminiInteractionInput(input gjson.Result, parts *[]string, images *[]string) {
+	switch {
+	case !input.Exists():
+		return
+	case input.Type == gjson.String:
+		collector.addModerationText(parts, input.String())
+	case input.IsObject():
+		role := strings.ToLower(strings.TrimSpace(input.Get("role").String()))
+		if role != "" && role != "user" {
+			return
+		}
+		if input.Get("parts").IsArray() {
+			collector.collectGeminiInteractionParts(input.Get("parts"), parts, images)
+			return
+		}
+		collector.collectContentValue(input, parts, images)
+	case input.IsArray():
+		hasRoleTurn := false
+		input.ForEach(func(_, item gjson.Result) bool {
+			if item.IsObject() && strings.TrimSpace(item.Get("role").String()) != "" {
+				hasRoleTurn = true
+				return false
+			}
+			return true
+		})
+		if hasRoleTurn {
+			last, ok := lastJSONArrayElement(input)
+			if !ok {
+				return
+			}
+			role := strings.ToLower(strings.TrimSpace(last.Get("role").String()))
+			if role != "" && role != "user" {
+				return
+			}
+			if last.Get("parts").IsArray() {
+				collector.collectGeminiInteractionParts(last.Get("parts"), parts, images)
+				return
+			}
+			collector.collectContentValue(last.Get("content"), parts, images)
+			if last.Get("text").Exists() {
+				collector.addModerationText(parts, last.Get("text").String())
+			}
+			return
+		}
+		input.ForEach(func(_, item gjson.Result) bool {
+			if item.IsObject() && (item.Get("inline_data").IsObject() || item.Get("inlineData").IsObject() || item.Get("file_data").IsObject() || item.Get("fileData").IsObject()) {
+				collector.addModerationText(parts, item.Get("text").String())
+				if images != nil {
+					addGeminiModerationImage(images, item)
+				}
+				return true
+			}
+			collector.collectContentValue(item, parts, images)
+			return true
+		})
+	}
+}
+
+func (collector moderationTextCollector) collectGeminiInteractionParts(arr gjson.Result, parts *[]string, images *[]string) {
+	arr.ForEach(func(_, part gjson.Result) bool {
+		collector.addModerationText(parts, part.Get("text").String())
+		if images != nil {
+			addGeminiModerationImage(images, part)
+		}
+		return true
+	})
+}
+
 func (collector moderationTextCollector) collectContentValue(value gjson.Result, parts *[]string, images *[]string) {
 	switch {
 	case !value.Exists():
@@ -409,6 +479,9 @@ func (collector moderationTextCollector) collectContentValue(value gjson.Result,
 			addModerationImage(images, value.Get("image_url.url").String())
 			addModerationImage(images, value.Get("image_url").String())
 			addModerationImage(images, value.Get("url").String())
+			addModerationImage(images, value.Get("uri").String())
+			addModerationImage(images, value.Get("file_uri").String())
+			addModerationImage(images, value.Get("fileUri").String())
 			// Anthropic URL image sources ({"type":"url","url":...}) are forwarded
 			// upstream as-is, so they must be moderated like any other image URL.
 			addModerationImage(images, value.Get("source.url").String())
