@@ -4060,6 +4060,42 @@ func GetServerAddress() string {
 	return fmt.Sprintf("%s:%d", host, port)
 }
 
+// GetServerShutdownHardTimeout computes the resident supervisor's SIGKILL safety
+// timeout on full service stop from server.shutdown_drain_seconds and
+// server.shutdown_timeout_seconds (plus cleanup margin, floored at 30s).
+// Priority: environment variables > config file > defaults.
+func GetServerShutdownHardTimeout() time.Duration {
+	v := viper.New()
+	v.SetConfigName("config")
+	v.SetConfigType("yaml")
+	configureConfigSource(v.SetConfigFile, v.AddConfigPath)
+
+	v.AutomaticEnv()
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.SetDefault("server.shutdown_drain_seconds", 0)
+	v.SetDefault("server.shutdown_timeout_seconds", 5)
+
+	_ = v.ReadInConfig()
+
+	drainSec := v.GetInt("server.shutdown_drain_seconds")
+	if drainSec < 0 {
+		drainSec = 0
+	}
+	timeoutSec := v.GetInt("server.shutdown_timeout_seconds")
+	if timeoutSec < 5 {
+		timeoutSec = 5
+	}
+	const (
+		cleanupMarginSeconds = 15
+		minHardStopSeconds   = 30
+	)
+	total := drainSec + timeoutSec + cleanupMarginSeconds
+	if total < minHardStopSeconds {
+		total = minHardStopSeconds
+	}
+	return time.Duration(total) * time.Second
+}
+
 // ValidateAbsoluteHTTPURL 验证是否为有效的绝对 HTTP(S) URL
 func ValidateAbsoluteHTTPURL(raw string) error {
 	raw = strings.TrimSpace(raw)

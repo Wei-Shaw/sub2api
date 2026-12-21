@@ -2949,3 +2949,31 @@ func TestLoadGracefulShutdownAndReloadConfig(t *testing.T) {
 		require.ErrorContains(t, err, "server.graceful_reload_timeout_seconds")
 	})
 }
+
+func TestGetServerShutdownHardTimeout(t *testing.T) {
+	t.Run("default floor is 30s", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("CONFIG_FILE", filepath.Join(tmpDir, "missing.yaml"))
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "")
+		require.Equal(t, 30*time.Second, GetServerShutdownHardTimeout())
+	})
+
+	t.Run("expands from env drain and timeout plus cleanup margin", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("CONFIG_FILE", filepath.Join(tmpDir, "missing.yaml"))
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "20")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "45")
+		require.Equal(t, 80*time.Second, GetServerShutdownHardTimeout())
+	})
+
+	t.Run("reads config file settings", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("server:\n  shutdown_drain_seconds: 15\n  shutdown_timeout_seconds: 30\n"), 0o600))
+		t.Setenv("CONFIG_FILE", cfgPath)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "")
+		require.Equal(t, 60*time.Second, GetServerShutdownHardTimeout())
+	})
+}

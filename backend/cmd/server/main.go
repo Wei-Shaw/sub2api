@@ -89,9 +89,10 @@ func main() {
 			log.Printf("Warning: could not resolve executable path for supervisor (%v); falling back to single-process mode", err)
 		} else {
 			exitCode := graceful.RunSupervisor(graceful.SupervisorConfig{
-				ExecutablePath: exePath,
-				Args:           os.Args[1:],
-				ResolveAddress: config.GetServerAddress,
+				ExecutablePath:         exePath,
+				Args:                   os.Args[1:],
+				ResolveAddress:         config.GetServerAddress,
+				ResolveHardStopTimeout: config.GetServerShutdownHardTimeout,
 			})
 			if exitCode != 0 {
 				logger.Sync()
@@ -288,8 +289,12 @@ func waitShutdownChan(rt *graceful.Runtime) <-chan graceful.ShutdownSignal {
 //     load balancers), closes the listener, and waits up to ShutdownTimeoutSeconds.
 func shutdownServer(server *http.Server, cfg config.ServerConfig, sig graceful.ShutdownSignal, onDrainStart func()) {
 	drain.Begin()
+	// Stop background schedulers/consumers asynchronously so slow in-flight
+	// background jobs never block server.Shutdown (HTTP/2 GOAWAY, listener close)
+	// or eat into the shutdown deadline; app.Cleanup joins the same sync.Once
+	// before closing Redis/DB.
 	if onDrainStart != nil {
-		onDrainStart()
+		go onDrainStart()
 	}
 
 	stopTimeout := time.Duration(cfg.ShutdownTimeoutSeconds) * time.Second

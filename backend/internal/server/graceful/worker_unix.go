@@ -55,19 +55,21 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 	}
 
 	var (
-		evtMu      sync.Mutex
-		evtClosed  bool
-		readyOnce  sync.Once
-		readyErr   error
-		closeOnce  sync.Once
-		triggerMu  sync.Mutex
-		triggered  bool
-		draining   bool
-		shutdownCh = make(chan ShutdownSignal, 1)
-		preemptCh  = make(chan struct{})
-		forceCh    = make(chan struct{})
-		preempted  bool
-		forced     bool
+		evtMu                sync.Mutex
+		evtClosed            bool
+		readyOnce            sync.Once
+		readyErr             error
+		closeOnce            sync.Once
+		triggerMu            sync.Mutex
+		triggered            bool
+		draining             bool
+		serviceStopTriggered bool
+		osStopCount          int
+		shutdownCh           = make(chan ShutdownSignal, 1)
+		preemptCh            = make(chan struct{})
+		forceCh              = make(chan struct{})
+		preempted            bool
+		forced               bool
 	)
 
 	writeEvent := func(evt string) error {
@@ -94,48 +96,75 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 		}
 	}
 
-	trigger := func(mode ShutdownMode) {
+	triggerDrain := func() {
 		triggerMu.Lock()
 		defer triggerMu.Unlock()
 		if !triggered {
 			triggered = true
-			draining = (mode == ModeBlueGreenDrain)
+			draining = true
 			shutdownCh <- ShutdownSignal{
-				Mode:         mode,
+				Mode:         ModeBlueGreenDrain,
+				PreemptCh:    preemptCh,
+				ForceAbortCh: forceCh,
+			}
+		}
+	}
+
+	triggerServiceStop := func(fromOSSignal bool) {
+		triggerMu.Lock()
+		defer triggerMu.Unlock()
+		if fromOSSignal {
+			osStopCount++
+		}
+		if !triggered {
+			triggered = true
+			draining = false
+			serviceStopTriggered = true
+			shutdownCh <- ShutdownSignal{
+				Mode:         ModeServiceStop,
 				PreemptCh:    preemptCh,
 				ForceAbortCh: forceCh,
 			}
 			return
 		}
 		// If already draining under blue-green switch and a full service stop arrives,
-		// tighten the drain window to ShutdownTimeoutSeconds.
-		if mode == ModeServiceStop {
-			if draining {
-				draining = false
-				closePreemptLocked()
-			} else {
-				closeForceLocked()
-			}
+		// tighten the drain window to ShutdownTimeoutSeconds without force-aborting.
+		if draining {
+			draining = false
+			serviceStopTriggered = true
+			closePreemptLocked()
+			return
+		}
+		// Only a second OS stop signal (e.g. second Ctrl+C or second direct kill -TERM
+		// to this worker) escalates to force abort; a single OS signal arriving alongside
+		// supervisor's cmdShutdown (systemd KillMode=control-group or first Ctrl+C) must
+		// NOT prematurely close ForceAbortCh.
+		if fromOSSignal && serviceStopTriggered && osStopCount >= 2 {
+			closeForceLocked()
 		}
 	}
 
 	forceAbort := func() {
 		triggerMu.Lock()
+		defer triggerMu.Unlock()
+		closePreemptLocked()
+		closeForceLocked()
+		draining = false
+		serviceStopTriggered = true
 		if !triggered {
 			triggered = true
-			closePreemptLocked()
-			closeForceLocked()
 			shutdownCh <- ShutdownSignal{
 				Mode:         ModeServiceStop,
 				PreemptCh:    preemptCh,
 				ForceAbortCh: forceCh,
 			}
-			triggerMu.Unlock()
-			return
 		}
-		closePreemptLocked()
-		closeForceLocked()
-		triggerMu.Unlock()
+	}
+
+	isTriggered := func() bool {
+		triggerMu.Lock()
+		defer triggerMu.Unlock()
+		return triggered
 	}
 
 	requestReload := func() error {
@@ -158,7 +187,7 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 					// Forward reload signals sent directly to worker PID or via pkill/killall.
 					_ = requestReload()
 				case syscall.SIGINT, syscall.SIGTERM:
-					trigger(ModeServiceStop)
+					triggerServiceStop(true)
 				}
 			}
 		}
@@ -169,15 +198,15 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 		for scanner.Scan() {
 			switch strings.TrimSpace(scanner.Text()) {
 			case cmdDrain:
-				trigger(ModeBlueGreenDrain)
+				triggerDrain()
 			case cmdShutdown:
-				trigger(ModeServiceStop)
+				triggerServiceStop(false)
 			case cmdForceShutdown:
 				forceAbort()
 			}
 		}
 		// Pipe EOF means the supervisor closed control or died unexpectedly.
-		trigger(ModeServiceStop)
+		triggerServiceStop(false)
 	}()
 
 	return &Runtime{
@@ -186,6 +215,10 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 		supervised: true,
 		notifyReady: func() error {
 			readyOnce.Do(func() {
+				if isTriggered() {
+					readyErr = fmt.Errorf("worker shutting down before READY")
+					return
+				}
 				// Ensure http.Server.Serve has entered Accept() before signaling READY.
 				select {
 				case <-mLn.acceptingCh:
@@ -193,6 +226,10 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 					readyErr = fmt.Errorf("worker closed before entering Accept")
 					return
 				case <-time.After(10 * time.Second):
+				}
+				if isTriggered() {
+					readyErr = fmt.Errorf("worker shutting down before READY")
+					return
 				}
 				readyErr = writeEvent(evtReady)
 			})

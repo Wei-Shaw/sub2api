@@ -37,14 +37,18 @@ const (
 )
 
 type helperModeConfig struct {
-	Version          string `json:"version"`
-	Address          string `json:"address"`
-	Legacy           bool   `json:"legacy"`
-	CrashBeforeReady bool   `json:"crash_before_ready"`
-	HangBeforeReady  bool   `json:"hang_before_ready"`
-	ReadyTimeoutMs   int    `json:"ready_timeout_ms"`
-	EnableH2C        bool   `json:"enable_h2c"`
-	ExitCode         int    `json:"exit_code"`
+	Version           string `json:"version"`
+	Address           string `json:"address"`
+	Legacy            bool   `json:"legacy"`
+	NotSub2APILegacy  bool   `json:"not_sub2api_legacy"`
+	CrashBeforeReady  bool   `json:"crash_before_ready"`
+	HangBeforeReady   bool   `json:"hang_before_ready"`
+	ReadyTimeoutMs    int    `json:"ready_timeout_ms"`
+	HardStopTimeoutMs int    `json:"hard_stop_timeout_ms"`
+	ShutdownDrainMs   int    `json:"shutdown_drain_ms"`
+	ShutdownTimeoutMs int    `json:"shutdown_timeout_ms"`
+	EnableH2C         bool   `json:"enable_h2c"`
+	ExitCode          int    `json:"exit_code"`
 }
 
 type versionPayload struct {
@@ -85,7 +89,7 @@ func runHelperProcess() {
 	fs.SetOutput(io.Discard)
 	showVersion := fs.Bool("version", false, "")
 	var gracefulCheck *bool
-	if !mode.Legacy {
+	if !mode.Legacy && !mode.NotSub2APILegacy {
 		gracefulCheck = fs.Bool(graceful.CheckFlag, false, "")
 	}
 	if err := fs.Parse(os.Args[1:]); err != nil {
@@ -97,6 +101,10 @@ func runHelperProcess() {
 		os.Exit(0)
 	}
 	if *showVersion {
+		if mode.NotSub2APILegacy {
+			fmt.Printf("other-tool %s\n", mode.Version)
+			os.Exit(0)
+		}
 		fmt.Printf("Sub2API %s\n", mode.Version)
 		os.Exit(0)
 	}
@@ -110,6 +118,10 @@ func runHelperProcess() {
 		if mode.ReadyTimeoutMs > 0 {
 			readyTimeout = time.Duration(mode.ReadyTimeoutMs) * time.Millisecond
 		}
+		var hardStopTimeout time.Duration
+		if mode.HardStopTimeoutMs > 0 {
+			hardStopTimeout = time.Duration(mode.HardStopTimeoutMs) * time.Millisecond
+		}
 		code := graceful.RunSupervisor(graceful.SupervisorConfig{
 			ExecutablePath: exePath,
 			Args:           os.Args[1:],
@@ -117,8 +129,9 @@ func runHelperProcess() {
 				latest := readHelperConfig(cfgPath)
 				return latest.Address
 			},
-			ReadyTimeout: readyTimeout,
-			KillTimeout:  200 * time.Millisecond,
+			ReadyTimeout:    readyTimeout,
+			KillTimeout:     200 * time.Millisecond,
+			HardStopTimeout: hardStopTimeout,
 		})
 		os.Exit(code)
 	}
@@ -256,15 +269,53 @@ func runHelperProcess() {
 		}
 	case sig := <-waitHelperSignal(rt):
 		drain.Begin()
-		if sig.Mode == graceful.ModeBlueGreenDrain {
-			rt.PrepareBlueGreenDrain(srv, sig)
+		stopTimeout := 5 * time.Second
+		if mode.ShutdownTimeoutMs > 0 {
+			stopTimeout = time.Duration(mode.ShutdownTimeoutMs) * time.Millisecond
 		}
-		timeout := 5 * time.Second
-		if sig.Mode == graceful.ModeBlueGreenDrain {
-			timeout = 15 * time.Second
+		if sig.Mode == graceful.ModeServiceStop {
+			if mode.ShutdownDrainMs > 0 {
+				drainTimer := time.NewTimer(time.Duration(mode.ShutdownDrainMs) * time.Millisecond)
+				select {
+				case <-drainTimer.C:
+				case <-sig.ForceAbortCh:
+					drainTimer.Stop()
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+			_ = drain.WaitWebSocketSessions(ctx)
+			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+
+		rt.PrepareBlueGreenDrain(srv, sig)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		doneWatch := make(chan struct{})
+		defer close(doneWatch)
+		go func() {
+			reloadTimer := time.NewTimer(15 * time.Second)
+			defer reloadTimer.Stop()
+			select {
+			case <-doneWatch:
+				return
+			case <-reloadTimer.C:
+				cancel()
+			case <-sig.ForceAbortCh:
+				cancel()
+			case <-sig.PreemptCh:
+				preemptTimer := time.NewTimer(stopTimeout)
+				defer preemptTimer.Stop()
+				select {
+				case <-doneWatch:
+				case <-preemptTimer.C:
+					cancel()
+				case <-sig.ForceAbortCh:
+					cancel()
+				}
+			}
+		}()
 		_ = srv.Shutdown(ctx)
 		_ = drain.WaitWebSocketSessions(ctx)
 	}
@@ -338,6 +389,11 @@ func fetchVersion(addr string) (*versionPayload, error) {
 }
 
 func startHelperSupervisor(t *testing.T, binPath, cfgPath string) *exec.Cmd {
+	cmd, _ := startHelperSupervisorWithWait(t, binPath, cfgPath)
+	return cmd
+}
+
+func startHelperSupervisorWithWait(t *testing.T, binPath, cfgPath string) (*exec.Cmd, <-chan error) {
 	t.Helper()
 	cmd := exec.Command(binPath)
 	cmd.Env = append(sysutil.CleanSupervisorEnv(os.Environ()),
@@ -348,22 +404,32 @@ func startHelperSupervisor(t *testing.T, binPath, cfgPath string) *exec.Cmd {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	require.NoError(t, cmd.Start())
+
+	waitDone := make(chan error, 1)
+	exited := make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		close(exited)
+		waitDone <- err
+	}()
+
 	t.Cleanup(func() {
+		select {
+		case <-exited:
+			return
+		default:
+		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
-			done := make(chan struct{})
-			go func() {
-				_ = cmd.Wait()
-				close(done)
-			}()
 			select {
-			case <-done:
+			case <-exited:
 			case <-time.After(5 * time.Second):
 				_ = cmd.Process.Kill()
+				<-exited
 			}
 		}
 	})
-	return cmd
+	return cmd, waitDone
 }
 
 func TestGracefulSupervisor_BlueGreenHotUpgrade_ZeroDroppedRequestsAndDrainsStreamsAndWS(t *testing.T) {
@@ -544,8 +610,17 @@ func TestGracefulSupervisor_FailedUpgradeAndCorruptedBinaryKeepBlueWorkerAlive(t
 	require.Equal(t, v1.PID, stillV1.PID)
 	require.Equal(t, "1.0.0", stillV1.Version)
 
-	// Case B: valid binary on disk, but crashes during startup before READY (e.g. bad config edit).
+	// Case B: valid ELF binary that exits 0 on -version without Sub2API banner -> preflight rejects.
 	copyTestBinary(t, binPath)
+	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "9.9.9", Address: addr, NotSub2APILegacy: true})
+	require.NoError(t, supCmd.Process.Signal(syscall.SIGUSR2))
+	time.Sleep(400 * time.Millisecond)
+
+	stillV1AfterOtherBin, err := fetchVersion(addr)
+	require.NoError(t, err)
+	require.Equal(t, v1.PID, stillV1AfterOtherBin.PID, "non-Sub2API binary accepting -version must not trigger legacy exec")
+
+	// Case C: valid binary on disk, but crashes during startup before READY (e.g. bad config edit).
 	writeHelperConfig(t, cfgPath, helperModeConfig{Version: "2.0.0-broken", Address: addr, CrashBeforeReady: true, ExitCode: 17})
 	require.NoError(t, supCmd.Process.Signal(syscall.SIGHUP))
 	time.Sleep(500 * time.Millisecond)
@@ -841,4 +916,142 @@ func TestGracefulSupervisor_HungReplacementWorkerTimesOutAndKeepsBlueAlive(t *te
 	require.NoError(t, err)
 	require.Equal(t, v1.PID, stillV1.PID)
 	require.Equal(t, "1.0.0", stillV1.Version)
+}
+
+func TestGracefulSupervisor_FirstSIGTERMHonorsDrainWindowAndSecondForcesAbort(t *testing.T) {
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "sub2api")
+	cfgPath := filepath.Join(dir, "mode.json")
+	addr := freeTCPAddr(t)
+
+	copyTestBinary(t, binPath)
+	writeHelperConfig(t, cfgPath, helperModeConfig{
+		Version:           "1.0.0",
+		Address:           addr,
+		ShutdownDrainMs:   5000,
+		ShutdownTimeoutMs: 2000,
+		HardStopTimeoutMs: 10000,
+	})
+	supCmd, waitDone := startHelperSupervisorWithWait(t, binPath, cfgPath)
+
+	var v1 *versionPayload
+	require.Eventually(t, func() bool {
+		p, err := fetchVersion(addr)
+		if err == nil {
+			v1 = p
+			return true
+		}
+		return false
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Simulate systemd KillMode=control-group / terminal Ctrl+C: first stop signal
+	// arrives at both supervisor and worker simultaneously. ForceAbortCh must stay open.
+	require.NoError(t, supCmd.Process.Signal(syscall.SIGTERM))
+	_ = syscall.Kill(v1.PID, syscall.SIGTERM)
+
+	healthClient := &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	require.Eventually(t, func() bool {
+		resp, err := healthClient.Get("http://" + addr + "/health")
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusServiceUnavailable
+	}, 2*time.Second, 20*time.Millisecond, "/health must flip to 503 during drain window")
+
+	// Worker must still be serving traffic throughout the drain window (not force-aborted).
+	time.Sleep(400 * time.Millisecond)
+	stillServing, err := fetchVersion(addr)
+	require.NoError(t, err, "worker must honor ShutdownDrainMs on first SIGTERM")
+	require.Equal(t, v1.PID, stillServing.PID)
+
+	// Second SIGTERM skips the remaining ~4.5s drain window immediately.
+	secondStopAt := time.Now()
+	require.NoError(t, supCmd.Process.Signal(syscall.SIGTERM))
+	select {
+	case waitErr := <-waitDone:
+		require.NoError(t, waitErr)
+	case <-time.After(3 * time.Second):
+		t.Fatal("second SIGTERM did not force-abort remaining drain window promptly")
+	}
+	require.Less(t, time.Since(secondStopAt), 2500*time.Millisecond)
+}
+
+func TestGracefulSupervisor_BlueGreenDrainPreemptedByFirstSIGTERMHonorsShutdownTimeout(t *testing.T) {
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "sub2api")
+	cfgPath := filepath.Join(dir, "mode.json")
+	addr := freeTCPAddr(t)
+
+	copyTestBinary(t, binPath)
+	writeHelperConfig(t, cfgPath, helperModeConfig{
+		Version:           "1.0.0",
+		Address:           addr,
+		ShutdownTimeoutMs: 3000,
+		HardStopTimeoutMs: 10000,
+	})
+	supCmd, waitDone := startHelperSupervisorWithWait(t, binPath, cfgPath)
+
+	var v1 *versionPayload
+	require.Eventually(t, func() bool {
+		p, err := fetchVersion(addr)
+		if err == nil {
+			v1 = p
+			return true
+		}
+		return false
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Open an active stream on v1 that outlives the blue-green switch and overlaps full stop.
+	streamStarted := make(chan struct{})
+	streamResult := make(chan string, 1)
+	go func() {
+		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := client.Get("http://" + addr + "/stream?ms=1200")
+		if err != nil {
+			streamResult <- "err:" + err.Error()
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		reader := bufio.NewReader(resp.Body)
+		first, _ := reader.ReadString('\n')
+		close(streamStarted)
+		rest, _ := io.ReadAll(reader)
+		streamResult <- first + string(rest)
+	}()
+	<-streamStarted
+
+	// Trigger blue-green upgrade so v1 enters ModeBlueGreenDrain.
+	copyTestBinary(t, binPath)
+	writeHelperConfig(t, cfgPath, helperModeConfig{
+		Version:           "2.0.0",
+		Address:           addr,
+		ShutdownTimeoutMs: 3000,
+		HardStopTimeoutMs: 10000,
+	})
+	require.NoError(t, supCmd.Process.Signal(syscall.SIGUSR2))
+	require.Eventually(t, func() bool {
+		p, err := fetchVersion(addr)
+		return err == nil && p.Version == "2.0.0"
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// First full service stop arrives (including systemd-style SIGTERM directly to retiring v1).
+	// PreemptCh must tighten drain to ShutdownTimeoutMs (3s) WITHOUT prematurely closing ForceAbortCh.
+	require.NoError(t, supCmd.Process.Signal(syscall.SIGTERM))
+	_ = syscall.Kill(v1.PID, syscall.SIGTERM)
+
+	got := <-streamResult
+	require.Contains(t, got, fmt.Sprintf("start:1.0.0:%d", v1.PID))
+	require.Contains(t, got, fmt.Sprintf("end:1.0.0:%d", v1.PID),
+		"in-flight stream on retiring blue worker must finish within ShutdownTimeoutMs instead of 0ms abort")
+
+	select {
+	case waitErr := <-waitDone:
+		require.NoError(t, waitErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor did not exit cleanly after preempted blue-green drain completed")
+	}
 }

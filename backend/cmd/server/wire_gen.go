@@ -756,8 +756,6 @@ func provideAppLifecycle(
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 
-			stopBackground()
-
 			requestSupportSteps := []cleanupStep{
 				{"DigestSessionStore", func() error {
 					if digestSessions != nil {
@@ -949,7 +947,17 @@ func provideAppLifecycle(
 				}
 			}
 
-			runParallel(requestSupportSteps)
+			var appWG sync.WaitGroup
+			appWG.Add(2)
+			go func() {
+				defer appWG.Done()
+				stopBackground()
+			}()
+			go func() {
+				defer appWG.Done()
+				runParallel(requestSupportSteps)
+			}()
+			appWG.Wait()
 			runSequential(infraSteps)
 
 			select {

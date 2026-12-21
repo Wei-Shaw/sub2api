@@ -24,12 +24,13 @@ import (
 )
 
 const (
-	binaryProbeTimeout        = 15 * time.Second
-	reloadCoalesceWindow      = 250 * time.Millisecond
-	stableWorkerUptime        = 30 * time.Second
-	maxConsecutiveCrashBoots  = 5
-	supervisorHardStopTimeout = 30 * time.Second
-	timedOutWorkerKillDelay   = 5 * time.Second
+	binaryProbeTimeout             = 15 * time.Second
+	reloadCoalesceWindow           = 250 * time.Millisecond
+	stableWorkerUptime             = 30 * time.Second
+	maxConsecutiveCrashBoots       = 5
+	supervisorHardStopTimeout      = 30 * time.Second
+	supervisorForceHardStopTimeout = 15 * time.Second
+	timedOutWorkerKillDelay        = 5 * time.Second
 )
 
 type binaryProtocol int
@@ -67,16 +68,17 @@ type managedWorker struct {
 	closed    bool
 }
 
-func (w *managedWorker) sendCommand(command string) {
+func (w *managedWorker) sendCommand(command string) bool {
 	if w == nil {
-		return
+		return false
 	}
 	w.ctrlMu.Lock()
 	defer w.ctrlMu.Unlock()
 	if w.closed || w.ctrlWrite == nil {
-		return
+		return false
 	}
-	_, _ = fmt.Fprintf(w.ctrlWrite, "%s\n", command)
+	_, err := fmt.Fprintf(w.ctrlWrite, "%s\n", command)
+	return err == nil
 }
 
 func (w *managedWorker) closeCtrl() {
@@ -182,8 +184,31 @@ func RunSupervisor(cfg SupervisorConfig) int {
 		pendingReload         = false
 		lastReloadTriggeredAt time.Time
 		consecutiveCrashes    = 0
+		hardStopTimer         *time.Timer
+		hardStopDeadline      time.Time
 		hardStopCh            <-chan time.Time
 	)
+
+	stopHardStopTimer := func() {
+		if hardStopTimer != nil {
+			hardStopTimer.Stop()
+			hardStopTimer = nil
+		}
+		hardStopCh = nil
+	}
+	defer stopHardStopTimer()
+
+	resolveHardStopTimeout := func() time.Duration {
+		if cfg.HardStopTimeout > 0 {
+			return cfg.HardStopTimeout
+		}
+		if cfg.ResolveHardStopTimeout != nil {
+			if d := cfg.ResolveHardStopTimeout(); d > 0 {
+				return d
+			}
+		}
+		return supervisorHardStopTimeout
+	}
 
 	stopReadyTimer := func() {
 		if readyTimer != nil {
@@ -304,7 +329,7 @@ func RunSupervisor(cfg SupervisorConfig) int {
 			for _, w := range draining {
 				w.sendCommand(cmdDrain)
 			}
-			stoppedDuringDrain := waitForLegacyDrain(draining, exitCh, sigCh)
+			stoppedDuringDrain := waitForLegacyDrain(draining, exitCh, sigCh, killTimeout)
 			_ = ln.Close()
 			signal.Stop(sigCh)
 			if stoppedDuringDrain {
@@ -367,27 +392,35 @@ func RunSupervisor(cfg SupervisorConfig) int {
 			if spawningSwitchedLn && spawningCandidateLn != nil {
 				_ = spawningCandidateLn.Close()
 			}
-			if active != nil {
-				active.sendCommand(cmdShutdown)
+			// Active and draining workers already completed InitRuntime and read the
+			// control pipe; send cmdShutdown without a duplicate SIGTERM so worker
+			// signal tracking never misinterprets the first stop as a second force-abort.
+			// Fall back to SIGTERM only if the control pipe write fails.
+			if active != nil && !active.sendCommand(cmdShutdown) {
 				active.signal(syscall.SIGTERM)
 			}
+			// A spawning worker is not yet serving traffic and may not have initialized
+			// its control pipe reader yet, so stop it immediately.
 			if spawning != nil {
-				spawning.sendCommand(cmdShutdown)
+				spawning.sendCommand(cmdForceShutdown)
 				spawning.signal(syscall.SIGTERM)
 			}
 			for _, w := range draining {
-				w.sendCommand(cmdShutdown)
-				w.signal(syscall.SIGTERM)
+				if !w.sendCommand(cmdShutdown) {
+					w.signal(syscall.SIGTERM)
+				}
 			}
-			t := time.NewTimer(supervisorHardStopTimeout)
-			hardStopCh = t.C
+			hardStopTimeout := resolveHardStopTimeout()
+			stopHardStopTimer()
+			hardStopDeadline = time.Now().Add(hardStopTimeout)
+			hardStopTimer = time.NewTimer(hardStopTimeout)
+			hardStopCh = hardStopTimer.C
 			return
 		}
 		if !forceShutdownSent {
 			forceShutdownSent = true
 			log.Println("[Supervisor] Second stop signal received; forcing immediate worker shutdown...")
-			if active != nil {
-				active.sendCommand(cmdForceShutdown)
+			if active != nil && !active.sendCommand(cmdForceShutdown) {
 				active.signal(syscall.SIGTERM)
 			}
 			if spawning != nil {
@@ -395,8 +428,19 @@ func RunSupervisor(cfg SupervisorConfig) int {
 				spawning.signal(syscall.SIGTERM)
 			}
 			for _, w := range draining {
-				w.sendCommand(cmdForceShutdown)
-				w.signal(syscall.SIGTERM)
+				if !w.sendCommand(cmdForceShutdown) {
+					w.signal(syscall.SIGTERM)
+				}
+			}
+			forceTimeout := supervisorForceHardStopTimeout
+			if cfg.HardStopTimeout > 0 && cfg.HardStopTimeout < forceTimeout {
+				forceTimeout = cfg.HardStopTimeout
+			}
+			if time.Until(hardStopDeadline) > forceTimeout {
+				stopHardStopTimer()
+				hardStopDeadline = time.Now().Add(forceTimeout)
+				hardStopTimer = time.NewTimer(forceTimeout)
+				hardStopCh = hardStopTimer.C
 			}
 		}
 	}
@@ -437,7 +481,7 @@ func RunSupervisor(cfg SupervisorConfig) int {
 		case evt := <-evtCh:
 			switch evt.kind {
 			case workerEvtReady:
-				if spawning == nil || spawning.pid != evt.pid {
+				if shuttingDown || spawning == nil || spawning.pid != evt.pid {
 					continue
 				}
 				stopReadyTimer()
@@ -708,7 +752,7 @@ func probeBinaryProtocol(exePath string) (binaryProtocol, error) {
 	verCmd := exec.CommandContext(ctxVer, exePath, "-version")
 	verCmd.Env = sysutil.CleanSupervisorEnv(os.Environ())
 	verOut, verErr := verCmd.CombinedOutput()
-	if verErr == nil {
+	if verErr == nil && strings.Contains(string(verOut), "Sub2API") {
 		return protocolLegacy, nil
 	}
 
@@ -719,19 +763,29 @@ func probeBinaryProtocol(exePath string) (binaryProtocol, error) {
 	if len(trimmed) > 256 {
 		trimmed = trimmed[:256]
 	}
+	if verErr == nil {
+		if trimmed != "" {
+			return protocolInvalid, fmt.Errorf("unexpected -version output: %s", trimmed)
+		}
+		return protocolInvalid, fmt.Errorf("unexpected empty -version output")
+	}
 	if trimmed != "" {
 		return protocolInvalid, fmt.Errorf("%w: %s", verErr, trimmed)
 	}
 	return protocolInvalid, verErr
 }
 
-func waitForLegacyDrain(draining map[int]*managedWorker, exitCh <-chan workerExit, sigCh <-chan os.Signal) (stopped bool) {
+func waitForLegacyDrain(draining map[int]*managedWorker, exitCh <-chan workerExit, sigCh <-chan os.Signal, killTimeout time.Duration) (stopped bool) {
 	if len(draining) == 0 {
 		return false
+	}
+	if killTimeout <= 0 {
+		killTimeout = timedOutWorkerKillDelay
 	}
 	timeout := time.NewTimer(10 * time.Minute)
 	defer timeout.Stop()
 
+	forceSent := false
 	for len(draining) > 0 {
 		select {
 		case ex := <-exitCh:
@@ -741,16 +795,40 @@ func waitForLegacyDrain(draining map[int]*managedWorker, exitCh <-chan workerExi
 			}
 		case sig := <-sigCh:
 			if sig == syscall.SIGINT || sig == syscall.SIGTERM {
-				stopped = true
-				for _, w := range draining {
-					w.sendCommand(cmdShutdown)
-					w.signal(syscall.SIGTERM)
+				if !stopped {
+					stopped = true
+					for _, w := range draining {
+						if !w.sendCommand(cmdShutdown) {
+							w.signal(syscall.SIGTERM)
+						}
+					}
+				} else if !forceSent {
+					forceSent = true
+					for _, w := range draining {
+						if !w.sendCommand(cmdForceShutdown) {
+							w.signal(syscall.SIGTERM)
+						}
+					}
 				}
 			}
 		case <-timeout.C:
 			for _, w := range draining {
+				w.sendCommand(cmdForceShutdown)
 				w.signal(syscall.SIGTERM)
 				w.closeCtrl()
+			}
+			killTimer := time.NewTimer(killTimeout)
+			defer killTimer.Stop()
+			for len(draining) > 0 {
+				select {
+				case ex := <-exitCh:
+					delete(draining, ex.pid)
+				case <-killTimer.C:
+					for _, w := range draining {
+						w.signal(syscall.SIGKILL)
+					}
+					return stopped
+				}
 			}
 			return stopped
 		}

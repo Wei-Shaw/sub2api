@@ -440,9 +440,10 @@ func provideAppLifecycle(
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 
-			stopBackground()
-
-			// Request-serving support services are kept alive during drain and stopped here.
+			// Request-serving support services are kept alive during drain and stopped here
+			// in parallel with stopBackground (which is idempotent via bgStopOnce and joins
+			// any drain-triggered background stop), so a slow background job never delays
+			// flushing billing/usage/audit buffers before closing Redis and Ent.
 			requestSupportSteps := []cleanupStep{
 				{"DigestSessionStore", func() error {
 					if digestSessions != nil {
@@ -634,7 +635,17 @@ func provideAppLifecycle(
 				}
 			}
 
-			runParallel(requestSupportSteps)
+			var appWG sync.WaitGroup
+			appWG.Add(2)
+			go func() {
+				defer appWG.Done()
+				stopBackground()
+			}()
+			go func() {
+				defer appWG.Done()
+				runParallel(requestSupportSteps)
+			}()
+			appWG.Wait()
 			runSequential(infraSteps)
 
 			select {

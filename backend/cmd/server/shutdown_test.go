@@ -206,3 +206,44 @@ func TestShutdownServer_ServiceStopDrainsAndSecondSignalSkipsDrain(t *testing.T)
 	}
 	require.Less(t, time.Since(start), 3*time.Second)
 }
+
+func TestShutdownServer_SlowBackgroundStopDoesNotBlockHTTPShutdown(t *testing.T) {
+	h := newShutdownHarness(t)
+	bgStarted := make(chan struct{})
+	releaseBG := make(chan struct{})
+	t.Cleanup(func() { close(releaseBG) })
+
+	preemptCh := make(chan struct{})
+	forceCh := make(chan struct{})
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		shutdownServer(
+			h.server,
+			config.ServerConfig{ShutdownTimeoutSeconds: 5, GracefulReloadTimeoutSeconds: 30},
+			graceful.ShutdownSignal{
+				Mode:         graceful.ModeServiceStop,
+				PreemptCh:    preemptCh,
+				ForceAbortCh: forceCh,
+			},
+			func() {
+				close(bgStarted)
+				<-releaseBG
+			},
+		)
+	}()
+
+	select {
+	case <-bgStarted:
+	case <-time.After(time.Second):
+		t.Fatal("onDrainStart was not invoked")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("shutdownServer blocked on slow onDrainStart instead of shutting down HTTP server immediately")
+	}
+	require.Less(t, time.Since(start), time.Second)
+}

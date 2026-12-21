@@ -859,18 +859,27 @@ print_completion() {
 }
 
 # Verify that the currently running MainPID is a live Sub2API graceful supervisor
-# (not a legacy pre-supervisor process whose on-disk binary happened to be replaced earlier).
+# (not a legacy pre-supervisor process or a SUB2API_NO_SUPERVISOR=1 process that
+# happens to have plugin subprocesses).
 is_running_graceful_supervisor() {
     local main_pid="$1"
     [ -n "$main_pid" ] && [ "$main_pid" != "0" ] && [ -d "/proc/$main_pid" ] || return 1
     "$INSTALL_DIR/sub2api" -graceful-check >/dev/null 2>&1 || return 1
 
-    local status_file ppid
+    # Explicit standalone mode ignores SIGUSR2 and must use systemctl restart.
+    if [ -r "/proc/$main_pid/environ" ] && tr '\0' '\n' < "/proc/$main_pid/environ" 2>/dev/null | grep -qx 'SUB2API_NO_SUPERVISOR=1'; then
+        return 1
+    fi
+
+    local status_file proc_dir ppid
     for status_file in /proc/[0-9]*/status; do
         [ -r "$status_file" ] || continue
         ppid=$(awk '/^PPid:/ {print $2}' "$status_file" 2>/dev/null || true)
         if [ "$ppid" = "$main_pid" ]; then
-            return 0
+            proc_dir="${status_file%/status}"
+            if [ -r "$proc_dir/environ" ] && tr '\0' '\n' < "$proc_dir/environ" 2>/dev/null | grep -qx 'SUB2API_WORKER=1'; then
+                return 0
+            fi
         fi
     done
     return 1

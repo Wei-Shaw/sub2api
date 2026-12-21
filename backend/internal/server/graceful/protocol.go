@@ -59,11 +59,13 @@ type ShutdownSignal struct {
 
 // SupervisorConfig configures the resident master supervisor.
 type SupervisorConfig struct {
-	ExecutablePath string
-	Args           []string
-	ResolveAddress func() string
-	ReadyTimeout   time.Duration
-	KillTimeout    time.Duration
+	ExecutablePath         string
+	Args                   []string
+	ResolveAddress         func() string
+	ResolveHardStopTimeout func() time.Duration
+	ReadyTimeout           time.Duration
+	KillTimeout            time.Duration
+	HardStopTimeout        time.Duration
 }
 
 // Runtime manages listener inheritance and supervisor handshake inside a worker
