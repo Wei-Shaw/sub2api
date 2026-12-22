@@ -7,6 +7,7 @@ import { apiClient } from './client'
 import type {
   UsageLog,
   UsageQueryParams,
+  UsageRangeParams,
   UsageStatsResponse,
   PaginatedResponse,
   TrendDataPoint,
@@ -55,9 +56,7 @@ export interface UserDashboardStats {
   by_platform?: PlatformDashboardStats[]
 }
 
-export interface TrendParams {
-  start_date?: string
-  end_date?: string
+export interface TrendParams extends UsageRangeParams {
   granularity?: 'day' | 'hour'
   api_key_id?: number
   model?: string
@@ -168,7 +167,7 @@ export async function query(
  * @returns Usage statistics
  */
 export async function getStats(
-  paramsOrPeriod: (UsageQueryParams & { period?: string; timezone?: string }) | string = 'today',
+  paramsOrPeriod: (Omit<UsageQueryParams, 'period'> & { period?: string }) | string = 'today',
   apiKeyId?: number
 ): Promise<UsageStatsResponse> {
   const params: Record<string, unknown> = typeof paramsOrPeriod === 'string'
@@ -277,9 +276,7 @@ export async function getDashboardTrend(params?: TrendParams): Promise<TrendResp
  * @param params - Query parameters for filtering
  * @returns Model usage statistics for current user
  */
-export async function getDashboardModels(params?: {
-  start_date?: string
-  end_date?: string
+export async function getDashboardModels(params?: UsageRangeParams & {
   api_key_id?: number
   model?: string
   model_source?: 'requested'

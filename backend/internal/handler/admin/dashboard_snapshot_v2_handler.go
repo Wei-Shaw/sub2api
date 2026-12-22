@@ -25,6 +25,8 @@ type dashboardSnapshotV2Stats struct {
 type dashboardSnapshotV2Response struct {
 	GeneratedAt string `json:"generated_at"`
 
+	StartTime   string `json:"start_time,omitempty"`
+	EndTime     string `json:"end_time,omitempty"`
 	StartDate   string `json:"start_date"`
 	EndDate     string `json:"end_date"`
 	Granularity string `json:"granularity"`
@@ -50,6 +52,8 @@ type dashboardSnapshotV2Filters struct {
 }
 
 type dashboardSnapshotV2CacheKey struct {
+	Rolling               bool   `json:"rolling,omitempty"`
+	Timezone              string `json:"timezone,omitempty"`
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
 	Granularity           string `json:"granularity"`
@@ -72,7 +76,10 @@ type dashboardSnapshotV2CacheKey struct {
 }
 
 func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
-	startTime, endTime := parseTimeRange(c)
+	window, ok := parseDashboardRange(c)
+	if !ok {
+		return
+	}
 	granularity := strings.TrimSpace(c.DefaultQuery("granularity", "day"))
 	if granularity != "hour" {
 		granularity = "day"
@@ -97,8 +104,10 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 	}
 
 	keyRaw, _ := json.Marshal(dashboardSnapshotV2CacheKey{
-		StartTime:             startTime.UTC().Format(time.RFC3339),
-		EndTime:               endTime.UTC().Format(time.RFC3339),
+		Rolling:               window.rolling,
+		Timezone:              window.cacheTimezone(),
+		StartTime:             window.start.Format(time.RFC3339),
+		EndTime:               window.end.Format(time.RFC3339),
 		Granularity:           granularity,
 		UserID:                filters.UserID,
 		APIKeyID:              filters.APIKeyID,
@@ -122,8 +131,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 	cached, hit, err := dashboardSnapshotV2Cache.GetOrLoad(cacheKey, func() (any, error) {
 		return h.buildSnapshotV2Response(
 			c.Request.Context(),
-			startTime,
-			endTime,
+			window,
 			granularity,
 			filters,
 			includeStats,
@@ -152,17 +160,22 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 
 func (h *DashboardHandler) buildSnapshotV2Response(
 	ctx context.Context,
-	startTime, endTime time.Time,
+	window dashboardRange,
 	granularity string,
 	filters *dashboardSnapshotV2Filters,
 	includeStats, includeTrend, includeModels, includeGroups, includeUsersTrend bool,
 	usersTrendLimit int,
 ) (*dashboardSnapshotV2Response, error) {
+	startTime, endTime := window.start, window.end
 	resp := &dashboardSnapshotV2Response{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
-		StartDate:   startTime.Format("2006-01-02"),
-		EndDate:     endTime.Add(-24 * time.Hour).Format("2006-01-02"),
+		StartDate:   startTime.Format(time.DateOnly),
+		EndDate:     window.endDate(),
 		Granularity: granularity,
+	}
+	if window.rolling {
+		resp.StartTime = startTime.Format(time.RFC3339)
+		resp.EndTime = endTime.Format(time.RFC3339)
 	}
 
 	if includeStats {
@@ -179,8 +192,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	if includeTrend {
 		trend, _, err := h.getUsageTrendCached(
 			ctx,
-			startTime,
-			endTime,
+			window,
 			granularity,
 			filters.UserID,
 			filters.APIKeyID,
@@ -243,7 +255,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	}
 
 	if includeUsersTrend {
-		usersTrend, _, err := h.getUserUsageTrendCached(ctx, startTime, endTime, granularity, usersTrendLimit, "tokens")
+		usersTrend, _, err := h.getUserUsageTrendCached(ctx, window, granularity, usersTrendLimit, "tokens")
 		if err != nil {
 			return nil, errors.New("failed to get user usage trend")
 		}

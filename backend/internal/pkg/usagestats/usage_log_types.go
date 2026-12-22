@@ -288,6 +288,10 @@ type UsageLogFilters struct {
 	EndTime               *time.Time
 	// ExactTotal requests exact COUNT(*) for pagination. Default false for fast large-table paging.
 	ExactTotal bool
+	// Rolling24h selects exact trend boundaries, never the legacy calendar aggregates.
+	Rolling24h bool `json:"-"`
+	// RollingHourlyFresh is set only after DashboardService checks the watermark.
+	RollingHourlyFresh bool `json:"-"`
 }
 
 // UsageStats represents usage statistics

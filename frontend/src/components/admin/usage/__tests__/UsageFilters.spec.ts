@@ -85,8 +85,6 @@ const defaultFilters = () => ({
   billing_mode: null,
 	upstream_model_mismatch: null,
   group_id: null,
-  start_date: '',
-  end_date: '',
 })
 
 function mountFilters(filters = defaultFilters()) {
@@ -94,8 +92,6 @@ function mountFilters(filters = defaultFilters()) {
     props: {
       modelValue: filters,
       exporting: false,
-      startDate: '2026-05-01',
-      endDate: '2026-05-28',
       showActions: false,
       modelOptions: [],
     },
@@ -248,8 +244,6 @@ describe('UsageFilters — model options come from prop (no dup request)', () =>
       props: {
         modelValue: defaultFilters(),
         exporting: false,
-        startDate: '2026-05-01',
-        endDate: '2026-05-28',
         showActions: false,
         modelOptions: ['claude-3', 'gpt-4o'],
       },
@@ -277,8 +271,6 @@ describe('UsageFilters — native compaction filter', () => {
       props: {
         modelValue: filters,
         exporting: false,
-        startDate: '2026-05-01',
-        endDate: '2026-05-28',
         showActions: false,
         modelOptions: [],
       },

@@ -26,9 +26,30 @@ type UserSpendingRankingResponse = usagestats.UserSpendingRankingResponse
 // APIKeyUsageTrendPoint represents API key usage trend data point
 type APIKeyUsageTrendPoint = usagestats.APIKeyUsageTrendPoint
 
+// trendTimestamp only changes the grouping projection. Calendar queries retain
+// their session timezone and all range predicates compare absolute instants.
+func trendTimestamp(column string, start, end time.Time, rolling bool, args []any) (string, []any) {
+	if !rolling {
+		return column, args
+	}
+	// Use the same rules as the window metadata. PostgreSQL can interpret
+	// names like CET as fixed abbreviations even during daylight saving time.
+	_, offset := start.Zone()
+	n := len(args) + 1
+	_, change := start.ZoneBounds()
+	if !change.IsZero() && change.Before(end) {
+		// A rolling day can straddle a transition. At the boundary itself
+		// the new offset already applies, including half-hour DST changes.
+		_, next := change.Zone()
+		return fmt.Sprintf(`%s AT TIME ZONE make_interval(secs => CASE WHEN %s < $%d::timestamptz
+			THEN $%d::double precision ELSE $%d::double precision END)`, column, column, n, n+1, n+2), append(args, change, offset, next)
+	}
+	return fmt.Sprintf("%s AT TIME ZONE make_interval(secs => $%d::double precision)", column, n), append(args, offset)
+}
+
 // GetAPIKeyUsageTrend returns usage trend data grouped by API key and date
-func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) (results []APIKeyUsageTrendPoint, err error) {
-	dateFormat := safeDateFormat(granularity)
+func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, rolling24h bool) (results []APIKeyUsageTrendPoint, err error) {
+	stamp, args := trendTimestamp("u.created_at", startTime, endTime, rolling24h, []any{startTime, endTime, limit, startTime, endTime})
 
 	query := fmt.Sprintf(`
 		WITH top_keys AS (
@@ -40,7 +61,7 @@ func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime,
 			LIMIT $3
 		)
 		SELECT
-			TO_CHAR(u.created_at, '%s') as date,
+			TO_CHAR(%s, '%s') as date,
 			u.api_key_id,
 			COALESCE(k.name, '') as key_name,
 			COUNT(*) as requests,
@@ -51,9 +72,9 @@ func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime,
 		  AND u.created_at >= $4 AND u.created_at < $5
 		GROUP BY date, u.api_key_id, k.name
 		ORDER BY date ASC, tokens DESC
-	`, dateFormat)
+	`, stamp, safeDateFormat(granularity))
 
-	rows, err := r.sql.QueryContext(ctx, query, startTime, endTime, limit, startTime, endTime)
+	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -82,8 +103,8 @@ func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime,
 }
 
 // GetUserUsageTrend returns usage trend data grouped by user and date
-func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string) (results []UserUsageTrendPoint, err error) {
-	dateFormat := safeDateFormat(granularity)
+func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string, rolling24h bool) (results []UserUsageTrendPoint, err error) {
+	stamp, args := trendTimestamp("u.created_at", startTime, endTime, rolling24h, []any{startTime, endTime, limit, startTime, endTime})
 	rankExpr := "SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens)"
 	if metric == "actual_cost" {
 		rankExpr = "SUM(actual_cost)"
@@ -99,7 +120,7 @@ func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, e
 			LIMIT $3
 		)
 		SELECT
-			TO_CHAR(u.created_at, '%s') as date,
+			TO_CHAR(%s, '%s') as date,
 			u.user_id,
 			COALESCE(us.email, '') as email,
 			COALESCE(us.username, '') as username,
@@ -113,9 +134,9 @@ func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, e
 		  AND u.created_at >= $4 AND u.created_at < $5
 		GROUP BY date, u.user_id, us.email, us.username
 		ORDER BY date ASC, tokens DESC
-	`, rankExpr, dateFormat)
+	`, rankExpr, stamp, safeDateFormat(granularity))
 
-	rows, err := r.sql.QueryContext(ctx, query, startTime, endTime, limit, startTime, endTime)
+	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -274,26 +295,38 @@ func (r *usageLogRepository) GetUserModelStats(ctx context.Context, userID int64
 
 // GetUsageTrendWithFilters returns usage trend data with optional filters
 func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) (results []TrendDataPoint, err error) {
-	return r.getUsageTrendWithFilters(ctx, startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, "", requestType, stream, billingType, "", nil, nil)
+	return r.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, UsageLogFilters{
+		UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
+		Model: model, RequestType: requestType, Stream: stream, BillingType: billingType,
+	})
 }
 
-func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) (results []TrendDataPoint, err error) {
-	return r.getUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
-}
-
-func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []TrendDataPoint, err error) {
-	if shouldUsePreaggregatedTrend(granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2) {
+func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, error) {
+	if filters.Rolling24h {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if first, last, ok := filters.RollingTrendHours(startTime, endTime, granularity); ok && filters.RollingHourlyFresh {
+			stamp, args := trendTimestamp("bucket_start", startTime, endTime, true, []any{startTime, first, last, endTime})
+			trend, err := r.queryUsageTrend(ctx, rollingTrendSQL(granularity, stamp), args...)
+			if interrupted := usagestats.TrendQueryInterruption(ctx, err); interrupted != nil {
+				return nil, interrupted
+			}
+			if err == nil && len(trend) > 0 {
+				return trend, nil
+			}
+		}
+	} else if filters.CanPreaggregateTrend(granularity) {
 		aggregated, aggregatedErr := r.getUsageTrendFromAggregates(ctx, startTime, endTime, granularity)
 		if aggregatedErr == nil && len(aggregated) > 0 {
 			return aggregated, nil
 		}
 	}
 
-	dateFormat := safeDateFormat(granularity)
-
+	stamp, args := trendTimestamp("created_at", startTime, endTime, filters.Rolling24h, []any{startTime, endTime})
 	query := fmt.Sprintf(`
 		SELECT
-			TO_CHAR(created_at, '%s') as date,
+			TO_CHAR(%s, '%s') as date,
 			COUNT(*) as requests,
 			COALESCE(SUM(input_tokens), 0) as input_tokens,
 			COALESCE(SUM(output_tokens), 0) as output_tokens,
@@ -304,38 +337,44 @@ func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, start
 			COALESCE(SUM(actual_cost), 0) as actual_cost
 		FROM usage_logs
 		WHERE created_at >= $1 AND created_at < $2
-	`, dateFormat)
+	`, stamp, safeDateFormat(granularity))
 
-	args := []any{startTime, endTime}
-	if userID > 0 {
+	if filters.UserID > 0 {
 		query += fmt.Sprintf(" AND user_id = $%d", len(args)+1)
-		args = append(args, userID)
+		args = append(args, filters.UserID)
 	}
-	if apiKeyID > 0 {
+	if filters.APIKeyID > 0 {
 		query += fmt.Sprintf(" AND api_key_id = $%d", len(args)+1)
-		args = append(args, apiKeyID)
+		args = append(args, filters.APIKeyID)
 	}
-	if accountID > 0 {
+	if filters.AccountID > 0 {
 		query += fmt.Sprintf(" AND account_id = $%d", len(args)+1)
-		args = append(args, accountID)
+		args = append(args, filters.AccountID)
 	}
-	if groupID > 0 {
+	if filters.GroupID > 0 {
 		query += fmt.Sprintf(" AND group_id = $%d", len(args)+1)
-		args = append(args, groupID)
+		args = append(args, filters.GroupID)
 	}
-	query, args = appendUsageLogModelQueryFilter(query, args, model, modelSource)
-	query, args = appendRequestTypeOrStreamQueryFilter(query, args, requestType, stream)
-	query, args = appendNativeCompactionV2QueryFilter(query, args, nativeCompactionV2, "")
-	if billingType != nil {
+	if requestID := strings.TrimSpace(filters.RequestID); filters.Rolling24h && requestID != "" {
+		query += fmt.Sprintf(" AND request_id = $%d", len(args)+1)
+		args = append(args, requestID)
+	}
+	query, args = appendUsageLogModelQueryFilter(query, args, filters.Model, filters.ModelFilterSource)
+	query, args = appendRequestTypeOrStreamQueryFilter(query, args, filters.RequestType, filters.Stream)
+	query, args = appendNativeCompactionV2QueryFilter(query, args, filters.NativeCompactionV2, "")
+	if filters.BillingType != nil {
 		query += fmt.Sprintf(" AND billing_type = $%d", len(args)+1)
-		args = append(args, int16(*billingType))
+		args = append(args, int16(*filters.BillingType))
 	}
-	query, args = appendUsageLogBillingModeQueryFilter(query, args, billingMode, "")
-	if upstreamModelMismatch != nil {
-		query += " AND " + upstreamModelMismatchCondition("upstream_model_mismatch", *upstreamModelMismatch)
+	query, args = appendUsageLogBillingModeQueryFilter(query, args, filters.BillingMode, "")
+	if filters.UpstreamModelMismatch != nil {
+		query += " AND " + upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch)
 	}
 	query += " GROUP BY date ORDER BY date ASC"
+	return r.queryUsageTrend(ctx, query, args...)
+}
 
+func (r *usageLogRepository) queryUsageTrend(ctx context.Context, query string, args ...any) (results []TrendDataPoint, err error) {
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -349,28 +388,57 @@ func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, start
 		}
 	}()
 
-	results, err = scanTrendRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return scanTrendRows(rows)
 }
 
-func shouldUsePreaggregatedTrend(granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) bool {
-	if granularity != "day" && granularity != "hour" {
-		return false
-	}
-	return userID == 0 &&
-		apiKeyID == 0 &&
-		accountID == 0 &&
-		groupID == 0 &&
-		model == "" &&
-		requestType == nil &&
-		stream == nil &&
-		billingType == nil &&
-		billingMode == "" &&
-		upstreamModelMismatch == nil &&
-		nativeCompactionV2 == nil
+// Each edge is contained in one label. Aggregate before formatting to avoid
+// TO_CHAR per log, and keep costs numeric until the final scan. No middle rows
+// means no result (even with busy edges), triggering a full raw retry. Probe
+// only missing hours for logs to distinguish idle hours from incomplete backfill.
+func rollingTrendSQL(granularity, stamp string) string {
+	return fmt.Sprintf(`
+		WITH full_hours AS (
+			SELECT bucket_start, total_requests, input_tokens, output_tokens,
+			       cache_creation_tokens, cache_read_tokens, total_cost, actual_cost
+			FROM usage_dashboard_hourly
+			WHERE bucket_start >= $2 AND bucket_start < $3
+		), parts AS (
+			SELECT * FROM full_hours
+			UNION ALL
+			SELECT $1::timestamptz, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+			       SUM(cache_creation_tokens), SUM(cache_read_tokens), SUM(total_cost), SUM(actual_cost)
+			FROM usage_logs
+			WHERE $1 < $2 AND created_at >= $1 AND created_at < $2
+			HAVING COUNT(*) > 0
+			UNION ALL
+			SELECT $3::timestamptz, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+			       SUM(cache_creation_tokens), SUM(cache_read_tokens), SUM(total_cost), SUM(actual_cost)
+			FROM usage_logs
+			WHERE $3 < $4 AND created_at >= $3 AND created_at < $4
+			HAVING COUNT(*) > 0
+		)
+		SELECT TO_CHAR(%s, '%s') AS date,
+		       SUM(total_requests), SUM(input_tokens), SUM(output_tokens),
+		       SUM(cache_creation_tokens), SUM(cache_read_tokens),
+		       SUM(input_tokens) + SUM(output_tokens) + SUM(cache_creation_tokens) + SUM(cache_read_tokens),
+		       SUM(total_cost), SUM(actual_cost)
+		FROM parts
+		WHERE EXISTS (SELECT 1 FROM full_hours)
+		  AND EXTRACT(TIMEZONE FROM $1::timestamptz) = EXTRACT(TIMEZONE FROM $4::timestamptz)
+		  AND MOD(EXTRACT(TIMEZONE FROM $1::timestamptz)::int, 3600) = 0
+		  AND NOT EXISTS (SELECT 1 FROM full_hours WHERE bucket_start <> date_trunc('hour', bucket_start))
+		  AND NOT EXISTS (
+			SELECT 1 FROM (
+				SELECT generate_series($2::timestamptz, $3::timestamptz - interval '1 hour', interval '1 hour') AS hour_start
+				EXCEPT SELECT bucket_start FROM full_hours
+			) missing
+			WHERE EXISTS (
+				SELECT 1 FROM usage_logs
+				WHERE created_at >= missing.hour_start AND created_at < missing.hour_start + interval '1 hour'
+			)
+		  )
+		GROUP BY date ORDER BY date ASC
+	`, stamp, safeDateFormat(granularity))
 }
 
 func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, startTime, endTime time.Time, granularity string) (results []TrendDataPoint, err error) {
@@ -415,22 +483,7 @@ func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, st
 		return nil, nil
 	}
 
-	rows, err := r.sql.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil && err == nil {
-			err = closeErr
-			results = nil
-		}
-	}()
-
-	results, err = scanTrendRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return r.queryUsageTrend(ctx, query, args...)
 }
 
 // GetModelStatsWithFilters returns model statistics with optional filters
