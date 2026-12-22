@@ -17,6 +17,8 @@ type UpstreamPricingPreview struct {
 	AccountRate    float64               `json:"account_rate"`
 	Pricing        []ChannelModelPricing `json:"pricing"`
 	Skipped        []string              `json:"skipped"`
+	Groups         map[string]float64    `json:"groups,omitempty"`
+	ModelGroups    map[string][]string   `json:"model_groups,omitempty"`
 }
 
 func (s *AccountTestService) PreviewUpstreamPricing(ctx context.Context, account *Account) (*UpstreamPricingPreview, error) {
@@ -43,6 +45,21 @@ func (s *AccountTestService) PreviewUpstreamPricing(ctx context.Context, account
 	billing.URL.Path, billing.URL.RawPath = root+"/v1/sub2api/billing", ""
 	billing.URL.RawQuery = "include=group"
 	body, err := s.readUpstreamModelsResponse(billing, account)
+	if upstreamModelListEndpointUnsupported(err) {
+		public := req.Clone(ctx)
+		public.URL.Path, public.URL.RawPath, public.URL.RawQuery = root+"/api/pricing", "", ""
+		public.Header = http.Header{"Accept": {"application/json"}}
+		catalog, readErr := s.readUpstreamModelsResponse(public, account)
+		if readErr != nil {
+			return nil, errors.New("Neither Sub2API billing nor New API pricing is available")
+		}
+		preview, parseErr := parseNewAPIUpstreamPricing(account.Platform, models, catalog)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		preview.AccountRate = account.BillingRateMultiplier()
+		return preview, nil
+	}
 	if err != nil {
 		return nil, errors.New("Cannot read upstream Sub2API billing information")
 	}

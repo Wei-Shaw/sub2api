@@ -9,6 +9,8 @@ import type { BillingMode, ChannelStatus, BillingModelSource } from '@/constants
 export type { BillingMode } from '@/constants/channel'
 
 export interface UpstreamPricingPreview {
+  groups?: Record<string, number>
+  model_groups?: Record<string, string[]>
   group_name: string
   rate_multiplier: number
   account_rate: number
