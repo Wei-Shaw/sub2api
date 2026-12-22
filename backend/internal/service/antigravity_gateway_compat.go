@@ -14,7 +14,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 type antigravityCompatProtocol uint8
@@ -155,41 +154,46 @@ func (s *AntigravityGatewayService) validateAntigravityCompatAccount(c *gin.Cont
 
 func convertAntigravityCompatResponsesToAnthropic(request *apicompat.ResponsesRequest) (*apicompat.AnthropicRequest, error) {
 	request.Instructions = antigravity.NeutralizeSystemIdentity(request.Instructions)
-	neutralizeText := func(path string, text gjson.Result) error {
+	var edits []jsonSpanEdit
+	collectNeutralized := func(text gjson.Result) {
 		if text.Type != gjson.String {
-			return nil
+			return
 		}
 		neutral := antigravity.NeutralizeSystemIdentity(text.String())
 		if neutral == text.String() {
-			return nil
+			return
 		}
-		var err error
-		request.Input, err = sjson.SetBytes(request.Input, path, neutral)
-		return err
+		if edit, ok := newJSONSpanEdit(text, string(appendSJSONString(nil, neutral))); ok {
+			edits = append(edits, edit)
+		}
 	}
-	for itemIndex, item := range gjson.ParseBytes(request.Input).Array() {
-		role := item.Get("role").String()
-		if role != "system" && role != "developer" {
-			continue
-		}
-		content := item.Get("content")
-		path := fmt.Sprintf("%d.content", itemIndex)
-		if content.Type == gjson.String {
-			if err := neutralizeText(path, content); err != nil {
-				return nil, err
+	if root := parseRawJSONView(request.Input); root.IsArray() {
+		root.ForEach(func(_, item gjson.Result) bool {
+			role := item.Get("role").String()
+			if role != "system" && role != "developer" {
+				return true
 			}
-			continue
-		}
-		if !content.IsArray() {
-			continue
-		}
-		for partIndex, part := range content.Array() {
-			switch part.Get("type").String() {
-			case "text", "input_text", "output_text":
-				if err := neutralizeText(fmt.Sprintf("%s.%d.text", path, partIndex), part.Get("text")); err != nil {
-					return nil, err
+			content := item.Get("content")
+			if content.Type == gjson.String {
+				collectNeutralized(content)
+				return true
+			}
+			if !content.IsArray() {
+				return true
+			}
+			content.ForEach(func(_, part gjson.Result) bool {
+				switch part.Get("type").String() {
+				case "text", "input_text", "output_text":
+					collectNeutralized(part.Get("text"))
 				}
-			}
+				return true
+			})
+			return true
+		})
+	}
+	if len(edits) > 0 {
+		if rewritten, ok := applyJSONSpanEdits(request.Input, edits); ok {
+			request.Input = rewritten
 		}
 	}
 	return apicompat.ResponsesToAnthropicRequest(request)
@@ -313,7 +317,7 @@ func (s *AntigravityGatewayService) buildAntigravityCompatGeminiBody(
 	mappedModel string,
 ) ([]byte, error) {
 	if strings.HasPrefix(strings.ToLower(mappedModel), "gemini-") {
-		body, err := convertClaudeMessagesToGeminiGenerateContent(claudeBody, mappedModel)
+		body, err := buildGeminiGenerateContent(claudeBody, mappedModel, false, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -584,6 +588,7 @@ func (s *AntigravityGatewayService) writeMappedAntigravityCompatError(
 	body []byte,
 ) error {
 	MarkResponseCommitted(c)
+	MarkClaudeSafeguardErrorForAccount(c, account, upstreamStatus, body, nil)
 	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(body)))
 	setOpsUpstreamError(c, upstreamStatus, message, s.getUpstreamErrorDetail(body))
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -618,6 +623,13 @@ func (s *AntigravityGatewayService) handleChatCompletionsNonStreamingFromAntigra
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
 	}
+	if isClaudeModelName(originalModel) {
+		var usage *ClaudeUsage
+		if result != nil {
+			usage = result.usage
+		}
+		MarkClaudeRefusalPayload(c, PlatformAntigravity, claudeResponse, usage)
+	}
 	var anthropicResponse apicompat.AnthropicResponse
 	if json.Unmarshal(claudeResponse, &anthropicResponse) != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
@@ -636,6 +648,13 @@ func (s *AntigravityGatewayService) handleResponsesNonStreamingFromAntigravity(
 	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel)
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
+	}
+	if isClaudeModelName(originalModel) {
+		var usage *ClaudeUsage
+		if result != nil {
+			usage = result.usage
+		}
+		MarkClaudeRefusalPayload(c, PlatformAntigravity, claudeResponse, usage)
 	}
 	var anthropicResponse apicompat.AnthropicResponse
 	if json.Unmarshal(claudeResponse, &anthropicResponse) != nil {

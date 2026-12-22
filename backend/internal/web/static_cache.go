@@ -12,6 +12,15 @@ import (
 // immutable caching without relying on a reverse proxy to classify paths.
 const staticAssetsCacheControl = "public, max-age=31536000, immutable"
 
+// missingAssetCacheControl prevents browsers and CDNs from caching a 404 for a
+// missing file under assets/ during a blue-green or process-level version switch.
+const missingAssetCacheControl = "no-store"
+
+// isEmbeddedAssetPath reports whether a cleaned URL path is under assets/.
+func isEmbeddedAssetPath(cleanPath string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(cleanPath, "/"), "assets/")
+}
+
 // isFingerprintedEmbeddedAssetPath reports whether a cleaned URL path refers to
 // a Vite asset whose filename contains the default eight-character build hash.
 func isFingerprintedEmbeddedAssetPath(cleanPath string) bool {

@@ -22,9 +22,9 @@ func TestFloorClaudeCLIUserAgentVersion(t *testing.T) {
 		// 线上故障形态：历史版本低于 CLICurrentVersion，就地抬到下限。
 		{"old_version_upgraded", "claude-cli/2.1.220 (external, cli)", floorUA + " (external, cli)", true},
 		// 只替换版本号段，括号内的真实客户端形态原样保留。
-		{"old_version_with_desktop_3p_suffix",
-			"claude-cli/2.1.100 (external, claude-desktop-3p, agent-sdk/0.3.100)",
-			floorUA + " (external, claude-desktop-3p, agent-sdk/0.3.100)", true},
+		{"old_version_with_vscode_suffix",
+			"claude-cli/2.1.100 (external, claude-vscode, agent-sdk/0.3.100)",
+			floorUA + " (external, claude-vscode, agent-sdk/0.3.100)", true},
 		// 等于下限：不得改动。
 		{"equal_to_floor", floorUA + " (external, cli)", floorUA + " (external, cli)", false},
 		// 高于下限：只升不降，不得把客户端上报的更新版本压回去。
@@ -137,10 +137,10 @@ func TestCreateFingerprintFromHeadersFloorsOldClientUserAgent(t *testing.T) {
 
 	fp, err := svc.GetOrCreateFingerprint(
 		context.Background(), 1,
-		headersWithUA("claude-cli/2.1.75 (external, claude-desktop-3p)"),
+		headersWithUA("claude-cli/2.1.75 (external, claude-vscode)"),
 	)
 
 	require.NoError(t, err)
-	require.Equal(t, "claude-cli/"+claude.CLICurrentVersion+" (external, claude-desktop-3p)", fp.UserAgent)
+	require.Equal(t, "claude-cli/"+claude.CLICurrentVersion+" (external, claude-vscode)", fp.UserAgent)
 	require.Equal(t, 1, cache.setCalls)
 }

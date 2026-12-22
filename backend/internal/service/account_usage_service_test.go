@@ -346,3 +346,50 @@ func TestBuildCodexUsageProgressFromExtra_ZerosExpiredWindow(t *testing.T) {
 		}
 	})
 }
+
+type stubClaudeUsageFetcher struct {
+	lastOpts *ClaudeUsageFetchOptions
+}
+
+func (s *stubClaudeUsageFetcher) FetchUsage(context.Context, string, string) (*ClaudeUsageResponse, error) {
+	return &ClaudeUsageResponse{}, nil
+}
+
+func (s *stubClaudeUsageFetcher) FetchUsageWithOptions(_ context.Context, opts *ClaudeUsageFetchOptions) (*ClaudeUsageResponse, error) {
+	s.lastOpts = opts
+	return &ClaudeUsageResponse{}, nil
+}
+
+func TestFetchOAuthUsageRawSanitizesPoisonedThirdPartyFingerprint(t *testing.T) {
+	const desktop3pUA = "claude-cli/2.1.330 (external, claude-desktop-3p, agent-sdk/0.3.330)"
+	cache := &stubIdentityCache{fingerprint: &Fingerprint{
+		UserAgent: desktop3pUA,
+		ClientID:  "cid-1",
+		UpdatedAt: time.Now().Unix(),
+	}}
+	fetcher := &stubClaudeUsageFetcher{}
+	svc := &AccountUsageService{
+		usageFetcher:  fetcher,
+		identityCache: cache,
+	}
+	account := &Account{
+		ID:          1,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "tok"},
+	}
+
+	if _, err := svc.fetchOAuthUsageRaw(context.Background(), account); err != nil {
+		t.Fatalf("fetchOAuthUsageRaw failed: %v", err)
+	}
+	if fetcher.lastOpts == nil || fetcher.lastOpts.Fingerprint == nil {
+		t.Fatalf("expected fingerprint to be passed to usage fetcher")
+	}
+	const wantUA = "claude-cli/2.1.330 (external, cli)"
+	if fetcher.lastOpts.Fingerprint.UserAgent != wantUA {
+		t.Fatalf("got User-Agent %q, want %q", fetcher.lastOpts.Fingerprint.UserAgent, wantUA)
+	}
+	if cache.setCalls != 0 {
+		t.Fatalf("expected usage fetch not to write cache, got %d writes", cache.setCalls)
+	}
+}
