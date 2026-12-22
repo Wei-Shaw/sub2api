@@ -9,8 +9,17 @@ describe('Codex platform defaults', () => {
     }
   )
 
-  it('retains separate main and review defaults for supported platforms', () => {
-    expect(getCodexDefaultModel('anthropic')).toBe('claude-opus-5-5')
-    expect(getCodexDefaultReviewModel('anthropic')).toBe('claude-haiku-5-5')
+  it('prefers the platform model when available and otherwise uses the first catalog model', () => {
+    expect(getCodexDefaultModel('anthropic')).toBe('claude-sonnet-4-6')
+    expect(getCodexDefaultModel('grok', ['first', 'grok-4.5'])).toBe('grok-4.5')
+    expect(getCodexDefaultModel('composite', ['first', 'second'])).toBe('first')
+    expect(getCodexDefaultModel('ollama_cloud', ['first'])).toBe('first')
+    expect(getCodexDefaultModel('command_code', ['first'])).toBe('first')
+    expect(getCodexDefaultModel('openai', ['first'])).toBe('')
+  })
+
+  it('uses the selected model for review except on OpenAI', () => {
+    expect(getCodexDefaultReviewModel('anthropic', ' selected ')).toBe('selected')
+    expect(getCodexDefaultReviewModel('openai', 'selected')).toBe('')
   })
 })

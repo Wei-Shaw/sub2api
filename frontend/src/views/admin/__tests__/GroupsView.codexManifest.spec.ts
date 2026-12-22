@@ -296,7 +296,7 @@ describe("GroupsView Codex manifest binding", () => {
     }
     await wrapper.get('[data-tour="group-form-name"]').setValue("new group");
     await mainInput().setValue("claude-opus-4-8");
-    expect(reviewInput().attributes("placeholder")).toBe(getCodexDefaultReviewModel("anthropic"));
+    expect(reviewInput().attributes("placeholder")).toBe("claude-opus-4-8");
     await reviewInput().setValue("claude-haiku-4-5");
     await wrapper.get("#create-group-form").trigger("submit");
     await flushPromises();

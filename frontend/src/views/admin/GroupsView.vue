@@ -542,7 +542,7 @@
             name="codex_config_review_model"
             type="text"
             class="input"
-            :placeholder="getCodexDefaultReviewModel(createForm.platform) || t('admin.groups.codexConfig.noDefaultReviewModel')"
+            :placeholder="getCodexDefaultReviewModel(createForm.platform, createForm.codex_config_default_model) || t('admin.groups.codexConfig.noDefaultReviewModel')"
             maxlength="200"
           />
           <p class="input-hint">{{ t("admin.groups.codexConfig.reviewModelHint") }}</p>
@@ -2170,7 +2170,7 @@
             name="codex_config_review_model"
             type="text"
             class="input"
-            :placeholder="getCodexDefaultReviewModel(editForm.platform) || t('admin.groups.codexConfig.noDefaultReviewModel')"
+            :placeholder="getCodexDefaultReviewModel(editForm.platform, editForm.codex_config_default_model) || t('admin.groups.codexConfig.noDefaultReviewModel')"
             maxlength="200"
           />
           <p class="input-hint">{{ t("admin.groups.codexConfig.reviewModelHint") }}</p>

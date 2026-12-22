@@ -936,11 +936,10 @@ describe('UseKeyModal', () => {
     const loadedUnixConfig = wrapper.findAll('pre code')
       .map((code) => code.text())
       .find((content) => content.includes('[model_providers.sub2api]'))
-    expect(loadedUnixConfig?.split('\n')).toContain(`model = "${getCodexDefaultModel('composite')}"`)
+    expect(loadedUnixConfig).toMatch(/^model = "claude-opus-4-8"$/m)
     expect(loadedUnixConfig).toContain('model_catalog_json = "~/.codex/codex-models.json"')
     expect(loadedUnixConfig).not.toContain('model_catalog_url')
-    expect(loadedUnixConfig).toContain(`review_model = "${getCodexDefaultReviewModel('composite')}"`)
-    expect(loadedUnixConfig).not.toMatch(/^model = "claude-opus-4-8"$/m)
+    expect(loadedUnixConfig).toMatch(/^review_model = "claude-opus-4-8"$/m)
 
     const downloadButton = wrapper.findAll('button').find((button) =>
       button.text().includes('keys.useKeyModal.codexModelCatalog.download')
@@ -1157,7 +1156,7 @@ describe('UseKeyModal', () => {
     }
   )
   it.each(['openai', 'command_code', 'cline', 'unknown-provider'])(
-    'omits unconfigured models for %s even after loading a catalog', async (platform) => {
+    'resolves unconfigured models for %s before and after loading a catalog', async (platform) => {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
@@ -1180,7 +1179,15 @@ describe('UseKeyModal', () => {
       expect(readConfig()).not.toMatch(/^(model|review_model)\s*=/m)
       await wrapper.get('[data-testid="codex-model-catalog-fetch"]').trigger('click')
       await flushPromises()
-      expect(readConfig()).not.toMatch(/^(model|review_model|model_reasoning_effort)\s*=/m)
+      const expectCatalogDefaults = () => {
+        if (platform === 'openai') {
+          expect(readConfig()).not.toMatch(/^(model|review_model|model_reasoning_effort)\s*=/m)
+        } else {
+          expect(readConfig()).toMatch(/^model = "catalog-first"$/m)
+          expect(readConfig()).toMatch(/^review_model = "catalog-first"$/m)
+        }
+      }
+      expectCatalogDefaults()
       expect(readConfig()).toContain('model_catalog_url = "https://example.com/v1/models"')
       for (const os of ['macOS / Linux', 'Windows']) {
         await wrapper.findAll('button').find((button) => button.text().trim() === os)!.trigger('click')
@@ -1188,7 +1195,7 @@ describe('UseKeyModal', () => {
         expect(readConfig()).toMatch(/^model = "custom-main"$/m)
         expect(readConfig()).toMatch(/^review_model = "custom-review"$/m)
         await wrapper.setProps({ codexConfigDefaultModel: ' ', codexConfigReviewModel: ' ' })
-        expect(readConfig()).not.toMatch(/^(model|review_model)\s*=/m)
+        expectCatalogDefaults()
       }
       wrapper.unmount()
     }
@@ -1240,7 +1247,7 @@ describe('UseKeyModal', () => {
     config = grok.findAll('pre code').map((code) => code.text())
       .find((content) => content.includes('[model_providers.sub2api]'))
     expect(config).toContain('model = "custom-model\\"\\\\path"')
-    expect(config).toContain(`# review_model = "${getCodexDefaultReviewModel('grok')}"`)
+    expect(config).toContain('# review_model = "custom-model\\"\\\\path"')
 
     const composite = mount(UseKeyModal, mountOptions('composite'))
     const compositeCodexTab = composite.findAll('button').find((button) =>
@@ -1251,7 +1258,7 @@ describe('UseKeyModal', () => {
     config = composite.findAll('pre code').map((code) => code.text())
       .find((content) => content.includes('[model_providers.sub2api]'))
     expect(config).toContain('model = "custom-model\\"\\\\path"')
-    expect(config).toContain(`review_model = "${getCodexDefaultReviewModel('composite')}"`)
+    expect(config).toContain('review_model = "custom-model\\"\\\\path"')
   })
 
   it.each([
@@ -1294,7 +1301,7 @@ describe('UseKeyModal', () => {
     await flushPromises()
     expect(readConfig()).toContain('\nreview_model = "custom-review\\"\\\\path"\n')
     expect(wrapper.find('[data-testid="codex-config-review-model-missing"]').exists()).toBe(true)
-    const fallbackModel = getCodexDefaultModel(platform)
+    const fallbackModel = platform === 'openai' ? '' : 'catalog-first'
 
     await wrapper.setProps({ codexConfigReviewModel: 'catalog-first' })
     expect(readConfig()).toMatch(/^review_model = "catalog-first"$/m)
@@ -1313,7 +1320,7 @@ describe('UseKeyModal', () => {
       expect(readConfig()).not.toMatch(/^review_model\s*=/m)
     } else {
       const reviewPrefix = platform === 'grok' ? '# ' : ''
-      expect(readConfig()).toContain(`\n${reviewPrefix}review_model = "${getCodexDefaultReviewModel(platform)}"\n`)
+      expect(readConfig()).toContain(`\n${reviewPrefix}review_model = "custom-main"\n`)
     }
     expect(wrapper.find('[data-testid="codex-config-review-model-missing"]').exists()).toBe(false)
 
@@ -1327,7 +1334,7 @@ describe('UseKeyModal', () => {
       expect(readConfig()).not.toMatch(/^review_model\s*=/m)
     } else {
       const reviewPrefix = platform === 'grok' ? '# ' : ''
-      expect(readConfig()).toContain(`\n${reviewPrefix}review_model = "${getCodexDefaultReviewModel(platform)}"\n`)
+      expect(readConfig()).toContain(`\n${reviewPrefix}review_model = "catalog-first"\n`)
     }
     wrapper.unmount()
   })
@@ -1367,10 +1374,10 @@ describe('UseKeyModal', () => {
     expect(readConfig()).toMatch(/^review_model = "claude-haiku-4-5"$/m)
 
     await wrapper.setProps({ codexConfigReviewModel: '' })
-    expect(readConfig().split('\n')).toContain(`review_model = "${getCodexDefaultReviewModel('anthropic')}"`)
+    expect(readConfig()).toMatch(/^review_model = "claude-opus-4-8"$/m)
     await wrapper.setProps({ codexConfigDefaultModel: '' })
-    expect(readConfig().split('\n')).toContain(`model = "${getCodexDefaultModel('anthropic')}"`)
-    expect(readConfig().split('\n')).toContain(`review_model = "${getCodexDefaultReviewModel('anthropic')}"`)
+    expect(readConfig()).toMatch(/^model = "claude-haiku-4-5"$/m)
+    expect(readConfig()).toMatch(/^review_model = "claude-haiku-4-5"$/m)
     wrapper.unmount()
   })
 
@@ -1410,7 +1417,7 @@ describe('UseKeyModal', () => {
     const configToml = wrapper.findAll('pre code').map((code) => code.text())
       .find((content) => content.includes('[model_providers.sub2api]'))
     expect(configToml).toContain('model = "custom-model"')
-    expect(configToml).toContain(`review_model = "${getCodexDefaultReviewModel('composite')}"`)
+    expect(configToml).toContain('review_model = "custom-model"')
     expect(wrapper.find('[data-testid="codex-config-model-missing"]').exists()).toBe(true)
   })
 
