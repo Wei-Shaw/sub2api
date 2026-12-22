@@ -177,6 +177,8 @@ type toolNameSpan struct {
 //   - 改写 $.tools[*].name（仅对 shouldMimicToolName 通过的 tool）
 //   - 改写 $.tool_choice.name（仅当 $.tool_choice.type == "tool"）
 //   - 改写 $.messages[*].content[*].name（仅当 type == "tool_use"）
+//   - 改写 tool_addition / tool_removal 中 tool_reference 的 tool.name，
+//     以及 tool_addition 内联 tool_definition 的 tool.definition.name（仅限已有映射的工具）
 //   - 在 $.tools[last].cache_control 上打 ephemeral 缓存断点
 //
 // 响应侧 bytes.Replace 会连带还原假名 → 真名。
@@ -222,8 +224,19 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 			content := msg.Get("content")
 			if content.IsArray() {
 				content.ForEach(func(_, block gjson.Result) bool {
-					if block.Get("type").String() == "tool_use" {
+					switch blockType := block.Get("type").String(); blockType {
+					case "tool_use":
 						addName(block.Get("name"))
+					case "tool_addition", "tool_removal":
+						tool := block.Get("tool")
+						switch tool.Get("type").String() {
+						case "tool_reference":
+							addName(tool.Get("name"))
+						case "tool_definition":
+							if blockType == "tool_addition" && shouldMimicToolName(tool.Get("definition.type").String()) {
+								addName(tool.Get("definition.name"))
+							}
+						}
 					}
 					return true
 				})
