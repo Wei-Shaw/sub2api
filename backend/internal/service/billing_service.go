@@ -438,8 +438,10 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown:     true,
 	}
 	// Opus/Sonnet 5.6 retain the corresponding 5.5 base and cache rates.
-	s.fallbackPrices["claude-opus-5-6"] = s.fallbackPrices["claude-opus-5-5"]
-	s.fallbackPrices["claude-sonnet-5-6"] = s.fallbackPrices["claude-sonnet-5-5"]
+	opus56Fallback := *s.fallbackPrices["claude-opus-5-5"]
+	sonnet56Fallback := *s.fallbackPrices["claude-sonnet-5-5"]
+	s.fallbackPrices["claude-opus-5-6"] = &opus56Fallback
+	s.fallbackPrices["claude-sonnet-5-6"] = &sonnet56Fallback
 	// Claude Haiku 5.5（2026-10-07，$0.10/$0.50，prompt 超 100k tokens 整单 5x）。
 	// 长文本阶梯与目录 *_above_100k_tokens 绝对价同口径，缺目录时回退也不丢阶梯。
 	s.fallbackPrices["claude-haiku-5-5"] = &ModelPricing{
@@ -1285,13 +1287,14 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if strings.Contains(modelLower, "fable-5") || strings.Contains(modelLower, "fable5") {
 		return s.fallbackPrices["claude-fable-5"]
 	}
-	if id := claude.Claude56ModelID(modelLower); id != "" {
+	claudeModel := normalizeAntigravityClaudeTierAlias(lastSegment(modelLower))
+	if id := claude.Claude56ModelID(claudeModel); id != "" {
 		return s.fallbackPrices[id]
 	}
-	if claude.IsOpus55(modelLower) {
+	if claude.IsOpus55(claudeModel) {
 		return s.fallbackPrices["claude-opus-5-5"]
 	}
-	if claude.IsSonnet55(modelLower) {
+	if claude.IsSonnet55(claudeModel) {
 		return s.fallbackPrices["claude-sonnet-5-5"]
 	}
 	if claude.IsHaiku55(modelLower) {

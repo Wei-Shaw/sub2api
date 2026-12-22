@@ -2325,6 +2325,7 @@ func TestNewModelPricingCatalogFallbackAndContext(t *testing.T) {
 		for _, model := range []string{
 			"claude-opus-5-5", "anthropic/claude-opus-5.5",
 			"claude-opus-5-6", "anthropic/claude-opus-5.6",
+			"global.anthropic.claude-opus-5-6",
 		} {
 			t.Run(source+"/"+model, func(t *testing.T) {
 				tokens := UsageTokens{InputTokens: 300000, OutputTokens: 500, CacheReadTokens: 1000, CacheCreationTokens: 1000, CacheCreation5mTokens: 400, CacheCreation1hTokens: 600}
@@ -2344,6 +2345,7 @@ func TestNewModelPricingCatalogFallbackAndContext(t *testing.T) {
 			"anthropic/claude-sonnet-5.5",
 			"claude-sonnet-5-6",
 			"anthropic/claude-sonnet-5.6",
+			"global.anthropic.claude-sonnet-5-6",
 			"us.anthropic.claude-sonnet-5-5",
 		} {
 			t.Run(source+"/"+model, func(t *testing.T) {
@@ -2360,6 +2362,22 @@ func TestNewModelPricingCatalogFallbackAndContext(t *testing.T) {
 				require.InDelta(t, 1000*0.1e-6, cost.CacheReadCost, 1e-10)
 				require.InDelta(t, 500*10e-6, cost.OutputCost, 1e-10)
 				require.False(t, cost.LongContextBillingApplied)
+			})
+		}
+		// Verify Antigravity thinking-tier aliases retain base 5.5/5.6 rates even
+		// when PricingService is unavailable (hardcoded fallback path).
+		for model, wantInput := range map[string]float64{
+			"claude-opus-5-6-high":     4e-6,
+			"claude-opus-5-6-medium":   4e-6,
+			"claude-opus-5-5-high":     4e-6,
+			"claude-sonnet-5-6-high":   2e-6,
+			"claude-sonnet-5-6-low":    2e-6,
+			"claude-sonnet-5-5-medium": 2e-6,
+		} {
+			t.Run(source+"/tier/"+model, func(t *testing.T) {
+				p, err := svc.GetModelPricing(model)
+				require.NoError(t, err)
+				require.InDelta(t, wantInput, p.InputPricePerToken, 1e-12)
 			})
 		}
 		// claude-haiku-5-5：prompt 超 100k tokens 整单 5x（官方定价），

@@ -1828,10 +1828,16 @@ func TestClaude56RequestSettings(t *testing.T) {
 		out, _ := normalizeClaudeOAuthRequestBody(body, model, claudeOAuthNormalizeOptions{})
 		require.False(t, gjson.GetBytes(out, "temperature").Exists())
 		require.NoError(t, validateClaude55Request(out, model))
+		for _, valid := range []string{
+			`{"temperature":null,"top_p":null,"top_k":null,"thinking":{"type":"adaptive","budget_tokens":null},"messages":[{"role":"user","content":"hi"}]}`,
+			`{"tool_choice":{"type":"auto"},"messages":[{"role":"user","content":"hi"}]}`,
+		} {
+			require.NoError(t, validateClaude55Request([]byte(valid), model), model+valid)
+		}
 		for _, invalid := range []string{
 			`{"thinking":{"type":"disabled"}}`, `{"thinking":{"type":"between_tools"}}`,
 			`{"thinking":{"type":"adaptive","budget_tokens":1024}}`, `{"tool_choice":{"type":"any"}}`,
-			`{"temperature":1}`, `{"top_p":0.99}`, `{"top_k":1}`,
+			`{"temperature":1}`, `{"temperature":0}`, `{"top_p":0.99}`, `{"top_k":1}`,
 		} {
 			require.Error(t, validateClaude55Request([]byte(invalid), model), model+invalid)
 		}

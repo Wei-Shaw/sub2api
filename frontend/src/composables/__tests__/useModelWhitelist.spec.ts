@@ -172,13 +172,16 @@ describe('useModelWhitelist', () => {
   })
 
   it.each([
-    ['claude-opus-5-6', 'Opus 5.6'],
-    ['claude-sonnet-5-6', 'Sonnet 5.6']
-  ])('preserves %s in Anthropic whitelists and presets', (model, label) => {
+    ['claude-opus-5-6', 'Opus 5.6', 'global.anthropic.claude-opus-5-6'],
+    ['claude-sonnet-5-6', 'Sonnet 5.6', 'global.anthropic.claude-sonnet-5-6']
+  ])('preserves %s in Anthropic whitelists and Anthropic/Bedrock presets', (model, label, bedrockModel) => {
     const models = getModelsByPlatform('anthropic')
     expect(buildModelMappingObject('whitelist', models, [])?.[model]).toBe(model)
     expect(getPresetMappingsByPlatform('anthropic')).toContainEqual(
       expect.objectContaining({ label, from: model, to: model })
+    )
+    expect(getPresetMappingsByPlatform('bedrock')).toContainEqual(
+      expect.objectContaining({ label, from: model, to: bedrockModel })
     )
   })
 
