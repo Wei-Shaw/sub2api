@@ -218,6 +218,12 @@ func anthropicStreamEventIsTerminal(eventName, data string) bool {
 	return gjson.Get(trimmed, "type").String() == "message_stop"
 }
 
+// anthropicStreamDataIsPing reports whether an Anthropic SSE data payload is a
+// ping event, which only keeps the connection alive and carries no output.
+func anthropicStreamDataIsPing(data string) bool {
+	return gjson.Get(data, "type").String() == "ping"
+}
+
 func cloneStringSlice(src []string) []string {
 	if len(src) == 0 {
 		return nil
