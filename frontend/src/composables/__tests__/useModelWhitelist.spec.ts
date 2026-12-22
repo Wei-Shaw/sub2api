@@ -171,6 +171,20 @@ describe('useModelWhitelist', () => {
     expect(getPresetMappingsByPlatform('antigravity').some(mapping => mapping.from === model)).toBe(false)
   })
 
+  it.each([
+    ['claude-opus-5-6', 'Opus 5.6', 'global.anthropic.claude-opus-5-6'],
+    ['claude-sonnet-5-6', 'Sonnet 5.6', 'global.anthropic.claude-sonnet-5-6']
+  ])('preserves %s in Anthropic whitelists and Anthropic/Bedrock presets', (model, label, bedrockModel) => {
+    const models = getModelsByPlatform('anthropic')
+    expect(buildModelMappingObject('whitelist', models, [])?.[model]).toBe(model)
+    expect(getPresetMappingsByPlatform('anthropic')).toContainEqual(
+      expect.objectContaining({ label, from: model, to: model })
+    )
+    expect(getPresetMappingsByPlatform('bedrock')).toContainEqual(
+      expect.objectContaining({ label, from: model, to: bedrockModel })
+    )
+  })
+
   it('Claude Sonnet 5.5 预设使用各平台的官方模型 ID', () => {
     expect(getPresetMappingsByPlatform('claude')).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: 'Sonnet 5.5', from: 'claude-sonnet-5-5', to: 'claude-sonnet-5-5' })
