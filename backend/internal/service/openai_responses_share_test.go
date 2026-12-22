@@ -6,20 +6,30 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 )
 
-// Use a local large Responses request without storing user data in the repository.
 func TestResponsesBodySharingReplay(t *testing.T) {
-	path := os.Getenv("SUB2API_TEST_RESPONSES_BODY")
-	if path == "" {
-		t.Skip("set SUB2API_TEST_RESPONSES_BODY to a large Responses JSON file")
+	// Exercise two shared spans with a gap between them above the upload threshold.
+	span := strings.Repeat("x", 256<<10)
+	base := []byte(`{"instructions":"` + span + `","input":"` + span + `","stream":true}`)
+	checkResponsesBodySharingReplay(t, base)
+
+	if path := os.Getenv("SUB2API_TEST_RESPONSES_BODY"); path != "" {
+		t.Run("local", func(t *testing.T) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkResponsesBodySharingReplay(t, data)
+		})
 	}
-	base, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+}
+
+func checkResponsesBodySharingReplay(t *testing.T, base []byte) {
+	t.Helper()
 	var formatted bytes.Buffer
 	if err := json.Indent(&formatted, base, "", " "); err != nil {
 		t.Fatal(err)
