@@ -381,8 +381,8 @@ func TestOpenAIUpstreamRejectFailover_ExistingStickyBindingIsKept(t *testing.T) 
 
 func TestOpenAIUpstreamRejectFailover_UnmatchedErrorsKeepTheirBehavior(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	// A broad rule on error.type alone still must not route cyber_policy or a
-	// context-window error, and a rejection phrase echoed in error.param is
+	// A broad rule on error.type alone still must not route cyber_policy, a
+	// Claude Safeguard block or a context-window error, and a rejection phrase echoed in error.param is
 	// never matched.
 	broad := map[string]any{"status_code": float64(400), "error_type": "invalid_request_error"}
 	phrase := map[string]any{"status_code": float64(400), "message_contains": "channel policy rejected"}
@@ -412,6 +412,13 @@ func TestOpenAIUpstreamRejectFailover_UnmatchedErrorsKeepTheirBehavior(t *testin
 			body: `{"error":{"type":"invalid_request_error","code":"cyber_policy","message":"This request was flagged under the cyber policy"}}`,
 			want: func(t *testing.T, rec *httptest.ResponseRecorder) {
 				require.Equal(t, "cyber_policy", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+			},
+		},
+		{
+			name: "claude_safeguard", rule: broad,
+			body: `{"error":{"type":"invalid_request_error","message":"This request triggered cyber-related safeguards"}}`,
+			want: func(t *testing.T, rec *httptest.ResponseRecorder) {
+				require.Contains(t, rec.Body.String(), "safeguards")
 			},
 		},
 		{

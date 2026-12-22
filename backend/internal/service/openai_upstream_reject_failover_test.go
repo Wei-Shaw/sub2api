@@ -132,6 +132,16 @@ func TestOpenAIUpstreamRejectFailoverSignal(t *testing.T) {
 		})
 	}
 
+	t.Run("claude_safeguard_never_qualifies", func(t *testing.T) {
+		account := rejectFailoverTestAccount(broad)
+		marked := `{"error":{"type":"invalid_request_error","message":"This request triggered cyber-related safeguards"}}`
+		require.Nil(t, svc.openAIUpstreamRejectFailover(newContext(), account, rejectFailoverResponse(400, marked), []byte(marked), ""))
+		// A generic policy code is a safeguard only for Claude models.
+		generic := `{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Rejected"}}`
+		require.Nil(t, svc.openAIUpstreamRejectFailover(newContext(), account, rejectFailoverResponse(400, generic), []byte(generic), "", "claude-synthetic"))
+		require.NotNil(t, svc.openAIUpstreamRejectFailover(newContext(), account, rejectFailoverResponse(400, generic), []byte(generic), "", "gpt-synthetic"))
+	})
+
 	t.Run("committed_response_is_left_to_the_error_path", func(t *testing.T) {
 		c := newContext()
 		MarkResponseCommitted(c)
@@ -203,6 +213,7 @@ func TestOpenAIStreamRejectFailover(t *testing.T) {
 		{"param_only", "response.failed", strings.Replace(failed, "message", "param", 1)},
 		{"cyber_policy", "response.failed", `{"response":{"error":{"type":"invalid_request_error","code":"cyber_policy"}}}`},
 		{"context_window", "response.failed", `{"response":{"error":{"type":"invalid_request_error","code":"context_length_exceeded"}}}`},
+		{"claude_safeguard", "response.failed", `{"response":{"error":{"type":"invalid_request_error","message":"This request triggered cyber-related safeguards"}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())

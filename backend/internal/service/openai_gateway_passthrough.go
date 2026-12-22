@@ -432,7 +432,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// 透传模式默认保持原样代理；容量错误以及 API-key 上游的瞬时
 			// 5xx 应先触发多账号 failover，且此时尚未写入下游响应。
 			// probeBody 已在上方任务探测时读取过一次，直接复用避免重复读取。
-			if rejectErr := s.openAIUpstreamRejectFailover(c, account, resp, s.redactAgentIdentitySensitiveBody(ctx, account, probeBody), upstreamMsg); rejectErr != nil {
+			if rejectErr := s.openAIUpstreamRejectFailover(c, account, resp, s.redactAgentIdentitySensitiveBody(ctx, account, probeBody), upstreamMsg, actualModel); rejectErr != nil {
 				return nil, rejectErr
 			}
 			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody) {
@@ -2534,7 +2534,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
 				if !outputStarted && !cyberHit {
-					if reject := s.openAIStreamRejectFailover(c, account, resp, beforeStream, eventType, dataBytes, failedMessage); reject != nil {
+					if reject := s.openAIStreamRejectFailover(c, account, resp, beforeStream, eventType, dataBytes, failedMessage, mappedModel); reject != nil {
 						return resultWithUsage(), reject
 					}
 					if compactErr := newOpenAICompactFallbackSignal(c, dataBytes, failedMessage); compactErr != nil {

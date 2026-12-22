@@ -625,7 +625,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
 				if !outputStarted && !cyberHit {
-					if reject := s.openAIStreamRejectFailover(c, account, resp, beforeStream, eventType, dataBytes, failedMessage); reject != nil {
+					if reject := s.openAIStreamRejectFailover(c, account, resp, beforeStream, eventType, dataBytes, failedMessage, originalModel, mappedModel); reject != nil {
 						sawFailedEvent = true
 						streamEarlyErr = reject
 						return

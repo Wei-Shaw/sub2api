@@ -1306,7 +1306,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				continue
 			}
-			if rejectErr := s.openAIUpstreamRejectFailover(c, account, resp, respBody, upstreamMsg); rejectErr != nil {
+			if rejectErr := s.openAIUpstreamRejectFailover(c, account, resp, respBody, upstreamMsg, originalModel, billingModel, upstreamModel); rejectErr != nil {
 				return nil, rejectErr
 			}
 			if !isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, originalModel, billingModel, upstreamModel) &&

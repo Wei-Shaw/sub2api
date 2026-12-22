@@ -110,15 +110,17 @@ func matchUpstreamRejectFailoverRule(rules []UpstreamRejectFailoverRule, statusC
 // account or model state writes: the caller must return the signal before any
 // error policy, cooldown, rate-limit or health handling runs.
 //
-// cyber_policy and context-window errors never qualify, even if a rule matches,
-// and a response that has already been committed to the client is left to the
-// ordinary error path.
+// cyber_policy, Claude Safeguard and context-window errors never qualify, even
+// if a rule matches, and a response that has already been committed to the
+// client is left to the ordinary error path. models scopes Claude Safeguard
+// detection the same way as the ordinary failover check of each caller.
 func (s *OpenAIGatewayService) openAIUpstreamRejectFailover(
 	c *gin.Context,
 	account *Account,
 	resp *http.Response,
 	respBody []byte,
 	upstreamMsg string,
+	models ...string,
 ) *UpstreamFailoverError {
 	if s == nil || s.accountRepo == nil || account == nil || resp == nil {
 		// A bare forwarding service has no account selector to consume the signal.
@@ -132,6 +134,9 @@ func (s *OpenAIGatewayService) openAIUpstreamRejectFailover(
 		return nil
 	}
 	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+		return nil
+	}
+	if isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, models...) {
 		return nil
 	}
 	if isOpenAIContextWindowError(upstreamMsg, respBody) {
@@ -185,7 +190,7 @@ func openAIStreamRejectHeaders(c *gin.Context, account *Account) http.Header {
 // event, but give the HTTP matcher and exhaustion path only the nested error.
 func (s *OpenAIGatewayService) openAIStreamRejectFailover(
 	c *gin.Context, account *Account, resp *http.Response, before http.Header,
-	eventType string, payload []byte, message string,
+	eventType string, payload []byte, message string, models ...string,
 ) *UpstreamFailoverError {
 	if before == nil || eventType != "response.failed" || !gjson.ValidBytes(payload) ||
 		isOpenAIContextWindowError(message, payload) {
@@ -200,6 +205,11 @@ func (s *OpenAIGatewayService) openAIStreamRejectFailover(
 		Header:     resp.Header,
 	}
 	body := []byte(`{"error":` + errObj.Raw + `}`)
+	// Safeguard detection expects the HTTP 200 of a stream frame, not the
+	// semantic status, which can be a 5xx for an unclassified error.
+	if isClaudeSafeguardForAccount(account, http.StatusOK, body, models...) {
+		return nil
+	}
 	failover := s.openAIUpstreamRejectFailover(c, account, rejection, body, message)
 	if failover != nil && !c.Writer.Written() {
 		headers := c.Writer.Header()
