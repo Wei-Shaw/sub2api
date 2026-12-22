@@ -2025,6 +2025,10 @@ func normalizeCodexTools(reqBody map[string]any) bool {
 	validTools := make([]any, 0, len(tools))
 
 	for _, tool := range tools {
+		if tool == nil {
+			modified = true
+			continue
+		}
 		toolMap, ok := tool.(map[string]any)
 		if !ok {
 			// Keep unknown structure as-is to avoid breaking upstream behavior.
@@ -2032,7 +2036,12 @@ func normalizeCodexTools(reqBody map[string]any) bool {
 			continue
 		}
 
-		toolType, _ := toolMap["type"].(string)
+		rawType, present := toolMap["type"]
+		toolType, isString := rawType.(string)
+		if present && (rawType == nil || (isString && isOpenAIPlaceholderToolType(toolType))) {
+			modified = true
+			continue
+		}
 		toolType = strings.TrimSpace(toolType)
 		if toolType != "function" {
 			validTools = append(validTools, toolMap)
