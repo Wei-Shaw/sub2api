@@ -328,7 +328,8 @@ func TestZhipuResetCards_ListPersistsSnapshot(t *testing.T) {
 			require.Truef(t, present, "%s must be written explicitly", key)
 			require.Nil(t, value)
 		}
-		snapshot := updates["zhipu_reset_cards_snapshot"].(map[string]any)
+		snapshot, ok := updates["zhipu_reset_cards_snapshot"].(map[string]any)
+		require.True(t, ok)
 		require.Empty(t, snapshot["week_cards"])
 		require.Empty(t, snapshot["five_hour_cards"])
 	})
@@ -577,7 +578,8 @@ func TestZhipuResetCards_UseRefreshFailureDerivesRemaining(t *testing.T) {
 	derived := writes[1]
 	require.Equal(t, 1, derived["zhipu_week_reset_count"])
 	require.Equal(t, "2026-10-20 23:59:59", derived["zhipu_week_reset_expire_at"])
-	snapshot := derived["zhipu_reset_cards_snapshot"].(map[string]any)
+	snapshot, ok := derived["zhipu_reset_cards_snapshot"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, []map[string]any{{"expire_time": "2026-10-20 23:59:59"}}, snapshot["week_cards"])
 	require.Equal(t, []string{"cards", "cards", "quota", "recover"}, f.events.snapshot())
 }

@@ -426,7 +426,9 @@ func TestZhipuAutoResetFairUse1313Pause(t *testing.T) {
 		raw := repo.account.Extra[ZhipuFairUseLimitedAtExtraKey]
 		repo.mu.Unlock()
 		require.NotEmpty(t, raw)
-		_, err := time.Parse(time.RFC3339, raw.(string))
+		rawStr, ok := raw.(string)
+		require.True(t, ok)
+		_, err := time.Parse(time.RFC3339, rawStr)
 		require.NoError(t, err)
 	})
 }
