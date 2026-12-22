@@ -50,6 +50,54 @@ export interface CNProviderBalanceResult {
   error?: string
 }
 
+/** Zhipu reset card type: weekly (also resets the 5h window) or 5-hour. */
+export type ZhipuResetType = 'WEEK' | 'FIVE_HOUR'
+
+/** A single available Zhipu reset card (mirrors backend service.ZhipuResetCard). */
+export interface ZhipuResetCard {
+  record_id: number
+  grant_type: string
+  /** Upstream expiry string verbatim (Beijing time format, e.g. 2026-10-05 23:59:59). */
+  expire_time?: string
+  available: boolean
+}
+
+/** Available Zhipu reset cards sorted earliest-expiry first (mirrors service.ZhipuResetCards). */
+export interface ZhipuResetCards {
+  week_cards: ZhipuResetCard[]
+  five_hour_cards: ZhipuResetCard[]
+  last_week_reset_time?: string
+  last_five_hour_reset_time?: string
+  fetched_at: number
+  persisted: boolean
+}
+
+export interface ZhipuResetCardUsePayload {
+  reset_type: ZhipuResetType
+  /** Omit to let the server pick the earliest-expiring available card. */
+  record_id?: number
+}
+
+/** Outcome of redeeming a reset card, including post-reset probe and recovery status. */
+export interface ZhipuResetCardUseResult {
+  provider: string
+  success: boolean
+  reset_type: ZhipuResetType
+  window: 'weekly' | '5h'
+  record_id?: number
+  expire_time?: string
+  week_resets_left: number
+  five_hour_resets_left: number
+  status_code?: number
+  error_code?: string
+  error?: string
+  fetched_at: number
+  cards?: ZhipuResetCards | null
+  account_state_recovered: boolean
+  probe?: CNProviderQuotaProbeResult | null
+  warning_code?: string
+}
+
 /** 查询 Coding Plan 滚动窗口用量（5h + weekly）。 */
 export async function queryQuota(id: number): Promise<CNProviderQuotaProbeResult> {
   const { data } = await apiClient.get<CNProviderQuotaProbeResult>(
@@ -66,7 +114,33 @@ export async function queryBalance(id: number): Promise<CNProviderBalanceResult>
   return data
 }
 
+/** Fetch available Zhipu Coding Plan reset cards (also updates account.extra snapshot). */
+export async function listResetCards(id: number): Promise<ZhipuResetCards> {
+  const { data } = await apiClient.get<ZhipuResetCards>(
+    `/admin/cn-providers/accounts/${id}/reset-quota`
+  )
+  return data
+}
+
+/**
+ * Redeem one Zhipu reset card. The server runs list -> use -> refresh list ->
+ * forced quota probe -> account state recovery, so allow a generous timeout.
+ */
+export async function useResetCard(
+  id: number,
+  payload: ZhipuResetCardUsePayload
+): Promise<ZhipuResetCardUseResult> {
+  const { data } = await apiClient.post<ZhipuResetCardUseResult>(
+    `/admin/cn-providers/accounts/${id}/reset-quota`,
+    payload,
+    { timeout: 120_000 }
+  )
+  return data
+}
+
 export default {
   queryQuota,
-  queryBalance
+  queryBalance,
+  listResetCards,
+  useResetCard
 }

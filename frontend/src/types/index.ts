@@ -1325,6 +1325,17 @@ export interface Account {
       last_result_at?: string
       error_code?: string
     }
+    zhipu_week_reset_available?: boolean
+    zhipu_week_reset_count?: number
+    zhipu_week_reset_expire_at?: string | null
+    zhipu_5h_reset_available?: boolean
+    zhipu_5h_reset_count?: number
+    zhipu_5h_reset_expire_at?: string | null
+    zhipu_reset_cards_updated_at?: string
+    zhipu_reset_cards_snapshot?: {
+      week_cards?: { expire_time?: string }[]
+      five_hour_cards?: { expire_time?: string }[]
+    }
   } & Record<string, unknown>)
   proxy_id: number | null
   proxy_fallback_origin_id?: number | null

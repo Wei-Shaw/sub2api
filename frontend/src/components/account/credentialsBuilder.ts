@@ -718,6 +718,31 @@ export function cnBalanceCellVisible(account: CNUsageCellAccount): boolean {
 }
 
 /**
+ * Visibility gate for Zhipu GLM Coding Plan reset cards (China site only).
+ * Both personal and team plans (with zhipu_organization set) are supported;
+ * international (z.ai) and custom relay endpoints are excluded.
+ * Endpoint resolution matches backend Account.GetOpenAIBaseURL.
+ */
+export function zhipuResetCardsSupported(
+  platform: string,
+  credentials: Record<string, unknown> | undefined | null
+): boolean {
+  if (platform !== 'zhipu' || credentials?.account_mode !== 'coding') return false
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+  const adaptiveURLs = credentials.api_base_urls as Record<string, unknown> | undefined
+  const baseURL =
+    (credentials.api_protocol === 'adaptive' ? text(adaptiveURLs?.chat_completions) : '') ||
+    text(credentials.base_url)
+  if (baseURL === '') return true
+  try {
+    const hostname = new URL(baseURL).hostname.toLowerCase()
+    return hostname === 'bigmodel.cn' || hostname.endsWith('.bigmodel.cn')
+  } catch {
+    return false
+  }
+}
+
+/**
  * 将请求头覆写写入 credentials。
  * create 模式：关闭时不写入任何字段；edit 模式：关闭时删除字段（全量替换语义）。
  */

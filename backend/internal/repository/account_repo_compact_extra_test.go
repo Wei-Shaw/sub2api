@@ -23,3 +23,20 @@ func TestShouldEnqueueSchedulerOutboxForExtraUpdates_OpenAIResponsesCapabilityKe
 		t.Fatalf("expected responses capability updates to enqueue scheduler outbox")
 	}
 }
+
+func TestShouldEnqueueSchedulerOutboxForExtraUpdates_ZhipuResetCardKeysAreNeutral(t *testing.T) {
+	updates := map[string]any{
+		"zhipu_week_reset_available":   true,
+		"zhipu_week_reset_count":       2,
+		"zhipu_week_reset_expire_at":   "2026-12-22 23:59:59",
+		"zhipu_5h_reset_available":     false,
+		"zhipu_5h_reset_count":         0,
+		"zhipu_5h_reset_expire_at":     nil,
+		"zhipu_reset_cards_updated_at": "2026-12-22T03:00:00Z",
+		"zhipu_reset_cards_snapshot":   map[string]any{"week_cards": []any{}, "five_hour_cards": []any{}},
+	}
+
+	if shouldEnqueueSchedulerOutboxForExtraUpdates(updates) {
+		t.Fatalf("expected zhipu reset card snapshot updates to be scheduler-neutral")
+	}
+}
