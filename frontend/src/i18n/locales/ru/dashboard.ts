@@ -1023,9 +1023,11 @@ export default {
   "pagination": {
     label: "Страницы",
     rangeSummary: "Показано {start}–{end} из {total}",
+    rangeSummaryAtLeast: "Показано {start}–{end}, всего не менее {total}",
     "results": "результатов",
     "page": "Страница",
     "pageOf": "Страница {page} из {total}",
+    pageOfAtLeast: "Страница {page}, всего не менее {total}",
     "previous": "Назад",
     "next": "Вперёд",
     "perPage": "На странице",

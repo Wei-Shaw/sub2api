@@ -1047,11 +1047,11 @@ export default {
   pagination: {
     label: "分页",
     rangeSummary: "显示第 {start} 至 {end} 项，共 {total} 项",
+    rangeSummaryAtLeast: "显示第 {start} 至 {end} 项，至少 {total} 项",
     results: '条结果',
     page: '页',
     pageOf: '第 {page} / {total} 页',
-    pageOfAtLeast: '第 {page} 页，至少 {total} 页',
-    ofAtLeast: '至少',
+    pageOfAtLeast: "第 {page} 页，至少 {total} 页",
     previous: '上一页',
     next: '下一页',
     perPage: '每页',

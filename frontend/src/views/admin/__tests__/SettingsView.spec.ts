@@ -9,6 +9,7 @@ import zhCommon from "@/i18n/locales/zh/common";
 import zhSettings from "@/i18n/locales/zh/admin/settings";
 import ruSettings from "@/i18n/locales/ru/admin/settings";
 import { DEFAULT_SITE_SUBTITLE } from "@/utils/branding";
+import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import SettingsView from "../SettingsView.vue";
 
 const {
