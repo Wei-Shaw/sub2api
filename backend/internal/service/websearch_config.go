@@ -20,9 +20,9 @@ type WebSearchEmulationConfig struct {
 	Providers []WebSearchProviderConfig `json:"providers"`
 }
 
-// WebSearchProviderConfig describes a single search provider (Brave, Tavily, Exa or SearchApi).
+// WebSearchProviderConfig describes a single search provider (Brave, Tavily, Exa, SearchApi or TinyFish).
 type WebSearchProviderConfig struct {
-	Type             string `json:"type"`                    // websearch.ProviderTypeBrave | Tavily | Exa | SearchAPI
+	Type             string `json:"type"`                    // websearch.ProviderTypeBrave | Tavily | Exa | SearchAPI | TinyFish
 	APIKey           string `json:"api_key,omitempty"`       // secret — omitted in API responses
 	APIKeyConfigured bool   `json:"api_key_configured"`      // read-only mask
 	QuotaLimit       *int64 `json:"quota_limit"`             // nil = unlimited, >0 = limited
@@ -41,6 +41,7 @@ var validProviderTypes = map[string]bool{
 	websearch.ProviderTypeTavily:    true,
 	websearch.ProviderTypeExa:       true,
 	websearch.ProviderTypeSearchAPI: true,
+	websearch.ProviderTypeTinyFish:  true,
 }
 
 func validateWebSearchConfig(cfg *WebSearchEmulationConfig) error {

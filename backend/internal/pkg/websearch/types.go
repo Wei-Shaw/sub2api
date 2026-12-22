@@ -29,4 +29,5 @@ const (
 	ProviderTypeTavily    = "tavily"
 	ProviderTypeExa       = "exa"
 	ProviderTypeSearchAPI = "searchapi"
+	ProviderTypeTinyFish  = "tinyfish"
 )
