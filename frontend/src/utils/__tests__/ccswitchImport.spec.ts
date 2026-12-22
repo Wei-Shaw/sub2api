@@ -217,7 +217,7 @@ describe('ccswitchImport utils', () => {
 
     expect(params.get('app')).toBe('codex')
     expect(params.get('endpoint')).toBe('https://api.example.com')
-    const expectedModel = model || getCodexDefaultModel('openai')
+    const expectedModel = model || 'gpt-6.1-sol'
     expect(params.get('model')).toBe(expectedModel || null)
     const payload = JSON.parse(atob(params.get('config') || '')) as { config: string }
     expect(payload.config).toContain('base_url = "https://api.example.com"')

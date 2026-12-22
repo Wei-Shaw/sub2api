@@ -88,7 +88,7 @@ export function resolveCcSwitchImportConfig(
         return {
           app: 'codex',
           endpoint: withoutTrailingSlashes(baseUrl),
-          model: configuredModel || getCodexDefaultModel('openai')
+          model: configuredModel || getCodexDefaultModel('composite')
         }
       }
       return {

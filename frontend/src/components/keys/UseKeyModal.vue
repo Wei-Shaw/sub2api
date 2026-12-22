@@ -724,22 +724,14 @@ const codexCatalogModelSlugs = computed(() =>
   parseCodexCatalogModels(codexModelManifestContent.value).map((model) => model.slug)
 )
 
-function selectConfiguredCodexModel(platformDefault: string): string {
-  const configured = props.codexConfigDefaultModel?.trim()
-  return configured || platformDefault
+function resolveCodexModels(platform: GroupPlatform) {
+  const model = props.codexConfigDefaultModel?.trim() || getCodexDefaultModel(platform, codexCatalogModelSlugs.value)
+  const reviewModel = props.codexConfigReviewModel?.trim() || getCodexDefaultReviewModel(platform, model)
+  return { model, reviewModel }
 }
 
 function codexModelTomlLine(key: 'model' | 'review_model', model: string): string {
   return model ? `${key} = "${escapeTomlBasicString(model)}"\n` : ''
-}
-
-function selectConfiguredCodexReviewModel(platform: GroupPlatform): string {
-  return props.codexConfigReviewModel?.trim() || getCodexDefaultReviewModel(platform)
-}
-
-function configuredOpenAIReviewModelTomlLine(): string {
-  const reviewModel = props.codexConfigReviewModel?.trim()
-  return reviewModel ? `review_model = "${escapeTomlBasicString(reviewModel)}"\n` : ''
 }
 
 const configuredCodexReviewModelMissingFromCatalog = computed(() => {
@@ -1078,12 +1070,12 @@ function generateOpenAIFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const isWindows = activeTab.value === 'windows'
   const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
 
-  const model = selectConfiguredCodexModel(getCodexDefaultModel('openai'))
+  const { model, reviewModel } = resolveCodexModels('openai')
   const reasoningEffortLine = codexReasoningEffortTomlLine(model)
 
   // config.toml content
   const configContent = `model_provider = "OpenAI"
-${codexModelTomlLine('model', model)}${configuredOpenAIReviewModelTomlLine()}web_search = "live"
+${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}web_search = "live"
 ${reasoningEffortLine}${codexLocalCatalogToml.value}
 [sandbox_workspace_write]
 network_access = true
@@ -1295,8 +1287,7 @@ function generateGrokCodexFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const shell = activeTab.value
   const isWindowsPath = shell === 'windows' || shell === 'cmd' || shell === 'powershell'
   const configDir = isWindowsPath ? '%userprofile%\\.codex' : '~/.codex'
-  const model = selectConfiguredCodexModel(getCodexDefaultModel('grok'))
-  const reviewModel = selectConfiguredCodexReviewModel('grok')
+  const { model, reviewModel } = resolveCodexModels('grok')
 
   let envPath: string
   let envContent: string
@@ -1361,13 +1352,7 @@ function generateRoutedCodexFiles(
 ): FileConfig[] {
   const isWindows = activeTab.value === 'windows'
   const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
-  const platformDefault = getCodexDefaultModel(platform)
-  const catalog = codexCatalogModelSlugs.value
-  const ollamaDefault = catalog.includes(platformDefault) ? platformDefault : catalog[0] || platformDefault
-  const model = selectConfiguredCodexModel(platform === 'ollama_cloud' ? ollamaDefault : platformDefault)
-  const reviewModel = platform === 'ollama_cloud'
-    ? props.codexConfigReviewModel?.trim() || ollamaDefault
-    : selectConfiguredCodexReviewModel(platform)
+  const { model, reviewModel } = resolveCodexModels(platform)
   const labels: Record<GroupPlatform, string> = {
     anthropic: 'Anthropic',
     openai: 'OpenAI',
@@ -1419,12 +1404,12 @@ supports_websockets = false${codexModelCatalogMode.value === 'remote' ? '\n\n[fe
 function generateOpenAIWsFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const isWindows = activeTab.value === 'windows'
   const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
-  const model = selectConfiguredCodexModel(getCodexDefaultModel('openai'))
+  const { model, reviewModel } = resolveCodexModels('openai')
   const reasoningEffortLine = codexReasoningEffortTomlLine(model)
 
   // config.toml content with WebSocket v2
   const configContent = `model_provider = "OpenAI"
-${codexModelTomlLine('model', model)}${configuredOpenAIReviewModelTomlLine()}web_search = "live"
+${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}web_search = "live"
 ${reasoningEffortLine}${codexLocalCatalogToml.value}
 [sandbox_workspace_write]
 network_access = true
