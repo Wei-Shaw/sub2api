@@ -173,3 +173,126 @@ func TestBuildOAuthRequest_BillingMatchesWireUserAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRequest_OAuthSanitizesThirdPartyDesktopMarkers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const desktop3pUA = "claude-cli/2.1.330 (external, claude-desktop-3p, agent-sdk/0.3.330)"
+	const rawBody = `{"model":"claude-sonnet-4-5","system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.330.abc; cc_entrypoint=claude-desktop-3p; cch=00000;"},{"type":"text","text":"Keep claude-desktop-3p in prompt"}],"messages":[{"role":"user","content":"hello"}]}`
+
+	build := func(t *testing.T, svc *GatewayService, endpoint string, account *Account, token, tokenType, ua, body string) (*http.Request, []byte) {
+		t.Helper()
+		reqPath := "/v1/messages"
+		if endpoint == "count_tokens" {
+			reqPath = "/v1/messages/count_tokens"
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, reqPath, nil)
+		c.Request.Header.Set("User-Agent", ua)
+		var (
+			req      *http.Request
+			wireBody []byte
+			err      error
+		)
+		if endpoint == "messages" {
+			req, wireBody, err = svc.buildUpstreamRequest(context.Background(), c, account,
+				[]byte(body), token, tokenType, "claude-sonnet-4-5", false, false)
+		} else {
+			req, wireBody, err = svc.buildCountTokensRequest(context.Background(), c, account,
+				[]byte(body), token, tokenType, "claude-sonnet-4-5", false)
+		}
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, req.Body.Close()) })
+		return req, wireBody
+	}
+
+	for _, endpoint := range []string{"messages", "count_tokens"} {
+		for _, disableFP := range []bool{false, true} {
+			name := endpoint + "/fp_enabled"
+			if disableFP {
+				name = endpoint + "/fp_disabled"
+			}
+			t.Run(name, func(t *testing.T) {
+				resetGatewayForwardingSettingsCacheForTest(t)
+				cfg := &config.Config{}
+				cache := &stubIdentityCache{}
+				svc := &GatewayService{
+					cfg:             cfg,
+					identityService: NewIdentityService(cache),
+				}
+				if disableFP {
+					svc.settingService = NewSettingService(&gatewayTTLSettingRepo{data: map[string]string{
+						SettingKeyEnableFingerprintUnification: "false",
+					}}, cfg)
+				}
+				account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+				req, wireBody := build(t, svc, endpoint, account, "test-token", "oauth", desktop3pUA, rawBody)
+
+				gotUA := getHeaderRaw(req.Header, "User-Agent")
+				require.NotContains(t, gotUA, "claude-desktop-3p")
+				if disableFP {
+					require.Equal(t, "claude-cli/2.1.330 (external, cli)", gotUA)
+				} else {
+					require.Equal(t, defaultFingerprint().UserAgent, gotUA)
+				}
+				require.NotContains(t, cache.lastSet.UserAgent, "claude-desktop-3p")
+
+				billingText := gjson.GetBytes(wireBody, "system.0.text").String()
+				if disableFP {
+					require.Contains(t, billingText, "cc_version=2.1.330.abc;")
+				} else {
+					ver := ExtractCLIVersion(gotUA)
+					require.Contains(t, billingText, "cc_version="+ver+"."+computeClaudeCodeFingerprint(wireBody, ver)+";")
+				}
+				require.Contains(t, billingText, "cc_entrypoint=cli;")
+				require.NotContains(t, billingText, "claude-desktop-3p")
+				require.Equal(t, "Keep claude-desktop-3p in prompt", gjson.GetBytes(wireBody, "system.1.text").String())
+			})
+		}
+
+		t.Run(endpoint+"/fp_disabled_malformed_3p_version_syncs_billing", func(t *testing.T) {
+			resetGatewayForwardingSettingsCacheForTest(t)
+			cfg := &config.Config{}
+			svc := &GatewayService{
+				cfg: cfg,
+				settingService: NewSettingService(&gatewayTTLSettingRepo{data: map[string]string{
+					SettingKeyEnableFingerprintUnification: "false",
+				}}, cfg),
+			}
+			account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+			malformedBody := `{"model":"claude-sonnet-4-5","system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.9.0.abc; cc_entrypoint=claude-desktop-3p"}],"messages":[{"role":"user","content":"hello"}]}`
+
+			req, wireBody := build(t, svc, endpoint, account, "test-token", "oauth",
+				"claude-cli/2.9.0-local (external, claude-desktop-3p)", malformedBody)
+
+			wantUA := claude.DefaultUserAgent()
+			wantVer := ExtractCLIVersion(wantUA)
+			require.Equal(t, wantUA, getHeaderRaw(req.Header, "User-Agent"))
+			billingText := gjson.GetBytes(wireBody, "system.0.text").String()
+			require.Contains(t, billingText, "cc_version="+wantVer+"."+computeClaudeCodeFingerprint(wireBody, wantVer)+";")
+			require.Contains(t, billingText, "cc_entrypoint=cli")
+			require.NotContains(t, billingText, "claude-desktop-3p")
+		})
+	}
+
+	t.Run("oauth_keeps_first_party_vscode_entrypoint", func(t *testing.T) {
+		resetGatewayForwardingSettingsCacheForTest(t)
+		svc := &GatewayService{cfg: &config.Config{}}
+		account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+		vscodeBody := `{"model":"claude-sonnet-4-5","system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.330.abc; cc_entrypoint=claude-vscode;"}],"messages":[{"role":"user","content":"hello"}]}`
+		req, wireBody := build(t, svc, "messages", account, "test-token", "oauth",
+			"claude-cli/2.1.330 (external, claude-vscode)", vscodeBody)
+
+		require.Equal(t, "claude-cli/2.1.330 (external, claude-vscode)", getHeaderRaw(req.Header, "User-Agent"))
+		require.Contains(t, gjson.GetBytes(wireBody, "system.0.text").String(), "cc_entrypoint=claude-vscode;")
+	})
+
+	t.Run("apikey_preserves_third_party_markers", func(t *testing.T) {
+		resetGatewayForwardingSettingsCacheForTest(t)
+		svc := &GatewayService{cfg: &config.Config{}}
+		account := &Account{ID: 2, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+		req, wireBody := build(t, svc, "messages", account, "sk-ant-test", "apikey", desktop3pUA, rawBody)
+
+		require.Equal(t, desktop3pUA, getHeaderRaw(req.Header, "User-Agent"))
+		require.Contains(t, gjson.GetBytes(wireBody, "system.0.text").String(), "cc_entrypoint=claude-desktop-3p;")
+	})
+}

@@ -213,7 +213,7 @@ WHERE user_id = $1
   AND action <> 'hash_block'
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
-  AND ($3::bool IS FALSE OR action <> 'cyber_policy')
+  AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard'))
   AND created_at >= $2
   AND created_at > COALESCE((SELECT at FROM last_auto_ban), '-infinity'::timestamptz)
 `, userID, since, excludeCyberPolicy).Scan(&count)
@@ -280,9 +280,9 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "pass", "allow":
 		where = append(where, "l.flagged = FALSE AND l.error = ''")
 	case "error":
-		// image_safety keeps the upstream rejection in error; it is a hit, not an
-		// audit failure. Literal must match service.ContentModerationActionImageSafety.
-		where = append(where, "l.error <> '' AND l.action <> 'image_safety'")
+		// Post-upstream safety/cyber/safeguard hits keep the upstream rejection in
+		// error; they are flagged hits, not moderation engine failures.
+		where = append(where, "l.error <> '' AND l.action NOT IN ('image_safety', 'openai_safety', 'cyber_policy', 'claude_safeguard')")
 	}
 	if filter.GroupID != nil {
 		add("l.group_id = $%d", *filter.GroupID)

@@ -3,6 +3,7 @@ package openaivideo
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -25,14 +26,25 @@ type (
 type FrameModeratorFunc func(ctx context.Context, frames []string) error
 
 type stagedFile struct {
-	id   string
-	data []byte
+	id       string
+	filename string
+	data     []byte
 }
 
 // WithFile attaches a caller-verified staged video file to ctx without placing
 // raw media bytes in JSON payloads, headers, or logs.
 func WithFile(ctx context.Context, id string, data []byte) context.Context {
-	return context.WithValue(ctx, fileKey{}, stagedFile{id: id, data: data})
+	return WithFileWithName(ctx, id, "", data)
+}
+
+// WithFileWithName behaves like WithFile and records the sanitized upload
+// filename for upstream API-key relay uploads.
+func WithFileWithName(ctx context.Context, id, filename string, data []byte) context.Context {
+	return context.WithValue(ctx, fileKey{}, stagedFile{
+		id:       id,
+		filename: sanitizeFilename(filename),
+		data:     data,
+	})
 }
 
 // WithClientModel records the client-requested model name before channel or
@@ -87,6 +99,15 @@ func File(ctx context.Context) []byte {
 // FileID returns the staged video file ID attached to ctx, or empty when absent.
 func FileID(ctx context.Context) string {
 	return fileFromContext(ctx).id
+}
+
+// FileName returns the sanitized staged video filename attached to ctx,
+// defaulting to "video.mp4" when none was recorded.
+func FileName(ctx context.Context) string {
+	if name := strings.TrimSpace(fileFromContext(ctx).filename); name != "" {
+		return name
+	}
+	return defaultFilename
 }
 
 var (
@@ -179,6 +200,49 @@ func Reference(body []byte) (string, bool, error) {
 		return "", true, unsupported
 	}
 	return id, true, nil
+}
+
+// RewriteReferenceFileID replaces the input_video_reference file_id inside a
+// validated server-side video_read request body with upstreamFileID while
+// preserving all other request fields.
+func RewriteReferenceFileID(body []byte, expectedFileID, upstreamFileID string) ([]byte, error) {
+	upstreamFileID = strings.TrimSpace(upstreamFileID)
+	if upstreamFileID == "" {
+		return nil, TurnError{reason: "missing upstream video file_id"}
+	}
+	id, matched, refErr := Reference(body)
+	if !matched || refErr != nil || (expectedFileID != "" && id != expectedFileID) {
+		return nil, TurnError{reason: "invalid hosted video request"}
+	}
+	doc := ojson.NewDoc(body)
+	replaced := false
+	for i, m := range doc.Get("input").Array() {
+		for j, p := range m.Get("content").Array() {
+			if p.Get("type").String() != "input_video_reference" {
+				continue
+			}
+			var partMap map[string]any
+			dec := json.NewDecoder(strings.NewReader(p.Raw))
+			dec.UseNumber()
+			if err := dec.Decode(&partMap); err != nil || partMap == nil {
+				return nil, fmt.Errorf("decode input_video_reference part: %w", err)
+			}
+			partMap["file_id"] = upstreamFileID
+			if err := doc.Set(fmt.Sprintf("input.%d.content.%d", i, j), partMap); err != nil {
+				return nil, fmt.Errorf("rewrite input_video_reference file_id: %w", err)
+			}
+			replaced = true
+		}
+	}
+	if !replaced {
+		return nil, TurnError{reason: "invalid hosted video request"}
+	}
+	out := doc.Bytes()
+	rewrittenID, ok, err := Reference(out)
+	if !ok || err != nil || rewrittenID != upstreamFileID {
+		return nil, TurnError{reason: "rewritten video request failed validation"}
+	}
+	return out, nil
 }
 
 // Viewer uploads a staged video and extracts sampled frames for a single request.

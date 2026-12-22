@@ -3,7 +3,10 @@ package setup
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	"github.com/lib/pq"
 	"gopkg.in/yaml.v3"
@@ -644,5 +648,31 @@ func TestPrepareAdminCredentialsAcceptsMinimumLengthPassword(t *testing.T) {
 	}
 	if admin.Password != "12345678" {
 		t.Fatalf("password = %q, want unchanged", admin.Password)
+	}
+}
+
+func TestSetupStatusStaysNeedsSetupWhileRestartPending(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupRestartPending.Store(true)
+	t.Cleanup(func() { setupRestartPending.Store(false) })
+
+	r := gin.New()
+	RegisterRoutes(r)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/setup/status", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+
+	var resp struct {
+		Code int         `json:"code"`
+		Data SetupStatus `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if !resp.Data.NeedsSetup || resp.Data.Step != "restarting" {
+		t.Fatalf("SetupStatus = %+v, want NeedsSetup=true Step=restarting", resp.Data)
 	}
 }

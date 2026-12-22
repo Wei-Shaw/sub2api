@@ -1847,6 +1847,11 @@ func (s *AccountUsageService) fetchOAuthUsageRaw(ctx context.Context, account *A
 	// 尝试获取缓存的 Fingerprint（包含 User-Agent 等信息）
 	if s.identityCache != nil {
 		if fp, err := s.identityCache.GetFingerprint(ctx, account.ID); err == nil && fp != nil {
+			if hasClaudeCLIThirdPartyMarker(fp.UserAgent) {
+				sanitized := *fp
+				sanitized.UserAgent = sanitizeClaudeOAuthUserAgent(fp.UserAgent)
+				fp = &sanitized
+			}
 			opts.Fingerprint = fp
 		}
 	}

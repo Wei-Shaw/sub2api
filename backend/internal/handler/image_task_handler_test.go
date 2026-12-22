@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +31,19 @@ func (s *asyncImageMemoryStore) Save(_ context.Context, task *service.ImageTaskR
 	copy.Error = append(json.RawMessage(nil), task.Error...)
 	s.tasks[task.ID] = &copy
 	return nil
+}
+
+func (s *asyncImageMemoryStore) CompareAndSwap(_ context.Context, before, after *service.ImageTaskRecord, _ time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !reflect.DeepEqual(s.tasks[before.ID], before) {
+		return false, nil
+	}
+	next := *after
+	next.Result = append(json.RawMessage(nil), after.Result...)
+	next.Error = append(json.RawMessage(nil), after.Error...)
+	s.tasks[before.ID] = &next
+	return true, nil
 }
 
 func (s *asyncImageMemoryStore) Get(_ context.Context, id string) (*service.ImageTaskRecord, error) {
