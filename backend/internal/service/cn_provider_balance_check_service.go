@@ -322,6 +322,7 @@ func (s *CNProviderBalanceCheckService) probeQuota(ctx context.Context, accountI
 				}
 			}
 		}
+		NotifyZhipuAutoReset(accountID)
 	}
 }
 

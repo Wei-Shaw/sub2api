@@ -225,14 +225,24 @@ func (s *CNProviderQuotaService) ListZhipuResetCards(ctx context.Context, accoun
 // Concurrent requests for the same account, reset type, and record ID are coalesced via singleflight.
 // Execution runs on a background context so client disconnects cannot skip post-processing.
 func (s *CNProviderQuotaService) UseZhipuResetCard(ctx context.Context, accountID int64, req ZhipuResetCardUseRequest) (*ZhipuResetCardUseResult, error) {
+	return s.useZhipuResetCardWithRequestID(ctx, accountID, req.ResetType, req.RecordID, "")
+}
+
+// UseZhipuResetCardTargeted redeems a specific reset card with a caller-supplied
+// deterministic requestId for automatic reset idempotency.
+func (s *CNProviderQuotaService) UseZhipuResetCardTargeted(ctx context.Context, accountID int64, resetType string, recordID int64, requestID string) (*ZhipuResetCardUseResult, error) {
+	return s.useZhipuResetCardWithRequestID(ctx, accountID, resetType, recordID, strings.TrimSpace(requestID))
+}
+
+func (s *CNProviderQuotaService) useZhipuResetCardWithRequestID(ctx context.Context, accountID int64, rawResetType string, recordID int64, requestID string) (*ZhipuResetCardUseResult, error) {
 	if s == nil || s.accountRepo == nil || s.httpUpstream == nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "CN_QUOTA_NOT_CONFIGURED", "cn provider quota service is not configured")
 	}
-	resetType, err := normalizeZhipuResetType(req.ResetType)
+	resetType, err := normalizeZhipuResetType(rawResetType)
 	if err != nil {
 		return nil, err
 	}
-	if req.RecordID < 0 {
+	if recordID < 0 {
 		return nil, infraerrors.New(http.StatusBadRequest, ZhipuResetErrInvalidRecord, "record_id must be a positive integer")
 	}
 	account, err := s.loadCodingPlanAccount(ctx, accountID)
@@ -243,10 +253,10 @@ func (s *CNProviderQuotaService) UseZhipuResetCard(ctx context.Context, accountI
 		return nil, err
 	}
 
-	key := fmt.Sprintf("zhipu_reset_use:%d:%s:%d", account.ID, resetType, req.RecordID)
+	key := fmt.Sprintf("zhipu_reset_use:%d:%s:%d", account.ID, resetType, recordID)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
 		useCtx, cancelUse := context.WithTimeout(context.Background(), zhipuResetUseFlightTimeout)
-		result, err := s.useZhipuResetCard(useCtx, account, resetType, req.RecordID)
+		result, err := s.useZhipuResetCard(useCtx, account, resetType, recordID, requestID)
 		cancelUse()
 		if err != nil || result == nil || !result.Success {
 			return result, err
@@ -280,7 +290,7 @@ func (s *CNProviderQuotaService) UseZhipuResetCard(ctx context.Context, accountI
 	}
 }
 
-func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account *Account, resetType string, recordID int64) (*ZhipuResetCardUseResult, error) {
+func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account *Account, resetType string, recordID int64, requestID string) (*ZhipuResetCardUseResult, error) {
 	result := &ZhipuResetCardUseResult{
 		Provider:  PlatformZhipu,
 		ResetType: resetType,
@@ -315,12 +325,16 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 	result.ExpireTime = card.ExpireTime
 
 	targetType, _, _ := zhipuResetTargetAndHeaders(account)
+	effectiveRequestID := strings.TrimSpace(requestID)
+	if effectiveRequestID == "" {
+		effectiveRequestID = uuid.NewString()
+	}
 	payload, err := json.Marshal(map[string]any{
 		"targetType": targetType,
 		"resetType":  resetType,
 		"recordId":   card.RecordID,
 		"grantType":  card.GrantType,
-		"requestId":  uuid.NewString(),
+		"requestId":  effectiveRequestID,
 	})
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "CN_QUOTA_REQUEST_BUILD_FAILED", "build request body: %v", err)

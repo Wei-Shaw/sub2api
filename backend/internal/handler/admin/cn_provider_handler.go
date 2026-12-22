@@ -49,6 +49,9 @@ func (h *CNProviderHandler) QueryQuota(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if result != nil && result.Provider == service.PlatformZhipu && result.Success {
+		service.NotifyZhipuAutoReset(accountID)
+	}
 	response.Success(c, result)
 }
 
@@ -87,6 +90,7 @@ func (h *CNProviderHandler) ListResetCards(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	service.NotifyZhipuAutoReset(accountID)
 	response.Success(c, cards)
 }
 

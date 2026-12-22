@@ -290,4 +290,28 @@ describe('ZhipuResetCardActions', () => {
     await flushPromises()
     expect(wrapper.emitted('used')).toHaveLength(1)
   })
+
+  it('renders auto-reset status badge including paused_risk for 1313 limits', () => {
+    const enabledAccount = {
+      ...account,
+      extra: {
+        ...account.extra,
+        zhipu_auto_reset_enabled: true,
+        zhipu_auto_reset_state: {
+          status: 'paused_risk' as const,
+          error_code: 'ZHIPU_FAIR_USE_1313',
+          checked_at: '2026-12-22T04:00:00Z'
+        }
+      }
+    }
+    const wrapper = mountActions({ account: enabledAccount })
+    const badge = wrapper.get('[data-test="zhipu-auto-reset-state"]')
+    expect(badge.text()).toContain('Auto reset paused (1313)')
+    expect(badge.text()).toContain('ZHIPU_FAIR_USE_1313')
+    wrapper.unmount()
+
+    const disabledWrapper = mountActions()
+    expect(disabledWrapper.find('[data-test="zhipu-auto-reset-state"]').exists()).toBe(false)
+    disabledWrapper.unmount()
+  })
 })

@@ -34,6 +34,9 @@ func TestShouldEnqueueSchedulerOutboxForExtraUpdates_ZhipuResetCardKeysAreNeutra
 		"zhipu_5h_reset_expire_at":     nil,
 		"zhipu_reset_cards_updated_at": "2026-12-22T03:00:00Z",
 		"zhipu_reset_cards_snapshot":   map[string]any{"week_cards": []any{}, "five_hour_cards": []any{}},
+		"zhipu_auto_reset_enabled":     true,
+		"zhipu_auto_reset_state":       map[string]any{"status": "available"},
+		"zhipu_fair_use_limited_at":    "2026-12-22T03:00:00Z",
 	}
 
 	if shouldEnqueueSchedulerOutboxForExtraUpdates(updates) {

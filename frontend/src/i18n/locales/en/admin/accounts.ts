@@ -192,6 +192,27 @@ export default {
         noNeedReset: 'Window usage is 0, no reset needed',
         resetSuccess: 'Used 1 {card}. Remaining: {week} weekly, {fiveHour} 5h',
         resetWarning: 'Card used, but the quota refresh or account recovery did not finish. Click "Query" later to confirm.',
+        zhipuAutoReset: {
+          title: 'Automatic reset cards',
+          hint: 'Automatically redeems the earliest-expiring matching card when usage reaches the configured threshold. Disabled by default. Weekly cards take priority when both windows match; 5h-only triggers never burn weekly cards; pauses automatically on upstream 1313 fair-use limits.',
+          condition5h: 'Trigger on 5h window',
+          condition7d: 'Trigger on 7d window',
+          threshold5h: '5h auto-reset threshold (%)',
+          threshold7d: '7d auto-reset threshold (%)',
+          thresholdHint: 'Each selected window is evaluated independently (0.1–100, default 100). At least one window must be selected when enabled.',
+          conditionRequired: 'Select at least one window (5h or 7d) when automatic reset cards are enabled.',
+          thresholdInvalid: 'Automatic reset card thresholds must be between 0.1% and 100%.',
+          status: {
+            enabled: 'Auto reset on',
+            checking: 'Auto reset checking',
+            available: 'Auto reset ready',
+            resetting: 'Auto resetting',
+            success: 'Auto reset succeeded',
+            noCredit: 'Auto reset: no card',
+            pausedRisk: 'Auto reset paused (1313)',
+            failed: 'Auto reset failed',
+          },
+        },
       },
       opencodeGo: {
         accountMode: {

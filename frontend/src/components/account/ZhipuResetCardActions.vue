@@ -87,6 +87,32 @@
       </button>
     </div>
 
+    <div
+      v-if="autoResetEnabled"
+      data-test="zhipu-auto-reset-state"
+      class="flex flex-wrap items-center gap-1 text-[10px] leading-4"
+    >
+      <span
+        class="inline-flex items-center rounded px-1.5 py-0.5 font-medium"
+        :class="autoResetBadgeClass"
+      >
+        {{ autoResetBadgeLabel }}
+        <span v-if="autoResetState?.trigger_window" class="ml-1 tabular-nums">
+          {{ autoResetState.trigger_window }}
+        </span>
+      </span>
+      <span v-if="autoResetState?.checked_at" class="text-gray-500 dark:text-gray-400 tabular-nums">
+        {{ formatExpire(autoResetState.checked_at, 'short') }}
+      </span>
+      <span
+        v-if="autoResetState?.error_code"
+        class="max-w-full truncate text-red-600 dark:text-red-400"
+        :title="autoResetState.error_code"
+      >
+        {{ autoResetState.error_code }}
+      </span>
+    </div>
+
     <div v-if="primaryResetCard" class="space-y-1">
       <div class="flex flex-wrap items-center gap-1">
         <span
@@ -376,6 +402,57 @@ const sortedResetCards = computed<ResetCardItem[]>(() => summary.value?.items ??
 const primaryResetCard = computed<ResetCardItem | null>(() => sortedResetCards.value[0] ?? null)
 const hiddenResetCardCount = computed(() => Math.max(sortedResetCards.value.length - 1, 0))
 const busy = computed(() => localRefreshing.value || props.refreshing)
+
+type ZhipuAutoResetState = NonNullable<NonNullable<Account['extra']>['zhipu_auto_reset_state']>
+const validAutoResetStatuses = new Set([
+  'checking',
+  'available',
+  'resetting',
+  'success',
+  'no_credit',
+  'paused_risk',
+  'failed'
+])
+const autoResetEnabled = computed(() => props.account.extra?.zhipu_auto_reset_enabled === true)
+const autoResetState = computed<ZhipuAutoResetState | null>(() => {
+  if (!autoResetEnabled.value) return null
+  const state = props.account.extra?.zhipu_auto_reset_state
+  if (!state || typeof state !== 'object' || !validAutoResetStatuses.has(String(state.status))) {
+    return null
+  }
+  return state
+})
+const autoResetBadgeLabel = computed(() => {
+  const status = autoResetState.value?.status
+  const keyByStatus: Record<string, string> = {
+    checking: 'checking',
+    available: 'available',
+    resetting: 'resetting',
+    success: 'success',
+    no_credit: 'noCredit',
+    paused_risk: 'pausedRisk',
+    failed: 'failed'
+  }
+  const key = status ? keyByStatus[status] : 'enabled'
+  return t(`admin.accounts.cnProviders.zhipuAutoReset.status.${key}`)
+})
+const autoResetBadgeClass = computed(() => {
+  switch (autoResetState.value?.status) {
+    case 'available':
+      return 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+    case 'success':
+      return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+    case 'resetting':
+      return 'bg-orange-50 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300'
+    case 'paused_risk':
+      return 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+    case 'no_credit':
+    case 'failed':
+      return 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+    default:
+      return 'bg-gray-100 text-gray-600 dark:bg-dark-800 dark:text-gray-300'
+  }
+})
 
 watch(
   () => props.cards,

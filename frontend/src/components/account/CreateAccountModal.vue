@@ -869,6 +869,86 @@
         <p class="input-hint mt-2">{{ t('admin.accounts.cnProviders.zhipuTeam.hint') }}</p>
       </div>
 
+      <div
+        v-if="isZhipuAutoResetEligible"
+        class="mt-4 space-y-4 rounded-lg border border-gray-200 p-4 dark:border-dark-600"
+        data-testid="zhipu-auto-reset-section"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <label class="input-label mb-0">{{ t('admin.accounts.cnProviders.zhipuAutoReset.title') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.cnProviders.zhipuAutoReset.hint') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="zhipu-auto-reset-enabled"
+            @click="zhipuAutoResetEnabled = !zhipuAutoResetEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              zhipuAutoResetEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                zhipuAutoResetEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="zhipuAutoReset5hSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!zhipuAutoResetEnabled"
+                data-testid="zhipu-auto-reset-5h-condition"
+              />
+              {{ t('admin.accounts.cnProviders.zhipuAutoReset.condition5h') }}
+            </label>
+            <label class="input-label">{{ t('admin.accounts.cnProviders.zhipuAutoReset.threshold5h') }}</label>
+            <input
+              v-model.number="zhipuAutoReset5hThreshold"
+              type="number"
+              min="0.1"
+              max="100"
+              step="0.1"
+              class="input"
+              :disabled="!zhipuAutoResetEnabled || !zhipuAutoReset5hSelected"
+              data-testid="zhipu-auto-reset-5h-threshold"
+            />
+          </div>
+          <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="zhipuAutoReset7dSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!zhipuAutoResetEnabled"
+                data-testid="zhipu-auto-reset-7d-condition"
+              />
+              {{ t('admin.accounts.cnProviders.zhipuAutoReset.condition7d') }}
+            </label>
+            <label class="input-label">{{ t('admin.accounts.cnProviders.zhipuAutoReset.threshold7d') }}</label>
+            <input
+              v-model.number="zhipuAutoReset7dThreshold"
+              type="number"
+              min="0.1"
+              max="100"
+              step="0.1"
+              class="input"
+              :disabled="!zhipuAutoResetEnabled || !zhipuAutoReset7dSelected"
+              data-testid="zhipu-auto-reset-7d-threshold"
+            />
+          </div>
+        </div>
+        <p class="input-hint">{{ t('admin.accounts.cnProviders.zhipuAutoReset.thresholdHint') }}</p>
+      </div>
+
       <!-- Account Type Selection (Gemini) -->
       <div v-if="form.platform === 'gemini'">
         <div class="flex items-center justify-between">
@@ -4474,7 +4554,8 @@ import {
   type HeaderOverrideRow,
   type OllamaCloudAccountMode,
   type OpenCodeAccountMode,
-  type OpenCodeGoProtocolRule
+  type OpenCodeGoProtocolRule,
+  zhipuAutoResetSupported
 } from '@/components/account/credentialsBuilder'
 import { listPlatforms } from '@/constants/platformCatalog'
 import {
@@ -4701,6 +4782,19 @@ const openCodeGoProtocolRules = ref<OpenCodeGoProtocolRule[]>(
 // 智谱团队版 Coding Plan：组织/项目 ID，写入 credentials 供额度探测切换团队端点
 const zhipuOrganization = ref('')
 const zhipuProject = ref('')
+const zhipuAutoResetEnabled = ref(false)
+const zhipuAutoReset5hThreshold = ref(100)
+const zhipuAutoReset7dThreshold = ref(100)
+const zhipuAutoReset5hSelected = ref(true)
+const zhipuAutoReset7dSelected = ref(true)
+const isZhipuAutoResetEligible = computed(() =>
+  zhipuAutoResetSupported(form.platform, 'apikey', {
+    account_mode: accountMode.value,
+    api_protocol: apiProtocol.value,
+    base_url: apiKeyBaseUrl.value,
+    api_base_urls: { chat_completions: adaptiveBaseUrls.value.chat_completions }
+  })
+)
 const adaptiveBaseUrls = ref<Record<CnNativeApiProtocol, string>>({
   chat_completions: '',
   anthropic: '',
@@ -6023,6 +6117,13 @@ const resetForm = () => {
   apiProtocol.value = 'adaptive'
   openCodeGoProtocolRules.value = cloneOpenCodeGoProtocolRules(defaultOpenCodeProtocolRules('zen'))
   adaptiveBaseUrls.value = { chat_completions: '', anthropic: '', responses: '' }
+  zhipuOrganization.value = ''
+  zhipuProject.value = ''
+  zhipuAutoResetEnabled.value = false
+  zhipuAutoReset5hThreshold.value = 100
+  zhipuAutoReset7dThreshold.value = 100
+  zhipuAutoReset5hSelected.value = true
+  zhipuAutoReset7dSelected.value = true
   apiKeyBaseUrl.value = 'https://api.anthropic.com'
   apiKeyValue.value = ''
   upstreamRequestIdHeader.value = ''
@@ -6668,8 +6769,32 @@ const handleSubmit = async () => {
     return
   }
 
+  if (isZhipuAutoResetEligible.value && zhipuAutoResetEnabled.value) {
+    if (!zhipuAutoReset5hSelected.value && !zhipuAutoReset7dSelected.value) {
+      appStore.showError(t('admin.accounts.cnProviders.zhipuAutoReset.conditionRequired'))
+      return
+    }
+    const thresholds: number[] = []
+    if (zhipuAutoReset5hSelected.value) thresholds.push(zhipuAutoReset5hThreshold.value)
+    if (zhipuAutoReset7dSelected.value) thresholds.push(zhipuAutoReset7dThreshold.value)
+    if (thresholds.some((value) => !Number.isFinite(value) || value < 0.1 || value > 100)) {
+      appStore.showError(t('admin.accounts.cnProviders.zhipuAutoReset.thresholdInvalid'))
+      return
+    }
+  }
+
   form.credentials = credentials
-  const extra = buildAnthropicExtra(buildOpenAIExtra())
+  let extra: Record<string, unknown> | undefined = buildAnthropicExtra(buildOpenAIExtra())
+  if (isZhipuAutoResetEligible.value && zhipuAutoResetEnabled.value) {
+    extra = {
+      ...(extra || {}),
+      zhipu_auto_reset_enabled: true,
+      zhipu_auto_reset_5h_disabled: !zhipuAutoReset5hSelected.value,
+      zhipu_auto_reset_7d_disabled: !zhipuAutoReset7dSelected.value,
+      zhipu_auto_reset_5h_threshold: zhipuAutoReset5hThreshold.value / 100,
+      zhipu_auto_reset_7d_threshold: zhipuAutoReset7dThreshold.value / 100
+    }
+  }
 
   await doCreateAccount({
     ...form,

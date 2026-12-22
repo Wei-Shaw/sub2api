@@ -1336,6 +1336,22 @@ export interface Account {
       week_cards?: { expire_time?: string }[]
       five_hour_cards?: { expire_time?: string }[]
     }
+    zhipu_auto_reset_enabled?: boolean
+    zhipu_auto_reset_5h_threshold?: number
+    zhipu_auto_reset_7d_threshold?: number
+    zhipu_auto_reset_5h_disabled?: boolean
+    zhipu_auto_reset_7d_disabled?: boolean
+    zhipu_fair_use_limited_at?: string
+    zhipu_auto_reset_state?: {
+      status?: 'checking' | 'available' | 'resetting' | 'success' | 'no_credit' | 'paused_risk' | 'failed'
+      trigger_window?: string
+      selected_reset_type?: string
+      week_available?: number
+      five_hour_available?: number
+      checked_at?: string
+      last_result_at?: string
+      error_code?: string
+    }
   } & Record<string, unknown>)
   proxy_id: number | null
   proxy_fallback_origin_id?: number | null

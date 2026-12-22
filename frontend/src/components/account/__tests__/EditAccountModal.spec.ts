@@ -2333,6 +2333,87 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
   })
 })
 
+describe('EditAccountModal zhipu automatic reset cards', () => {
+  function buildZhipuCodingAccount(overrides?: { credentials?: Record<string, unknown>; extra?: Record<string, unknown> }) {
+    return {
+      ...buildAccount(),
+      id: 77,
+      name: 'Zhipu Team Coding',
+      platform: 'zhipu' as const,
+      type: 'apikey' as const,
+      credentials: {
+        api_key: 'zhipu-test-key',
+        account_mode: 'coding',
+        api_protocol: 'chat_completions',
+        base_url: 'https://open.bigmodel.cn/api/coding/paas/v4',
+        ...(overrides?.credentials || {})
+      },
+      credentials_status: { has_api_key: true },
+      extra: { ...(overrides?.extra || {}) }
+    }
+  }
+
+  beforeEach(() => {
+    updateAccountMock.mockReset()
+  })
+
+  it('shows auto-reset controls only for China-site Zhipu coding accounts', () => {
+    const eligible = mountModal(buildZhipuCodingAccount())
+    expect(eligible.find('[data-testid="zhipu-auto-reset-section"]').exists()).toBe(true)
+    expect((eligible.get('[data-testid="zhipu-auto-reset-5h-threshold"]').element as HTMLInputElement).value).toBe('100')
+    expect((eligible.get('[data-testid="zhipu-auto-reset-7d-threshold"]').element as HTMLInputElement).value).toBe('100')
+    eligible.unmount()
+
+    for (const account of [
+      buildZhipuCodingAccount({ credentials: { account_mode: 'payg' } }),
+      buildZhipuCodingAccount({ credentials: { base_url: 'https://api.z.ai/api/coding/paas/v4' } }),
+      buildAccount()
+    ]) {
+      const wrapper = mountModal(account)
+      expect(wrapper.find('[data-testid="zhipu-auto-reset-section"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
+
+  it('saves per-window conditions and thresholds while stripping runtime keys', async () => {
+    const account = buildZhipuCodingAccount({
+      extra: {
+        zhipu_auto_reset_state: { status: 'success' },
+        zhipu_fair_use_limited_at: '2026-12-22T01:00:00Z'
+      }
+    })
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+
+    await wrapper.get('[data-testid="zhipu-auto-reset-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="zhipu-auto-reset-5h-condition"]').setValue(false)
+    await wrapper.get('[data-testid="zhipu-auto-reset-7d-threshold"]').setValue('88.5')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).toMatchObject({
+      zhipu_auto_reset_enabled: true,
+      zhipu_auto_reset_5h_disabled: true,
+      zhipu_auto_reset_7d_disabled: false,
+      zhipu_auto_reset_7d_threshold: 0.885
+    })
+    expect(extra).not.toHaveProperty('zhipu_auto_reset_state')
+    expect(extra).not.toHaveProperty('zhipu_fair_use_limited_at')
+    wrapper.unmount()
+  })
+
+  it('rejects saving when enabled with both windows unchecked', async () => {
+    const wrapper = mountModal(buildZhipuCodingAccount())
+    await wrapper.get('[data-testid="zhipu-auto-reset-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="zhipu-auto-reset-5h-condition"]').setValue(false)
+    await wrapper.get('[data-testid="zhipu-auto-reset-7d-condition"]').setValue(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
 describe('EditAccountModal gemini explicit cache upstream switch', () => {
   function buildGeminiApiKeyAccount(credentials: Record<string, unknown>) {
     return {

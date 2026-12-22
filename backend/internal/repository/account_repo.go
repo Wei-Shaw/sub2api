@@ -66,6 +66,8 @@ var schedulerNeutralExtraKeyPrefixes = []string{
 	"zhipu_week_reset_",
 	"zhipu_5h_reset_",
 	"zhipu_reset_cards_",
+	"zhipu_auto_reset_",
+	"zhipu_fair_use_",
 }
 
 var schedulerNeutralExtraKeys = map[string]struct{}{

@@ -421,6 +421,27 @@ export default {
         noNeedReset: '当前窗口用量为 0，无需重置',
         resetSuccess: '已使用 1 张{card}，剩余周卡 {week} 张、5h 卡 {fiveHour} 张',
         resetWarning: '用卡成功，但额度刷新或账号状态恢复未完成，请稍后点「查询」确认',
+        zhipuAutoReset: {
+          title: '自动使用重置卡',
+          hint: '达到设定阈值时自动消耗最早到期的同类型可用卡；默认关闭。两档同时达标时优先仅用周卡，仅 5h 达标时不会消耗周卡；遇到上游 1313 公平使用限制时自动暂停。',
+          condition5h: '5h 窗口触发',
+          condition7d: '7d 窗口触发',
+          threshold5h: '5h 自动用卡阈值(%)',
+          threshold7d: '7d 自动用卡阈值(%)',
+          thresholdHint: '勾选的窗口独立判断（范围 0.1–100，默认均为 100）；开启时至少须勾选一个窗口。',
+          conditionRequired: '开启自动使用重置卡时，至少需要勾选 5h 或 7d 中的一个窗口。',
+          thresholdInvalid: '自动使用重置卡阈值必须在 0.1% 到 100% 之间。',
+          status: {
+            enabled: '自动用卡已开启',
+            checking: '自动用卡检查中',
+            available: '自动用卡待命中',
+            resetting: '自动用卡执行中',
+            success: '自动用卡成功',
+            noCredit: '自动用卡无可用卡',
+            pausedRisk: '自动用卡已暂停(1313)',
+            failed: '自动用卡失败',
+          },
+        },
       },
       opencodeGo: {
         accountMode: {
