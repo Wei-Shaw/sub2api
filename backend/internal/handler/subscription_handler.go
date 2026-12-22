@@ -105,7 +105,7 @@ func (h *SubscriptionHandler) GetProgress(c *gin.Context) {
 	result := make([]SubscriptionProgressInfo, 0, len(subscriptions))
 	for i := range subscriptions {
 		sub := &subscriptions[i]
-		progress, err := h.subscriptionService.GetSubscriptionProgress(c.Request.Context(), sub.ID)
+		progress, err := h.subscriptionService.ProgressForSubscription(c.Request.Context(), sub)
 		if err != nil {
 			// Skip subscriptions with errors
 			continue

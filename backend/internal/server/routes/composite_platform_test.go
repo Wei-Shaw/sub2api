@@ -481,6 +481,48 @@ func TestCompositeGeminiTargetPlatformMiddlewareIgnoresForeignWildcardAndNarrows
 	})
 }
 
+func TestCompositeGeminiMiddlewareResolvesInteractionsBodyModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(77)
+	resolver := service.NewCompositeRouteResolver(compositeRouteRepoStub{
+		routes: []service.CompositeModelRoute{
+			{
+				GroupID:        groupID,
+				PublicModel:    "nb3-alias",
+				TargetPlatform: service.PlatformGemini,
+				UpstreamModel:  "gemini-nano-banana-3",
+				Enabled:        true,
+			},
+		},
+	})
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("api_key", &service.APIKey{
+			ID:      1,
+			GroupID: &groupID,
+			Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+		})
+		c.Next()
+	})
+	router.Use(compositeGeminiTargetPlatformMiddleware(resolver))
+	router.POST("/v1beta/interactions", func(c *gin.Context) {
+		platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.Equal(t, service.PlatformGemini, platform)
+		upstreamModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.Equal(t, "gemini-nano-banana-3", upstreamModel)
+		c.Status(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(`{"model":"models/nb3-alias","input":"draw"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusNoContent, w.Code)
+}
+
 // A route that rewrites the model to a Claude 5.5 model also rewrites a
 // thinking mode that model rejects into the nearest one it accepts; a route
 // that keeps the client's model leaves thinking as the client sent it.
