@@ -74,7 +74,7 @@ func TestResponsesChatFallback_OllamaDeepSeek_ClampMaxOutputTokens(t *testing.T)
 // 在归一化之后产出完全相同的 reasoning 输出（同一转换路径跑多个输入对比）。
 // normalizeStreamIDs 抹平响应里每次运行随机生成的 item id 与 created_at 时间戳，
 // 使两条输入路径的 SSE 输出可做语义级字节比较。
-var normalizeStreamIDs = regexp.MustCompile(`("item_[0-9a-f]+"|"created_at":[0-9]+)`)
+var normalizeStreamIDs = regexp.MustCompile(`("(?:item|rs)_[0-9a-f]+"|"created_at":[0-9]+)`)
 
 func TestResponsesChatFallback_OllamaDeepSeek_ReasoningAliasStreaming(t *testing.T) {
 	account := ollamaUpstreamTestAccount(PlatformDeepseek, 602)
