@@ -3112,6 +3112,26 @@ func antigravityAccountTestModels(rawMapping any) []antigravity.ClaudeModel {
 	return models
 }
 
+// PreviewUpstreamPricing does not change account mappings or channel prices.
+func (h *AccountHandler) PreviewUpstreamPricing(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	account, err := h.adminService.GetAccount(c.Request.Context(), id)
+	if err != nil {
+		response.NotFound(c, "Account not found")
+		return
+	}
+	preview, err := h.accountTestService.PreviewUpstreamPricing(c.Request.Context(), account)
+	if err != nil {
+		response.Error(c, http.StatusBadGateway, err.Error())
+		return
+	}
+	response.Success(c, preview)
+}
+
 // SyncUpstreamModels handles syncing live supported models from an account's upstream.
 // POST /api/v1/admin/accounts/:id/models/sync-upstream
 func (h *AccountHandler) SyncUpstreamModels(c *gin.Context) {
