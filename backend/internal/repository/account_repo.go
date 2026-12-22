@@ -1734,6 +1734,20 @@ func (r *accountRepository) SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
 	expectedProxyID *int64,
 	errorMsg string,
 ) (bool, error) {
+	return r.setOAuthErrorIfCredentialsUnchanged(ctx, id, service.PlatformGrok, expectedCredentials, expectedProxyID, errorMsg)
+}
+
+// SetOpenAIOAuthErrorIfCredentialsUnchanged applies a quota rejection only to
+// the active credentials used by the request, even if reauthorization races it.
+func (r *accountRepository) SetOpenAIOAuthErrorIfCredentialsUnchanged(
+	ctx context.Context, id int64, expectedCredentials map[string]any, expectedProxyID *int64, errorMsg string,
+) (bool, error) {
+	return r.setOAuthErrorIfCredentialsUnchanged(ctx, id, service.PlatformOpenAI, expectedCredentials, expectedProxyID, errorMsg)
+}
+
+func (r *accountRepository) setOAuthErrorIfCredentialsUnchanged(
+	ctx context.Context, id int64, platform string, expectedCredentials map[string]any, expectedProxyID *int64, errorMsg string,
+) (bool, error) {
 	if r == nil || r.sql == nil {
 		return false, errors.New("account repository SQL executor is not configured")
 	}
@@ -1763,7 +1777,7 @@ func (r *accountRepository) SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
 		service.StatusError,
 		errorMsg,
 		id,
-		service.PlatformGrok,
+		platform,
 		service.AccountTypeOAuth,
 		service.StatusActive,
 		string(expectedJSON),

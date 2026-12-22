@@ -107,6 +107,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if legacyIngressChanged {
 		body = legacyIngressBody
 	}
+	if account.IsOpenAI() {
+		cleaned, _, cleanErr := dropOpenAIPlaceholderTools(body)
+		if cleanErr != nil {
+			return nil, cleanErr
+		}
+		body = cleaned
+	}
 	// 在分流到 passthrough / Codex transform / 原生 ChatCompletions 之前统一修正
 	// 显式为 null 的工具 Schema type，否则 upstream 的 400 会被归一成可重试的 502，
 	// 同一份坏定义在账号池里反复重放。
@@ -617,6 +624,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if !isCompactRequest && applyCodexClientMetadata(decoded, account) {
 			markDecodedModified()
 		}
+		// Stage the fallback before credential scoping so the body and HTTP
+		// session headers use the same seed as an explicit client cache key.
+		if _, provided := decoded["prompt_cache_key"]; !provided && !compatMessagesBridge && account.IsOpenAIOAuth() {
+			if key := responsesHeaderPromptCacheKey(c, apiKeyID); key != "" {
+				decoded["prompt_cache_key"] = key
+				markDecodedModified()
+			}
+		}
 		if currentClientPromptCacheKey, ok := decoded["prompt_cache_key"].(string); ok {
 			clientPromptCacheKey = currentClientPromptCacheKey
 		}
@@ -667,6 +682,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 	if !isCodexCLI {
 		maxOutputTokens := requestView.MaxOutputTokens
+		hasEffectiveMaxOutputTokens := maxOutputTokens.Exists() && maxOutputTokens.Type != gjson.Null
 		if maxOutputTokens.Exists() {
 			switch account.Platform {
 			case PlatformOpenAI, PlatformDeepseek, PlatformOllamaCloud:
@@ -679,14 +695,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					return nil, decodeErr
 				}
 				delete(decoded, "max_output_tokens")
-				if _, hasMaxTokens := decoded["max_tokens"]; !hasMaxTokens {
-					decoded["max_tokens"] = maxOutputTokens.Value()
+				if hasEffectiveMaxOutputTokens {
+					if _, hasMaxTokens := decoded["max_tokens"]; !hasMaxTokens {
+						decoded["max_tokens"] = maxOutputTokens.Value()
+					}
 				}
 				markDecodedModified()
 			case PlatformGemini:
 				markPatchDelete("max_output_tokens")
 			default:
-				markPatchDelete("max_output_tokens")
+				if !account.UsesOpenAICodexProtocol() {
+					markPatchDelete("max_output_tokens")
+				}
 			}
 		}
 		// /v1/responses 的规范输出上限字段是 max_output_tokens；部分客户端仍按
@@ -695,7 +715,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// 反向转换已在上方 switch 中处理。
 		if account.Platform == PlatformOpenAI {
 			if maxTokens := requestView.MaxTokens; maxTokens.Exists() {
-				if !maxOutputTokens.Exists() {
+				if !hasEffectiveMaxOutputTokens && !isCompactRequest && maxTokens.Type != gjson.Null {
 					markPatchSet("max_output_tokens", maxTokens.Value())
 				}
 				markPatchDelete("max_tokens")
@@ -1286,7 +1306,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				continue
 			}
-			if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
+			if !isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, originalModel, billingModel, upstreamModel) &&
+				s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 				upstreamDetail := ""
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 					maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -1706,4 +1727,18 @@ func (s *OpenAIGatewayService) codexIdentityOverrideUA(account *Account) string 
 		return ""
 	}
 	return account.GetOpenAIUserAgent()
+}
+
+// Header-only clients can have sticky scheduling without an upstream cache
+// identity. Only use explicit session headers, never a content or request ID.
+func responsesHeaderPromptCacheKey(c *gin.Context, apiKeyID int64) string {
+	if apiKeyID <= 0 || GetOpenAIClientTransport(c) != OpenAIClientTransportHTTP || c.Request == nil || c.Request.URL == nil ||
+		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
+		return ""
+	}
+	session := sanitizeSessionID(explicitOpenAIHeaderSessionID(c))
+	if session == "" {
+		return ""
+	}
+	return deriveStableUUIDv4(fmt.Sprintf("sub2api:responses-cache:v1:%d:%s", apiKeyID, session))
 }

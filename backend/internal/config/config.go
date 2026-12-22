@@ -111,6 +111,8 @@ type Config struct {
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 
+	ImageTaskResultTTLSeconds int `mapstructure:"image_task_result_ttl_seconds"`
+
 	// Enforce only API-key spending windows in simple mode.
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
 }
@@ -778,6 +780,14 @@ type ServerConfig struct {
 	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`   // 是否显式配置了可信代理列表
 	MaxRequestBodySize       int64     `mapstructure:"max_request_body_size"` // 全局最大请求体限制
 	H2C                      H2CConfig `mapstructure:"h2c"`                   // HTTP/2 Cleartext 配置
+
+	// 优雅停机与进程级蓝绿平滑切换配置：
+	// - ShutdownDrainSeconds：收到外部停止信号后 /health 先返回 503 并继续服务该秒数（默认 0，供前置负载均衡切流）；
+	// - ShutdownTimeoutSeconds：整机收到 SIGTERM/SIGINT 停止时等待在途请求完成的最长时间（默认 5 秒）；
+	// - GracefulReloadTimeoutSeconds：进程级蓝绿热升级/热重启期间，旧 worker 等待在途 HTTP/SSE/WebSocket 会话结束的最长时间（默认 600 秒）。
+	ShutdownDrainSeconds         int `mapstructure:"shutdown_drain_seconds"`
+	ShutdownTimeoutSeconds       int `mapstructure:"shutdown_timeout_seconds"`
+	GracefulReloadTimeoutSeconds int `mapstructure:"graceful_reload_timeout_seconds"`
 }
 
 // H2CConfig HTTP/2 Cleartext 配置
@@ -1118,8 +1128,9 @@ type GatewayConfig struct {
 	// CodexImageGenerationBridgeEnabled: 是否为 Codex `/v1/responses` 自动注入 image_generation 工具和桥接指令。
 	// 默认关闭，避免纯文本 Codex 请求被意外改写；显式携带 image_generation 工具的请求仍按分组能力转发。
 	CodexImageGenerationBridgeEnabled bool `mapstructure:"codex_image_generation_bridge_enabled"`
-	// CodexVideoReadBridgeEnabled: 是否启用基于 OpenAI OAuth 的进程内内存 MP4 暂存（/v1/files）与 `/v1/responses` video_read 服务端桥接。
-	// 默认关闭（需显式开启）。暂存文件仅驻留当前实例内存（不落盘、不写入 Redis），多副本部署需在网关/负载均衡层按 Authorization 头保持副本亲和。
+	// CodexVideoReadBridgeEnabled: 是否启用 OpenAI 进程内内存 MP4 暂存（/v1/files）与 `/v1/responses` video_read 服务端桥接。
+	// 默认关闭（需显式开启）；对直连 OpenAI OAuth 生效，OpenAI API Key 账号需在账号级显式开启 `extra.codex_video_read_bridge=true`。
+	// 暂存文件仅驻留当前实例内存（不落盘、不写入 Redis），多副本部署需在网关/负载均衡层按 Authorization 头保持副本亲和。
 	CodexVideoReadBridgeEnabled bool `mapstructure:"codex_video_read_bridge_enabled"`
 	// ForcedCodexInstructionsTemplateFile: 服务端强制附加到 Codex 顶层 instructions 的模板文件路径。
 	// 模板渲染后会直接覆盖最终 instructions；若需要保留客户端 system 转换结果，请在模板中显式引用 {{ .ExistingInstructions }}。
@@ -1628,6 +1639,8 @@ type GatewaySchedulingConfig struct {
 
 	// 过期槽位清理周期（0 表示禁用）
 	SlotCleanupInterval time.Duration `mapstructure:"slot_cleanup_interval"`
+	// 启动时不清理其他进程持有的活跃并发槽位（多副本部署显式开启；进程级热升级时由主进程自动置位）。
+	SkipStartupSlotCleanup bool `mapstructure:"skip_startup_slot_cleanup"`
 
 	// 受控回源配置
 	DbFallbackEnabled bool `mapstructure:"db_fallback_enabled"`
@@ -2185,6 +2198,9 @@ func setDefaults() {
 	viper.SetDefault("server.max_header_bytes", 64*1024)
 	viper.SetDefault("server.idle_timeout", 120) // 120秒空闲超时
 	viper.SetDefault("server.max_request_body_size", int64(256*1024*1024))
+	viper.SetDefault("server.shutdown_drain_seconds", 0)
+	viper.SetDefault("server.shutdown_timeout_seconds", 5)
+	viper.SetDefault("server.graceful_reload_timeout_seconds", 600)
 	// H2C 默认配置
 	viper.SetDefault("server.h2c.enabled", false)
 	viper.SetDefault("server.h2c.max_concurrent_streams", uint32(50))      // 50 个并发流
@@ -2235,6 +2251,7 @@ func setDefaults() {
 		"api.moonshot.cn",
 		"open.bigmodel.cn",
 		"api.minimaxi.com", // MiniMax CN quota + inference
+		"api.minimax.cn",   // MiniMax mainland M Plan
 		"api.minimax.io",   // MiniMax intl; frozen allowlists must add this host to use the intl site
 		"opencode.ai",
 		"ollama.com",
@@ -2424,6 +2441,9 @@ func setDefaults() {
 	viper.SetDefault("batch_image.vertex_output_retention_hours", 72)
 	viper.SetDefault("batch_image.vertex_batch_prediction_base_url", "")
 	viper.SetDefault("batch_image.vertex_gcs_base_url", "")
+
+	// Async image task result retention.
+	viper.SetDefault("image_task_result_ttl_seconds", 86400)
 
 	// Image storage (async image task result offload to S3-compatible object storage)
 	viper.SetDefault("image_storage.enabled", false)
@@ -2712,6 +2732,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.scheduling.snapshot_mget_chunk_size", 128)
 	viper.SetDefault("gateway.scheduling.snapshot_write_chunk_size", 256)
 	viper.SetDefault("gateway.scheduling.slot_cleanup_interval", 30*time.Second)
+	viper.SetDefault("gateway.scheduling.skip_startup_slot_cleanup", false)
 	viper.SetDefault("gateway.scheduling.db_fallback_enabled", true)
 	viper.SetDefault("gateway.scheduling.db_fallback_timeout_seconds", 0)
 	viper.SetDefault("gateway.scheduling.db_fallback_max_qps", 0)
@@ -2896,6 +2917,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.MaxRequestBodySize < 0 {
 		return fmt.Errorf("server.max_request_body_size must be non-negative")
+	}
+	if c.Server.ShutdownDrainSeconds < 0 {
+		return fmt.Errorf("server.shutdown_drain_seconds must be non-negative")
+	}
+	if c.Server.ShutdownTimeoutSeconds < 1 {
+		return fmt.Errorf("server.shutdown_timeout_seconds must be positive")
+	}
+	if c.Server.GracefulReloadTimeoutSeconds < 1 {
+		return fmt.Errorf("server.graceful_reload_timeout_seconds must be positive")
 	}
 	if c.Server.H2C.Enabled {
 		if c.Server.H2C.MaxConcurrentStreams == 0 {
@@ -4029,6 +4059,42 @@ func GetServerAddress() string {
 	host := v.GetString("server.host")
 	port := v.GetInt("server.port")
 	return fmt.Sprintf("%s:%d", host, port)
+}
+
+// GetServerShutdownHardTimeout computes the resident supervisor's SIGKILL safety
+// timeout on full service stop from server.shutdown_drain_seconds and
+// server.shutdown_timeout_seconds (plus cleanup margin, floored at 30s).
+// Priority: environment variables > config file > defaults.
+func GetServerShutdownHardTimeout() time.Duration {
+	v := viper.New()
+	v.SetConfigName("config")
+	v.SetConfigType("yaml")
+	configureConfigSource(v.SetConfigFile, v.AddConfigPath)
+
+	v.AutomaticEnv()
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.SetDefault("server.shutdown_drain_seconds", 0)
+	v.SetDefault("server.shutdown_timeout_seconds", 5)
+
+	_ = v.ReadInConfig()
+
+	drainSec := v.GetInt("server.shutdown_drain_seconds")
+	if drainSec < 0 {
+		drainSec = 0
+	}
+	timeoutSec := v.GetInt("server.shutdown_timeout_seconds")
+	if timeoutSec < 5 {
+		timeoutSec = 5
+	}
+	const (
+		cleanupMarginSeconds = 15
+		minHardStopSeconds   = 30
+	)
+	total := drainSec + timeoutSec + cleanupMarginSeconds
+	if total < minHardStopSeconds {
+		total = minHardStopSeconds
+	}
+	return time.Duration(total) * time.Second
 }
 
 // ValidateAbsoluteHTTPURL 验证是否为有效的绝对 HTTP(S) URL

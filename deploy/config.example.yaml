@@ -50,6 +50,14 @@ server:
   # Applies to all requests, especially important for h2c first request memory protection
   # 适用于所有请求，对 h2c 第一请求的内存保护尤为重要
   max_request_body_size: 268435456
+  # Graceful shutdown & process-level blue-green reload settings
+  # 优雅停机与进程级蓝绿热升级/热重启配置：
+  # - shutdown_drain_seconds: Keep serving with /health=503 for this many seconds on external stop (default: 0)
+  # - shutdown_timeout_seconds: Max wait for in-flight requests on full SIGTERM/SIGINT stop (default: 5)
+  # - graceful_reload_timeout_seconds: Max wait for in-flight HTTP/SSE/WebSocket streams on old worker during hot reload/upgrade (default: 600)
+  shutdown_drain_seconds: 0
+  shutdown_timeout_seconds: 5
+  graceful_reload_timeout_seconds: 600
   # HTTP/2 Cleartext (h2c) configuration
   # HTTP/2 Cleartext (h2c) 配置
   h2c:
@@ -171,6 +179,7 @@ security:
       - "api.moonshot.cn"
       - "open.bigmodel.cn"
       - "api.minimaxi.com"
+      - "api.minimax.cn"
       - "opencode.ai"
       - "generativelanguage.googleapis.com"
       - "cloudcode-pa.googleapis.com"
@@ -332,8 +341,12 @@ gateway:
   # 仍会在分组允许图片生成的情况下正常转发。
   codex_image_generation_bridge_enabled: false
   # Enable opt-in temporary MP4 staging (/v1/files) and server-side video_read bridging
-  # for non-streaming /v1/responses requests backed by direct OpenAI OAuth credentials.
-  # 是否为直连 OpenAI OAuth 账号开启可选的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接。
+  # for non-streaming /v1/responses requests backed by direct OpenAI OAuth credentials
+  # (OpenAI API key accounts backed by OAuth/video_read relays can opt in per account via
+  # extra.codex_video_read_bridge=true and never inherit global/channel enablement).
+  # 是否为直连 OpenAI OAuth 账号开启可选的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接
+  # （上游为 OAuth/video_read 网关的 OpenAI API Key 账号可在账号级显式开启 extra.codex_video_read_bridge=true，
+  # 不会随全局或渠道开关隐式开启）。
   #
   # Default false keeps /v1/files disabled and passes /v1/responses requests untouched.
   # Can also be overridden per channel (features_config.codex_video_read_bridge) or per
@@ -647,6 +660,9 @@ gateway:
     # Slot cleanup interval (duration)
     # 并发槽位清理周期（时间段）
     slot_cleanup_interval: 30s
+    # Skip clearing other processes' Redis concurrency slots on startup (auto-enabled during hot reload; set true for multi-replica deployments)
+    # 启动时不清理其他进程持有的并发槽位（进程级热升级时自动生效；多副本部署建议设为 true）
+    skip_startup_slot_cleanup: false
     # 是否允许受控回源到 DB（默认 true，保持现有行为）
     db_fallback_enabled: true
     # 受控回源超时（秒），0 表示不额外收紧超时
@@ -1376,6 +1392,7 @@ update:
 #
 # 换其它厂商对象存储：只要它兼容 S3 API 即可直接用；如需完全自定义，实现
 # service.ImageStorage 接口（Save(ctx, key, contentType, data) -> url）即可。
+image_task_result_ttl_seconds: 86400
 image_storage:
   enabled: false
   # S3 兼容端点。AWS 官方可留空；R2 形如 https://<account_id>.r2.cloudflarestorage.com
