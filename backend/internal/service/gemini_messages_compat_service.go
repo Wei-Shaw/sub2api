@@ -3288,6 +3288,7 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 // can update the totals without adding a repeated frame twice.
 type geminiUsageCounters struct {
 	prompt, candidates, cached, thoughts, images int
+	promptDetails, cacheDetails                  gjson.Result
 }
 
 func (c *geminiUsageCounters) observeEnvelope(payload []byte) *ClaudeUsage {
@@ -3349,16 +3350,64 @@ func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 	if imageTokens.Type != gjson.Null {
 		c.images = int(imageTokens.Int())
 	}
+	if details := geminiUsageField(usage, "promptTokensDetails", "prompt_tokens_details"); details.Type != gjson.Null {
+		c.promptDetails = details
+	}
+	if details := geminiUsageField(usage, "cacheTokensDetails", "cache_tokens_details"); details.Type != gjson.Null {
+		c.cacheDetails = details
+	}
 
 	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
 	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去。
 	// prompt 被拦截时上游可能只报 cachedContentTokenCount，差值下限为 0。
-	return &ClaudeUsage{
+	result := &ClaudeUsage{
 		InputTokens:          max(c.prompt-c.cached, 0),
 		OutputTokens:         c.candidates + c.thoughts,
 		CacheReadInputTokens: c.cached,
 		ImageOutputTokens:    c.images,
 	}
+	audioCached, cacheKnown := geminiAudioTokenCount(c.cacheDetails, c.cached)
+	if !cacheKnown {
+		return result
+	}
+	audioPrompt, promptKnown := geminiAudioTokenCount(c.promptDetails, c.prompt)
+	if promptKnown {
+		// The prompt includes cached tokens. Use each audio token in only one price bucket.
+		audioInput := audioPrompt - audioCached
+		if audioInput < 0 || audioInput > result.InputTokens {
+			return result
+		}
+		result.audioInputTokens = audioInput
+	}
+	result.audioCacheReadTokens = audioCached
+	return result
+}
+
+// geminiAudioTokenCount reports a modality split only when it accounts for the aggregate.
+func geminiAudioTokenCount(details gjson.Result, total int) (int, bool) {
+	if details.Type == gjson.Null {
+		return 0, total == 0
+	}
+	if total < 0 || !details.IsArray() {
+		return 0, false
+	}
+	audio, remaining := 0, total
+	valid := true
+	details.ForEach(func(_, detail gjson.Result) bool {
+		count := geminiUsageField(detail, "tokenCount", "token_count")
+		modality := detail.Get("modality").String()
+		if modality == "" || count.Type != gjson.Number || count.Num < 0 || count.Num > float64(remaining) || count.Num != float64(count.Int()) {
+			valid = false
+			return false
+		}
+		tokens := int(count.Int())
+		remaining -= tokens
+		if modality == "AUDIO" {
+			audio += tokens
+		}
+		return true
+	})
+	return audio, valid && remaining == 0
 }
 
 func asInt(v any) (int, bool) {
