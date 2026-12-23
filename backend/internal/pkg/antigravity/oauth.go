@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +35,9 @@ const (
 	AntigravityUserAgentVersionEnv = "ANTIGRAVITY_USER_AGENT_VERSION"
 
 	// DefaultUserAgentVersion 是未通过环境变量或后台设置覆盖时使用的默认版本号。
-	DefaultUserAgentVersion = "2.23.0"
+	DefaultUserAgentVersion = "2.42.0"
+	// DefaultUserAgentBuildCL 是已抓包官方 language_server 的构建 CL。
+	DefaultUserAgentBuildCL = "1047352452"
 
 	// 固定的 redirect_uri（用户需手动复制 code）
 	RedirectURI = "http://localhost:8085/callback"
@@ -122,10 +125,15 @@ func GetUserAgentVersionForContext(ctx context.Context) string {
 
 // BuildUserAgent 使用指定版本号构造 User-Agent；版本为空或非法时回退默认值。
 func BuildUserAgent(version string) string {
+	metadata := buildUserAgentMetadata()
 	if normalized := NormalizeUserAgentVersion(version); normalized != "" {
-		return fmt.Sprintf("antigravity/hub/%s windows/amd64", normalized)
+		return fmt.Sprintf("antigravity/hub/%s (%s)", normalized, metadata)
 	}
-	return fmt.Sprintf("antigravity/hub/%s windows/amd64", defaultUserAgentVersion)
+	return fmt.Sprintf("antigravity/hub/%s (%s)", defaultUserAgentVersion, metadata)
+}
+
+func buildUserAgentMetadata() string {
+	return fmt.Sprintf("aidev_client; os_type=%s; arch=%s; cl=%s", runtime.GOOS, runtime.GOARCH, DefaultUserAgentBuildCL)
 }
 
 // GetUserAgentForContext 返回当前请求应使用的 User-Agent。
