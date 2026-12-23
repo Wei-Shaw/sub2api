@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -110,6 +111,126 @@ func TestOpenAIStreamUsageLimitAccountState(t *testing.T) {
 			if tc.wantModelLimit > 0 {
 				require.WithinDuration(t, start.Add(fallbackCooldown), repo.lastModelRateLimitedUntil, 2*time.Second)
 			}
+		})
+	}
+}
+
+// usageLimitStateRepo 按真实仓储的写入语义保存冷却状态：SetRateLimited / SetModelRateLimit
+// 无条件覆盖，SetRateLimitedIfLater 只延长。
+type usageLimitStateRepo struct {
+	mockAccountRepoForGemini
+	account       *Account
+	setErrorCalls int
+}
+
+func (r *usageLimitStateRepo) GetByID(context.Context, int64) (*Account, error) {
+	return r.account, nil
+}
+
+func (r *usageLimitStateRepo) SetError(context.Context, int64, string) error {
+	r.setErrorCalls++
+	return nil
+}
+
+func (r *usageLimitStateRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+	r.account.RateLimitResetAt = &resetAt
+	return nil
+}
+
+func (r *usageLimitStateRepo) SetRateLimitedIfLater(ctx context.Context, id int64, resetAt time.Time) error {
+	if current := r.account.RateLimitResetAt; current != nil && !current.Before(resetAt) {
+		return nil
+	}
+	return r.SetRateLimited(ctx, id, resetAt)
+}
+
+func (r *usageLimitStateRepo) SetModelRateLimit(_ context.Context, _ int64, scope string, resetAt time.Time, _ ...string) error {
+	r.account.Extra = map[string]any{"model_rate_limits": map[string]any{
+		scope: map[string]any{"rate_limit_reset_at": resetAt.UTC().Format(time.RFC3339)},
+	}}
+	return nil
+}
+
+// 并发请求可能先写入了明确的长冷却；随后到达的无重置时间 usage_limit_reached 只有
+// 兜底短冷却，不得把账号提前放回调度。
+func TestOpenAIUsageLimitFallbackKeepsLongerCooldown(t *testing.T) {
+	const spark = "gpt-5.3-codex-spark"
+	streamPayload := []byte(`{"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}}`)
+	httpPayload := []byte(`{"error":{"type":"usage_limit_reached"}}`)
+
+	for _, tc := range []struct {
+		name  string
+		model string
+		send  func(*OpenAIGatewayService, *Account, string)
+	}{
+		{"stream", "gpt-5.4", func(s *OpenAIGatewayService, a *Account, model string) {
+			s.handleOpenAIStreamTerminalAccountSideEffects(nil, a, streamPayload, "", http.Header{}, model)
+		}},
+		{"http", "gpt-5.4", func(s *OpenAIGatewayService, a *Account, model string) {
+			s.handleOpenAIAccountUpstreamError(context.Background(), a, http.StatusTooManyRequests, http.Header{}, httpPayload, model)
+		}},
+		{"spark stream", spark, func(s *OpenAIGatewayService, a *Account, model string) {
+			s.handleOpenAIStreamTerminalAccountSideEffects(nil, a, streamPayload, "", http.Header{}, model)
+		}},
+	} {
+		for _, existing := range []struct {
+			name   string
+			offset time.Duration
+			want   time.Duration
+		}{
+			{"active cooldown is kept", 7 * 24 * time.Hour, 7 * 24 * time.Hour},
+			{"expired cooldown is replaced", -time.Hour, defaultRateLimit429CooldownSeconds * time.Second},
+		} {
+			t.Run(tc.name+"/"+existing.name, func(t *testing.T) {
+				start := time.Now()
+				repo := &usageLimitStateRepo{account: &Account{ID: 940, Platform: PlatformOpenAI, Type: AccountTypeOAuth}}
+				previous := start.Add(existing.offset)
+				if tc.model == spark {
+					require.NoError(t, repo.SetModelRateLimit(context.Background(), 940, spark, previous))
+				} else {
+					repo.account.RateLimitResetAt = &previous
+				}
+				rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+				svc := &OpenAIGatewayService{rateLimitService: rateLimits}
+				rateLimits.SetAccountRuntimeBlocker(svc)
+
+				// 请求持有的是选号时的旧快照，看不到并发写入的冷却。
+				tc.send(svc, &Account{ID: 940, Platform: PlatformOpenAI, Type: AccountTypeOAuth}, tc.model)
+
+				got := repo.account.RateLimitResetAt
+				if tc.model == spark {
+					got = repo.account.modelRateLimitResetAt(spark)
+				}
+				require.NotNil(t, got)
+				require.WithinDuration(t, start.Add(existing.want), *got, 3*time.Second)
+			})
+		}
+	}
+}
+
+// 429 走限流冷却，不触发自定义错误码的停用；未列入 429 时账号状态保持不变。
+func TestOpenAIStreamUsageLimitCustomErrorCodes(t *testing.T) {
+	payload := []byte(`{"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}}`)
+	for _, tc := range []struct {
+		name        string
+		code        float64
+		wantLimited bool
+	}{
+		{"429 listed", 429, true},
+		{"429 not listed", 500, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{ID: 941, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{
+				"custom_error_codes_enabled": true, "custom_error_codes": []any{tc.code},
+			}}
+			repo := &usageLimitStateRepo{account: account}
+			svc := &OpenAIGatewayService{rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil)}
+
+			_, disabled := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, "", http.Header{}, "gpt-5.4")
+
+			require.False(t, disabled)
+			require.Zero(t, repo.setErrorCalls)
+			require.Equal(t, tc.wantLimited, account.RateLimitResetAt != nil)
 		})
 	}
 }
