@@ -1019,7 +1019,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 
 	// 1. 尝试粘性会话命中
 	// Try sticky session hit
-	account, preserveSticky := s.tryStickySessionHitStatus(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, requiredImageCapability, requiredTransport)
+	account, preserveSticky := s.tryStickySessionHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, requiredImageCapability, requiredTransport)
 	if account != nil {
 		return account, true, false, nil
 	}
@@ -1096,12 +1096,7 @@ func (s *OpenAIGatewayService) shouldPreserveStickyOnUnsupportedModel(
 //
 // tryStickySessionHit attempts to get account from sticky session.
 // Returns account if hit and usable; clears session and returns nil if account is unavailable.
-func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID *int64, platform string, sessionHash, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability) *Account {
-	account, _ := s.tryStickySessionHitStatus(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, "", OpenAIUpstreamTransportAny)
-	return account
-}
-
-func (s *OpenAIGatewayService) tryStickySessionHitStatus(ctx context.Context, groupID *int64, platform string, sessionHash, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, requiredImageCapability OpenAIImagesCapability, requiredTransport OpenAIUpstreamTransport) (*Account, bool) {
+func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID *int64, platform string, sessionHash, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, requiredImageCapability OpenAIImagesCapability, requiredTransport OpenAIUpstreamTransport) (*Account, bool) {
 	if sessionHash == "" {
 		return nil, false
 	}
@@ -1398,14 +1393,14 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 				}
 				if !clearSticky {
-					reason := openAICompatibleAccountEligibilityFailureReason(ctx, account, platform, requestedModel, false, requiredCapability)
-					if reason == "model_not_supported" {
+					switch openAICompatibleAccountEligibilityFailureReason(ctx, account, platform, requestedModel, false, requiredCapability) {
+					case "model_not_supported":
 						if s.shouldPreserveStickyOnUnsupportedModel(
 							ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability, requiredImageCapability, requiredTransport,
 						) {
 							stickySpillover = true
 						}
-					} else if reason == "" {
+					case "":
 						origAccount := account
 						account = s.recheckSelectedOpenAIAccountFromDB(ctx, origAccount, groupID, platform, requestedModel, requireCompact, requiredCapability)
 						if account == nil {
