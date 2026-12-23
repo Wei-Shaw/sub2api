@@ -274,6 +274,10 @@ gateway:
   openai_first_output_timeout_seconds: 0
   # Optional high/xhigh/max override (seconds, 0=use the standard timeout)
   openai_high_effort_first_output_timeout_seconds: 0
+  # Opt in to the same timeout for OpenAI Chat Completions bridged to Responses.
+  # Applies to streaming and buffered clients. The base timeout must be nonzero.
+  # Chat 转 Responses 共用以上分档超时，默认关闭。重试可能产生额外上游费用。
+  openai_chat_first_output_timeout_enabled: false
   # Max request body size in bytes (default: 256MB)
   # 请求体最大字节数（默认 256MB）
   max_body_size: 268435456
