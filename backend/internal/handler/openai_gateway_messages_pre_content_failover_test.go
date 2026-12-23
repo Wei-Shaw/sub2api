@@ -80,6 +80,7 @@ type unexpectedEOFReader struct{}
 func (unexpectedEOFReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 type preContentFailoverScenario struct {
+	maxSwitches    int
 	accounts       []service.Account
 	respond        func(call int) (*http.Response, error)
 	passthrough    *service.ErrorPassthroughService
@@ -129,6 +130,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	upstream := &preContentFailoverUpstream{respond: sc.respond}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Gateway.MaxAccountSwitches = 3
+	if sc.maxSwitches > 0 {
+		cfg.Gateway.MaxAccountSwitches = sc.maxSwitches
+	}
 	cfg.Gateway.StreamKeepaliveInterval = 1
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
