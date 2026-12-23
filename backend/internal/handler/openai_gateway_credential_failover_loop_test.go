@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -74,6 +75,21 @@ func (r *grokCredentialHandlerRepo) GetByID(_ context.Context, id int64) (*servi
 		}
 	}
 	return nil, nil
+}
+
+func (r *grokCredentialHandlerRepo) UpdateGrokOAuthCredentialsIfUnchanged(ctx context.Context, id int64, expected map[string]any, _ *int64, credentials map[string]any) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.accounts {
+		if r.accounts[i].ID == id && reflect.DeepEqual(r.accounts[i].Credentials, expected) {
+			r.accounts[i].Credentials = cloneCredentialMap(credentials)
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *grokCredentialHandlerRepo) SetError(_ context.Context, id int64, message string) error {
@@ -301,8 +317,16 @@ func (r *grokCredentialHandlerRefresher) Refresh(ctx context.Context, _ *service
 		return nil, infraerrors.New(http.StatusBadGateway, "GROK_OAUTH_TOKEN_REFRESH_FAILED", "invalid_client")
 	case "cancel":
 		r.once.Do(func() { close(r.started) })
-		<-ctx.Done()
-		return nil, ctx.Err()
+		// The provider answers after the client left.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		return map[string]any{
+			"access_token": "rotated-access", "refresh_token": "rotated-refresh",
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		}, nil
 	case "transient", "mutation_temp":
 		return nil, errors.New("temporary refresh transport failure")
 	default:
@@ -470,6 +494,9 @@ func TestResponsesCredentialFailoverLoop(t *testing.T) {
 
 		require.Empty(t, repo.errorIDs())
 		require.Empty(t, upstream.accountHits())
+		account, err := repo.GetByID(context.Background(), 801)
+		require.NoError(t, err)
+		require.Equal(t, "rotated-refresh", account.GetGrokRefreshToken())
 	})
 
 	t.Run("post-mapping cancellation stops before scheduler mutation or reselection", func(t *testing.T) {
@@ -826,9 +853,13 @@ func TestResponsesWebSocketCredentialFailoverLoop(t *testing.T) {
 		}
 		closeConn()
 
-		require.Eventually(t, func() bool { return repo.selectorCalls() == 1 }, 2*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool {
+			account, err := repo.GetByID(context.Background(), 801)
+			return err == nil && account.GetGrokRefreshToken() == "rotated-refresh"
+		}, 2*time.Second, 20*time.Millisecond)
+		require.Equal(t, 1, repo.selectorCalls())
 		require.Empty(t, repo.errorIDs())
-		require.Empty(t, upstream.accountHits())
+		require.NotContains(t, upstream.accountHits(), int64(802))
 	})
 }
 

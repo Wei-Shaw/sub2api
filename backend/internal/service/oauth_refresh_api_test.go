@@ -910,7 +910,7 @@ func TestRefreshIfNeeded_OpenAICanceledWithoutSuccessfulCredentialsDoesNotPersis
 
 			_, err := NewOAuthRefreshAPI(repo, nil).RefreshIfNeeded(ctx, account, executor, time.Hour)
 
-			require.Error(t, err)
+			require.ErrorIs(t, err, refreshErr)
 			require.Zero(t, repo.openAISuccessCASCalls)
 			require.Zero(t, repo.updateCalls)
 		})
@@ -1267,11 +1267,11 @@ func TestRefreshIfNeeded_ReleasesDistributedLockWithCleanupContext(t *testing.T)
 
 	result, err := api.RefreshIfNeeded(ctx, account, executor, 3*time.Minute)
 
-	require.ErrorIs(t, err, context.Canceled)
-	require.Nil(t, result)
-	require.Zero(t, repo.updateCalls)
-	require.Equal(t, "old-access", account.GetGrokAccessToken())
-	require.Zero(t, account.GetCredentialAsInt64("_token_version"))
+	// Canceling the caller does not undo a rotation the provider completed.
+	require.NoError(t, err)
+	require.True(t, result.Refreshed)
+	require.Equal(t, 1, repo.updateCalls)
+	require.Equal(t, "new-at", repo.account.GetGrokAccessToken())
 	require.Equal(t, 1, cache.releaseCalls)
 	require.NoError(t, cache.releaseCtxErr)
 }

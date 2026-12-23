@@ -402,6 +402,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			if !httpOAuth401RecoveryTried && resp.StatusCode == http.StatusUnauthorized {
 				httpOAuth401RecoveryTried = true
 				if nextToken, recovered := s.tryRefreshOpenAIOAuth401(ctx, account, resp.StatusCode, probeBody, token); recovered {
+					// Nobody receives a response generated after the client left.
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 					token = nextToken
 					continue
 				}

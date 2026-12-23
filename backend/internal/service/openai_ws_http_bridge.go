@@ -639,6 +639,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		_ = resp.Body.Close()
 		if refreshedToken == "" && account.Platform == PlatformOpenAI {
 			if freshToken, refreshed := s.tryRefreshOpenAIOAuth401(ctx, account, resp.StatusCode, respBody, token); refreshed {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				token, refreshedToken = freshToken, freshToken
 				continue
 			}
