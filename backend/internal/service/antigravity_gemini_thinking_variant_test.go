@@ -216,3 +216,14 @@ func TestGetMappedModelResolvesBareGeminiModelForAllEntrypoints(t *testing.T) {
 		require.Empty(t, svc.getMappedModel(account, "gemini-9.9-flash"))
 	})
 }
+
+func TestGeminiThinkingLevelFromClaudeBody_XHighKeepsBaselineHigh(t *testing.T) {
+	thinking := &antigravity.ThinkingConfig{Type: "enabled", BudgetTokens: 512}
+	for _, body := range []string{
+		`{"output_config":{"effort":"xhigh"},"thinking":{"type":"enabled","budget_tokens":512}}`,
+		`{"output_config":{"effort":"max"},"thinking":{"type":"enabled","budget_tokens":512}}`,
+		`{"thinking":{"type":"enabled","budget_tokens":512},"output_config":{"effort":"xhigh"}}`,
+	} {
+		require.Equal(t, "high", geminiThinkingLevelFromClaudeBody([]byte(body), thinking), body)
+	}
+}

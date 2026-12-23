@@ -186,14 +186,17 @@ var DefaultAntigravityModelMapping = map[string]string{
 	"gemini-3.8-flash-low":    "gemini-3.8-flash-low",
 	"gemini-3.8-flash-medium": "gemini-3.8-flash-medium",
 	"gemini-3.8-flash-tiered": "gemini-3.8-flash-tiered",
-	// Gemini 4 models. Antigravity serves them only under tiered IDs (the bare
-	// IDs answer 404 NOT_FOUND). A bare ID maps to High here; the gateway then
-	// picks the tier from the request effort (antigravityLevelFamilies).
+	// Gemini 4 models. Antigravity serves them upstream only under tiered IDs
+	// (the bare IDs answer 404 NOT_FOUND), so every tiered ID maps to itself.
+	// Carbon keeps its bare published model ID for compatibility; the gateway
+	// then picks the tier from the request effort (antigravityLevelFamilies)
+	// from the tiers the account lists. Argon, Neon and Hydrogen bare IDs map
+	// to High as the model selector default.
 	"gemini-4-argon":           "gemini-4-argon-high",
 	"gemini-4-argon-high":      "gemini-4-argon-high",
 	"gemini-4-argon-low":       "gemini-4-argon-low",
 	"gemini-4-argon-medium":    "gemini-4-argon-medium",
-	"gemini-4-carbon":          "gemini-4-carbon-high",
+	"gemini-4-carbon":          "gemini-4-carbon",
 	"gemini-4-carbon-high":     "gemini-4-carbon-high",
 	"gemini-4-carbon-low":      "gemini-4-carbon-low",
 	"gemini-4-carbon-medium":   "gemini-4-carbon-medium",

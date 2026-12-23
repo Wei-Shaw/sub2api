@@ -18,9 +18,15 @@ func levelFamilyTestAccount(mapping map[string]any) *Account {
 
 func TestAntigravityLevelFamilyPicksTierFromEffort(t *testing.T) {
 	account := levelFamilyTestAccount(map[string]any{
-		"gemini-4-carbon":   "gemini-4-carbon-high",
-		"gemini-4-hydrogen": "gemini-4-hydrogen-high",
-		"claude-opus-5-5":   "claude-opus-5-5-high",
+		"gemini-4-carbon":         "gemini-4-carbon-high",
+		"gemini-4-carbon-low":     "gemini-4-carbon-low",
+		"gemini-4-carbon-medium":  "gemini-4-carbon-medium",
+		"gemini-4-carbon-high":    "gemini-4-carbon-high",
+		"gemini-4-hydrogen":       "gemini-4-hydrogen-high",
+		"gemini-4-hydrogen-low":   "gemini-4-hydrogen-low",
+		"gemini-4-hydrogen-xhigh": "gemini-4-hydrogen-xhigh",
+		"claude-opus-5-5":         "claude-opus-5-5-high",
+		"claude-opus-5-5-medium":  "claude-opus-5-5-medium",
 	})
 	svc := &AntigravityGatewayService{}
 	cases := []struct {
@@ -49,6 +55,24 @@ func TestAntigravityLevelFamilyRejectsTieredNamesAndHonoursAliases(t *testing.T)
 	require.Empty(t, svc.getMappedModelForThinkingLevel(account, "gemini-4-carbon-high", "", "high"), "a tiered name the account does not list is rejected")
 	require.Empty(t, svc.getMappedModelForThinkingLevel(account, "gemini-4-neon", "", "high"), "a family the account does not list stays unsupported")
 	require.Equal(t, "gemini-4-carbon-low", svc.getMappedModelForThinkingLevel(account, "gemini-4-argon", "", "high"), "an alias to another model is kept")
+	require.Equal(t, "gemini-4-carbon-high", svc.getMappedModelForThinkingLevel(account, "gemini-4-carbon", "", "low"), "an unlisted tier falls back to the listed bare target")
+	require.Equal(t, "gemini-4-carbon", svc.getMappedModelForThinkingLevel(levelFamilyTestAccount(map[string]any{
+		"gemini-4-carbon": "gemini-4-carbon",
+	}), "gemini-4-carbon", "", "low"), "a bare passthrough without listed tiers keeps the account mapping")
+}
+
+func TestAntigravityLevelFamilyRequiresListedTiers(t *testing.T) {
+	account := levelFamilyTestAccount(map[string]any{
+		"gemini-4-carbon":      "gemini-4-carbon",
+		"gemini-4-carbon-high": "gemini-4-carbon-high",
+	})
+	svc := &AntigravityGatewayService{}
+	require.Equal(t, "gemini-4-carbon-high", svc.getMappedModelForThinkingLevel(account, "gemini-4-carbon", "", "low"), "unlisted low falls back to listed high")
+	require.Equal(t, "gemini-4-carbon-low", svc.getMappedModelForThinkingLevel(levelFamilyTestAccount(map[string]any{
+		"gemini-4-carbon":      "gemini-4-carbon",
+		"gemini-4-carbon-low":  "gemini-4-carbon-low",
+		"gemini-4-carbon-high": "gemini-4-carbon-high",
+	}), "gemini-4-carbon", "", "low"), "listed low is selected")
 }
 
 // Accounts on the default mapping keep accepting tiered IDs: a tiered ID keeps
@@ -67,6 +91,7 @@ func TestAntigravityFamilyLevelFromRequestBodies(t *testing.T) {
 	require.Equal(t, "xhigh", antigravityFamilyLevelFromClaudeBody([]byte(`{"output_config":{"effort":"max"}}`), nil))
 	require.Equal(t, "medium", antigravityFamilyLevelFromClaudeBody([]byte(`{}`), &antigravity.ThinkingConfig{Type: "enabled", BudgetTokens: 4096}))
 	require.Equal(t, "low", antigravityFamilyLevelFromClaudeBody([]byte(`{}`), &antigravity.ThinkingConfig{Type: "disabled"}))
+	require.Equal(t, "low", antigravityFamilyLevelFromClaudeBody([]byte(`{"output_config":{"effort":"high"}}`), &antigravity.ThinkingConfig{Type: "disabled"}))
 	require.Equal(t, "", antigravityFamilyLevelFromClaudeBody([]byte(`{}`), &antigravity.ThinkingConfig{Type: "adaptive"}))
 	require.Equal(t, "xhigh", antigravityFamilyLevelFromGeminiBody([]byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"xhigh"}}}`)))
 	require.Equal(t, "low", antigravityFamilyLevelFromGeminiBody([]byte(`{"generationConfig":{"thinkingConfig":{"thinkingBudget":0}}}`)))

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
@@ -95,7 +96,7 @@ func geminiThinkingLevelFromClaudeBody(claudeBody []byte, thinking *antigravity.
 		return "low"
 	case "medium":
 		return "medium"
-	case "high":
+	case "high", "xhigh":
 		return "high"
 	default:
 		return geminiThinkingLevelFromClaudeThinking(thinking)
@@ -201,23 +202,43 @@ var antigravityLevelFamilies = map[string][]string{
 // resolveAntigravityLevelFamily maps a bare level-family model to the tiered
 // ID for level ("" when the request states no effort, which selects high).
 // A level the model lacks falls back to high. The account must list the bare
-// name; a mapping that aliases it to another model is honoured unchanged.
+// name and the selected tiered ID (explicitly or through its mapping rules);
+// a mapping that aliases the bare name to another model is honoured unchanged.
 func resolveAntigravityLevelFamily(account *Account, requestedModel string, level string) (string, bool) {
+	if account == nil {
+		return "", false
+	}
 	model := strings.TrimSpace(strings.TrimPrefix(requestedModel, "models/"))
 	levels, ok := antigravityLevelFamilies[model]
 	if !ok {
 		return "", false
 	}
 	mapped := mapAntigravityModel(account, model)
-	if mapped == "" || (mapped != model && !strings.HasPrefix(mapped, model+"-")) {
+	if mapped == "" {
 		return "", false
 	}
-	for _, candidate := range levels {
-		if candidate == level {
-			return model + "-" + level, true
+	if mapped != model {
+		tier, isTier := strings.CutPrefix(mapped, model+"-")
+		if !isTier || !slices.Contains(levels, tier) {
+			return "", false
 		}
 	}
-	return model + "-high", true
+	if !slices.Contains(levels, level) {
+		level = "high"
+	}
+	for _, candidateLevel := range []string{level, "high"} {
+		if candidateLevel == level && !slices.Contains(levels, candidateLevel) {
+			continue
+		}
+		candidate := model + "-" + candidateLevel
+		if tier := mapAntigravityModel(account, candidate); tier != "" {
+			return tier, true
+		}
+	}
+	if mapped != model {
+		return mapped, true
+	}
+	return "", false
 }
 
 // antigravityLevelFromEffort normalizes a client effort to a family level.
@@ -252,14 +273,14 @@ func antigravityLevelFromBudget(budget float64) string {
 // asks for: output_config.effort first, then thinking (disabled → low, a token
 // budget → its band). "" means the request states no level.
 func antigravityFamilyLevelFromClaudeBody(claudeBody []byte, thinking *antigravity.ThinkingConfig) string {
+	if thinking != nil && strings.EqualFold(strings.TrimSpace(thinking.Type), "disabled") {
+		return "low"
+	}
 	if level := antigravityLevelFromEffort(gjson.GetBytes(claudeBody, "output_config.effort").String()); level != "" {
 		return level
 	}
 	if thinking == nil {
 		return ""
-	}
-	if strings.EqualFold(strings.TrimSpace(thinking.Type), "disabled") {
-		return "low"
 	}
 	if thinking.BudgetTokens > 0 {
 		return antigravityLevelFromBudget(float64(thinking.BudgetTokens))

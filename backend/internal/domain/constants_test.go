@@ -107,7 +107,7 @@ func TestDefaultAntigravityModelMapping_Gemini38FlashModels(t *testing.T) {
 
 func TestDefaultAntigravityModelMapping_Gemini4ArgonAndClaude55Models(t *testing.T) {
 	cases := map[string]string{
-		"gemini-4-carbon":          "gemini-4-carbon-high",
+		"gemini-4-carbon":          "gemini-4-carbon",
 		"gemini-4-carbon-high":     "gemini-4-carbon-high",
 		"gemini-4-carbon-low":      "gemini-4-carbon-low",
 		"gemini-4-carbon-medium":   "gemini-4-carbon-medium",
