@@ -501,7 +501,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			(ctx == nil || ctx.Err() == nil) &&
 			(c.Request == nil || c.Request.Context().Err() == nil) &&
 			!IsResponseCommitted(c) &&
-			!c.Writer.Written() &&
+			!openAIStreamClientOutputStarted(c, false) &&
 			completeErrorBody &&
 			isConvertedResponsesInputStringRejection(resp.StatusCode, respBody) {
 			logger.L().Info("openai chat_completions: structured Responses input rejected, falling back to raw chat completions",
@@ -1461,26 +1461,18 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 // writeChatCompletionsError writes an error response in OpenAI Chat Completions format.
 func writeChatCompletionsError(c *gin.Context, statusCode int, errType, message string) {
+	// 心跳或部分输出已按 SSE 提交响应头时，错误须以 SSE 帧回传，不能拼接裸 JSON。
+	if gatewaySSEStarted(c) {
+		writeGatewayCCError(c, statusCode, errType, message)
+		return
+	}
 	MarkResponseCommitted(c)
-	body := gin.H{
+	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,
 			"message": message,
 		},
-	}
-	// 心跳或部分输出已按 SSE 提交响应头时，错误须以 SSE 帧回传，不能拼接裸 JSON。
-	if gatewaySSEStarted(c) {
-		MarkOpsStreamError(c, errType, message, statusCode)
-		payload, err := json.Marshal(body)
-		if err != nil {
-			payload = []byte(`{"error":{"type":"upstream_error","message":"Upstream request failed"}}`)
-		}
-		if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", payload); err == nil {
-			c.Writer.Flush()
-		}
-		return
-	}
-	c.JSON(statusCode, body)
+	})
 }
 
 // buildChatStreamErrorSSE builds one SSE data frame carrying an OpenAI chat
