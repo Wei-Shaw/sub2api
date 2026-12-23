@@ -1238,7 +1238,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 				// usage 与首 token 时间按原事件算一次，还原器可能把这一事件拆成多个块或整段扣住。
 				if data != "" {
-					if firstTokenMs == nil && data != "[DONE]" {
+					if firstTokenMs == nil && data != "[DONE]" && !anthropicStreamDataIsPing(data) {
 						ms := int(time.Since(startTime).Milliseconds())
 						firstTokenMs = &ms
 					}
