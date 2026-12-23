@@ -4155,7 +4155,7 @@ func TestGPT61SolAPIKeyCatalogContextWindow(t *testing.T) {
 }
 
 func TestBuildCodexModelsManifestKimiK31Reasoning(t *testing.T) {
-	models := []string{"k3.1-pro", "k3.1-pro-highspeed", "kimi/K3.1-PRO", "k3", "k3.1", "k3.1-pro-preview", "custom-alias"}
+	models := []string{"k3.1-pro", "k3.1-pro-highspeed", "kimi/K3.1-PRO", "kimi-k3.1-pro", "k3", "k3.1", "k3.1-pro-preview", "custom-alias"}
 	body, err := BuildCodexModelsManifest(models)
 	require.NoError(t, err)
 	var manifest struct {
@@ -4166,7 +4166,7 @@ func TestBuildCodexModelsManifestKimiK31Reasoning(t *testing.T) {
 	for i, model := range manifest.Models {
 		require.Equal(t, models[i], model.Slug)
 		require.NotNil(t, model.DefaultReasoningLevel)
-		if i < 3 {
+		if i < 4 {
 			require.Equal(t, "high", *model.DefaultReasoningLevel)
 			require.Equal(t, []string{"low", "high", "max"}, effortsFromConfiguredCodexLevels(model.SupportedReasoningLevels))
 		} else {
@@ -4176,4 +4176,105 @@ func TestBuildCodexModelsManifestKimiK31Reasoning(t *testing.T) {
 		require.Equal(t, int64(configuredCodexFallbackContext), model.ContextWindow)
 		require.Equal(t, []string{"text"}, model.InputModalities)
 	}
+}
+
+func TestBuildCodexModelsManifestKimiK32Flash(t *testing.T) {
+	models := []string{
+		"k3.2-flash",
+		"kimi-code/K3.2-FLASH",
+		"kimi-k3.2-flash",
+		"moonshot/KIMI-K3.2-FLASH",
+		"k3.2",
+		"k3.2-flash-preview",
+	}
+	body, err := BuildCodexModelsManifest(models)
+	require.NoError(t, err)
+	var manifest struct {
+		Models []configuredCodexModelDescriptor `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(body, &manifest))
+	require.Len(t, manifest.Models, len(models))
+	for i, model := range manifest.Models {
+		require.Equal(t, models[i], model.Slug)
+		require.NotNil(t, model.DefaultReasoningLevel)
+		switch {
+		case i < 2:
+			require.Equal(t, "high", *model.DefaultReasoningLevel)
+			require.Equal(t, []string{"low", "high", "max"}, effortsFromConfiguredCodexLevels(model.SupportedReasoningLevels))
+			require.Equal(t, int64(configuredCodexKimi1MContext), model.ContextWindow)
+			require.Equal(t, int64(configuredCodexKimi1MContext), model.MaxContextWindow)
+			require.True(t, model.SupportsParallelToolCalls)
+		case i < 4:
+			require.Equal(t, "high", *model.DefaultReasoningLevel)
+			require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, effortsFromConfiguredCodexLevels(model.SupportedReasoningLevels))
+			require.Equal(t, int64(configuredCodexKimi1MContext), model.ContextWindow)
+			require.Equal(t, int64(configuredCodexKimi1MContext), model.MaxContextWindow)
+			require.True(t, model.SupportsParallelToolCalls)
+		default:
+			require.Equal(t, "none", *model.DefaultReasoningLevel)
+			require.Equal(t, []string{"none"}, effortsFromConfiguredCodexLevels(model.SupportedReasoningLevels))
+			require.Equal(t, int64(configuredCodexFallbackContext), model.ContextWindow)
+		}
+		require.Equal(t, []string{"text"}, model.InputModalities)
+	}
+}
+
+func TestBuildCodexModelsManifestForGroupAdvertisesOfficialKimiImageInput(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 796
+	officialAccount := Account{
+		ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"base_url": "https://api.kimi.com/coding/v1",
+			"model_mapping": map[string]any{
+				"k3":                 "k3",
+				"k3-256k":            "k3-256k",
+				"k3.1-pro":           "k3.1-pro",
+				"k3.1-pro-highspeed": "k3.1-pro-highspeed",
+				"k3.2-flash":         "k3.2-flash",
+				"kimi-k3.2-flash":    "kimi-k3.2-flash",
+				"kimi-for-coding":    "kimi-for-coding",
+			},
+		},
+	}
+	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{
+		groupID: {officialAccount},
+	}}}
+
+	body, err := svc.BuildCodexModelsManifestForGroup(context.Background(),
+		&Group{ID: groupID, Platform: PlatformComposite}, "", []string{"k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash", "kimi-k3.2-flash", "kimi-for-coding"})
+	require.NoError(t, err)
+
+	modalities := make(map[string]any)
+	for _, model := range decodeCodexManifestModels(t, body) {
+		slug, ok := model["slug"].(string)
+		require.True(t, ok)
+		modalities[slug] = model["input_modalities"]
+	}
+	require.Equal(t, map[string]any{
+		"k3":                 []any{"text", "image"},
+		"k3-256k":            []any{"text"},
+		"k3.1-pro":           []any{"text", "image"},
+		"k3.1-pro-highspeed": []any{"text", "image"},
+		"k3.2-flash":         []any{"text", "image"},
+		"kimi-k3.2-flash":    []any{"text", "image"},
+		"kimi-for-coding":    []any{"text"},
+	}, modalities)
+
+	relayAccount := Account{
+		ID: 2, Platform: PlatformKimi, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"base_url":      "https://relay.example.com/v1",
+			"model_mapping": map[string]any{"k3.2-flash": "k3.2-flash"},
+		},
+	}
+	relaySvc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{
+		groupID: {relayAccount},
+	}}}
+	relayBody, err := relaySvc.BuildCodexModelsManifestForGroup(context.Background(),
+		&Group{ID: groupID, Platform: PlatformKimi}, "", []string{"k3.2-flash"})
+	require.NoError(t, err)
+	relayModels := decodeCodexManifestModels(t, relayBody)
+	require.Equal(t, []any{"text"}, relayModels[0]["input_modalities"])
 }

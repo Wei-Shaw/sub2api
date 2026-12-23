@@ -78,6 +78,8 @@ func TestNormalizeOpenAIReasoningEffortForMaxCapableModels(t *testing.T) {
 		{name: "DeepSeek Flash 保留 max", raw: "max", model: "deepseek-flash", want: "max"},
 		{name: "Kimi K31 Pro 保留 max", raw: "max", model: "k3.1-pro", want: "max"},
 		{name: "Kimi K31 Highspeed 保留 max", raw: "max", model: "kimi/k3.1-pro-highspeed", want: "max"},
+		{name: "Kimi K32 Flash 保留 max", raw: "max", model: "k3.2-flash", want: "max"},
+		{name: "Kimi K32 Flash API ID 保留 max", raw: "max", model: "moonshot/kimi-k3.2-flash", want: "max"},
 		{name: "未知别名保留 max", raw: "max", model: "k3.1", want: "max"},
 		{name: "未知后缀保留 max", raw: "max", model: "k3.1-pro-preview", want: "max"},
 		{name: "未来模型保留 max", raw: " MAX ", model: "provider/gpt-7-next", want: "max"},

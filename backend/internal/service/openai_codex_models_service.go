@@ -343,6 +343,7 @@ const (
 	configuredCodexCustomDescription   = "Custom model routed through Sub2API."
 	configuredCodexFallbackContext     = 272_000
 	configuredCodexDeepSeekV4Context   = 1_000_000
+	configuredCodexKimi1MContext       = 1_048_576
 	configuredCodexGrokContext         = 500_000
 	configuredCodexGrokBuildContext    = 256_000
 	configuredCodexGPT56MaxContext     = 872_000
@@ -474,6 +475,36 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 			{Effort: "low", Description: configuredCodexReasoningLevelDescription("low")},
 			{Effort: "high", Description: configuredCodexReasoningLevelDescription("high")},
 			{Effort: "max", Description: configuredCodexReasoningLevelDescription("max")},
+		}
+	}
+
+	// K3.2 Flash always reasons (cannot disable thinking) and supports a 1M context window
+	// across all eligible plans. Kimi Code exposes low/high/max (default high); the Kimi API
+	// Platform exposes low/medium/high/xhigh/max and recommends high or lower for everyday use.
+	// Sources:
+	//   https://www.kimi.com/code/docs/kimi-code/models.html
+	//   https://platform.kimi.ai/docs/api/models-overview.md
+	//   https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart.md
+	if isKimiK32FlashModel(modelID) {
+		defaultReasoningLevel := "high"
+		descriptor.DefaultReasoningLevel = &defaultReasoningLevel
+		descriptor.SupportsParallelToolCalls = true
+		descriptor.ContextWindow = configuredCodexKimi1MContext
+		descriptor.MaxContextWindow = configuredCodexKimi1MContext
+		if strings.EqualFold(lastOpenAIModelSegment(modelID), "kimi-k3.2-flash") {
+			descriptor.SupportedReasoningLevels = []configuredCodexReasoningLevel{
+				{Effort: "low", Description: configuredCodexReasoningLevelDescription("low")},
+				{Effort: "medium", Description: configuredCodexReasoningLevelDescription("medium")},
+				{Effort: "high", Description: configuredCodexReasoningLevelDescription("high")},
+				{Effort: "xhigh", Description: configuredCodexReasoningLevelDescription("xhigh")},
+				{Effort: "max", Description: configuredCodexReasoningLevelDescription("max")},
+			}
+		} else {
+			descriptor.SupportedReasoningLevels = []configuredCodexReasoningLevel{
+				{Effort: "low", Description: configuredCodexReasoningLevelDescription("low")},
+				{Effort: "high", Description: configuredCodexReasoningLevelDescription("high")},
+				{Effort: "max", Description: configuredCodexReasoningLevelDescription("max")},
+			}
 		}
 	}
 
@@ -1219,7 +1250,7 @@ func groupCodexModelSupportsImageInput(
 		}
 	}
 	switch platform {
-	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud,
+	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformMiniMax, PlatformKimi, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud,
 		PlatformAnthropic:
 	default:
 		return false
@@ -1433,12 +1464,42 @@ func officialMiniMaxCodexImageInput(account *Account, upstreamModel string) bool
 	return false
 }
 
+// The Kimi Codex catalog declares text and image input for official K3-series
+// models on Kimi/Moonshot official endpoints. Relays can declare their own
+// capabilities through metadata or image_input_models.
+// Sources:
+//
+//	https://www.kimi.com/code/docs/kimi-code/models.html
+//	https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart.md
+func officialKimiCodexImageInput(account *Account, upstreamModel string) bool {
+	if account.Type != AccountTypeAPIKey || (account.Platform != PlatformKimi && account.Platform != PlatformOpenAI) {
+		return false
+	}
+	trimmed := strings.ToLower(lastOpenAIModelSegment(upstreamModel))
+	if trimmed != "k3" && trimmed != "kimi-k3" && !isKimiK31Model(upstreamModel) && !isKimiK32FlashModel(upstreamModel) {
+		return false
+	}
+	baseURL := account.GetOpenAIBaseURL()
+	if account.IsKimi() && account.IsAdaptiveAPIProtocol() {
+		baseURL = account.GetCNProtocolBaseURL(APIProtocolResponses)
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return false
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "api.kimi.com", "api.kimi.ai", "api.moonshot.cn", "api.moonshot.ai":
+		return true
+	}
+	return false
+}
+
 func accountCodexModelSupportsImageInput(account *Account, upstreamModel string) bool {
 	if account == nil {
 		return false
 	}
 	switch account.Platform {
-	case PlatformOpenAI, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
+	case PlatformOpenAI, PlatformDeepseek, PlatformMiniMax, PlatformKimi, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
 		if accountDeclaresImageInputModel(account, upstreamModel) {
 			return true
 		}
@@ -1457,6 +1518,9 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		if officialMiniMaxCodexImageInput(account, upstreamModel) {
 			return true
 		}
+		if officialKimiCodexImageInput(account, upstreamModel) {
+			return true
+		}
 		if account.IsCommandCode() {
 			// Only infer capabilities for the provider's own endpoints when a
 			// synced model has no input modalities.
@@ -1465,7 +1529,7 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 				strings.TrimRight(account.GetOpenAIBaseURL(), "/") == DefaultCommandCodeBaseURL &&
 				strings.TrimRight(account.GetCNProtocolBaseURL(APIProtocolResponses), "/") == DefaultCommandCodeBaseURL
 		}
-		if account.IsMiniMax() {
+		if account.IsMiniMax() || account.IsKimi() {
 			return false
 		}
 		if strings.EqualFold(strings.TrimSpace(upstreamModel), "deepseek-v4-flash-vision-exp") {

@@ -207,8 +207,17 @@ const iconKey = computed(() => {
   // xAI Grok
   if (modelLower.includes('grok')) return 'xai'
 
-  // Moonshot
-  if (modelLower.includes('moonshot') || modelLower.includes('kimi')) return 'moonshot'
+  // Moonshot / Kimi
+  const modelSegment = modelLower.includes('/') ? modelLower.slice(modelLower.lastIndexOf('/') + 1) : modelLower
+  if (
+    modelLower.includes('moonshot') ||
+    modelLower.includes('kimi') ||
+    modelSegment === 'k3' ||
+    modelSegment === 'k3-256k' ||
+    modelSegment === 'k3.1-pro' ||
+    modelSegment === 'k3.1-pro-highspeed' ||
+    modelSegment === 'k3.2-flash'
+  ) return 'moonshot'
 
   // Doubao (ByteDance)
   if (modelLower.includes('doubao')) return 'doubao'
