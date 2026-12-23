@@ -278,6 +278,27 @@ func TestConflictingFieldMultipart(t *testing.T) {
 	}
 }
 
+func TestConflictingFieldMultipartQuotedFilenameAndExtendedNameParam(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", "illustration; name* notes.png")
+	require.NoError(t, err)
+	_, err = part.Write([]byte("png-bytes"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	field, conflict := ConflictingField(writer.FormDataContentType(), body.Bytes())
+	require.False(t, conflict, "quoted filename containing '; name*' is not an extended field name: %s", field)
+
+	// A real extended name parameter outside quotes must still be rejected.
+	contentType, raw := rawMultipart("",
+		"Content-Disposition: form-data; name=\"file\"; filename=\"illustration; name* notes.png\"; name*=utf-8''model\r\n\r\npng-bytes",
+	)
+	field, conflict = ConflictingField(contentType, raw)
+	require.True(t, conflict)
+	require.Equal(t, "Content-Disposition", field)
+}
+
 func BenchmarkConflictingField(b *testing.B) {
 	var sb strings.Builder
 	_, _ = sb.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":4096,"stream":true,"system":[{"type":"text","text":"sys"}],"tools":[`)
