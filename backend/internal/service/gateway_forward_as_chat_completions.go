@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,7 +47,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	originalModel := ccReq.Model
 	clientStream := ccReq.Stream
 
-	// Resolve the final upstream model before model-specific conversion.
+	// 2. Resolve the final upstream model before model-specific conversion.
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
@@ -63,7 +64,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		}
 	}
 
-	// 2. Convert CC → Responses → Anthropic (chained conversion)
+	// Convert CC → Responses → Anthropic (chained conversion).
 	// Claude refuses (reasoning_extraction) when earlier turns show reasoning as
 	// visible text, so it is dropped here; other upstreams still get it back.
 	if ResolveThinkingProtocol(mappedModel) == ThinkingProtocolAnthropicStrict || isClaudeAnthropicModel(mappedModel) {
@@ -76,7 +77,6 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	if err != nil {
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
-
 	if err := validateClaude55Request(body, mappedModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
@@ -116,9 +116,6 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			anthropicBody = withClaudeChatSessionFallback(c, anthropicBody)
 		}
 	}
-
-	// Drop replayed thinking blocks the upstream would reject, as /v1/messages does.
-	anthropicBody = FilterThinkingBlocks(anthropicBody, mappedModel)
 
 	// 6. Apply Claude Code mimicry for OAuth accounts.
 	// Chat Completions 协议进来的请求永远不是 Claude Code 客户端，所以对 OAuth 账号
@@ -180,13 +177,18 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			// This does not read the rectifier switches (Enabled, ThinkingSignatureEnabled,
 			// APIKeySignatureEnabled): main never sent these blocks on this path, so an API key
 			// account on default settings would otherwise get a 400 that main did not produce.
-			respBody, _ := s.readUpstreamErrorBody(resp)
-			_ = resp.Body.Close()
-			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-			if retryBody, ok := s.chatReplayRetryBody(ctx, account, anthropicBody, respBody, mappedModel); ok {
-				anthropicBody = retryBody
-				retriedSignature = true
-				continue
+			if deletions := thinkingBlockDeletions(anthropicBody); len(deletions) > 0 {
+				respBody, _ := s.readUpstreamErrorBody(resp)
+				_ = resp.Body.Close()
+				resp.Body = io.NopCloser(bytes.NewReader(respBody))
+				// settingService only supplies the custom API key keywords and may be nil.
+				if s.isThinkingBlockSignatureError(respBody) || (s.settingService != nil && s.isSignatureErrorPattern(ctx, account, respBody)) {
+					if retryBody, ok := applyJSONSpanEdits(anthropicBody, deletions); ok {
+						anthropicBody = retryBody
+						retriedSignature = true
+						continue
+					}
+				}
 			}
 		}
 		break
@@ -340,53 +342,51 @@ func extractCCReasoningEffortFromBody(body []byte, modelCandidates ...string) *s
 }
 
 // chatReplaysAnthropicThinking reports whether Chat carries signed thinking blocks for the
-// upstream model: one that signs them, and one the thinking pre-filter and the signature
-// retry recognize. A prefixed spelling such as anthropic/claude-opus-5-5 passes the first
-// test only, so its blocks would be replayed with neither of those protections.
+// upstream model: one that signs them, under a name /v1/messages also treats as Claude.
+// A prefixed spelling such as anthropic/claude-opus-5-5 passes the first test only.
 func chatReplaysAnthropicThinking(mappedModel string) bool {
 	return isClaude55SignedThinkingModel(mappedModel) && ShouldPreFilterThinkingBlocks(mappedModel)
 }
 
-// chatReplayRetryBody returns the request body without its replayed thinking blocks when
-// the upstream 400 blames a signature and the request carried such blocks. It reads no
-// rectifier switch; settingService only supplies the custom API key keywords and may be nil.
-func (s *GatewayService) chatReplayRetryBody(ctx context.Context, account *Account, body, respBody []byte, mappedModel string) ([]byte, bool) {
-	if !anthropicBodyHasThinkingBlocks(body) {
-		return nil, false
+// thinkingBlockDeletions returns the edits that delete the thinking and redacted_thinking
+// blocks of an Anthropic request, and any message left empty, each with one adjacent comma.
+// It only reads body. Applying the edits leaves every other byte as first sent.
+func thinkingBlockDeletions(body []byte) []jsonSpanEdit {
+	view := openAIWSPayloadStringView(body)
+	var edits []jsonSpanEdit
+	deleteItems := func(items []gjson.Result, drop func(gjson.Result) bool) {
+		kept := false
+		for i, item := range items {
+			if !drop(item) {
+				kept = true
+				continue
+			}
+			start, end := item.Index, item.Index+len(item.Raw)
+			if kept {
+				start = items[i-1].Index + len(items[i-1].Raw)
+			} else if i+1 < len(items) {
+				end = items[i+1].Index
+			}
+			edits = append(edits, jsonSpanEdit{start: start, end: end, originalRaw: view[start:end]})
+		}
 	}
-	var signatureError bool
-	if s.settingService == nil {
-		signatureError = s.isThinkingBlockSignatureError(respBody)
-	} else {
-		signatureError = s.isSignatureErrorPattern(ctx, account, respBody)
+	isThinking := func(block gjson.Result) bool {
+		t := block.Get("type").String()
+		return t == "thinking" || t == "redacted_thinking"
 	}
-	if !signatureError {
-		return nil, false
-	}
-	retryBody := FilterThinkingBlocksForRetry(body, mappedModel)
-	if bytes.Equal(retryBody, body) {
-		return nil, false
-	}
-	return retryBody, true
-}
-
-// anthropicBodyHasThinkingBlocks reports whether any message carries a thinking or redacted_thinking block.
-func anthropicBodyHasThinkingBlocks(body []byte) bool {
-	found := false
-	gjson.GetBytes(body, "messages").ForEach(func(_, msg gjson.Result) bool {
+	deleteItems(gjson.Get(view, "messages").Array(), func(msg gjson.Result) bool {
 		content := msg.Get("content")
 		if !content.IsArray() {
+			return false
+		}
+		blocks := content.Array()
+		if len(blocks) > 0 && !slices.ContainsFunc(blocks, func(b gjson.Result) bool { return !isThinking(b) }) {
 			return true
 		}
-		content.ForEach(func(_, block gjson.Result) bool {
-			if t := block.Get("type").String(); t == "thinking" || t == "redacted_thinking" {
-				found = true
-			}
-			return !found
-		})
-		return !found
+		deleteItems(blocks, isThinking)
+		return false
 	})
-	return found
+	return edits
 }
 
 // handleCCBufferedFromAnthropic reads Anthropic SSE events, assembles the full

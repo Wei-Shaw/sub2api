@@ -33,9 +33,7 @@ type ChatCompletionsToResponsesOptions struct {
 	// MinOutputTokens is the max_output_tokens floor.
 	MinOutputTokens int
 	// ReplayAnthropicThinking replays anthropic-claude-v1 reasoning_details as
-	// signed thinking envelopes. Set it only for a model that
-	// ResponsesToAnthropicRequest keeps them for: otherwise the envelopes are
-	// dropped and the <thinking> text they would have replaced is lost.
+	// signed thinking envelopes, which only ResponsesToAnthropicRequest decodes.
 	ReplayAnthropicThinking bool
 }
 
@@ -266,8 +264,7 @@ func chatAssistantToResponses(m ChatMessage, replayAnthropicThinking bool) ([]Re
 	}
 	content := ""
 
-	// Replayed signed thinking supersedes the plain-text reasoning copy.
-	if m.ReasoningContent != "" && len(items) == 0 {
+	if m.ReasoningContent != "" {
 		content = "<thinking>" + m.ReasoningContent + "</thinking>"
 	}
 

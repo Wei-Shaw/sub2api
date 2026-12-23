@@ -18,7 +18,7 @@ func TestChatReasoningDetailsRestoreAnthropicThinkingBlocks(t *testing.T) {
 	// Entries arrive out of index order and mixed with entries this bridge must ignore.
 	reqJSON := `{"model":"claude-opus-5-5","messages":[
 		{"role":"user","content":"look it up"},
-		{"role":"assistant","content":"checking","reasoning_content":"summary must not be injected",
+		{"role":"assistant","content":"checking",
 		 "tool_calls":[{"id":"toolu_1","type":"function","function":{"name":"lookup","arguments":"{}"}}],
 		 "reasoning_details":[` +
 		reasoningDetailJSON(AnthropicContentBlock{Type: "redacted_thinking", Data: "redacted-blob=="}, 1) + `,
@@ -44,7 +44,6 @@ func TestChatReasoningDetailsRestoreAnthropicThinkingBlocks(t *testing.T) {
 	require.Equal(t, AnthropicContentBlock{Type: "redacted_thinking", Data: "redacted-blob=="}, blocks[1])
 	require.Equal(t, AnthropicContentBlock{Type: "text", Text: "checking"}, blocks[2])
 	require.Equal(t, "tool_use", blocks[3].Type)
-	require.NotContains(t, string(anthropicReq.Messages[1].Content), "summary must not be injected")
 }
 
 func TestChatReasoningDetailsIgnoredWithoutReplay(t *testing.T) {
@@ -90,9 +89,8 @@ func TestChatReasoningDetailsMalformedValueIsIgnored(t *testing.T) {
 }
 
 // Entries that carry the envelope prefix but whose payload does not decode to a
-// signed block are dropped, so the request still converts and keeps the
-// reasoning_content copy.
-func TestChatReasoningDetailsUndecodableEnvelopeFallsBackToText(t *testing.T) {
+// signed block are dropped, so the request still converts.
+func TestChatReasoningDetailsUndecodableEnvelopeIsIgnored(t *testing.T) {
 	for name, data := range map[string]string{
 		"invalid base64":         anthropicThinkingEnvelopePrefix + "!!",
 		"thinking, no signature": encodeAnthropicThinking(AnthropicContentBlock{Type: "thinking", Thinking: "x"}),
@@ -100,7 +98,7 @@ func TestChatReasoningDetailsUndecodableEnvelopeFallsBackToText(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			reqJSON := `{"model":"claude-opus-5-5","messages":[
 				{"role":"user","content":"hi"},
-				{"role":"assistant","content":"yo","reasoning_content":"summary",
+				{"role":"assistant","content":"yo",
 				 "reasoning_details":[{"type":"reasoning.encrypted","data":` + fmt.Sprintf("%q", data) + `,"format":"anthropic-claude-v1","index":0}]}]}`
 			var req ChatCompletionsRequest
 			require.NoError(t, json.Unmarshal([]byte(reqJSON), &req))
@@ -113,7 +111,7 @@ func TestChatReasoningDetailsUndecodableEnvelopeFallsBackToText(t *testing.T) {
 			var blocks []AnthropicContentBlock
 			require.NoError(t, json.Unmarshal(anthropicReq.Messages[1].Content, &blocks))
 			require.Len(t, blocks, 1)
-			require.Equal(t, "<thinking>summary</thinking>\nyo", blocks[0].Text)
+			require.Equal(t, "yo", blocks[0].Text)
 		})
 	}
 }

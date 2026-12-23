@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -191,29 +190,23 @@ func TestChatReasoningDetails_RoundTripRestoresUpstreamThinkingBlocks(t *testing
 	assistant := gjson.GetBytes(runThinkingToolTurnBuffered(t), "choices.0.message").Raw
 	callID := gjson.Get(assistant, "tool_calls.0.id").String()
 
-	reqJSON := `{"model":"claude-opus-5-5","messages":[` +
-		`{"role":"user","content":"look it up"},` + assistant + `,` +
-		`{"role":"tool","tool_call_id":"` + callID + `","content":"found"}]}`
-	var ccReq apicompat.ChatCompletionsRequest
-	require.NoError(t, json.Unmarshal([]byte(reqJSON), &ccReq))
-	responsesReq, err := apicompat.ChatCompletionsToResponsesWithOptions(&ccReq, apicompat.ChatCompletionsToResponsesOptions{ReplayAnthropicThinking: true})
-	require.NoError(t, err)
-	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(responsesReq)
-	require.NoError(t, err)
+	sent := forwardChatMessages(t, "claude-opus-5-5", map[string]any{"api_key": "sk-test"}, `[`+
+		`{"role":"user","content":"look it up"},`+assistant+`,`+
+		`{"role":"tool","tool_call_id":"`+callID+`","content":"found"}]`)
 
-	require.Len(t, anthropicReq.Messages, 3)
-	require.Equal(t, "assistant", anthropicReq.Messages[1].Role)
-	var blocks []json.RawMessage
-	require.NoError(t, json.Unmarshal(anthropicReq.Messages[1].Content, &blocks))
-	require.GreaterOrEqual(t, len(blocks), 4, "assistant content: %s", anthropicReq.Messages[1].Content)
+	require.Len(t, gjson.GetBytes(sent, "messages").Array(), 3)
+	require.Equal(t, "assistant", gjson.GetBytes(sent, "messages.1.role").String())
+	content := gjson.GetBytes(sent, "messages.1.content")
+	blocks := content.Array()
+	require.Len(t, blocks, 4, "assistant content: %s", content.Raw)
 
 	wantThinking, _ := json.Marshal(upstreamThinkingBlock)
 	wantRedacted, _ := json.Marshal(upstreamRedactedBlock)
-	require.Equal(t, string(wantThinking), string(blocks[0]))
-	require.Equal(t, string(wantRedacted), string(blocks[1]))
-	require.Equal(t, "text", gjson.GetBytes(blocks[2], "type").String())
-	require.Equal(t, "tool_use", gjson.GetBytes(blocks[3], "type").String())
-	require.NotContains(t, string(anthropicReq.Messages[1].Content), "<thinking>")
+	require.Equal(t, string(wantThinking), blocks[0].Raw)
+	require.Equal(t, string(wantRedacted), blocks[1].Raw)
+	require.Equal(t, "text", blocks[2].Get("type").String())
+	require.Equal(t, "tool_use", blocks[3].Get("type").String())
+	require.NotContains(t, content.Raw, "<thinking>")
 }
 
 // forwardChatMessages sends a Chat request through ForwardAsChatCompletions to an
@@ -259,16 +252,48 @@ func TestForwardAsChatCompletions_ReplaysReasoningDetailsForSignedThinkingModel(
 	require.NotContains(t, content.Raw, "<thinking>")
 }
 
-// A model that ResponsesToAnthropicRequest does not keep signed thinking for
-// must still get the <thinking> text copy of reasoning_content.
-func TestForwardAsChatCompletions_KeepsThinkingTextOutsideSignedThinkingModels(t *testing.T) {
-	sent := forwardChatToolRoundWithReasoningDetails(t, "claude-sonnet-4-5")
+// Claude refuses history that shows reasoning as visible text, so on a signed
+// thinking model only the signed entries of an assistant turn go back.
+func TestForwardAsChatCompletions_HistoryReasoningOnSignedThinkingModel(t *testing.T) {
+	const (
+		plainTurn = `{"role":"assistant","reasoning_content":"PLAIN","content":[{"type":"thinking","thinking":"PLAIN"},{"type":"text","text":"answer"}]}`
+		plainSent = `[{"type":"text","text":"answer"}]`
+	)
+	signedTurn := `{"role":"assistant","reasoning_content":"PLAIN","content":[{"type":"thinking","thinking":"PLAIN"},{"type":"text","text":"answer"}],"reasoning_details":[` + thinkingDetailJSON + `,` + redactedDetailJSON + `]}`
+	signedBlocks, err := json.Marshal([]apicompat.AnthropicContentBlock{upstreamThinkingBlock, upstreamRedactedBlock, {Type: "text", Text: "answer"}})
+	require.NoError(t, err)
+	signedSent := string(signedBlocks)
 
-	content := gjson.GetBytes(sent, "messages.1.content")
-	require.Equal(t, "text", content.Get("0.type").String(), "content: %s", content.Raw)
-	require.Equal(t, "<thinking>summary</thinking>\nchecking", content.Get("0.text").String())
-	require.NotContains(t, content.Raw, "signature")
-	require.NotContains(t, content.Raw, "redacted_thinking")
+	tests := []struct {
+		name  string
+		turns []string
+		want  []string
+	}{
+		{"signed entries next to plain text", []string{signedTurn}, []string{signedSent}},
+		{"plain text only", []string{plainTurn}, []string{plainSent}},
+		{"signed and plain turns", []string{plainTurn, signedTurn, plainTurn}, []string{plainSent, signedSent, plainSent}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			history := make([]string, 0, len(tt.turns))
+			for _, turn := range tt.turns {
+				history = append(history, `{"role":"user","content":"ask"},`+turn)
+			}
+			sent := forwardChatMessages(t, "claude-opus-5-5", map[string]any{"api_key": "sk-test"}, `[`+strings.Join(history, ",")+`,{"role":"user","content":"next"}]`)
+
+			var got []string
+			for _, msg := range gjson.GetBytes(sent, "messages").Array() {
+				if msg.Get("role").String() == "assistant" {
+					got = append(got, msg.Get("content").Raw)
+				}
+			}
+			require.Len(t, got, len(tt.want), "sent: %s", sent)
+			for i := range tt.want {
+				require.JSONEq(t, tt.want[i], got[i])
+			}
+			require.NotContains(t, string(sent), "PLAIN")
+		})
+	}
 }
 
 func echoedModelThinkingToolTurnSSE(t *testing.T) string {
@@ -304,7 +329,7 @@ func TestHandleCCBufferedFromAnthropic_ReasoningDetailsFollowMappedModel(t *test
 }
 
 // Entries are only emitted for model names the replay gate recognizes, the same
-// ones the /v1/messages pre-filter and the signature retry cover.
+// ones /v1/messages treats as Claude.
 func TestHandleCC_ReasoningDetailsNeedRecognizedModelName(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -564,7 +589,7 @@ func TestForwardAsChatCompletions_ReplayGateFollowsMappedModel(t *testing.T) {
 	}{
 		{"alias mapped to a signed thinking model", "public-alias", map[string]any{"public-alias": "claude-opus-5-5"}, true},
 		{"signed thinking model mapped away", "claude-opus-5-5", map[string]any{"claude-opus-5-5": "claude-sonnet-4-5"}, false},
-		// The /v1/messages pre-filter and the signature retry only recognize the bare model name.
+		// /v1/messages only treats the bare model name as Claude.
 		{"provider-prefixed model name", "public-alias", map[string]any{"public-alias": "anthropic/claude-opus-5.5"}, false},
 		{"region-prefixed model name", "public-alias", map[string]any{"public-alias": "us.anthropic.claude-opus-5-5"}, false},
 	}
@@ -577,7 +602,7 @@ func TestForwardAsChatCompletions_ReplayGateFollowsMappedModel(t *testing.T) {
 				require.Equal(t, "thinking", content.Get("0.type").String(), "content: %s", content.Raw)
 				require.Equal(t, "sig-part-A/sig-part-B+==", content.Get("0.signature").String())
 			} else {
-				require.Equal(t, "<thinking>summary</thinking>\nchecking", content.Get("0.text").String(), "content: %s", content.Raw)
+				require.Equal(t, "checking", content.Get("0.text").String(), "content: %s", content.Raw)
 				require.NotContains(t, content.Raw, "signature")
 				require.NotContains(t, content.Raw, "redacted_thinking")
 			}
@@ -595,23 +620,6 @@ func TestForwardAsChatCompletions_ReplaysThinkingOnlyAssistantTurn(t *testing.T)
 	want, err := json.Marshal([]apicompat.AnthropicContentBlock{upstreamThinkingBlock})
 	require.NoError(t, err)
 	require.JSONEq(t, string(want), gjson.GetBytes(sent, "messages.1.content").Raw)
-}
-
-// A replayed block the upstream cannot accept is dropped before sending, as on
-// /v1/messages, instead of failing the whole request.
-func TestForwardAsChatCompletions_DropsUnacceptableReplayedThinking(t *testing.T) {
-	dummy := fmt.Sprintf(`{"type":"reasoning.encrypted","data":%q,"format":"anthropic-claude-v1","index":0}`,
-		thinkingEnvelope("thinking", "plan the lookup", antigravity.DummyThoughtSignature, ""))
-	sent := forwardChatMessages(t, "claude-opus-5-5", map[string]any{"api_key": "sk-test"}, `[
-		{"role":"user","content":"look it up"},
-		{"role":"assistant","content":"checking",
-		 "tool_calls":[{"id":"toolu_1","type":"function","function":{"name":"lookup","arguments":"{}"}}],
-		 "reasoning_details":[`+dummy+`]},
-		{"role":"tool","tool_call_id":"toolu_1","content":"found"}]`)
-
-	content := gjson.GetBytes(sent, "messages.1.content")
-	require.NotContains(t, content.Raw, "thinking", "content: %s", content.Raw)
-	require.Equal(t, "checking", content.Get("0.text").String())
 }
 
 const signatureErrorBody = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid signature in thinking block"}}`
@@ -639,9 +647,15 @@ func rectifierSettingService(rectifier string) *SettingService {
 // extraFields is spliced into the request JSON after messages.
 func forwardChatWithResponses(t *testing.T, settingService *SettingService, messages, extraFields string, responses ...*http.Response) (*httpUpstreamRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
+	return forwardChatBodyWithResponses(t, settingService, `{"model":"claude-opus-5-5","messages":`+messages+extraFields+`}`, responses...)
+}
+
+// forwardChatBodyWithResponses is forwardChatWithResponses for a whole request body.
+func forwardChatBodyWithResponses(t *testing.T, settingService *SettingService, request string, responses ...*http.Response) (*httpUpstreamRecorder, *httptest.ResponseRecorder) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	upstream := &httpUpstreamRecorder{responses: responses}
-	body := []byte(`{"model":"claude-opus-5-5","messages":` + messages + extraFields + `}`)
+	body := []byte(request)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(string(body)))
@@ -666,6 +680,7 @@ func requireRetriedWithoutThinking(t *testing.T, upstream *httpUpstreamRecorder,
 		return true
 	})
 	require.NotContains(t, gjson.GetBytes(upstream.bodies[1], "messages.1.content").Raw, "signature")
+	require.NotContains(t, string(upstream.bodies[1]), "plan the lookup", "the thinking must not come back as visible text")
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 	require.Equal(t, "tool_calls", gjson.GetBytes(rec.Body.Bytes(), "choices.0.finish_reason").String(), "body: %s", rec.Body.String())
 }
@@ -725,8 +740,7 @@ func TestForwardAsChatCompletions_DoesNotRetryNonSignatureBadRequest(t *testing.
 }
 
 // Without replayed thinking blocks the signature 400 is final, even though
-// reasoning_effort puts a top-level thinking setting in the body that the
-// retry filter would strip.
+// reasoning_effort puts a top-level thinking setting in the body.
 func TestForwardAsChatCompletions_DoesNotRetrySignatureErrorWithoutReplayedThinking(t *testing.T) {
 	upstream, rec := forwardChatWithResponses(t, rectifierSettingService(""), `[{"role":"user","content":"look it up"}]`, `,"reasoning_effort":"high"`,
 		signatureErrorResponse(), thinkingToolTurnResponse())
@@ -742,4 +756,115 @@ func TestForwardAsChatCompletions_RetriesWithoutThinkingOnlyOnce(t *testing.T) {
 
 	require.Len(t, upstream.bodies, 2)
 	require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+}
+
+// The retried request is the first one minus the thinking blocks and the messages they
+// leave empty: every other byte is as first sent.
+func TestForwardAsChatCompletions_SignatureRetryOnlyRemovesThinkingBlocks(t *testing.T) {
+	marshal := func(block apicompat.AnthropicContentBlock) string {
+		raw, err := json.Marshal(block)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	thinking, redacted := marshal(upstreamThinkingBlock), marshal(upstreamRedactedBlock)
+	thinkingOnlyTurn := `{"role":"assistant","reasoning_details":[` + thinkingDetailJSON + `]}`
+
+	tests := []struct {
+		name    string
+		request string
+		sent    []string // present in the first request
+		removed []string // literal text the retry leaves out
+	}{
+		{
+			name: "large integers and key order in tool input and tools",
+			request: `{"model":"claude-opus-5-5","reasoning_effort":"high","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"look it up"},
+				{"role":"assistant","content":"checking","tool_calls":[{"id":"toolu_1","type":"function","function":{"name":"lookup","arguments":"{\"order_id\":1234567890123456789,\"b\":1,\"a\":2}"}}],
+				 "reasoning_details":[` + thinkingDetailJSON + `,` + redactedDetailJSON + `]},
+				{"role":"tool","tool_call_id":"toolu_1","content":"found"}],
+				"tools":[{"type":"function","function":{"name":"lookup","description":"d","parameters":{"type":"object","properties":{"order_id":{"type":"integer","maximum":9223372036854775807}}}}}]}`,
+			sent:    []string{`{"order_id":1234567890123456789,"b":1,"a":2}`, `9223372036854775807`, `"thinking":{"type":"adaptive"}`, `"output_config":{"effort":"high"}`},
+			removed: []string{thinking + "," + redacted + ","},
+		},
+		{
+			name:    "thinking disabled by reasoning_effort none",
+			request: `{"model":"claude-haiku-5-5","reasoning_effort":"none","messages":` + toolRoundWithReasoningDetails + `}`,
+			sent:    []string{`"thinking":{"type":"disabled"}`},
+			removed: []string{thinking + "," + redacted + ","},
+		},
+		{
+			name: "turns that hold only thinking",
+			request: `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"a"},` + thinkingOnlyTurn + `,{"role":"user","content":"b"},` +
+				thinkingOnlyTurn + `]}`,
+			removed: []string{`{"role":"assistant","content":[` + thinking + `]},`, `,{"role":"assistant","content":[` + thinking + `]}`},
+		},
+		{
+			name: "thinking between and after the text of consecutive assistant turns",
+			request: `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"a"},
+				{"role":"assistant","content":"one","reasoning_details":[` + thinkingDetailJSON + `]},
+				{"role":"assistant","content":"two","reasoning_details":[` + thinkingDetailJSON + `,` + redactedDetailJSON + `]},` +
+				thinkingOnlyTurn + `,{"role":"user","content":"b"}]}`,
+			removed: []string{thinking + ",", thinking + "," + redacted + ",", "," + thinking},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream, rec := forwardChatBodyWithResponses(t, rectifierSettingService(""), tt.request, signatureErrorResponse(), thinkingToolTurnResponse())
+
+			require.Len(t, upstream.bodies, 2)
+			want := string(upstream.bodies[0])
+			for _, text := range tt.sent {
+				require.Contains(t, want, text)
+			}
+			for _, text := range tt.removed {
+				require.Contains(t, want, text)
+				want = strings.Replace(want, text, "", 1)
+			}
+			require.Equal(t, want, string(upstream.bodies[1]))
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		})
+	}
+}
+
+// A 400 on a request without thinking blocks reads no rectifier setting.
+func TestForwardAsChatCompletions_BadRequestWithoutThinkingReadsNoRectifierSetting(t *testing.T) {
+	repo := &rectifierReadCounter{settingRepoStub: &settingRepoStub{}}
+	upstream, rec := forwardChatWithResponses(t, NewSettingService(repo, nil), `[{"role":"user","content":"look it up"}]`, "",
+		chatUpstreamResponse(http.StatusBadRequest, "application/json", `{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 99999 > 64000"}}`))
+
+	require.Len(t, upstream.bodies, 1)
+	require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+	require.Zero(t, repo.reads)
+}
+
+type rectifierReadCounter struct {
+	*settingRepoStub
+	reads int
+}
+
+func (r *rectifierReadCounter) GetValue(ctx context.Context, key string) (string, error) {
+	if key == SettingKeyRectifierSettings {
+		r.reads++
+	}
+	return r.settingRepoStub.GetValue(ctx, key)
+}
+
+func TestThinkingBlockDeletionsLargePayloadAllocation(t *testing.T) {
+	const turnCount = 1500
+	var b strings.Builder
+	_, _ = b.WriteString(`{"messages":[`)
+	for i := 0; i < turnCount; i++ {
+		_, _ = b.WriteString(`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig"},{"type":"text","text":"m"},{"type":"redacted_thinking","data":"blob"}]},`)
+	}
+	_, _ = b.WriteString(`{"role":"user","content":"` + strings.Repeat("p", 1<<20) + `"}]}`)
+	body := []byte(b.String())
+
+	var out []byte
+	var ok bool
+	allocated := measureTotalAllocBytes(func() {
+		out, ok = applyJSONSpanEdits(body, thinkingBlockDeletions(body))
+	})
+	require.True(t, ok)
+	require.True(t, gjson.ValidBytes(out))
+	require.Equal(t, turnCount, strings.Count(string(out), `{"role":"assistant","content":[{"type":"text","text":"m"}]}`))
+	require.Less(t, allocated, uint64(16*len(body)))
 }
