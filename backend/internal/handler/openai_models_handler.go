@@ -23,6 +23,9 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 	if c.Param("model") != "" {
 		etag = "" // A collection ETag cannot validate a single-model representation.
 	}
+	// Pinned discovery may fall back to scheduling, which needs client evidence
+	// to admit Codex-only pools even for bodyless model-list requests.
+	c.Request = c.Request.WithContext(h.openAIGatewayService.WithCodexClientRestriction(c.Request.Context(), c, nil))
 	response, account, err := h.openAIGatewayService.FetchPinnedOpenAIModelsList(
 		c.Request.Context(), group, h.maxAccountSwitches, etag,
 	)
