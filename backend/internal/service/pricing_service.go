@@ -1406,6 +1406,10 @@ func (s *PricingService) buildModelLookupCandidates(modelLower string) []string 
 		candidates = append([]string{normalized}, candidates...)
 	}
 
+	// Prefer a dedicated price for the exact route or tier when available.
+	if base := geminiRoutePriceModel(normalized); base != "" {
+		candidates = append(candidates, base)
+	}
 	seen := make(map[string]struct{}, len(candidates))
 	out := make([]string, 0, len(candidates))
 	for _, c := range candidates {
@@ -1480,12 +1484,34 @@ func isAntigravityThinkingTierAlias(model string) bool {
 	return normalizeGeminiThinkingTierAlias(model) != model || normalizeAntigravityClaudeTierAlias(model) != model
 }
 
+// geminiRoutePriceModel follows the existing Antigravity route mappings
+// and the Helium compatibility ID in the price catalog. No prefix guesses.
+func geminiRoutePriceModel(model string) string {
+	switch model {
+	case "gemini-4-helium", "gemini-4-helium-eap":
+		return "gemini-helium"
+	case "gemini-3-pro-high", "gemini-3-pro-low":
+		return "gemini-3-pro-preview"
+	case domain.AntigravityGemini31ProAgentModel:
+		return "gemini-3.1-pro-preview"
+	case "gemini-2.5-flash-thinking":
+		return "gemini-2.5-flash"
+	case "gemini-2.5-flash-image-preview":
+		return "gemini-2.5-flash-image"
+	default:
+		return ""
+	}
+}
+
 // normalizeGeminiThinkingTierAlias maps Antigravity's Gemini thinking-tier
 // model IDs to the public base model. The tier controls reasoning behavior, not
 // the published token rate, so this keeps -high/-low/-medium and -tiered
 // requests on the corresponding base model's price card.
 func normalizeGeminiThinkingTierAlias(model string) string {
-	for _, baseModel := range []string{"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon"} {
+	for _, baseModel := range []string{
+		"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash",
+		"gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-helium",
+	} {
 		for _, tier := range []string{"-high", "-low", "-medium", "-tiered"} {
 			if model == baseModel+tier {
 				return baseModel
