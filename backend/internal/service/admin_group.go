@@ -401,7 +401,8 @@ func normalizeCreateGroupInputForSimpleMode(input *CreateGroupInput) {
 	}
 	*input = CreateGroupInput{
 		Name: input.Name, Description: input.Description, I18n: input.I18n, Platform: input.Platform,
-		RateMultiplier: 1, SubscriptionType: SubscriptionTypeStandard,
+		ForceOpenAIFast: input.ForceOpenAIFast,
+		RateMultiplier:  1, SubscriptionType: SubscriptionTypeStandard,
 	}
 }
 
@@ -409,7 +410,10 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 	if input == nil {
 		return
 	}
-	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, I18n: input.I18n}
+	*input = UpdateGroupInput{
+		Name: input.Name, Description: input.Description, I18n: input.I18n,
+		ForceOpenAIFast: input.ForceOpenAIFast,
+	}
 }
 
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {

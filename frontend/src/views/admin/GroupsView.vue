@@ -2038,6 +2038,27 @@
           </button>
         </div>
         </template>
+        <div
+          v-if="authStore.isSimpleMode && supportsGroupOpenAIFast(createForm.platform)"
+          class="border-t border-gray-200 dark:border-dark-400 pt-4 mt-4"
+        >
+          <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
+            {{ t("admin.groups.openaiFast.title") }}
+          </h4>
+          <div class="flex items-center justify-between gap-4">
+            <label class="text-sm text-gray-600 dark:text-gray-400">
+              {{ t("admin.groups.openaiFast.force") }}
+            </label>
+            <Toggle
+              data-testid="create-force-openai-fast-simple"
+              :aria-label="t('admin.groups.openaiFast.force')"
+              v-model="createForm.force_openai_fast"
+            />
+          </div>
+          <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            {{ t("admin.groups.openaiFast.hint") }}
+          </p>
+        </div>
       </form>
 
       <template #footer>
@@ -3654,6 +3675,27 @@
           </button>
         </div>
         </template>
+        <div
+          v-if="authStore.isSimpleMode && supportsGroupOpenAIFast(editForm.platform)"
+          class="border-t border-gray-200 dark:border-dark-400 pt-4 mt-4"
+        >
+          <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
+            {{ t("admin.groups.openaiFast.title") }}
+          </h4>
+          <div class="flex items-center justify-between gap-4">
+            <label class="text-sm text-gray-600 dark:text-gray-400">
+              {{ t("admin.groups.openaiFast.force") }}
+            </label>
+            <Toggle
+              data-testid="edit-force-openai-fast-simple"
+              :aria-label="t('admin.groups.openaiFast.force')"
+              v-model="editForm.force_openai_fast"
+            />
+          </div>
+          <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            {{ t("admin.groups.openaiFast.hint") }}
+          </p>
+        </div>
       </form>
 
       <template #footer>
@@ -6018,6 +6060,10 @@ const handleCreateGroup = async () => {
           description: createForm.description,
           i18n: createForm.i18n,
           platform: createForm.platform,
+          force_openai_fast: normalizeGroupOpenAIFast(
+            createForm.platform,
+            createForm.force_openai_fast,
+          ),
         }
       : requestData;
     await adminAPI.groups.create(payload);
@@ -6386,6 +6432,10 @@ const handleUpdateGroup = async () => {
           name: editForm.name,
           description: editForm.description,
           i18n: editForm.i18n,
+          force_openai_fast: normalizeGroupOpenAIFast(
+            editForm.platform,
+            editForm.force_openai_fast,
+          ),
         }
       : payload;
     await adminAPI.groups.update(editingGroup.value.id, requestData);

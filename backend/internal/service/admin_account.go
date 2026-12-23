@@ -326,6 +326,10 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err != nil {
 		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
 	}
+	accountExtra, err = normalizeOpenAIForceFastExtra(input.Platform, input.Type, accountExtra)
+	if err != nil {
+		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
+	}
 	if err := NormalizeHeaderOverrideCredentials(input.Credentials); err != nil {
 		return nil, err
 	}
@@ -488,6 +492,62 @@ func normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, accountType
 	return normalized, nil
 }
 
+// ValidateOpenAIForceFastExtra validates the OpenAI account force-fast flag when present.
+func ValidateOpenAIForceFastExtra(platform string, extra map[string]any) error {
+	if platform != PlatformOpenAI {
+		return nil
+	}
+	raw, exists := extra[OpenAIForceFastExtraKey]
+	if !exists {
+		return nil
+	}
+	if _, ok := raw.(bool); !ok {
+		return infraerrors.BadRequest(
+			"OPENAI_FORCE_FAST_INVALID",
+			"openai_force_fast must be a boolean",
+		)
+	}
+	return nil
+}
+
+func normalizeOpenAIForceFastExtra(platform, accountType string, extra map[string]any) (map[string]any, error) {
+	if extra == nil {
+		return extra, nil
+	}
+	raw, exists := extra[OpenAIForceFastExtraKey]
+	if !exists {
+		return extra, nil
+	}
+	if !supportsOpenAIForceFast(platform, accountType) {
+		normalized := maps.Clone(extra)
+		delete(normalized, OpenAIForceFastExtraKey)
+		return normalized, nil
+	}
+	if err := ValidateOpenAIForceFastExtra(platform, extra); err != nil {
+		return nil, err
+	}
+	normalized := maps.Clone(extra)
+	enabled, _ := raw.(bool)
+	normalized[OpenAIForceFastExtraKey] = enabled
+	return normalized, nil
+}
+
+func normalizeOpenAIForceFastUpdateExtra(account *Account, input *UpdateAccountInput, extra map[string]any) (map[string]any, error) {
+	normalized, err := normalizeOpenAIForceFastExtra(account.Platform, account.Type, extra)
+	if err != nil || !account.SupportsOpenAIForceFast() {
+		return normalized, err
+	}
+	if _, provided := input.Extra[OpenAIForceFastExtraKey]; !provided {
+		if current, hasCurrent := account.Extra[OpenAIForceFastExtraKey].(bool); hasCurrent {
+			if normalized == nil {
+				normalized = make(map[string]any, 1)
+			}
+			normalized[OpenAIForceFastExtraKey] = current
+		}
+	}
+	return normalized, nil
+}
+
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
@@ -580,6 +640,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		return nil, err
 	}
 	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra)
+	if err != nil {
+		return nil, err
+	}
+	accountExtra, err = normalizeOpenAIForceFastExtra(input.Platform, input.Type, accountExtra)
 	if err != nil {
 		return nil, err
 	}
@@ -714,6 +778,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			effectiveType = input.Type
 		}
 		normalizedExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(account.Platform, effectiveType, normalizedExtra)
+		if err != nil {
+			return nil, err
+		}
+		normalizedExtra, err = normalizeOpenAIForceFastUpdateExtra(account, input, normalizedExtra)
 		if err != nil {
 			return nil, err
 		}
@@ -1136,6 +1204,21 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 			return err
 		}
 	}
+	if _, exists := updates[OpenAIForceFastExtraKey]; exists {
+		account, err := loadAccount()
+		if err != nil {
+			return err
+		}
+		if !account.SupportsOpenAIForceFast() {
+			return infraerrors.BadRequest(
+				"OPENAI_FORCE_FAST_ACCOUNT_INVALID",
+				"openai_force_fast is only supported for OpenAI OAuth, setup-token, or API-key accounts",
+			)
+		}
+		if err := ValidateOpenAIForceFastExtra(account.Platform, updates); err != nil {
+			return err
+		}
+	}
 	if _, exists := updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
 		account, err := loadAccount()
 		if err != nil {
@@ -1244,11 +1327,22 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 	}
 	if openAISettings.any() {
-		inheritedCount, err := validateBulkOpenAISettingsTargets(input, openAISettings, targetsByID)
+		validationRes, err := validateBulkOpenAISettingsTargets(input, openAISettings, targetsByID)
 		if err != nil {
 			return nil, err
 		}
-		result.LongContextInheritedCount = inheritedCount
+		result.LongContextInheritedCount = validationRes.longContextInheritedCount
+		result.OpenAIFastSkippedCount = validationRes.forceFastSkippedCount
+		if openAISettings.forceFast && validationRes.forceFastSkippedCount > 0 && bulkUpdateOnlyChangesForceFast(input) {
+			input.AccountIDs = validationRes.forceFastEligibleIDs
+			filteredTargets := make([]*Account, 0, len(validationRes.forceFastEligibleIDs))
+			for _, id := range validationRes.forceFastEligibleIDs {
+				if acc := targetsByID[id]; acc != nil {
+					filteredTargets = append(filteredTargets, acc)
+				}
+			}
+			cachedTargets = filteredTargets
+		}
 	}
 	if input.ProbeEnabled != nil {
 		for _, accountID := range input.AccountIDs {

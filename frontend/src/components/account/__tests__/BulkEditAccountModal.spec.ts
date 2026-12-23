@@ -1390,4 +1390,49 @@ describe('BulkEditAccountModal', () => {
     })
     apiKeyWrapper.unmount()
   })
+
+  it('shows OpenAI Force Fast with mixed-selection hint and submits cleanly for mixed platforms', async () => {
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockResolvedValueOnce({
+      success: 3,
+      failed: 0,
+      openai_fast_skipped_count: 1,
+      results: []
+    })
+
+    const mixedWrapper = mountModal({
+      accountIds: [1, 2, 3],
+      selectedPlatforms: ['openai', 'anthropic'],
+      selectedTypes: ['oauth'],
+      target: {
+        mode: 'selected',
+        accountIds: [1, 2, 3],
+        selectedPlatforms: ['openai', 'anthropic'],
+        selectedTypes: ['oauth'],
+        fastEligibleCount: 2,
+        fastSkippedCount: 1
+      }
+    })
+
+    expect(mixedWrapper.find('#bulk-edit-openai-force-fast-enabled').exists()).toBe(true)
+    expect(mixedWrapper.find('[data-testid="bulk-edit-openai-force-fast-mixed-hint"]').exists()).toBe(true)
+
+    await mixedWrapper.get('#bulk-edit-openai-force-fast-enabled').setValue(true)
+    await mixedWrapper.get('[data-testid="bulk-edit-openai-force-fast-toggle"]').trigger('click')
+    await mixedWrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2, 3], {
+      extra: { openai_force_fast: true }
+    })
+    mixedWrapper.unmount()
+
+    // Pure non-OpenAI selection hides OpenAI Force Fast
+    const anthropicWrapper = mountModal({
+      accountIds: [3],
+      selectedPlatforms: ['anthropic'],
+      selectedTypes: ['oauth']
+    })
+    expect(anthropicWrapper.find('#bulk-edit-openai-force-fast-enabled').exists()).toBe(false)
+    anthropicWrapper.unmount()
+  })
 })

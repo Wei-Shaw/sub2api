@@ -3327,13 +3327,37 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
 		}
 		if len(updates.Extra) > 0 {
-			payload, err := json.Marshal(updates.Extra)
-			if err != nil {
-				return 0, err
+			var forceFastVal *bool
+			generalExtra := updates.Extra
+			if rawFast, hasFast := updates.Extra[service.OpenAIForceFastExtraKey]; hasFast {
+				if b, ok := rawFast.(bool); ok {
+					forceFastVal = &b
+				}
+				generalExtra = make(map[string]any, len(updates.Extra)-1)
+				for k, v := range updates.Extra {
+					if k != service.OpenAIForceFastExtraKey {
+						generalExtra[k] = v
+					}
+				}
 			}
-			extraExpression += " || $" + itoa(idx) + "::jsonb"
-			args = append(args, payload)
-			idx++
+			if len(generalExtra) > 0 {
+				payload, err := json.Marshal(generalExtra)
+				if err != nil {
+					return 0, err
+				}
+				extraExpression += " || $" + itoa(idx) + "::jsonb"
+				args = append(args, payload)
+				idx++
+			}
+			if forceFastVal != nil {
+				fastPayload, err := json.Marshal(map[string]bool{service.OpenAIForceFastExtraKey: *forceFastVal})
+				if err != nil {
+					return 0, err
+				}
+				extraExpression = "(CASE WHEN platform = 'openai' AND type IN ('oauth', 'setup-token', 'apikey') THEN (" + extraExpression + ") || $" + itoa(idx) + "::jsonb ELSE (" + extraExpression + ") END)"
+				args = append(args, fastPayload)
+				idx++
+			}
 			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) || upstreamBillingProbeSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
 			}
@@ -3490,6 +3514,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			shouldSync = true
 		}
 		if updates.Schedulable != nil && !*updates.Schedulable {
+			shouldSync = true
+		}
+		if _, hasForceFast := updates.Extra[service.OpenAIForceFastExtraKey]; hasForceFast {
 			shouldSync = true
 		}
 		if shouldSync {

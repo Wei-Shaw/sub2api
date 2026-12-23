@@ -180,6 +180,9 @@
           :total-results="pagination.total"
           :selecting-all="selectingAllResults"
           :all-results-selected="allResultsSelected"
+          :can-toggle-open-a-i-fast="canBulkToggleOpenAIFast"
+          :open-a-i-fast-eligible-count="selectedOpenAIFastEligibleCount"
+          :open-a-i-fast-skipped-count="selectedOpenAIFastSkippedCount"
           @delete="handleBulkDelete"
           @reset-status="handleBulkResetStatus"
           @refresh-token="handleBulkRefreshToken"
@@ -190,6 +193,7 @@
           @select-page="selectPage"
           @select-all-results="handleSelectAllResults"
           @toggle-schedulable="handleBulkToggleSchedulable"
+          @toggle-openai-fast="handleBulkToggleOpenAIFast"
         />
         <div ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="loading" :inert="loading && accounts.length > 0">
         <DataTable
@@ -305,9 +309,44 @@
             </div>
           </template>
           <template #cell-schedulable="{ row }">
-            <button @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="row.schedulable"
+              :aria-label="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')"
+              @click="handleToggleSchedulable(row)"
+              :disabled="togglingSchedulable === row.id"
+              class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800"
+              :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']"
+              :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')"
+            >
               <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
             </button>
+          </template>
+          <template #cell-openai_fast="{ row }">
+            <button
+              v-if="supportsOpenAIFast(row)"
+              type="button"
+              role="switch"
+              data-testid="account-fast-toggle"
+              :aria-checked="isOpenAIFastEnabled(row)"
+              :aria-label="isOpenAIFastEnabled(row) ? t('admin.accounts.openaiFastEnabled') : t('admin.accounts.openaiFastDisabled')"
+              @click="handleToggleOpenAIFast(row)"
+              :disabled="togglingOpenAIFast === row.id"
+              class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800"
+              :class="[isOpenAIFastEnabled(row) ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']"
+              :title="isOpenAIFastEnabled(row) ? t('admin.accounts.openaiFastEnabled') : t('admin.accounts.openaiFastDisabled')"
+            >
+              <span
+                class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
+                :class="[isOpenAIFastEnabled(row) ? 'translate-x-4' : 'translate-x-0']"
+              />
+            </button>
+            <span
+              v-else
+              class="text-sm text-gray-400 dark:text-dark-500"
+              :title="t('admin.accounts.openaiFastUnsupported')"
+            >-</span>
           </template>
           <template #cell-today_stats="{ row }">
             <AccountTodayStatsCell
@@ -552,6 +591,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
+import { isOpenAIFastEnabled, supportsOpenAIFast } from '@/utils/openaiFast'
 import type { Account, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
 
 const { t } = useI18n()
@@ -574,6 +614,9 @@ type AccountBulkEditTarget =
       accountIds: number[]
       selectedPlatforms: AccountPlatform[]
       selectedTypes: AccountType[]
+      hasOffPageSelection?: boolean
+      fastEligibleCount?: number | null
+      fastSkippedCount?: number | null
     }
   | {
       mode: 'filtered'
@@ -590,6 +633,8 @@ type AccountBulkEditTarget =
       previewCount: number
       selectedPlatforms: AccountPlatform[]
       selectedTypes: AccountType[]
+      fastEligibleCount?: number | null
+      fastSkippedCount?: number | null
     }
 const selPlatforms = computed<AccountPlatform[]>(() => {
   const platforms = new Set(
@@ -664,6 +709,29 @@ const showSchedulePanel = ref(false)
 const scheduleAcc = ref<Account | null>(null)
 const scheduleModelOptions = ref<SelectOption[]>([])
 const togglingSchedulable = ref<number | null>(null)
+const togglingOpenAIFast = ref<number | null>(null)
+const selectedKnownRows = computed(() => accounts.value.filter(a => isSelected(a.id)))
+const hasOffPageSelection = computed(() => selIds.value.length > selectedKnownRows.value.length)
+const selectedOpenAIFastEligibleOnPage = computed(() =>
+  selectedKnownRows.value.filter(a => supportsOpenAIFast(a))
+)
+const selectedOpenAIFastEligibleCount = computed<number | null>(() =>
+  hasOffPageSelection.value ? null : selectedOpenAIFastEligibleOnPage.value.length
+)
+const selectedOpenAIFastSkippedCount = computed<number | null>(() =>
+  hasOffPageSelection.value
+    ? null
+    : Math.max(0, selIds.value.length - selectedOpenAIFastEligibleOnPage.value.length)
+)
+const canBulkToggleOpenAIFast = computed(() => {
+  if (selIds.value.length === 0) return false
+  if (selectedOpenAIFastEligibleOnPage.value.length > 0) return true
+  if (hasOffPageSelection.value) {
+    const platformFilter = typeof params.platform === 'string' ? params.platform : ''
+    return platformFilter === '' || platformFilter === 'openai'
+  }
+  return false
+})
 const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>({ show: false, acc: null, anchorRect: null })
 const exportingData = ref(false)
 const probingUpstreamBilling = reactive(new Set<number>())
@@ -1477,6 +1545,7 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
     current.current_window_cost !== next.current_window_cost ||
     current.active_sessions !== next.active_sessions ||
     current.schedulable !== next.schedulable ||
+    isOpenAIFastEnabled(current) !== isOpenAIFastEnabled(next) ||
     current.status !== next.status ||
     current.rate_limit_reset_at !== next.rate_limit_reset_at ||
     current.overload_until !== next.overload_until ||
@@ -1876,6 +1945,7 @@ const allColumns = computed(() => {
     { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
+    { key: 'openai_fast', label: t('admin.accounts.columns.openaiFast'), sortable: false },
     { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false }
   ]
   if (!authStore.isSimpleMode) {
@@ -2035,6 +2105,19 @@ const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => 
   const idSet = new Set(accountIds)
   accounts.value = accounts.value.map((account) => (idSet.has(account.id) ? { ...account, schedulable } : account))
 }
+const updateOpenAIFastInList = (accountIds: number[], enabled: boolean) => {
+  if (accountIds.length === 0) return
+  const idSet = new Set(accountIds)
+  accounts.value = accounts.value.map((account) => {
+    if (!idSet.has(account.id) || !supportsOpenAIFast(account)) return account
+    const nextAccount: Account = {
+      ...account,
+      extra: { ...(account.extra || {}), openai_force_fast: enabled }
+    }
+    syncAccountRefs(nextAccount)
+    return nextAccount
+  })
+}
 const normalizeBulkSchedulableResult = (
   result: {
     success?: number
@@ -2132,6 +2215,44 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
     appStore.showError(t('common.error'))
   }
 }
+const handleBulkToggleOpenAIFast = async (enabled: boolean) => {
+  const accountIds = [...selIds.value]
+  if (accountIds.length === 0) return
+  try {
+    const result = await adminAPI.accounts.bulkUpdate(accountIds, { extra: { openai_force_fast: enabled } })
+    const { successIds, failedIds, successCount, failedCount, hasIds, hasCounts } = normalizeBulkSchedulableResult(result, accountIds)
+    const skippedCount = result.openai_fast_skipped_count ?? 0
+    if (successIds.length > 0) {
+      updateOpenAIFastInList(successIds, enabled)
+      enterAutoRefreshSilentWindow()
+    }
+    if (successCount > 0 && failedCount === 0) {
+      const message = skippedCount > 0
+        ? (enabled
+            ? t('admin.accounts.bulkOpenAIFastEnabledWithSkipped', { count: successCount, skipped: skippedCount })
+            : t('admin.accounts.bulkOpenAIFastDisabledWithSkipped', { count: successCount, skipped: skippedCount }))
+        : (enabled
+            ? t('admin.accounts.bulkOpenAIFastEnabled', { count: successCount })
+            : t('admin.accounts.bulkOpenAIFastDisabled', { count: successCount }))
+      appStore.showSuccess(message)
+      if (hasIds) clearSelection()
+    } else if (failedCount > 0) {
+      appStore.showError(t('admin.accounts.bulkOpenAIFastPartial', { success: successCount, failed: failedCount }))
+      setSelectedIds(failedIds.length > 0 ? failedIds : accountIds)
+    } else if (!hasIds && !hasCounts) {
+      load().catch((error) => {
+        console.error('Failed to refresh accounts:', error)
+      })
+    }
+  } catch (error: any) {
+    console.error('Failed to bulk toggle OpenAI Fast:', error)
+    if (error?.reason === 'OPENAI_FORCE_FAST_TARGET_REQUIRED') {
+      appStore.showError(t('admin.accounts.bulkOpenAIFastNoEligible'))
+      return
+    }
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.failedToToggleOpenAIFast')))
+  }
+}
 const buildBulkEditFilterSnapshot = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   const sortOrder: AccountSortOrder = rawParams.sort_order === 'desc' ? 'desc' : 'asc'
@@ -2184,7 +2305,10 @@ const openBulkEditSelected = () => {
     mode: 'selected',
     accountIds: [...selIds.value],
     selectedPlatforms: [...selPlatforms.value],
-    selectedTypes: [...selTypes.value]
+    selectedTypes: [...selTypes.value],
+    hasOffPageSelection: hasOffPageSelection.value,
+    fastEligibleCount: selectedOpenAIFastEligibleCount.value,
+    fastSkippedCount: selectedOpenAIFastSkippedCount.value
   }
   showBulkEdit.value = true
 }
@@ -2193,12 +2317,16 @@ const openBulkEditFiltered = async () => {
   const filters = buildBulkEditFilterSnapshot()
   const preview = await adminAPI.accounts.list(1, 100, filters)
   const { selectedPlatforms, selectedTypes } = collectSelectionMetadata(preview.items)
+  const isCompletePreview = preview.total <= preview.items.length
+  const eligibleInPreview = preview.items.filter(a => supportsOpenAIFast(a)).length
   bulkEditTarget.value = {
     mode: 'filtered',
     filters,
     previewCount: preview.total,
     selectedPlatforms,
-    selectedTypes
+    selectedTypes,
+    fastEligibleCount: isCompletePreview ? eligibleInPreview : null,
+    fastSkippedCount: isCompletePreview ? Math.max(0, preview.total - eligibleInPreview) : null
   }
   showBulkEdit.value = true
 }
@@ -2583,6 +2711,21 @@ const handleToggleSchedulable = async (a: Account) => {
     appStore.showError(t('admin.accounts.failedToToggleSchedulable'))
   } finally {
     togglingSchedulable.value = null
+  }
+}
+const handleToggleOpenAIFast = async (a: Account) => {
+  if (!supportsOpenAIFast(a)) return
+  const nextFast = !isOpenAIFastEnabled(a)
+  togglingOpenAIFast.value = a.id
+  try {
+    await adminAPI.accounts.bulkUpdate([a.id], { extra: { openai_force_fast: nextFast } })
+    updateOpenAIFastInList([a.id], nextFast)
+    enterAutoRefreshSilentWindow()
+  } catch (error) {
+    console.error('Failed to toggle OpenAI Fast:', error)
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.failedToToggleOpenAIFast')))
+  } finally {
+    togglingOpenAIFast.value = null
   }
 }
 const handleShowTempUnsched = (a: Account) => { tempUnschedAcc.value = a; showTempUnsched.value = true }

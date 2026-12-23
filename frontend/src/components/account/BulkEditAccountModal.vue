@@ -178,6 +178,68 @@
         </div>
       </div>
 
+      <!-- OpenAI Force Fast Mode -->
+      <div
+        v-if="hasOpenAIFastCapable"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between gap-4">
+          <div class="min-w-0 flex-1">
+            <label
+              id="bulk-edit-openai-force-fast-label"
+              class="input-label mb-0"
+              for="bulk-edit-openai-force-fast-enabled"
+            >
+              {{ t('admin.accounts.openai.forceFast') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.forceFastDesc') }}
+            </p>
+          </div>
+          <input
+            v-model="enableOpenAIForceFast"
+            id="bulk-edit-openai-force-fast-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-force-fast-body"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <div
+          id="bulk-edit-openai-force-fast-body"
+          :class="!enableOpenAIForceFast && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-openai-force-fast-label"
+        >
+          <button
+            type="button"
+            data-testid="bulk-edit-openai-force-fast-toggle"
+            role="switch"
+            aria-labelledby="bulk-edit-openai-force-fast-label"
+            :disabled="!enableOpenAIForceFast"
+            :aria-checked="openAIForceFastEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed dark:focus:ring-offset-dark-800',
+              openAIForceFastEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+            @click="openAIForceFastEnabled = !openAIForceFastEnabled"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                openAIForceFastEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <p
+          v-if="isMixedOpenAIFastTarget"
+          class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+          data-testid="bulk-edit-openai-force-fast-mixed-hint"
+        >
+          {{ openAIForceFastMixedHint }}
+        </p>
+      </div>
+
       <!-- OpenAI API long-context billing -->
       <div
         v-if="allOpenAIPassthroughCapable"
@@ -1698,6 +1760,7 @@ import {
   resolveOpenAIWSModeHintKey
 } from '@/utils/openaiWsMode'
 import type { OpenAIWSMode } from '@/utils/openaiWsMode'
+import { OPENAI_FAST_SUPPORTED_TYPES } from '@/utils/openaiFast'
 interface Props {
   show: boolean
   accountIds: number[]
@@ -1709,6 +1772,9 @@ interface Props {
     previewCount?: number
     selectedPlatforms?: AccountPlatform[]
     selectedTypes?: AccountType[]
+    hasOffPageSelection?: boolean
+    fastEligibleCount?: number | null
+    fastSkippedCount?: number | null
   }
   proxies: ProxyConfig[]
   groups: AdminGroup[]
@@ -1743,6 +1809,52 @@ const allOpenAIPassthroughCapable = computed(() => {
     targetSelectedTypes.value.length > 0 &&
     targetSelectedTypes.value.every(t => t === 'oauth' || t === 'setup-token' || t === 'apikey')
   )
+})
+
+const targetHasOffPageSelection = computed(
+  () => props.target?.mode === 'selected' && props.target?.hasOffPageSelection === true
+)
+
+const hasOpenAIFastCapable = computed(() => {
+  if (typeof props.target?.fastEligibleCount === 'number') {
+    return props.target.fastEligibleCount > 0
+  }
+  if (targetMode.value === 'filtered') {
+    const platformFilter = typeof props.target?.filters?.platform === 'string' ? props.target.filters.platform : ''
+    const typeFilter = typeof props.target?.filters?.type === 'string' ? props.target.filters.type : ''
+    if (platformFilter && platformFilter !== 'openai') return false
+    if (typeFilter && !OPENAI_FAST_SUPPORTED_TYPES.has(typeFilter)) return false
+    if (platformFilter === 'openai') return targetPreviewCount.value > 0
+  }
+  if (
+    targetSelectedPlatforms.value.includes('openai') &&
+    targetSelectedTypes.value.some(t => OPENAI_FAST_SUPPORTED_TYPES.has(t))
+  ) {
+    return true
+  }
+  return targetHasOffPageSelection.value && targetSelectedPlatforms.value.length === 0
+})
+
+const isMixedOpenAIFastTarget = computed(() => {
+  if (!hasOpenAIFastCapable.value) return false
+  if (typeof props.target?.fastSkippedCount === 'number') {
+    return props.target.fastSkippedCount > 0
+  }
+  return !allOpenAIPassthroughCapable.value || targetHasOffPageSelection.value
+})
+
+const openAIForceFastMixedHint = computed(() => {
+  if (
+    typeof props.target?.fastEligibleCount === 'number' &&
+    typeof props.target?.fastSkippedCount === 'number' &&
+    props.target.fastSkippedCount > 0
+  ) {
+    return t('admin.accounts.bulkEdit.forceFastMixedCountHint', {
+      eligible: props.target.fastEligibleCount,
+      skipped: props.target.fastSkippedCount
+    })
+  }
+  return t('admin.accounts.bulkEdit.forceFastMixedGenericHint')
 })
 
 const allOpenAIOAuth = computed(() => {
@@ -1858,6 +1970,7 @@ const enableOpenAIPassthrough = ref(false)
 const enableOpenAIPassthroughModelFilter = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
+const enableOpenAIForceFast = ref(false)
 const enableOpenAIIgnoreDefaultServiceTierDowngrade = ref(false)
 const enableOpenAIImageSizeTiers = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
@@ -1897,6 +2010,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 // Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIForceFastEnabled = ref(false)
 const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>([
@@ -2157,6 +2271,8 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   let credentialsChanged = false
   const applyOpenAILongContextBilling =
     enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value
+  const applyOpenAIForceFast =
+    enableOpenAIForceFast.value && hasOpenAIFastCapable.value
   const applyOpenAIIgnoreDefaultServiceTierDowngrade =
     enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value
   const applyOpenAIEndpointCapabilities =
@@ -2238,6 +2354,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   if (applyOpenAILongContextBilling) {
     const extra = ensureExtra()
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
+  }
+
+  if (applyOpenAIForceFast) {
+    const extra = ensureExtra()
+    extra.openai_force_fast = openAIForceFastEnabled.value
   }
 
   if (applyOpenAIIgnoreDefaultServiceTierDowngrade) {
@@ -2480,6 +2601,7 @@ const handleSubmit = async () => {
     (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
     enableOpenAIFlattenNamespaces.value ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
+    (enableOpenAIForceFast.value && hasOpenAIFastCapable.value) ||
     (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) ||
     (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value) ||
@@ -2568,6 +2690,7 @@ const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
     const success = res.success || 0
     const failed = res.failed || 0
     const inherited = res.long_context_inherited_count || 0
+    const fastSkipped = res.openai_fast_skipped_count || 0
 
     if (success > 0 && failed === 0) {
       if (inherited > 0) {
@@ -2575,14 +2698,22 @@ const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
           count: success,
           inherited
         }))
+      } else if (fastSkipped > 0) {
+        appStore.showSuccess(t('admin.accounts.bulkEdit.successWithFastSkipped', {
+          count: success,
+          skipped: fastSkipped
+        }))
       } else {
         appStore.showSuccess(t('admin.accounts.bulkEdit.success', { count: success }))
       }
     } else if (success > 0) {
-      const key = inherited > 0
-        ? 'admin.accounts.bulkEdit.partialSuccessWithInherited'
-        : 'admin.accounts.bulkEdit.partialSuccess'
-      appStore.showError(t(key, { success, failed, inherited }))
+      if (inherited > 0) {
+        appStore.showError(t('admin.accounts.bulkEdit.partialSuccessWithInherited', { success, failed, inherited }))
+      } else if (fastSkipped > 0) {
+        appStore.showError(t('admin.accounts.bulkEdit.partialSuccessWithFastSkipped', { success, failed, skipped: fastSkipped }))
+      } else {
+        appStore.showError(t('admin.accounts.bulkEdit.partialSuccess', { success, failed }))
+      }
     } else {
       appStore.showError(t('admin.accounts.bulkEdit.failed'))
     }
@@ -2604,6 +2735,8 @@ const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
       }))
     } else if (error.reason === 'OPENAI_LONG_CONTEXT_PARENT_REQUIRED') {
       appStore.showError(t('admin.accounts.bulkEdit.longContextParentRequired'))
+    } else if (error.reason === 'OPENAI_FORCE_FAST_TARGET_REQUIRED') {
+      appStore.showError(t('admin.accounts.bulkEdit.forceFastTargetRequired'))
     } else {
       appStore.showError(error.message || t('admin.accounts.bulkEdit.failed'))
       console.error('Error bulk updating accounts:', error)
@@ -2648,6 +2781,7 @@ watch(
       enableOpenAIPassthroughModelFilter.value = false
       enableOpenAIFlattenNamespaces.value = false
       enableOpenAILongContextBilling.value = false
+      enableOpenAIForceFast.value = false
       enableOpenAIIgnoreDefaultServiceTierDowngrade.value = false
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIEndpointCapabilities.value = false
@@ -2671,6 +2805,7 @@ watch(
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAILongContextBillingEnabled.value = false
+      openAIForceFastEnabled.value = false
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
       openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']

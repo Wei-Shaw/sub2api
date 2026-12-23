@@ -47,4 +47,45 @@ describe('AccountBulkActionsBar', () => {
     await button!.trigger('click')
     expect(wrapper.emitted('probe-upstream-billing')).toHaveLength(1)
   })
+
+  it('shows eligible count and mixed-selection tooltip for OpenAI Fast bulk buttons', async () => {
+    const wrapper = mount(AccountBulkActionsBar, {
+      props: {
+        selectedIds: [1, 2, 3, 4],
+        totalResults: 10,
+        selectingAll: false,
+        allResultsSelected: false,
+        canToggleOpenAIFast: true,
+        openAIFastEligibleCount: 2,
+        openAIFastSkippedCount: 2
+      }
+    })
+
+    const enableBtn = wrapper.get('[data-testid="bulk-enable-openai-fast"]')
+    const disableBtn = wrapper.get('[data-testid="bulk-disable-openai-fast"]')
+    expect(enableBtn.text()).toContain('(2)')
+    expect(disableBtn.text()).toContain('(2)')
+    expect(enableBtn.attributes('title')).toBe('admin.accounts.bulkActions.openaiFastMixedHint')
+
+    await enableBtn.trigger('click')
+    await disableBtn.trigger('click')
+    expect(wrapper.emitted('toggle-openai-fast')).toEqual([[true], [false]])
+  })
+
+  it('hides OpenAI Fast bulk buttons when no eligible accounts are selected', () => {
+    const wrapper = mount(AccountBulkActionsBar, {
+      props: {
+        selectedIds: [1, 2],
+        totalResults: 10,
+        selectingAll: false,
+        allResultsSelected: false,
+        canToggleOpenAIFast: false,
+        openAIFastEligibleCount: 0,
+        openAIFastSkippedCount: 2
+      }
+    })
+
+    expect(wrapper.find('[data-testid="bulk-enable-openai-fast"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bulk-disable-openai-fast"]').exists()).toBe(false)
+  })
 })
