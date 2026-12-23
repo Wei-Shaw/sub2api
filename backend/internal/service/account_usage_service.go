@@ -851,6 +851,9 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			}
 		}
 		if usage.Source != "active" {
+			if force {
+				s.releaseOpenAIForceProbeCooldown(account.ID, now)
+			}
 			// Keep the last observation available, but never turn a failed probe
 			// (or a response without quota data) into a fresh successful read.
 			usage.ErrorCode = errorCodeQuotaRefreshFailed
@@ -946,6 +949,19 @@ func (s *AccountUsageService) shouldProbeOpenAICodexSnapshot(accountID int64, no
 	}
 	s.cache.openAIProbeCache.Store(accountID, now)
 	return true
+}
+
+func (s *AccountUsageService) releaseOpenAIForceProbeCooldown(accountID int64, probedAt time.Time) {
+	if s == nil || s.cache == nil || accountID <= 0 {
+		return
+	}
+	s.cache.openAIProbeMu.Lock()
+	defer s.cache.openAIProbeMu.Unlock()
+	if cached, ok := s.cache.openAIForceProbeCache.Load(accountID); ok {
+		if ts, ok := cached.(time.Time); ok && ts.Equal(probedAt) {
+			s.cache.openAIForceProbeCache.Delete(accountID)
+		}
+	}
 }
 
 func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account) (map[string]any, error) {
