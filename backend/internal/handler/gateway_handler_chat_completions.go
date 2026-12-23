@@ -653,7 +653,7 @@ func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int
 // handleCCFailoverExhausted writes a failover-exhausted error in CC format.
 func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
 	// 仅写出过心跳时客户端尚未收到任何内容，须补发流内错误，否则表现为静默断流。
-	keepaliveOnly := c.Writer.Written() && service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0
+	keepaliveOnly := c.Writer.Written() && (service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0 || gatewayStreamHasOnlyHeartbeats(c))
 	if streamStarted && !keepaliveOnly {
 		return
 	}
