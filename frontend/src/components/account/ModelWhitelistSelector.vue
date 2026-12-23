@@ -142,6 +142,15 @@
         </button>
       </div>
     </div>
+    <ModelProbePanel
+      v-if="platform === 'openai' && (candidates.length || (accountId && modelValue.length))"
+      :key="accountId"
+      :account-id="accountId"
+      :candidates="candidates"
+      :existing="modelValue"
+      :mappings="modelMappings"
+      @apply="emit('update:modelValue', [...modelValue, ...$event])"
+    />
   </div>
 </template>
 
@@ -153,6 +162,7 @@ import { accountsAPI } from '@/api/admin/accounts'
 import type { SyncUpstreamPreviewParams } from '@/api/admin/accounts'
 import { useClipboard } from '@/composables/useClipboard'
 import ModelIcon from '@/components/common/ModelIcon.vue'
+import ModelProbePanel from './ModelProbePanel.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { allModels, getModelsByPlatform } from '@/composables/useModelWhitelist'
 import { supportsUpstreamModelSync } from '@/constants/platformCatalog'
@@ -189,11 +199,13 @@ const searchQuery = ref('')
 const customModel = ref('')
 const isComposing = ref(false)
 const isSyncingUpstream = ref(false)
+const candidates = ref<string[]>([])
 let upstreamSyncVersion = 0
 
 watch(
-  () => props.accountId,
+  [() => props.accountId, () => props.platform, () => props.syncCredentials?.base_url, () => props.syncCredentials?.api_key],
   () => {
+    candidates.value = []
     upstreamSyncVersion += 1
     isSyncingUpstream.value = false
   }
@@ -336,6 +348,7 @@ const syncUpstreamModels = async () => {
     }
 
     const upstreamModels = result.models.map(model => model.trim()).filter(Boolean)
+    if (props.platform === 'openai') candidates.value = [...new Set(upstreamModels)]
     if (upstreamModels.length === 0) {
       appStore.showInfo(t('admin.accounts.syncUpstreamModelsEmpty'))
       return
@@ -354,7 +367,7 @@ const syncUpstreamModels = async () => {
       }
     }
 
-    emit('update:modelValue', newModels)
+    if (props.platform !== 'openai') emit('update:modelValue', newModels)
     const warnings = result.warnings ?? []
     const hasPartialMetadata = warnings.some(
       warning => warning.code === 'upstream_model_metadata_partial'
@@ -366,7 +379,9 @@ const syncUpstreamModels = async () => {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataIncomplete'))
       return
     }
-    if (addedCount > 0) {
+    if (props.platform === 'openai') {
+      appStore.showSuccess(t('admin.accounts.probe.discovered', { count: candidates.value.length }))
+    } else if (addedCount > 0) {
       appStore.showSuccess(t('admin.accounts.syncUpstreamModelsSuccess', { count: addedCount, total: upstreamModels.length }))
     } else {
       appStore.showInfo(t('admin.accounts.syncUpstreamModelsNoChanges', { count: upstreamModels.length }))

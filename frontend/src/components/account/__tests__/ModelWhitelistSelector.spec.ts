@@ -280,7 +280,8 @@ describe('ModelWhitelistSelector', () => {
     await syncButton!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.emitted('update:modelValue')).toEqual([[['x-preview-f-free']]])
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.text()).toContain('x-preview-f-free')
     expect(showWarning).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsMetadataIncomplete')
     expect(showSuccess).not.toHaveBeenCalled()
   })
@@ -335,8 +336,8 @@ describe('ModelWhitelistSelector', () => {
     await syncButton!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.emitted('update:modelValue')).toEqual([[['gpt-6-astra', 'gpt-image-2']]])
-    expect(showSuccess).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsSuccess')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(showSuccess).toHaveBeenCalledWith('admin.accounts.probe.discovered')
     expect(showWarning).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsMetadataPartial')
   })
 
@@ -369,6 +370,9 @@ describe('ModelWhitelistSelector', () => {
 
     expect(syncUpstreamModelsPreview).toHaveBeenCalledOnce()
     expect(wrapper.emitted('upstream-synced')).toEqual([[]])
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.get('section input[type=checkbox]').setValue(true)
+    await wrapper.get('section button.btn-primary').trigger('click')
     expect(wrapper.emitted('update:modelValue')).toEqual([[['x-preview-f-free']]])
   })
 
@@ -405,14 +409,14 @@ describe('ModelWhitelistSelector', () => {
     expect(wrapper.emitted('upstream-synced')).toBeUndefined()
   })
 
-  it('keeps appending models when a non-grok sync omits discovery fields', async () => {
+  it('keeps OpenAI candidates separate even without discovery fields', async () => {
     syncUpstreamModels.mockResolvedValue({ models: ['gpt-6'] })
     const wrapper = mountSelector({ platform: 'openai', accountId: 46, modelValue: [] })
     const button = wrapper.findAll('button').find(b => b.text() === 'admin.accounts.syncUpstreamModels')!
     await button.trigger('click')
     await flushPromises()
-    expect(wrapper.emitted('update:modelValue')).toEqual([[['gpt-6']]])
-    expect(showSuccess).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsSuccess')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(showSuccess).toHaveBeenCalledWith('admin.accounts.probe.discovered')
     expect(wrapper.emitted('upstream-sync-finished')).toHaveLength(1)
     expect(wrapper.emitted('upstream-synced')).toBeUndefined()
   })
@@ -423,6 +427,7 @@ describe('ModelWhitelistSelector', () => {
       discovery_source: 'upstream'
     })
     const wrapper = mountSelector({
+      platform: 'grok',
       syncCredentials: {
         platform: 'grok',
         type: 'apikey',

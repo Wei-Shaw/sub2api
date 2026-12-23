@@ -900,6 +900,15 @@ export default {
       syncUpstreamModelsLoading: 'Syncing upstream...',
       syncUpstreamModelsSuccess: 'Synced {count} new model(s) from upstream ({total} upstream total)',
       syncUpstreamModelsNoChanges: 'All {count} upstream model(s) are already in the whitelist',
+      probe: {
+        title: 'Account models', run: 'Test text models ({count})', stop: 'Stop',
+        cost: 'Tests use saved settings, may incur charges and can update account health or rate limits. Group access is not tested.',
+        discovered: 'Found {count} candidates', add: 'Add selected to draft ({count})',
+        candidate: 'Candidate', existing: 'Existing', mapped: 'Mapped',
+        skipped: 'Skipped', pending: 'Not tested', running: 'Testing',
+        passed: 'Passed', unsupported: 'Unsupported', denied: 'Forbidden',
+        limited: 'Rate limited', auth: 'Authentication failed', failed: 'Unverified', timeout: 'Timeout'
+      },
       syncUpstreamModelsEmpty: 'Upstream returned no models to sync',
       syncUpstreamModelsFailed: 'Failed to sync upstream models',
       syncUpstreamModelsError: 'Failed to sync upstream models: {message}',
