@@ -105,6 +105,8 @@ var accountFailureCases = []accountFailureCase{
 		body: `{"error":{"code":"permission_denied","message":"The account cannot use this endpoint"}}`},
 	{name: "organization disabled", status: 400, state: "disabled", failover: true,
 		body: `{"error":{"type":"invalid_request_error","message":"Your organization has been disabled."}}`},
+	{name: "identity verification required", status: 400, state: "disabled", failover: true,
+		body: `{"error":{"type":"invalid_request_error","message":"Identity verification is required to continue."}}`},
 	{name: "content rejection", status: 403,
 		body: `{"error":{"code":"content_policy_violation","message":"This request was blocked by our safety systems."}}`},
 	{name: "cyber policy", status: 403,
@@ -264,6 +266,41 @@ func TestOpenAIAccountFailure_HTTPPassthrough(t *testing.T) {
 				require.NotEmpty(t, rec.Body.String())
 			}
 		})
+	}
+}
+
+// Plain forwarding and the HTTP bridge must recognize the same account failures
+// as passthrough.
+func TestOpenAIAccountFailure_HTTPForwardAndBridge(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range accountFailureCases {
+		for _, bridge := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "/forward", true: "/bridge"}[bridge], func(t *testing.T) {
+				mode := OpenAIWSIngressModeCtxPool
+				if bridge {
+					mode = OpenAIWSIngressModeHTTPBridge
+				}
+				svc, repo, account := newAccountFailureService(mode)
+				account.Extra["openai_passthrough"] = false
+				svc.httpUpstream = &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: tc.status, Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(tc.body)),
+				}}
+				var err error
+				if bridge {
+					_, err = runAccountFailureWS(t, svc, account, 1)
+				} else {
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+					SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+					_, err = svc.Forward(context.Background(), c, account, []byte(accountFailureRequest))
+				}
+				require.Error(t, err)
+				var failoverErr *UpstreamFailoverError
+				require.Equal(t, tc.failover, errors.As(err, &failoverErr))
+				require.Equal(t, tc.state, repo.state())
+			})
+		}
 	}
 }
 

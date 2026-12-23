@@ -285,6 +285,14 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
 		return true
 	}
+	if account != nil && account.Platform == PlatformOpenAI {
+		if isOpenAIContentRejection(upstreamBody) {
+			return false
+		}
+		if isOpenAIAccountFailure(statusCode, upstreamBody) {
+			return true
+		}
+	}
 	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, upstreamBody) {
 		return true
 	}
