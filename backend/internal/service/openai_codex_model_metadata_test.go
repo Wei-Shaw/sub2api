@@ -1007,4 +1007,23 @@ func TestCodexAliasFailoverMappingHonorsModelRouting(t *testing.T) {
 	})
 }
 
+func TestIntersectCodexServiceTiersByID(t *testing.T) {
+	pro := `{"id":"priority","name":"Fast"}`
+	ultra := `{"id":"ultrafast","name":"Ultrafast"}`
+	candidates := []UpstreamModelMetadata{
+		{CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(`[` + pro + `,` + ultra + `]`)}},
+		{CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(`[` + pro + `]`)}},
+		{CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(`[` + pro + `,` + ultra + `]`)}},
+	}
+	merged := intersectUpstreamModelMetadata("gpt-6.2-sol", candidates)
+	require.JSONEq(t, `[`+pro+`]`, string(merged.CodexToolCapabilities["service_tiers"]))
+
+	disjoint := []UpstreamModelMetadata{
+		{CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(`[` + pro + `]`)}},
+		{CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(`[` + ultra + `]`)}},
+	}
+	merged = intersectUpstreamModelMetadata("gpt-6.2-sol", disjoint)
+	require.JSONEq(t, `[]`, string(merged.CodexToolCapabilities["service_tiers"]))
+}
+
 // Scenario: mixed groups prefer capability metadata synced for the routed account.
