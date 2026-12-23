@@ -89,6 +89,59 @@ func TestForwardResponses_ForceChatCompletionsRoutesNonStreamingToChatCompletion
 	require.False(t, result.Stream)
 }
 
+func TestForwardResponses_ChatFallbackRecordsSerializedReasoningEffort(t *testing.T) {
+	forward := func(t *testing.T, model string, stream bool, body []byte) (gjson.Result, *string) {
+		t.Helper()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		upstream := &httpUpstreamRecorder{resp: chatObservationResponse(t, stream, model, false, false, false)}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		result, err := svc.Forward(context.Background(), c, forceChatResponsesFallbackAccount(), body)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Equal(t, "/v1/chat/completions", upstream.lastReq.URL.Path)
+		return gjson.GetBytes(upstream.lastBody, "reasoning_effort"), result.ReasoningEffort
+	}
+
+	for _, model := range []string{"gpt-5.4", "gpt-6.3-astra"} {
+		for _, stream := range []bool{false, true} {
+			for _, tc := range []struct{ pinned, update string }{
+				{"low", "high"},
+				{"high", "low"},
+				{"low", "low"},
+				{"high", ""},
+			} {
+				t.Run(fmt.Sprintf("%s/stream=%t/pinned=%s/update=%s", model, stream, tc.pinned, tc.update), func(t *testing.T) {
+					input := `{"role":"user","content":"hello"}`
+					if tc.update != "" {
+						input += fmt.Sprintf(`,{"type":"configuration_update","reasoning":{"effort":%q}}`, tc.update)
+					}
+					body := []byte(fmt.Sprintf(`{"model":%q,"stream":%t,"reasoning":{"effort":%q},"input":[%s]}`, model, stream, tc.pinned, input))
+					sent, recorded := forward(t, model, stream, body)
+					require.Equal(t, tc.pinned, sent.String())
+					require.NotNil(t, recorded)
+					require.Equal(t, sent.String(), *recorded)
+				})
+			}
+		}
+	}
+
+	t.Run("update without a pinned effort", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":"max"}}]}`)
+		sent, recorded := forward(t, "gpt-6.3-astra", false, body)
+		require.False(t, sent.Exists())
+		require.Nil(t, recorded)
+	})
+
+	t.Run("preserve provider thinking default", func(t *testing.T) {
+		body := []byte(`{"model":"kimi-k2-thinking","input":"hello","thinking":{"type":"enabled"}}`)
+		sent, recorded := forward(t, "kimi-k2-thinking", false, body)
+		require.False(t, sent.Exists())
+		require.NotNil(t, recorded)
+		require.Equal(t, "high", *recorded)
+	})
+}
+
 // Scenario: 第三方无推理模型不收到兼容档位。
 func TestForwardResponses_ForceChatCompletionsOmitsNoneReasoningEffort(t *testing.T) {
 	gin.SetMode(gin.TestMode)

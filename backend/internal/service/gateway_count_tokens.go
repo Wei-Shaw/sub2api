@@ -66,6 +66,17 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return nil
 	}
 
+	// Anthropic Vertex service_account 账号的 /v1/messages 有专属 Vertex builder，但
+	// count_tokens 没有：继续执行会把 Google access token 当 x-api-key 发往
+	// api.anthropic.com，401 后 HandleUpstreamError 还会永久禁用账号。
+	// 与 Bedrock/Antigravity 同口径提前 404 让客户端回落本地估算；守卫必须放在
+	// validateClaude55Request 之后以保留其既有 400 invalid_request_error 契约，并带
+	// PlatformAnthropic 限定，避免提前命中 Gemini service_account 的既有拦截。
+	if account != nil && account.Platform == PlatformAnthropic && account.IsVertexServiceAccount() {
+		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
+		return nil
+	}
+
 	body := parsed.Body.Bytes()
 	replaceBody := func(next []byte) error {
 		if err := parsed.ReplaceBody(next); err != nil {
@@ -553,9 +564,7 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 	// 一致性铁律：同一次请求内只取一次 mimic UA，billing cc_version 与出站
 	// User-Agent 头共用这一个字符串（同 buildUpstreamRequest）。
 	ctMimicUserAgent := claude.DefaultUserAgent()
-	if billingUA := effectiveBillingUserAgent(ctMimicUserAgent, tokenType, mimicClaudeCode, billingFingerprint); billingUA != "" {
-		body = syncBillingHeaderVersion(body, billingUA)
-	}
+	body = syncOAuthBillingHeader(body, ctMimicUserAgent, tokenType, mimicClaudeCode, billingFingerprint, clientHeaders.Get("User-Agent"))
 
 	// === 计算最终 anthropic-beta header（先于 body sanitize 与 CCH 签名）===
 	// 顺序约束同 buildUpstreamRequest。
@@ -615,7 +624,7 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 		setHeaderRaw(req.Header, "anthropic-version", "2023-06-01")
 	}
 	if tokenType == "oauth" {
-		applyClaudeOAuthHeaderDefaults(req)
+		applyClaudeOAuthHeaderDefaults(req, ctMimicUserAgent)
 	}
 
 	// OAuth + mimic Claude Code：强制注入 CLI 指纹 header

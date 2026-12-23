@@ -172,6 +172,14 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 	case PlatformAntigravity:
 		return antigravityModelRateLimitKeys(a, modelKey)
 	case PlatformOpenAI:
+		// Cooldowns written by Responses forwarding use the model sent upstream.
+		// Keep the mapped key for cooldowns already stored under that name.
+		if limits, _ := a.Extra[modelRateLimitsKey].(map[string]any); len(limits) > 0 {
+			upstreamModel := canonicalOpenAIAccountSchedulingModel(a, requestedModel)
+			if upstreamModel != "" && upstreamModel != modelKey {
+				keys = append(keys, upstreamModel)
+			}
+		}
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) && modelKey != openAIImageGenerationRateLimitKey {
 			keys = append(keys, openAIImageGenerationRateLimitKey)
 		}

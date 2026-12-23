@@ -473,6 +473,7 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) 
 	service.ClearOpsUpstreamModel(c)
 	service.ClearOpsUpstreamEndpoint(c)
 	service.ClearActualOpenAIUpstreamEndpoint(c)
+	service.SetOpsLocalErrorType(c, "", "")
 	c.Set(opsAccountIDKey, accountID)
 	if c.Request != nil {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountID, accountID)
@@ -838,6 +839,26 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 	return rw.WriteString(s)
 }
 
+func (w *opsCaptureWriter) SetReadDeadline(deadline time.Time) error {
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return errors.New("response writer released")
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	return http.NewResponseController(rw).SetReadDeadline(deadline)
+}
+
+func (w *opsCaptureWriter) SetWriteDeadline(deadline time.Time) error {
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return errors.New("response writer released")
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	return http.NewResponseController(rw).SetWriteDeadline(deadline)
+}
+
 var _ gin.ResponseWriter = (*opsCaptureWriter)(nil)
 
 func isOpsTerminalSSEFrame(frame []byte) bool {
@@ -1124,6 +1145,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		if status < 400 {
 			if parsed.StreamFailure {
 				status = inferStreamFailureStatus(c, parsed)
+				if service.IsOpsRequestScopedError(c) && status >= http.StatusInternalServerError {
+					status = http.StatusBadRequest
+				}
 			} else {
 				// A marked in-band error is a visible request failure even though its
 				// wire status is already 200. Otherwise retain recovered attempts as a
@@ -1187,12 +1211,18 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			}
 		}
 
-		// Google 格式错误体没有 type 字段：按网关回写时登记的错误类型补齐。
-		if errType, code := service.OpsLocalErrorType(c); errType != "" && !parsed.StreamFailure &&
-			(parsed.ErrorType == "" || parsed.ErrorType == "api_error") {
-			parsed.ErrorType = errType
-			if code != "" {
-				parsed.Code = code
+		// Google 格式错误体没有 type 字段，或请求级客户端失败携带非标准类型：按网关回写时登记的错误类型补齐。
+		if errType, code := service.OpsLocalErrorType(c); errType != "" {
+			if service.IsOpsRequestScopedError(c) && (parsed.StreamFailure || !isKnownOpsErrorType(parsed.ErrorType) || parsed.ErrorType == "api_error") {
+				parsed.ErrorType = errType
+				if code != "" && parsed.Code == "" {
+					parsed.Code = code
+				}
+			} else if !parsed.StreamFailure && (parsed.ErrorType == "" || parsed.ErrorType == "api_error") {
+				parsed.ErrorType = errType
+				if code != "" {
+					parsed.Code = code
+				}
 			}
 		}
 		normalizedType := normalizeOpsErrorType(parsed.ErrorType, parsed.Code)

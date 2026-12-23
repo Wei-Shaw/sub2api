@@ -30,6 +30,34 @@ func getBoundErrorPassthroughService(c *gin.Context) *ErrorPassthroughService {
 	return svc
 }
 
+// ApplyCompositeAccountSelectionErrorRule uses the resolved platform or candidate pool.
+func ApplyCompositeAccountSelectionErrorRule(c *gin.Context, status int, message string) (int, string) {
+	svc := getBoundErrorPassthroughService(c)
+	if svc == nil || c.Request == nil {
+		return status, message
+	}
+
+	ctx := c.Request.Context()
+	platforms := CompositeCandidatePlatformsFromContext(ctx)
+	if platform, ok := ResolvedTargetPlatformFromContext(ctx); ok {
+		platforms = []string{platform}
+	}
+	rule := svc.matchRule(platforms, status, []byte(compositeNoAvailableAccountsKeyword), true)
+	if rule == nil {
+		return status, message
+	}
+	if !rule.PassthroughCode && rule.ResponseCode != nil {
+		status = *rule.ResponseCode
+	}
+	if !rule.PassthroughBody && rule.CustomMessage != nil {
+		message = *rule.CustomMessage
+	}
+	if rule.SkipMonitoring {
+		c.Set(OpsSkipPassthroughKey, true)
+	}
+	return status, message
+}
+
 // applyErrorPassthroughRule 按规则改写错误响应；未命中时返回默认响应参数。
 func applyErrorPassthroughRule(
 	c *gin.Context,

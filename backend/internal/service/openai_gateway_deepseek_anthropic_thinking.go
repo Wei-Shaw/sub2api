@@ -13,11 +13,9 @@ package service
 // 做对应补位。
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // deepSeekAnthropicThinkingPlaceholderBlock 是插到 assistant 历史 content 首位的
@@ -54,49 +52,51 @@ func ensureDeepSeekAnthropicThinkingBlocks(body []byte) []byte {
 	if !gjson.ValidBytes(body) {
 		return body
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseRawJSONView(body).Get("messages")
 	if !messages.IsArray() {
 		return body
 	}
-	updated := body
-	changed := false
-	for i, msg := range messages.Array() {
+	var edits []jsonSpanEdit
+	messages.ForEach(func(_, msg gjson.Result) bool {
 		if strings.TrimSpace(msg.Get("role").String()) != "assistant" {
-			continue
+			return true
 		}
 		content := msg.Get("content")
 		if !content.IsArray() {
-			continue
+			return true
 		}
 		hasToolUse := false
 		hasThinking := false
-		for _, block := range content.Array() {
+		content.ForEach(func(_, block gjson.Result) bool {
 			switch block.Get("type").String() {
 			case "tool_use":
 				hasToolUse = true
 			case "thinking", "redacted_thinking":
 				hasThinking = true
 			}
-		}
+			return true
+		})
 		if !hasToolUse || hasThinking {
-			continue
+			return true
 		}
-		raw := content.Raw
-		if len(raw) < 2 || raw[0] != '[' {
-			continue
+		if content.Index <= 0 || len(content.Raw) < 2 || content.Raw[0] != '[' {
+			return true
 		}
-		prefixed := "[" + deepSeekAnthropicThinkingPlaceholderBlock + "," + raw[1:]
-		next, err := sjson.SetRawBytes(updated, "messages."+strconv.Itoa(i)+".content", []byte(prefixed))
-		if err != nil {
-			return body
-		}
-		updated = next
-		changed = true
-	}
-	if !changed {
+		edits = append(edits, jsonSpanEdit{
+			start:       content.Index,
+			end:         content.Index + 1,
+			originalRaw: "[",
+			replacement: "[" + deepSeekAnthropicThinkingPlaceholderBlock + ",",
+		})
+		return true
+	})
+	if len(edits) == 0 {
 		return body
 	}
-	return updated
+	if out, ok := applyJSONSpanEdits(body, edits); ok {
+		return out
+	}
+	return body
 }
 
 // shouldRepairDeepSeekAnthropicThinking 报告该请求是否需要做 DeepSeek Anthropic
