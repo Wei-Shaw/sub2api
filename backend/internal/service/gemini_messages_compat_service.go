@@ -4491,6 +4491,17 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 				delete(cleaned, "format")
 			}
 		}
+		// Gemini 要求 type=ARRAY 的 schema 必须带 items。prefixItems 被清理后，
+		// 或 items 是数组形式/空对象时，补一个兜底的 items schema，否则上游报
+		// `items: missing field`。数组形式的 items 同时记进 description。
+		if cleaned["type"] == "ARRAY" {
+			if items, ok := cleaned["items"].(map[string]any); !ok || len(items) == 0 {
+				if tuple, isTuple := v["items"].([]any); isTuple {
+					dropped["items"] = tuple
+				}
+				cleaned["items"] = map[string]any{"type": "STRING"}
+			}
+		}
 		appendDroppedSchemaConstraints(cleaned, dropped)
 		return cleaned
 	case []any:
