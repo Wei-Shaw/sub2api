@@ -19,7 +19,7 @@ import (
 const (
 	safetyReviewFailedFrame = `{"type":"response.failed","sequence_number":3,"response":{"id":"resp_sr","status":"failed","error":{"type":"invalid_request_error","code":"workspace_suspended","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}}`
 	safetyReviewErrorFrame  = `{"type":"error","error":{"type":"invalid_request_error","code":"workspace_suspended","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}`
-	cleanFailedFrame        = `{"type":"response.failed","response":{"id":"resp_clean","created_at":1700000000,"status":"failed","error":{"code":"workspace_suspended","message":"blocked"}}}`
+	cleanFailedFrame        = `{"type":"response.failed","response":{"id":"resp_clean","created_at":1700000000,"status":"failed","error":{"code":"invalid_prompt","message":"blocked"}}}`
 )
 
 func requireSafetyReviewStripped(t *testing.T, frame []byte) {

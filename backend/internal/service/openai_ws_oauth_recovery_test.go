@@ -93,7 +93,7 @@ func TestOpenAIOAuth401WSHandshakeBoundaries(t *testing.T) {
 			req := openAIWSAcquireRequest{Account: account, WSURL: "wss://synthetic.invalid/responses", Headers: headers}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			lease, err := svc.acquireOpenAIWSWithOAuthRecovery(ctx, &req)
+			lease, err := svc.acquireOpenAIWSWithOAuthRecovery(ctx, &req, new(bool))
 			if tc.name == "success" {
 				require.NoError(t, err)
 				lease.MarkBroken()
@@ -244,7 +244,7 @@ func TestOpenAIOAuth401WSStrictAffinityIsPreserved(t *testing.T) {
 	account := newOpenAIOAuthRecoveryAccount()
 	executor := installOpenAIOAuthRecovery(t, svc, account)
 	req := openAIWSAcquireRequest{Account: account, WSURL: "wss://synthetic.invalid/responses", Headers: http.Header{"Authorization": []string{"Bearer rejected-at"}}, PreferredConnID: "missing-previous-connection", ForcePreferredConn: true}
-	_, err := svc.acquireOpenAIWSWithOAuthRecovery(context.Background(), &req)
+	_, err := svc.acquireOpenAIWSWithOAuthRecovery(context.Background(), &req, new(bool))
 	require.ErrorIs(t, err, errOpenAIWSPreferredConnUnavailable)
 	require.Empty(t, dialer.headers, "must not bypass continuation affinity to open a different connection")
 	require.Zero(t, executor.refreshCalls)

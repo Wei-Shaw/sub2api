@@ -172,7 +172,7 @@ func isOpenAIWSIngressTurnRetryable(err error) bool {
 		return false
 	}
 	switch turnErr.stage {
-	case "write_upstream", "read_upstream":
+	case "write_upstream", "read_upstream", openAIWSIngressStageTokenRefreshed:
 		return true
 	default:
 		return false
@@ -271,17 +271,20 @@ type OpenAIWSIngressHooks struct {
 }
 
 // Retry only a rejected handshake; no generation frame has been sent yet.
-func (s *OpenAIGatewayService) acquireOpenAIWSWithOAuthRecovery(ctx context.Context, req *openAIWSAcquireRequest) (*openAIWSConnLease, error) {
+// tokenRefreshed is shared by everything that can refresh during one turn, so
+// that a turn rotates the credential at most once.
+func (s *OpenAIGatewayService) acquireOpenAIWSWithOAuthRecovery(ctx context.Context, req *openAIWSAcquireRequest, tokenRefreshed *bool) (*openAIWSConnLease, error) {
 	pool := s.getOpenAIWSConnPool()
 	lease, err := pool.Acquire(ctx, *req)
 	var dialErr *openAIWSDialError
-	if err == nil || !errors.As(err, &dialErr) {
+	if err == nil || *tokenRefreshed || !errors.As(err, &dialErr) {
 		return lease, err
 	}
 	token, refreshed := s.tryRefreshOpenAIOAuth401(ctx, req.Account, dialErr.StatusCode, dialErr.ResponseBody, strings.TrimPrefix(req.Headers.Get("Authorization"), "Bearer "))
 	if !refreshed {
 		return lease, err
 	}
+	*tokenRefreshed = true
 	req.Headers = req.Headers.Clone()
 	req.Headers.Set("Authorization", "Bearer "+token)
 	return pool.Acquire(ctx, *req)

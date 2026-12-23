@@ -433,7 +433,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	switch statusCode {
 	case 400:
 		// "organization has been disabled" → 永久禁用
-		if strings.Contains(strings.ToLower(upstreamMsg), "organization has been disabled") {
+		if strings.Contains(strings.ToLower(upstreamMsg), organizationDisabledPhrase) {
 			msg := "Organization disabled (400): " + upstreamMsg
 			s.handleAuthError(ctx, account, msg)
 			shouldDisable = true
@@ -442,7 +442,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			msg := "Credit balance exhausted (400): " + upstreamMsg
 			s.handleAuthError(ctx, account, msg)
 			shouldDisable = true
-		} else if strings.Contains(strings.ToLower(upstreamMsg), "identity verification is required") {
+		} else if strings.Contains(strings.ToLower(upstreamMsg), identityVerificationRequiredPhrase) {
 			// KYC 身份验证要求 → 永久禁用，账号需完成身份验证后才能恢复
 			msg := "Identity verification required (400): " + upstreamMsg
 			s.handleAuthError(ctx, account, msg)
@@ -465,16 +465,6 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			msg := "Token revoked (401): account authentication permanently revoked"
 			if upstreamMsg != "" {
 				msg = "Token revoked (401): " + upstreamMsg
-			}
-			s.handleAuthError(ctx, authAccount, msg)
-			shouldDisable = true
-			break
-		}
-		// OpenAI: {"detail":"Unauthorized"} 表示 token 完全无效（非标准 OpenAI 错误格式），直接标记 error
-		if authAccount.Platform == PlatformOpenAI && gjson.GetBytes(responseBody, "detail").String() == "Unauthorized" {
-			msg := "Unauthorized (401): account authentication failed permanently"
-			if upstreamMsg != "" {
-				msg = "Unauthorized (401): " + upstreamMsg
 			}
 			s.handleAuthError(ctx, authAccount, msg)
 			shouldDisable = true

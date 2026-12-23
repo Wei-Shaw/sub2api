@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -65,7 +66,8 @@ func TestOpenAIQuotaRefreshRevokedToken(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owner := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
-				Credentials: map[string]any{"access_token": "test-token", "chatgpt_account_id": "test-workspace", "refresh_token": "test-refresh"}}
+				Credentials: map[string]any{"access_token": "test-token", "chatgpt_account_id": "test-workspace", "refresh_token": "test-refresh",
+					"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}}
 			shadow := &Account{ID: 43, ParentAccountID: &owner.ID, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}
 			repo := &quotaAuthRepo{stubQuotaAccountRepo: &stubQuotaAccountRepo{accounts: map[int64]*Account{42: owner, 43: shadow}}}
 			if tc.failWrite {

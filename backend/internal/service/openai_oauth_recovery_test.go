@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +36,7 @@ func TestOpenAIOAuth401HTTPRecoveryBoundaries(t *testing.T) {
 		}{
 			{name: "revoked", body: `{"error":{"code":"token_revoked"}}`, requests: 1},
 			{name: "invalidated", body: `{"error":{"code":"token_invalidated"}}`, requests: 1},
-			{name: "detail_unauthorized", body: `{"detail":"Unauthorized"}`, requests: 1},
+			{name: "detail_unauthorized", body: `{"detail":"Unauthorized"}`, requests: 2, refreshes: 1},
 			{name: "scope", body: `{"error":{"message":"Missing scopes: api.responses.write."}}`, requests: 1},
 			{name: "api_key", kind: "api_key", requests: 1},
 			{name: "setup_token", kind: "setup_token", requests: 1},
@@ -121,6 +122,17 @@ func (r *openAI401ConcurrentRepo) UpdateCredentials(_ context.Context, _ int64, 
 	r.account.Credentials = shallowCopyMap(credentials)
 	return nil
 }
+
+func (r *openAI401ConcurrentRepo) UpdateOpenAIOAuthCredentialsIfUnchanged(ctx context.Context, id int64, expected map[string]any, _ *int64, credentials map[string]any) (bool, error) {
+	r.mu.Lock()
+	unchanged := reflect.DeepEqual(r.account.Credentials, expected)
+	r.mu.Unlock()
+	if !unchanged {
+		return false, nil
+	}
+	return true, r.UpdateCredentials(ctx, id, credentials)
+}
+
 func TestOpenAIOAuth401ConcurrentRefreshReusesWinner(t *testing.T) {
 	original := newOpenAIOAuthRecoveryAccount()
 	repo := &openAI401ConcurrentRepo{account: snapshotOAuthRefreshAccount(original)}
@@ -193,7 +205,7 @@ func TestOpenAIOAuth401DistributedLockWinner(t *testing.T) {
 }
 
 func TestOpenAIOAuth401RecoveryCancellationAndAccountChanges(t *testing.T) {
-	t.Run("cancelled_refresh_does_not_persist", func(t *testing.T) {
+	t.Run("cancelled_refresh_keeps_the_rotated_credentials", func(t *testing.T) {
 		account := newOpenAIOAuthRecoveryAccount()
 		repo := &refreshAPIAccountRepo{account: account}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -203,8 +215,10 @@ func TestOpenAIOAuth401RecoveryCancellationAndAccountChanges(t *testing.T) {
 		provider.SetRefreshAPI(NewOAuthRefreshAPI(repo, nil), executor)
 		_, err := provider.refreshRejectedAccessToken(ctx, account, "rejected-at")
 		require.ErrorIs(t, err, context.Canceled)
-		require.Zero(t, repo.updateCredentialsCalls)
-		require.Equal(t, "old-rt", account.GetOpenAIRefreshToken())
+		// The provider already consumed the old refresh token, so dropping the
+		// new one would lose the account.
+		require.Equal(t, 1, repo.updateCredentialsCalls)
+		require.Equal(t, "late-rt", repo.account.GetOpenAIRefreshToken())
 	})
 	t.Run("changed_proxy", func(t *testing.T) {
 		old := newOpenAIOAuthRecoveryAccount()

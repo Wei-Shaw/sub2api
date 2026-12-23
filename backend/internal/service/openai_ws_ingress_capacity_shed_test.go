@@ -62,12 +62,12 @@ func TestProxyResponsesWebSocketFromClient_RewritesCapacityShedCodeForClient(t *
 		{
 			name: "non_capacity_error_code_is_passed_through",
 			upstreamEvents: [][]byte{
-				[]byte(`{"type":"error","error":{"type":"invalid_request_error","code":"workspace_suspended","message":"workspace is suspended"}}`),
-				[]byte(`{"type":"response.failed","response":{"id":"resp_suspended","status":"failed","error":{"code":"workspace_suspended","message":"workspace is suspended"}}}`),
+				[]byte(`{"type":"error","error":{"type":"invalid_request_error","code":"invalid_prompt","message":"prompt was rejected"}}`),
+				[]byte(`{"type":"response.failed","response":{"id":"resp_rejected","status":"failed","error":{"code":"invalid_prompt","message":"prompt was rejected"}}}`),
 			},
 			wantContains: []string{
-				`"code":"workspace_suspended"`,
-				"workspace is suspended",
+				`"code":"invalid_prompt"`,
+				"prompt was rejected",
 			},
 			wantAbsent: []string{"server_error"},
 		},

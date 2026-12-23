@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 const (
@@ -358,6 +360,7 @@ func (p *OpenAITokenProvider) refreshRejectedAccessToken(ctx context.Context, ac
 	result, err := p.refreshAPI.RefreshIfNeeded(withOAuthRefreshRequestPath(ctx), account, executor, 0)
 	if err != nil {
 		p.metrics.refreshFailure.Add(1)
+		p.disableAccountRejectedRefreshToken(ctx, expected, err)
 		return "", err
 	}
 	// A reused winner may bypass the executor's cancellation check.
@@ -391,6 +394,27 @@ func (p *OpenAITokenProvider) refreshRejectedAccessToken(ctx context.Context, ac
 		return "", err
 	}
 	return token, nil
+}
+
+// disableAccountRejectedRefreshToken stops scheduling an account whose access
+// token and refresh token were both rejected. The background refresher applies
+// the same policy but only runs near the stored expiry, which can be days away.
+func (p *OpenAITokenProvider) disableAccountRejectedRefreshToken(ctx context.Context, expected *Account, refreshErr error) {
+	if !isOpenAIRefreshTokenRejected(refreshErr) {
+		return
+	}
+	stateCtx, cancel := openAIAccountStateContext(ctx)
+	defer cancel()
+	// A concurrent refresh or reauthorization makes this rejection obsolete.
+	fresh, err := p.accountRepo.GetByID(stateCtx, expected.ID)
+	if err != nil || fresh == nil || fresh.GetOpenAIRefreshToken() != expected.GetOpenAIRefreshToken() {
+		return
+	}
+	p.blockAccountScheduling(fresh, "token_refresh_non_retryable")
+	reason := "Token refresh failed (non-retryable): " + logredact.RedactText(refreshErr.Error())
+	if err := p.accountRepo.SetError(stateCtx, fresh.ID, reason); err != nil {
+		slog.Warn("openai_token_provider.set_error_failed", "account_id", fresh.ID, "error", err)
+	}
 }
 
 func (p *OpenAITokenProvider) waitForOpenAI401Rotation(ctx context.Context, expected *Account, rejectedToken string) (*Account, error) {

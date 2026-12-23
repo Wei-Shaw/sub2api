@@ -268,6 +268,39 @@ func retryAfterTestAccount(id int64, platform string, groupID int64, cooldown ti
 	return acc
 }
 
+func TestOpenAIDiagnoseModelAvailabilityForPlatform_PlanGatedCooldownIsNotSupport(t *testing.T) {
+	groupID := int64(45)
+	cooling := func(id int64, reason string) Account {
+		return Account{
+			ID: id, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
+			AccountGroups: []AccountGroup{{GroupID: groupID}},
+			Extra: map[string]any{modelRateLimitsKey: map[string]any{"gpt-5.4": map[string]any{
+				"reason": reason, "rate_limit_reset_at": time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339),
+			}}},
+		}
+	}
+	for _, tt := range []struct {
+		name     string
+		accounts []Account
+		model    string
+		want     bool
+	}{
+		{name: "every plan rejects the model", model: "gpt-5.4",
+			accounts: []Account{cooling(1, upstreamCodexPlanGatedModelReason), cooling(2, upstreamCodexPlanGatedModelReason)}},
+		{name: "one account is only rate limited", model: "gpt-5.4", want: true,
+			accounts: []Account{cooling(1, upstreamCodexPlanGatedModelReason), cooling(2, "rate_limited")}},
+		{name: "another model is unaffected", model: "gpt-6-luna", want: true,
+			accounts: []Account{cooling(1, upstreamCodexPlanGatedModelReason)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &OpenAIGatewayService{cfg: testConfig(), accountRepo: &mockAccountRepoForPlatform{accounts: tt.accounts, accountsByID: map[int64]*Account{}}}
+			diag := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, tt.model, PlatformOpenAI)
+			require.True(t, diag.HasAccountsInPool)
+			require.Equal(t, tt.want, diag.HasModelSupport)
+		})
+	}
+}
+
 func TestDiagnoseModelAvailability_RetryAfterHint(t *testing.T) {
 	groupID := int64(44)
 	tests := []struct {

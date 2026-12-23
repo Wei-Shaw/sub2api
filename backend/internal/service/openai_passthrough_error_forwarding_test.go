@@ -125,7 +125,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentRedactsUp
 		svc := &OpenAIGatewayService{
 			cfg: &config.Config{Gateway: config.GatewayConfig{ForceCodexCLI: false}},
 			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
-				StatusCode: http.StatusForbidden,
+				StatusCode: http.StatusUnprocessableEntity,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
 				Body: io.NopCloser(strings.NewReader(
 					`{"error":{"message":"secret-upstream.example denied","type":"invalid_request_error","code":"invalid_encrypted_content"}}`,
@@ -133,17 +133,17 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentRedactsUp
 			}},
 		}
 		account := &Account{
-			ID: 203, Name: "azure-403", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
+			ID: 203, Name: "azure-422", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
 			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://secret-upstream.example"},
 			Extra:       map[string]any{"openai_passthrough": true}, Status: StatusActive, Schedulable: true,
 		}
 
 		_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.4","input":"hi"}`))
 		require.Error(t, err)
-		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 		body := rec.Body.String()
 		require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
-		require.Equal(t, "Upstream access denied", gjson.Get(body, "error.message").String())
+		require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
 		require.False(t, gjson.Get(body, "error.code").Exists())
 		require.NotContains(t, body, "secret-upstream.example")
 	})

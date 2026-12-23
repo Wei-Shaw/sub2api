@@ -24,7 +24,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/cespare/xxhash/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -321,6 +320,7 @@ type OpenAIForwardResult struct {
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
+	wsRefreshedToken             string
 	wsReplayOutputsComplete      bool
 	wsAccountFailoverReplayInput []json.RawMessage
 }
@@ -1271,8 +1271,10 @@ func (s *OpenAIGatewayService) tryRefreshOpenAIOAuth401(ctx context.Context, acc
 	case "token_invalidated", "token_revoked", "insufficient_scope":
 		return "", false
 	}
-	if gjson.GetBytes(body, "detail").String() == "Unauthorized" ||
-		strings.Contains(strings.ToLower(extractUpstreamErrorMessage(body)), "missing scopes:") {
+	if isOpenAIAuthServiceUnavailable(status, body) {
+		return "", false
+	}
+	if strings.Contains(strings.ToLower(extractUpstreamErrorMessage(body)), "missing scopes:") {
 		return "", false
 	}
 	if account.IsShadow() {

@@ -847,7 +847,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 				}
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
+				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform)
 				cls = classifySelectionFailureError(err, cls)
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 				if !cls.ModelNotFound {
@@ -868,7 +868,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
-			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
+			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -3459,6 +3459,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = wsPricingCtx
 	wsPoolDenials := newCompositePoolPlatformDenials()
 	wsSelectionCtx := ctx
+	releasePreempt := func() {}
+	defer func() { releasePreempt() }()
+	closeWSNoAvailableAccount := func() {
+		if lastFailoverErr != nil {
+			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			return
+		}
+		if cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, wsForwardModel, reqModel, requestPlatform); cls.ModelNotFound {
+			service.MarkOpsStreamFailure(c, "invalid_request_error", "model_not_found", cls.Message, http.StatusBadRequest)
+			writeModelNotFoundWSError(c, wsConn, cls.Message)
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, cls.Message)
+			return
+		}
+		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -3489,19 +3504,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
-			if lastFailoverErr != nil {
-				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
-			} else {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
-			}
+			closeWSNoAvailableAccount()
 			return
 		}
 		if selection == nil || selection.Account == nil {
-			if lastFailoverErr != nil {
-				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
-			} else {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
-			}
+			closeWSNoAvailableAccount()
 			return
 		}
 
@@ -3929,10 +3936,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
 		requestPayloadHash = service.HashUsageRequestPayload(wsFirstMessage)
-		if preemptCtx, cleanupPreempt, armed := h.gatewayService.BeginOpenAIWSIngressSessionPreemptionWithClient(wsAttemptCtx, c, account, wsFirstMessage, wsConn); armed {
-			wsAttemptCtx = preemptCtx
-			defer cleanupPreempt()
-		}
+		// Release the previous attempt's registration first; otherwise the next
+		// account would preempt this very connection and close the client.
+		releasePreempt()
+		wsAttemptCtx, releasePreempt, _ = h.gatewayService.BeginOpenAIWSIngressSessionPreemptionWithClient(wsAttemptCtx, c, account, wsFirstMessage, wsConn)
 
 		for {
 			// Each proxy attempt starts at turn 1, and wsFirstMessage may carry
@@ -3953,7 +3960,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
 				nextAttemptMessage, retrySafe := openAIWSNextAttemptMessage(wsAttemptMessage, retryPayload, retryCurrentTurn)
 				if !retrySafe {
-					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+					closeOpenAIWSForReconnect(c, wsConn, failoverErr)
 					return
 				}
 				wsAttemptMessage = nextAttemptMessage
@@ -4825,6 +4832,19 @@ func openAIWSNextAttemptMessage(current, retryPayload []byte, retryCurrentTurn b
 	return append([]byte(nil), retryPayload...), true
 }
 
+// closeOpenAIWSForReconnect ends a connection whose current turn cannot be
+// replayed here. The client still holds the conversation and reaches another
+// account by reconnecting, so it must not receive a terminal error event.
+func closeOpenAIWSForReconnect(c *gin.Context, conn *coderws.Conn, failoverErr *service.UpstreamFailoverError) {
+	if failoverErr == nil || failoverErr.StatusCode != http.StatusBadRequest {
+		closeOpenAIWSFailoverExhausted(c, conn, failoverErr)
+		return
+	}
+	const message = "upstream account unavailable; please reconnect"
+	service.MarkOpsStreamFailure(c, "upstream_error", "upstream_ws_failover_exhausted", message, http.StatusBadGateway)
+	closeOpenAIClientWS(conn, coderws.StatusTryAgainLater, message)
+}
+
 func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failoverErr *service.UpstreamFailoverError) {
 	intendedStatus := http.StatusBadGateway
 	errorType := "upstream_error"
@@ -4857,6 +4877,17 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 				errorType = "authentication_error"
 				message = "upstream websocket authentication failed"
 				closeStatus = coderws.StatusPolicyViolation
+			case http.StatusBadRequest:
+				// Same mapping as handleFailoverExhausted. Without the error event
+				// clients treat the close as a dropped connection and keep retrying.
+				if service.IsOpenAICompatibleModelNotFound400(failoverErr.ResponseBody) {
+					intendedStatus = http.StatusBadRequest
+					errorType = "invalid_request_error"
+					errorCode = "model_not_found"
+					message = service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody))
+					closeStatus = coderws.StatusPolicyViolation
+					writeModelNotFoundWSError(c, conn, message)
+				}
 			}
 		}
 	}
@@ -4916,6 +4947,29 @@ func writePreviousResponseNotFoundWSError(ctx context.Context, conn *coderws.Con
 		payload = []byte(`{"event_id":"evt_previous_response_not_found","type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"Previous response not found; reconnect with full input history."}}`)
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = conn.Write(writeCtx, coderws.MessageText, payload)
+}
+
+// writeModelNotFoundWSError tells the client that no account in the group can
+// serve the requested model.
+func writeModelNotFoundWSError(c *gin.Context, conn *coderws.Conn, message string) {
+	if conn == nil || c == nil || c.Request == nil {
+		return
+	}
+	payload, err := json.Marshal(gin.H{
+		"type":   "error",
+		"status": http.StatusBadRequest,
+		"error": gin.H{
+			"type":    "invalid_request_error",
+			"code":    "model_not_found",
+			"message": message,
+		},
+	})
+	if err != nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 	_ = conn.Write(writeCtx, coderws.MessageText, payload)
 }

@@ -836,6 +836,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				collector,
 				writeClientMessage,
 			)
+			if result != nil && result.wsRefreshedToken != "" {
+				token = result.wsRefreshedToken
+			}
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
 				return errOpenAIWSSessionPreempted
 			}
@@ -1031,6 +1034,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	agentTaskRecoveryTried := false
+	turnTokenRefreshed := false
 	var acquireTurnLease func(int, string, bool, bool) (*openAIWSConnLease, error)
 	acquireTurnLease = func(turn int, preferred string, forcePreferredConn bool, forceNewConn bool) (*openAIWSConnLease, error) {
 		req := cloneOpenAIWSAcquireRequest(baseAcquireReq)
@@ -1040,7 +1044,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// 上游读写失败后的重试同样新建，避免再拿到同批陈旧的空闲连接。
 		req.ForceNewConn = dedicatedMode || forceNewConn
 		acquireCtx, acquireCancel := context.WithTimeout(ctx, acquireTimeout)
-		lease, acquireErr := s.acquireOpenAIWSWithOAuthRecovery(acquireCtx, &req)
+		lease, acquireErr := s.acquireOpenAIWSWithOAuthRecovery(acquireCtx, &req, &turnTokenRefreshed)
 		if req.Headers.Get("Authorization") != baseAcquireReq.Headers.Get("Authorization") {
 			baseAcquireReq.Headers = req.Headers
 			token = strings.TrimPrefix(req.Headers.Get("Authorization"), "Bearer ")
@@ -1085,6 +1089,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if errors.As(acquireErr, &dialErr) && dialErr != nil && dialErr.StatusCode == http.StatusTooManyRequests {
 				s.persistOpenAIWSRateLimitSignal(ctx, account, dialErr.ResponseHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(acquireErr.Error()), canonicalModel)
 				return nil, s.newOpenAIWSRateLimitFailoverError(account, dialErr.ResponseHeaders, nil, acquireErr.Error())
+			}
+			if failoverErr := s.handleOpenAIWSDialAccountFailure(ctx, account, canonicalModel, acquireErr); failoverErr != nil {
+				return nil, failoverErr
 			}
 			if errors.Is(acquireErr, errOpenAIWSPreferredConnUnavailable) {
 				return nil, NewOpenAIWSClientCloseError(
@@ -1139,6 +1146,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		turnStart := time.Now()
 		wroteDownstream := false
+		// Hold back events without output until output starts, so that a rejection
+		// right after response.created can still fail over.
+		var stagedMessages [][]byte
+		stagedBytes := 0
+		accountFailureHandled := false
 		upstreamPayload := payload
 		if account.UsesOpenAICodexProtocol() {
 			// 与 HTTP 路径 applyCodexOAuthTransform 对齐：codex 后端只收列表形式的 input，
@@ -1205,7 +1217,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				return nil, wrapOpenAIWSIngressTurnError(
 					"read_upstream",
 					fmt.Errorf("read upstream websocket event: %w", readErr),
-					wroteDownstream,
+					// The upstream accepted the request once it sent any event;
+					// sending it again could run the same turn twice.
+					wroteDownstream || len(stagedMessages) > 0,
 				)
 			}
 			if normalized, changed := normalizeCompletedImageGenerationStatus(upstreamMessage); changed {
@@ -1234,6 +1248,38 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			case "response.incomplete":
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+			}
+			if (eventType == "error" || eventType == "response.failed") && !accountFailureHandled && !turnTokenRefreshed {
+				if freshToken, failoverErr := s.refreshOpenAIWSEventToken(ctx, account, lease.HandshakeHeaders(), upstreamMessage, token); failoverErr != nil {
+					turnTokenRefreshed = true
+					accountFailureHandled = true
+					token = freshToken
+					headers := cloneHeader(baseAcquireReq.Headers)
+					headers.Set("Authorization", "Bearer "+freshToken)
+					baseAcquireReq.Headers = headers
+					lease.MarkBroken()
+					if !wroteDownstream {
+						return nil, wrapOpenAIWSIngressTurnError(openAIWSIngressStageTokenRefreshed, failoverErr, false)
+					}
+				}
+			}
+			if (eventType == "error" || eventType == "response.failed") && !accountFailureHandled {
+				if failoverErr := s.handleOpenAIWSAccountFailureEvent(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage); failoverErr != nil {
+					accountFailureHandled = true
+					logOpenAIWSModeInfo(
+						"ingress_ws_account_failure account_id=%d turn=%d conn_id=%s idx=%d upstream_status=%d wrote_downstream=%v",
+						account.ID,
+						turn,
+						truncateOpenAIWSLogValue(lease.ConnID(), openAIWSIDValueMaxLen),
+						eventCount,
+						failoverErr.StatusCode,
+						wroteDownstream,
+					)
+					if !wroteDownstream {
+						lease.MarkBroken()
+						return nil, failoverErr
+					}
+				}
 			}
 			terminateOnRelayedError := false
 			if eventType == "error" {
@@ -1388,6 +1434,25 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						clientMessage = stripped
 					}
 				}
+				isKeepalive := eventType == "keepalive"
+				if !wroteDownstream && !isKeepalive && account.Platform == PlatformOpenAI &&
+					eventType != "error" && !isOpenAIWSTerminalEvent(eventType) &&
+					!openAIStreamDataStartsClientOutput(string(clientMessage), eventType) &&
+					stagedBytes+len(clientMessage) <= openAIFirstOutputStageMaxBytes {
+					stagedMessages = append(stagedMessages, append([]byte(nil), clientMessage...))
+					stagedBytes += len(clientMessage)
+					continue
+				}
+				if !isKeepalive {
+					for _, staged := range stagedMessages {
+						// A failed write repeats on the current message below.
+						if writeClientMessage(staged) != nil {
+							break
+						}
+						wroteDownstream = true
+					}
+					stagedMessages = nil
+				}
 				if err := writeClientMessage(clientMessage); err != nil {
 					if isOpenAIWSClientDisconnectError(err) {
 						clientDisconnected = true
@@ -1407,14 +1472,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 							wroteDownstream,
 						)
 					}
-				} else {
+				} else if !isKeepalive {
 					wroteDownstream = true
 					markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
 				}
 			}
 			if isTerminalEvent || terminateOnRelayedError {
 				terminalEvent := "error"
-				if isTerminalEvent {
+				if isTerminalEvent && accountFailureHandled {
+					terminalEvent = normalizeOpenAIWSTerminalEvent(eventType)
+				} else if isTerminalEvent {
 					terminalEvent = s.handleOpenAIWSTerminalTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 				}
 				// 客户端已断连时，上游连接的 session 状态不可信，标记 broken 避免回池复用。
@@ -1553,7 +1620,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	turn := 1
 	defer func() {
 		var failoverErr *UpstreamFailoverError
-		if turn > 1 && errors.As(returnErr, &failoverErr) {
+		if !errors.As(returnErr, &failoverErr) {
+			return
+		}
+		if stateStore != nil && sessionHash != "" {
+			// The routing state belongs to the account being left behind.
+			stateStore.DeleteSessionTurnState(groupID, sessionHash)
+			stateStore.DeleteSessionConn(groupID, sessionHash)
+		}
+		if turn > 1 {
 			// Native ingress does not retain a complete conversation for account
 			// migration. A nil current-turn payload makes the handler close the
 			// client connection instead of replaying its original first message.
@@ -2112,6 +2187,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return finalErr
 		}
 		turnRetry = 0
+		turnTokenRefreshed = false
 		turnPrevRecoveryTried = false
 		lastTurnFinishedAt = time.Now()
 		lastTurnClean = true
