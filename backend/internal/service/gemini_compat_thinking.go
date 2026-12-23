@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -284,6 +285,17 @@ func dropClaudeHistoryThinkingBlocks(claudeBody []byte) []byte {
 		return claudeBody
 	}
 	return out
+}
+
+// dropChatHistoryReasoning 清除 Chat Completions 历史消息里的推理内容（就地修改）。
+func dropChatHistoryReasoning(messages []apicompat.ChatMessage) {
+	for i := range messages {
+		messages[i].ReasoningContent = ""
+		messages[i].Reasoning = ""
+		if messages[i].Role == "assistant" {
+			messages[i].Content = dropChatReasoningContentParts(messages[i].Content)
+		}
+	}
 }
 
 // dropChatReasoningContentParts 删除 Chat Completions assistant 消息 content 数组里
