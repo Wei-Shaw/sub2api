@@ -67,6 +67,7 @@ func TestSchedulerMetadataAccountKeepsOpenAIVideoReadBridgeProjection(t *testing
 			"refresh_token":      "secret-refresh-token",
 		},
 		Extra: map[string]any{
+			service.CodexVideoReadAudioExtraKey: true,
 			service.PlatformOpenAI: map[string]any{
 				service.CodexVideoReadBridgeExtraKey: true,
 			},
@@ -79,6 +80,7 @@ func TestSchedulerMetadataAccountKeepsOpenAIVideoReadBridgeProjection(t *testing
 	require.NoError(t, json.Unmarshal([]byte(payload), &metadata))
 
 	require.Equal(t, "acct_video_123", metadata.GetChatGPTAccountID())
+	require.Equal(t, true, metadata.Extra[service.CodexVideoReadAudioExtraKey])
 	require.Empty(t, metadata.GetCredential("access_token"))
 	require.Empty(t, metadata.GetCredential("refresh_token"))
 	require.True(t, metadata.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))

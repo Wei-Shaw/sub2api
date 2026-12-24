@@ -30,6 +30,7 @@ const (
 	// per-account OpenAI server-side video_read bridge overrides (direct OAuth
 	// tri-state override and explicit opt-in for OAuth-backed API key relays).
 	CodexVideoReadBridgeExtraKey = "codex_video_read_bridge"
+	CodexVideoReadAudioExtraKey  = "codex_video_read_audio"
 	// CodexVideoReadBridgeLegacyExtraKey is the legacy alias for
 	// CodexVideoReadBridgeExtraKey.
 	CodexVideoReadBridgeLegacyExtraKey = "codex_video_read_bridge_enabled"
@@ -985,7 +986,11 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		turnUsages = append(turnUsages, tu)
 	}
 
-	finalPayload, runErr := openaivideo.Run(ctx, body, remote, func(turnBody []byte, videoTurn *openaivideo.Turn) ([]byte, error) {
+	var viewer openaivideo.Viewer = remote
+	if enabled, _ := account.Extra[CodexVideoReadAudioExtraKey].(bool); enabled {
+		viewer = openaivideo.SoundtrackViewer{Remote: remote}
+	}
+	finalPayload, runErr := openaivideo.Run(ctx, body, viewer, func(turnBody []byte, videoTurn *openaivideo.Turn) ([]byte, error) {
 		if workingLease != nil {
 			_ = workingLease.SetInferResponseBytes(0)
 			// Reserve overlapping JSON decode + marshal scratch capacity before
