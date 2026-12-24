@@ -187,6 +187,24 @@ func TestPrepareLiveAttestationEncryptsHeaderAndReturnsExplicitProviderError(t *
 	require.Contains(t, unavailable.Error(), "macOS app missing")
 }
 
+func TestOpenAIGatewayLiveAttestationRejectsInvalidRemoteWithoutFallback(t *testing.T) {
+	cfg := &config.Config{
+		Gateway: config.GatewayConfig{LiveAttestation: config.GatewayLiveAttestationConfig{
+			RemoteURL: "http://signer.example.test",
+		}},
+		JWT: config.JWTConfig{Secret: "live-attestation-test-secret"},
+	}
+	gateway := NewOpenAIGatewayService(
+		nil, nil, nil, nil, nil, nil, nil,
+		cfg,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	header, ciphertext, err := gateway.prepareLiveAttestation(context.Background())
+	require.ErrorContains(t, err, "gateway.live_attestation")
+	require.Empty(t, header)
+	require.Empty(t, ciphertext)
+}
+
 func TestLiveMaxSessionDurationDefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, defaultLiveMaxSessionDuration, (&OpenAIGatewayService{}).liveMaxSessionDuration())
 	require.Equal(
