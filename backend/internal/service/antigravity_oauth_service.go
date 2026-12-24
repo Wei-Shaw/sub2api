@@ -178,7 +178,9 @@ func (s *AntigravityOAuthService) RefreshToken(ctx context.Context, refreshToken
 			if backoff > 30*time.Second {
 				backoff = 30 * time.Second
 			}
-			time.Sleep(backoff)
+			if err := waitOAuthRetry(ctx, backoff); err != nil {
+				return nil, fmt.Errorf("wait before token refresh retry: %w", err)
+			}
 		}
 
 		client, err := antigravity.NewClient(proxyURL)
@@ -346,7 +348,9 @@ func (s *AntigravityOAuthService) loadProjectIDWithRetry(ctx context.Context, ac
 			if backoff > 8*time.Second {
 				backoff = 8 * time.Second
 			}
-			time.Sleep(backoff)
+			if err := waitOAuthRetry(ctx, backoff); err != nil {
+				return nil, fmt.Errorf("wait before project lookup retry: %w", err)
+			}
 		}
 
 		client, err := antigravity.NewClient(proxyURL)

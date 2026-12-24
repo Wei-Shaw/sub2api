@@ -758,6 +758,57 @@ func normalizeOpenAICompactRequestBody(body []byte) ([]byte, bool, error) {
 	return normalized, true, nil
 }
 
+func isOpenAIPlaceholderToolType(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == "" || strings.EqualFold(name, "none") || strings.EqualFold(name, "null")
+}
+
+// Some clients emit placeholder entries alongside real tools. Limit cleanup
+// to explicit top-level declarations. In particular, tool_choice:"none" is
+// meaningful, and a tool without a type may still be a legacy definition.
+func dropOpenAIPlaceholderTools(body []byte) ([]byte, bool, error) {
+	if !bytes.Contains(body, []byte(`"tools"`)) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
+	tools := parseRawJSONView(body).Get("tools")
+	if !tools.IsArray() {
+		return body, false, nil
+	}
+	isPlaceholder := func(tool gjson.Result) bool {
+		if tool.Type == gjson.Null {
+			return true
+		}
+		kind := tool.Get("type")
+		return (kind.Type == gjson.Null && kind.Exists()) ||
+			(kind.Type == gjson.String && isOpenAIPlaceholderToolType(kind.Str))
+	}
+	// Do not allocate a replacement or re-encode a normal payload.
+	found := false
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		found = isPlaceholder(tool)
+		return !found
+	})
+	if !found {
+		return body, false, nil
+	}
+	kept := make([]byte, 0, len(tools.Raw))
+	kept = append(kept, '[')
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		if !isPlaceholder(tool) {
+			if len(kept) > 1 {
+				kept = append(kept, ',')
+			}
+			kept = append(kept, tool.Raw...)
+		}
+		return true
+	})
+	out, err := sjson.SetRawBytes(body, "tools", append(kept, ']'))
+	if err != nil {
+		return body, false, fmt.Errorf("remove placeholder Responses tools: %w", err)
+	}
+	return out, true, nil
+}
+
 func normalizeOpenAIParallelToolCallsWithoutTools(body []byte, responsesLite bool) ([]byte, bool, error) {
 	if responsesLite {
 		return body, false, nil
@@ -1153,6 +1204,10 @@ func (s *OpenAIGatewayService) replaceModelInResponseBody(body []byte, fromModel
 func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel string) (value string, present bool) {
 	if reqBody == nil {
 		return "", false
+	}
+
+	if effort := latestResponsesInputEffortFromMap(reqBody, recognizedResponsesEffort(requestedModel)); effort != "" {
+		return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
 	}
 
 	// Primary: reasoning.effort
@@ -1705,6 +1760,97 @@ func extractOpenAIRequestMetaFromBody(body []byte) (model string, stream bool, p
 	return view.Model, view.Stream, view.PromptCacheKey
 }
 
+func collectOpenAIContentBreakpointEdits(content gjson.Result, edits *[]jsonSpanEdit) error {
+	if !content.IsArray() {
+		return nil
+	}
+	var editErr error
+	content.ForEach(func(_, part gjson.Result) bool {
+		if !part.IsObject() || !part.Get("prompt_cache_breakpoint").Exists() {
+			return true
+		}
+		cleaned, err := sjson.Delete(part.Raw, "prompt_cache_breakpoint")
+		if err != nil {
+			editErr = err
+			return false
+		}
+		edit, ok := newJSONSpanEdit(part, cleaned)
+		if !ok {
+			editErr = fmt.Errorf("locate prompt_cache_breakpoint content part")
+			return false
+		}
+		*edits = append(*edits, edit)
+		return true
+	})
+	return editErr
+}
+
+func stripOpenAIInputFieldsAndContentBreakpoints(body []byte, itemKeys ...string) ([]byte, bool, error) {
+	input := parseRawJSONView(body).Get("input")
+	if !input.IsArray() {
+		return body, false, nil
+	}
+	var edits []jsonSpanEdit
+	var editErr error
+	input.ForEach(func(_, item gjson.Result) bool {
+		if !item.IsObject() {
+			return true
+		}
+		raw := item.Raw
+		itemChanged := false
+		for _, key := range itemKeys {
+			if !item.Get(key).Exists() {
+				continue
+			}
+			var err error
+			raw, err = sjson.Delete(raw, key)
+			if err != nil {
+				editErr = err
+				return false
+			}
+			itemChanged = true
+		}
+		if itemChanged {
+			var innerEdits []jsonSpanEdit
+			if err := collectOpenAIContentBreakpointEdits(gjson.Parse(raw).Get("content"), &innerEdits); err != nil {
+				editErr = err
+				return false
+			}
+			if len(innerEdits) > 0 {
+				next, ok := applyJSONSpanEdits([]byte(raw), innerEdits)
+				if !ok {
+					editErr = fmt.Errorf("apply prompt_cache_breakpoint edits on content")
+					return false
+				}
+				raw = string(next)
+			}
+			edit, ok := newJSONSpanEdit(item, raw)
+			if !ok {
+				editErr = fmt.Errorf("locate input item edit")
+				return false
+			}
+			edits = append(edits, edit)
+			return true
+		}
+		if err := collectOpenAIContentBreakpointEdits(item.Get("content"), &edits); err != nil {
+			editErr = err
+			return false
+		}
+		return true
+	})
+	if editErr != nil {
+		return nil, false, editErr
+	}
+	if len(edits) == 0 {
+		return body, false, nil
+	}
+	out, ok := applyJSONSpanEdits(body, edits)
+	if !ok {
+		return nil, false, fmt.Errorf("apply input field edits")
+	}
+	return out, true, nil
+}
+
 func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bool {
 	if reqBody == nil {
 		return false
@@ -1723,6 +1869,11 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 		delete(reqBody, "commands")
 		changed = true
 	}
+	// ChatGPT's Codex endpoint rejects explicit prompt_cache_breakpoint hints.
+	if _, exists := reqBody["prompt_cache_breakpoint"]; exists {
+		delete(reqBody, "prompt_cache_breakpoint")
+		changed = true
+	}
 	// Codex can attach internal message metadata when a custom provider is
 	// named OpenAI. ChatGPT rejects this field on input items (#7066).
 	input, _ := reqBody["input"].([]any)
@@ -1734,6 +1885,21 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 		if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
 			delete(item, "internal_chat_message_metadata_passthrough")
 			changed = true
+		}
+		if _, exists := item["prompt_cache_breakpoint"]; exists {
+			delete(item, "prompt_cache_breakpoint")
+			changed = true
+		}
+		content, _ := item["content"].([]any)
+		for _, partValue := range content {
+			part, ok := partValue.(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, exists := part["prompt_cache_breakpoint"]; exists {
+				delete(part, "prompt_cache_breakpoint")
+				changed = true
+			}
 		}
 	}
 	return changed
@@ -1770,44 +1936,46 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 		normalized = next
 		changed = true
 	}
-	// Only remove the input-item field, never same-named user content.
-	input := parseRawJSONView(normalized).Get("input")
-	if !input.IsArray() {
-		return normalized, changed, nil
-	}
-	const field = "internal_chat_message_metadata_passthrough"
-	hasMetadata := false
-	input.ForEach(func(_, item gjson.Result) bool {
-		hasMetadata = item.IsObject() && item.Get(field).Exists()
-		return !hasMetadata
-	})
-	if !hasMetadata {
-		return normalized, changed, nil
-	}
-
-	// Clean each item locally, then rebuild the request once. Deleting by
-	// input.N on the full body copies the entire history for every message.
-	var items []string
-	var normalizeErr error
-	input.ForEach(func(_, item gjson.Result) bool {
-		raw := item.Raw
-		if item.IsObject() && item.Get(field).Exists() {
-			raw, normalizeErr = sjson.Delete(raw, field)
-			if normalizeErr != nil {
-				return false
-			}
+	mayEscape := JSONMayEscapePlainASCII(normalized)
+	hasBreakpoint := mayEscape || bytes.Contains(normalized, []byte("prompt_cache_breakpoint"))
+	if hasBreakpoint && parseRawJSONView(normalized).Get("prompt_cache_breakpoint").Exists() {
+		next, err := sjson.DeleteBytes(normalized, "prompt_cache_breakpoint")
+		if err != nil {
+			return body, false, fmt.Errorf("normalize oauth responses delete prompt_cache_breakpoint: %w", err)
 		}
-		items = append(items, raw)
-		return true
-	})
-	if normalizeErr != nil {
-		return body, false, fmt.Errorf("normalize oauth input metadata: %w", normalizeErr)
+		normalized = next
+		changed = true
 	}
-	return replaceOpenAIRawInput(normalized, input, items), true, nil
+	// Only remove compatibility fields on input items (and prompt_cache_breakpoint on content parts), never same-named user content.
+	if hasBreakpoint || bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough")) {
+		next, inputChanged, err := stripOpenAIInputFieldsAndContentBreakpoints(
+			normalized,
+			"internal_chat_message_metadata_passthrough",
+			"prompt_cache_breakpoint",
+		)
+		if err != nil {
+			return body, false, fmt.Errorf("normalize oauth input compatibility fields: %w", err)
+		}
+		if inputChanged {
+			return next, true, nil
+		}
+	}
+	return normalized, changed, nil
+}
+
+func normalizeGPT63ResponsesRequest(body []byte, model string) ([]byte, error) {
+	if openai.GPT63ModelID(model) == "" {
+		return body, nil
+	}
+	if err := validateGPT61RawEffort(body, model); err != nil {
+		return body, err
+	}
+	normalized, _, err := normalizeGPT6ResponsesSampling(body, model)
+	return normalized, err
 }
 
 func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, error) {
-	if (!openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && openai.GPT62ModelID(model) == "") || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
+	if (!openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "") || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
 		return body, false, nil
 	}
 	out := body
@@ -1823,17 +1991,28 @@ func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, er
 		}
 		changed = true
 	}
-	if include := gjson.GetBytes(out, "include"); include.IsArray() {
-		items := include.Array()
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i].String() != "message.output_text.logprobs" {
-				continue
+	if include := parseRawJSONView(out).Get("include"); include.IsArray() {
+		var kept []string
+		removed := false
+		include.ForEach(func(_, item gjson.Result) bool {
+			if item.String() == "message.output_text.logprobs" {
+				removed = true
+				return true
 			}
-			var err error
-			out, err = sjson.DeleteBytes(out, fmt.Sprintf("include.%d", i))
-			if err != nil {
-				return body, false, fmt.Errorf("remove GPT-6 logprobs include: %w", err)
+			kept = append(kept, item.Raw)
+			return true
+		})
+		if removed {
+			rewrittenInclude := "[" + strings.Join(kept, ",") + "]"
+			edit, ok := newJSONSpanEdit(include, rewrittenInclude)
+			if !ok {
+				return body, false, fmt.Errorf("remove GPT-6 logprobs include: invalid span")
 			}
+			next, applied := applyJSONSpanEdits(out, []jsonSpanEdit{edit})
+			if !applied {
+				return body, false, fmt.Errorf("remove GPT-6 logprobs include: splice failed")
+			}
+			out = next
 			changed = true
 		}
 	}
@@ -1904,11 +2083,11 @@ func normalizeOpenAIResponseFormatSchemasBody(body []byte) ([]byte, bool, error)
 }
 
 func normalizeOpenAIResponsesWebSocketCompatibilityBody(body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
-	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{ResponsesLite: responsesLite})
+	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{ResponsesLite: responsesLite, WebSocket: true})
 }
 
 func normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(cfg *config.Config, body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
-	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{Config: cfg, ResponsesLite: responsesLite})
+	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{Config: cfg, ResponsesLite: responsesLite, WebSocket: true})
 }
 
 type openAIResponsesCompatibilityOptions struct {
@@ -1917,6 +2096,13 @@ type openAIResponsesCompatibilityOptions struct {
 	// Compact marks the /responses/compact wire shape, which is left as-is
 	// by request-shape compatibility rewrites such as web_search history.
 	Compact bool
+	// WebSocket marks a response.create frame forwarded on an upstream
+	// Responses WebSocket. additional_tools declaration ids are kept exactly as
+	// the client sent them there: after a generate:false prewarm on the same
+	// socket, the upstream closes the turn whose ids were compacted. Frames the
+	// HTTP bridge sends over HTTP get the HTTP compaction again (see
+	// compactOpenAIWSHTTPBridgeAdditionalToolsIDs).
+	WebSocket bool
 }
 
 func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *Account, opts openAIResponsesCompatibilityOptions) ([]byte, bool, error) {
@@ -1932,12 +2118,20 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		if err != nil {
 			return body, false, err
 		}
-		if next, idsChanged, err := normalizeCodexAdditionalToolsIDsBody(normalized); err != nil {
-			return body, false, err
-		} else if idsChanged {
-			normalized = next
-			changed = true
+		if !opts.WebSocket {
+			if next, idsChanged, err := normalizeCodexAdditionalToolsIDsBody(normalized); err != nil {
+				return body, false, err
+			} else if idsChanged {
+				normalized = next
+				changed = true
+			}
 		}
+	}
+	if next, dropped, err := dropOpenAIPlaceholderTools(normalized); err != nil {
+		return body, false, err
+	} else if dropped {
+		normalized = next
+		changed = true
 	}
 	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
 		return body, false, err
@@ -2177,12 +2371,16 @@ func isOpenAICodexModel(model string) bool {
 }
 
 func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidates ...string) *string {
-	reasoningEffort := view.ReasoningEffort
+	model := firstNonEmpty(modelCandidates...)
+	_, reasoningEffort := latestResponsesInputEffort(view.body, recognizedResponsesEffort(model))
+	if reasoningEffort == "" {
+		reasoningEffort = view.ReasoningEffort
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = view.ReasoningEffortTop
 	}
 	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
+		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, model)
 		if normalized == "" {
 			return nil
 		}
@@ -2201,12 +2399,16 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 // 非空候选；body 未携带 effort 时的模型后缀推导依次尝试每个候选——OAuth 的
 // normalizeCodexModel 会剥掉 upstreamModel 的 effort 后缀，只有原始模型名还留着。
 func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
-	reasoningEffort := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	model := firstNonEmpty(modelCandidates...)
+	_, reasoningEffort := latestResponsesInputEffort(body, recognizedResponsesEffort(model))
+	if reasoningEffort == "" {
+		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
+		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, model)
 		if normalized == "" {
 			return nil
 		}
@@ -2222,30 +2424,40 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 
 const responsesConfigurationUpdate = "configuration_update"
 
-// Responses clients can keep the top-level effort fixed for prompt caching.
-// Each input update takes effect from its position until another sets effort.
-func latestResponsesInputEffort(body []byte) string {
+// The policy and forwarded usage must select the same turn. A trailing unknown
+// update cannot hide a recognized effort. Requested usage keeps the raw choice.
+func recognizedResponsesEffort(model string) func(string) bool {
+	return func(effort string) bool {
+		return normalizeReasoningEffortMappingSource(effort) != "" || isGPT63PersistentEffort(model, effort)
+	}
+}
+
+// Responses clients can pin the top-level effort for prompt caching. Return the
+// index as well so policy only rewrites the active update, leaving history intact.
+func latestResponsesInputEffort(body []byte, accept func(string) bool) (int, string) {
 	if !bytes.Contains(body, []byte(responsesConfigurationUpdate)) && !JSONMayEscapePlainASCII(body) {
-		return ""
+		return -1, ""
 	}
 	input := parseRawJSONView(body).Get("input")
 	if !input.IsArray() {
-		return ""
+		return -1, ""
 	}
+	idx, lastIdx := 0, -1
 	var latest string
 	input.ForEach(func(_, item gjson.Result) bool {
 		if item.Get("type").Str == responsesConfigurationUpdate {
-			if effort := strings.TrimSpace(item.Get("reasoning.effort").Str); effort != "" {
-				latest = effort
+			if effort := strings.TrimSpace(item.Get("reasoning.effort").Str); effort != "" && (accept == nil || accept(effort)) {
+				lastIdx, latest = idx, effort
 			}
 		}
+		idx++
 		return true
 	})
-	return latest
+	return lastIdx, latest
 }
 
 func explicitRequestedReasoningEffortFromBody(body []byte) string {
-	if latest := latestResponsesInputEffort(body); latest != "" {
+	if _, latest := latestResponsesInputEffort(body, nil); latest != "" {
 		return latest
 	}
 	if !bytes.Contains(body, []byte("reasoning")) && !bytes.Contains(body, []byte("output_config")) && !JSONMayEscapePlainASCII(body) {
@@ -2305,7 +2517,7 @@ func explicitRequestedReasoningEffortFromBody(body []byte) string {
 // CanonicalRequestedReasoningEffortWithFields 与 CanonicalRequestedReasoningEffort 语义一致，
 // 直接消费入口单次扫描已提取的顶层 effort 字段与模型名，避免对大请求体重复扫描。
 func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, reasoningEffortTop, outputConfigEffort string, modelCandidates ...string) *string {
-	raw := latestResponsesInputEffort(body)
+	_, raw := latestResponsesInputEffort(body, nil)
 	if raw == "" {
 		raw = strings.TrimSpace(reasoningEffort)
 	}
@@ -2764,6 +2976,32 @@ func writeOpenAIFastPolicyBlockedResponse(c *gin.Context, err *OpenAIFastBlocked
 		"error": gin.H{
 			"type":    "permission_error",
 			"message": err.Message,
+		},
+	})
+}
+
+// writeOpenAIReasoningEffortPolicyDeniedResponse writes a 403 JSON response
+// (or a Responses SSE failure event when compact/slot-wait keepalive already
+// committed HTTP 200 text/event-stream headers) for a request denied by the
+// group reasoning effort policy.
+func writeOpenAIReasoningEffortPolicyDeniedResponse(c *gin.Context, err error) {
+	if c == nil || err == nil {
+		return
+	}
+	MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	MarkResponseCommitted(c)
+	if StopOpenAICompactSSEKeepaliveCommitted(c) ||
+		(c.Writer != nil && c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
+		writeOpenAICompactSSEFailureMessage(c, http.StatusForbidden, "permission_error", err.Error())
+		return
+	}
+	if c.Writer == nil {
+		return
+	}
+	c.JSON(http.StatusForbidden, gin.H{
+		"error": gin.H{
+			"type":    "permission_error",
+			"message": err.Error(),
 		},
 	})
 }
@@ -3264,16 +3502,8 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 			raw = strings.TrimSpace(effort)
 		}
 	}
-	items, _ := reqBody["input"].([]any)
-	for i := len(items) - 1; i >= 0; i-- {
-		item, _ := items[i].(map[string]any)
-		if item["type"] == responsesConfigurationUpdate {
-			reasoning, _ := item["reasoning"].(map[string]any)
-			if effort, _ := reasoning["effort"].(string); strings.TrimSpace(effort) != "" {
-				raw = effort
-				break
-			}
-		}
+	if latest := latestResponsesInputEffortFromMap(reqBody, nil); latest != "" {
+		raw = latest
 	}
 	if raw != "" {
 		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
@@ -3281,56 +3511,46 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 	return CanonicalRequestedReasoningEffort(nil, modelCandidates...)
 }
 
-func normalizeOpenAIReasoningEffort(raw string) string {
-	value := strings.ToLower(strings.TrimSpace(raw))
-	if value == "" {
-		return ""
+func latestResponsesInputEffortFromMap(reqBody map[string]any, accept func(string) bool) string {
+	items, _ := reqBody["input"].([]any)
+	for i := len(items) - 1; i >= 0; i-- {
+		item, _ := items[i].(map[string]any)
+		if item["type"] != responsesConfigurationUpdate {
+			continue
+		}
+		reasoning, _ := item["reasoning"].(map[string]any)
+		raw, _ := reasoning["effort"].(string)
+		if effort := strings.TrimSpace(raw); effort != "" && (accept == nil || accept(effort)) {
+			return effort
+		}
 	}
-
-	// Normalize separators for "x-high"/"x_high" variants.
-	value = strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
-
-	switch value {
-	case "none", "minimal", "low", "medium", "high":
-		return value
-	case "xhigh", "extrahigh", "max":
-		return "xhigh"
-	default:
-		// Only store known effort levels for now to keep UI consistent.
-		return ""
-	}
+	return ""
 }
 
 func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "none") && openai.IsGPT6SolOrLunaModelSpelling(model) {
-		return "none"
+	effort := normalizeReasoningEffortMappingSource(raw)
+	if effort == "max" && usesLegacyOpenAIMaxEffort(model) {
+		return "xhigh"
 	}
-	if strings.EqualFold(strings.TrimSpace(raw), "max") && supportsOpenAIReasoningEffortMax(model) {
-		return "max"
-	}
-	return normalizeOpenAIReasoningEffort(raw)
+	return effort
 }
 
-// supportsOpenAIReasoningEffortMax reports model families whose upstream scale
-// has a distinct max level. Other models keep the legacy max -> xhigh behavior.
-func supportsOpenAIReasoningEffortMax(model string) bool {
-	if isOpenAIGPT6Model(model) || isOpenAIGPT56Model(model) {
-		return true
+// 新模型默认保留 max。只匹配明确的旧型号及其已知后缀，避免把相似名称误判为旧模型。
+func usesLegacyOpenAIMaxEffort(model string) bool {
+	id := strings.TrimSuffix(canonicalizeOpenAIModelAliasSpelling(model), "-openai-compact")
+	if i := strings.LastIndexByte(id, '-'); i >= 0 && isOpenAIGPT6EffortSuffix(id[i+1:]) {
+		id = id[:i]
 	}
-
-	normalized := strings.ToLower(lastOpenAIModelSegment(model))
-	normalized = strings.ReplaceAll(normalized, "_", "-")
-	switch {
-	case normalized == "minimax-m4":
-		return true
-	case strings.HasPrefix(normalized, "deepseek-v4"), strings.HasPrefix(normalized, "deepseek-flash"):
-		// deepseek-flash（= DeepSeek-V4.1-Flash）与 v4 系同为 low/high/max 档位。
-		return true
-	case strings.HasPrefix(normalized, "glm-"):
-		return true
-	case strings.HasPrefix(normalized, "kimi-"), strings.HasPrefix(normalized, "moonshot-"):
-		return true
-	case normalized == "k3" || strings.HasPrefix(normalized, "k3-") || isKimiK31Model(normalized):
+	if n := len(id); n > 11 && id[n-11] == '-' && isCodexDateSuffix(id[n-10:]) {
+		id = id[:n-11]
+	}
+	switch id {
+	case "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-codex", "codex-mini-latest",
+		"gpt-5.1", "gpt-5.1-codex", "gpt-5.1-codex-mini",
+		"gpt-5.2", "gpt-5.2-codex", "gpt-5.2-pro",
+		"gpt-5.3", "gpt-5.3-codex", "gpt-5.3-codex-spark",
+		"gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.4-chat-latest",
+		"gpt-5.5", "gpt-5.5-pro":
 		return true
 	default:
 		return false
@@ -3350,7 +3570,7 @@ func validateGPT61CompatRequest(body []byte, model string) error {
 }
 
 func validateGPT61RawEffort(body []byte, model string) error {
-	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" {
+	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "" {
 		return nil
 	}
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {

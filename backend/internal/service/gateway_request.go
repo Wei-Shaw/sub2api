@@ -734,10 +734,10 @@ func StripEmptyTextBlocks(body []byte) []byte {
 	return out
 }
 
-// isClaude55SignedThinkingModel identifies models (including Fable/Mythos 5.2) whose default thinking mode
+// isClaude55SignedThinkingModel identifies models (including Claude 5.6) whose default thinking mode
 // requires signed history to survive protocol conversion and request filtering.
 func isClaude55SignedThinkingModel(model string) bool {
-	return claude.IsOpus55(model) || claude.IsSonnet55(model) || claude.IsHaiku55(model) || claude.IsFable52(model) || claude.IsMythos52(model)
+	return claude.PreservesThinkingSignatures(model)
 }
 
 // validateClaude55Request rejects settings that the upstream cannot honor.
@@ -745,6 +745,26 @@ func isClaude55SignedThinkingModel(model string) bool {
 func validateClaude55Request(body []byte, model string) error {
 	if !isClaude55SignedThinkingModel(model) {
 		return nil
+	}
+	if claude.Claude56ModelID(model) != "" {
+		for _, field := range []string{"top_k", "thinking.budget_tokens"} {
+			if res := gjson.GetBytes(body, field); res.Exists() && res.Type != gjson.Null {
+				return fmt.Errorf("%s does not support %s; omit it", model, field)
+			}
+		}
+		// API version 2023-06-01 still accepts the default temperature or top_p.
+		temperature, topP := gjson.GetBytes(body, "temperature"), gjson.GetBytes(body, "top_p")
+		hasTemperature := temperature.Exists() && temperature.Type != gjson.Null
+		hasTopP := topP.Exists() && topP.Type != gjson.Null
+		if hasTemperature && (temperature.Type != gjson.Number || temperature.Float() != 1) {
+			return fmt.Errorf("%s does not support non-default temperature", model)
+		}
+		if hasTopP && (topP.Type != gjson.Number || topP.Float() != 0.99) {
+			return fmt.Errorf("%s does not support non-default top_p", model)
+		}
+		if hasTemperature && hasTopP {
+			return fmt.Errorf("%s does not allow temperature and top_p together; omit both", model)
+		}
 	}
 	isSonnet55 := claude.IsSonnet55(model)
 	isHaiku55 := claude.IsHaiku55(model)
@@ -835,7 +855,7 @@ func validateClaude55Request(body []byte, model string) error {
 // 策略 (anthropic-strict only)：
 //   - 当 thinking.type 不是 "enabled"/"adaptive"：移除所有 thinking 相关块
 //   - 当 thinking.type 是 "enabled"/"adaptive"：移除缺失/无效 signature 的 thinking 块（避免 400）
-//   - 对要求签名历史完整的 5.5 模型，一旦有无效块，移除历史中的全部 thinking 块
+//   - 对要求签名历史完整的模型，一旦有无效块，移除历史中的全部 thinking 块
 func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
 	if !ShouldPreFilterThinkingBlocks(mappedModel) {
 		return body

@@ -166,11 +166,10 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		authHeader = "Bearer " + apiKey
 	case PlatformZhipu:
 		targetURL = zhipuQuotaURL(baseURL)
-		authHeader = apiKey // 智谱额度端点鉴权不加 Bearer 前缀
-		// 团队版 GLM Coding Plan：额度端点需 ?type=2 + 组织/项目请求头，
-		// 否则官方 API 回「当前用户不存在coding plan」。组织 ID 存在即视为
-		// 团队版（个人版凭据不含该字段，走原个人版查询路径）。
-		zhipuOrg = strings.TrimSpace(account.GetCredential("zhipu_organization"))
+		authHeader = apiKey // Zhipu quota endpoint uses the raw API key without a Bearer prefix.
+		// Team GLM Coding Plan requires ?type=2 plus BigModel organization/project headers.
+		// Presence of zhipu_organization selects the team endpoint; personal plans leave it empty.
+		zhipuOrg = normalizeZhipuOrganizationID(account.GetCredential("zhipu_organization"))
 		if zhipuOrg != "" {
 			targetURL += "?type=2"
 		}
@@ -201,7 +200,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		req.Header.Set("Accept-Language", "en-US,en")
 		if zhipuOrg != "" {
 			req.Header.Set("bigmodel-organization", zhipuOrg)
-			if project := strings.TrimSpace(account.GetCredential("zhipu_project")); project != "" {
+			if project := normalizeZhipuProjectID(account.GetCredential("zhipu_project")); project != "" {
 				req.Header.Set("bigmodel-project", project)
 			}
 		}
@@ -374,9 +373,12 @@ func kimiQuotaURL(baseURL string) string {
 }
 
 // minimaxQuotaURL 根据推理域名选择 Token Plan / Coding Plan 额度主机。
-// 官方 FAQ 写 www.minimax.io / www.minimaxi.com，实际以 Bearer Key 打 api.*。
-// 国际站 api.minimax.io；国内站 api.minimaxi.com（含 api.minimax.com 与自定义回落）。
+// api.minimax.cn uses the M Plan endpoint documented at
+// https://platform.minimax.cn/docs/m-plan/usage-rules. Older hosts keep their existing endpoints.
 func minimaxQuotaURL(baseURL string) string {
+	if isMiniMaxCNBaseURL(baseURL) {
+		return "https://api.minimax.cn/backend/account/token_plan/remains_percent"
+	}
 	if strings.Contains(strings.ToLower(baseURL), "minimax.io") {
 		return "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
 	}
@@ -393,6 +395,32 @@ func zhipuQuotaHost(baseURL string) string {
 		// 国产优先：未知域名回落国内站（与前端 zhipu 预设一致）。
 		return "https://open.bigmodel.cn"
 	}
+}
+
+// normalizeZhipuPrefixedID ensures a BigModel team identifier carries its required
+// prefix (e.g. "org-" or "proj_"). BigModel silently returns HTTP 200 with an empty
+// `data: {}` payload when bare IDs without prefixes are sent in team quota headers.
+func normalizeZhipuPrefixedID(raw, prefix string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+		rest := trimmed[len(prefix):]
+		if rest == "" {
+			return ""
+		}
+		return prefix + rest
+	}
+	return prefix + trimmed
+}
+
+func normalizeZhipuOrganizationID(raw string) string {
+	return normalizeZhipuPrefixedID(raw, "org-")
+}
+
+func normalizeZhipuProjectID(raw string) string {
+	return normalizeZhipuPrefixedID(raw, "proj_")
 }
 
 // parseKimiUsageTiers 解析 Kimi For Coding 的 /usages 响应。
@@ -512,10 +540,7 @@ func kimiUsedRatioTier(body []byte, key, window string) (CNQuotaTier, bool) {
 
 // parseMiniMaxUsageTiers 解析 MiniMax Token Plan / Coding Plan remains 响应。
 //
-// 只取 model_name == "general"（编程套餐），跳过 video。字段是剩余百分比，
-// 展示已用 = 100 - remaining：
-//   - 5h：current_interval_remaining_percent + end_time
-//   - 周限额：仅 current_weekly_status == 1 时用 current_weekly_remaining_percent + weekly_end_time
+// 只取 general 额度池。新版 M Plan 直接提供已用百分比，旧版提供剩余百分比。
 func parseMiniMaxUsageTiers(body []byte) []CNQuotaTier {
 	remains := gjson.GetBytes(body, "model_remains")
 	if !remains.IsArray() {
@@ -534,31 +559,42 @@ func parseMiniMaxUsageTiers(body []byte) []CNQuotaTier {
 	}
 
 	var tiers []CNQuotaTier
-	if remaining, ok := cnParseF64(general.Get("current_interval_remaining_percent").Value()); ok {
-		used := 100 - remaining
-		if used < 0 {
-			used = 0
-		}
+	if used, ok := miniMaxWindowUsage(general, "current_interval"); ok {
 		tiers = append(tiers, CNQuotaTier{
 			Window:      "5h",
 			UsedPercent: used,
 			ResetAt:     minimaxResetTime(general.Get("end_time")),
 		})
 	}
-	if general.Get("current_weekly_status").Int() == 1 {
-		if remaining, ok := cnParseF64(general.Get("current_weekly_remaining_percent").Value()); ok {
-			used := 100 - remaining
-			if used < 0 {
-				used = 0
-			}
-			tiers = append(tiers, CNQuotaTier{
-				Window:      "weekly",
-				UsedPercent: used,
-				ResetAt:     minimaxResetTime(general.Get("weekly_end_time")),
-			})
-		}
+	if used, ok := miniMaxWindowUsage(general, "current_weekly"); ok {
+		tiers = append(tiers, CNQuotaTier{
+			Window:      "weekly",
+			UsedPercent: used,
+			ResetAt:     minimaxResetTime(general.Get("weekly_end_time")),
+		})
 	}
 	return tiers
+}
+
+func miniMaxWindowUsage(general gjson.Result, prefix string) (float64, bool) {
+	status := general.Get(prefix + "_status").Int()
+	// 1 = active, 2 = exhausted, 3 = no limit. Legacy interval data can
+	// omit its status, while the weekly pool requires an explicit status.
+	if status == 2 {
+		return 100, true
+	}
+	if status == 3 || (prefix == "current_weekly" && status != 1) {
+		return 0, false
+	}
+	if raw := general.Get(prefix + "_used_percent"); raw.Exists() {
+		used, ok := cnParseF64(strings.TrimSuffix(strings.TrimSpace(raw.String()), "%"))
+		return used, ok && used >= 0 && used <= 100
+	}
+	remaining, ok := cnParseF64(general.Get(prefix + "_remaining_percent").Value())
+	if !ok {
+		return 0, false
+	}
+	return math.Max(0, 100-remaining), true
 }
 
 func minimaxResetTime(v gjson.Result) string {

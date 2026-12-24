@@ -73,7 +73,7 @@ func TestBuildContentModerationLogWhere_ErrorExcludesImageSafetyEvidence(t *test
 	require.Empty(t, args)
 	sql := strings.Join(where, " AND ")
 	require.Contains(t, sql, "l.error <> ''")
-	require.Contains(t, sql, "l.action <> '"+service.ContentModerationActionImageSafety+"'")
+	require.Contains(t, sql, "l.action NOT IN ('image_safety', 'openai_safety', 'cyber_policy', 'claude_safeguard')")
 }
 
 func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesHashBlock(t *testing.T) {
@@ -101,7 +101,7 @@ func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesCyberPolicyW
 
 	repo := NewContentModerationRepository(db)
 	since := time.Now().Add(-time.Hour)
-	mock.ExpectQuery(regexp.QuoteMeta("AND ($3::bool IS FALSE OR action <> 'cyber_policy')")).
+	mock.ExpectQuery(regexp.QuoteMeta("AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard'))")).
 		WithArgs(int64(1001), since, true).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 
