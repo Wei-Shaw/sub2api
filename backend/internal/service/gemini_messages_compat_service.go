@@ -1049,7 +1049,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			}
 			collectedBytes, _ := json.Marshal(collected)
 			upstreamResponseModelObserverFromContext(c).ObserveGemini(collectedBytes)
-			observeGeminiImageOutputs(c, collectedBytes)
+			observeGeminiCompatImageOutputs(c, collectedBytes)
 			claudeResp, usageObj2 := convertGeminiToClaudeMessage(collected, originalModel, collectedBytes, false)
 			c.JSON(http.StatusOK, claudeResp)
 			usage = usageObj2
@@ -1565,7 +1565,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	clientDisconnect := false
-	streamFinished := false
 
 	if stream {
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID)
@@ -1575,7 +1574,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
-		streamFinished = streamRes.finished
 	} else {
 		if useUpstreamStream {
 			var best geminiResponseSignal
@@ -1610,8 +1608,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	imageInputSize := s.extractImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	// 客户端在收到结束分片前断开时只计已送达的图片。
-	if clientDisconnect && !streamFinished {
+	if clientDisconnect {
 		imageCount = observedGeminiImageOutputs(c)
 	}
 
@@ -2176,7 +2173,11 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveGemini(unwrappedBody)
-	observeGeminiImageOutputs(c, unwrappedBody)
+	if renderWithAntigravity {
+		observeGeminiAntigravityCompatImageOutputs(c, unwrappedBody)
+	} else {
+		observeGeminiCompatImageOutputs(c, unwrappedBody)
+	}
 
 	if renderWithAntigravity {
 		claudeResp, _, err := antigravity.TransformGeminiToClaudeWithOptions(unwrappedBody, originalModel, geminiVertexResponseOptions)
@@ -2226,7 +2227,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 			observer = beginUpstreamResponseModelObservation(c)
 		}
 		observer.ObserveGemini(unwrappedBytes)
-		observeGeminiImageOutputs(c, unwrappedBytes)
+		observeGeminiAntigravityCompatImageOutputs(c, unwrappedBytes)
 		if u := counters.observe(unwrappedBytes); u != nil {
 			usage = u
 		}
@@ -2343,7 +2344,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			observer = beginUpstreamResponseModelObservation(c)
 		}
 		observer.ObserveGemini(unwrappedBytes)
-		observeGeminiImageOutputs(c, unwrappedBytes)
+		observeGeminiCompatImageOutputs(c, unwrappedBytes)
 
 		var geminiResp map[string]any
 		if err := json.Unmarshal(unwrappedBytes, &geminiResp); err != nil {
@@ -3031,19 +3032,71 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	sawDataEvent := false
 	fallback := &geminiSSEFallbackBody{}
 	clientDisconnect := false
+	downstreamFailed := false
+	eventWriteFailed := false
 	finished := false
+	var nativeEvents geminiNativeSSEEvents
+	var deliveredImageEvents geminiNativeSSEEvents
+	writeDownstream := func(chunk string) bool {
+		if downstreamFailed {
+			eventWriteFailed = true
+			return false
+		}
+		if _, wErr := io.WriteString(c.Writer, chunk); wErr != nil {
+			downstreamFailed = true
+			eventWriteFailed = true
+			clientDisconnect = true
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	observeNativeEvent := func(payload string, allowCompletion bool) {
+		sawDataEvent = true
+		payloadBytes := []byte(payload)
+		if gjson.ValidBytes(payloadBytes) && gjson.ParseBytes(payloadBytes).IsObject() {
+			rawBytes := payloadBytes
+			if isOAuth {
+				if innerBytes, err := unwrapGeminiResponse(rawBytes); err == nil {
+					rawBytes = innerBytes
+				}
+			}
+			if gjson.ValidBytes(rawBytes) && gjson.ParseBytes(rawBytes).IsObject() {
+				markGeminiImageResponseObserved(c)
+				if u := counters.observe(rawBytes); u != nil {
+					usage = u
+				}
+				observer.ObserveGemini(rawBytes)
+				if allowCompletion && gjson.GetBytes(rawBytes, "candidates.0.finishReason").String() != "" {
+					finished = true
+				}
+				if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
+					best = sig
+				}
+			}
+		}
+	}
+	observeDeliveredNativeImageEvent := func(payload string) {
+		delivered := !eventWriteFailed
+		eventWriteFailed = downstreamFailed
+		if delivered {
+			observeGeminiImageOutputs(c, []byte(payload))
+		}
+	}
 
 	for {
 		line, err := reader.ReadLineString()
 		// 读错误时 line 是未以换行结尾的残行，不透传也不参与用量统计；EOF 时的末行完整有效。
 		if len(line) > 0 && (err == nil || errors.Is(err, io.EOF)) {
+			nativeEvents.observeWireLine(line, func(payload string) {
+				observeNativeEvent(payload, true)
+			})
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				// Keepalive / done markers
 				if payload == "" || payload == "[DONE]" {
-					_, _ = io.WriteString(c.Writer, line)
-					flusher.Flush()
+					writeDownstream(line)
 				} else {
 					var rawToWrite string
 					rawToWrite = payload
@@ -3060,19 +3113,6 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					}
 
 					sawDataEvent = true
-					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
-						best = sig
-					}
-					if u := counters.observe(rawBytes); u != nil {
-						usage = u
-					}
-					observer.ObserveGemini(rawBytes)
-					observeGeminiImageOutputs(c, rawBytes)
-
-					if gjson.GetBytes(rawBytes, "candidates.0.finishReason").String() != "" {
-						finished = true
-					}
-
 					if firstTokenMs == nil {
 						ms := int(time.Since(startTime).Milliseconds())
 						firstTokenMs = &ms
@@ -3080,19 +3120,22 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 
 					if isOAuth {
 						// SSE format requires double newline (\n\n) to separate events
-						_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
+						if writeDownstream(fmt.Sprintf("data: %s\n\n", rawToWrite)) {
+							observeGeminiImageOutputs(c, rawBytes)
+						}
 					} else {
 						// Pass-through for AI Studio responses.
-						_, _ = io.WriteString(c.Writer, line)
+						writeDownstream(line)
 					}
-					flusher.Flush()
 				}
 			} else {
 				if !sawDataEvent {
 					fallback.AddLine(trimmed)
 				}
-				_, _ = io.WriteString(c.Writer, line)
-				flusher.Flush()
+				writeDownstream(line)
+			}
+			if !isOAuth {
+				deliveredImageEvents.observeWireLine(line, observeDeliveredNativeImageEvent)
 			}
 		}
 
@@ -3100,6 +3143,9 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 			break
 		}
 		if err != nil {
+			nativeEvents.flush(func(payload string) {
+				observeNativeEvent(payload, false)
+			})
 			if !geminiStreamAbortedWithBillableOutput(c, err, usage) {
 				return nil, err
 			}
@@ -3109,6 +3155,10 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		}
 	}
 
+	nativeEvents.flush(func(payload string) {
+		observeNativeEvent(payload, !clientDisconnect)
+	})
+	markGeminiImageResponseObserved(c)
 	s.finalizeGeminiSSESignal(c, account, true, upstreamRequestID, best, sawDataEvent, fallback)
 
 	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finished}, nil

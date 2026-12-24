@@ -227,19 +227,27 @@ func TestResolveGeminiImageCount(t *testing.T) {
 		require.Equal(t, 1, resolveGeminiImageCount(c, "nana-banana-2", "nana-banana-2"))
 	})
 
-	t.Run("falls back to requested model name", func(t *testing.T) {
+	t.Run("text-only response does not bill requested image model", func(t *testing.T) {
 		c := newGeminiImageTestContext(t)
 		beginGeminiImageOutputObservation(c)
 		observeGeminiImageOutputs(c, textOnly)
 
-		require.Equal(t, 1, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"))
+		require.Equal(t, 0, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"))
 	})
 
-	t.Run("falls back to mapped upstream model name", func(t *testing.T) {
+	t.Run("text-only response does not bill mapped image model", func(t *testing.T) {
 		c := newGeminiImageTestContext(t)
 		beginGeminiImageOutputObservation(c)
 		observeGeminiImageOutputs(c, textOnly)
 
+		require.Equal(t, 0, resolveGeminiImageCount(c, "my-image-alias", "gemini-2.5-flash-image"))
+	})
+
+	t.Run("unobserved response retains legacy model fallback", func(t *testing.T) {
+		c := newGeminiImageTestContext(t)
+		beginGeminiImageOutputObservation(c)
+
+		require.Equal(t, 1, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"))
 		require.Equal(t, 1, resolveGeminiImageCount(c, "my-image-alias", "gemini-2.5-flash-image"))
 	})
 
@@ -377,4 +385,122 @@ func TestObserveGeminiImageOutputs_FileDataCumulativeChunks(t *testing.T) {
 	require.Equal(t, 1, observedGeminiImageOutputs(c))
 	beginGeminiImageOutputObservation(c)
 	require.Zero(t, observedGeminiImageOutputs(c))
+}
+
+func TestGeminiImageOutputAccounting_Hardening(t *testing.T) {
+	const model = "gemini-3-pro-image-preview"
+	const pngPart = `{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`
+	const svgPart = `{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}}`
+	const filePart = `{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/a.png"}}`
+
+	t.Run("observed text-only and safety refusals suppress model-name fallback", func(t *testing.T) {
+		for _, payload := range []string{
+			`{"candidates":[{"content":{"parts":[{"text":"cannot generate"}]},"finishReason":"STOP"}]}`,
+			`{"candidates":[{"finishReason":"SAFETY"}]}`,
+			`{"promptFeedback":{"blockReason":"SAFETY"}}`,
+		} {
+			c := newGeminiImageTestContext(t)
+			beginGeminiImageOutputObservation(c)
+			observeGeminiImageOutputs(c, []byte(payload))
+			require.Zero(t, resolveGeminiImageCount(c, model, model), payload)
+		}
+	})
+
+	t.Run("compat excludes SVG-only and non-primary candidates; vertex excludes fileData", func(t *testing.T) {
+		c := newGeminiImageTestContext(t)
+		beginGeminiImageOutputObservation(c)
+		observeGeminiCompatImageOutputs(c, []byte(`{"candidates":[{"index":0,"content":{"parts":[`+svgPart+`]}},{"index":1,"content":{"parts":[`+pngPart+`]}}]}`))
+		require.Zero(t, resolveGeminiImageCount(c, model, model))
+
+		beginGeminiImageOutputObservation(c)
+		observeGeminiAntigravityCompatImageOutputs(c, []byte(`{"candidates":[{"index":0,"content":{"parts":[`+filePart+`]}}]}`))
+		require.Zero(t, resolveGeminiImageCount(c, model, model))
+
+		beginGeminiImageOutputObservation(c)
+		observeGeminiCompatImageOutputs(c, []byte(`{"candidates":[{"index":0,"content":{"parts":[`+svgPart+`,`+pngPart+`]}}]}`))
+		require.Equal(t, 1, resolveGeminiImageCount(c, model, model))
+	})
+
+	t.Run("thought image does not suppress identical visible image", func(t *testing.T) {
+		c := newGeminiImageTestContext(t)
+		beginGeminiImageOutputObservation(c)
+		observeGeminiImageOutputs(c, []byte(`{"candidates":[{"content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":"`+geminiTestPNG+`"}}]}}]}`))
+		observeGeminiImageOutputs(c, []byte(`{"candidates":[{"content":{"parts":[`+pngPart+`]},"finishReason":"STOP"}]}`))
+		require.Equal(t, 1, resolveGeminiImageCount(c, model, model))
+	})
+
+	t.Run("native streaming first-write and delimiter failures do not bill images", func(t *testing.T) {
+		const frame = `{"candidates":[{"content":{"parts":[` + pngPart + `]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":18}}`
+		reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"draw"}]}]}`)
+
+		t.Run("first write failure", func(t *testing.T) {
+			svc := newGeminiSignalService("text/event-stream", "data: "+frame+"\n\n")
+			c, _ := newGeminiNativeTestContext(t)
+			c.Writer = &failAlwaysWriter{ResponseWriter: c.Writer}
+			res, err := svc.ForwardNative(t.Context(), c, geminiSignalTestAccount(), model, "streamGenerateContent", true, reqBody)
+			require.NoError(t, err)
+			require.True(t, res.ClientDisconnect)
+			require.Equal(t, 40, res.Usage.InputTokens)
+			require.Equal(t, 18, res.Usage.OutputTokens)
+			require.Zero(t, res.ImageCount)
+		})
+
+		t.Run("delimiter write failure", func(t *testing.T) {
+			svc := newGeminiSignalService("text/event-stream", "data: "+frame+"\n\n")
+			c, _ := newGeminiNativeTestContext(t)
+			c.Writer = &failAfterFirstWriteWriter{ResponseWriter: c.Writer}
+			res, err := svc.ForwardNative(t.Context(), c, geminiSignalTestAccount(), model, "streamGenerateContent", true, reqBody)
+			require.NoError(t, err)
+			require.True(t, res.ClientDisconnect)
+			require.Equal(t, 40, res.Usage.InputTokens)
+			require.Equal(t, 18, res.Usage.OutputTokens)
+			require.Zero(t, res.ImageCount)
+		})
+	})
+
+	t.Run("antigravity native streaming does not count images drained after write failure", func(t *testing.T) {
+		c, _ := newGeminiNativeTestContext(t)
+		c.Writer = &failAfterFirstWriteWriter{ResponseWriter: c.Writer}
+		beginGeminiImageOutputObservation(c)
+		stream := strings.Join([]string{
+			`data: {"response":{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}}`,
+			`data: {"response":{"candidates":[{"content":{"parts":[` + pngPart + `]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":10}}}`,
+			`data: {"response":{"candidates":[{"content":{"parts":[` + pngPart + `]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":20}}}`,
+			"",
+		}, "\n\n")
+		svc := &AntigravityGatewayService{settingService: &SettingService{cfg: &config.Config{}}}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}
+		res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+		require.NoError(t, err)
+		require.True(t, res.clientDisconnect)
+		require.Equal(t, 50, res.usage.InputTokens)
+		require.Equal(t, 20, res.usage.OutputTokens)
+		require.Zero(t, observedGeminiImageOutputs(c))
+	})
+}
+
+type failAlwaysWriter struct{ gin.ResponseWriter }
+
+func (w *failAlwaysWriter) Write([]byte) (int, error)       { return 0, io.ErrClosedPipe }
+func (w *failAlwaysWriter) WriteString(string) (int, error) { return 0, io.ErrClosedPipe }
+func (w *failAlwaysWriter) Flush()                          {}
+
+type failAfterFirstWriteWriter struct {
+	gin.ResponseWriter
+	writes int
+}
+
+func (w *failAfterFirstWriteWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes > 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *failAfterFirstWriteWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
+func (w *failAfterFirstWriteWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
