@@ -182,6 +182,11 @@ Please read the following carefully before using this project:
 <td>Modelflare: Full strength, stable, nothing watered down. Global SOTA models at a lower cost. Operated by US-based Havenbyte LLC, Modelflare supports GPT, Claude, Gemini, Grok, and other leading models through common compatible protocols, plus 40+ image and video models. Cache compensation is a highlight: selected OpenAI groups (price-first, stable, and premium) guarantee daily cache hit rates of 65%, 75%, or 85%, and if eligible requests fall short, Modelflare refunds the difference, visible on the usage dashboard after settlement. Special offers: a single top-up of US$20 unlocks the GPT discount group at a 0.015x price multiplier, and a single top-up of US$50 unlocks the Claude discount group at a 0.03x multiplier. Register via <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=sub2api">this exclusive link</a> to get started.</td>
 </tr>
 
+<tr>
+<td width="180"><a href="https://modelgo.ai/?utm_source=sub2api&utm_medium=sponsorship&utm_content=readme&campaign_id=sub2api&ad_group_id=readme"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/partners/logos/modelgo-dark.svg"><img src="assets/partners/logos/modelgo.svg" alt="ModelGo" width="150"></picture></a></td>
+<td><a href="https://modelgo.ai/?utm_source=sub2api&utm_medium=sponsorship&utm_content=readme&campaign_id=sub2api&ad_group_id=readme">ModelGo</a> is an all-in-one AI model aggregation platform. With a single API key, you can access popular models like Claude, GPT, Gemini, and DeepSeek, along with the latest multimodal models for image, audio, and video generation. Fully compatible with both OpenAI and Anthropic APIs, ModelGo integrates seamlessly with tools like Claude Code, Codex, and Cursor. It offers 99.99% uptime and 24/7 technical support. Track costs for every API call, monitor usage through visual dashboards, and manage budgets and spending limits. 🎁 Sign up to get 50% off the latest DeepSeek V4.1 Flash 1214 model, plus up to $25 in bonus credits on your first top-up!</td>
+</tr>
+
 </table>
 
 </details>
