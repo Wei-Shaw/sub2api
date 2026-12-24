@@ -1964,7 +1964,7 @@ func TestClient_FetchAvailableModels_404Fallback_RealCall(t *testing.T) {
 func TestClient_HubUserAgentAndIDEVersionUseContextOverride(t *testing.T) {
 	withTestUserAgentVersionResolver(t)
 	ctx := context.WithValue(context.Background(), userAgentVersionTestContextKey{}, "3.4.5")
-	const expectedUserAgent = "antigravity/hub/3.4.5 (aidev_client; os_type=" + runtime.GOOS + "; arch=" + runtime.GOARCH + "; cl=1047352452)"
+	const expectedUserAgent = "antigravity/hub/3.4.5 (aidev_client; os_type=" + runtime.GOOS + "; arch=" + runtime.GOARCH + ")"
 	for _, action := range []string{"generateContent", "streamGenerateContent"} {
 		req, err := NewAPIRequestWithURL(ctx, "https://upstream.example", action, "test-token", []byte(`{}`))
 		if err != nil {

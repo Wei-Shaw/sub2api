@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,22 @@ func TestBuildUserAgentUsesHubClientFamily(t *testing.T) {
 }
 
 func expectedHubUserAgent(version string) string {
-	return "antigravity/hub/" + version + " (" + buildUserAgentMetadata() + ")"
+	metadata := "aidev_client; os_type=" + runtime.GOOS + "; arch=" + runtime.GOARCH
+	if version == "2.42.0" {
+		metadata += "; cl=1047352452"
+	}
+	return "antigravity/hub/" + version + " (" + metadata + ")"
+}
+
+func TestBuildUserAgentOmitsBuildCLForOverriddenVersion(t *testing.T) {
+	if got := BuildUserAgent(DefaultUserAgentVersion); !strings.Contains(got, "; cl="+DefaultUserAgentBuildCL+")") {
+		t.Fatalf("built-in version must carry its build CL: %q", got)
+	}
+	for _, version := range []string{"1.23.2", "2.23.0", "2.42.1"} {
+		if got := BuildUserAgent(version); strings.Contains(got, "cl=") {
+			t.Fatalf("version %s must not be paired with the built-in build CL: %q", version, got)
+		}
+	}
 }
 
 func TestBuildUserAgentValidatesCustomVersion(t *testing.T) {

@@ -39,7 +39,11 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	if isStream {
 		apiURL += "?alt=sse"
 		var compressed bytes.Buffer
-		writer := gzip.NewWriter(&compressed)
+		// 图片等大请求体每次重试都会重新压缩，用 BestSpeed 控制 CPU 开销
+		writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+		if err != nil {
+			return nil, fmt.Errorf("创建流式请求体压缩器失败: %w", err)
+		}
 		if _, err := writer.Write(body); err != nil {
 			_ = writer.Close()
 			return nil, fmt.Errorf("压缩流式请求体失败: %w", err)
