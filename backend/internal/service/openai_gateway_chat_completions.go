@@ -1299,8 +1299,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
 		}
 		if isOpenAIUpstreamStreamReadFailure(err, c.Request.Context()) {
-			// Keepalive comments are not output: the request can still be replayed
-			// on another account, matching the native /v1/responses path.
+			// Keepalive comments are not output: the request can still fail over
+			// to another account. Unlike native /v1/responses, a connection reset
+			// gets no same-account replay first.
 			if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 				return nil, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, err)
 			}
