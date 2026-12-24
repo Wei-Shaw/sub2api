@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -15,17 +16,29 @@ const (
 	ollamaCloudBaseURLRegexSQL       = `^[hH][tT][tT][pP][sS]://([wW][wW][wW]\.)?[oO][lL][lL][aA][mM][aA]\.[cC][oO][mM](:443)?(/v1)?$`
 	ollamaCloudBaseURLMatchSQLPrefix = "btrim("
 	ollamaCloudBaseURLMatchSQLSuffix = ") ~ '" + ollamaCloudBaseURLRegexSQL + "'"
-	// ollamaCloudUsagePlatformsSQL 是 service.isOllamaCloudUsagePlatform 的 SQL
-	// 镜像：Ollama Cloud key 允许挂在 openai/anthropic 与国产 OpenAI 兼容平台
-	// 下复用。所有平台白名单 SQL 只允许引用本常量，不得各处重写字面量，防止漂移。
-	ollamaCloudUsagePlatformsSQL = "'openai', 'anthropic', 'kimi', 'zhipu', 'deepseek', 'minimax'"
-	ollamaCloudUsageEligibleSQL  = `
+)
+
+// ollamaCloudUsagePlatformsSQL 是 service.OllamaCloudUsagePlatforms（权威平台
+// 白名单，含 platform=ollama_cloud 本体与 legacy 宿主平台）派生的 SQL IN
+// 字面量。派生自同一列表，两侧结构上不可能漂移；原先的手工镜像注释随之作废。
+// 所有平台白名单 SQL 只允许引用本变量，不得各处重写字面量。
+var ollamaCloudUsagePlatformsSQL = ollamaCloudPlatformsSQLLiteral(service.OllamaCloudUsagePlatforms)
+
+var ollamaCloudUsageEligibleSQL = `
 	platform IN (` + ollamaCloudUsagePlatformsSQL + `)
 	AND type = 'apikey'
 	AND ` + ollamaCloudBaseURLMatchSQLPrefix + `credentials ->> 'base_url'` + ollamaCloudBaseURLMatchSQLSuffix + `
 	AND jsonb_typeof(credentials -> 'api_key') = 'string'
 `
-)
+
+// ollamaCloudPlatformsSQLLiteral 把平台列表渲染为 SQL IN 字面量（'a', 'b'）。
+func ollamaCloudPlatformsSQLLiteral(platforms []string) string {
+	quoted := make([]string, len(platforms))
+	for i, platform := range platforms {
+		quoted[i] = "'" + platform + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
 
 func ollamaCloudBaseURLMatchesSQL(expression string) string {
 	return ollamaCloudBaseURLMatchSQLPrefix + expression + ollamaCloudBaseURLMatchSQLSuffix
@@ -186,6 +199,7 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	if !ok || apiKey == "" {
 		return service.ErrOllamaCloudUsageAccountInvalid
 	}
+	var syncedMemberIDs []int64
 	apply := func(txCtx context.Context, client *dbent.Client) error {
 		matchesProxy, err := lockAndMatchProbeProxyIdentity(txCtx, client, account)
 		if err != nil {
@@ -261,14 +275,33 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 		if affected != int64(len(members)) {
 			return service.ErrOllamaCloudUsageIdentityChanged
 		}
+		for _, memberID := range memberIDs {
+			id := memberID
+			if err := enqueueSchedulerOutbox(txCtx, client, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+				return err
+			}
+		}
+		syncedMemberIDs = memberIDs
 		return nil
 	}
 	if dbent.TxFromContext(ctx) != nil {
-		return apply(ctx, clientFromContext(ctx, r.client))
+		if err := apply(ctx, clientFromContext(ctx, r.client)); err != nil {
+			return err
+		}
+		service.AfterAccountCommit(ctx, func(commitCtx context.Context) {
+			r.syncSchedulerAccountSnapshots(commitCtx, syncedMemberIDs)
+		})
+		return nil
 	}
 	tx, err := r.client.Tx(ctx)
 	if errors.Is(err, dbent.ErrTxStarted) {
-		return apply(ctx, r.client)
+		if err := apply(ctx, r.client); err != nil {
+			return err
+		}
+		// 对齐 account_repo.go:516（contextTx == nil 时立即刷快照，兼容 testEntTx 集成测试夹具；
+		// 生产嵌套事务均经 dbent.TxFromContext 走上方 AfterAccountCommit 分支）。
+		r.syncSchedulerAccountSnapshots(ctx, syncedMemberIDs)
+		return nil
 	}
 	if err != nil {
 		return err
@@ -278,7 +311,11 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	if err := apply(txCtx, tx.Client()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.syncSchedulerAccountSnapshots(ctx, syncedMemberIDs)
+	return nil
 }
 
 func lockOllamaCloudUsageGroup(

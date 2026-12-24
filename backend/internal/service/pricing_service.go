@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -1308,7 +1309,13 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	}
 
 	// 5. OpenAI 模型回退策略
-	if strings.HasPrefix(lookupCandidates[0], "gpt-") {
+	// 带 ":tag" 的名字（如 gpt-oss:<tag>、gpt-j:6b 等 Ollama/OpenRouter 变体）不属于官方
+	// OpenAI API 模型命名：不进本回退链 —— 否则 matchOpenAIModel 的末端 catch-all 会把未定价的
+	// 带 tag 模型落到 DefaultTestModel("gpt-5.4") 的价卡（$2.5/$15 per MTok）上静默误计并绕过
+	// ollama_cloud 无价门禁；合法基础模型带 ":tag"（如 gpt-5.4:latest、gpt-4o-mini:free）已在
+	// BillingService 剥 tag 二级确定性查价中命中。无 tag 的连字符形态如 Antigravity 的
+	// "gpt-oss-120b-medium" 不在排除内，保持进 OpenAI 链的既有行为。
+	if strings.HasPrefix(lookupCandidates[0], "gpt-") && !strings.Contains(lookupCandidates[0], ":") {
 		return s.matchOpenAIModel(lookupCandidates[0])
 	}
 
@@ -1345,7 +1352,13 @@ func (s *PricingService) lookupIdentifiedModelPricingLocked(lookupCandidates []s
 
 	// 3. 尝试模糊匹配（去掉版本号后缀）
 	// claude-opus-4-5-20251101 -> claude-opus-4.5
+	// 基名为空（如 "qwen3.5:397b" 整段带 ":" 被剥光）时不做模糊匹配：空基名会与
+	// 价格表里所有同样剥光的条目（"ollama/llama2:13b" 等 $0 价）相等，按 map 遍历
+	// 顺序随机命中。
 	baseName := s.extractBaseName(lookupCandidates[0])
+	if baseName == "" {
+		return nil
+	}
 	for key, pricing := range s.pricingData {
 		keyBase := s.extractBaseName(strings.ToLower(key))
 		if keyBase == baseName {
@@ -1445,13 +1458,13 @@ func normalizeModelNameForPricing(model string) string {
 	return normalizeAntigravityClaudeTierAlias(normalizeGeminiThinkingTierAlias(model))
 }
 
-// normalizeAntigravityClaudeTierAlias maps Antigravity's Claude 5.5 thinking-tier
+// normalizeAntigravityClaudeTierAlias maps Antigravity's Claude thinking-tier
 // model IDs (claude-opus-5-5-high, claude-sonnet-5-5-low, ...) to the public base
 // model. Like the Gemini tiers, the suffix selects reasoning depth rather than a
 // separate token rate; without this the IDs fall into substring family matching
 // and are billed as claude-opus-5 / claude-sonnet-4-5.
 func normalizeAntigravityClaudeTierAlias(model string) string {
-	for _, baseModel := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
+	for _, baseModel := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, tier := range []string{"-high", "-low", "-medium"} {
 			if model == baseModel+tier {
 				return baseModel
@@ -1499,13 +1512,29 @@ func (s *PricingService) extractBaseName(model string) string {
 		if len(part) == 8 && isNumeric(part) {
 			continue
 		}
-		// 跳过版本号（如 v1:0）
+		// 跳过 Bedrock 版本号（如 v1:0）；非 Bedrock 的 ":tag"（如 3:675b、oss:120b、
+		// mini:free）属于具体型号标签，整段剥掉会把多段名压成无关基础模型（mistral-large、
+		// gpt、gpt-4o），此处返回空串交由二级确定性剥 tag 查价处理。
 		if strings.Contains(part, ":") {
-			continue
+			if isBedrockVersionSegment(part) {
+				continue
+			}
+			return ""
 		}
 		result = append(result, part)
 	}
 	return strings.Join(result, "-")
+}
+
+func isBedrockVersionSegment(part string) bool {
+	if len(part) < 4 || part[0] != 'v' {
+		return false
+	}
+	colon := strings.IndexByte(part, ':')
+	if colon <= 1 || colon == len(part)-1 {
+		return false
+	}
+	return isNumeric(part[1:colon]) && isNumeric(part[colon+1:])
 }
 
 // matchByModelFamily 基于模型系列匹配
@@ -1523,6 +1552,17 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 			return pricing
 		}
 		return claude52FallbackPricing
+	}
+	// 5.6 has the same published rates as 5.5. Never inherit custom 5.5
+	// prices or let a stale catalog match the more expensive Opus 5 family.
+	if id := claude.Claude56ModelID(model); id != "" {
+		if pricing, ok := s.pricingData[id]; ok {
+			return pricing
+		}
+		if id == "claude-opus-5-6" {
+			return claudeOpus55FallbackPricing
+		}
+		return claudeSonnet55FallbackPricing
 	}
 	if claude.IsOpus55(model) {
 		if pricing, ok := s.pricingData["claude-opus-5-5"]; ok {
@@ -1642,7 +1682,7 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 	for _, pattern := range lookups {
 		for key, pricing := range s.pricingData {
 			keyLower := strings.ToLower(key)
-			if matched.name == "opus-5" && claude.IsOpus55(keyLower) {
+			if matched.name == "opus-5" && (claude.IsOpus55(keyLower) || claude.Claude56ModelID(keyLower) == "claude-opus-5-6") {
 				continue
 			}
 			if strings.Contains(keyLower, pattern) {
@@ -1678,6 +1718,12 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 			return pricing
 		}
 		return openAIGPT61TerraFallbackPricing
+	}
+	if base := openai.GPT63ModelID(model); base != "" {
+		if pricing, ok := s.pricingData[base]; ok {
+			return pricing
+		}
+		return openAIGPT62AstraFallbackPricing // Same published token rates ($8/$40 per 1M).
 	}
 	if base := openai.GPT62ModelID(model); base != "" {
 		if pricing, ok := s.pricingData[base]; ok {
@@ -1772,7 +1818,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 
 	// Remote price mirrors can lag new releases. Never bill GPT Image 2.5 / 2.6
 	// using the older image model's rates when its entry is absent.
-	if model == "gpt-image-2.6-flare" || model == "gpt-image-2.6-sunburst" {
+	if isGPTImage26Model(model) {
 		return openAIGPTImage25FallbackPricing
 	}
 	for _, imageModel := range []string{"gpt-image-2.5-flare", "gpt-image-2.5-sunburst"} {
@@ -1861,18 +1907,24 @@ func (s *PricingService) getHashFilePath() string {
 	return filepath.Join(s.cfg.Pricing.DataDir, "model_pricing.sha256")
 }
 
-// ListModelNamesByProvider returns all model names in the catalog whose
-// LiteLLMProvider matches the given provider string (case-insensitive).
-// The returned slice is sorted alphabetically.
-func (s *PricingService) ListModelNamesByProvider(provider string) []string {
+// ListModelNamesForPlatform returns sorted catalog names for channel pricing sync.
+func (s *PricingService) ListModelNamesForPlatform(platform domain.PlatformSpec) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider := strings.TrimSpace(platform.LiteLLMProvider)
 	names := make([]string, 0)
 	for name, p := range s.pricingData {
-		if strings.ToLower(p.LiteLLMProvider) == provider {
+		if strings.EqualFold(p.LiteLLMProvider, provider) {
 			names = append(names, name)
+			continue
+		}
+		// Antigravity also routes Gemini models. Their catalog entries can
+		// carry different provider labels (e.g. Gemini or Vertex AI).
+		if platform.ID == domain.PlatformAntigravity && strings.HasPrefix(name, "gemini-") {
+			if _, supported := domain.DefaultAntigravityModelMapping[name]; supported {
+				names = append(names, name)
+			}
 		}
 	}
 	sort.Strings(names)

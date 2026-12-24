@@ -208,19 +208,19 @@ func (r *usageLogRepository) listUsageLogsWithFastPagination(ctx context.Context
 		return nil, nil, err
 	}
 
-	hasMore := false
+	logs, result := trimUsageLogLookahead(logs, params)
+	return logs, result, nil
+}
+
+func trimUsageLogLookahead(logs []service.UsageLog, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult) {
+	limit := params.Limit()
+	// Include the extra row in the known minimum, but never send it on this page.
+	result := paginationResultFromTotal(int64(params.Offset())+int64(len(logs)), params)
 	if len(logs) > limit {
-		hasMore = true
+		result.TotalIsLowerBound = true
 		logs = logs[:limit]
 	}
-
-	total := int64(offset) + int64(len(logs))
-	if hasMore {
-		// 只保证“还有下一页”，避免对超大表做全量 COUNT(*)。
-		total = int64(offset) + int64(limit) + 1
-	}
-
-	return logs, paginationResultFromTotal(total, params), nil
+	return logs, result
 }
 
 func usageLogOrderBy(params pagination.PaginationParams) string {

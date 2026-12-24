@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -48,6 +49,47 @@ func newTestGinContextWithRequest() *gin.Context {
 	c := newTestGinContext()
 	c.Request = httptest.NewRequest(http.MethodPost, "/test", nil)
 	return c
+}
+
+func TestCompositeNoAccountRuleKeepsOtherClassifications(t *testing.T) {
+	group := &service.Group{Platform: service.PlatformComposite}
+	apiKey := &service.APIKey{Group: group}
+	status := http.StatusBadRequest
+	message := "No upstream account is currently available for this model."
+	responses := service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{
+		{Enabled: true, Priority: 1, MatchMode: model.MatchModeAll, ErrorCodes: []int{503}, ResponseCode: &status},
+		{Enabled: true, Priority: 2, MatchMode: model.MatchModeAll, Keywords: []string{"composite_no_available_accounts"},
+			Platforms: []string{service.PlatformZhipu}, ResponseCode: &status, CustomMessage: &message},
+	}}, nil)
+
+	for _, tt := range []struct {
+		name         string
+		selectionErr error
+		status       int
+		wantRewrite  bool
+	}{
+		{"candidate found in pool", service.ErrNoAvailableAccounts, http.StatusServiceUnavailable, true},
+		{"scheduler lookup failure", fmt.Errorf("account store unavailable"), http.StatusServiceUnavailable, false},
+		{"unsupported model", service.ErrNoAvailableAccounts, http.StatusNotFound, false},
+		{"already classified as rate limited", service.ErrNoAvailableAccounts, http.StatusTooManyRequests, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestGinContextWithRequest()
+			ctx := service.WithCompositeCandidatePlatforms(c.Request.Context(), []string{service.PlatformDeepseek, service.PlatformZhipu})
+			c.Request = c.Request.WithContext(ctx)
+			service.BindErrorPassthroughService(c, responses)
+			original := noAccountErrorClassification{Status: tt.status, Message: "default message", RetryAfterSeconds: 30}
+			original.applyRetryAfter(c)
+			got := customizeCompositeNoAccountResponse(c, apiKey, tt.selectionErr, original)
+			if tt.wantRewrite {
+				require.Equal(t, status, got.Status)
+				require.Equal(t, message, got.Message)
+				require.Empty(t, c.Writer.Header().Get("Retry-After"))
+				return
+			}
+			require.Equal(t, original, got)
+		})
+	}
 }
 
 func TestClassifyNoAccountError_NilDiagnoser_Falls503(t *testing.T) {
@@ -321,4 +363,85 @@ func TestClassifyNoAccountError_GPT55Retirement(t *testing.T) {
 func TestGPT55RetirementEmptyListingDoesNotUseDefaults(t *testing.T) {
 	require.Empty(t, modelListingSource(service.PlatformOpenAI, []string{}, []string{"gpt-5.5"}))
 	require.Equal(t, []string{"gpt-5.5"}, modelListingSource(service.PlatformOpenAI, nil, []string{"gpt-5.5"}))
+}
+
+// The scheduler publishes the earliest cooldown among model-capable accounts;
+// the classifier must turn it into Retry-After on both the 503 fallback and the
+// 429 rate-limit verdict.
+func TestClassifyNoAccountError_RateLimitedPoolCarriesRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
+		HasAccountsInPool: true,
+		HasModelSupport:   true,
+		RetryAfterSeconds: 59,
+	}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5.6-sol", "gpt-5.6-sol", service.PlatformOpenAI)
+	require.Equal(t, http.StatusServiceUnavailable, cls.Status)
+	require.Equal(t, 59, cls.RetryAfterSeconds)
+	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+
+	cls = classifySelectionFailureError(
+		fmt.Errorf("no available OpenAI accounts supporting model: gpt-5.6-sol (pool=3, filtered: model_rate_limited=3)"),
+		cls,
+	)
+	require.Equal(t, http.StatusTooManyRequests, cls.Status)
+	require.Equal(t, "rate_limit_error", cls.ErrType)
+	require.Equal(t, 59, cls.RetryAfterSeconds, "the 429 upgrade must keep the recovery hint")
+	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+}
+
+func TestClassifyNoAccountError_UnknownRecoveryOmitsRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5", "gpt-5", service.PlatformOpenAI)
+
+	require.Equal(t, http.StatusServiceUnavailable, cls.Status)
+	require.Zero(t, cls.RetryAfterSeconds)
+	require.Empty(t, c.Writer.Header().Get("Retry-After"),
+		"an unknown recovery time must not be invented")
+}
+
+func TestClassifyNoAccountError_ModelNotFoundOmitsRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
+		HasAccountsInPool: true,
+		HasModelSupport:   false,
+		RetryAfterSeconds: 59,
+	}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5.9-unknown", "gpt-5.9-unknown", service.PlatformOpenAI)
+
+	require.Equal(t, http.StatusNotFound, cls.Status)
+	require.True(t, cls.ModelNotFound)
+	require.Zero(t, cls.RetryAfterSeconds)
+	require.Empty(t, c.Writer.Header().Get("Retry-After"),
+		"a permanent model configuration error has no recovery time")
+}
+
+// The scheduler now appends a model-cooldown reason breakdown to the legacy
+// summary. The 429 upgrade must keep parsing the aggregate model_rate_limited
+// count, and the breakdown keys must not be mistaken for it.
+func TestClassifySelectionFailureError_NewReasonBreakdownStillUpgrades(t *testing.T) {
+	fallback := noAccountErrorClassification{
+		Status:  http.StatusServiceUnavailable,
+		ErrType: "api_error",
+		Message: "Service temporarily unavailable",
+	}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available accounts supporting model: gpt-5.6-sol "+
+			"(total=37 eligible=0 excluded=0 unschedulable=0 platform_filtered=0 model_unsupported=0 "+
+			"model_rate_limited=36 model_rate_limited_reasons=other:2,upstream_404_model_not_found:34 profit_threshold=0 "+
+			"profit_invalid_account_rate=0)"),
+		fallback,
+	)
+
+	require.Equal(t, http.StatusTooManyRequests, got.Status)
+	require.Equal(t, "rate_limit_error", got.ErrType)
+	require.False(t, got.ModelNotFound)
 }

@@ -56,3 +56,20 @@ func TestDefaultModelsContainsHaiku55(t *testing.T) {
 	}
 	t.Fatal("claude-haiku-5-5 missing from DefaultModels")
 }
+
+func TestDefaultModelsContainsClaude56(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]string{
+		"claude-opus-5-6":   "Claude Opus 5.6",
+		"claude-sonnet-5-6": "Claude Sonnet 5.6",
+	}
+	found := make(map[string]string, len(want))
+	for _, model := range DefaultModels {
+		if _, ok := want[model.ID]; ok {
+			found[model.ID] = model.DisplayName
+			require.Equal(t, "2026-12-21T00:00:00Z", model.CreatedAt, model.ID)
+		}
+	}
+	require.Equal(t, want, found)
+}

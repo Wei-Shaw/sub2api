@@ -82,7 +82,7 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToR
 
 	// An explicit thinking disable takes precedence over output_config.effort.
 	effort := anthropicReasoningEffort(req)
-	if (openai.GPT62ModelID(req.Model) != "" || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) && req.OutputConfig != nil && req.OutputConfig.Effort == "max" && effort != "none" {
+	if (openai.GPT63ModelID(req.Model) != "" || openai.GPT62ModelID(req.Model) != "" || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) && req.OutputConfig != nil && req.OutputConfig.Effort == "max" && effort != "none" {
 		effort = "max"
 	}
 	out.Reasoning = &ResponsesReasoning{
@@ -93,8 +93,8 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToR
 	}
 
 	// Convert tool_choice
-	if len(req.ToolChoice) > 0 {
-		tc, err := convertAnthropicToolChoiceToResponses(req.ToolChoice)
+	if len(req.ToolChoice) > 0 && (len(req.Tools) == 0 || len(out.Tools) > 0) {
+		tc, err := convertAnthropicToolChoiceToResponses(req.ToolChoice, req.Tools)
 		if err != nil {
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
@@ -110,7 +110,7 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToR
 //	{"type":"any"}             → "required"
 //	{"type":"none"}            → "none"
 //	{"type":"tool","name":"X"} → {"type":"function","name":"X"}
-func convertAnthropicToolChoiceToResponses(raw json.RawMessage) (json.RawMessage, error) {
+func convertAnthropicToolChoiceToResponses(raw json.RawMessage, tools []AnthropicTool) (json.RawMessage, error) {
 	var tc struct {
 		Type string `json:"type"`
 		Name string `json:"name"`
@@ -127,6 +127,11 @@ func convertAnthropicToolChoiceToResponses(raw json.RawMessage) (json.RawMessage
 	case "none":
 		return json.Marshal("none")
 	case "tool":
+		for _, tool := range tools {
+			if tool.Name == tc.Name && unsupportedAnthropicServerTool(tool.Type) {
+				return nil, nil
+			}
+		}
 		return json.Marshal(map[string]any{
 			"type": "function",
 			"name": tc.Name,
@@ -388,10 +393,16 @@ func fromResponsesCallID(id string) string {
 	return id
 }
 
-// anthropicImageToDataURI converts an AnthropicImageSource to a data URI string.
-// Returns "" if the source is nil or has no data.
+// anthropicImageToDataURI returns a URL source unchanged or encodes base64 data
+// as a data URI. Returns "" if the source is nil or has no image data.
 func anthropicImageToDataURI(src *AnthropicImageSource) string {
-	if src == nil || src.Data == "" {
+	if src == nil {
+		return ""
+	}
+	if src.Type == "url" {
+		return src.URL
+	}
+	if src.Data == "" {
 		return ""
 	}
 	mediaType := src.MediaType
@@ -494,6 +505,9 @@ func convertAnthropicToolsToResponses(tools []AnthropicTool) []ResponsesTool {
 			out = append(out, ResponsesTool{Type: "web_search"})
 			continue
 		}
+		if unsupportedAnthropicServerTool(t.Type) {
+			continue
+		}
 		out = append(out, ResponsesTool{
 			Type:        "function",
 			Name:        t.Name,
@@ -520,7 +534,12 @@ func boolPtr(v bool) *bool {
 // request until someone edited this line.
 func isReasoningModel(model string) bool {
 	major, ok := openAIModelGeneration(model)
-	return (ok && major >= 5) || openai.IsGPT6SolOrLunaModelSpelling(model)
+	return (ok && major >= 5) ||
+		openai.IsGPT6SolOrLunaModelSpelling(model) ||
+		openai.IsGPT61SolModelSpelling(model) ||
+		openai.IsGPT61TerraModelSpelling(model) ||
+		openai.GPT62ModelID(model) != "" ||
+		openai.GPT63ModelID(model) != ""
 }
 
 // openAIModelGeneration extracts N from a "gpt-N[.M][-suffix]" model id.

@@ -79,20 +79,50 @@
               ]"
             />
           </button>
-          <label v-if="openaiPassthroughEnabled" class="mt-3 flex items-start gap-2">
+        </div>
+      </div>
+
+      <!-- OpenAI passthrough model filtering -->
+      <div
+        v-if="allOpenAIPassthroughCapable"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between">
+          <div class="flex-1 pr-4">
+            <label
+              id="bulk-edit-openai-passthrough-model-filter-label"
+              class="input-label mb-0"
+              for="bulk-edit-openai-passthrough-model-filter-enabled"
+            >
+              {{ t('admin.accounts.openai.passthroughModelFilter') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.passthroughModelFilterDesc') }}
+            </p>
+          </div>
+          <input
+            v-model="enableOpenAIPassthroughModelFilter"
+            id="bulk-edit-openai-passthrough-model-filter-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-passthrough-model-filter-body"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <div
+          id="bulk-edit-openai-passthrough-model-filter-body"
+          :class="!enableOpenAIPassthroughModelFilter && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-openai-passthrough-model-filter-label"
+        >
+          <label class="flex items-center gap-2 text-sm">
             <input
               v-model="openaiPassthroughModelFilterEnabled"
               type="checkbox"
               data-testid="bulk-openai-passthrough-model-filter"
-              :disabled="!enableOpenAIPassthrough"
-              class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              :disabled="!enableOpenAIPassthroughModelFilter"
+              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
-            <span class="text-sm">
-              {{ t('admin.accounts.openai.passthroughModelFilter') }}
-              <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                {{ t('admin.accounts.openai.passthroughModelFilterDesc') }}
-              </span>
-            </span>
+            {{ t('common.enabled') }}
           </label>
         </div>
       </div>
@@ -206,6 +236,62 @@
         >
           {{ t('admin.accounts.bulkEdit.longContextShadowHint') }}
         </p>
+      </div>
+
+      <!-- OpenAI API Key ignore default service_tier downgrade -->
+      <div
+        v-if="allOpenAIAPIKey"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between gap-4">
+          <div class="flex-1">
+            <label
+              id="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+              class="input-label mb-0"
+              for="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            >
+              {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeDesc') }}
+            </p>
+          </div>
+          <input
+            v-model="enableOpenAIIgnoreDefaultServiceTierDowngrade"
+            id="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            data-testid="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-ignore-default-service-tier-downgrade-body"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <div
+          id="bulk-edit-openai-ignore-default-service-tier-downgrade-body"
+          :class="!enableOpenAIIgnoreDefaultServiceTierDowngrade && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+        >
+          <button
+            type="button"
+            data-testid="bulk-edit-openai-ignore-default-service-tier-downgrade-toggle"
+            role="switch"
+            aria-labelledby="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+            :disabled="!enableOpenAIIgnoreDefaultServiceTierDowngrade"
+            :aria-checked="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              openAIIgnoreDefaultServiceTierDowngradeEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+            @click="openAIIgnoreDefaultServiceTierDowngradeEnabled = !openAIIgnoreDefaultServiceTierDowngradeEnabled"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                openAIIgnoreDefaultServiceTierDowngradeEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
       </div>
 
       <!-- OpenAI images: size tier routing -->
@@ -709,6 +795,7 @@
 
             <HeaderOverrideEditor
               :rows="headerOverrideRows"
+              :allow-variables="headerOverrideAllowVariables"
               @update:rows="headerOverrideRows = $event"
             />
           </div>
@@ -1023,6 +1110,40 @@
               ]"
             />
           </button>
+        </div>
+      </div>
+
+      <!-- Codex 视频读取桥接（OpenAI OAuth / API Key） -->
+      <div v-if="allOpenAIVideoReadCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between">
+          <label
+            id="bulk-edit-codex-video-read-bridge-label"
+            class="input-label mb-0"
+            for="bulk-edit-codex-video-read-bridge-enabled"
+          >
+            {{ t('admin.accounts.openai.codexVideoReadBridge') }}
+          </label>
+          <input
+            id="bulk-edit-codex-video-read-bridge-enabled"
+            v-model="enableCodexVideoReadBridge"
+            type="checkbox"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <div :class="!enableCodexVideoReadBridge && 'pointer-events-none opacity-50'">
+          <p class="mb-2 text-xs text-gray-500 dark:text-gray-400">
+            {{
+              allOpenAIAPIKey
+                ? t('admin.accounts.openai.codexVideoReadBridgeApiKeyDesc')
+                : t('admin.accounts.openai.codexVideoReadBridgeDesc')
+            }}
+          </p>
+          <Select
+            v-model="codexVideoReadBridgeMode"
+            data-testid="bulk-codex-video-read-bridge-select"
+            :options="codexVideoReadBridgeModeOptions"
+            aria-labelledby="bulk-edit-codex-video-read-bridge-label"
+          />
         </div>
       </div>
 
@@ -1567,6 +1688,7 @@ import {
   openAIImageSizeTiersPayload,
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
+import { OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY } from '@/components/account/openaiServiceTierBilling'
 import {
   OPENAI_WS_MODE_CTX_POOL,
   OPENAI_WS_MODE_OFF,
@@ -1651,6 +1773,15 @@ const allOpenAIAPIKey = computed(() => {
   )
 })
 
+const allOpenAIVideoReadCapable = computed(() => {
+  return (
+    targetSelectedPlatforms.value.length === 1 &&
+    targetSelectedPlatforms.value[0] === 'openai' &&
+    targetSelectedTypes.value.length > 0 &&
+    targetSelectedTypes.value.every(t => t === 'oauth' || t === 'apikey')
+  )
+})
+
 // 上游倍率自动探测已放宽到全部 API-key 平台：只要求所选类型全为 apikey，
 // 平台不限（sub2api 上游即可应答 /v1/sub2api/billing）。
 const allBillingProbeCapable = computed(() => {
@@ -1709,6 +1840,12 @@ const enableBaseUrl = ref(false)
 const enableModelRestriction = ref(false)
 const enableCustomErrorCodes = ref(false)
 const enableInterceptWarmup = ref(false)
+// 身份上报变量仅 api_key 账号可用：所选账号里只要混有其它类型就不开放
+const headerOverrideAllowVariables = computed(
+  () =>
+    targetSelectedTypes.value.length > 0 &&
+    targetSelectedTypes.value.every((type) => type === 'apikey')
+)
 const enableHeaderOverride = ref(false)
 const enableProxy = ref(false)
 const enableConcurrency = ref(false)
@@ -1718,8 +1855,10 @@ const enableRateMultiplier = ref(false)
 const enableStatus = ref(false)
 const enableGroups = ref(false)
 const enableOpenAIPassthrough = ref(false)
+const enableOpenAIPassthroughModelFilter = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
+const enableOpenAIIgnoreDefaultServiceTierDowngrade = ref(false)
 const enableOpenAIImageSizeTiers = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
 const enableOpenAIResponsesMode = ref(false)
@@ -1758,6 +1897,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 // Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>([
   'chat_completions',
@@ -1769,6 +1909,31 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const upstreamBillingAutoProbeMode = ref<'enabled' | 'disabled'>('enabled')
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
+const enableCodexVideoReadBridge = ref(false)
+const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
+const codexVideoReadBridgeModeOptions = computed(() => {
+  if (allOpenAIAPIKey.value) {
+    return [
+      { value: 'disabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeDisabled') },
+      { value: 'enabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeEnabled') },
+    ]
+  }
+  return [
+    { value: 'inherit' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeInherit') },
+    { value: 'enabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeEnabled') },
+    { value: 'disabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeDisabled') },
+  ]
+})
+watch(
+  allOpenAIAPIKey,
+  (isAPIKeyOnly) => {
+    if (isAPIKeyOnly && codexVideoReadBridgeMode.value === 'inherit') {
+      codexVideoReadBridgeMode.value = 'disabled'
+    }
+  },
+  { immediate: true }
+)
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const enableCodexFingerprintMode = ref(false)
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
@@ -1815,6 +1980,7 @@ const isOpenAIModelRestrictionDisabled = computed(
     allOpenAIPassthroughCapable.value &&
     enableOpenAIPassthrough.value &&
     openaiPassthroughEnabled.value &&
+    enableOpenAIPassthroughModelFilter.value &&
     !openaiPassthroughModelFilterEnabled.value
 )
 
@@ -1991,6 +2157,8 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   let credentialsChanged = false
   const applyOpenAILongContextBilling =
     enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value
+  const applyOpenAIIgnoreDefaultServiceTierDowngrade =
+    enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value
   const applyOpenAIEndpointCapabilities =
     enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value
   const applyOpenAIResponsesMode = enableOpenAIResponsesMode.value && allOpenAIAPIKey.value
@@ -2036,6 +2204,14 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     const baseUrlValue = baseUrl.value.trim()
     if (baseUrlValue) {
       credentials.base_url = baseUrlValue
+      if (props.selectedPlatforms.length > 0 && props.selectedPlatforms.every((p) => p === 'ollama_cloud')) {
+        const anthropicBase = baseUrlValue.replace(/\/v1\/?$/, '') || baseUrlValue
+        credentials.api_base_urls = {
+          chat_completions: baseUrlValue,
+          responses: baseUrlValue,
+          anthropic: anthropicBase
+        }
+      }
       credentialsChanged = true
     }
   }
@@ -2043,10 +2219,14 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   if (enableOpenAIPassthrough.value) {
     const extra = ensureExtra()
     extra.openai_passthrough = openaiPassthroughEnabled.value
-    extra.openai_passthrough_model_filter = openaiPassthroughEnabled.value && openaiPassthroughModelFilterEnabled.value
     if (!openaiPassthroughEnabled.value) {
       extra.openai_oauth_passthrough = false
     }
+  }
+
+  // extra 按键合并；未勾选修改时省略该键，保留各账号原有的筛选设置。
+  if (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) {
+    ensureExtra().openai_passthrough_model_filter = openaiPassthroughModelFilterEnabled.value
   }
 
   // 同时校验可见性：勾选后又改了目标筛选条件时，不应把该键写到非 OAuth 账号上
@@ -2058,6 +2238,12 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   if (applyOpenAILongContextBilling) {
     const extra = ensureExtra()
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
+  }
+
+  if (applyOpenAIIgnoreDefaultServiceTierDowngrade) {
+    const extra = ensureExtra()
+    extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] =
+      openAIIgnoreDefaultServiceTierDowngradeEnabled.value
   }
 
   if (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) {
@@ -2100,6 +2286,9 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
       const modelMapping = buildModelMappingObject()
       credentials.model_mapping = modelMapping ?? {}
       credentialsChanged = true
+    }
+    if (props.selectedPlatforms.includes('ollama_cloud') || props.selectedPlatforms.includes('typesafe')) {
+      ensureExtra().allowed_models = null
     }
   }
 
@@ -2157,6 +2346,21 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   ) {
     const extra = ensureExtra()
     extra.codex_cli_only_allow_app_server = codexCLIOnlyAppServerEnabled.value
+  }
+
+  if (enableCodexVideoReadBridge.value && allOpenAIVideoReadCapable.value) {
+    const extra = ensureExtra()
+    // 批量更新走 JSONB 合并：inherit（或 API Key 关闭）时显式写 null 清除账号级覆盖。
+    extra.codex_video_read_bridge_enabled = null
+    if (allOpenAIAPIKey.value) {
+      extra.codex_video_read_bridge = codexVideoReadBridgeMode.value === 'enabled' ? true : null
+    } else if (codexVideoReadBridgeMode.value === 'enabled') {
+      extra.codex_video_read_bridge = true
+    } else if (codexVideoReadBridgeMode.value === 'disabled') {
+      extra.codex_video_read_bridge = false
+    } else {
+      extra.codex_video_read_bridge = null
+    }
   }
 
   if (enableCodexFingerprintMode.value) {
@@ -2273,8 +2477,10 @@ const handleSubmit = async () => {
   const hasAnyFieldEnabled =
     enableBaseUrl.value ||
     enableOpenAIPassthrough.value ||
+    (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
     enableOpenAIFlattenNamespaces.value ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
+    (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) ||
     (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value) ||
     (enableOpenAIResponsesMode.value && allOpenAIAPIKey.value) ||
@@ -2294,6 +2500,7 @@ const handleSubmit = async () => {
     enableUpstreamBillingAutoProbe.value ||
     enableCodexCLIOnly.value ||
     enableCodexCLIOnlyAppServer.value ||
+    (enableCodexVideoReadBridge.value && allOpenAIVideoReadCapable.value) ||
     enableCodexFingerprintMode.value ||
     enableOpenAICompactMode.value ||
     enableOpenAICompactModelMapping.value ||
@@ -2322,7 +2529,9 @@ const handleSubmit = async () => {
       appStore.showError(t('admin.accounts.headerOverride.bulkEmptyRows'))
       return
     }
-    const headerError = validateHeaderOverrideRows(headerOverrideRows.value)
+    const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
+      allowVariables: headerOverrideAllowVariables.value
+    })
     if (headerError) {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
       return
@@ -2436,8 +2645,10 @@ watch(
       enableStatus.value = false
       enableGroups.value = false
       enableOpenAIPassthrough.value = false
+      enableOpenAIPassthroughModelFilter.value = false
       enableOpenAIFlattenNamespaces.value = false
       enableOpenAILongContextBilling.value = false
+      enableOpenAIIgnoreDefaultServiceTierDowngrade.value = false
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIEndpointCapabilities.value = false
       enableOpenAIResponsesMode.value = false
@@ -2446,6 +2657,8 @@ watch(
       enableUpstreamBillingAutoProbe.value = false
       enableCodexCLIOnly.value = false
       enableCodexCLIOnlyAppServer.value = false
+      enableCodexVideoReadBridge.value = false
+      codexVideoReadBridgeMode.value = allOpenAIAPIKey.value ? 'disabled' : 'inherit'
       enableCodexFingerprintMode.value = false
       codexFingerprintMode.value = 'off'
       enableOpenAICompactMode.value = false
@@ -2458,6 +2671,7 @@ watch(
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAILongContextBillingEnabled.value = false
+      openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
       openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
       openAIResponsesMode.value = 'auto'

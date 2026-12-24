@@ -76,8 +76,7 @@ func AnthropicToChatCompletionsRequestWithMinOutputTokens(req *AnthropicRequest,
 	}
 
 	// Tools: Anthropic input_schema is a JSON Schema, directly usable as Chat
-	// function parameters. Server tools (web_search_*) have no Chat Completions
-	// equivalent and are dropped (mirrors responsesToolsToChatTools).
+	// function parameters. Anthropic server tools cannot run on the client.
 	if len(req.Tools) > 0 {
 		tools := anthropicToolsToChatTools(req.Tools)
 		if len(tools) > 0 {
@@ -324,13 +323,27 @@ func anthropicThinkingToReasoningContent(blocks []AnthropicContentBlock, hasTool
 	return strings.Join(parts, "\n")
 }
 
+func unsupportedAnthropicServerTool(toolType string) bool {
+	switch toolType {
+	case "code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
+		"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
+		"advisor_20260301",
+		"tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119":
+		return true
+	}
+	return false
+}
+
 // anthropicToolsToChatTools maps Anthropic tool definitions to Chat Completions
-// function tools. Server-side tools (web_search_*) are dropped — they have no
-// Chat Completions equivalent.
+// function tools. Identify server tools by type: client tools such as
+// computer use can also omit input_schema.
 func anthropicToolsToChatTools(tools []AnthropicTool) []ChatTool {
 	var out []ChatTool
 	for _, t := range tools {
 		if strings.HasPrefix(t.Type, "web_search") {
+			continue
+		}
+		if unsupportedAnthropicServerTool(t.Type) {
 			continue
 		}
 		out = append(out, ChatTool{

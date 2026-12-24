@@ -70,6 +70,24 @@ the route's upstream model is applied before channel/account mapping. Subsequent
 turns can repeat or omit the public model. Changing it requires reconnecting so
 the gateway can resolve the route and select an account again.
 
+## Custom response when no account can be selected
+
+For the Messages, token counting, Chat Completions, Responses, and Gemini
+generation endpoints, a Composite group may return HTTP 503 when the gateway
+cannot select an account. Create an enabled error passthrough rule on the
+Accounts page to customize the response.
+
+1. Enter `composite_no_available_accounts` as the keyword.
+2. Select a routed platform, or leave Platforms empty to match all platforms.
+   For a cross-platform pool, a rule can match any platform in that request's
+   candidate pool. Rule priority still decides which matching rule wins.
+3. Turn off status and message passthrough. Set the custom status to `429` and
+   enter a message such as “No upstream account is currently available for this
+   model. Please retry later.”
+
+The keyword makes the rule specific to local account selection failures that
+would otherwise return 503. An unmatched request keeps its default response.
+
 ## Built-In Detection
 
 Composite routing detects common public model IDs and provider-prefixed IDs:

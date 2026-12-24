@@ -50,6 +50,14 @@ server:
   # Applies to all requests, especially important for h2c first request memory protection
   # 适用于所有请求，对 h2c 第一请求的内存保护尤为重要
   max_request_body_size: 268435456
+  # Graceful shutdown & process-level blue-green reload settings
+  # 优雅停机与进程级蓝绿热升级/热重启配置：
+  # - shutdown_drain_seconds: Keep serving with /health=503 for this many seconds on external stop (default: 0)
+  # - shutdown_timeout_seconds: Max wait for in-flight requests on full SIGTERM/SIGINT stop (default: 5)
+  # - graceful_reload_timeout_seconds: Max wait for in-flight HTTP/SSE/WebSocket streams on old worker during hot reload/upgrade (default: 600)
+  shutdown_drain_seconds: 0
+  shutdown_timeout_seconds: 5
+  graceful_reload_timeout_seconds: 600
   # HTTP/2 Cleartext (h2c) configuration
   # HTTP/2 Cleartext (h2c) 配置
   h2c:
@@ -104,6 +112,9 @@ simple_mode:
   # 仅控制简易模式启动时补齐默认分组；false 不删除已有分组，不改变运行时自动绑定或管理员并发设置。
   # 环境变量：SIMPLE_MODE_AUTO_CREATE_DEFAULT_GROUPS
   auto_create_default_groups: true
+  # 简易模式按 API Key 分组选账号。开启后，未绑定分组的 Key 只可使用未分组账号。
+  # Set SIMPLE_MODE_GROUP_ISOLATION=true to opt into group-scoped scheduling.
+  group_isolation: false
 
 # Enforce API-key 5h/1d/7d spending windows in simple mode; other billing stays disabled.
 simple_mode_key_rate_limit_enabled: false
@@ -168,6 +179,7 @@ security:
       - "api.moonshot.cn"
       - "open.bigmodel.cn"
       - "api.minimaxi.com"
+      - "api.minimax.cn"
       - "opencode.ai"
       - "generativelanguage.googleapis.com"
       - "cloudcode-pa.googleapis.com"
@@ -236,10 +248,15 @@ gateway:
   # Timeout for waiting upstream response headers (seconds)
   # 等待上游响应头超时时间（秒）
   response_header_timeout: 600
+  # Upstream hosts whose replayable JSON request bodies are gzip-compressed.
+  # Empty disables the feature. Exact hosts and "*.example.com" wildcards are supported.
+  # 需要 gzip 压缩上游 JSON 请求体的主机白名单（空=关闭）。
+  # 支持精确主机名和 "*.example.com" 通配。
+  upstream_gzip_request_hosts: []
   # OpenAI/Codex upstream response header timeout (seconds, 0=disabled)
   # OpenAI/Codex 等待上游响应头超时时间（秒，0=禁用本地响应头超时）
   openai_response_header_timeout: 0
-  # Opt out of the fixed 10-minute account cooldown for persistent OpenAI transport failures (DNS/proxy/network).
+  # Opt out of OpenAI gateway transport cooldowns (30 seconds for network reachability, 10 minutes for rejected proxy credentials).
   # Env: GATEWAY_DISABLE_OPENAI_TRANSPORT_ERROR_COOLDOWN=true; default false retains protection.
   # Errors/Ops and bounded request failover remain; HTTP 401/403/429, quota/model limits,
   # stream timeouts and token-refresh cooldowns are unchanged. Existing cooldowns and admin pauses are not cleared.
@@ -269,6 +286,8 @@ gateway:
   # request_body_memory_budget_bytes: 1073741824
   # Individual socket read/write idle deadlines, not the entire SSE lifetime; 0 disables.
   # 上传单次读取、下游单次写入/flush 超时（秒），不会限制正常长流的总时长；0 禁用。
+  # Keep below the reverse proxy's `client_body_timeout` so the application's structured 408 is the one the client sees.
+  # 需低于反向代理的 `client_body_timeout`，确保客户端看到的是应用返回的结构化 408。
   request_body_read_timeout_seconds: 120
   downstream_write_timeout_seconds: 120
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
@@ -321,6 +340,23 @@ gateway:
   # 默认 false：保持纯文本 Codex 请求不被改写；客户端显式提供 image_generation tool 时，
   # 仍会在分组允许图片生成的情况下正常转发。
   codex_image_generation_bridge_enabled: false
+  # Enable opt-in temporary MP4 staging (/v1/files) and server-side video_read bridging
+  # for non-streaming /v1/responses requests backed by direct OpenAI OAuth credentials
+  # (OpenAI API key accounts backed by OAuth/video_read relays can opt in per account via
+  # extra.codex_video_read_bridge=true and never inherit global/channel enablement).
+  # 是否为直连 OpenAI OAuth 账号开启可选的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接
+  # （上游为 OAuth/video_read 网关的 OpenAI API Key 账号可在账号级显式开启 extra.codex_video_read_bridge=true，
+  # 不会随全局或渠道开关隐式开启）。
+  #
+  # Default false keeps /v1/files disabled and passes /v1/responses requests untouched.
+  # Can also be overridden per channel (features_config.codex_video_read_bridge) or per
+  # account (extra.codex_video_read_bridge) with account -> channel -> global precedence.
+  # Staged MP4 bytes stay strictly in-process (never written to disk or Redis); multi-replica
+  # deployments must route /v1/files and /v1/responses with caller/Authorization sticky affinity.
+  # 默认 false：关闭 /v1/files 且不拦截任何请求；也支持在渠道 features_config.codex_video_read_bridge
+  # 或账号 extra.codex_video_read_bridge 按「账号 -> 渠道 -> 全局」优先级覆写。
+  # 暂存 MP4 仅驻留单实例进程内存（不落盘、不写 Redis），多副本部署需在负载均衡层按 Authorization 保持会话亲和。
+  codex_video_read_bridge_enabled: false
   # Optional: template file used to build the final top-level Codex `instructions`.
   # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
   #
@@ -523,9 +559,24 @@ gateway:
   # Concurrency slot expiration time (minutes)
   # 并发槽位过期时间（分钟）
   concurrency_slot_ttl_minutes: 30
+  # On Antigravity Gemini Chat Completions and Responses streams, let the upstream decide
+  # whether to return thought summaries. Long silent thinking periods may hit the stream timeout.
+  # 让上游决定是否返回思考摘要。长时间没有数据的思考阶段可能触发流超时。
+  # Env: GATEWAY_ANTIGRAVITY_GEMINI_OMIT_INCLUDE_THOUGHTS
+  antigravity_gemini_omit_include_thoughts: false
+  # Antigravity cooldown (minutes) after a 429 that carries no reset time.
+  # GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS, when set to a positive value, overrides it in seconds.
+  # Antigravity 上游 429 未带重置时间时的冷却分钟数；环境变量 GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS 为正数时按秒覆盖。
+  antigravity_fallback_cooldown_minutes: 1
   # Stream data interval timeout (seconds), 0=disable
   # 流数据间隔超时（秒），0=禁用
   stream_data_interval_timeout: 180
+  # Non-streaming requests (Anthropic gateway): after the client disconnects, keep waiting
+  # for the upstream response up to this many seconds so usage is still billed; 0=cancel at once.
+  # The upstream response-header wait (response_header_timeout) still applies.
+  # 非流式请求（Anthropic 网关）客户端断开后继续等待上游并照常计费的上限（秒），0=断开即取消；
+  # 等待上游响应头仍受 response_header_timeout 约束。
+  non_stream_client_disconnect_timeout: 1800
   # Stream keepalive interval (seconds), 0=disable
   # 流式 keepalive 间隔（秒），0=禁用
   stream_keepalive_interval: 10
@@ -572,6 +623,9 @@ gateway:
   # Max bytes to log from upstream error body
   # 记录上游错误响应体的最大字节数
   log_upstream_error_body_max_bytes: 2048
+  # Cap for the downstream Retry-After header in seconds (default: 300)
+  # 下发 Retry-After 的最大秒数，避免客户端按超长上游恢复时间长时间挂起（默认：300）
+  retry_after_max_seconds: 300
   # Auto inject anthropic-beta header for API-key accounts when needed (default: off)
   # 需要时自动为 API-key 账户注入 anthropic-beta 头（默认：关闭）
   inject_beta_for_apikey: false
@@ -606,6 +660,9 @@ gateway:
     # Slot cleanup interval (duration)
     # 并发槽位清理周期（时间段）
     slot_cleanup_interval: 30s
+    # Skip clearing other processes' Redis concurrency slots on startup (auto-enabled during hot reload; set true for multi-replica deployments)
+    # 启动时不清理其他进程持有的并发槽位（进程级热升级时自动生效；多副本部署建议设为 true）
+    skip_startup_slot_cleanup: false
     # 是否允许受控回源到 DB（默认 true，保持现有行为）
     db_fallback_enabled: true
     # 受控回源超时（秒），0 表示不额外收紧超时
@@ -1335,6 +1392,7 @@ update:
 #
 # 换其它厂商对象存储：只要它兼容 S3 API 即可直接用；如需完全自定义，实现
 # service.ImageStorage 接口（Save(ctx, key, contentType, data) -> url）即可。
+image_task_result_ttl_seconds: 86400
 image_storage:
   enabled: false
   # S3 兼容端点。AWS 官方可留空；R2 形如 https://<account_id>.r2.cloudflarestorage.com

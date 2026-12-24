@@ -2,8 +2,13 @@ package anthropicfp
 
 import (
 	"bytes"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func TestNormalizeText_ASCIIHyphenIsIdentity(t *testing.T) {
@@ -244,5 +249,185 @@ func TestNormalizeDateline_MultipleSystemReminderBlocksInSameText(t *testing.T) 
 	}
 	if bytes.Contains(out, []byte("2026/07/01")) {
 		t.Fatalf("slash separator must be gone: %s", string(out))
+	}
+}
+
+func legacyNormalizeDateline(body []byte) ([]byte, []DatelineHit, bool) {
+	if len(body) == 0 {
+		return body, nil, false
+	}
+	out := body
+	var hits []DatelineHit
+	changed := false
+
+	sys := gjson.GetBytes(out, "system")
+	if sys.Exists() {
+		switch {
+		case sys.Type == gjson.String:
+			normalized, sysHits := NormalizeText(sys.String())
+			if normalized != sys.String() {
+				if next, err := sjson.SetBytes(out, "system", normalized); err == nil {
+					out = next
+					changed = true
+					hits = append(hits, sysHits...)
+				}
+			}
+		case sys.IsArray():
+			idx := 0
+			sys.ForEach(func(_, item gjson.Result) bool {
+				if item.Get("type").String() == "text" {
+					txt := item.Get("text")
+					if txt.Exists() && txt.Type == gjson.String {
+						normalized, textHits := NormalizeText(txt.String())
+						if normalized != txt.String() {
+							path := fmt.Sprintf("system.%d.text", idx)
+							if next, err := sjson.SetBytes(out, path, normalized); err == nil {
+								out = next
+								changed = true
+								hits = append(hits, textHits...)
+							}
+						}
+					}
+				}
+				idx++
+				return true
+			})
+		}
+	}
+
+	messages := gjson.GetBytes(out, "messages")
+	if messages.IsArray() {
+		msgIdx := -1
+		messages.ForEach(func(_, msg gjson.Result) bool {
+			msgIdx++
+			content := msg.Get("content")
+			if !content.Exists() {
+				return true
+			}
+			switch {
+			case content.Type == gjson.String:
+				normalized, contentHits := normalizeSystemReminderScopedText(content.String())
+				if normalized != content.String() {
+					path := fmt.Sprintf("messages.%d.content", msgIdx)
+					if next, err := sjson.SetBytes(out, path, normalized); err == nil {
+						out = next
+						changed = true
+						hits = append(hits, contentHits...)
+					}
+				}
+			case content.IsArray():
+				contentIdx := -1
+				content.ForEach(func(_, block gjson.Result) bool {
+					contentIdx++
+					if block.Get("type").String() != "text" {
+						return true
+					}
+					txt := block.Get("text")
+					if !txt.Exists() || txt.Type != gjson.String {
+						return true
+					}
+					normalized, textHits := normalizeSystemReminderScopedText(txt.String())
+					if normalized != txt.String() {
+						path := fmt.Sprintf("messages.%d.content.%d.text", msgIdx, contentIdx)
+						if next, err := sjson.SetBytes(out, path, normalized); err == nil {
+							out = next
+							changed = true
+							hits = append(hits, textHits...)
+						}
+					}
+					return true
+				})
+			}
+			return true
+		})
+	}
+
+	if !changed {
+		return body, nil, false
+	}
+	return out, hits, true
+}
+
+func TestNormalizeDateline_MatchesLegacySJSON(t *testing.T) {
+	cases := []string{
+		`{"messages":[{"role":"user","content":"<system-reminder>Today’s date is 2026/07/01.</system-reminder>"}],"system":[{"type":"text","text":"Todayʼs date is 2026/07/02."},{"type":"text","text":"plain"}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>你好 \"quote\" A & B Today’s date is 2026/07/01.</system-reminder>"}]}],"system":"Todayʹs date is 2026-07-03."}`,
+		`{"system":"Today\u2019s date\u0020is 2026/07/04.","messages":[{"role":"user","content":"hello"}]}`,
+		`  {"system":[{"type":"text","text":"Today's date is 2026/07/05."}],"messages":[]}`,
+	}
+	for i, raw := range cases {
+		body := []byte(raw)
+		before := append([]byte(nil), body...)
+		wantOut, wantHits, wantChanged := legacyNormalizeDateline(append([]byte(nil), body...))
+		gotOut, gotHits, gotChanged := NormalizeDateline(body)
+		if string(before) != string(body) {
+			t.Fatalf("case %d mutated input slice", i)
+		}
+		if wantChanged != gotChanged || string(wantOut) != string(gotOut) || len(wantHits) != len(gotHits) {
+			t.Fatalf("case %d mismatch:\nwant (%v, %v): %s\ngot  (%v, %v): %s", i, wantChanged, wantHits, wantOut, gotChanged, gotHits, gotOut)
+		}
+	}
+}
+
+func TestNormalizeDateline_FastGateZeroAllocWhenAbsent(t *testing.T) {
+	body := []byte(`{"system":[{"type":"text","text":"You are Claude Code."}],"messages":[{"role":"user","content":"` + strings.Repeat("a", 64<<10) + `"}]}`)
+	allocs := testing.AllocsPerRun(20, func() {
+		out, hits, changed := NormalizeDateline(body)
+		if changed || len(hits) != 0 || &out[0] != &body[0] {
+			t.Fatalf("expected identity no-op")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs on dateline-free body, got %v", allocs)
+	}
+}
+
+func TestNormalizeDateline_LargePayloadAllocation(t *testing.T) {
+	const itemCount = 1500
+	buildBody := func(padBytes int) []byte {
+		var b bytes.Buffer
+		_, _ = b.WriteString(`{"system":[`)
+		for i := 0; i < itemCount/2; i++ {
+			if i > 0 {
+				_ = b.WriteByte(',')
+			}
+			_, _ = b.WriteString(`{"type":"text","text":"Today’s date is 2026/07/01."}`)
+		}
+		_, _ = b.WriteString(`],"messages":[{"role":"user","content":[`)
+		for i := 0; i < itemCount/2; i++ {
+			if i > 0 {
+				_ = b.WriteByte(',')
+			}
+			_, _ = b.WriteString(`{"type":"text","text":"<system-reminder>Todayʼs date is 2026/07/01.</system-reminder>"}`)
+		}
+		_, _ = b.WriteString(`]}],"padding":"`)
+		_, _ = b.WriteString(strings.Repeat("p", padBytes))
+		_, _ = b.WriteString(`"}`)
+		return b.Bytes()
+	}
+
+	measure := func(body []byte) ([]byte, []DatelineHit, bool, uint64) {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		out, hits, changed := NormalizeDateline(body)
+		runtime.ReadMemStats(&after)
+		return out, hits, changed, after.TotalAlloc - before.TotalAlloc
+	}
+
+	smallBody := buildBody(16 << 10)
+	largeBody := buildBody(2 << 20)
+	_, smallHits, smallChanged, smallAlloc := measure(smallBody)
+	largeOut, largeHits, largeChanged, largeAlloc := measure(largeBody)
+
+	if !smallChanged || !largeChanged || len(smallHits) != itemCount || len(largeHits) != itemCount {
+		t.Fatalf("unexpected dateline normalization result")
+	}
+	if !gjson.ValidBytes(largeOut) {
+		t.Fatalf("output must be valid JSON")
+	}
+	// Single-pass splicing grows proportionally to the payload size delta.
+	deltaBytes := uint64(len(largeBody) - len(smallBody))
+	if largeAlloc > smallAlloc && largeAlloc-smallAlloc > 8*deltaBytes {
+		t.Fatalf("unexpected allocation growth: small=%d large=%d deltaBytes=%d", smallAlloc, largeAlloc, deltaBytes)
 	}
 }

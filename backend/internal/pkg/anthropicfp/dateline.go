@@ -10,13 +10,17 @@
 package anthropicfp
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // datelineRegexes matches the fingerprinted sentence with any of the four
@@ -191,54 +195,121 @@ func normalizeSystemReminderScopedText(text string) (string, []DatelineHit) {
 // The function is a pure transform: it never modifies the input slice, and if
 // no rewrite is needed it returns the original slice (identity), a nil hit
 // slice, and changed=false.
+type datelineSpanEdit struct {
+	start       int
+	end         int
+	originalRaw string
+	replacement []byte
+}
+
+func encodeDatelineJSONString(s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > 0x7f || s[i] == '"' || s[i] == '\\' {
+			encoded, _ := json.Marshal(s)
+			return encoded
+		}
+	}
+	buf := make([]byte, 0, len(s)+2)
+	buf = append(buf, '"')
+	buf = append(buf, s...)
+	return append(buf, '"')
+}
+
+func applyDatelineSpanEdits(body []byte, edits []datelineSpanEdit) ([]byte, bool) {
+	if len(edits) == 0 {
+		return body, false
+	}
+	cmpStart := func(a, b datelineSpanEdit) int { return cmp.Compare(a.start, b.start) }
+	if !slices.IsSortedFunc(edits, cmpStart) {
+		slices.SortFunc(edits, cmpStart)
+	}
+	newLen := len(body)
+	last := 0
+	for _, edit := range edits {
+		spanLen := edit.end - edit.start
+		if edit.start <= 0 || edit.start < last || edit.end > len(body) ||
+			spanLen != len(edit.originalRaw) || string(body[edit.start:edit.end]) != edit.originalRaw {
+			return body, false
+		}
+		newLen += len(edit.replacement) - spanLen
+		last = edit.end
+	}
+	out := make([]byte, 0, newLen)
+	last = 0
+	for _, edit := range edits {
+		out = append(out, body[last:edit.start]...)
+		out = append(out, edit.replacement...)
+		last = edit.end
+	}
+	out = append(out, body[last:]...)
+	return out, true
+}
+
+var (
+	datelineLiteralGateBytes = []byte("date is ")
+	datelineUnicodeEscLower  = []byte(`\u`)
+	datelineUnicodeEscUpper  = []byte(`\U`)
+)
+
+func parseDatelineJSONView(body []byte) gjson.Result {
+	if len(body) == 0 {
+		return gjson.Result{}
+	}
+	return gjson.Parse(unsafe.String(unsafe.SliceData(body), len(body)))
+}
+
 func NormalizeDateline(body []byte) ([]byte, []DatelineHit, bool) {
 	if len(body) == 0 {
 		return body, nil, false
 	}
-	out := body
+	if !bytes.Contains(body, datelineLiteralGateBytes) &&
+		!bytes.Contains(body, datelineUnicodeEscLower) &&
+		!bytes.Contains(body, datelineUnicodeEscUpper) {
+		return body, nil, false
+	}
+	root := parseDatelineJSONView(body)
 	var hits []DatelineHit
-	changed := false
+	var edits []datelineSpanEdit
+	recordEdit := func(target gjson.Result, normalized string, textHits []DatelineHit) {
+		if target.Index <= 0 || len(target.Raw) == 0 {
+			return
+		}
+		edits = append(edits, datelineSpanEdit{
+			start:       target.Index,
+			end:         target.Index + len(target.Raw),
+			originalRaw: target.Raw,
+			replacement: encodeDatelineJSONString(normalized),
+		})
+		hits = append(hits, textHits...)
+	}
 
-	sys := gjson.GetBytes(out, "system")
+	sys := root.Get("system")
 	if sys.Exists() {
 		switch {
 		case sys.Type == gjson.String:
 			normalized, sysHits := NormalizeText(sys.String())
 			if normalized != sys.String() {
-				if next, err := sjson.SetBytes(out, "system", normalized); err == nil {
-					out = next
-					changed = true
-					hits = append(hits, sysHits...)
-				}
+				recordEdit(sys, normalized, sysHits)
 			}
 		case sys.IsArray():
-			idx := 0
 			sys.ForEach(func(_, item gjson.Result) bool {
 				if item.Get("type").String() == "text" {
 					t := item.Get("text")
 					if t.Exists() && t.Type == gjson.String {
 						normalized, textHits := NormalizeText(t.String())
 						if normalized != t.String() {
-							path := fmt.Sprintf("system.%d.text", idx)
-							if next, err := sjson.SetBytes(out, path, normalized); err == nil {
-								out = next
-								changed = true
-								hits = append(hits, textHits...)
-							}
+							recordEdit(t, normalized, textHits)
 						}
 					}
 				}
-				idx++
 				return true
 			})
 		}
 	}
 
-	messages := gjson.GetBytes(out, "messages")
+	messages := root.Get("messages")
 	if messages.IsArray() {
-		msgIdx := -1
 		messages.ForEach(func(_, msg gjson.Result) bool {
-			msgIdx++
 			content := msg.Get("content")
 			if !content.Exists() {
 				return true
@@ -247,17 +318,10 @@ func NormalizeDateline(body []byte) ([]byte, []DatelineHit, bool) {
 			case content.Type == gjson.String:
 				normalized, contentHits := normalizeSystemReminderScopedText(content.String())
 				if normalized != content.String() {
-					path := fmt.Sprintf("messages.%d.content", msgIdx)
-					if next, err := sjson.SetBytes(out, path, normalized); err == nil {
-						out = next
-						changed = true
-						hits = append(hits, contentHits...)
-					}
+					recordEdit(content, normalized, contentHits)
 				}
 			case content.IsArray():
-				contentIdx := -1
 				content.ForEach(func(_, block gjson.Result) bool {
-					contentIdx++
 					if block.Get("type").String() != "text" {
 						return true
 					}
@@ -267,12 +331,7 @@ func NormalizeDateline(body []byte) ([]byte, []DatelineHit, bool) {
 					}
 					normalized, textHits := normalizeSystemReminderScopedText(t.String())
 					if normalized != t.String() {
-						path := fmt.Sprintf("messages.%d.content.%d.text", msgIdx, contentIdx)
-						if next, err := sjson.SetBytes(out, path, normalized); err == nil {
-							out = next
-							changed = true
-							hits = append(hits, textHits...)
-						}
+						recordEdit(t, normalized, textHits)
 					}
 					return true
 				})
@@ -281,7 +340,11 @@ func NormalizeDateline(body []byte) ([]byte, []DatelineHit, bool) {
 		})
 	}
 
-	if !changed {
+	if len(edits) == 0 {
+		return body, nil, false
+	}
+	out, ok := applyDatelineSpanEdits(body, edits)
+	if !ok {
 		return body, nil, false
 	}
 	return out, hits, true
