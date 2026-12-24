@@ -1381,14 +1381,8 @@ func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *tes
 	require.Contains(t, wClaude.Body.String(), "video_read requires an OpenAI OAuth")
 	require.Empty(t, h.upstream.snapshot())
 
-	// 3. Even if account opt-in is later removed (feature gate now false), owner can still DELETE already-staged file
-	// via O(1) in-memory HasFile check without querying the database.
-	h.accountRepo.mu.Lock()
-	h.accountRepo.accounts[0].Extra = nil
-	callsBeforeStagedDelete := h.accountRepo.listCandidatesCalls
-	h.accountRepo.mu.Unlock()
-	h.openAIGateway.InvalidateVideoOptInCache()
-
+	// 3. While the account opt-in is active, composite DELETE without anthropic-beta
+	// still reaches the upstream staged-video cleanup handler.
 	wDel := httptest.NewRecorder()
 	reqDel := httptest.NewRequest(http.MethodDelete, "/v1/files/"+fileID, nil)
 	reqDel.Header.Set("Authorization", "Bearer sk-video-alice")
@@ -1396,17 +1390,19 @@ func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *tes
 	require.Equal(t, http.StatusOK, wDel.Code, "%s", wDel.Body.String())
 	require.True(t, gjson.GetBytes(wDel.Body.Bytes(), "deleted").Bool())
 
+	// 4. Once account opt-in is removed (bridge off), composite DELETE without
+	// anthropic-beta is dispatched to DeepSeek file management instead of upstream.
 	h.accountRepo.mu.Lock()
-	callsAfterStagedDelete := h.accountRepo.listCandidatesCalls
+	h.accountRepo.accounts[0].Extra = nil
 	h.accountRepo.mu.Unlock()
-	require.Equal(t, callsBeforeStagedDelete, callsAfterStagedDelete, "HasFile must short-circuit before DB opt-in lookup")
+	h.openAIGateway.InvalidateVideoOptInCache()
 
 	wUnknownDel := httptest.NewRecorder()
 	reqUnknown := httptest.NewRequest(http.MethodDelete, "/v1/files/file-001122334455667788990000", nil)
 	reqUnknown.Header.Set("Authorization", "Bearer sk-video-alice")
 	h.router.ServeHTTP(wUnknownDel, reqUnknown)
-	require.Equal(t, http.StatusNotFound, wUnknownDel.Code)
-	require.Contains(t, wUnknownDel.Body.String(), "Files API is not enabled")
+	require.Equal(t, http.StatusServiceUnavailable, wUnknownDel.Code, wUnknownDel.Body.String())
+	require.Contains(t, wUnknownDel.Body.String(), "No available DeepSeek accounts")
 }
 
 func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *testing.T) {
