@@ -32,6 +32,10 @@ var (
 	// claudeCLIUAVersionPrefixRegex 匹配 claude-cli UA 开头的 "claude-cli/x.y.z" 版本号段，
 	// 供版本下限抬升时就地替换版本号使用；UA 其余部分（括号内的真实客户端形态等）原样保留。
 	claudeCLIUAVersionPrefixRegex = regexp.MustCompile(`(?i)^(claude-cli)/\d+\.\d+\.\d+`)
+
+	// claudeCLIThirdPartyMarkerRegex 匹配 claude-desktop-3p 等第三方客户端标记，
+	// 这类标记不得持久化为 OAuth 账号指纹，也不应透传到 Anthropic 上游。
+	claudeCLIThirdPartyMarkerRegex = regexp.MustCompile(`(?i)\bclaude-(?:[a-z0-9]+-)+3p\b`)
 )
 
 const (
@@ -64,6 +68,9 @@ func isAcceptableFingerprintUserAgent(ua string) bool {
 	if !fingerprintUserAgentPattern.MatchString(ua) {
 		return false
 	}
+	if claudeCLIThirdPartyMarkerRegex.MatchString(ua) {
+		return false
+	}
 	// 非 claude-cli 产品不做版本区间约束：形态合法即可，避免误伤其他合法客户端。
 	if extractProduct(ua) != claudeCLIUserAgentProduct {
 		return true
@@ -93,7 +100,7 @@ func isAcceptableFingerprintUserAgent(ua string) bool {
 // 约束：
 //   - 只对 claude-cli 产品生效，其它产品一律不动，避免误伤别的合法客户端；
 //   - 只升不降：版本等于或高于 CLICurrentVersion（含客户端上报的更新版本）时不做任何改动；
-//   - 只替换 claude-cli/ 后的版本号段，UA 其余部分（如 "(external, claude-desktop-3p,
+//   - 只替换 claude-cli/ 后的版本号段，UA 其余部分（如 "(external, claude-vscode,
 //     agent-sdk/0.3.100)"）原样保留，不重建整个字符串、不退化为 defaultFingerprint.UserAgent；
 //   - X-Stainless-* 字段不在此处理，维持调用方的既有 merge 语义。
 func floorClaudeCLIUserAgentVersion(ua string) (string, bool) {
@@ -115,6 +122,38 @@ func floorClaudeCLIUserAgentVersion(ua string) (string, bool) {
 		return ua, false
 	}
 	return floored, true
+}
+
+// hasClaudeCLIThirdPartyMarker 判断 UA 是否携带 claude-*-3p 第三方标记。
+func hasClaudeCLIThirdPartyMarker(ua string) bool {
+	return claudeCLIThirdPartyMarkerRegex.MatchString(strings.TrimSpace(ua))
+}
+
+// sanitizeClaudeOAuthUserAgent 清理 OAuth 路径上的第三方标记 UA；版本号异常时回退默认 UA。
+func sanitizeClaudeOAuthUserAgent(ua string) string {
+	sanitized, _ := sanitizeClaudeOAuthUserAgentWithFallback(ua, claude.DefaultUserAgent())
+	return sanitized
+}
+
+// sanitizeClaudeOAuthUserAgentWithFallback 清理第三方标记 UA，版本号合法时保留原版本号并
+// 改写为标准 CLI 形态；形态异常或版本不合理时回退调用方传入的 fallbackUA 并返回 usedFallback=true。
+func sanitizeClaudeOAuthUserAgentWithFallback(ua, fallbackUA string) (string, bool) {
+	trimmed := strings.TrimSpace(ua)
+	if !claudeCLIThirdPartyMarkerRegex.MatchString(trimmed) {
+		return ua, false
+	}
+	if fingerprintUserAgentPattern.MatchString(trimmed) {
+		if version := ExtractCLIVersion(trimmed); version != "" {
+			candidate := claudeCLIUserAgentProduct + "/" + version + " (external, cli)"
+			if isAcceptableFingerprintUserAgent(candidate) {
+				return candidate, false
+			}
+		}
+	}
+	if fallbackUA != "" {
+		return fallbackUA, true
+	}
+	return claude.DefaultUserAgent(), true
 }
 
 // defaultFingerprint 返回默认指纹值（当客户端未提供时使用）。
@@ -183,7 +222,8 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 
 		// 只在真正阻止了一次写入时记录，便于定位污染源，同时避免被毒化客户端的
 		// 高频重试刷屏（无重置头的 429 会落到 5 秒兜底冷却，重试相当密集）。
-		if !uaAcceptable && clientUA != "" && isNewerVersion(clientUA, cached.UserAgent) {
+		// 带 -3p 标记的合法第三方客户端属于常态流量，缓存命中时不逐次记日志。
+		if !uaAcceptable && clientUA != "" && !hasClaudeCLIThirdPartyMarker(clientUA) && isNewerVersion(clientUA, cached.UserAgent) {
 			logger.LegacyPrintf("service.identity",
 				"Rejected fingerprint user-agent for account %d: %q (malformed or implausible version)",
 				accountID, clientUA)
@@ -201,7 +241,7 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 			}
 			needWrite = true
 			logger.LegacyPrintf("service.identity",
-				"Replaced malformed cached fingerprint for account %d: %q -> %q",
+				"Replaced unacceptable cached fingerprint for account %d: %q -> %q",
 				accountID, poisoned, cached.UserAgent)
 		} else {
 			// 客户端送来更新版本时的常规升级：merge 语义 — 仅更新请求中实际携带的字段，
@@ -246,7 +286,7 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 	// 畸形 UA 在这里落库后就成了账号的长期身份，必须同样拒绝。
 	if !uaAcceptable && clientUA != "" {
 		logger.LegacyPrintf("service.identity",
-			"Rejected fingerprint user-agent for account %d: %q (malformed or implausible version)",
+			"Rejected fingerprint user-agent for account %d: %q (malformed, third-party, or implausible version)",
 			accountID, clientUA)
 	}
 	fp := s.createFingerprintFromHeaders(headers)

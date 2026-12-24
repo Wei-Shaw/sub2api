@@ -60,13 +60,15 @@ func decodeOpenAIWSHTTPBridgeLoweredTools(raw json.RawMessage) []any {
 	return tools
 }
 
+// Both callers supply an already-normalized object (json.Marshal in
+// prepareOpenAIWSHTTPBridgeBody / tool adaptation). It has unique keys. Only
+// copy tools; unmarshalling every raw field would copy the full conversation.
 func openAIWSHTTPBridgeRawField(body []byte, name string) (json.RawMessage, bool) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	value := gjson.Get(openAIWSPayloadStringView(body), name)
+	if !value.Exists() {
 		return nil, false
 	}
-	raw, present := fields[name]
-	return append(json.RawMessage(nil), raw...), present
+	return json.RawMessage(value.Raw), true
 }
 
 func openAIWSHTTPBridgeToolUpstreamName(account *Account) string {
@@ -96,13 +98,6 @@ func (s *OpenAIGatewayService) openAIWSHTTPBridgeEnabled() bool {
 	return s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.HTTPBridgeEnabled
 }
 
-func (s *OpenAIGatewayService) openAIWSHTTPBridgeThresholdBytes() int64 {
-	if s == nil || s.cfg == nil || s.cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes <= 0 {
-		return openAIWSHTTPBridgeThresholdBytesDefault
-	}
-	return s.cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes
-}
-
 func (s *OpenAIGatewayService) shouldBridgeOpenAIWSHTTP(account *Account, payloadBytes int, previousResponseID string) bool {
 	if account != nil && account.Platform == PlatformGrok {
 		return true
@@ -113,7 +108,7 @@ func (s *OpenAIGatewayService) shouldBridgeOpenAIWSHTTP(account *Account, payloa
 	if strings.TrimSpace(previousResponseID) != "" {
 		return false
 	}
-	threshold := s.openAIWSHTTPBridgeThresholdBytes()
+	threshold, _ := s.openAIWSHTTPBridgeThreshold(account)
 	return threshold > 0 && int64(payloadBytes) >= threshold
 }
 
@@ -121,7 +116,10 @@ func (s *OpenAIGatewayService) shouldBridgeOpenAIWSPassthroughFirstMessage(accou
 	if account != nil && account.Platform == PlatformGrok {
 		return true
 	}
-	if !s.openAIWSHTTPBridgeEnabled() || int64(len(payload)) < s.openAIWSHTTPBridgeThresholdBytes() {
+	if !s.openAIWSHTTPBridgeEnabled() {
+		return false
+	}
+	if threshold, _ := s.openAIWSHTTPBridgeThreshold(account); int64(len(payload)) < threshold {
 		return false
 	}
 	if !json.Valid(payload) {
@@ -261,40 +259,65 @@ func prepareOpenAIWSHTTPBridgeBody(account *Account, payload []byte) ([]byte, er
 type openAIWSToolCallReplayCollector struct {
 	items    []json.RawMessage
 	seen     map[string]struct{}
-	allItems []json.RawMessage
-	allSeen  map[string]struct{}
+	all      openAIWSReplayOutput
+	reserve  func(int) bool
+	disabled bool
+	overflow bool
 }
 
 func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) {
+	if c.disabled || c.overflow {
+		return
+	}
+	forEachOpenAIWSReplayOutputItem(eventType, message, func(item gjson.Result) bool {
+		c.all.addItem(item)
+		if !c.all.overflow {
+			c.addItem(item)
+		}
+		c.overflow = c.overflow || c.all.overflow
+		if c.overflow {
+			c.all = openAIWSReplayOutput{}
+			c.items, c.seen = nil, nil
+		}
+		return !c.overflow
+	})
+}
+
+func forEachOpenAIWSReplayOutputItem(eventType string, message []byte, add func(gjson.Result) bool) {
+	body := openAIWSPayloadStringView(message)
 	switch strings.TrimSpace(eventType) {
 	case "response.output_item.done":
-		item := gjson.GetBytes(message, "item")
-		c.addAllItem(item)
-		c.addItem(item)
+		add(gjson.Get(body, "item"))
 	case "response.completed", "response.done":
-		output := gjson.GetBytes(message, "response.output")
-		if !output.IsArray() {
-			return
-		}
-		for _, item := range output.Array() {
-			c.addAllItem(item)
-			c.addItem(item)
+		output := gjson.Get(body, "response.output")
+		if output.IsArray() {
+			output.ForEach(func(_, item gjson.Result) bool {
+				return add(item)
+			})
 		}
 	}
 }
 
-// Items/AllItems 返回浅拷贝头数组；正文由 collector 独立分配且此后不可变，
-// 调用方按 replay 所有权不变式共享持有。
+// Items and AllItems return independent slice headers with immutable item bytes.
 func (c *openAIWSToolCallReplayCollector) Items() []json.RawMessage {
 	return slices.Clone(c.items)
 }
 
 func (c *openAIWSToolCallReplayCollector) AllItems() []json.RawMessage {
-	return slices.Clone(c.allItems)
+	return slices.Clone(c.all.items)
 }
 
-func (c *openAIWSToolCallReplayCollector) addAllItem(item gjson.Result) {
-	if !item.Exists() || item.Type != gjson.JSON {
+// openAIWSReplayOutput collects completed output items once, even when both
+// output_item.done and the terminal response carry the same item.
+type openAIWSReplayOutput struct {
+	items    []json.RawMessage
+	seen     map[string]struct{}
+	overflow bool
+	reserve  func(int) bool
+}
+
+func (c *openAIWSReplayOutput) addItem(item gjson.Result) {
+	if c.overflow || !item.Exists() || item.Type != gjson.JSON {
 		return
 	}
 	raw := strings.TrimSpace(item.Raw)
@@ -308,14 +331,21 @@ func (c *openAIWSToolCallReplayCollector) addAllItem(item gjson.Result) {
 	if key == "" {
 		key = raw
 	}
-	if c.allSeen == nil {
-		c.allSeen = make(map[string]struct{})
-	}
-	if _, ok := c.allSeen[key]; ok {
+	if _, ok := c.seen[key]; ok {
 		return
 	}
-	c.allSeen[key] = struct{}{}
-	c.allItems = append(c.allItems, json.RawMessage(raw))
+	if c.reserve != nil && !c.reserve(len(raw)+responsesWSBridgeHistoryItemOverhead+len(key)) {
+		c.overflow = true
+		c.items = nil
+		c.seen = nil
+		return
+	}
+	if c.seen == nil {
+		c.seen = make(map[string]struct{})
+	}
+	// Event buffers can be reused by streaming writers. Own the item and key.
+	c.seen[strings.Clone(key)] = struct{}{}
+	c.items = append(c.items, json.RawMessage(raw))
 }
 
 func (c *openAIWSToolCallReplayCollector) addItem(item gjson.Result) {
@@ -336,13 +366,17 @@ func (c *openAIWSToolCallReplayCollector) addItem(item gjson.Result) {
 	if key == "" {
 		key = raw
 	}
-	if c.seen == nil {
-		c.seen = make(map[string]struct{})
-	}
 	if _, ok := c.seen[key]; ok {
 		return
 	}
-	c.seen[key] = struct{}{}
+	if c.reserve != nil && !c.reserve(len(raw)+responsesWSBridgeHistoryItemOverhead+len(key)) {
+		c.overflow = true
+		return
+	}
+	if c.seen == nil {
+		c.seen = make(map[string]struct{})
+	}
+	c.seen[strings.Clone(key)] = struct{}{}
 	c.items = append(c.items, json.RawMessage(raw))
 }
 
@@ -429,6 +463,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	imageInputSize string,
 	grokCacheIdentity string,
 	turn int,
+	replayCollector *openAIWSToolCallReplayCollector,
 	writeClientMessage func([]byte) error,
 ) (*OpenAIForwardResult, error) {
 	if s == nil {
@@ -519,6 +554,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			body = liteBody
 		}
 	}
+	if body, err = compactOpenAIWSHTTPBridgeAdditionalToolsIDs(account, body); err != nil {
+		return nil, fmt.Errorf("normalize http bridge additional_tools ids: %w", err)
+	}
 
 	buildUpstreamRequest := func(requestBody []byte) (*http.Request, error) {
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
@@ -598,7 +636,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
-		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		if !markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil) {
+			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
+		}
 		if resp.StatusCode == http.StatusBadRequest &&
 			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
 			s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(
@@ -659,7 +699,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	eventCount := 0
 	tokenEventCount := 0
 	terminalEventCount := 0
-	replayCollector := &openAIWSToolCallReplayCollector{}
+	if replayCollector == nil {
+		replayCollector = &openAIWSToolCallReplayCollector{}
+	}
 	firstEventType := ""
 	lastEventType := ""
 	upstreamTerminalEvent := ""
@@ -697,7 +739,6 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(body)),
 			ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(body, mappedModel, originalModel), body, mappedModel),
-			RequestedReasoningEffort:      CanonicalRequestedReasoningEffort(body, originalModel, mappedModel),
 			Stream:                        reqStream,
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
@@ -814,8 +855,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if openAIWSMessageShouldParseUsage(eventType, upstreamMessage) {
 			parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
 		}
-		if eventType == "error" || eventType == "response.failed" {
-			markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+		switch eventType {
+		case "error", "response.failed":
+			if !markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+			}
+		case "response.incomplete":
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
 		}
 		imageCounter.AddSSEData(upstreamMessage)
 
@@ -911,6 +957,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if eventType == "error" || eventType == "response.failed" {
 			if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 				clientMessage = rewritten
+			}
+			if stripped, ok := stripOpenAISafetyReviewDetailsForClient(clientMessage); ok {
+				clientMessage = stripped
 			}
 		}
 		if !clientDisconnected && !suppressClientMessage {
@@ -1032,6 +1081,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 }
 
 func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, currentPayload []byte, originalModel string) (string, error) {
+	// Same exclusions as resolveGrokCacheIdentity. Do not reparse and
+	// normalize the conversation seed when cache routing is inapplicable.
+	if getAPIKeyIDFromContext(c) <= 0 || isOpenAIResponsesCompactPath(c) {
+		return "", nil
+	}
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, seedPayload)
 	if err != nil {
 		return "", err
@@ -1059,4 +1113,23 @@ func resolveGrokWSUpstreamModel(account *Account, body []byte, originalModel str
 		upstreamModel = grokDefaultResponsesModel
 	}
 	return upstreamModel
+}
+
+// compactOpenAIWSHTTPBridgeAdditionalToolsIDs gives a WebSocket frame that the
+// HTTP bridge forwards upstream over HTTP the same additional_tools id
+// compaction an OAuth HTTP request gets in
+// normalizeOpenAIResponsesCompatibilityBodyWithOptions. WebSocket frames keep
+// the client's ids; once bridged, the frame is an HTTP request again.
+func compactOpenAIWSHTTPBridgeAdditionalToolsIDs(account *Account, body []byte) ([]byte, error) {
+	if account == nil || !account.IsOpenAI() || !account.IsOpenAIOAuthLike() {
+		return body, nil
+	}
+	next, changed, err := normalizeCodexAdditionalToolsIDsBody(body)
+	if err != nil {
+		return body, err
+	}
+	if !changed {
+		return body, nil
+	}
+	return next, nil
 }

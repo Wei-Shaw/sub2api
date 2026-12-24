@@ -1287,7 +1287,7 @@ func TestExtractAnthropicSSEDataLine(t *testing.T) {
 
 func TestGatewayService_ParseSSEUsagePassthrough_MessageStartFallbacks(t *testing.T) {
 	usage := &ClaudeUsage{}
-	data := `{"type":"message_start","message":{"usage":{"input_tokens":12,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cached_tokens":9,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}}}`
+	data := `{"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":0,"cached_tokens":9,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}}}`
 
 	parseSSEUsagePassthrough(data, usage)
 
@@ -1341,6 +1341,75 @@ func TestGatewayService_ParseSSEUsagePassthrough_FallbackFromUsageNode(t *testin
 	require.Equal(t, 3, usage.CacheCreationInputTokens)
 }
 
+func TestGatewayService_ParseSSEUsagePassthrough_OtherEventCacheCreation(t *testing.T) {
+	tests := []struct {
+		name          string
+		start         string
+		snapshots     []string
+		wantAggregate int
+	}{
+		{
+			name:          "omitted aggregate merges partial TTL snapshots",
+			snapshots:     []string{`{"cache_creation":{"ephemeral_5m_input_tokens":2}}`, `{"cache_creation":{"ephemeral_5m_input_tokens":null,"ephemeral_1h_input_tokens":1}}`},
+			wantAggregate: 3,
+		},
+		{
+			name:          "null aggregate falls back to TTL",
+			snapshots:     []string{`{"cache_creation_input_tokens":null,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":1}}`},
+			wantAggregate: 3,
+		},
+		{
+			name:          "explicit zero retains raw TTL",
+			snapshots:     []string{`{"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":1}}`},
+			wantAggregate: 3,
+		},
+		{
+			name:          "previous explicit aggregate survives null",
+			start:         `{"cache_creation_input_tokens":9}`,
+			snapshots:     []string{`{"cache_creation_input_tokens":null,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":1}}`},
+			wantAggregate: 9,
+		},
+		{
+			name:          "previous explicit zero survives omitted aggregate",
+			start:         `{"cache_creation_input_tokens":0}`,
+			snapshots:     []string{`{"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":1}}`},
+			wantAggregate: 3,
+		},
+		{
+			name:          "explicit zero preserves previous aggregate",
+			start:         `{"cache_creation_input_tokens":9}`,
+			snapshots:     []string{`{"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":1}}`},
+			wantAggregate: 9,
+		},
+	}
+	for _, test := range tests {
+		for _, location := range []string{"usage", "message.usage", "null usage with message.usage"} {
+			t.Run(test.name+"/"+location, func(t *testing.T) {
+				usage := &ClaudeUsage{}
+				if test.start != "" {
+					parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":`+test.start+`}}`, usage)
+				}
+				for _, snapshot := range test.snapshots {
+					data := `{"type":"content_block_delta","usage":` + snapshot + `}`
+					switch location {
+					case "message.usage":
+						data = `{"type":"content_block_delta","message":{"usage":` + snapshot + `}}`
+					case "null usage with message.usage":
+						data = `{"type":"content_block_delta","usage":null,"message":{"usage":` + snapshot + `}}`
+					}
+					parseSSEUsagePassthrough(data, usage)
+					previous := *usage
+					parseSSEUsagePassthrough(data, usage)
+					require.Equal(t, previous, *usage, "repeated cumulative snapshots must be idempotent")
+				}
+				require.Equal(t, test.wantAggregate, usage.CacheCreationInputTokens)
+				require.Equal(t, 2, usage.CacheCreation5mTokens)
+				require.Equal(t, 1, usage.CacheCreation1hTokens)
+			})
+		}
+	}
+}
+
 func TestParseClaudeUsageFromResponseBody(t *testing.T) {
 	t.Run("empty or missing usage", func(t *testing.T) {
 		got := parseClaudeUsageFromResponseBody(nil)
@@ -1353,7 +1422,7 @@ func TestParseClaudeUsageFromResponseBody(t *testing.T) {
 	})
 
 	t.Run("parse all usage fields and fallback", func(t *testing.T) {
-		body := []byte(`{"usage":{"input_tokens":21,"output_tokens":34,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cached_tokens":13,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":8}}}`)
+		body := []byte(`{"usage":{"input_tokens":21,"output_tokens":34,"cache_read_input_tokens":0,"cached_tokens":13,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":8}}}`)
 		got := parseClaudeUsageFromResponseBody(body)
 		require.Equal(t, 21, got.InputTokens)
 		require.Equal(t, 34, got.OutputTokens)
@@ -1915,5 +1984,65 @@ func TestSonnet55BedrockCCCompatTransformsBeforeValidation(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "low", gjson.GetBytes(prepared, "output_config.effort").String())
 		})
+	}
+}
+
+func TestClaude56BedrockCCCompatAndValidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(56)
+	channels := &ChannelService{}
+	channels.cache.Store(&channelCache{
+		loadedAt: time.Now(),
+		channelByGroupID: map[int64]*Channel{
+			groupID: {Status: StatusActive, FeaturesConfig: map[string]any{featureKeyBedrockCCCompat: true}},
+		},
+	})
+	svc := &GatewayService{channelService: channels}
+	account := &Account{
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeBedrock,
+		Credentials: map[string]any{
+			"aws_region": "eu-west-1",
+		},
+	}
+	for reqModel, wantBedrock := range map[string]string{
+		"claude-opus-5-6":   "global.anthropic.claude-opus-5-6",
+		"claude-sonnet-5-6": "global.anthropic.claude-sonnet-5-6",
+	} {
+		for _, tc := range []struct {
+			name     string
+			thinking string
+			wantErr  bool
+		}{
+			{name: "enabled with budget", thinking: `{"type":"enabled","budget_tokens":2048}`},
+			{name: "enabled without budget", thinking: `{"type":"enabled"}`},
+			{name: "adaptive with budget", thinking: `{"type":"adaptive","budget_tokens":1024}`},
+			{name: "disabled remains rejected", thinking: `{"type":"disabled"}`, wantErr: true},
+		} {
+			t.Run(reqModel+"/"+tc.name, func(t *testing.T) {
+				body := []byte(`{"model":"` + reqModel + `","max_tokens":1024,"messages":[{"role":"user","content":"hello"}],"thinking":` + tc.thinking + `,"output_config":{"effort":"xhigh"}}`)
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+				converted := svc.ApplyBedrockCCCompat(c, body, reqModel, account, &groupID)
+				mapped, ok := ResolveBedrockModelID(account, reqModel)
+				require.True(t, ok)
+				require.Equal(t, wantBedrock, mapped)
+
+				err := validateClaude55Request(converted, mapped)
+				if tc.wantErr {
+					require.ErrorContains(t, err, "requires adaptive thinking")
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, "adaptive", gjson.GetBytes(converted, "thinking.type").String())
+				require.False(t, gjson.GetBytes(converted, "thinking.budget_tokens").Exists())
+
+				prepared, err := PrepareBedrockRequestBodyWithTokens(converted, mapped, nil, false)
+				require.NoError(t, err)
+				require.Equal(t, "xhigh", gjson.GetBytes(prepared, "output_config.effort").String())
+			})
+		}
 	}
 }

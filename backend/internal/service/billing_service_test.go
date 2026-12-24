@@ -144,6 +144,38 @@ func TestGetModelPricing_JevLatestInputOnlyAndChannelOverride(t *testing.T) {
 	require.Equal(t, output, pricing.OutputPricePerToken)
 }
 
+func TestGetModelPricing_JevAndClefFallback(t *testing.T) {
+	svc := newTestBillingService()
+
+	tests := []struct {
+		model string
+		input float64
+	}{
+		{"jev-latest", 0.042 / 1_000_000},
+		{"jev-1.16.0", 0.042 / 1_000_000},
+		{"jev-1.14.0", 0.042 / 1_000_000},
+		{"jev-1.13.0", 0.042 / 1_000_000},
+		{"jev-preview", 0.042 / 1_000_000},
+		{"clef", 0.24 / 1_000_000},
+		{"clef-2", 0.24 / 1_000_000},
+		{"clef:27b", 0.24 / 1_000_000},
+		{"clef-2:35b-a3b", 0.24 / 1_000_000},
+	}
+
+	for _, tt := range tests {
+		pricing, err := svc.GetModelPricing(tt.model)
+		require.NoError(t, err, "模型 %s", tt.model)
+		require.InDelta(t, tt.input, pricing.InputPricePerToken, 1e-15, "模型 %s 输入价格", tt.model)
+		require.Zero(t, pricing.OutputPricePerToken, "模型 %s 输出价格", tt.model)
+	}
+
+	// 未列出的模型仍须拒绝，避免 clef/jev 匹配过度放宽。
+	for _, model := range []string{"clef-unknown", "xclef", "jev"} {
+		_, err := svc.GetModelPricing(model)
+		require.Error(t, err, "模型 %s 不应匹配内置回退价", model)
+	}
+}
+
 // issue #3394: fallback warn 应按模型名去重,每个模型每进程最多打一条,
 // 避免热路径每请求刷屏 ops_system_logs。
 func TestGetModelPricing_FallbackWarnLoggedOncePerModel(t *testing.T) {
@@ -191,6 +223,91 @@ func TestGetModelPricing_GLM52UsesOwnPrice(t *testing.T) {
 	require.InDelta(t, 1.4e-6, got.InputPricePerToken, 1e-12)
 	require.InDelta(t, 4.4e-6, got.OutputPricePerToken, 1e-12)
 	require.InDelta(t, 0.26e-6, got.CacheReadPricePerToken, 1e-12)
+}
+
+// 回归:glm-5.4 必须命中自己的兜底价,不能被 strings.Contains("glm-5") 抢成 glm-5 价。
+// 历史 bug:兜底表缺 glm-5.4 条目,使用记录按 $1.00/$3.20 计费,比官方 $1.40/$4.40 少收约 29%/27%。
+func TestGetModelPricing_GLM54UsesOwnPrice(t *testing.T) {
+	svc := newTestBillingService()
+
+	got, err := svc.GetModelPricing("glm-5.4")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	// 官方 z.ai 口径:与 glm-5.1–5.3 同价(见 TestGetFallbackPricing_FamilyMatching)。
+	require.InDelta(t, 1.4e-6, got.InputPricePerToken, 1e-12)
+	require.InDelta(t, 4.4e-6, got.OutputPricePerToken, 1e-12)
+	require.InDelta(t, 0.26e-6, got.CacheReadPricePerToken, 1e-12)
+}
+
+// 回归:glm-5.3-flashx 必须命中自己的兜底价,不能被 strings.Contains("glm-5.3-flash") 抢成 flash 价。
+// 历史 bug:兜底表缺 glm-5.3-flashx 条目,使用记录按 $0.15/$0.50 计费,比官方 $0.37/$1.25 少收约 60%。
+func TestGetModelPricing_GLM53FlashXUsesOwnPrice(t *testing.T) {
+	svc := newTestBillingService()
+
+	got, err := svc.GetModelPricing("glm-5.3-flashx")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	// 官方 z.ai 口径:GLM-5.3-FlashX 列表价(见 TestGetFallbackPricing_FamilyMatching)。
+	require.InDelta(t, 0.37e-6, got.InputPricePerToken, 1e-12)
+	require.InDelta(t, 1.25e-6, got.OutputPricePerToken, 1e-12)
+	require.InDelta(t, 0.075e-6, got.CacheReadPricePerToken, 1e-12)
+}
+
+func TestGetModelPricing_CNProviderFallbackRates(t *testing.T) {
+	svc := newTestBillingService()
+	for _, tt := range []struct {
+		model                string
+		input, output, cache float64
+	}{
+		{"glm-4.5v", 0.60e-6, 1.80e-6, 0.11e-6},
+		{"glm-4.6v", 0.30e-6, 0.90e-6, 0.05e-6},
+		{"glm-4.6v-flash", 0, 0, 0},
+		{"zhipu/GLM-4.6V-FlashX", 0.04e-6, 0.40e-6, 0.004e-6},
+		{"glm-5.3-flashx-legal", 0.37e-6, 1.25e-6, 0.075e-6},
+		{"kimi-k2.7-code", 0.95e-6, 4e-6, 0.19e-6},
+		{"kimi-k2.7-code-highspeed", 1.90e-6, 8e-6, 0.38e-6},
+		{"kimi-for-coding-highspeed", 1.90e-6, 8e-6, 0.38e-6},
+		{"MiniMax-M4", 0.80e-6, 3.10e-6, 0.05e-6},
+		{"minimax/MiniMax-M4-Highspeed", 1.60e-6, 6.20e-6, 0.10e-6},
+	} {
+		t.Run(tt.model, func(t *testing.T) {
+			pricing, err := svc.GetModelPricing(tt.model)
+			require.NoError(t, err)
+			require.InDelta(t, tt.input, pricing.InputPricePerToken, 1e-12)
+			require.InDelta(t, tt.output, pricing.OutputPricePerToken, 1e-12)
+			require.InDelta(t, tt.cache, pricing.CacheReadPricePerToken, 1e-12)
+		})
+	}
+}
+
+func TestGetModelPricing_KimiK3SeriesFallbackRates(t *testing.T) {
+	svc := newTestBillingService()
+	for _, tt := range []struct {
+		model                                  string
+		input, output, cacheRead, cacheWrite1h float64
+	}{
+		{"kimi-k3", 3e-6, 15e-6, 0.30e-6, 6e-6},
+		{"kimi-k3.1-pro", 2e-6, 10e-6, 0.20e-6, 4e-6},
+		{"k3.1-pro", 2e-6, 10e-6, 0.20e-6, 4e-6},
+		{"kimi/KIMI-K3.1-PRO-HIGHSPEED", 4e-6, 20e-6, 0.20e-6, 8e-6},
+		{"k3.1-pro-highspeed", 4e-6, 20e-6, 0.20e-6, 8e-6},
+	} {
+		t.Run(tt.model, func(t *testing.T) {
+			cost, err := svc.CalculateCost(tt.model, UsageTokens{
+				InputTokens: 100, OutputTokens: 20, CacheReadTokens: 50,
+				CacheCreationTokens: 30, CacheCreation5mTokens: 10, CacheCreation1hTokens: 20,
+			}, 1)
+			require.NoError(t, err)
+			require.InDelta(t, 100*tt.input, cost.InputCost, 1e-12)
+			require.InDelta(t, 20*tt.output, cost.OutputCost, 1e-12)
+			require.InDelta(t, 50*tt.cacheRead, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 10*tt.input+20*tt.cacheWrite1h, cost.CacheCreationCost, 1e-12)
+		})
+	}
+	_, err := svc.GetModelPricing("kimi-k3.1-pro-preview")
+	require.ErrorIs(t, err, ErrModelPricingUnavailable)
 }
 
 func TestGetModelPricing_UnknownClaudeModelFallsBackToSonnet(t *testing.T) {
@@ -301,13 +418,7 @@ func TestCalculateCost_OpenAIGPT54LongContextAppliesWholeSessionMultipliers(t *t
 func TestCalculateCost_OpenAIGPT54LongContextMarkerRequiresActualCostIncrease(t *testing.T) {
 	svc := newTestBillingServiceWithOpenAILadderCatalog(t)
 
-	cost, err := svc.calculateCostWithServiceTierPolicy(
-		"gpt-5.4-2026-03-05",
-		UsageTokens{InputTokens: 300000},
-		0,
-		"",
-		true,
-	)
+	cost, err := svc.CalculateCost("gpt-5.4-2026-03-05", UsageTokens{InputTokens: 300000}, 0)
 
 	require.NoError(t, err)
 	require.Zero(t, cost.ActualCost)
@@ -573,11 +684,32 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 
 		// ---- 智谱 GLM（z.ai USD 口径）----
 		{
+			name:              "glm 5.4 flagship",
+			model:             "glm-5.4",
+			expectedInput:     1.4e-6,
+			expectedOutput:    floatPtr(4.4e-6),
+			expectedCacheRead: floatPtr(0.26e-6),
+		},
+		{
+			name:              "glm 5.4 uppercase",
+			model:             "GLM-5.4",
+			expectedInput:     1.4e-6,
+			expectedOutput:    floatPtr(4.4e-6),
+			expectedCacheRead: floatPtr(0.26e-6),
+		},
+		{
 			name:              "glm 5.3 flagship",
 			model:             "glm-5.3",
 			expectedInput:     1.4e-6,
 			expectedOutput:    floatPtr(4.4e-6),
 			expectedCacheRead: floatPtr(0.26e-6),
+		},
+		{
+			name:              "glm 5.3 flashx",
+			model:             "glm-5.3-flashx",
+			expectedInput:     0.37e-6,
+			expectedOutput:    floatPtr(1.25e-6),
+			expectedCacheRead: floatPtr(0.075e-6),
 		},
 		{
 			name:              "glm 5.3 flash",
@@ -676,11 +808,32 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			expectedInput:  0.1e-6,
 			expectedOutput: floatPtr(0.1e-6),
 		},
-		// 关键：5.1 / 5.2 / 5.3 必须先于 5 匹配（避免被 glm-5 抢走）
+		// 关键：5.1 / 5.2 / 5.3 / 5.4 必须先于 5 匹配（避免被 glm-5 抢走）
+		{
+			name:              "glm 5.4 vs glm 5 ordering (verbatim 5.4)",
+			model:             "glm-5.4",
+			expectedInput:     1.4e-6, // = glm-5.4 价格（不是 glm-5 的 1e-6）
+			expectedOutput:    floatPtr(4.4e-6),
+			expectedCacheRead: floatPtr(0.26e-6),
+		},
 		{
 			name:              "glm 5.3-flash vs glm 5.3 ordering (verbatim 5.3-flash)",
 			model:             "glm-5.3-flash",
 			expectedInput:     0.15e-6, // = glm-5.3-flash 价格（不是 glm-5.3 的 1.4e-6，更不是 glm-5 的 1e-6）
+			expectedOutput:    floatPtr(0.5e-6),
+			expectedCacheRead: floatPtr(0.03e-6),
+		},
+		{
+			name:              "glm 5.3 flashx vs flash ordering",
+			model:             "GLM-5.3-FlashX",
+			expectedInput:     0.37e-6, // = glm-5.3-flashx 价格（不是 glm-5.3-flash 的 0.15e-6，更不是 glm-5 的 1e-6）
+			expectedOutput:    floatPtr(1.25e-6),
+			expectedCacheRead: floatPtr(0.075e-6),
+		},
+		{
+			name:              "glm 5.3 flash no space alias stays flash",
+			model:             "glm-5.3flash",
+			expectedInput:     0.15e-6, // 无空格别名仍解析为 glm-5.3-flash，不得被新分支抢走
 			expectedOutput:    floatPtr(0.5e-6),
 			expectedCacheRead: floatPtr(0.03e-6),
 		},
@@ -754,7 +907,7 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			model:             "kimi-k2.6",
 			expectedInput:     0.95e-6,
 			expectedOutput:    floatPtr(4e-6),
-			expectedCacheRead: floatPtr(0.15e-6),
+			expectedCacheRead: floatPtr(0.16e-6),
 		},
 		{
 			name:              "kimi for coding explicit alias",
@@ -790,7 +943,7 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			model:             "kimi-k2.6",
 			expectedInput:     0.95e-6, // = k2.6 不是 k2 的 0.56e-6
 			expectedOutput:    floatPtr(4e-6),
-			expectedCacheRead: floatPtr(0.15e-6),
+			expectedCacheRead: floatPtr(0.16e-6),
 		},
 		{
 			name:              "kimi k2 thinking hyphenated variant",
@@ -844,6 +997,70 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			expectedCacheRead: floatPtr(0.03e-6),
 		},
 
+		// ---- 硅基流动 Qwen3-Embedding 系列（纯文本向量化，仅输入计费）----
+		{
+			name:           "qwen3 embedding 8b vendor prefix",
+			model:          "Qwen/Qwen3-Embedding-8B",
+			expectedInput:  0.04e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 embedding 8b bare",
+			model:          "qwen3-embedding-8b",
+			expectedInput:  0.04e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 embedding 4b vendor prefix",
+			model:          "Qwen/Qwen3-Embedding-4B",
+			expectedInput:  0.02e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 embedding 0.6b vendor prefix",
+			model:          "Qwen/Qwen3-Embedding-0.6B",
+			expectedInput:  0.01e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 embedding 0.6b dash alias",
+			model:          "qwen3-embedding-0-6b",
+			expectedInput:  0.01e-6,
+			expectedOutput: floatPtr(0),
+		},
+
+		// ---- 硅基流动 Qwen3-Reranker 系列（文本重排序，仅输入计费）----
+		{
+			name:           "qwen3 reranker 8b vendor prefix",
+			model:          "Qwen/Qwen3-Reranker-8B",
+			expectedInput:  0.04e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 reranker 8b bare",
+			model:          "qwen3-reranker-8b",
+			expectedInput:  0.04e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 reranker 4b vendor prefix",
+			model:          "Qwen/Qwen3-Reranker-4B",
+			expectedInput:  0.02e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 reranker 0.6b vendor prefix",
+			model:          "Qwen/Qwen3-Reranker-0.6B",
+			expectedInput:  0.01e-6,
+			expectedOutput: floatPtr(0),
+		},
+		{
+			name:           "qwen3 reranker 0.6b dash alias",
+			model:          "qwen3-reranker-0-6b",
+			expectedInput:  0.01e-6,
+			expectedOutput: floatPtr(0),
+		},
+
 		// ---- 火山方舟 豆包 Embedding（多模态向量化）----
 		{
 			name:           "doubao embedding vision text rate",
@@ -859,6 +1076,10 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 
 		// ---- 负向用例 ----
 		{name: "qwen unknown no fallback", model: "qwen-max", expectNilPricing: true},
+		// qwen3-embedding 仅白名单 8b / 4b / 0.6b 三个官方档位；未知档位不回退。
+		{name: "qwen3 embedding unknown size no fallback", model: "Qwen/Qwen3-Embedding-2B", expectNilPricing: true},
+		// qwen3-reranker 同样仅白名单 8b / 4b / 0.6b；qwen3-vl-reranker-8b 与 bge-reranker 不在白名单，不回退。
+		{name: "qwen3 reranker unknown size no fallback", model: "Qwen/Qwen3-Reranker-2B", expectNilPricing: true},
 		// doubao-pro / doubao-embedding（纯文本）不在白名单，不回退；仅 doubao-embedding-vision 显式命中。
 		{name: "doubao unknown no fallback", model: "doubao-pro", expectNilPricing: true},
 		{name: "doubao text embedding no fallback", model: "doubao-embedding-text-240515", expectNilPricing: true},
@@ -902,6 +1123,58 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 				require.InDelta(t, *tt.expectedCacheRead, pricing.CacheReadPricePerToken, 1e-14,
 					"CacheReadPricePerToken mismatch for %s", tt.model)
 			}
+		})
+	}
+}
+
+// 硅基流动 Qwen3-Embedding 系列（纯文本向量化）：只按输入计费，输出价为 0。
+// 验证 GetModelPricing 能解出带厂商前缀 / 裸名 / 0.6B 连字符别名的拼法。
+func TestGetModelPricing_Qwen3EmbeddingFallback(t *testing.T) {
+	svc := newTestBillingService()
+
+	tests := []struct {
+		model string
+		input float64
+	}{
+		{model: "Qwen/Qwen3-Embedding-8B", input: 0.04e-6},
+		{model: "qwen3-embedding-8b", input: 0.04e-6},
+		{model: "Qwen/Qwen3-Embedding-4B", input: 0.02e-6},
+		{model: "Qwen/Qwen3-Embedding-0.6B", input: 0.01e-6},
+		{model: "qwen3-embedding-0-6b", input: 0.01e-6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model, func(t *testing.T) {
+			pricing, err := svc.GetModelPricing(tt.model)
+			require.NoError(t, err, "model %s should resolve fallback pricing", tt.model)
+			require.NotNil(t, pricing)
+			require.InDelta(t, tt.input, pricing.InputPricePerToken, 1e-12, "input rate for %s", tt.model)
+			require.Zero(t, pricing.OutputPricePerToken, "embedding has no output cost for %s", tt.model)
+		})
+	}
+}
+
+// 硅基流动 Qwen3-Reranker 系列（文本重排序）：只按输入计费，输出价为 0。
+// 验证 GetModelPricing 能解出带厂商前缀 / 裸名 / 0.6B 连字符别名的拼法。
+func TestGetModelPricing_Qwen3RerankerFallback(t *testing.T) {
+	svc := newTestBillingService()
+
+	tests := []struct {
+		model string
+		input float64
+	}{
+		{model: "Qwen/Qwen3-Reranker-8B", input: 0.04e-6},
+		{model: "qwen3-reranker-8b", input: 0.04e-6},
+		{model: "Qwen/Qwen3-Reranker-4B", input: 0.02e-6},
+		{model: "Qwen/Qwen3-Reranker-0.6B", input: 0.01e-6},
+		{model: "qwen3-reranker-0-6b", input: 0.01e-6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model, func(t *testing.T) {
+			pricing, err := svc.GetModelPricing(tt.model)
+			require.NoError(t, err, "model %s should resolve fallback pricing", tt.model)
+			require.NotNil(t, pricing)
+			require.InDelta(t, tt.input, pricing.InputPricePerToken, 1e-12, "input rate for %s", tt.model)
+			require.Zero(t, pricing.OutputPricePerToken, "rerank has no output cost for %s", tt.model)
 		})
 	}
 }
@@ -1508,6 +1781,35 @@ func TestNormalizeCacheCreationBreakdown_BillingSafetyInvariant(t *testing.T) {
 	}
 }
 
+func TestComputeCacheCreationCost_MissingDetailUses5mFallback(t *testing.T) {
+	svc := &BillingService{}
+	pricing := &ModelPricing{SupportsCacheBreakdown: true, CacheCreation5mPrice: 0.002, CacheCreation1hPrice: 0.004}
+	for _, test := range []struct {
+		name     string
+		tokens   UsageTokens
+		wantCost float64
+	}{
+		{"5m start then aggregate only delta", UsageTokens{CacheCreationTokens: 11000, CacheCreation5mTokens: 3000}, 22},
+		{"1h detail does not imply 1h remainder", UsageTokens{CacheCreationTokens: 11000, CacheCreation1hTokens: 3000}, 28},
+		{"mixed detail does not imply proportional remainder", UsageTokens{CacheCreationTokens: 11000, CacheCreation5mTokens: 1000, CacheCreation1hTokens: 2000}, 26},
+		{"zero details", UsageTokens{CacheCreationTokens: 11000}, 22},
+		{"negative detail", UsageTokens{CacheCreationTokens: 11000, CacheCreation5mTokens: -1, CacheCreation1hTokens: 3000}, 28},
+		{"ratio cap retained", UsageTokens{CacheCreationTokens: 100, CacheCreation5mTokens: 50, CacheCreation1hTokens: 200}, 0.36},
+		{"synthetic already normalized detail only", UsageTokens{CacheCreation5mTokens: 20, CacheCreation1hTokens: 30}, 0.16},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before := test.tokens
+			for _, multiplier := range []float64{1, 2} {
+				require.InDelta(t, test.wantCost*multiplier, svc.computeCacheCreationCost(pricing, test.tokens, 0, multiplier), 1e-12)
+			}
+			require.Equal(t, before, test.tokens)
+			standard := *pricing
+			standard.SupportsCacheBreakdown = false
+			require.InDelta(t, float64(test.tokens.CacheCreationTokens)*0.003, svc.computeCacheCreationCost(&standard, test.tokens, 0.003, 1), 1e-12)
+		})
+	}
+}
+
 func TestComputeCacheCreationCost_PreservesZeroDetailFallback(t *testing.T) {
 	svc := &BillingService{}
 	pricing := &ModelPricing{
@@ -2075,7 +2377,11 @@ func TestNewModelPricingCatalogFallbackAndContext(t *testing.T) {
 				}
 			})
 		}
-		for _, model := range []string{"claude-opus-5-5", "anthropic/claude-opus-5.5"} {
+		for _, model := range []string{
+			"claude-opus-5-5", "anthropic/claude-opus-5.5",
+			"claude-opus-5-6", "anthropic/claude-opus-5.6",
+			"global.anthropic.claude-opus-5-6",
+		} {
 			t.Run(source+"/"+model, func(t *testing.T) {
 				tokens := UsageTokens{InputTokens: 300000, OutputTokens: 500, CacheReadTokens: 1000, CacheCreationTokens: 1000, CacheCreation5mTokens: 400, CacheCreation1hTokens: 600}
 				for tier, mult := range map[string]float64{"": 1, "fast": 2} {
@@ -2092,6 +2398,9 @@ func TestNewModelPricingCatalogFallbackAndContext(t *testing.T) {
 		for _, model := range []string{
 			"claude-sonnet-5-5",
 			"anthropic/claude-sonnet-5.5",
+			"claude-sonnet-5-6",
+			"anthropic/claude-sonnet-5.6",
+			"global.anthropic.claude-sonnet-5-6",
 			"us.anthropic.claude-sonnet-5-5",
 		} {
 			t.Run(source+"/"+model, func(t *testing.T) {
@@ -2104,10 +2413,26 @@ func TestNewModelPricingCatalogFallbackAndContext(t *testing.T) {
 				require.NoError(t, err)
 				require.InDelta(t, 100_000*2e-6, cost.InputCost, 1e-10)
 				require.InDelta(t, 400*2.5e-6+600*4e-6, cost.CacheCreationCost, 1e-10)
-				// Sonnet 5.5 cache hits cost 5% of the $2/MTok input price (#8378).
+				// Sonnet 5.5/5.6 cache hits cost 5% of the $2/MTok input price (#8378).
 				require.InDelta(t, 1000*0.1e-6, cost.CacheReadCost, 1e-10)
 				require.InDelta(t, 500*10e-6, cost.OutputCost, 1e-10)
 				require.False(t, cost.LongContextBillingApplied)
+			})
+		}
+		// Verify Antigravity thinking-tier aliases retain base 5.5/5.6 rates even
+		// when PricingService is unavailable (hardcoded fallback path).
+		for model, wantInput := range map[string]float64{
+			"claude-opus-5-6-high":     4e-6,
+			"claude-opus-5-6-medium":   4e-6,
+			"claude-opus-5-5-high":     4e-6,
+			"claude-sonnet-5-6-high":   2e-6,
+			"claude-sonnet-5-6-low":    2e-6,
+			"claude-sonnet-5-5-medium": 2e-6,
+		} {
+			t.Run(source+"/tier/"+model, func(t *testing.T) {
+				p, err := svc.GetModelPricing(model)
+				require.NoError(t, err)
+				require.InDelta(t, wantInput, p.InputPricePerToken, 1e-12)
 			})
 		}
 		// claude-haiku-5-5：prompt 超 100k tokens 整单 5x（官方定价），
@@ -2142,7 +2467,7 @@ func TestNewModelPricingCatalogFallbackAndContext(t *testing.T) {
 
 func TestNewModelPricingChannelOverridesAndFamilyIsolation(t *testing.T) {
 	svc := newTestBillingService()
-	for _, model := range []string{"gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "claude-opus-5-5"} {
+	for _, model := range []string{"gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		t.Run(model, func(t *testing.T) {
 			zero := 0.0
 			prices, err := svc.GetModelPricingWithChannel(model, &ChannelModelPricing{InputPrice: &zero, OutputPrice: &zero, CacheWritePrice: &zero, CacheReadPrice: &zero})
@@ -2223,6 +2548,35 @@ func TestAstraUltrafastPricingUsesSixTimesStandard(t *testing.T) {
 	p, err := svc.GetModelPricing("gpt-6-sol")
 	require.NoError(t, err)
 	require.Equal(t, 2.0, configuredServiceTierMultiplier("ultrafast", p))
+}
+
+// 门控与计费共用同一判定：凡是分组会强制写入 ultrafast 的模型，都必须按 6x 计费。
+func TestOpenAIUltrafastGateMatchesBilling(t *testing.T) {
+	svc := newTestBillingService()
+	for _, tt := range []struct {
+		model string
+		want  float64
+	}{
+		{model: "gpt-6-astra", want: 6},
+		{model: "gpt-6.1-sol", want: 6},
+		{model: "gpt-6.1-sol-high", want: 6},
+		{model: "gpt-6.1-terra", want: 2},
+		{model: "gpt-6-sol", want: 2},
+		{model: "gpt-5.6-sol", want: 2},
+	} {
+		pricing, err := svc.GetModelPricing(tt.model)
+		require.NoError(t, err, tt.model)
+		require.Equal(t, tt.want, configuredServiceTierMultiplier(OpenAIFastTierUltrafast, pricing), tt.model)
+		require.Equal(t, tt.want == 6, openAIModelSupportsUltrafast(tt.model), tt.model)
+
+		// 渠道自定义价格与显式 Fast 倍率都不改变 Ultrafast 倍率。
+		custom, fast := 1e-6, 3.0
+		channelPricing, err := svc.GetModelPricingWithChannel(tt.model, &ChannelModelPricing{
+			InputPrice: &custom, OutputPrice: &custom, FastMultiplier: &fast,
+		})
+		require.NoError(t, err, tt.model)
+		require.Equal(t, tt.want, configuredServiceTierMultiplier(OpenAIFastTierUltrafast, channelPricing), tt.model)
+	}
 }
 
 func TestGPT61SolExplicitZeroCacheWriteAcrossTiers(t *testing.T) {

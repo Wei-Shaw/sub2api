@@ -152,22 +152,25 @@ func TestChatInputAudioPreservesGeminiToolResultImages(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			converted, err := convertClaudeMessagesToGeminiGenerateContent(body, model)
 			require.NoError(t, err)
-			parts := gjson.GetBytes(converted, "contents.1.parts").Array()
-			require.GreaterOrEqual(t, len(parts), 2)
-			require.Equal(t, "inspect", parts[0].Get("functionResponse.name").String())
-			require.Equal(t, "audio/wav", parts[1].Get("inlineData.mimeType").String())
-			require.Equal(t, "YXVkaW8=", parts[1].Get("inlineData.data").String())
+			frParts := gjson.GetBytes(converted, "contents.1.parts").Array()
+			require.Len(t, frParts, 1)
+			require.Equal(t, "inspect", frParts[0].Get("functionResponse.name").String())
+			require.Equal(t, "user", gjson.GetBytes(converted, "contents.2.role").String())
+			trailingParts := gjson.GetBytes(converted, "contents.2.parts").Array()
+			require.GreaterOrEqual(t, len(trailingParts), 1)
+			require.Equal(t, "audio/wav", trailingParts[0].Get("inlineData.mimeType").String())
+			require.Equal(t, "YXVkaW8=", trailingParts[0].Get("inlineData.data").String())
 			if model == "gemini-3.1-pro-high" {
-				require.Len(t, parts, 2)
-				require.Equal(t, "image/png", parts[0].Get("functionResponse.parts.0.inlineData.mimeType").String())
-				require.Equal(t, "aGVsbG8=", parts[0].Get("functionResponse.parts.0.inlineData.data").String())
-				require.Empty(t, parts[0].Get("functionResponse.response.content").String())
+				require.Len(t, trailingParts, 1)
+				require.Equal(t, "image/png", frParts[0].Get("functionResponse.parts.0.inlineData.mimeType").String())
+				require.Equal(t, "aGVsbG8=", frParts[0].Get("functionResponse.parts.0.inlineData.data").String())
+				require.Empty(t, frParts[0].Get("functionResponse.response.content").String())
 			} else {
-				require.Len(t, parts, 3)
-				require.False(t, parts[0].Get("functionResponse.parts").Exists())
-				require.Equal(t, "[image attached below]", parts[0].Get("functionResponse.response.content").String())
-				require.Equal(t, "image/png", parts[2].Get("inlineData.mimeType").String())
-				require.Equal(t, "aGVsbG8=", parts[2].Get("inlineData.data").String())
+				require.Len(t, trailingParts, 2)
+				require.False(t, frParts[0].Get("functionResponse.parts").Exists())
+				require.Equal(t, "[image attached below]", frParts[0].Get("functionResponse.response.content").String())
+				require.Equal(t, "image/png", trailingParts[1].Get("inlineData.mimeType").String())
+				require.Equal(t, "aGVsbG8=", trailingParts[1].Get("inlineData.data").String())
 			}
 		})
 	}
@@ -357,8 +360,9 @@ func TestChatAudioFileDataURIKeepsDocumentBehavior(t *testing.T) {
 					expectedParts++
 				}
 				require.Len(t, parts, expectedParts)
-				require.False(t, parts[0].Get("inlineData").Exists())
-				require.JSONEq(t, `{"type":"document","source":{"type":"base64","media_type":"audio/wav","data":"YXVkaW8="}}`, parts[0].Get("text").String())
+				require.Equal(t, "audio/wav", parts[0].Get("inlineData.mimeType").String())
+				require.Equal(t, "YXVkaW8=", parts[0].Get("inlineData.data").String())
+				require.False(t, parts[0].Get("chatInputAudio").Exists())
 				if withAudio {
 					require.Equal(t, "audio/wav", parts[1].Get("inlineData.mimeType").String())
 					require.Equal(t, "YXVkaW8=", parts[1].Get("inlineData.data").String())
@@ -372,8 +376,37 @@ func TestGeminiNativeMessagesNonAudioDocumentUnchanged(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
-			document := `{"type":"document","title":"Existing PDF","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="}}`
-			body := []byte(fmt.Sprintf(`{"model":"gemini-3.1-pro-high","max_tokens":100,"stream":%t,"messages":[{"role":"user","content":[{"type":"text","text":"read this"},%s]}]}`, stream, document))
+			base64Doc := `{"type":"document","title":"Existing PDF","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="}}`
+			urlDoc := `{"type":"document","title":"Remote PDF","source":{"type":"url","url":"https://example.com/a.pdf"}}`
+			body := []byte(fmt.Sprintf(`{"model":"gemini-3.1-pro-high","max_tokens":100,"stream":%t,"messages":[{"role":"user","content":[{"type":"text","text":"read this"},%s,%s]}]}`, stream, base64Doc, urlDoc))
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/messages", body)
+			upstream := &geminiCompatHTTPUpstreamStub{response: antigravityCompatSuccessResponse()}
+			svc := &GeminiMessagesCompatService{tokenProvider: &GeminiTokenProvider{}, httpUpstream: upstream, cfg: &config.Config{}}
+			account := &Account{ID: 101, Platform: PlatformGemini, Type: AccountTypeOAuth, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token", "project_id": "test-project"}}
+			_, err := svc.Forward(context.Background(), c, account, body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Equal(t, 1, upstream.calls)
+			sent, err := io.ReadAll(upstream.lastReq.Body)
+			require.NoError(t, err)
+			parts := gjson.GetBytes(sent, "request.contents.0.parts").Array()
+			require.Len(t, parts, 3)
+			require.Equal(t, "read this", parts[0].Get("text").String())
+			require.Equal(t, "application/pdf", parts[1].Get("inlineData.mimeType").String())
+			require.Equal(t, "JVBERi0=", parts[1].Get("inlineData.data").String())
+			require.False(t, parts[2].Get("inlineData").Exists())
+			require.JSONEq(t, urlDoc, parts[2].Get("text").String())
+		})
+	}
+}
+
+func TestGeminiNativeMessagesAudioDocumentUnchanged(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			base64Doc := `{"type":"document","chatInputAudio":true,"source":{"type":"base64","media_type":"audio/wav","data":"YXVkaW8="}}`
+			urlDoc := `{"type":"document","chatInputAudio":true,"source":{"type":"url","url":"https://example.com/a.wav"}}`
+			body := []byte(fmt.Sprintf(`{"model":"gemini-3.1-pro-high","max_tokens":100,"stream":%t,"chatInputAudio":{"0":{"0":"data:audio/wav;base64,YXVkaW8="}},"messages":[{"role":"user","content":[%s,%s]}]}`, stream, base64Doc, urlDoc))
 			c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/messages", body)
 			upstream := &geminiCompatHTTPUpstreamStub{response: antigravityCompatSuccessResponse()}
 			svc := &GeminiMessagesCompatService{tokenProvider: &GeminiTokenProvider{}, httpUpstream: upstream, cfg: &config.Config{}}
@@ -386,33 +419,10 @@ func TestGeminiNativeMessagesNonAudioDocumentUnchanged(t *testing.T) {
 			require.NoError(t, err)
 			parts := gjson.GetBytes(sent, "request.contents.0.parts").Array()
 			require.Len(t, parts, 2)
-			require.Equal(t, "read this", parts[0].Get("text").String())
+			require.Equal(t, "audio/wav", parts[0].Get("inlineData.mimeType").String())
+			require.Equal(t, "YXVkaW8=", parts[0].Get("inlineData.data").String())
 			require.False(t, parts[1].Get("inlineData").Exists())
-			require.JSONEq(t, document, parts[1].Get("text").String())
-		})
-	}
-}
-
-func TestGeminiNativeMessagesAudioDocumentUnchanged(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
-			document := `{"type":"document","chatInputAudio":true,"source":{"type":"base64","media_type":"audio/wav","data":"YXVkaW8="}}`
-			body := []byte(fmt.Sprintf(`{"model":"gemini-3.1-pro-high","max_tokens":100,"stream":%t,"chatInputAudio":{"0":{"0":"data:audio/wav;base64,YXVkaW8="}},"messages":[{"role":"user","content":[%s]}]}`, stream, document))
-			c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/messages", body)
-			upstream := &geminiCompatHTTPUpstreamStub{response: antigravityCompatSuccessResponse()}
-			svc := &GeminiMessagesCompatService{tokenProvider: &GeminiTokenProvider{}, httpUpstream: upstream, cfg: &config.Config{}}
-			account := &Account{ID: 101, Platform: PlatformGemini, Type: AccountTypeOAuth, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token", "project_id": "test-project"}}
-			_, err := svc.Forward(context.Background(), c, account, body)
-			require.NoError(t, err)
-			require.Equal(t, http.StatusOK, recorder.Code)
-			require.Equal(t, 1, upstream.calls)
-			sent, err := io.ReadAll(upstream.lastReq.Body)
-			require.NoError(t, err)
-			parts := gjson.GetBytes(sent, "request.contents.0.parts").Array()
-			require.Len(t, parts, 1)
-			require.False(t, parts[0].Get("inlineData").Exists())
-			require.JSONEq(t, document, parts[0].Get("text").String())
+			require.JSONEq(t, urlDoc, parts[1].Get("text").String())
 		})
 	}
 }

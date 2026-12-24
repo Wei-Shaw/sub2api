@@ -513,6 +513,54 @@ func TestResolveBedrockModelID(t *testing.T) {
 		assert.Equal(t, "global.anthropic.claude-sonnet-5-5", modelID)
 	})
 
+	t.Run("claude 5.6 uses global inference profiles in every region and keeps explicit regional profiles", func(t *testing.T) {
+		for reqModel, wantGlobal := range map[string]string{
+			"claude-opus-5-6":   "global.anthropic.claude-opus-5-6",
+			"claude-sonnet-5-6": "global.anthropic.claude-sonnet-5-6",
+		} {
+			for _, region := range []string{"us-east-1", "eu-west-1", "ap-southeast-2"} {
+				account := &Account{
+					Platform: PlatformAnthropic,
+					Type:     AccountTypeBedrock,
+					Credentials: map[string]any{
+						"aws_region": region,
+					},
+				}
+				modelID, ok := ResolveBedrockModelID(account, reqModel)
+				require.True(t, ok, reqModel+" "+region)
+				assert.Equal(t, wantGlobal, modelID, reqModel+" "+region)
+			}
+
+			explicitGlobal := &Account{
+				Platform: PlatformAnthropic,
+				Type:     AccountTypeBedrock,
+				Credentials: map[string]any{
+					"aws_region": "eu-west-1",
+					"model_mapping": map[string]any{
+						"public-56": wantGlobal,
+					},
+				},
+			}
+			modelID, ok := ResolveBedrockModelID(explicitGlobal, "public-56")
+			require.True(t, ok, reqModel)
+			assert.Equal(t, wantGlobal, modelID, reqModel)
+
+			explicitUS := &Account{
+				Platform: PlatformAnthropic,
+				Type:     AccountTypeBedrock,
+				Credentials: map[string]any{
+					"aws_region": "us-east-1",
+					"model_mapping": map[string]any{
+						reqModel: "us.anthropic." + reqModel,
+					},
+				},
+			}
+			usID, ok := ResolveBedrockModelID(explicitUS, reqModel)
+			require.True(t, ok, reqModel)
+			assert.Equal(t, "us.anthropic."+reqModel, usID, reqModel)
+		}
+	})
+
 	t.Run("default alias resolves and adjusts region", func(t *testing.T) {
 		account := &Account{
 			Platform: PlatformAnthropic,
@@ -823,6 +871,35 @@ func TestSanitizeBedrockThinking(t *testing.T) {
 		assert.Equal(t, "between_tools", gjson.GetBytes(result, "thinking.type").String())
 	})
 
+	for _, modelID := range []string{"global.anthropic.claude-opus-5-6", "global.anthropic.claude-sonnet-5-6"} {
+		t.Run(modelID+" converts enabled without budget to adaptive without injecting budget_tokens", func(t *testing.T) {
+			input := `{"thinking":{"type":"enabled"},"messages":[]}`
+			result := sanitizeBedrockThinking([]byte(input), modelID)
+			assert.Equal(t, "adaptive", gjson.GetBytes(result, "thinking.type").String())
+			assert.False(t, gjson.GetBytes(result, "thinking.budget_tokens").Exists())
+		})
+
+		t.Run(modelID+" converts enabled with budget_tokens to adaptive and strips budget_tokens", func(t *testing.T) {
+			input := `{"thinking":{"type":"enabled","budget_tokens":10000},"messages":[]}`
+			result := sanitizeBedrockThinking([]byte(input), modelID)
+			assert.Equal(t, "adaptive", gjson.GetBytes(result, "thinking.type").String())
+			assert.False(t, gjson.GetBytes(result, "thinking.budget_tokens").Exists())
+		})
+
+		t.Run(modelID+" strips budget_tokens on adaptive thinking", func(t *testing.T) {
+			input := `{"thinking":{"type":"adaptive","budget_tokens":4096},"messages":[]}`
+			result := sanitizeBedrockThinking([]byte(input), modelID)
+			assert.Equal(t, "adaptive", gjson.GetBytes(result, "thinking.type").String())
+			assert.False(t, gjson.GetBytes(result, "thinking.budget_tokens").Exists())
+		})
+
+		t.Run(modelID+" does not convert disabled into unsupported between_tools", func(t *testing.T) {
+			input := `{"thinking":{"type":"disabled"},"messages":[]}`
+			result := sanitizeBedrockThinking([]byte(input), modelID)
+			assert.Equal(t, "disabled", gjson.GetBytes(result, "thinking.type").String())
+		})
+	}
+
 	t.Run("Fable 5 将 enabled 转换为 adaptive 并移除预算", func(t *testing.T) {
 		input := `{"thinking":{"type":"enabled","budget_tokens":10000},"messages":[]}`
 		result := sanitizeBedrockThinking([]byte(input), "anthropic.claude-fable-5")
@@ -1046,12 +1123,23 @@ func TestPrepareBedrockRequestBodyWithTokens_CCCompat(t *testing.T) {
 
 func TestPrepareBedrockSonnet55PreservesEffort(t *testing.T) {
 	input := []byte(`{"model":"claude-sonnet-5-5","max_tokens":1024,"output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object"}}},"messages":[{"role":"user","content":"hello"}]}`)
-	result, err := PrepareBedrockRequestBodyWithTokens(input, "global.anthropic.claude-sonnet-5-5", nil, false)
-	require.NoError(t, err)
-	assert.Equal(t, "medium", gjson.GetBytes(result, "output_config.effort").String())
-	assert.False(t, gjson.GetBytes(result, "output_config.format").Exists())
-	assert.Contains(t, gjson.GetBytes(result, "messages.0.content.1.text").String(), `"type":"object"`, "schema should still be included in the final user message")
-	assert.False(t, gjson.GetBytes(result, "model").Exists())
+	for _, modelID := range []string{
+		"global.anthropic.claude-sonnet-5-5",
+		"global.anthropic.claude-opus-5-6",
+		"global.anthropic.claude-sonnet-5-6",
+	} {
+		result, err := PrepareBedrockRequestBodyWithTokens(input, modelID, nil, false)
+		require.NoError(t, err, modelID)
+		assert.Equal(t, "medium", gjson.GetBytes(result, "output_config.effort").String(), modelID)
+		assert.False(t, gjson.GetBytes(result, "output_config.format").Exists(), modelID)
+		assert.Contains(t, gjson.GetBytes(result, "messages.0.content.1.text").String(), `"type":"object"`, "schema should still be included in the final user message")
+		assert.False(t, gjson.GetBytes(result, "model").Exists(), modelID)
+
+		nullEffortInput := []byte(`{"model":"claude-opus-5-6","max_tokens":1024,"output_config":{"effort":null},"messages":[{"role":"user","content":"hello"}]}`)
+		nullResult, err := PrepareBedrockRequestBodyWithTokens(nullEffortInput, modelID, nil, false)
+		require.NoError(t, err, modelID)
+		assert.False(t, gjson.GetBytes(nullResult, "output_config").Exists(), modelID)
+	}
 
 	oldModel, err := PrepareBedrockRequestBodyWithTokens(input, "us.anthropic.claude-sonnet-4-6", nil, false)
 	require.NoError(t, err)

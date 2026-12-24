@@ -25,9 +25,16 @@ type Question struct {
 }
 
 type Request struct {
-	Model     string              `json:"model"`
-	State     string              `json:"state"`
-	Questions map[string]Question `json:"questions"`
+	Model         string              `json:"model"`
+	State         string              `json:"state"`
+	Questions     map[string]Question `json:"questions"`
+	QuestionsJSON json.RawMessage     `json:"-"`
+}
+
+type rawQuestionsRequest struct {
+	Model     string          `json:"model"`
+	State     string          `json:"state"`
+	Questions json.RawMessage `json:"questions"`
 }
 
 type Result struct {
@@ -130,7 +137,19 @@ func systemOneTokenCount(raw json.RawMessage) int {
 
 // Evaluate performs one attempt. The caller owns timeouts, retries and key rotation.
 func Evaluate(ctx context.Context, client *http.Client, baseURL, key string, input Request) (*Result, int, error) {
-	body, err := json.Marshal(input)
+	var (
+		body []byte
+		err  error
+	)
+	if len(input.QuestionsJSON) > 0 {
+		body, err = json.Marshal(rawQuestionsRequest{
+			Model:     input.Model,
+			State:     input.State,
+			Questions: input.QuestionsJSON,
+		})
+	} else {
+		body, err = json.Marshal(input)
+	}
 	if err != nil {
 		return nil, 0, errors.New("typesafe invalid request")
 	}
@@ -147,8 +166,14 @@ func Evaluate(ctx context.Context, client *http.Client, baseURL, key string, inp
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		// Do not log provider error bodies: they may echo user input or credentials.
 		return nil, resp.StatusCode, fmt.Errorf("typesafe API status %d", resp.StatusCode)
+	}
+	const maxEvalRespBytes = 1 << 20
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxEvalRespBytes+1))
+	if err != nil || len(respBytes) > maxEvalRespBytes {
+		return nil, resp.StatusCode, errors.New("typesafe invalid response")
 	}
 	var out struct {
 		Model   string `json:"model"`
@@ -158,7 +183,7 @@ func Evaluate(ctx context.Context, client *http.Client, baseURL, key string, inp
 			Noul *float64 `json:"noul"`
 		} `json:"answers"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil || strings.TrimSpace(out.Model) == "" {
+	if err := json.Unmarshal(respBytes, &out); err != nil || strings.TrimSpace(out.Model) == "" {
 		return nil, resp.StatusCode, errors.New("typesafe invalid response")
 	}
 	result := &Result{Model: out.Model, Usage: out.Usage, Scores: make(map[string]float64, len(input.Questions))}
