@@ -2456,6 +2456,43 @@ func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int
 	return true, nil
 }
 
+// ClearOpenAIQuotaRateLimit clears only an OpenAI OAuth account's account-level
+// quota cooldown after a successful quota reset. The confirmation timestamp is
+// an atomic cutoff: a newer 429 that arrived after the reset was confirmed must
+// remain intact. Accounts without a persisted 429 are still matched so callers
+// can clear the corresponding runtime-only scheduling block.
+func (r *accountRepository) ClearOpenAIQuotaRateLimit(ctx context.Context, id int64, confirmedAt time.Time) (bool, error) {
+	if confirmedAt.IsZero() {
+		return false, nil
+	}
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.ClearOpenAIQuotaRateLimit(ctx, id, confirmedAt)
+	}
+
+	updated, err := r.client.Account.Update().
+		Where(
+			dbaccount.IDEQ(id),
+			dbaccount.PlatformEQ(service.PlatformOpenAI),
+			dbaccount.TypeEQ(service.AccountTypeOAuth),
+			dbaccount.Or(dbaccount.RateLimitedAtIsNil(), dbaccount.RateLimitedAtLTE(confirmedAt)),
+		).
+		ClearRateLimitedAt().
+		ClearRateLimitResetAt().
+		Save(ctx)
+	if err != nil {
+		return false, err
+	}
+	if updated == 0 {
+		r.syncSchedulerAccountSnapshot(ctx, id)
+		return false, nil
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue OpenAI quota rate-limit clear failed: account=%d err=%v", id, err)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}
+
 // SetRateLimitedIfUnchanged atomically applies a rate-limit reset only while the
 // account still carries exactly the generation the caller observed: its
 // UpdatedAt row version, its RateLimitedAt and its RateLimitResetAt (nil means

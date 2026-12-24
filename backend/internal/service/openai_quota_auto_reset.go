@@ -58,6 +58,12 @@ type OpenAIAutoResetCreditState struct {
 	// Keep the last attempt's identity across refreshes without pinning a completed card.
 	AttemptSettled bool   `json:"attempt_settled,omitempty"`
 	AttemptUntil   string `json:"attempt_until,omitempty"`
+	// RecoveryPending means the upstream reset was confirmed, but the local
+	// account/runtime cleanup did not finish. It is deliberately independent of
+	// the credit fingerprint so the next pass can retry cleanup without asking
+	// for the card again or redeeming it a second time.
+	RecoveryPending  bool   `json:"recovery_pending,omitempty"`
+	ConfirmedResetAt string `json:"confirmed_reset_at,omitempty"`
 }
 
 type openAIAutoResetQuota interface {
@@ -250,22 +256,27 @@ func (s *OpenAIQuotaAutoResetService) scanEnabledAccounts(ctx context.Context) {
 	if release != nil {
 		defer release()
 	}
-	for page := 1; ; page++ {
-		accounts, pageInfo, err := s.accountRepo.ListWithFilters(ctx, pagination.PaginationParams{
-			Page: page, PageSize: openAIAutoResetBatchSize,
-		}, PlatformOpenAI, AccountTypeOAuth, StatusActive, "", 0, "")
-		if err != nil {
-			slog.Warn("openai_auto_reset_scan_failed", "page", page, "error", err)
-			return
-		}
-		for i := range accounts {
-			account := &accounts[i]
-			if account.Schedulable && ResolveOpenAIAutoResetCreditConfig(account).Enabled {
-				s.Notify(account.ID)
+	// StatusActive excludes rows whose persisted RateLimitResetAt is still in
+	// the future. Scan that repository-specific status as well so a reset card
+	// can recover an account that is already parked by an upstream 429.
+	for _, status := range []string{StatusActive, "rate_limited"} {
+		for page := 1; ; page++ {
+			accounts, pageInfo, err := s.accountRepo.ListWithFilters(ctx, pagination.PaginationParams{
+				Page: page, PageSize: openAIAutoResetBatchSize,
+			}, PlatformOpenAI, AccountTypeOAuth, status, "", 0, "")
+			if err != nil {
+				slog.Warn("openai_auto_reset_scan_failed", "page", page, "status", status, "error", err)
+				break
 			}
-		}
-		if len(accounts) < openAIAutoResetBatchSize || pageInfo == nil || page >= pageInfo.Pages {
-			return
+			for i := range accounts {
+				account := &accounts[i]
+				if account.Schedulable && ResolveOpenAIAutoResetCreditConfig(account).Enabled {
+					s.Notify(account.ID)
+				}
+			}
+			if len(accounts) < openAIAutoResetBatchSize || pageInfo == nil || page >= pageInfo.Pages {
+				break
+			}
 		}
 	}
 }
@@ -315,13 +326,22 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 		return nil
 	}
 	config := ResolveOpenAIAutoResetCreditConfig(account)
-	if !config.Enabled || !account.IsActive() || !account.Schedulable {
+	if !config.Enabled || !account.IsActive() {
 		return nil
 	}
 
 	now := time.Now()
 	assessment := s.assessExtra(account, config, now)
 	state := openAIAutoResetStateFromExtra(account.Extra)
+	// A card can be consumed successfully while the local DB/cache cleanup is
+	// temporarily unavailable. Retry that cleanup first, without requiring the
+	// card to still be listed upstream and without redeeming another card.
+	if state != nil && state.RecoveryPending {
+		return s.retryPendingRecovery(ctx, accountID, state)
+	}
+	if !account.Schedulable {
+		return nil
+	}
 	// 达到用卡阈值本应立即查询以便用卡；但 10 分钟内已确认无卡时，重查不会改变结论，
 	// 只会让调度热路径的通知把同一账号的上游额度接口打到十几秒一次。
 	needsQuery := openAIAutoResetSnapshotStale(account.Extra, now) ||
@@ -578,12 +598,20 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 	if result.Replayed && (!openAIAutoResetAttemptPending(attemptState) || attemptState.AttemptCreditHash != creditHash) {
 		return finalizeWithoutRedeem("")
 	}
+	confirmedAt := time.Now().UTC()
 	postCtx, cancelPost := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	postCtx = withOpenAIQuotaResetConfirmedAt(postCtx, confirmedAt)
 	post := RunOpenAIQuotaResetPostProcess(postCtx, accountID, s.quota, s.recoverer, s.accountRepo.GetByID)
 	cancelPost()
 	if !post.AccountStateRecovered || post.WarningCode != "" {
-		// A failed cache refresh must not authorize clearing another 429 on replay.
+		// The upstream reset is confirmed, so preserve a redacted recovery marker
+		// and retry only local cleanup on the next pass. Never redeem another card
+		// just because local DB/cache recovery failed.
 		resetting.AttemptSettled = post.AccountStateRecovered
+		resetting.RecoveryPending = !post.AccountStateRecovered
+		if resetting.RecoveryPending {
+			resetting.ConfirmedResetAt = confirmedAt.Format(time.RFC3339Nano)
+		}
 		code := post.WarningCode
 		if code == "" {
 			code = OpenAIQuotaResetWarningAccountRecoveryFailed
@@ -619,6 +647,68 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 		"utilization_7d", assessment.utilization7d,
 		"windows_reset", consumeResult.WindowsReset,
 	)
+	return nil
+}
+
+func (s *OpenAIQuotaAutoResetService) retryPendingRecovery(ctx context.Context, accountID int64, state *OpenAIAutoResetCreditState) error {
+	confirmedAt, err := time.Parse(time.RFC3339Nano, state.ConfirmedResetAt)
+	if err != nil || confirmedAt.IsZero() {
+		state.RecoveryPending = false
+		state.ErrorCode = "OPENAI_AUTO_RESET_CONFIRMED_TIME_INVALID"
+		return s.failState(ctx, accountID, state, state.ErrorCode, err)
+	}
+	// A newer persisted 429 supersedes the old generation. The reset was still
+	// confirmed, but clearing this account now would erase the newer cooldown;
+	// settle the pending marker without touching the account or runtime block.
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil || account == nil {
+		return err
+	}
+	if account.RateLimitedAt != nil && account.RateLimitedAt.After(confirmedAt) {
+		state.Status = OpenAIAutoResetStatusSuccess
+		state.AvailableCount = 0
+		state.ErrorCode = ""
+		state.RecoveryPending = false
+		state.LastResultAt = time.Now().UTC().Format(time.RFC3339)
+		state.CheckedAt = state.LastResultAt
+		state.AttemptSettled = true
+		return s.persistState(ctx, accountID, state)
+	}
+	postCtx, cancelPost := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	postCtx = withOpenAIQuotaResetConfirmedAt(postCtx, confirmedAt)
+	post := RunOpenAIQuotaResetPostProcess(postCtx, accountID, s.quota, s.recoverer, s.accountRepo.GetByID)
+	cancelPost()
+	if !post.AccountStateRecovered || post.WarningCode != "" {
+		code := post.WarningCode
+		if code == "" {
+			code = OpenAIQuotaResetWarningAccountRecoveryFailed
+		}
+		state.Status = OpenAIAutoResetStatusFailed
+		state.ErrorCode = code
+		state.LastResultAt = time.Now().UTC().Format(time.RFC3339)
+		if post.AccountStateRecovered {
+			// Local cleanup is complete; a cache/account refresh warning must not
+			// cause the same recovery to run on every scheduler pass.
+			state.RecoveryPending = false
+			state.AttemptSettled = true
+		}
+		return s.persistState(ctx, accountID, state)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	state.Status = OpenAIAutoResetStatusSuccess
+	state.ErrorCode = ""
+	state.RecoveryPending = false
+	state.LastResultAt = now
+	state.CheckedAt = now
+	state.AttemptSettled = true
+	if post.Quota != nil && post.Quota.RateLimitResetCredits != nil {
+		state.AvailableCount = post.Quota.RateLimitResetCredits.AvailableCount
+	}
+	if err := s.persistState(ctx, accountID, state); err != nil {
+		return err
+	}
+	slog.Info("openai_auto_reset_credit_recovery_success", "account_id", accountID)
 	return nil
 }
 

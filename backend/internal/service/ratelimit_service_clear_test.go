@@ -19,6 +19,7 @@ type rateLimitClearRepoStub struct {
 	getByIDCalls              int
 	clearErrorCalls           int
 	clearRateLimitCalls       int
+	quotaClearTimes           []time.Time
 	clearAntigravityCalls     int
 	clearModelRateLimitCalls  int
 	clearTempUnschedCalls     int
@@ -45,6 +46,11 @@ func (r *rateLimitClearRepoStub) ClearError(ctx context.Context, id int64) error
 func (r *rateLimitClearRepoStub) ClearRateLimit(ctx context.Context, id int64) error {
 	r.clearRateLimitCalls++
 	return r.clearRateLimitErr
+}
+
+func (r *rateLimitClearRepoStub) ClearOpenAIQuotaRateLimit(_ context.Context, _ int64, confirmedAt time.Time) (bool, error) {
+	r.quotaClearTimes = append(r.quotaClearTimes, confirmedAt)
+	return r.clearRateLimitErr == nil, r.clearRateLimitErr
 }
 
 func (r *rateLimitClearRepoStub) ClearAntigravityQuotaScopes(ctx context.Context, id int64) error {
@@ -134,16 +140,83 @@ func TestOpenAIQuotaAutoResetClears429OnlyOnConfirmedReset(t *testing.T) {
 			require.True(t, gateway.isOpenAIAccountRuntimeBlocked(repo.account))
 
 			require.NoError(t, auto.evaluateAccount(t.Context(), repo.account.ID))
-			require.Equal(t, tc.clear, clearRepo.clearRateLimitCalls == 1)
+			require.Equal(t, tc.clear, len(clearRepo.quotaClearTimes) == 1)
+			require.Zero(t, clearRepo.clearRateLimitCalls)
+			require.Zero(t, clearRepo.clearModelRateLimitCalls)
+			require.Zero(t, clearRepo.clearTempUnschedCalls)
 			require.Equal(t, !tc.clear, gateway.isOpenAIAccountRuntimeBlocked(repo.account))
 			// A stale snapshot still lists this credit. A new 429 must survive replay.
 			gateway.BlockAccountScheduling(repo.account, until, "429")
-			calls := clearRepo.clearRateLimitCalls
+			calls := len(clearRepo.quotaClearTimes)
+			repo.setExtraForTest(OpenAIAutoResetCreditStateExtraKey, nil)
 			require.NoError(t, auto.evaluateAccount(t.Context(), repo.account.ID))
-			require.Equal(t, calls, clearRepo.clearRateLimitCalls)
+			require.Len(t, clearRepo.quotaClearTimes, calls)
 			require.True(t, gateway.isOpenAIAccountRuntimeBlocked(repo.account))
 			require.EqualValues(t, 1, quota.resetCalls.Load())
 		})
+	}
+}
+
+func TestOpenAIQuotaAutoResetRetriesLocalRecoveryAfterLastCredit(t *testing.T) {
+	for _, newer := range []string{"none", "persisted", "runtime"} {
+		t.Run(newer, func(t *testing.T) {
+			auto, repo, quota := newResetExpiryTestFixture(t)
+			until := time.Now().Add(time.Hour)
+			repo.account.RateLimitResetAt = &until
+			clearRepo := &rateLimitClearRepoStub{getByIDAccount: repo.account, clearRateLimitErr: errors.New("write failed")}
+			limits := NewRateLimitService(clearRepo, nil, &config.Config{}, nil, nil)
+			gateway := &OpenAIGatewayService{}
+			limits.SetAccountRuntimeBlocker(gateway)
+			auto.recoverer = limits
+			gateway.BlockAccountScheduling(repo.account, until, "429")
+			require.Error(t, auto.evaluateAccount(t.Context(), repo.account.ID))
+			require.Equal(t, OpenAIQuotaResetWarningAccountRecoveryFailed, repo.stateForTest().ErrorCode)
+			require.True(t, gateway.isOpenAIAccountRuntimeBlocked(repo.account))
+
+			// No remaining card and no usage threshold to trigger another attempt.
+			quota.usage.RateLimitResetCredits = &OpenAIRateLimitResetCredits{}
+			quota.usage.autoResetCandidates = nil
+			repo.setExtraForTest(openaiQuotaResetCreditsKey, quota.usage.RateLimitResetCredits)
+			repo.setExtraForTest("codex_7d_used_percent", 0.0)
+			clearRepo.clearRateLimitErr = nil
+			switch newer {
+			case "persisted":
+				limitedAt := time.Now()
+				repo.account.RateLimitedAt = &limitedAt
+			case "runtime":
+				gateway.BlockAccountScheduling(repo.account, until, "429")
+			}
+			require.NoError(t, auto.evaluateAccount(t.Context(), repo.account.ID))
+			require.Equal(t, OpenAIAutoResetStatusSuccess, repo.stateForTest().Status)
+			require.Zero(t, repo.stateForTest().AvailableCount)
+			require.EqualValues(t, 1, quota.resetCalls.Load())
+			require.Equal(t, newer != "none", gateway.isOpenAIAccountRuntimeBlocked(repo.account))
+			if newer == "persisted" {
+				require.Len(t, clearRepo.quotaClearTimes, 1)
+			} else {
+				require.Len(t, clearRepo.quotaClearTimes, 2)
+				require.False(t, clearRepo.quotaClearTimes[0].IsZero())
+				require.True(t, clearRepo.quotaClearTimes[0].Equal(clearRepo.quotaClearTimes[1]))
+			}
+		})
+	}
+}
+
+func TestOpenAIQuotaAutoResetRecoveryOnlyClearsQuotaBlocks(t *testing.T) {
+	for _, auth := range []bool{false, true} {
+		auto, repo, _ := newResetExpiryTestFixture(t)
+		clearRepo := &rateLimitClearRepoStub{getByIDAccount: repo.account}
+		limits := NewRateLimitService(clearRepo, nil, &config.Config{}, nil, nil)
+		gateway := &OpenAIGatewayService{}
+		limits.SetAccountRuntimeBlocker(gateway)
+		auto.recoverer = limits
+		gateway.BlockAccountScheduling(repo.account, time.Now().Add(time.Hour), "429")
+		if auth {
+			gateway.BlockAccountScheduling(repo.account, time.Now().Add(time.Minute), "oauth_401")
+		}
+		require.NoError(t, auto.evaluateAccount(t.Context(), repo.account.ID))
+		require.Equal(t, auth, gateway.isOpenAIAccountRuntimeBlocked(repo.account))
+		require.Zero(t, clearRepo.clearErrorCalls)
 	}
 }
 

@@ -2333,6 +2333,50 @@ func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID in
 	return result, nil
 }
 
+// RecoverOpenAIQuotaResetState applies the narrow recovery semantics used
+// after an OpenAI OAuth reset-credit redemption. Unlike RecoverAccountState it
+// does not clear account errors, model limits, overloads, or temporary
+// unschedulable state; only the account-level OpenAI 429 generation confirmed
+// by confirmedAt is eligible for cleanup.
+func (s *RateLimitService) RecoverOpenAIQuotaResetState(ctx context.Context, accountID int64, confirmedAt time.Time, options AccountRecoveryOptions) (*SuccessfulTestRecoveryResult, error) {
+	if s == nil || accountID <= 0 || confirmedAt.IsZero() {
+		return nil, fmt.Errorf("invalid OpenAI quota reset recovery input")
+	}
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	if account == nil || !isOpenAIOAuthAccount(account) {
+		return nil, fmt.Errorf("account is not an OpenAI OAuth account")
+	}
+	clearer, ok := s.accountRepo.(interface {
+		ClearOpenAIQuotaRateLimit(context.Context, int64, time.Time) (bool, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("OpenAI quota rate-limit recovery is unavailable")
+	}
+	cleared, err := clearer.ClearOpenAIQuotaRateLimit(ctx, accountID, confirmedAt)
+	if err != nil {
+		return nil, err
+	}
+	if options.InvalidateToken && s.tokenCacheInvalidator != nil {
+		if invalidateErr := s.tokenCacheInvalidator.InvalidateToken(ctx, account); invalidateErr != nil {
+			slog.Warn("recover_openai_quota_reset_invalidate_token_failed", "account_id", accountID, "error", invalidateErr)
+		}
+	}
+	// A newer persisted 429 is authoritative even when a repository test double
+	// reports a successful write; never let the in-process cleanup erase it.
+	newerPersisted429 := account.RateLimitedAt != nil && account.RateLimitedAt.After(confirmedAt)
+	if cleared && !newerPersisted429 && s.runtimeBlocker != nil {
+		if runtime, runtimeOK := s.runtimeBlocker.(interface {
+			ClearOpenAIQuotaRateLimitBlock(int64, time.Time)
+		}); runtimeOK {
+			runtime.ClearOpenAIQuotaRateLimitBlock(accountID, confirmedAt)
+		}
+	}
+	return &SuccessfulTestRecoveryResult{ClearedRateLimit: cleared}, nil
+}
+
 // RecoverAccountAfterSuccessfulTest 将一次成功测试视为正常请求，
 // 按需恢复 error / rate-limit / overload / temp-unsched / model-rate-limit 等运行时状态。
 func (s *RateLimitService) RecoverAccountAfterSuccessfulTest(ctx context.Context, accountID int64) (*SuccessfulTestRecoveryResult, error) {

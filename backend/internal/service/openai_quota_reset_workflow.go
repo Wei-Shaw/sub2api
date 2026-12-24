@@ -3,9 +3,27 @@ package service
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
+
+type openAIQuotaResetConfirmedAtContextKey struct{}
+
+func withOpenAIQuotaResetConfirmedAt(ctx context.Context, confirmedAt time.Time) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, openAIQuotaResetConfirmedAtContextKey{}, confirmedAt)
+}
+
+func openAIQuotaResetConfirmedAt(ctx context.Context) (time.Time, bool) {
+	if ctx == nil {
+		return time.Time{}, false
+	}
+	confirmedAt, ok := ctx.Value(openAIQuotaResetConfirmedAtContextKey{}).(time.Time)
+	return confirmedAt, ok && !confirmedAt.IsZero()
+}
 
 const (
 	OpenAIQuotaResetWarningCacheRefreshFailed    = "reset_credit_cache_refresh_failed"
@@ -46,12 +64,27 @@ func RunOpenAIQuotaResetPostProcess(
 		result.WarningCode = OpenAIQuotaResetWarningAccountRecoveryFailed
 		return result
 	}
-	if _, err := recoverer.RecoverAccountState(ctx, accountID, AccountRecoveryOptions{InvalidateToken: true}); err != nil {
-		slog.Warn("openai_quota_reset_account_recovery_failed", "account_id", accountID, "error_code", infraerrors.Reason(err))
+	var recovery *SuccessfulTestRecoveryResult
+	var recoveryErr error
+	if confirmedAt, ok := openAIQuotaResetConfirmedAt(ctx); ok {
+		if scoped, scopedOK := recoverer.(interface {
+			RecoverOpenAIQuotaResetState(context.Context, int64, time.Time, AccountRecoveryOptions) (*SuccessfulTestRecoveryResult, error)
+		}); scopedOK {
+			recovery, recoveryErr = scoped.RecoverOpenAIQuotaResetState(ctx, accountID, confirmedAt, AccountRecoveryOptions{InvalidateToken: true})
+		} else {
+			recovery, recoveryErr = recoverer.RecoverAccountState(ctx, accountID, AccountRecoveryOptions{InvalidateToken: true})
+		}
+	} else {
+		recovery, recoveryErr = recoverer.RecoverAccountState(ctx, accountID, AccountRecoveryOptions{InvalidateToken: true})
+	}
+	if recoveryErr != nil {
+		slog.Warn("openai_quota_reset_account_recovery_failed", "account_id", accountID, "error_code", infraerrors.Reason(recoveryErr))
 		result.WarningCode = OpenAIQuotaResetWarningAccountRecoveryFailed
 		return result
 	}
-	result.AccountStateRecovered = true
+	// A successful recovery call is enough to continue; a no-op is valid when
+	// the persisted cooldown was already cleared by another worker.
+	result.AccountStateRecovered = recovery != nil
 
 	if quota != nil {
 		usage, usageErr := quota.QueryUsage(ctx, accountID)

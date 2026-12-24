@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
 
@@ -115,6 +116,35 @@ func newResetExpiryTestFixture(t *testing.T) (*OpenAIQuotaAutoResetService, *aut
 	quota.usage.autoResetCandidates = []openAIAutoResetCreditCandidate{{ID: "expiry-card", ExpiresAt: expiry}}
 	repo.setExtraForTest(openaiQuotaResetCreditsKey, quota.usage.RateLimitResetCredits)
 	return svc, repo, quota
+}
+
+type resetScanRepo struct {
+	*autoResetTestAccountRepo
+}
+
+func (r *resetScanRepo) ListWithFilters(_ context.Context, _ pagination.PaginationParams, platform, accountType, status, _ string, _ int64, _ string) ([]Account, *pagination.PaginationResult, error) {
+	if platform != PlatformOpenAI || accountType != AccountTypeOAuth || status != "rate_limited" {
+		return nil, nil, nil
+	}
+	disabled, optedOut := *r.account, *r.account
+	disabled.ID++
+	disabled.Schedulable = false
+	optedOut.ID += 2
+	optedOut.Extra = nil
+	return []Account{*r.account, disabled, optedOut}, nil, nil
+}
+
+func TestOpenAIQuotaAutoResetScanIncludesRateLimitedAccounts(t *testing.T) {
+	auto, repo, quota := newResetExpiryTestFixture(t)
+	until := time.Now().Add(time.Hour)
+	repo.account.RateLimitResetAt = &until
+	auto.accountRepo = &resetScanRepo{repo}
+	auto.scanEnabledAccounts(t.Context())
+	require.Len(t, auto.queue, 1)
+	id := <-auto.queue
+	require.Equal(t, repo.account.ID, id)
+	require.NoError(t, auto.evaluateAccount(t.Context(), id))
+	require.EqualValues(t, 1, quota.resetCalls.Load())
 }
 
 func TestOpenAIQuotaAutoResetExpiryUsesCardWithoutUsageAndAcrossCycles(t *testing.T) {
