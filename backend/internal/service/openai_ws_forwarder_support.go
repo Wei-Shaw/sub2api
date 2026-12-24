@@ -547,11 +547,14 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	if s == nil {
 		return 0, nil, "", nil
 	}
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return 0, nil, "", nil
+	}
 	responseID := strings.TrimSpace(previousResponseID)
 	if responseID == "" {
 		return 0, nil, "", nil
 	}
-	store := s.getOpenAIWSStateStore()
+	store := s.getOpenAIWSStateStoreForContext(ctx)
 	if store == nil {
 		return 0, nil, "", nil
 	}
@@ -707,7 +710,7 @@ func (s *OpenAIGatewayService) HasPreviousResponseBinding(ctx context.Context, g
 	if s == nil || responseID == "" {
 		return false
 	}
-	store := s.getOpenAIWSStateStore()
+	store := s.getOpenAIWSStateStoreForContext(ctx)
 	if store == nil {
 		return false
 	}

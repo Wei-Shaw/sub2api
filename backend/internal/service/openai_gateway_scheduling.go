@@ -1061,6 +1061,9 @@ func (s *OpenAIGatewayService) bindLegacyStickyCandidate(ctx context.Context, gr
 // tryStickySessionHit attempts to get account from sticky session.
 // Returns account if hit and usable; clears session and returns nil if account is unavailable.
 func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID *int64, platform string, sessionHash, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability) *Account {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return nil
+	}
 	if sessionHash == "" {
 		return nil
 	}
@@ -1253,6 +1256,9 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool, requiredTransport OpenAIUpstreamTransport) (*AccountSelectionResult, error) {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		sessionHash = ""
+	}
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
@@ -1627,6 +1633,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return s.listPinnedOpenAIAccount(ctx, platform)
+	}
 	if openAICompositePoolActive(ctx) {
 		return s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
 	}
@@ -1663,6 +1672,9 @@ func (s *OpenAIGatewayService) listSchedulableAccountsForCompositePool(ctx conte
 }
 
 func (s *OpenAIGatewayService) listSchedulableAccountsSinglePlatform(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return s.listPinnedOpenAIAccount(ctx, platform)
+	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	// 单平台请求的 attempt ctx 若携带 denied 平台：临时排除，空桶返回。
 	if compositePoolPlatformDenied(ctx, platform) {
@@ -1781,6 +1793,9 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.schedulerSnapshot == nil || s.accountRepo == nil {
+		if pinnedID, pinned := PinnedAccountIDFromContext(ctx); pinned && account.ID != pinnedID {
+			return nil
+		}
 		if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !account.IsPrivacySet() {
 			return nil
 		}
@@ -1803,7 +1818,7 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	if err != nil || latest == nil {
 		return nil
 	}
-	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
+	if !s.openAIAccountMatchesSchedulingGroupForContext(ctx, latest, groupID) {
 		return nil
 	}
 	if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !latest.IsPrivacySet() {

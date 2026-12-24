@@ -1683,7 +1683,11 @@ func (s *OpenAIGatewayService) ValidateOpenAIHTTPResponseOwner(
 	if s == nil || strings.TrimSpace(responseID) == "" || userID <= 0 || apiKeyID <= 0 {
 		return false, nil
 	}
-	ownerUserID, ownerAPIKeyID, found, err := s.getOpenAIWSStateStore().GetHTTPResponseOwner(ctx, groupID, responseID)
+	store := s.getOpenAIWSStateStoreForContext(ctx)
+	if store == nil {
+		return false, nil
+	}
+	ownerUserID, ownerAPIKeyID, found, err := store.GetHTTPResponseOwner(ctx, groupID, responseID)
 	if err != nil || !found {
 		return false, err
 	}
@@ -1701,7 +1705,11 @@ func (s *OpenAIGatewayService) BindOpenAIHTTPResponseOwner(
 	if s == nil {
 		return nil
 	}
-	return s.getOpenAIWSStateStore().BindHTTPResponseOwner(
+	store := s.getOpenAIWSStateStoreForContext(ctx)
+	if store == nil {
+		return nil
+	}
+	return store.BindHTTPResponseOwner(
 		ctx, groupID, responseID, userID, apiKeyID, s.openAIWSResponseStickyTTL(),
 	)
 }
@@ -1714,7 +1722,7 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 	if responseID == "" {
 		return
 	}
-	store := s.getOpenAIWSStateStore()
+	store := s.getOpenAIWSStateStoreForContext(ctx)
 	if store == nil {
 		return
 	}
