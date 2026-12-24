@@ -1821,3 +1821,26 @@ func TestNormalizeGLM53AnthropicThinking(t *testing.T) {
 		})
 	}
 }
+
+func TestClaude56RequestSettings(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		body := []byte(`{"thinking":{"type":"adaptive"},"output_config":{"effort":"medium"},"messages":[{"role":"user","content":"hi"}]}`)
+		out, _ := normalizeClaudeOAuthRequestBody(body, model, claudeOAuthNormalizeOptions{})
+		require.False(t, gjson.GetBytes(out, "temperature").Exists())
+		require.NoError(t, validateClaude55Request(out, model))
+		for _, valid := range []string{
+			`{"temperature":null,"top_p":null,"top_k":null,"thinking":{"type":"adaptive","budget_tokens":null},"messages":[{"role":"user","content":"hi"}]}`,
+			`{"tool_choice":{"type":"auto"},"messages":[{"role":"user","content":"hi"}]}`,
+			`{"temperature":1}`, `{"temperature":1.0,"top_p":null}`, `{"top_p":0.99}`,
+		} {
+			require.NoError(t, validateClaude55Request([]byte(valid), model), model+valid)
+		}
+		for _, invalid := range []string{
+			`{"thinking":{"type":"disabled"}}`, `{"thinking":{"type":"between_tools"}}`,
+			`{"thinking":{"type":"adaptive","budget_tokens":1024}}`, `{"tool_choice":{"type":"any"}}`,
+			`{"temperature":0}`, `{"temperature":"1"}`, `{"top_p":1}`, `{"temperature":1,"top_p":0.99}`, `{"top_k":1}`,
+		} {
+			require.Error(t, validateClaude55Request([]byte(invalid), model), model+invalid)
+		}
+	}
+}

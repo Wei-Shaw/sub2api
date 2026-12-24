@@ -48,13 +48,13 @@ type antigravityRetryLoopResult struct {
 
 // resolveAntigravityForwardBaseURL 解析转发用 base URL。
 //
-// 显式环境变量优先。未配置时，LoadCodeAssist 返回 paidTier 的付费账号使用
-// daily 端点，其他账号继续使用生产端点，避免免费账号的 OAuth token 出现 401。
+// 显式环境变量优先。未配置时，Free 与付费账号（Plus / Pro / Ultra）使用
+// daily 端点；套餐未知或缺失的旧账号继续使用生产端点。
 //
-// 历史上这里改用 ForwardBaseURLs()（把 daily/sandbox 排到首位）并默认取首个地址，
-// 导致网关把带生产 OAuth token 的请求发到 daily-cloudcode-pa.sandbox.googleapis.com，
-// 上游拒绝 → 账号被 401「Invalid bearer token」/502 打入临时不可调度且无法恢复
-// （见 #3611 / #2962）。后台「测试连接」用的是生产端点，所以「测试成功但网关 401」。
+// Google 的消费级账号（包括 Free 与 Google AI Pro，project 多为 aicode-consumers）
+// 推理权益只在 daily 主机生效；发到生产 cloudcode-pa 会返回 429 RESOURCE_EXHAUSTED，
+// 即使账号额度充足（#5611 / #9172）。旧日 sandbox 主机曾因 OAuth token 报 401
+// （#3611 / #2962），当前 BaseURLs 的 daily 已是正式主机 daily-cloudcode-pa.googleapis.com。
 func resolveAntigravityForwardBaseURL(account *Account) string {
 	baseURLs := antigravity.BaseURLs
 	if len(baseURLs) == 0 {
@@ -64,13 +64,13 @@ func resolveAntigravityForwardBaseURL(account *Account) string {
 	if (mode == "daily" || mode == "sandbox") && len(baseURLs) > 1 {
 		return baseURLs[1]
 	}
-	if mode == "" && accountHasAntigravityPaidTier(account) && len(baseURLs) > 1 {
+	if mode == "" && accountUsesAntigravityDailyEndpoint(account) && len(baseURLs) > 1 {
 		return baseURLs[1]
 	}
 	return baseURLs[0]
 }
 
-func accountHasAntigravityPaidTier(account *Account) bool {
+func accountUsesAntigravityDailyEndpoint(account *Account) bool {
 	if account == nil || account.Credentials == nil {
 		return false
 	}
@@ -78,7 +78,10 @@ func accountHasAntigravityPaidTier(account *Account) bool {
 	if !ok {
 		return false
 	}
-	return antigravity.IsPaidPlanType(planType)
+	planType = strings.TrimSpace(planType)
+	return strings.EqualFold(planType, "free") ||
+		strings.EqualFold(planType, "free-tier") ||
+		antigravity.IsPaidPlanType(planType)
 }
 
 // smartRetryAction 智能重试的处理结果
