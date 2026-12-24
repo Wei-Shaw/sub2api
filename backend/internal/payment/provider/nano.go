@@ -209,8 +209,8 @@ func nanoOrderOffset(instanceID, orderID string) *big.Int {
 	for _, part := range []string{"nano-offset", instanceID, orderID} {
 		var l [4]byte
 		binary.BigEndian.PutUint32(l[:], uint32(len(part)))
-		h.Write(l[:])
-		h.Write([]byte(part))
+		_, _ = h.Write(l[:])
+		_, _ = h.Write([]byte(part))
 	}
 	sum := h.Sum(nil)
 	v := binary.BigEndian.Uint64(sum[:8]) % nanoOffsetSpace
@@ -470,7 +470,7 @@ func normalizeNanoAddress(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nano address checksum: %w", err)
 	}
-	h.Write(pub[1:])
+	_, _ = h.Write(pub[1:])
 	sum := h.Sum(nil)
 	for i := 0; i < 5; i++ {
 		if sum[i] != checksum[4-i] {
