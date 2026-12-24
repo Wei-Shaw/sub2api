@@ -903,7 +903,10 @@ export default {
       probe: {
         title: 'Account models', run: 'Test text models ({count})', stop: 'Stop',
         cost: 'Tests use saved settings, may incur charges and can update account health or rate limits. Group access is not tested.',
-        discovered: 'Found {count} candidates', add: 'Add selected to draft ({count})',
+        discovered: 'Found {count} candidates', apply: 'Apply to whitelist draft ({count})',
+        selectedCount: '{count} selected', onlyPassed: 'Select passed only ({count})', restore: 'Restore selection',
+        removals: 'Removing {count} from the draft, including any unchecked skipped or untested entries: {names}',
+        empty: 'Keep at least one model. An empty whitelist may lift model restrictions.',
         candidate: 'Candidate', existing: 'Existing', mapped: 'Mapped',
         skipped: 'Skipped', pending: 'Not tested', running: 'Testing',
         passed: 'Passed', unsupported: 'Unsupported', denied: 'Forbidden',

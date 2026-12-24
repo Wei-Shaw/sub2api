@@ -37,7 +37,38 @@ it('skips media and conflicting mappings, stops at 429 and only proposes new suc
   ])
   expect(wrapper.emitted('apply')).toBeUndefined()
   await wrapper.get('button.btn-primary').trigger('click')
-  expect(wrapper.emitted('apply')).toEqual([[['text']]])
+  expect(wrapper.emitted('apply')).toEqual([[['existing', 'text']]])
+})
+
+it('selects only passing models even when the entire list already exists', async () => {
+  const request = vi.fn().mockResolvedValueOnce(response(content + done)).mockResolvedValue(response(error(429)))
+  vi.stubGlobal('fetch', request)
+  const wrapper = mount(ModelProbePanel, { props: {
+    accountId: 77, existing: ['good', 'busy', 'untested', 'gpt-image-2'], candidates: []
+  } })
+  const boxes = wrapper.findAll<HTMLInputElement>('input')
+  expect(boxes.every(box => box.element.checked && !box.element.disabled)).toBe(true)
+  const onlyPassed = wrapper.findAll('button').find(b => b.text().includes('onlyPassed'))!
+  expect(onlyPassed.attributes('disabled')).toBeDefined()
+  await wrapper.get('button.btn-secondary').trigger('click')
+  await flushPromises()
+  expect(boxes.every(box => box.element.checked)).toBe(true)
+  await onlyPassed.trigger('click')
+  expect(boxes.map(box => box.element.checked)).toEqual([true, false, false, false])
+  expect(wrapper.emitted('apply')).toBeUndefined()
+  await boxes[1].setValue(true)
+  await wrapper.get('button.btn-primary').trigger('click')
+  expect(wrapper.emitted('apply')).toEqual([[['good', 'busy']]])
+})
+
+it('prevents applying an empty whitelist and restores existing selections', async () => {
+  const wrapper = mount(ModelProbePanel, { props: { accountId: 1, existing: ['only'], candidates: [] } })
+  const box = wrapper.get<HTMLInputElement>('input')
+  await box.setValue(false)
+  expect(wrapper.get('button.btn-primary').attributes('disabled')).toBeDefined()
+  await wrapper.findAll('button').find(b => b.text().includes('restore'))!.trigger('click')
+  expect(box.element.checked).toBe(true)
+  expect(wrapper.emitted('apply')).toBeUndefined()
 })
 
 it('aborts stale requests when candidates change and ignores late results', async () => {

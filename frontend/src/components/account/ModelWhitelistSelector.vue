@@ -149,7 +149,7 @@
       :candidates="candidates"
       :existing="modelValue"
       :mappings="modelMappings"
-      @apply="emit('update:modelValue', [...modelValue, ...$event])"
+      @apply="emit('update:modelValue', $event)"
     />
   </div>
 </template>

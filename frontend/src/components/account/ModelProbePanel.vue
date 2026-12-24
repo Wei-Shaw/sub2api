@@ -10,18 +10,31 @@
       </button>
     </div>
     <p v-if="accountId && targets.length" class="text-amber-700 dark:text-amber-400">{{ label('cost') }}</p>
+    <div v-if="accountId" class="flex flex-wrap items-center gap-3">
+      <span>{{ t('admin.accounts.probe.selectedCount', { count: selection.length }) }}</span>
+      <button type="button" class="btn btn-secondary btn-sm" :disabled="!!controller || !passed.length" @click="selected = [...passed]">
+        {{ t('admin.accounts.probe.onlyPassed', { count: passed.length }) }}
+      </button>
+      <button type="button" class="text-primary-600" :disabled="!!controller" @click="resetSelection">
+        {{ label('restore') }}
+      </button>
+    </div>
     <ul class="max-h-48 divide-y divide-gray-200 overflow-y-auto dark:divide-dark-500">
       <li v-for="model in models" :key="model">
         <label class="flex items-center gap-2 py-1.5">
-          <input v-model="selected" type="checkbox" :value="model" :disabled="!!controller || locked(model)" />
+          <input v-model="selected" type="checkbox" :value="model" :disabled="!!controller || conflict(model)" />
           <span class="min-w-0 flex-1 break-all">{{ model }}</span>
           <span v-if="existing.includes(model)">{{ label('existing') }}</span>
           <span :class="{ 'text-green-600': results.get(model) === 'passed' }">{{ label(status(model)) }}</span>
         </label>
       </li>
     </ul>
-    <button type="button" class="btn btn-primary btn-sm" :disabled="!!controller || !additions.length" @click="apply">
-      {{ t('admin.accounts.probe.add', { count: additions.length }) }}
+    <p v-if="removals.length" class="break-all text-amber-700 dark:text-amber-400">
+      {{ t('admin.accounts.probe.removals', { count: removals.length, names: removals.join(', ') }) }}
+    </p>
+    <p v-if="!selection.length && existing.length" class="text-red-600">{{ label('empty') }}</p>
+    <button type="button" class="btn btn-primary btn-sm" :disabled="!!controller || !selection.length || !changed" @click="apply">
+      {{ t('admin.accounts.probe.apply', { count: selection.length }) }}
     </button>
   </section>
 </template>
@@ -42,14 +55,23 @@ const { t } = useI18n()
 const label = (key: string) => t('admin.accounts.probe.' + key)
 const controller = shallowRef<AbortController>()
 const results = ref(new Map<string, ProbeResult>())
-const selected = ref<string[]>([])
+const selected = ref<string[]>([...props.existing])
 const active = ref('')
 const models = computed(() => [...new Set([...props.candidates, ...props.existing])])
 const conflict = (id: string) => props.mappings?.some(m => m.from.trim() === id && m.to.trim() && m.to.trim() !== id)
-const locked = (id: string) => props.existing.includes(id) || conflict(id)
 const skipped = (id: string) => /\*|image|audio|realtime|video|tts|whisper|embedding|dall-e|sora/i.test(id)
 const targets = computed(() => models.value.filter(id => !skipped(id) && !conflict(id)))
-const additions = computed(() => selected.value.filter(id => models.value.includes(id) && !locked(id)))
+const passed = computed(() => targets.value.filter(id => results.value.get(id) === 'passed'))
+const selection = computed(() => [
+  ...props.existing.filter(id => selected.value.includes(id) || conflict(id)),
+  ...models.value.filter(id => selected.value.includes(id) && !props.existing.includes(id) && !conflict(id))
+])
+const removals = computed(() => props.existing.filter(id => !selection.value.includes(id)))
+const changed = computed(() => removals.value.length > 0 || selection.value.length !== props.existing.length)
+
+function resetSelection() {
+  selected.value = [...props.existing]
+}
 
 function status(id: string) {
   if (conflict(id)) return 'mapped'
@@ -64,11 +86,11 @@ function stop() {
   active.value = ''
 }
 
-watch(() => props.candidates, () => {
+watch([() => props.candidates, () => props.existing, () => props.mappings], () => {
   stop()
   results.value.clear()
-  selected.value = []
-})
+  resetSelection()
+}, { deep: true })
 onBeforeUnmount(stop)
 
 async function run() {
@@ -77,14 +99,14 @@ async function run() {
   const batch = new AbortController()
   controller.value = batch
   results.value.clear()
-  selected.value = []
+  resetSelection()
   try {
     for (const model of targets.value) {
       active.value = model
       const result = await probeModel(id, model, batch.signal)
       if (batch.signal.aborted) break
       results.value.set(model, result)
-      if (result === 'passed' && !locked(model)) selected.value.push(model)
+      if (result === 'passed' && !selected.value.includes(model)) selected.value.push(model)
       if (result === 'auth' || result === 'limited') break
     }
   } finally {
@@ -93,7 +115,6 @@ async function run() {
 }
 
 function apply() {
-  emit('apply', additions.value)
-  selected.value = []
+  if (!controller.value && selection.value.length && changed.value) emit('apply', [...selection.value])
 }
 </script>
