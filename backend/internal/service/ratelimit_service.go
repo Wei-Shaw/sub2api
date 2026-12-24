@@ -2168,11 +2168,11 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 	// 被动采样：从响应头收集 5h + 7d + 7d_oi utilization，合并为一次 DB 写入
 	s.samplePassiveUsageFromHeaders(ctx, account, headers)
 
-	// 如果状态为allowed且之前有限流，说明窗口已重置，清除限流状态
-	if status == "allowed" && account.IsRateLimited() {
-		if err := s.ClearRateLimit(ctx, account.ID); err != nil {
-			slog.Warn("rate_limit_clear_failed", "account_id", account.ID, "error", err)
-		}
+	// A successful 5h window does not override a rejected weekly window.
+	if account.Platform == PlatformAnthropic && status == "allowed" && account.IsRateLimited() &&
+		!isAnthropicWindowExceeded(headers, "5h") && !isAnthropicWindowRejected(headers, "7d") &&
+		!isAnthropicWindowExceeded(headers, "7d") {
+		clearObservedRateLimit(ctx, s.accountRepo, account)
 	}
 }
 
