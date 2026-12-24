@@ -31,6 +31,30 @@ func buildOpenAIResponsesInputTokensURL(base string) string {
 	return buildOpenAIEndpointURL(base, "/v1/responses/input_tokens")
 }
 
+func buildOpenAIFilesURL(base string) string {
+	normalized := strings.TrimSpace(base)
+	if parsed, err := url.Parse(normalized); err == nil {
+		path := strings.TrimRight(parsed.Path, "/")
+		if strings.HasSuffix(path, "/responses") {
+			parsed.Path = strings.TrimSuffix(path, "/responses")
+			parsed.RawPath = ""
+			normalized = parsed.String()
+		}
+	}
+	return buildOpenAIEndpointURL(normalized, "/v1/files")
+}
+
+func appendOpenAIFilesIDURL(filesURL, fileID string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(filesURL))
+	if err != nil {
+		return "", err
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/" + url.PathEscape(strings.TrimSpace(fileID))
+	parsed.RawPath = ""
+	parsed.Fragment = ""
+	return parsed.String(), nil
+}
+
 func openAIBaseURLHasVersionSuffix(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

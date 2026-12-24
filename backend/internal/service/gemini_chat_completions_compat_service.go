@@ -44,13 +44,7 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	includeUsage := ccReq.StreamOptions != nil && ccReq.StreamOptions.IncludeUsage
 
 	// 历史推理内容不回传给 Gemini：Gemini 的思考连续性由 thoughtSignature 承载。
-	for i := range ccReq.Messages {
-		ccReq.Messages[i].ReasoningContent = ""
-		ccReq.Messages[i].Reasoning = ""
-		if ccReq.Messages[i].Role == "assistant" {
-			ccReq.Messages[i].Content = dropChatReasoningContentParts(ccReq.Messages[i].Content)
-		}
-	}
+	dropChatHistoryReasoning(ccReq.Messages)
 
 	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
 	if err != nil {
@@ -589,6 +583,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		clientToolRestorer = apicompat.NewResponsesClientToolStreamRestorer(opts.clientToolMapping)
 	}
 
+	var counters geminiUsageCounters
 	var usage ClaudeUsage
 	var firstTokenMs *int
 	firstChunk := true
@@ -736,7 +731,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 							finishReason = fr
 						}
 						grounding.Observe(geminiResp)
-						if u := extractGeminiUsage(rawBytes); u != nil {
+						if u := counters.observe(rawBytes); u != nil {
 							usage = *u
 						}
 
@@ -1049,6 +1044,11 @@ func (s *GeminiMessagesCompatService) writeGeminiOpenAIMappedError(
 }
 
 func (s *GeminiMessagesCompatService) writeChatCompletionsError(c *gin.Context, status int, errType, message string) error {
+	// 组合池从 OpenAI 委派链换号而来时，心跳可能已提交 SSE 响应头。
+	if gatewaySSEStarted(c) {
+		writeGatewayCCError(c, status, errType, message)
+		return fmt.Errorf("%s", message)
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,

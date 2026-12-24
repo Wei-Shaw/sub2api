@@ -130,6 +130,56 @@ describe('ccswitchImport utils', () => {
     expect(params.has('model')).toBe(false)
     expect(params.has('config')).toBe(false)
   })
+
+  it('imports composite keys as Claude Code when Claude Code is chosen', () => {
+    const params = paramsFromDeeplink(
+      buildCcSwitchImportDeeplink({
+        ...baseInput,
+        platform: 'composite',
+        clientType: 'claude'
+      })
+    )
+
+    expect(params.get('app')).toBe('claude')
+    expect(params.get('endpoint')).toBe(baseInput.baseUrl)
+    expect(params.has('model')).toBe(false)
+    expect(params.has('config')).toBe(false)
+  })
+
+  it('imports composite keys as Gemini CLI when Gemini CLI is chosen', () => {
+    const params = paramsFromDeeplink(
+      buildCcSwitchImportDeeplink({
+        ...baseInput,
+        platform: 'composite',
+        clientType: 'gemini'
+      })
+    )
+
+    expect(params.get('app')).toBe('gemini')
+    expect(params.get('endpoint')).toBe(baseInput.baseUrl)
+    expect(params.has('config')).toBe(false)
+  })
+
+  it('imports composite keys as Codex over HTTP when Codex is chosen', () => {
+    const params = paramsFromDeeplink(
+      buildCcSwitchImportDeeplink({
+        ...baseInput,
+        baseUrl: 'https://api.example.com/',
+        platform: 'composite',
+        clientType: 'codex-http'
+      })
+    )
+
+    expect(params.get('app')).toBe('codex')
+    expect(params.get('endpoint')).toBe('https://api.example.com')
+    expect(params.get('model')).toBe(OPENAI_CC_SWITCH_CODEX_MODEL)
+    const payload = JSON.parse(atob(params.get('config') || '')) as { config: string }
+    expect(payload.config).toContain('base_url = "https://api.example.com"')
+    expect(payload.config).toContain(`model = "${OPENAI_CC_SWITCH_CODEX_MODEL}"`)
+    expect(payload.config).toContain('wire_api = "responses"')
+    expect(payload.config).toContain('\nsupports_websockets = false\n')
+    expect(payload.config).toContain('experimental_bearer_token = "sk-test"')
+  })
 })
 
 describe('CC Switch usage script', () => {

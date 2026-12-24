@@ -105,12 +105,8 @@ func TestCompositePoolDelegatedNativeSearchSettlement(t *testing.T) {
 							require.Len(t, logs, 1)
 							require.Equal(t, calls[len(calls)-1].AccountID, logs[0].AccountID)
 							require.Equal(t, requestedModel, logs[0].Model)
-							if endpoint == "responses" && passthrough && outcome != "cyber" {
-								require.Nil(t, logs[0].UpstreamModel)
-							} else {
-								require.NotNil(t, logs[0].UpstreamModel)
-								require.Equal(t, "gpt-5.4", *logs[0].UpstreamModel)
-							}
+							require.NotNil(t, logs[0].UpstreamModel)
+							require.Equal(t, "gpt-5.4", *logs[0].UpstreamModel)
 							require.Zero(t, logs[0].InputTokens)
 							require.Zero(t, logs[0].OutputTokens)
 							require.Zero(t, logs[0].CacheReadTokens)

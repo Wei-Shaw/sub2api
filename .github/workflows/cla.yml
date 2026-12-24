@@ -20,16 +20,22 @@ jobs:
     if: |
       github.repository == 'Wei-Shaw/sub2api' &&
       (
-        github.event_name == 'issue_comment' ||
-        (github.event_name == 'pull_request_target' && github.event.action != 'closed')
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request &&
+          (
+            github.event.comment.body == 'recheck' ||
+            github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'
+          )
+        ) ||
+        (
+          github.event_name == 'pull_request_target' &&
+          github.event.action != 'closed'
+        )
       )
     runs-on: ubuntu-latest
     steps:
       - name: "CLA Assistant"
-        if: |
-          (github.event.comment.body == 'recheck' ||
-           github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') ||
-          github.event_name == 'pull_request_target'
         uses: contributor-assistant/github-action@v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

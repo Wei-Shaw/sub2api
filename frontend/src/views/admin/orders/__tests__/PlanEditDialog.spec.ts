@@ -94,6 +94,7 @@ const groupFixture = (overrides: Partial<AdminGroup>): AdminGroup => ({
   image_price_1k: null,
   image_price_2k: null,
   image_price_4k: null,
+  image_price_8k: null,
   peak_rate_enabled: false,
   peak_start: '',
   peak_end: '',

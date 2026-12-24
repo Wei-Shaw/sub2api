@@ -41,8 +41,9 @@ func GroupModelAllowlist() gin.HandlerFunc {
 			return
 		}
 
-		if isResponsesWebSocketRoute(c) {
-			// Responses WS 长连接由 ResponsesWebSocket 校验首帧与每个 response.create。
+		if isResponsesWebSocketRoute(c) || isStagedFilesUploadRoute(c) {
+			// Responses WS 长连接由 ResponsesWebSocket 校验首帧与每个 response.create；
+			// /v1/files 仅流式暂存媒体且不携带 model，模型准入在引用该文件的推理请求上执行。
 			c.Next()
 			return
 		}
@@ -97,6 +98,17 @@ func isResponsesWebSocketRoute(c *gin.Context) bool {
 	}
 	switch c.FullPath() {
 	case "/v1/responses", "/responses", "/backend-api/codex/responses":
+		return true
+	}
+	return false
+}
+
+func isStagedFilesUploadRoute(c *gin.Context) bool {
+	if c == nil || c.Request == nil || c.Request.Method != http.MethodPost {
+		return false
+	}
+	switch c.FullPath() {
+	case "/v1/files", "/files":
 		return true
 	}
 	return false

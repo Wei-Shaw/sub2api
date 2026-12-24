@@ -31,10 +31,12 @@ func (s *OpenAIGatewayService) nativeSearchFailedResponseError(resp *http.Respon
 	if gjson.GetBytes(body, "status").String() != "failed" || countOpenAINativeWebSearchCalls(account, body) == 0 {
 		return nil
 	}
-	markOpenAICyberPolicyEvent(c, body, resp.StatusCode, s.nativeSearchPartialUsage(body))
+	if !markOpenAICyberPolicyEvent(c, body, resp.StatusCode, s.nativeSearchPartialUsage(body)) {
+		MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
+	}
 	message := extractOpenAISSEErrorMessage(body)
 	if message == "" {
 		message = "Upstream response failed"
 	}
-	return s.writeOpenAINonStreamingProtocolError(resp, c, message)
+	return s.writeOpenAINonStreamingProtocolError(resp, c, account, body, message)
 }
