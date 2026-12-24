@@ -23,21 +23,21 @@ it('requires both nonempty output and completion and distinguishes failures', ()
   expect(readProbe(error(400).replace('failed', 'model_not_found'))).toBe('unsupported')
 })
 
-it('skips media and conflicting mappings, stops at 429 and only proposes new successes', async () => {
-  const request = vi.fn().mockResolvedValueOnce(response(content + done)).mockResolvedValue(response(error(429)))
+it.each([401, 429])('skips media and conflicting mappings and stops the batch on %i', async status => {
+  const request = vi.fn().mockResolvedValueOnce(response(content + done)).mockResolvedValue(response(error(status)))
   vi.stubGlobal('fetch', request)
   const wrapper = mount(ModelProbePanel, { props: {
     accountId: 77, existing: ['existing'], candidates: ['gpt-image-2', 'alias', 'text', 'busy', 'later'],
     mappings: [{ from: 'alias', to: 'gpt-image-2' }]
   } })
-  await wrapper.get('button.btn-secondary').trigger('click')
+  await wrapper.get('[data-testid=probe-models]').trigger('click')
   await flushPromises()
   expect(request.mock.calls.map(([url, init]) => [url, JSON.parse(init.body).model_id])).toEqual([
     ['/admin/accounts/77/test', 'text'], ['/admin/accounts/77/test', 'busy']
   ])
-  expect(wrapper.emitted('apply')).toBeUndefined()
-  await wrapper.get('button.btn-primary').trigger('click')
-  expect(wrapper.emitted('apply')).toEqual([[['existing', 'text']]])
+  expect(wrapper.emitted('change')).toBeUndefined()
+  await wrapper.get('[data-testid=only-passed]').trigger('click')
+  expect(wrapper.emitted('change')).toEqual([[['text']]])
 })
 
 it('selects only passing models even when the entire list already exists', async () => {
@@ -46,29 +46,34 @@ it('selects only passing models even when the entire list already exists', async
   const wrapper = mount(ModelProbePanel, { props: {
     accountId: 77, existing: ['good', 'busy', 'untested', 'gpt-image-2'], candidates: []
   } })
-  const boxes = wrapper.findAll<HTMLInputElement>('input')
+  const boxes = wrapper.findAll<HTMLInputElement>('input[type=checkbox]')
   expect(boxes.every(box => box.element.checked && !box.element.disabled)).toBe(true)
-  const onlyPassed = wrapper.findAll('button').find(b => b.text().includes('onlyPassed'))!
+  const onlyPassed = wrapper.get('[data-testid=only-passed]')
   expect(onlyPassed.attributes('disabled')).toBeDefined()
-  await wrapper.get('button.btn-secondary').trigger('click')
+  await wrapper.get('[data-testid=probe-models]').trigger('click')
   await flushPromises()
   expect(boxes.every(box => box.element.checked)).toBe(true)
   await onlyPassed.trigger('click')
+  expect(wrapper.emitted('change')).toEqual([[['good']]])
+  await wrapper.setProps({ existing: ['good'] })
   expect(boxes.map(box => box.element.checked)).toEqual([true, false, false, false])
-  expect(wrapper.emitted('apply')).toBeUndefined()
   await boxes[1].setValue(true)
-  await wrapper.get('button.btn-primary').trigger('click')
-  expect(wrapper.emitted('apply')).toEqual([[['good', 'busy']]])
+  expect(wrapper.emitted('toggle')).toEqual([['busy']])
+  expect(wrapper.text()).toContain('admin.accounts.probe.limited')
 })
 
-it('prevents applying an empty whitelist and restores existing selections', async () => {
+it('keeps failed entries selected when no tests pass, and lets the user clear manually', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(error(403))))
   const wrapper = mount(ModelProbePanel, { props: { accountId: 1, existing: ['only'], candidates: [] } })
-  const box = wrapper.get<HTMLInputElement>('input')
-  await box.setValue(false)
-  expect(wrapper.get('button.btn-primary').attributes('disabled')).toBeDefined()
-  await wrapper.findAll('button').find(b => b.text().includes('restore'))!.trigger('click')
-  expect(box.element.checked).toBe(true)
-  expect(wrapper.emitted('apply')).toBeUndefined()
+  await wrapper.get('[data-testid=probe-models]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[data-testid=only-passed]').attributes('disabled')).toBeDefined()
+  expect(wrapper.emitted('change')).toBeUndefined()
+  await wrapper.findAll('button').find(b => b.text().includes('clear'))!.trigger('click')
+  expect(wrapper.emitted('change')).toEqual([[[]]])
+  await wrapper.setProps({ existing: [] })
+  expect(wrapper.text()).toContain('supportsAllModels')
+  expect(wrapper.get<HTMLInputElement>('input[type=checkbox]').element.checked).toBe(false)
 })
 
 it('aborts stale requests when candidates change and ignores late results', async () => {
@@ -76,11 +81,11 @@ it('aborts stale requests when candidates change and ignores late results', asyn
   const request = vi.fn(() => new Promise(resolve => { finish = () => resolve(response(content + done)) }))
   vi.stubGlobal('fetch', request)
   const wrapper = mount(ModelProbePanel, { props: { accountId: 1, existing: [], candidates: ['old', 'later'] } })
-  await wrapper.get('button.btn-secondary').trigger('click')
+  await wrapper.get('[data-testid=probe-models]').trigger('click')
   await wrapper.setProps({ candidates: ['new'] })
   finish()
   await flushPromises()
   expect(request).toHaveBeenCalledTimes(1)
-  expect(wrapper.text()).not.toContain('passed')
-  expect(wrapper.get('button.btn-primary').attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('admin.accounts.probe.passed 0')
+  expect(wrapper.get('[data-testid=only-passed]').attributes('disabled')).toBeDefined()
 })

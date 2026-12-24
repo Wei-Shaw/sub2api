@@ -758,14 +758,16 @@ Simple Mode is designed for individual developers or internal teams who want qui
 
 ## Check models on an OpenAI account
 
-In the account whitelist, syncing upstream models lists candidates without adding them. Select candidates manually during account creation, or reopen a saved account to test text models.
+Open **Model Restriction → Model Whitelist** when editing an OpenAI account. **Sync upstream supported models** lists candidates without selecting them. For a new account, save it first and reopen the editor to run tests.
 
-1. Choose **Test text models** to check candidates and existing entries sequentially using saved settings. Recognized media and realtime models, wildcard rules and conflicting mappings are skipped.
-2. Only new models that return nonempty text and complete successfully are preselected. Authentication failure or throttling stops the batch. You can also stop it manually. Failed or untested entries are not removed.
-3. Existing entries start checked. **Select passed only** deselects everything except this run’s passes, including skipped, rate-limited and untested entries. Recheck entries individually or use **Restore selection**.
-4. Review pending removals, keep at least one entry and choose **Apply to whitelist draft**. Saving the account persists the whitelist. Custom mappings stay intact.
+1. Choose **Test models**. The number on the button shows how many text models will be tested, including unchecked candidates. Tests run one at a time using the saved settings and leave the selection unchanged. Recognized media and realtime models, wildcard rules and conflicting mappings are skipped.
+2. A model passes when it returns nonempty text and a successful completion event. Authentication failure or rate limiting stops the batch. You can also stop it manually.
+3. Choose **Select passed only** to uncheck failed, skipped and untested models. You can recheck individual models in the same list. This action is disabled when no model passes.
+4. Review the selection and choose **Update** to save it. Custom mappings stay intact. Saving an empty whitelist without mappings removes model restrictions.
 
-Tests send real requests that may incur charges and update account health or rate limits. Stopping or discarding the draft does not undo those requests. Passing on one account does not guarantee access for a group or API key.
+Tests send real requests that may incur charges and update account health or rate limits. Stopping or discarding the draft cannot undo those requests. Passing on one account does not guarantee access for a group or API key.
+
+[Example selection with simulated results](docs/screenshots/openai-model-checks-en.png)
 
 ## OpenAI Image Output Formats
 

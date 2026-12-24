@@ -1019,13 +1019,11 @@ export default {
       syncUpstreamModelsSuccess: '已从上游同步 {count} 个新模型（上游共 {total} 个）',
       syncUpstreamModelsNoChanges: '上游 {count} 个模型均已在白名单中',
       probe: {
-        title: '账号模型', run: '检测文本模型（{count}）', stop: '停止',
+        run: '检测模型（{count}）', stop: '停止',
         cost: '按已保存配置实测，可能产生费用并更新账号健康和限流状态。结果不代表分组权限。',
-        discovered: '发现 {count} 个候选模型', apply: '应用到白名单草稿（{count}）',
-        selectedCount: '已勾选 {count} 项', onlyPassed: '只选通过（{count}）', restore: '恢复原选择',
-        removals: '将从草稿移除 {count} 项（含未勾选的跳过或未检测项）：{names}',
-        empty: '请至少保留一个模型，空白名单可能解除模型限制。',
-        candidate: '候选', existing: '已有', mapped: '已映射',
+        discovered: '发现 {count} 个候选模型', onlyPassed: '只选通过', clear: '清空',
+        partial: '只选通过会取消勾选未通过、跳过和未检测的模型。',
+        mapped: '已映射',
         skipped: '跳过', pending: '未检测', running: '检测中',
         passed: '通过', unsupported: '不支持', denied: '无权限',
         limited: '限流', auth: '认证失败', failed: '未通过', timeout: '超时'

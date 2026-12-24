@@ -901,13 +901,11 @@ export default {
       syncUpstreamModelsSuccess: 'Synced {count} new model(s) from upstream ({total} upstream total)',
       syncUpstreamModelsNoChanges: 'All {count} upstream model(s) are already in the whitelist',
       probe: {
-        title: 'Account models', run: 'Test text models ({count})', stop: 'Stop',
+        run: 'Test models ({count})', stop: 'Stop',
         cost: 'Tests use saved settings, may incur charges and can update account health or rate limits. Group access is not tested.',
-        discovered: 'Found {count} candidates', apply: 'Apply to whitelist draft ({count})',
-        selectedCount: '{count} selected', onlyPassed: 'Select passed only ({count})', restore: 'Restore selection',
-        removals: 'Removing {count} from the draft, including any unchecked skipped or untested entries: {names}',
-        empty: 'Keep at least one model. An empty whitelist may lift model restrictions.',
-        candidate: 'Candidate', existing: 'Existing', mapped: 'Mapped',
+        discovered: 'Found {count} candidates', onlyPassed: 'Select passed only', clear: 'Clear',
+        partial: '“Select passed only” unchecks failed, skipped and untested models.',
+        mapped: 'Mapped',
         skipped: 'Skipped', pending: 'Not tested', running: 'Testing',
         passed: 'Passed', unsupported: 'Unsupported', denied: 'Forbidden',
         limited: 'Rate limited', auth: 'Authentication failed', failed: 'Unverified', timeout: 'Timeout'

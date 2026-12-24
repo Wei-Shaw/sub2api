@@ -1,47 +1,65 @@
 <template>
-  <section class="mt-3 space-y-2 text-xs text-gray-700 dark:text-gray-300">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <strong>{{ label('title') }} ({{ models.length }})</strong>
-      <button v-if="controller" type="button" class="btn btn-secondary btn-sm" @click="stop">
-        {{ label('stop') }} ({{ results.size }}/{{ targets.length }})
+  <section class="mb-3 space-y-2 text-xs text-gray-700 dark:text-gray-300">
+    <div class="flex flex-wrap items-center gap-2">
+      <button v-if="canSync" type="button" data-testid="sync-upstream-models" class="btn btn-secondary btn-sm"
+        :disabled="busy" @click="emit('sync')">
+        {{ t(syncing ? 'admin.accounts.syncUpstreamModelsLoading' : 'admin.accounts.syncUpstreamModels') }}
       </button>
-      <button v-else-if="accountId && targets.length" type="button" class="btn btn-secondary btn-sm" @click="run">
-        {{ t('admin.accounts.probe.run', { count: targets.length }) }}
-      </button>
+      <template v-if="accountId">
+        <button v-if="controller" type="button" class="btn btn-secondary btn-sm" @click="stop">
+          {{ label('stop') }} ({{ results.size }}/{{ targets.length }})
+        </button>
+        <button v-else type="button" class="btn btn-secondary btn-sm" data-testid="probe-models"
+          :disabled="syncing || !targets.length" @click="run">
+          {{ t('admin.accounts.probe.run', { count: targets.length }) }}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" data-testid="only-passed"
+          :disabled="busy || !passed.length" @click="selectPassed">
+          {{ label('onlyPassed') }}
+        </button>
+      </template>
+      <button type="button" class="btn btn-secondary btn-sm text-red-600" :disabled="busy || !existing.length"
+        @click="emit('change', [])">{{ label('clear') }}</button>
     </div>
     <p v-if="accountId && targets.length" class="text-amber-700 dark:text-amber-400">{{ label('cost') }}</p>
-    <div v-if="accountId" class="flex flex-wrap items-center gap-3">
-      <span>{{ t('admin.accounts.probe.selectedCount', { count: selection.length }) }}</span>
-      <button type="button" class="btn btn-secondary btn-sm" :disabled="!!controller || !passed.length" @click="selected = [...passed]">
-        {{ t('admin.accounts.probe.onlyPassed', { count: passed.length }) }}
-      </button>
-      <button type="button" class="text-primary-600" :disabled="!!controller" @click="resetSelection">
-        {{ label('restore') }}
-      </button>
+    <div v-if="accountId" class="flex flex-wrap items-center gap-x-3 gap-y-1" aria-live="polite">
+      <strong>{{ t('admin.accounts.selectedModels', { count: existing.length }) }}</strong>
+      <span v-if="!existing.length && !mappings?.length" class="text-amber-700 dark:text-amber-400">{{ t('admin.accounts.supportsAllModels') }}</span>
+      <span class="text-green-700 dark:text-green-400">{{ label('passed') }} {{ passed.length }}</span>
+      <span class="text-red-600 dark:text-red-400">{{ label('failed') }} {{ results.size - passed.length }}</span>
+      <span>{{ label('skipped') }} {{ models.length - targets.length }}</span>
+      <span>{{ label('pending') }} {{ targets.length - results.size }}</span>
     </div>
-    <ul class="max-h-48 divide-y divide-gray-200 overflow-y-auto dark:divide-dark-500">
-      <li v-for="model in models" :key="model">
-        <label class="flex items-center gap-2 py-1.5">
-          <input v-model="selected" type="checkbox" :value="model" :disabled="!!controller || conflict(model)" />
-          <span class="min-w-0 flex-1 break-all">{{ model }}</span>
-          <span v-if="existing.includes(model)">{{ label('existing') }}</span>
-          <span :class="{ 'text-green-600': results.get(model) === 'passed' }">{{ label(status(model)) }}</span>
-        </label>
-      </li>
-    </ul>
-    <p v-if="removals.length" class="break-all text-amber-700 dark:text-amber-400">
-      {{ t('admin.accounts.probe.removals', { count: removals.length, names: removals.join(', ') }) }}
-    </p>
-    <p v-if="!selection.length && existing.length" class="text-red-600">{{ label('empty') }}</p>
-    <button type="button" class="btn btn-primary btn-sm" :disabled="!!controller || !selection.length || !changed" @click="apply">
-      {{ t('admin.accounts.probe.apply', { count: selection.length }) }}
-    </button>
+    <p v-if="passed.length && !busy && passed.length < models.length" class="text-amber-700 dark:text-amber-400">{{ label('partial') }}</p>
+    <div class="overflow-hidden rounded-lg border border-gray-200 dark:border-dark-500">
+      <input v-model="query" type="search" class="input w-full rounded-none border-0 text-sm"
+        :aria-label="t('admin.accounts.searchModels')" :placeholder="t('admin.accounts.searchModels')" @keydown.enter.prevent />
+      <ul class="max-h-64 divide-y divide-gray-100 overflow-y-auto border-t border-gray-200 dark:divide-dark-600 dark:border-dark-500">
+        <li v-for="model in visible" :key="model" class="flex items-center px-3 hover:bg-gray-50 dark:hover:bg-dark-700">
+          <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-2">
+            <input type="checkbox" :checked="existing.includes(model)" :disabled="busy || !!conflict(model)"
+              :value="model" @change="emit('toggle', model)" />
+            <span class="min-w-0 flex-1 break-all text-sm">{{ model }}</span>
+            <span v-if="accountId || conflict(model)" class="shrink-0"
+              :class="results.get(model) === 'passed' ? 'text-green-700 dark:text-green-400' : results.has(model) ? 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-gray-400'">
+              {{ label(status(model)) }}
+            </span>
+          </label>
+          <button type="button" class="ml-2 p-1 text-gray-400 hover:text-primary-600"
+            :title="t('common.copy') + ' ' + model" :aria-label="t('common.copy') + ' ' + model" @click="emit('copy', model)">
+            <Icon name="copy" size="sm" />
+          </button>
+        </li>
+        <li v-if="!visible.length" class="p-3 text-center">{{ t('admin.accounts.noMatchingModels') }}</li>
+      </ul>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import Icon from '@/components/icons/Icon.vue'
 import { probeModel, type ProbeResult } from './modelProbe'
 
 const props = defineProps<{
@@ -49,35 +67,45 @@ const props = defineProps<{
   existing: string[]
   candidates: string[]
   mappings?: { from: string; to: string }[]
+  canSync?: boolean
+  syncing?: boolean
+  presets?: string[]
 }>()
-const emit = defineEmits<{ apply: [models: string[]] }>()
+const emit = defineEmits<{
+  change: [models: string[]]
+  toggle: [model: string]
+  copy: [model: string]
+  sync: []
+}>()
 const { t } = useI18n()
 const label = (key: string) => t('admin.accounts.probe.' + key)
 const controller = shallowRef<AbortController>()
+const busy = computed(() => !!controller.value || props.syncing)
 const results = ref(new Map<string, ProbeResult>())
-const selected = ref<string[]>([...props.existing])
 const active = ref('')
-const models = computed(() => [...new Set([...props.candidates, ...props.existing])])
+const query = ref('')
+// Keep unchecked models available for reselection until the account or catalog changes.
+const models = ref<string[]>([])
 const conflict = (id: string) => props.mappings?.some(m => m.from.trim() === id && m.to.trim() && m.to.trim() !== id)
 const skipped = (id: string) => /\*|image|audio|realtime|video|tts|whisper|embedding|dall-e|sora/i.test(id)
 const targets = computed(() => models.value.filter(id => !skipped(id) && !conflict(id)))
 const passed = computed(() => targets.value.filter(id => results.value.get(id) === 'passed'))
-const selection = computed(() => [
-  ...props.existing.filter(id => selected.value.includes(id) || conflict(id)),
-  ...models.value.filter(id => selected.value.includes(id) && !props.existing.includes(id) && !conflict(id))
-])
-const removals = computed(() => props.existing.filter(id => !selection.value.includes(id)))
-const changed = computed(() => removals.value.length > 0 || selection.value.length !== props.existing.length)
-
-function resetSelection() {
-  selected.value = [...props.existing]
-}
+const visible = computed(() => {
+  const filter = query.value.toLowerCase().trim()
+  if (!filter && models.value.length) return models.value
+  return [...new Set([...models.value, ...(props.presets ?? [])])].filter(id => id.toLowerCase().includes(filter))
+})
 
 function status(id: string) {
   if (conflict(id)) return 'mapped'
-  if (!props.accountId) return 'candidate'
   if (skipped(id)) return 'skipped'
   return active.value === id ? 'running' : results.value.get(id) ?? 'pending'
+}
+
+function selectPassed() {
+  if (busy.value || !passed.value.length) return
+  emit('change', [...passed.value, ...props.existing.filter(conflict)])
+  query.value = ''
 }
 
 function stop() {
@@ -86,27 +114,34 @@ function stop() {
   active.value = ''
 }
 
-watch([() => props.candidates, () => props.existing, () => props.mappings], () => {
+watch([() => props.candidates, () => props.accountId], () => {
   stop()
   results.value.clear()
-  resetSelection()
+  query.value = ''
+  models.value = [...new Set([...props.candidates, ...props.existing])]
+}, { immediate: true })
+watch(() => props.existing, ids => {
+  models.value = [...new Set([...models.value, ...ids])]
+}, { deep: true })
+watch(() => props.mappings, () => {
+  stop()
+  results.value.clear()
 }, { deep: true })
 onBeforeUnmount(stop)
 
 async function run() {
   const id = props.accountId
-  if (!id || controller.value) return
+  if (!id || busy.value) return
   const batch = new AbortController()
   controller.value = batch
   results.value.clear()
-  resetSelection()
+  query.value = ''
   try {
     for (const model of targets.value) {
       active.value = model
       const result = await probeModel(id, model, batch.signal)
       if (batch.signal.aborted) break
       results.value.set(model, result)
-      if (result === 'passed' && !selected.value.includes(model)) selected.value.push(model)
       if (result === 'auth' || result === 'limited') break
     }
   } finally {
@@ -114,7 +149,5 @@ async function run() {
   }
 }
 
-function apply() {
-  if (!controller.value && selection.value.length && changed.value) emit('apply', [...selection.value])
-}
+defineExpose({ running: computed(() => !!controller.value) })
 </script>

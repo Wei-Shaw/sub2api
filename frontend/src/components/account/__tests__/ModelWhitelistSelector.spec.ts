@@ -57,6 +57,7 @@ vi.mock('@/composables/useClipboard', () => ({
 }))
 
 import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
+import * as modelProbe from '../modelProbe'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -111,7 +112,35 @@ describe('ModelWhitelistSelector', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     resetPlatformCatalog()
+  })
+
+  it('edits the original 28-item whitelist in place and preserves results after selection', async () => {
+    const ids = Array.from({ length: 21 }, (_, i) => 'text-' + i)
+    const existing = [...ids, ...Array.from({ length: 7 }, (_, i) => 'image-' + i)]
+    const check = vi.spyOn(modelProbe, 'probeModel').mockImplementation(async (_, model) =>
+      ids.slice(0, 16).includes(model) ? 'passed' : 'unsupported')
+    const wrapper = mountSelector({ accountId: 42, modelValue: existing })
+    const rows = () => wrapper.findAll<HTMLInputElement>('input[type=checkbox]')
+    expect(rows()).toHaveLength(28)
+    expect(wrapper.findAll('section')).toHaveLength(1)
+    expect(wrapper.findAll('button').some(b => b.text().includes('probe.apply'))).toBe(false)
+    await wrapper.get('[data-testid=probe-models]').trigger('click')
+    await flushPromises()
+    expect(check).toHaveBeenCalledTimes(21)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.text()).toContain('probe.passed 16')
+    expect(wrapper.text()).toContain('probe.failed 5')
+    expect(wrapper.text()).toContain('probe.skipped 7')
+    await wrapper.get('[data-testid=only-passed]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[ids.slice(0, 16)]])
+    await wrapper.setProps({ modelValue: ids.slice(0, 16) })
+    expect(rows().filter(row => row.element.checked)).toHaveLength(16)
+    expect(rows()).toHaveLength(28)
+    await rows()[17].setValue(true)
+    expect(wrapper.emitted('update:modelValue')?.[1]).toEqual([[...ids.slice(0, 16), ids[17]]])
+    expect(wrapper.text()).toContain('probe.passed 16')
   })
 
   it.each(['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'])(
@@ -372,7 +401,6 @@ describe('ModelWhitelistSelector', () => {
     expect(wrapper.emitted('upstream-synced')).toEqual([[]])
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     await wrapper.get('section input[type=checkbox]').setValue(true)
-    await wrapper.get('section button.btn-primary').trigger('click')
     expect(wrapper.emitted('update:modelValue')).toEqual([[['x-preview-f-free']]])
   })
 
