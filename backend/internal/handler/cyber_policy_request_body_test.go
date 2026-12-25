@@ -11,6 +11,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCyberPolicyRequestBodyFallback(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	fallback := []byte("rewritten")
+	require.Equal(t, "rewritten", cyberPolicyRequestBody(c, fallback))
+
+	c.Set(cyberPolicyRequestBodyKey, 42)
+	require.Equal(t, "rewritten", cyberPolicyRequestBody(c, fallback))
+
+	c.Set(cyberPolicyRequestBodyKey, "")
+	require.Empty(t, cyberPolicyRequestBody(c, fallback), "an empty original body is still a valid snapshot")
+}
+
 func TestCyberPolicyRecordsClientBodyBeforeGatewayRewrites(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, gateway := range []string{"openai", "generic", "delegated"} {

@@ -13,9 +13,9 @@ func captureCyberPolicyRequestBody(c *gin.Context, body []byte) {
 }
 
 func cyberPolicyRequestBody(c *gin.Context, fallback []byte) string {
-	if body, exists := c.Get(cyberPolicyRequestBodyKey); exists {
-		return body.(string)
+	value, _ := c.Get(cyberPolicyRequestBodyKey)
+	if body, ok := value.(string); ok {
+		return body
 	}
-	// Callers without an ingress snapshot can still supply the request body.
 	return string(fallback)
 }
