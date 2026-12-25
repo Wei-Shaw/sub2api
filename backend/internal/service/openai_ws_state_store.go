@@ -47,14 +47,14 @@ type openAIWSSessionConnBinding struct {
 	expiresAt time.Time
 }
 
-// openAIWSInvalidEncryptedBinding 记录一个会话中已被上游判定失效的
-// encrypted_content 摘要（invalid_encrypted_content lineage）。
+// openAIWSInvalidEncryptedBinding 记录单个 lineage 键（会话级或账号级）下已被上游
+// 判定失效的 encrypted_content 摘要及其独立过期时间。
 type openAIWSInvalidEncryptedBinding struct {
-	digests   map[string]struct{}
+	digests   map[string]time.Time
 	expiresAt time.Time
 }
 
-// openAIWSInvalidEncryptedDigestsPerSession 是单会话摘要集合的存储自保护上限。
+// openAIWSInvalidEncryptedDigestsPerSession 是单个 lineage 键下摘要集合的存储自保护上限。
 // 超出后新增摘要被忽略，仅退化为"该项下次仍触发一次上游拒绝后的常规 recovery"，
 // 不影响正确性。
 const openAIWSInvalidEncryptedDigestsPerSession = 512
@@ -426,31 +426,54 @@ func (s *defaultOpenAIWSStateStore) MarkSessionInvalidEncryptedContent(groupID i
 	if key == "" || len(digests) == 0 {
 		return
 	}
+	validDigests := make([]string, 0, len(digests))
+	for _, digest := range digests {
+		if digest = strings.TrimSpace(digest); digest != "" {
+			validDigests = append(validDigests, digest)
+		}
+	}
+	if len(validDigests) == 0 {
+		return
+	}
 	ttl = normalizeOpenAIWSTTL(ttl)
 	s.maybeCleanup()
 
 	now := time.Now()
+	digestExpiry := now.Add(ttl)
 	overflowed := 0
+	updated := false
+	prunedExpired := false
 	s.sessionInvalidEncryptedMu.Lock()
 	ensureBindingCapacity(s.sessionInvalidEncrypted, key, openAIWSStateStoreMaxEntriesPerMap)
 	binding, ok := s.sessionInvalidEncrypted[key]
 	if !ok || now.After(binding.expiresAt) || binding.digests == nil {
-		binding = openAIWSInvalidEncryptedBinding{digests: make(map[string]struct{}, len(digests))}
+		binding = openAIWSInvalidEncryptedBinding{digests: make(map[string]time.Time, len(validDigests))}
+		prunedExpired = true
 	}
-	for _, digest := range digests {
-		digest = strings.TrimSpace(digest)
-		if digest == "" {
+	for _, digest := range validDigests {
+		if _, exists := binding.digests[digest]; exists {
+			binding.digests[digest] = digestExpiry
+			updated = true
 			continue
+		}
+		if len(binding.digests) >= openAIWSInvalidEncryptedDigestsPerSession && !prunedExpired {
+			for existing, exp := range binding.digests {
+				if now.After(exp) {
+					delete(binding.digests, existing)
+				}
+			}
+			prunedExpired = true
 		}
 		if len(binding.digests) >= openAIWSInvalidEncryptedDigestsPerSession {
-			if _, exists := binding.digests[digest]; !exists {
-				overflowed++
-			}
+			overflowed++
 			continue
 		}
-		binding.digests[digest] = struct{}{}
+		binding.digests[digest] = digestExpiry
+		updated = true
 	}
-	binding.expiresAt = now.Add(ttl)
+	if updated && digestExpiry.After(binding.expiresAt) {
+		binding.expiresAt = digestExpiry
+	}
 	s.sessionInvalidEncrypted[key] = binding
 	s.sessionInvalidEncryptedMu.Unlock()
 
@@ -479,8 +502,13 @@ func (s *defaultOpenAIWSStateStore) GetSessionInvalidEncryptedContentDigests(gro
 		return nil
 	}
 	digests := make(map[string]struct{}, len(binding.digests))
-	for digest := range binding.digests {
-		digests[digest] = struct{}{}
+	for digest, exp := range binding.digests {
+		if !now.After(exp) {
+			digests[digest] = struct{}{}
+		}
+	}
+	if len(digests) == 0 {
+		return nil
 	}
 	return digests
 }
@@ -538,6 +566,15 @@ func cleanupExpiredInvalidEncryptedBindings(bindings map[string]openAIWSInvalidE
 	for key, binding := range bindings {
 		if now.After(binding.expiresAt) {
 			delete(bindings, key)
+		} else {
+			for digest, exp := range binding.digests {
+				if now.After(exp) {
+					delete(binding.digests, digest)
+				}
+			}
+			if len(binding.digests) == 0 {
+				delete(bindings, key)
+			}
 		}
 		scanned++
 		if scanned >= maxScan {
