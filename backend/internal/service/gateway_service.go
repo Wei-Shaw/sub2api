@@ -615,6 +615,13 @@ func resolveModelsListCacheTTL(cfg *config.Config) time.Duration {
 	return time.Duration(cfg.Gateway.ModelsListCacheTTLSeconds) * time.Second
 }
 
+// A group can switch between a concrete platform and composite routing.
+// Keep the existing invalidation keys, but only reuse the same account scope.
+type modelsListCacheEntry struct {
+	models []string
+	shared bool
+}
+
 func modelsListCacheKey(groupID *int64, platform string) string {
 	return fmt.Sprintf("%d|%s", derefGroupID(groupID), strings.TrimSpace(platform))
 }
@@ -1587,9 +1594,6 @@ func (s *GatewayService) getOAuthToken(ctx context.Context, account *Account) (s
 	return accessToken, "oauth", nil
 }
 
-// GetAvailableModels returns the list of models available for a group
-// It aggregates model_mapping keys from all schedulable accounts in the group
-
 // DoGrokNativeResponsesJSON POSTs a non-streaming Responses body to the account's
 // Grok upstream and returns the raw JSON body. Used by /v1/web_search.
 // Gin-free: UA is always the pinned Grok CLI identity (resolveGrokUpstreamUserAgent ignores inbound).
@@ -1684,20 +1688,38 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 	return s.accountRepo.ListSchedulable(ctx)
 }
 
+// GetAvailableModels uses the same platform pool as OpenAI-compatible scheduling.
+// Group allowlists and channel restrictions still apply after the catalog lookup.
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	shared := s.cfg.UsesSharedSimpleModePool() && domain.UsesOpenAIGateway(platform)
+	return s.getAvailableModels(ctx, groupID, platform, shared)
+}
+
+// GetCompositePlatformModels keeps discovery scoped to the accounts considered
+// by resolveCompositeModelOwnership, even in shared simple mode.
+func (s *GatewayService) GetCompositePlatformModels(ctx context.Context, groupID *int64, platform string) []string {
+	return s.getAvailableModels(ctx, groupID, platform, false)
+}
+
+func (s *GatewayService) getAvailableModels(ctx context.Context, groupID *int64, platform string, shared bool) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
-			if models, ok := cached.([]string); ok {
+			if entry, ok := cached.(modelsListCacheEntry); ok && entry.shared == shared {
 				modelsListCacheHitTotal.Add(1)
-				return cloneStringSlice(models)
+				return cloneStringSlice(entry.models)
 			}
 		}
 	}
 	modelsListCacheMissTotal.Add(1)
 
-	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
-
+	var accounts []Account
+	var err error
+	if shared {
+		accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+	} else {
+		accounts, err = s.listModelCatalogAccounts(ctx, groupID)
+	}
 	if err != nil || len(accounts) == 0 {
 		return nil
 	}
@@ -1764,7 +1786,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	}
 	if !hasAnyMapping {
 		if s.modelsListCache != nil {
-			s.modelsListCache.Set(cacheKey, []string(nil), s.modelsListCacheTTL)
+			s.modelsListCache.Set(cacheKey, modelsListCacheEntry{shared: shared}, s.modelsListCacheTTL)
 			modelsListCacheStoreTotal.Add(1)
 		}
 		return nil
@@ -1788,7 +1810,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	}
 
 	if s.modelsListCache != nil {
-		s.modelsListCache.Set(cacheKey, cloneStringSlice(models), s.modelsListCacheTTL)
+		s.modelsListCache.Set(cacheKey, modelsListCacheEntry{models: cloneStringSlice(models), shared: shared}, s.modelsListCacheTTL)
 		modelsListCacheStoreTotal.Add(1)
 	}
 	return cloneStringSlice(models)
