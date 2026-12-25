@@ -629,6 +629,52 @@ func TestValidateOpenAIFirstOutputTimeoutMinimum(t *testing.T) {
 	require.NoError(t, cfg.Validate())
 }
 
+func TestLoadDefaultOpenAIFirstOutputTimeoutMaxSwitches(t *testing.T) {
+	resetViperWithJWTSecret(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 1, cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches)
+}
+
+func TestLoadOpenAIFirstOutputTimeoutMaxSwitchesFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_OPENAI_FIRST_OUTPUT_TIMEOUT_MAX_SWITCHES", "2")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 2, cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches)
+}
+
+func TestValidateOpenAIFirstOutputTimeoutMaxSwitches(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   int
+		wantErr string
+	}{
+		{name: "zero", value: 0, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+		{name: "negative", value: -1, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+		{name: "minimum", value: 1},
+		{name: "middle", value: 2},
+		{name: "maximum", value: 3},
+		{name: "too large", value: 4, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			cfg, err := Load()
+			require.NoError(t, err)
+			cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches = tc.value
+			err = cfg.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	resetViperWithJWTSecret(t)
 
@@ -1022,6 +1068,7 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		"api.kimi.ai",
 		"api.moonshot.ai",
 		"api.moonshot.cn",
+		"api.minimax.cn",
 		"ollama.com",
 		"www.ollama.com",
 	}
@@ -1039,7 +1086,7 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		RequireAllowlist: true,
 		AllowPrivate:     cfg.Security.URLAllowlist.AllowPrivateHosts,
 	}
-	for _, host := range []string{"api.kimi.com", "api.kimi.ai", "ollama.com", "www.ollama.com"} {
+	for _, host := range []string{"api.kimi.com", "api.kimi.ai", "api.minimax.cn", "ollama.com", "www.ollama.com"} {
 		target := "https://" + host + "/coding/v1/usages"
 		normalized, err := urlvalidator.ValidateHTTPSURL(target, opts)
 		require.NoError(t, err)
@@ -2903,4 +2950,77 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadGracefulShutdownAndReloadConfig(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Zero(t, cfg.Server.ShutdownDrainSeconds)
+		require.Equal(t, 5, cfg.Server.ShutdownTimeoutSeconds)
+		require.Equal(t, 600, cfg.Server.GracefulReloadTimeoutSeconds)
+		require.False(t, cfg.Gateway.Scheduling.SkipStartupSlotCleanup)
+	})
+
+	t.Run("environment override", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "10")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "30")
+		t.Setenv("SERVER_GRACEFUL_RELOAD_TIMEOUT_SECONDS", "900")
+		t.Setenv("GATEWAY_SCHEDULING_SKIP_STARTUP_SLOT_CLEANUP", "true")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 10, cfg.Server.ShutdownDrainSeconds)
+		require.Equal(t, 30, cfg.Server.ShutdownTimeoutSeconds)
+		require.Equal(t, 900, cfg.Server.GracefulReloadTimeoutSeconds)
+		require.True(t, cfg.Gateway.Scheduling.SkipStartupSlotCleanup)
+	})
+
+	t.Run("invalid values are rejected", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "-1")
+		_, err := Load()
+		require.ErrorContains(t, err, "server.shutdown_drain_seconds")
+
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "0")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "0")
+		_, err = Load()
+		require.ErrorContains(t, err, "server.shutdown_timeout_seconds")
+
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "5")
+		t.Setenv("SERVER_GRACEFUL_RELOAD_TIMEOUT_SECONDS", "0")
+		_, err = Load()
+		require.ErrorContains(t, err, "server.graceful_reload_timeout_seconds")
+	})
+}
+
+func TestGetServerShutdownHardTimeout(t *testing.T) {
+	t.Run("default floor is 30s", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("CONFIG_FILE", filepath.Join(tmpDir, "missing.yaml"))
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "")
+		require.Equal(t, 30*time.Second, GetServerShutdownHardTimeout())
+	})
+
+	t.Run("expands from env drain and timeout plus cleanup margin", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("CONFIG_FILE", filepath.Join(tmpDir, "missing.yaml"))
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "20")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "45")
+		require.Equal(t, 80*time.Second, GetServerShutdownHardTimeout())
+	})
+
+	t.Run("reads config file settings", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("server:\n  shutdown_drain_seconds: 15\n  shutdown_timeout_seconds: 30\n"), 0o600))
+		t.Setenv("CONFIG_FILE", cfgPath)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "")
+		require.Equal(t, 60*time.Second, GetServerShutdownHardTimeout())
+	})
 }

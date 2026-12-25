@@ -218,6 +218,12 @@ func anthropicStreamEventIsTerminal(eventName, data string) bool {
 	return gjson.Get(trimmed, "type").String() == "message_stop"
 }
 
+// anthropicStreamDataIsPing reports whether an Anthropic SSE data payload is a
+// ping event, which only keeps the connection alive and carries no output.
+func anthropicStreamDataIsPing(data string) bool {
+	return gjson.Get(data, "type").String() == "ping"
+}
+
 func cloneStringSlice(src []string) []string {
 	if len(src) == 0 {
 		return nil
@@ -769,6 +775,8 @@ type ForwardResult struct {
 
 	// 图片生成计费字段（图片生成模型使用）
 	ImageCount int // 生成的图片数量
+	// Gemini 的 ImageCount 可来自模型名兜底，只有实际返回图片时才检查用量明细。
+	geminiImageOutputObserved bool
 	// ImageEndpoint 标记请求来自专用图片端点（/v1/images/*、图片模型端点）。
 	// 分组 image_count_billing 开关只对这类请求生效，混合的 Responses/Chat/WS
 	// 请求带图片工具时仍按 token 计费。
@@ -781,6 +789,8 @@ type ForwardResult struct {
 	ImageSizeBreakdown map[string]int
 	SearchCount        int
 	AudioUsage         *AudioUsage
+	// Distinct Google Search grounding queries returned by a native Gemini response.
+	geminiGroundingQueryCount int
 	// CacheStorageTokenHours 显式上下文缓存的存储量（缓存 token 数 × 存储小时数），按计费模型的
 	// 存储单价折算为费用后叠加在 token 费用之上。
 	CacheStorageTokenHours float64
@@ -858,6 +868,9 @@ type UpstreamFailoverError struct {
 	// account over a fresh connection; the reset is not an account failure and
 	// must not trigger sticky-session escape or a schedule-result failure.
 	ConnectionResetBeforeOutput bool
+	// streamUsageLimitReached 标记流内 usage_limit_reached：账号未消耗同账号重试窗口
+	// 就直接切换，因此换号只受常规切换上限约束，不受 OAuth 429 的账号数上限约束。
+	streamUsageLimitReached bool
 }
 
 func (e *UpstreamFailoverError) Error() string {

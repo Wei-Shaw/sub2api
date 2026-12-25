@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"sort"
@@ -103,6 +104,11 @@ type apiUsageCache struct {
 	response  *ClaudeUsageResponse
 	err       error // 非 nil 表示缓存的错误（负缓存）
 	timestamp time.Time
+}
+
+type apiUsageFetchResult struct {
+	response *ClaudeUsageResponse
+	fresh    bool
 }
 
 // windowStatsCache 缓存从本地数据库查询的窗口统计（requests, tokens, cost）
@@ -324,6 +330,38 @@ type ClaudeUsageResponse struct {
 			Surface json.RawMessage `json:"surface"`
 		} `json:"scope"`
 	} `json:"limits"`
+	fiveHourPresent            bool
+	sevenDayPresent            bool
+	fiveHourUtilizationPresent bool
+	sevenDayUtilizationPresent bool
+}
+
+func (r *ClaudeUsageResponse) UnmarshalJSON(data []byte) error {
+	type responseAlias ClaudeUsageResponse
+	if err := json.Unmarshal(data, (*responseAlias)(r)); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	r.fiveHourPresent = len(fields["five_hour"]) > 0 && !bytes.Equal(bytes.TrimSpace(fields["five_hour"]), []byte("null"))
+	r.sevenDayPresent = len(fields["seven_day"]) > 0 && !bytes.Equal(bytes.TrimSpace(fields["seven_day"]), []byte("null"))
+	r.fiveHourUtilizationPresent = jsonObjectFieldPresent(fields["five_hour"], "utilization")
+	r.sevenDayUtilizationPresent = jsonObjectFieldPresent(fields["seven_day"], "utilization")
+	return nil
+}
+
+func jsonObjectFieldPresent(raw json.RawMessage, field string) bool {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return false
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return false
+	}
+	value, ok := object[field]
+	return ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
 
 // ClaudeUsageFetchOptions 包含获取 Claude 用量数据所需的所有选项
@@ -446,6 +484,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	// 只有oauth类型账号可以通过API获取usage（有profile scope）
 	if account.CanGetUsage() {
 		var apiResp *ClaudeUsageResponse
+		freshResponse := false
 
 		// 1. 检查缓存（成功响应 3 分钟 / 错误响应 1 分钟）
 		if cached, ok := s.cache.apiCache.Load(accountID); ok {
@@ -482,7 +521,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 							return nil, cache.err
 						}
 						if cache.response != nil && age < apiCacheTTL {
-							return cache.response, nil
+							return apiUsageFetchResult{response: cache.response}, nil
 						}
 					}
 				}
@@ -500,12 +539,17 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 					response:  resp,
 					timestamp: time.Now(),
 				})
-				return resp, nil
+				return apiUsageFetchResult{response: resp, fresh: true}, nil
 			})
 			if flightErr != nil {
 				return nil, flightErr
 			}
-			apiResp, _ = result.(*ClaudeUsageResponse)
+			fetchResult, ok := result.(apiUsageFetchResult)
+			if !ok {
+				return nil, fmt.Errorf("unexpected usage fetch result type %T", result)
+			}
+			apiResp = fetchResult.response
+			freshResponse = fetchResult.fresh
 		}
 
 		// 3. 构建 UsageInfo（每次都重新计算 RemainingSeconds）
@@ -518,6 +562,9 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 		// 5. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值；
 		// 其中还会在上游明确给出已回落的 7d_oi 用量时撤销窗口耗尽写入的模型级限流。
 		s.syncActiveToPassive(ctx, account, usage)
+		if freshResponse {
+			recoverAnthropicOAuthAccountRateLimit(ctx, s.accountRepo, account, apiResp)
+		}
 
 		// 6. 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
 		// （7d_oi 响应头）的数据，避免主动查询后 7d F 进度条丢失。
@@ -541,6 +588,39 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 
 	// API Key账号不支持usage查询
 	return nil, fmt.Errorf("account type %s does not support usage query", account.Type)
+}
+
+type anthropicOAuthAccountRateLimitRecoveryRepository interface {
+	ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error)
+}
+
+func recoverAnthropicOAuthAccountRateLimit(ctx context.Context, repo AccountRepository, account *Account, response *ClaudeUsageResponse) bool {
+	if repo == nil || account == nil || response == nil || account.Platform != PlatformAnthropic || account.Type != AccountTypeOAuth ||
+		account.RateLimitedAt == nil || account.RateLimitResetAt == nil || !response.fiveHourPresent || !response.sevenDayPresent ||
+		!response.fiveHourUtilizationPresent || !response.sevenDayUtilizationPresent {
+		return false
+	}
+	if !validRecoveredAnthropicUtilization(response.FiveHour.Utilization) || !validRecoveredAnthropicUtilization(response.SevenDay.Utilization) {
+		return false
+	}
+	recoveryRepo, ok := repo.(anthropicOAuthAccountRateLimitRecoveryRepository)
+	if !ok {
+		return false
+	}
+	cleared, err := recoveryRepo.ClearAnthropicOAuthRateLimitIfObserved(ctx, account.ID, *account.RateLimitedAt, *account.RateLimitResetAt)
+	if err != nil {
+		slog.Warn("anthropic_account_rate_limit_recovery_clear_failed", "account_id", account.ID, "error", err)
+		return false
+	}
+	if cleared {
+		account.RateLimitedAt = nil
+		account.RateLimitResetAt = nil
+	}
+	return cleared
+}
+
+func validRecoveredAnthropicUtilization(utilization float64) bool {
+	return !math.IsNaN(utilization) && !math.IsInf(utilization, 0) && utilization >= 0 && utilization < 100
 }
 
 // GetUsage 获取账号使用量
@@ -1847,6 +1927,11 @@ func (s *AccountUsageService) fetchOAuthUsageRaw(ctx context.Context, account *A
 	// 尝试获取缓存的 Fingerprint（包含 User-Agent 等信息）
 	if s.identityCache != nil {
 		if fp, err := s.identityCache.GetFingerprint(ctx, account.ID); err == nil && fp != nil {
+			if hasClaudeCLIThirdPartyMarker(fp.UserAgent) {
+				sanitized := *fp
+				sanitized.UserAgent = sanitizeClaudeOAuthUserAgent(fp.UserAgent)
+				fp = &sanitized
+			}
 			opts.Fingerprint = fp
 		}
 	}

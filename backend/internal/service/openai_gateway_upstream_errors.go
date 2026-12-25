@@ -771,6 +771,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
 	if isOpenAIDeterministicClientError(resp.StatusCode) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		// xAI reports an oversized prompt as a flat invalid-argument body that the
 		// shared extractor cannot read; keep the explicit reason as the OpenAI code
 		// and the context window Grok Build needs to compact and resend.
@@ -791,6 +792,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 	if safeguardHit {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		clientStatus := http.StatusBadRequest
 		if resp.StatusCode == http.StatusForbidden {
 			clientStatus = http.StatusForbidden
@@ -1015,12 +1017,15 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	if safeguardHit && isBedrockContentFilterError(resp.StatusCode, body) {
 		clientStatus = http.StatusBadRequest
 		errType = "invalid_request_error"
+		MarkOpsRequestScopedError(c, errType)
 	} else {
 		switch {
 		case clientStatus == 400:
 			errType = "invalid_request_error"
+			MarkOpsRequestScopedError(c, errType)
 		case clientStatus == http.StatusForbidden && safeguardHit:
 			errType = "invalid_request_error"
+			MarkOpsRequestScopedError(c, errType)
 		case clientStatus == 404:
 			errType = "not_found_error"
 		case clientStatus == 429:

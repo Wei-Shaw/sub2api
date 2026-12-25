@@ -404,6 +404,66 @@ func TestEvaluateAccountSchedulingThreshold_AccountOverrideRoundsDecimalThreshol
 	require.True(t, wantUntil.Equal(*decision.Until))
 }
 
+func TestEvaluateAccountSchedulingThreshold_OpenAIRespectsAutoPauseDisabledFlags(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 6, 3, 12, 0, 0, 0, time.UTC)
+	resetAt := now.Add(24 * time.Hour).Format(time.RFC3339)
+	baseExtra := func() map[string]any {
+		return map[string]any{
+			"codex_5h_used_percent": 98.0,
+			"codex_5h_reset_at":     resetAt,
+			"codex_7d_used_percent": 98.0,
+			"codex_7d_reset_at":     resetAt,
+		}
+	}
+
+	t.Run("disabled 7d window is skipped", func(t *testing.T) {
+		extra := baseExtra()
+		extra["codex_5h_used_percent"] = 0.0
+		extra["auto_pause_7d_disabled"] = true
+		account := &Account{Platform: PlatformOpenAI, Extra: extra}
+
+		decision := EvaluateAccountSchedulingThreshold(account, map[string]int{PlatformOpenAI: 90}, now)
+
+		require.False(t, decision.ShouldPause)
+	})
+	t.Run("disabled 7d window still allows 5h window to pause", func(t *testing.T) {
+		extra := baseExtra()
+		extra["auto_pause_7d_disabled"] = true
+		account := &Account{Platform: PlatformOpenAI, Extra: extra}
+
+		decision := EvaluateAccountSchedulingThreshold(account, map[string]int{PlatformOpenAI: 90}, now)
+
+		require.True(t, decision.ShouldPause)
+		require.Equal(t, "5h", decision.Window)
+	})
+	t.Run("disabled 5h window is skipped", func(t *testing.T) {
+		extra := baseExtra()
+		extra["codex_7d_used_percent"] = 0.0
+		extra["auto_pause_5h_disabled"] = true
+		account := &Account{Platform: PlatformOpenAI, Extra: extra}
+
+		decision := EvaluateAccountSchedulingThreshold(account, map[string]int{PlatformOpenAI: 90}, now)
+
+		require.False(t, decision.ShouldPause)
+	})
+	t.Run("disabled flag also overrides account threshold override", func(t *testing.T) {
+		extra := baseExtra()
+		extra["codex_5h_used_percent"] = 0.0
+		extra["auto_pause_7d_disabled"] = true
+		account := &Account{
+			Platform:    PlatformOpenAI,
+			Credentials: map[string]any{"account_scheduling_threshold": 80},
+			Extra:       extra,
+		}
+
+		decision := EvaluateAccountSchedulingThreshold(account, map[string]int{PlatformOpenAI: 80}, now)
+
+		require.False(t, decision.ShouldPause)
+	})
+}
+
 func TestEvaluateAccountSchedulingThreshold_UnsupportedPlatformsDoNotPause(t *testing.T) {
 	t.Parallel()
 
