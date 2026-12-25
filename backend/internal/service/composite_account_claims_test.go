@@ -153,6 +153,27 @@ func TestCompositeAccountClaimStrength(t *testing.T) {
 	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(nil, "gpt-5"))
 }
 
+// System One 空 mapping + extra.allowed_models 清单：清单精确命中（含 TypeSafe
+// 非 jev-* 公开名，如 clef-2）即强声明，清单外无声明。
+func TestCompositeAccountClaimStrength_SystemOneAllowedModels(t *testing.T) {
+	typeSafe := &Account{
+		Platform: PlatformTypeSafe,
+		Type:     AccountTypeAPIKey,
+		Extra:    map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"clef-2"}},
+	}
+	require.Equal(t, CompositeClaimExplicit, CompositeAccountClaimStrength(typeSafe, "clef-2"))
+	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(typeSafe, "jev-latest"))
+	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(typeSafe, "clef-3"))
+
+	ollama := &Account{
+		Platform: PlatformOllamaCloud,
+		Type:     AccountTypeAPIKey,
+		Extra:    map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"qwen3.5:397b"}},
+	}
+	require.Equal(t, CompositeClaimExplicit, CompositeAccountClaimStrength(ollama, "qwen3.5:397b"))
+	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(ollama, "clef-2"))
+}
+
 // 通配一致性（测试 g）：同一通配映射在 claim 与既有 IsModelSupported 语义一致。
 func TestCompositeAccountClaimsModel_WildcardConsistentWithSupport(t *testing.T) {
 	account := &Account{

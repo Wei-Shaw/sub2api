@@ -25,6 +25,9 @@ type PaginationResult struct {
 	Page     int
 	PageSize int
 	Pages    int
+	// TotalIsLowerBound is set when an extra row proves there is another page
+	// but the query deliberately skipped counting the full result set.
+	TotalIsLowerBound bool `json:"-"`
 }
 
 // DefaultPagination 默认分页参数

@@ -61,7 +61,7 @@ func TestFetchUpstreamSupportedModelsAntigravityUsesGenerationEndpoint(t *testin
 	}{
 		{name: "Ultra daily", plan: "Ultra", model: "gemini-3.8-flash-high"},
 		{name: "Pro daily", plan: "Pro", model: "gemini-3.8-flash-high"},
-		{name: "Free production", plan: "Free", model: "gemini-3.7-flash-high"},
+		{name: "Free daily", plan: "Free", model: "gemini-3.8-flash-high"},
 		{name: "explicit production", plan: "Ultra", mode: "prod", model: "gemini-3.7-flash-high"},
 		{name: "explicit daily", plan: "Free", mode: "daily", model: "gemini-3.8-flash-high"},
 	} {

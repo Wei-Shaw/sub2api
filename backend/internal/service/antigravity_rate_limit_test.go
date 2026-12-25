@@ -1086,11 +1086,19 @@ func TestResolveAntigravityForwardBaseURL(t *testing.T) {
 		want    string
 	}{
 		{
+			name: "plus defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": " Plus "}},
+			want: dailyURL,
+		},
+		{
 			name: "pro defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": " Pro "}},
 			want: dailyURL,
 		},
 		{
 			name: "ultra defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": "ULTRA"}},
+			want: dailyURL,
+		},
+		{
+			name: "stored plus tier id defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": "g1-plus-tier"}},
 			want: dailyURL,
 		},
 		{
@@ -1101,8 +1109,9 @@ func TestResolveAntigravityForwardBaseURL(t *testing.T) {
 			name: "stored pro tier id defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": "g1-pro-tier"}},
 			want: dailyURL,
 		},
-		{name: "free tier id defaults to prod", account: &Account{Credentials: map[string]any{"plan_type": "free-tier"}}, want: prodURL},
-		{name: "free defaults to prod", account: &Account{Credentials: map[string]any{"plan_type": "free"}}, want: prodURL},
+		{name: "free tier id defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": "free-tier"}}, want: dailyURL},
+		{name: "free defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": "free"}}, want: dailyURL},
+		{name: "stored Free defaults to daily", account: &Account{Credentials: map[string]any{"plan_type": "Free"}}, want: dailyURL},
 		{name: "abnormal defaults to prod", account: &Account{Credentials: map[string]any{"plan_type": "Abnormal"}}, want: prodURL},
 		{name: "unknown defaults to prod", account: &Account{Credentials: map[string]any{"plan_type": "enterprise"}}, want: prodURL},
 		{name: "malformed defaults to prod", account: &Account{Credentials: map[string]any{"plan_type": map[string]any{"name": "pro"}}}, want: prodURL},

@@ -33,6 +33,7 @@ func TestGatewayModels_OllamaCloudGroupListsAllowedModels(t *testing.T) {
 					{
 						ID:          1,
 						Platform:    service.PlatformOllamaCloud,
+						Type:        service.AccountTypeAPIKey,
 						Credentials: map[string]any{},
 						Extra:       map[string]any{service.OllamaCloudAllowedModelsExtraKey: []any{"gpt-oss:120b"}},
 					},
@@ -65,7 +66,7 @@ func TestGatewayModels_OllamaCloudGroupWithoutListFallsBackToDefaultCatalog(t *t
 		&gatewayModelsAccountRepoStub{
 			byGroup: map[int64][]service.Account{
 				groupID: {
-					{ID: 1, Platform: service.PlatformOllamaCloud, Credentials: map[string]any{}},
+					{ID: 1, Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey, Credentials: map[string]any{}},
 				},
 			},
 		},

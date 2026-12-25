@@ -8,7 +8,8 @@ import (
 
 func TestMapUserErrorCategoryCyber(t *testing.T) {
 	require.Equal(t, "cyber", MapUserErrorCategory("request", "cyber_policy"))
+	require.Equal(t, "cyber", MapUserErrorCategory("request", ContentModerationActionClaudeSafeguard))
 	phases, types := CategoryToFilter("cyber")
 	require.Equal(t, []string{"request"}, phases)
-	require.Equal(t, []string{"cyber_policy"}, types)
+	require.Equal(t, []string{"cyber_policy", ContentModerationActionClaudeSafeguard}, types)
 }

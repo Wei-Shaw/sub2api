@@ -477,7 +477,7 @@ func normalizeVertexAnthropicModelID(model string) string {
 
 func buildVertexAnthropicRequestBody(body []byte) ([]byte, error) {
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &payload); err != nil {
 		return nil, fmt.Errorf("parse anthropic vertex request body: %w", err)
 	}
 	delete(payload, "model")
