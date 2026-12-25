@@ -439,6 +439,14 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, err error) {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		req.PreviousResponseID = ""
+		req.SessionHash = ""
+		req.StickyAccountID = 0
+		req.GuardianParentAccountID = 0
+		req.StickyPreviousAccountID = 0
+		req.PreserveStickyBinding = true
+	}
 	if s != nil && s.service != nil && s.service.openAIGroupRequiresPrivacySet(ctx, req.GroupID) {
 		req.RequirePrivacySet = true
 	}
@@ -2423,9 +2431,15 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	decision := OpenAIAccountScheduleDecision{}
-	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
+	pinnedRequest := false
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		pinnedRequest = true
+		previousResponseID = ""
+		sessionHash = ""
+	}
+	preserveStickyBinding := pinnedRequest || preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
-	if strings.TrimSpace(previousResponseID) == "" {
+	if !pinnedRequest && strings.TrimSpace(previousResponseID) == "" {
 		guardianParentAccountID = s.resolveOpenAIGuardianParentAccountID(ctx, groupID)
 	}
 	scheduler := s.getOpenAIAccountScheduler(ctx)

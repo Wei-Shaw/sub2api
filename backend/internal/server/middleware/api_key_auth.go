@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -175,6 +176,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
 		ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
 		c.Request = c.Request.WithContext(ctx)
+		if !attachPinnedAccountContext(c, apiKey, cfg) {
+			return
+		}
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
@@ -468,6 +472,33 @@ func validateAPIKeyGroupAvailable(apiKey *service.APIKey) (string, string, bool)
 		return "GROUP_DISABLED", "API Key 所属分组已停用", false
 	}
 	return "", "", true
+}
+
+func attachPinnedAccountContext(c *gin.Context, apiKey *service.APIKey, cfg *config.Config) bool {
+	if c == nil || c.Request == nil {
+		return true
+	}
+	rawVals := c.Request.Header.Values(service.PinnedAccountHeader)
+	if len(rawVals) == 0 {
+		return true
+	}
+	if cfg == nil || cfg.Gateway.ProbeGroupID <= 0 || apiKey == nil || apiKey.GroupID == nil || *apiKey.GroupID != cfg.Gateway.ProbeGroupID {
+		AbortWithError(c, http.StatusForbidden, "ACCOUNT_PIN_NOT_ALLOWED", "Pinned account routing requires a dedicated probe group API key")
+		return false
+	}
+	if len(rawVals) != 1 {
+		AbortWithError(c, http.StatusBadRequest, "INVALID_PINNED_ACCOUNT_ID", "X-Sub2api-Account-Id must be a single positive integer")
+		return false
+	}
+	rawPinned := strings.TrimSpace(rawVals[0])
+	accountID, err := strconv.ParseInt(rawPinned, 10, 64)
+	if err != nil || accountID <= 0 {
+		AbortWithError(c, http.StatusBadRequest, "INVALID_PINNED_ACCOUNT_ID", "X-Sub2api-Account-Id must be a positive integer")
+		return false
+	}
+	ctx := service.WithPinnedAccountID(c.Request.Context(), accountID)
+	c.Request = c.Request.WithContext(ctx)
+	return true
 }
 
 // abortIfAPIKeyLookupClientGone 处理 GetByKey 的非业务错误。

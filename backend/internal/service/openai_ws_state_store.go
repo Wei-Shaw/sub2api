@@ -130,6 +130,9 @@ func NewOpenAIWSStateStore(cache GatewayCache) OpenAIWSStateStore {
 }
 
 func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64, ttl time.Duration) error {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return nil
+	}
 	id := normalizeOpenAIWSResponseID(responseID)
 	if id == "" || userID <= 0 || apiKeyID <= 0 {
 		return nil
@@ -157,6 +160,9 @@ func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, g
 }
 
 func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) (int64, int64, bool, error) {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return 0, 0, false, nil
+	}
 	id := normalizeOpenAIWSResponseID(responseID)
 	if id == "" {
 		return 0, 0, false, nil
@@ -196,6 +202,9 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 }
 
 func (s *defaultOpenAIWSStateStore) BindResponseAccount(ctx context.Context, groupID int64, responseID string, accountID int64, ttl time.Duration) error {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return nil
+	}
 	id := normalizeOpenAIWSResponseID(responseID)
 	if id == "" || accountID <= 0 {
 		return nil
@@ -236,6 +245,9 @@ func cleanupExpiredHTTPResponseOwnerBindings(bindings map[string]openAIHTTPRespo
 }
 
 func (s *defaultOpenAIWSStateStore) GetResponseAccount(ctx context.Context, groupID int64, responseID string) (int64, error) {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return 0, nil
+	}
 	id := normalizeOpenAIWSResponseID(responseID)
 	if id == "" {
 		return 0, nil
@@ -270,6 +282,9 @@ func (s *defaultOpenAIWSStateStore) GetResponseAccount(ctx context.Context, grou
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteResponseAccount(ctx context.Context, groupID int64, responseID string) error {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return nil
+	}
 	id := normalizeOpenAIWSResponseID(responseID)
 	if id == "" {
 		return nil

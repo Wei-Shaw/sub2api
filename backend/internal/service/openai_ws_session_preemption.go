@@ -83,6 +83,9 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return ctx, func() {}, false
+	}
 	if state, _ := ctx.Value(openAIWSSessionPreemptContextKey{}).(*openAIWSSessionPreemptState); state != nil {
 		return ctx, func() {}, true
 	}
@@ -207,6 +210,9 @@ func (s *OpenAIGatewayService) beginOpenAIWSSessionPreemptContext(
 ) (context.Context, func(), bool, bool) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return ctx, func() {}, false, false
 	}
 	if s == nil || account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth || httpIngressWSOneShot {
 		return ctx, func() {}, false, false
