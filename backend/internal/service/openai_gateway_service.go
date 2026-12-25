@@ -320,6 +320,7 @@ type OpenAIForwardResult struct {
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
+	wsRefreshedToken             string
 	wsReplayOutputsComplete      bool
 	wsAccountFailoverReplayInput []json.RawMessage
 }
@@ -1261,6 +1262,53 @@ func hashSensitiveValueForLog(raw string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// openAIOAuth401RecoveryTimeout covers the refresh lock lease, which already
+// reserves time to save the rotated credentials.
+const openAIOAuth401RecoveryTimeout = defaultRefreshLockTTL
+
+// tryRefreshOpenAIOAuth401 refreshes a rejected OAuth token before any output or WS request is sent.
+func (s *OpenAIGatewayService) tryRefreshOpenAIOAuth401(ctx context.Context, account *Account, status int, body []byte, rejectedToken string) (string, bool) {
+	if s == nil || s.openAITokenProvider == nil || status != http.StatusUnauthorized || account == nil {
+		return "", false
+	}
+	switch extractUpstreamErrorCode(body) {
+	case "token_invalidated", "token_revoked", "insufficient_scope":
+		return "", false
+	}
+	if isOpenAIAuthServiceUnavailable(status, body) {
+		return "", false
+	}
+	if strings.Contains(strings.ToLower(extractUpstreamErrorMessage(body)), "missing scopes:") {
+		return "", false
+	}
+	// The token was rejected for every request on this account, so the recovery
+	// goes on without the client. Callers check the client before they resend.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIOAuth401RecoveryTimeout)
+	defer cancel()
+	if account.IsShadow() {
+		if s.accountRepo == nil {
+			return "", false
+		}
+		owner, err := resolveCredentialAccount(ctx, s.accountRepo, account)
+		if err != nil || owner == nil {
+			return "", false
+		}
+		// Do not retry through a proxy different from the rejected request.
+		if (account.ProxyID == nil) != (owner.ProxyID == nil) ||
+			(account.ProxyID != nil && *account.ProxyID != *owner.ProxyID) {
+			return "", false
+		}
+		account = owner
+	}
+	token, err := s.openAITokenProvider.refreshRejectedAccessToken(ctx, account, rejectedToken)
+	if err != nil {
+		// Neither provider error bodies nor credentials belong in the recovery log.
+		slog.Debug("openai_oauth_401_recovery_unavailable", "account_id", account.ID)
+		return "", false
+	}
+	return token, true
+}
+
 // GetAccessToken gets the access token for an OpenAI account
 func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Account) (string, string, error) {
 	if account.IsShadow() {
@@ -1281,6 +1329,10 @@ func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Acco
 				if err != nil {
 					return "", "", err
 				}
+				// A refresh may outlive the client that triggered it.
+				if err := ctx.Err(); err != nil {
+					return "", "", err
+				}
 				return accessToken, "oauth", nil
 			}
 			accessToken := account.GetGrokAccessToken()
@@ -1293,6 +1345,10 @@ func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Acco
 		if s.openAITokenProvider != nil {
 			accessToken, err := s.openAITokenProvider.GetAccessToken(ctx, account)
 			if err != nil {
+				return "", "", err
+			}
+			// A refresh may outlive the client that triggered it.
+			if err := ctx.Err(); err != nil {
 				return "", "", err
 			}
 			return accessToken, "oauth", nil

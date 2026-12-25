@@ -81,6 +81,34 @@ func TestOpenAIWSIngressSessionPreemptionSendsCloseFrameBeforeCancel(t *testing.
 	require.ErrorIs(t, context.Cause(firstCtx), errOpenAIWSSessionPreempted)
 }
 
+// An account switch registers the same client connection again. Releasing the
+// previous registration first keeps the connection from preempting itself.
+func TestOpenAIWSIngressSessionPreemptionReleasedBeforeAccountSwitchKeepsClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{}
+	firstMessage := []byte(`{"type":"response.create","input":"hello"}`)
+	closer := &openAIWSPreemptCloseRecorder{closed: make(chan struct{})}
+	c := newOpenAIWSPreemptCodexContext(11, "thread-a")
+
+	_, release, armed := svc.BeginOpenAIWSIngressSessionPreemptionWithClient(
+		context.Background(), c, &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}, firstMessage, closer,
+	)
+	require.True(t, armed)
+	release()
+	secondCtx, release, armed := svc.BeginOpenAIWSIngressSessionPreemptionWithClient(
+		context.Background(), c, &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth}, firstMessage, closer,
+	)
+	require.True(t, armed)
+	defer release()
+
+	select {
+	case <-closer.closed:
+		t.Fatal("switching accounts must not close the client connection")
+	case <-time.After(50 * time.Millisecond):
+	}
+	require.NoError(t, secondCtx.Err())
+}
+
 func TestOpenAIWSIngressSessionPreemptionCancelsAfterCloseGrace(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &OpenAIGatewayService{}

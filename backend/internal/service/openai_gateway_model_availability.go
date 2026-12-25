@@ -94,6 +94,11 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			} else {
 				supported = accounts[i].IsModelSupported(requestedModel)
 			}
+			// The provider already said this plan does not include the model, so
+			// waiting for the cooldown is not a reason to report a rate limit.
+			if cooldown, active := accounts[i].activeModelRateLimitDiagnostic(ctx, requestedModel); active && cooldown.Reason == upstreamCodexPlanGatedModelReason {
+				supported = false
+			}
 			if supported {
 				diag.HasModelSupport = true
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
