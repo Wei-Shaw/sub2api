@@ -114,7 +114,9 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 	if h.errorPassthroughService != nil {
 		service.BindErrorPassthroughService(c, h.errorPassthroughService)
 	}
-	userReleaseFunc, err := geminiConcurrency.AcquireUserSlotWithWait(c, authSubject.UserID, authSubject.Concurrency, stream, &streamStarted)
+	userReleaseFunc, err := geminiConcurrency.AcquireUserSlotWithWait(
+		c, authSubject.UserID, authSubject.Concurrency, apiKey.ID, apiKey.ConcurrencyLimit, stream, &streamStarted,
+	)
 	if err != nil {
 		reqLog.Warn("gemini.interactions.user_slot_acquire_failed", zap.Error(err))
 		googleConcurrencyError(c, err, "user")
