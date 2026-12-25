@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/shopspring/decimal"
 )
 
 // EasyPay constants.
@@ -51,7 +52,8 @@ type easyPayCustomMethod struct {
 
 // NewEasyPay creates a new EasyPay provider.
 // config keys: pid, pkey, apiBase, notifyUrl, returnUrl, cid, cidAlipay, cidWxpay,
-// refundSuccessCode (0 or 1; defaults to 1).
+// refundSuccessCode (0 or 1; defaults to 1), maxAmountAdjustment (0..0.99 CNY;
+// defaults to 0, disabling upward amount adjustments).
 func NewEasyPay(instanceID string, config map[string]string) (*EasyPay, error) {
 	for _, k := range []string{"pid", "pkey", "apiBase", "notifyUrl", "returnUrl"} {
 		if strings.TrimSpace(config[k]) == "" {
@@ -64,6 +66,9 @@ func NewEasyPay(instanceID string, config map[string]string) (*EasyPay, error) {
 	}
 	if code := strings.TrimSpace(cfg["refundSuccessCode"]); code != "" && code != "0" && code != "1" {
 		return nil, fmt.Errorf("easypay refundSuccessCode must be 0 or 1")
+	}
+	if _, err := payment.ParseEasyPayMaxAmountAdjustment(cfg); err != nil {
+		return nil, err
 	}
 	cfg["apiBase"] = normalizeEasyPayAPIBase(cfg["apiBase"])
 	return &EasyPay{
@@ -317,11 +322,20 @@ func (e *EasyPay) QueryOrder(ctx context.Context, tradeNo string) (*payment.Quer
 		responseTradeNo = result.tradeNo
 	}
 	amount, _ := strconv.ParseFloat(result.money, 64)
+	metadata := e.MerchantIdentityMetadata()
+	if result.tradeNo != "" {
+		if metadata == nil {
+			metadata = make(map[string]string)
+		}
+		// Distinguish a real upstream trade number from the legacy fallback
+		// to the lookup reference, preserving case-sensitive order binding.
+		metadata["trade_no"] = result.tradeNo
+	}
 	return &payment.QueryOrderResponse{
 		TradeNo:  responseTradeNo,
 		Status:   result.status,
 		Amount:   amount,
-		Metadata: e.MerchantIdentityMetadata(),
+		Metadata: metadata,
 	}, nil
 }
 
@@ -384,7 +398,8 @@ func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQu
 	}
 	// When the upstream echoes the order identity it must be this order; some
 	// implementations silently ignore unknown lookup parameters.
-	if echoed := easyPayJSONScalar(pickEasyPayJSON(resp.OutTradeNo, resp.Data.OutTradeNo)); echoed != "" && echoed != strings.TrimSpace(outTradeNo) {
+	echoed := easyPayJSONScalar(pickEasyPayJSON(resp.OutTradeNo, resp.Data.OutTradeNo))
+	if echoed != "" && echoed != strings.TrimSpace(outTradeNo) {
 		return nil, fmt.Errorf("easypay query out_trade_no mismatch: expected %s, got %s", strings.TrimSpace(outTradeNo), echoed)
 	}
 
@@ -403,11 +418,26 @@ func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQu
 		}
 	}
 
-	return &easyPayQueryResult{
+	result := &easyPayQueryResult{
 		status:  status,
 		money:   easyPayJSONScalar(pickEasyPayJSON(resp.Money, resp.Data.Money)),
 		tradeNo: easyPayJSONScalar(pickEasyPayJSON(resp.TradeNo, resp.Data.TradeNo)),
-	}, nil
+	}
+	maxAdjustment, err := payment.ParseEasyPayMaxAmountAdjustment(e.config)
+	if err != nil {
+		return nil, err
+	}
+	if maxAdjustment > 0 && result.status == payment.ProviderStatusPaid {
+		// A relaxed amount policy requires an explicit authenticated binding
+		// to both order identifiers, including on the reconciliation path.
+		if echoed == "" || result.tradeNo == "" {
+			return nil, fmt.Errorf("easypay amount adjustments require upstream out_trade_no and trade_no")
+		}
+		if err := easyPayValidateCNYAmountString(result.money); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
 }
 
 // ConfirmNotification checks a verified success notification against the
@@ -426,7 +456,18 @@ func (e *EasyPay) ConfirmNotification(ctx context.Context, n *payment.PaymentNot
 		return fmt.Errorf("easypay confirm: upstream reports order %s as not paid", n.OrderID)
 	}
 	queriedAmount, err := strconv.ParseFloat(result.money, 64)
-	if err != nil || math.Abs(queriedAmount-n.Amount) > easypayAmountTolerance {
+	if err != nil || !easyPayValidAmount(queriedAmount) || !easyPayValidAmount(n.Amount) {
+		return fmt.Errorf("easypay confirm: amount mismatch: notified %v, upstream %q", n.Amount, result.money)
+	}
+	maxAdjustment, err := payment.ParseEasyPayMaxAmountAdjustment(e.config)
+	if err != nil {
+		return err
+	}
+	if maxAdjustment > 0 {
+		if err := e.ValidateOrderAmount(n.Amount, queriedAmount, payment.DefaultPaymentCurrency); err != nil {
+			return fmt.Errorf("easypay confirm: amount mismatch: notified %v, upstream %q", n.Amount, result.money)
+		}
+	} else if !payment.AmountsWithinTolerance(queriedAmount, n.Amount, easypayAmountTolerance) {
 		return fmt.Errorf("easypay confirm: amount mismatch: notified %v, upstream %q", n.Amount, result.money)
 	}
 	if result.tradeNo != "" {
@@ -434,6 +475,53 @@ func (e *EasyPay) ConfirmNotification(ctx context.Context, n *payment.PaymentNot
 			return fmt.Errorf("easypay confirm: trade_no mismatch: notified %s, upstream %s", n.TradeNo, result.tradeNo)
 		}
 		n.TradeNo = result.tradeNo
+	}
+	// Use the same authoritative paid amount for webhook and reconciliation.
+	// Only mutate the notification after all upstream identity checks pass.
+	n.Amount = queriedAmount
+	return nil
+}
+
+// ValidateOrderAmount permits only explicitly configured upward CNY adjustments.
+// The default policy preserves the existing one-cent fulfillment tolerance.
+func (e *EasyPay) ValidateOrderAmount(expected, paid float64, currency string) error {
+	if !easyPayValidAmount(expected) || !easyPayValidAmount(paid) {
+		return fmt.Errorf("easypay invalid order amount")
+	}
+	maxAdjustment, err := payment.ParseEasyPayMaxAmountAdjustment(e.config)
+	if err != nil {
+		return err
+	}
+	if maxAdjustment == 0 {
+		if payment.AmountsWithinTolerance(paid, expected, 0.01) {
+			return nil
+		}
+		return fmt.Errorf("easypay amount mismatch: expected %v, got %v", expected, paid)
+	}
+	normalizedCurrency, err := payment.NormalizePaymentCurrency(currency)
+	if err != nil || normalizedCurrency != payment.DefaultPaymentCurrency {
+		return fmt.Errorf("easypay amount adjustments require CNY")
+	}
+	expectedAmount := decimal.NewFromFloat(expected)
+	paidAmount := decimal.NewFromFloat(paid)
+	if !expectedAmount.Equal(expectedAmount.Round(2)) || !paidAmount.Equal(paidAmount.Round(2)) {
+		return fmt.Errorf("easypay order amounts must have at most two decimal places")
+	}
+	delta := paidAmount.Sub(expectedAmount)
+	if delta.IsNegative() || delta.GreaterThan(decimal.NewFromFloat(maxAdjustment)) {
+		return fmt.Errorf("easypay amount mismatch: expected %v, got %v", expected, paid)
+	}
+	return nil
+}
+
+func easyPayValidAmount(amount float64) bool {
+	return amount > 0 && !math.IsNaN(amount) && !math.IsInf(amount, 0)
+}
+
+func easyPayValidateCNYAmountString(raw string) error {
+	amount, err := decimal.NewFromString(strings.TrimSpace(raw))
+	if err != nil || !amount.IsPositive() || !amount.Equal(amount.Round(2)) || !easyPayValidAmount(amount.InexactFloat64()) {
+		return fmt.Errorf("easypay adjusted amount must be a positive CNY amount with at most two decimal places")
 	}
 	return nil
 }
@@ -502,6 +590,15 @@ func (e *EasyPay) VerifyNotification(_ context.Context, rawBody string, _ map[st
 		status = payment.ProviderStatusSuccess
 	}
 	amount, _ := strconv.ParseFloat(params["money"], 64)
+	maxAdjustment, err := payment.ParseEasyPayMaxAmountAdjustment(e.config)
+	if err != nil {
+		return nil, err
+	}
+	if maxAdjustment > 0 && status == payment.ProviderStatusSuccess {
+		if err := easyPayValidateCNYAmountString(params["money"]); err != nil {
+			return nil, err
+		}
+	}
 
 	return &payment.PaymentNotification{
 		TradeNo: params["trade_no"], OrderID: params["out_trade_no"],

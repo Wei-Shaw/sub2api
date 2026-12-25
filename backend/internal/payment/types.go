@@ -249,6 +249,13 @@ type NotificationConfirmer interface {
 	ConfirmNotification(ctx context.Context, n *PaymentNotification) error
 }
 
+// OrderAmountValidator applies the selected instance's amount policy after an
+// upstream-confirmed notification or authenticated order query. It must not
+// replace signature, merchant, order identity, or payment status checks.
+type OrderAmountValidator interface {
+	ValidateOrderAmount(expected, paid float64, currency string) error
+}
+
 // CancelableProvider extends Provider with the ability to cancel pending payments.
 type CancelableProvider interface {
 	Provider
