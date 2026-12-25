@@ -19,6 +19,7 @@ const (
 	openAIWSStateStoreCleanupMaxPerMap = 512
 	openAIWSStateStoreMaxEntriesPerMap = 65536
 	openAIWSStateStoreRedisTimeout     = 3 * time.Second
+	openAITurnStateRedisTimeout        = 500 * time.Millisecond
 )
 
 type openAIWSAccountBinding struct {
@@ -37,8 +38,21 @@ type openAIWSConnBinding struct {
 	expiresAt time.Time
 }
 
+// OpenAIWSTurnStateCache is an optional GatewayCache capability. Reads return
+// the binding and remaining TTL, or zero values on an authoritative miss.
+type OpenAIWSTurnStateCache interface {
+	SetOpenAIWSTurnState(ctx context.Context, key string, state OpenAIWSTurnState, ttl time.Duration) error
+	GetOpenAIWSTurnState(ctx context.Context, key string) (OpenAIWSTurnState, time.Duration, error)
+	DeleteOpenAIWSTurnState(ctx context.Context, key string) error
+}
+
+type OpenAIWSTurnState struct {
+	AccountID int64
+	TurnState string
+}
+
 type openAIWSTurnStateBinding struct {
-	turnState string
+	OpenAIWSTurnState
 	expiresAt time.Time
 }
 
@@ -331,39 +345,91 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseConn(responseID string) {
 	s.responseToConnMu.Unlock()
 }
 
+// Keep the execution-scope key intact so preemption still deletes the whole
+// binding. Only replay a saved handshake for the account that minted it.
+type openAIWSAccountTurnStateStore interface {
+	bindSessionTurnState(groupID int64, sessionHash string, state OpenAIWSTurnState, ttl time.Duration)
+	getSessionTurnState(groupID int64, sessionHash string) OpenAIWSTurnState
+}
+
+func bindOpenAIWSAccountTurnState(store OpenAIWSStateStore, groupID int64, sessionHash string, accountID int64, turnState string, ttl time.Duration) {
+	if scoped, ok := store.(openAIWSAccountTurnStateStore); ok {
+		scoped.bindSessionTurnState(groupID, sessionHash, OpenAIWSTurnState{AccountID: accountID, TurnState: turnState}, ttl)
+		return
+	}
+	store.BindSessionTurnState(groupID, sessionHash, turnState, ttl)
+}
+
+func getOpenAIWSAccountTurnState(store OpenAIWSStateStore, groupID int64, sessionHash string, accountID int64) (string, bool) {
+	if scoped, ok := store.(openAIWSAccountTurnStateStore); ok {
+		state := scoped.getSessionTurnState(groupID, sessionHash)
+		if state.AccountID != accountID {
+			return "", false
+		}
+		return state.TurnState, state.TurnState != ""
+	}
+	return store.GetSessionTurnState(groupID, sessionHash)
+}
+
 func (s *defaultOpenAIWSStateStore) BindSessionTurnState(groupID int64, sessionHash, turnState string, ttl time.Duration) {
+	s.bindSessionTurnState(groupID, sessionHash, OpenAIWSTurnState{TurnState: turnState}, ttl)
+}
+
+func (s *defaultOpenAIWSStateStore) bindSessionTurnState(groupID int64, sessionHash string, state OpenAIWSTurnState, ttl time.Duration) {
 	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	state := strings.TrimSpace(turnState)
-	if key == "" || state == "" {
+	state.TurnState = strings.TrimSpace(state.TurnState)
+	if key == "" || state.TurnState == "" {
 		return
 	}
 	ttl = normalizeOpenAIWSTTL(ttl)
 	s.maybeCleanup()
-
-	s.sessionToTurnStateMu.Lock()
-	ensureBindingCapacity(s.sessionToTurnState, key, openAIWSStateStoreMaxEntriesPerMap)
-	s.sessionToTurnState[key] = openAIWSTurnStateBinding{
-		turnState: state,
-		expiresAt: time.Now().Add(ttl),
+	s.storeLocalTurnState(key, state, time.Now().Add(ttl))
+	if cache, ok := s.cache.(OpenAIWSTurnStateCache); ok {
+		ctx, cancel := withOpenAIWSStateStoreRedisTimeout(context.Background(), openAITurnStateRedisTimeout)
+		defer cancel()
+		_ = cache.SetOpenAIWSTurnState(ctx, key, state, ttl)
 	}
-	s.sessionToTurnStateMu.Unlock()
+}
+
+func (s *defaultOpenAIWSStateStore) storeLocalTurnState(key string, state OpenAIWSTurnState, expiresAt time.Time) {
+	s.sessionToTurnStateMu.Lock()
+	defer s.sessionToTurnStateMu.Unlock()
+	if state.TurnState == "" {
+		delete(s.sessionToTurnState, key)
+		return
+	}
+	ensureBindingCapacity(s.sessionToTurnState, key, openAIWSStateStoreMaxEntriesPerMap)
+	s.sessionToTurnState[key] = openAIWSTurnStateBinding{OpenAIWSTurnState: state, expiresAt: expiresAt}
 }
 
 func (s *defaultOpenAIWSStateStore) GetSessionTurnState(groupID int64, sessionHash string) (string, bool) {
+	state := s.getSessionTurnState(groupID, sessionHash)
+	return state.TurnState, state.TurnState != ""
+}
+
+func (s *defaultOpenAIWSStateStore) getSessionTurnState(groupID int64, sessionHash string) OpenAIWSTurnState {
 	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
 	if key == "" {
-		return "", false
+		return OpenAIWSTurnState{}
 	}
 	s.maybeCleanup()
-
-	now := time.Now()
+	if cache, ok := s.cache.(OpenAIWSTurnStateCache); ok {
+		ctx, cancel := withOpenAIWSStateStoreRedisTimeout(context.Background(), openAITurnStateRedisTimeout)
+		defer cancel()
+		start := time.Now()
+		state, ttl, err := cache.GetOpenAIWSTurnState(ctx, key)
+		if err == nil {
+			s.storeLocalTurnState(key, state, start.Add(ttl))
+			return state
+		}
+	}
 	s.sessionToTurnStateMu.RLock()
 	binding, ok := s.sessionToTurnState[key]
 	s.sessionToTurnStateMu.RUnlock()
-	if !ok || now.After(binding.expiresAt) || strings.TrimSpace(binding.turnState) == "" {
-		return "", false
+	if !ok || time.Now().After(binding.expiresAt) {
+		return OpenAIWSTurnState{}
 	}
-	return binding.turnState, true
+	return binding.OpenAIWSTurnState
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteSessionTurnState(groupID int64, sessionHash string) {
@@ -371,9 +437,12 @@ func (s *defaultOpenAIWSStateStore) DeleteSessionTurnState(groupID int64, sessio
 	if key == "" {
 		return
 	}
-	s.sessionToTurnStateMu.Lock()
-	delete(s.sessionToTurnState, key)
-	s.sessionToTurnStateMu.Unlock()
+	s.storeLocalTurnState(key, OpenAIWSTurnState{}, time.Time{})
+	if cache, ok := s.cache.(OpenAIWSTurnStateCache); ok {
+		ctx, cancel := withOpenAIWSStateStoreRedisTimeout(context.Background(), openAITurnStateRedisTimeout)
+		defer cancel()
+		_ = cache.DeleteOpenAIWSTurnState(ctx, key)
+	}
 }
 
 func (s *defaultOpenAIWSStateStore) BindSessionConn(groupID int64, sessionHash, connID string, ttl time.Duration) {
@@ -658,9 +727,13 @@ func openAIWSSessionTurnStateKey(groupID int64, sessionHash string) string {
 	return fmt.Sprintf("%d:%s", groupID, hash)
 }
 
-func withOpenAIWSStateStoreRedisTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+func withOpenAIWSStateStoreRedisTimeout(ctx context.Context, limit ...time.Duration) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithTimeout(ctx, openAIWSStateStoreRedisTimeout)
+	timeout := openAIWSStateStoreRedisTimeout
+	if len(limit) > 0 {
+		timeout = min(timeout, limit[0])
+	}
+	return context.WithTimeout(ctx, timeout)
 }

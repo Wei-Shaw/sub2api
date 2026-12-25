@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,8 @@ func (s *OpenAIGatewayService) newUpstreamSSEScanner(r io.Reader) *bufio.Scanner
 // newStreamHeaderWriter 返回幂等的 SSE 响应头写入闭包：首次调用时透传过滤后的
 // 上游响应头并写入标准 SSE 头 + 200 状态码，后续调用为 no-op。延迟到首个事件
 // 写出前才提交响应头，使上游早期失败仍可改走 failover 或非流式错误响应。
-func (s *OpenAIGatewayService) newStreamHeaderWriter(c *gin.Context, upstream http.Header) func() {
+// beforeCommit runs once after filtering and before the first output.
+func (s *OpenAIGatewayService) newStreamHeaderWriter(c *gin.Context, upstream http.Header, beforeCommit ...func()) func() {
 	headersWritten := false
 	return func() {
 		if headersWritten {
@@ -72,11 +74,37 @@ func (s *OpenAIGatewayService) newStreamHeaderWriter(c *gin.Context, upstream ht
 		if s.responseHeaderFilter != nil {
 			responseheaders.WriteFilteredHeaders(c.Writer.Header(), upstream, s.responseHeaderFilter)
 		}
-		c.Writer.Header().Set("Content-Type", "text/event-stream")
-		c.Writer.Header().Set("Cache-Control", "no-cache")
-		c.Writer.Header().Set("Connection", "keep-alive")
-		c.Writer.Header().Set("X-Accel-Buffering", "no")
-		c.Writer.WriteHeader(http.StatusOK)
+		for _, commit := range beforeCommit {
+			commit()
+		}
+		setSSEHeaders(c)
+	}
+}
+
+// commitChatTurnState is only called for the attempt that releases actual
+// output. A pre-output SSE comment can commit HTTP headers without choosing
+// an account, so the winning turn state must then travel as a trailer.
+func (s *OpenAIGatewayService) commitChatTurnState(c *gin.Context, account *Account, upstream http.Header) {
+	h := c.Writer.Header()
+	h.Del(openAICodexTurnStateHeader)
+	if !account.UsesOpenAICodexProtocol() || account.IsGrok() {
+		return
+	}
+	state := extractOpenAICodexTurnState(upstream)
+	if state == "" {
+		return
+	}
+	name := http.CanonicalHeaderKey(openAICodexTurnStateHeader)
+	if c.Writer.Written() && !slices.Contains(h.Values("Trailer"), name) {
+		// A previous non-Codex attempt may have sent a keepalive without
+		// announcing this trailer.
+		h.Set(http.TrailerPrefix+name, state)
+		s.noteOpenAICodexTurnStateProvenance(c, account)
+	} else {
+		s.relayOpenAICodexTurnState(c, account, upstream)
+	}
+	if promptCacheKey := c.GetString(openAIChatTurnStateKey); promptCacheKey != "" {
+		s.bindOpenAICompatSessionTurnState(c.Request.Context(), c, account, promptCacheKey, state)
 	}
 }
 

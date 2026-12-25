@@ -13,11 +13,28 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-type openAICompatSessionResponseBinding struct {
+// OpenAICompatSessionCache is an optional GatewayCache capability. A successful
+// read with an empty state is authoritative, including after expiry or deletion.
+type OpenAICompatSessionCache interface {
+	GetOpenAICompatSession(ctx context.Context, key string) (OpenAICompatSessionState, time.Duration, error)
+	UpdateOpenAICompatSession(ctx context.Context, key string, update OpenAICompatSessionUpdate, ttl time.Duration) error
+}
+
+type OpenAICompatSessionUpdate struct {
+	ResponseID          *string // nil leaves the ID unchanged, an empty string removes it.
+	TurnState           string
+	DisableContinuation bool
+}
+
+type OpenAICompatSessionState struct {
 	ResponseID           string
 	TurnState            string
 	ContinuationDisabled bool
-	ExpiresAt            time.Time
+}
+
+type openAICompatSessionResponseBinding struct {
+	OpenAICompatSessionState
+	ExpiresAt time.Time
 }
 
 func (b openAICompatSessionResponseBinding) sessionExpiresAt() time.Time { return b.ExpiresAt }
@@ -170,175 +187,111 @@ func openAICompatSessionResponseKey(c *gin.Context, account *Account, promptCach
 	}, "\x00")
 }
 
-func (s *OpenAIGatewayService) getOpenAICompatSessionResponseID(_ context.Context, c *gin.Context, account *Account, promptCacheKey string) string {
-	if s == nil {
-		return ""
-	}
+func (s *OpenAIGatewayService) openAICompatSession(ctx context.Context, c *gin.Context, account *Account, promptCacheKey string) OpenAICompatSessionState {
 	key := openAICompatSessionResponseKey(c, account, promptCacheKey)
-	if key == "" {
-		return ""
+	if s == nil || key == "" {
+		return OpenAICompatSessionState{}
 	}
-	raw, ok := s.openaiCompatSessionResponses.Load(key)
-	if !ok {
-		return ""
-	}
-	binding, ok := raw.(openAICompatSessionResponseBinding)
-	if !ok {
-		s.openaiCompatSessionResponses.Delete(key)
-		return ""
-	}
-	if !binding.ExpiresAt.IsZero() && time.Now().After(binding.ExpiresAt) {
-		s.openaiCompatSessionResponses.Delete(key)
-		return ""
-	}
-	if binding.ContinuationDisabled {
-		return ""
-	}
-	if strings.TrimSpace(binding.ResponseID) == "" {
-		s.openaiCompatSessionResponses.Delete(key)
-		return ""
-	}
-	return strings.TrimSpace(binding.ResponseID)
-}
-
-func (s *OpenAIGatewayService) bindOpenAICompatSessionResponseID(_ context.Context, c *gin.Context, account *Account, promptCacheKey, responseID string) {
-	if s == nil {
-		return
-	}
-	key := openAICompatSessionResponseKey(c, account, promptCacheKey)
-	id := strings.TrimSpace(responseID)
-	if key == "" || id == "" {
-		return
-	}
-	binding := openAICompatSessionResponseBinding{
-		ResponseID: id,
-		ExpiresAt:  time.Now().Add(s.openAIWSResponseStickyTTL()),
-	}
-	if raw, ok := s.openaiCompatSessionResponses.Load(key); ok {
-		if existing, ok := raw.(openAICompatSessionResponseBinding); ok {
-			if existing.ContinuationDisabled {
-				existing.ResponseID = ""
-				existing.ExpiresAt = time.Now().Add(s.openAIWSResponseStickyTTL())
-				s.openaiCompatSessionResponses.Store(key, existing)
-				return
+	if cache, ok := s.cache.(OpenAICompatSessionCache); ok {
+		cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx, openAITurnStateRedisTimeout)
+		defer cancel()
+		// Do not hold the local write lock over network I/O. A late Redis
+		// snapshot must not replace a newer fallback written in the meantime.
+		before, _ := s.openaiCompatSessionResponses.Load(key)
+		start := time.Now()
+		state, ttl, err := cache.GetOpenAICompatSession(cacheCtx, key)
+		if err == nil {
+			s.openaiCompatSessionMu.Lock()
+			if current, _ := s.openaiCompatSessionResponses.Load(key); current == before {
+				s.storeOpenAICompatSession(key, state, start.Add(ttl))
 			}
-			binding.TurnState = existing.TurnState
+			s.openaiCompatSessionMu.Unlock()
+			return state
 		}
 	}
-	s.openaiCompatSessionResponses.Store(key, binding)
+	return s.localOpenAICompatSession(key)
 }
 
-func (s *OpenAIGatewayService) deleteOpenAICompatSessionResponseID(_ context.Context, c *gin.Context, account *Account, promptCacheKey string) {
-	if s == nil {
-		return
-	}
-	key := openAICompatSessionResponseKey(c, account, promptCacheKey)
-	if key == "" {
-		return
-	}
-	raw, ok := s.openaiCompatSessionResponses.Load(key)
-	if !ok {
-		return
-	}
+func (s *OpenAIGatewayService) localOpenAICompatSession(key string) OpenAICompatSessionState {
+	raw, _ := s.openaiCompatSessionResponses.Load(key)
 	binding, ok := raw.(openAICompatSessionResponseBinding)
-	if !ok {
-		s.openaiCompatSessionResponses.Delete(key)
-		return
+	if !ok || !binding.ExpiresAt.After(time.Now()) {
+		return OpenAICompatSessionState{}
 	}
-	binding.ResponseID = ""
-	if strings.TrimSpace(binding.TurnState) == "" && !binding.ContinuationDisabled {
-		s.openaiCompatSessionResponses.Delete(key)
-		return
-	}
-	binding.ExpiresAt = time.Now().Add(s.openAIWSResponseStickyTTL())
-	s.openaiCompatSessionResponses.Store(key, binding)
+	return binding.OpenAICompatSessionState
 }
 
-func (s *OpenAIGatewayService) disableOpenAICompatSessionContinuation(_ context.Context, c *gin.Context, account *Account, promptCacheKey string) {
-	if s == nil {
+func (s *OpenAIGatewayService) storeOpenAICompatSession(key string, state OpenAICompatSessionState, expiresAt time.Time) {
+	if state == (OpenAICompatSessionState{}) {
+		s.openaiCompatSessionResponses.Delete(key)
 		return
 	}
-	key := openAICompatSessionResponseKey(c, account, promptCacheKey)
-	if key == "" {
-		return
-	}
-	binding := openAICompatSessionResponseBinding{
-		ContinuationDisabled: true,
-		ExpiresAt:            time.Now().Add(s.openAIWSResponseStickyTTL()),
-	}
-	if raw, ok := s.openaiCompatSessionResponses.Load(key); ok {
-		if existing, ok := raw.(openAICompatSessionResponseBinding); ok {
-			binding.TurnState = existing.TurnState
-		}
-	}
-	s.openaiCompatSessionResponses.Store(key, binding)
+	s.openaiCompatSessionResponses.Store(key, openAICompatSessionResponseBinding{OpenAICompatSessionState: state, ExpiresAt: expiresAt})
 }
 
-func (s *OpenAIGatewayService) isOpenAICompatSessionContinuationDisabled(_ context.Context, c *gin.Context, account *Account, promptCacheKey string) bool {
-	if s == nil {
-		return false
+func (state *OpenAICompatSessionState) apply(update OpenAICompatSessionUpdate) {
+	if update.TurnState != "" {
+		state.TurnState = update.TurnState
 	}
-	key := openAICompatSessionResponseKey(c, account, promptCacheKey)
-	if key == "" {
-		return false
+	if update.DisableContinuation {
+		state.ContinuationDisabled = true
+		state.ResponseID = ""
+	} else if update.ResponseID != nil && !state.ContinuationDisabled {
+		state.ResponseID = *update.ResponseID
 	}
-	raw, ok := s.openaiCompatSessionResponses.Load(key)
-	if !ok {
-		return false
-	}
-	binding, ok := raw.(openAICompatSessionResponseBinding)
-	if !ok {
-		s.openaiCompatSessionResponses.Delete(key)
-		return false
-	}
-	if !binding.ExpiresAt.IsZero() && time.Now().After(binding.ExpiresAt) {
-		s.openaiCompatSessionResponses.Delete(key)
-		return false
-	}
-	return binding.ContinuationDisabled
 }
 
-func (s *OpenAIGatewayService) getOpenAICompatSessionTurnState(_ context.Context, c *gin.Context, account *Account, promptCacheKey string) string {
-	if s == nil {
-		return ""
+func (s *OpenAIGatewayService) updateOpenAICompatSession(ctx context.Context, key string, update OpenAICompatSessionUpdate) {
+	if s == nil || key == "" {
+		return
 	}
-	key := openAICompatSessionResponseKey(c, account, promptCacheKey)
-	if key == "" {
-		return ""
+	ttl := s.openAIWSResponseStickyTTL()
+	// Serialize local read-modify-write only. Redis merges fields atomically.
+	s.openaiCompatSessionMu.Lock()
+	state := s.localOpenAICompatSession(key)
+	state.apply(update)
+	s.storeOpenAICompatSession(key, state, time.Now().Add(ttl))
+	s.openaiCompatSessionMu.Unlock()
+
+	if cache, ok := s.cache.(OpenAICompatSessionCache); ok {
+		cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx, openAITurnStateRedisTimeout)
+		defer cancel()
+		_ = cache.UpdateOpenAICompatSession(cacheCtx, key, update, ttl)
 	}
-	raw, ok := s.openaiCompatSessionResponses.Load(key)
-	if !ok {
-		return ""
-	}
-	binding, ok := raw.(openAICompatSessionResponseBinding)
-	if !ok || strings.TrimSpace(binding.TurnState) == "" {
-		return ""
-	}
-	if !binding.ExpiresAt.IsZero() && time.Now().After(binding.ExpiresAt) {
-		s.openaiCompatSessionResponses.Delete(key)
-		return ""
-	}
-	return strings.TrimSpace(binding.TurnState)
 }
 
-func (s *OpenAIGatewayService) bindOpenAICompatSessionTurnState(_ context.Context, c *gin.Context, account *Account, promptCacheKey, turnState string) {
-	if s == nil {
-		return
+func (s *OpenAIGatewayService) getOpenAICompatSessionResponseID(ctx context.Context, c *gin.Context, account *Account, promptCacheKey string) string {
+	state := s.openAICompatSession(ctx, c, account, promptCacheKey)
+	if state.ContinuationDisabled {
+		return ""
 	}
-	key := openAICompatSessionResponseKey(c, account, promptCacheKey)
-	state := strings.TrimSpace(turnState)
-	if key == "" || state == "" {
-		return
+	return state.ResponseID
+}
+
+func (s *OpenAIGatewayService) bindOpenAICompatSessionResponseID(ctx context.Context, c *gin.Context, account *Account, promptCacheKey, responseID string) {
+	if id := strings.TrimSpace(responseID); id != "" {
+		s.updateOpenAICompatSession(ctx, openAICompatSessionResponseKey(c, account, promptCacheKey), OpenAICompatSessionUpdate{ResponseID: &id})
 	}
-	binding := openAICompatSessionResponseBinding{
-		TurnState: state,
-		ExpiresAt: time.Now().Add(s.openAIWSResponseStickyTTL()),
+}
+
+func (s *OpenAIGatewayService) deleteOpenAICompatSessionResponseID(ctx context.Context, c *gin.Context, account *Account, promptCacheKey string) {
+	s.updateOpenAICompatSession(ctx, openAICompatSessionResponseKey(c, account, promptCacheKey), OpenAICompatSessionUpdate{ResponseID: new(string)})
+}
+
+func (s *OpenAIGatewayService) disableOpenAICompatSessionContinuation(ctx context.Context, c *gin.Context, account *Account, promptCacheKey string) {
+	s.updateOpenAICompatSession(ctx, openAICompatSessionResponseKey(c, account, promptCacheKey), OpenAICompatSessionUpdate{DisableContinuation: true})
+}
+
+func (s *OpenAIGatewayService) isOpenAICompatSessionContinuationDisabled(ctx context.Context, c *gin.Context, account *Account, promptCacheKey string) bool {
+	return s.openAICompatSession(ctx, c, account, promptCacheKey).ContinuationDisabled
+}
+
+func (s *OpenAIGatewayService) getOpenAICompatSessionTurnState(ctx context.Context, c *gin.Context, account *Account, promptCacheKey string) string {
+	return s.openAICompatSession(ctx, c, account, promptCacheKey).TurnState
+}
+
+func (s *OpenAIGatewayService) bindOpenAICompatSessionTurnState(ctx context.Context, c *gin.Context, account *Account, promptCacheKey, turnState string) {
+	if state := strings.TrimSpace(turnState); state != "" {
+		s.updateOpenAICompatSession(ctx, openAICompatSessionResponseKey(c, account, promptCacheKey), OpenAICompatSessionUpdate{TurnState: state})
 	}
-	if raw, ok := s.openaiCompatSessionResponses.Load(key); ok {
-		if existing, ok := raw.(openAICompatSessionResponseBinding); ok {
-			binding.ResponseID = existing.ResponseID
-			binding.ContinuationDisabled = existing.ContinuationDisabled
-		}
-	}
-	s.openaiCompatSessionResponses.Store(key, binding)
 }
