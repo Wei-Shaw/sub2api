@@ -320,7 +320,7 @@ func (n *Nano) findReceived(ctx context.Context, raw *big.Int) (string, error) {
 		return "", fmt.Errorf("nano node account_history: decode history: %w", err)
 	}
 	for _, e := range entries {
-		if e.Type != "receive" || strings.EqualFold(e.Confirmed, "false") {
+		if e.Type != "receive" || !strings.EqualFold(e.Confirmed, "true") {
 			continue
 		}
 		if nanoRawEqual(e.Amount, raw) && isNanoBlockHash(e.Hash) {

@@ -308,6 +308,12 @@ func TestNanoQueryOrder(t *testing.T) {
 			wantStatus: payment.ProviderStatusPending,
 		},
 		{
+			name:       "receive without confirmed field ignored",
+			receivable: `{"blocks":""}`,
+			history:    `{"history":[{"type":"receive","amount":"` + exact + `","hash":"` + hashB + `"}]}`,
+			wantStatus: payment.ProviderStatusPending,
+		},
+		{
 			name:       "no block",
 			receivable: `{"blocks":""}`,
 			history:    `{"history":""}`,
