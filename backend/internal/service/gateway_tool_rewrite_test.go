@@ -134,6 +134,44 @@ func TestApplyToolNameRewriteToBody_RenamesToolUseWithDynamicMapping(t *testing.
 	require.Equal(t, "ok", gjson.GetBytes(out, "messages.1.content.0.content").String())
 }
 
+func TestApplyToolNameRewriteToBody_RenamesToolChanges(t *testing.T) {
+	cases := []struct {
+		name  string
+		tools string
+		tool  string
+	}{
+		{"dynamic", `[{"name":"read"},{"name":"bash"},{"name":"edit"},{"name":"grep"},{"name":"glob"},{"name":"goal"}]`, "goal"},
+		{"static prefix", `[{"name":"sessions_list"}]`, "sessions_list"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"tools":%s,"messages":[{"role":"user","content":"hi"},{"role":"system","content":[
+				{"type":"tool_removal","tool":{"type":"tool_reference","name":%q}},
+				{"type":"tool_addition","tool":{"type":"tool_reference","name":%q}},
+				{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"name":%q,"input_schema":{"type":"object"}}}},
+				{"type":"tool_removal","tool":{"type":"mcp_tool_reference","server_name":"srv","name":%q}},
+				{"type":"tool_addition","tool":{"type":"tool_reference","name":"undeclared"}}
+			]}]}`, tc.tools, tc.tool, tc.tool, tc.tool, tc.tool))
+
+			rw := buildToolNameRewriteFromBody(body)
+			require.NotNil(t, rw)
+			fake := rw.Forward[tc.tool]
+			require.NotEmpty(t, fake)
+			require.NotEqual(t, tc.tool, fake)
+
+			out := applyToolNameRewriteToBody(body, rw)
+			require.True(t, gjson.ValidBytes(out))
+			require.Contains(t, gjson.GetBytes(out, "tools.#.name").String(), fake)
+			require.Equal(t, fake, gjson.GetBytes(out, "messages.1.content.0.tool.name").String())
+			require.Equal(t, fake, gjson.GetBytes(out, "messages.1.content.1.tool.name").String())
+			require.Equal(t, fake, gjson.GetBytes(out, "messages.1.content.2.tool.definition.name").String())
+			// MCP 引用属于 server 命名空间，未声明的名字没有映射，都应保持原样。
+			require.Equal(t, tc.tool, gjson.GetBytes(out, "messages.1.content.3.tool.name").String())
+			require.Equal(t, "undeclared", gjson.GetBytes(out, "messages.1.content.4.tool.name").String())
+		})
+	}
+}
+
 func TestApplyToolsLastCacheBreakpoint_InjectsDefault(t *testing.T) {
 	body := []byte(`{"tools":[{"name":"a","input_schema":{}},{"name":"b","input_schema":{}}]}`)
 	out := applyToolsLastCacheBreakpoint(body)
