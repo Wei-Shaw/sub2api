@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -20,7 +21,8 @@ import (
 type gatewayModelsAccountRepoStub struct {
 	service.AccountRepository
 
-	byGroup map[int64][]service.Account
+	byGroup    map[int64][]service.Account
+	byPlatform map[string][]service.Account
 }
 
 func TestGatewayModelsAnthropicLongContextVariants(t *testing.T) {
@@ -161,6 +163,10 @@ func (s *gatewayModelsAccountRepoStub) ListByGroup(ctx context.Context, groupID 
 	return s.ListSchedulableByGroupID(ctx, groupID)
 }
 
+func (s *gatewayModelsAccountRepoStub) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	return s.byPlatform[platform], nil
+}
+
 func (s *gatewayModelsAccountRepoStub) ListModelAvailabilityCandidates(ctx context.Context, groupID *int64, _ []string, _ bool) ([]service.Account, error) {
 	if groupID == nil {
 		return nil, nil
@@ -173,14 +179,19 @@ func newGatewayModelsHandlerForTest(repo service.AccountRepository, routeRepo ..
 }
 
 func newGatewayModelsHandlerWithChannel(repo service.AccountRepository, channels *service.ChannelService, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
+	return newGatewayModelsHandlerWithConfig(repo, nil, channels, routeRepo...)
+}
+
+func newGatewayModelsHandlerWithConfig(repo service.AccountRepository, cfg *config.Config, channels *service.ChannelService, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
 	var resolver *service.CompositeRouteResolver
 	if len(routeRepo) > 0 {
 		resolver = service.NewCompositeRouteResolver(routeRepo[0])
 	}
 	return &GatewayHandler{
+		cfg: cfg,
 		gatewayService: service.NewGatewayService(
 			repo,
-			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+			nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil, channels, nil, resolver, nil, nil,
 		),
 	}
@@ -611,6 +622,71 @@ func codexReasoningEffortsForTest(levels []codexReasoningLevelForTest) []string 
 		efforts = append(efforts, level.Effort)
 	}
 	return efforts
+}
+
+func TestGatewayModels_OpenCodeGoCatalog(t *testing.T) {
+	const platform = service.PlatformOpenCodeGo
+	const emptyGroup, boundGroup, unmappedGroup int64 = 71, 72, 73
+	bound := service.Account{ID: 1, Platform: platform, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{"bound-alias": "upstream-a"}}}
+	unbound := service.Account{ID: 2, Platform: platform, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{"public-alias": "upstream-b"}}}
+	repo := &gatewayModelsAccountRepoStub{
+		byGroup: map[int64][]service.Account{
+			boundGroup:    {bound},
+			unmappedGroup: {{ID: 3, Platform: platform, Type: service.AccountTypeAPIKey}},
+		},
+		byPlatform: map[string][]service.Account{platform: {bound, unbound}},
+	}
+	shared := &config.Config{RunMode: config.RunModeSimple}
+	isolated := &config.Config{RunMode: config.RunModeSimple, SimpleMode: config.SimpleModeConfig{GroupIsolation: true}}
+	standard := &config.Config{RunMode: config.RunModeStandard}
+	for _, tc := range []struct {
+		name      string
+		cfg       *config.Config
+		groupID   int64
+		platform  string
+		allowlist []string
+		want      []string
+	}{
+		{"shared empty group", shared, emptyGroup, platform, nil, []string{"bound-alias", "public-alias"}},
+		{"shared populated group", shared, boundGroup, platform, nil, []string{"bound-alias", "public-alias"}},
+		{"shared allowlist", shared, emptyGroup, platform, []string{"public-alias"}, []string{"public-alias"}},
+		{"isolated empty group", isolated, emptyGroup, platform, nil, service.DefaultOpenCodeGoModelIDs()},
+		{"isolated populated group", isolated, boundGroup, platform, nil, []string{"bound-alias"}},
+		{"standard group", standard, boundGroup, platform, nil, []string{"bound-alias"}},
+		{"unmapped account", standard, unmappedGroup, platform, nil, service.DefaultOpenCodeGoModelIDs()},
+		{"composite uses bindings", shared, boundGroup, service.PlatformComposite, nil, []string{"bound-alias"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newGatewayModelsHandlerWithConfig(repo, tc.cfg, nil)
+			group := &service.Group{ID: tc.groupID, Platform: tc.platform,
+				ModelAllowlist: service.GroupModelAllowlist{Enabled: tc.allowlist != nil, Models: tc.allowlist}}
+			list := requestModelForTest(h, group, "", "")
+			require.Equal(t, http.StatusOK, list.Code)
+			var got gatewayModelsResponseForTest
+			require.NoError(t, json.Unmarshal(list.Body.Bytes(), &got))
+			require.Equal(t, tc.want, modelIDsForTest(got.Data))
+			require.Equal(t, tc.want, h.codexModelIDsForGroup(context.Background(), group, ""))
+			single := requestModelForTest(h, group, tc.want[0], "")
+			require.Equal(t, http.StatusOK, single.Code)
+			var model gatewayModelItemForTest
+			require.NoError(t, json.Unmarshal(single.Body.Bytes(), &model))
+			require.Equal(t, got.Data[0], model)
+			require.Equal(t, http.StatusNotFound, requestModelForTest(h, group, "upstream-b", "").Code)
+		})
+	}
+
+	t.Run("shared and composite caches stay separate", func(t *testing.T) {
+		ctx := context.Background()
+		h := newGatewayModelsHandlerWithConfig(repo, shared, nil)
+		group := &service.Group{ID: boundGroup, Platform: platform}
+		require.Equal(t, []string{"bound-alias", "public-alias"}, h.codexModelIDsForGroup(ctx, group, ""))
+		group.Platform = service.PlatformComposite
+		require.Equal(t, []string{"bound-alias"}, h.codexModelIDsForGroup(ctx, group, ""))
+		group.Platform = platform
+		require.Equal(t, []string{"bound-alias", "public-alias"}, h.codexModelIDsForGroup(ctx, group, ""))
+	})
 }
 
 func TestGatewayModels_GeminiGroupFallsBackToGeminiModels(t *testing.T) {

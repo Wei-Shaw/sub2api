@@ -45,7 +45,7 @@ export const hasImageInputCost = (row: ImageInputCostRow | null | undefined): bo
 // --- Image size / billing helpers ---
 
 const knownImageSizeSources = new Set(['output', 'input', 'default', 'legacy'])
-const knownImageBillingSizes = new Set(['1K', '2K', '4K', 'mixed'])
+const knownImageBillingSizes = new Set(['1K', '2K', '4K', '8K', 'mixed'])
 
 type ImageUsageRow = Pick<
   UsageLog,
@@ -91,7 +91,7 @@ export const formatImageSizeBreakdown = (row: ImageUsageRow | null | undefined):
   if (!breakdown || Object.keys(breakdown).length === 0) {
     return ''
   }
-  return ['1K', '2K', '4K']
+  return ['1K', '2K', '4K', '8K']
     .filter((tier) => (breakdown[tier] ?? 0) > 0)
     .map((tier) => `${tier} x ${breakdown[tier]}`)
     .join(', ')
