@@ -156,7 +156,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	defer inflightDone()
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
-	// Keep the client decision on the request so error classification sees it too.
 	c.Request = c.Request.WithContext(h.gatewayService.WithCodexClientRestriction(c.Request.Context(), c, body))
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
 
@@ -197,11 +196,11 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 					return
 				}
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, clientRequestModel, routingModel, service.PlatformOpenAI)
-				if cls.isCapacityFailure() {
+				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
 				message := cls.Message
-				if cls.isCapacityFailure() {
+				if !cls.ModelNotFound {
 					message = "No available compatible accounts"
 				}
 				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
@@ -216,11 +215,11 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		}
 		if selection == nil || selection.Account == nil {
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, clientRequestModel, routingModel, service.PlatformOpenAI)
-			if cls.isCapacityFailure() {
+			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}
 			message := cls.Message
-			if cls.isCapacityFailure() {
+			if !cls.ModelNotFound {
 				message = "No available compatible accounts"
 			}
 			h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)

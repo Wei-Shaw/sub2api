@@ -349,10 +349,10 @@ describe('BulkEditAccountModal', () => {
     expect(wrapper.find('#bulk-edit-openai-ws-mode-enabled').exists()).toBe(false)
   })
 
-  it.each(['oauth', 'apikey'])('OpenAI %s 批量编辑应提交 codex_cli_only 字段', async (type) => {
+  it('OpenAI OAuth 批量编辑应提交 codex_cli_only 字段', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],
-      selectedTypes: [type]
+      selectedTypes: ['oauth']
     })
 
     await wrapper.get('#bulk-edit-openai-codex-cli-only-enabled').setValue(true)
@@ -366,13 +366,6 @@ describe('BulkEditAccountModal', () => {
         codex_cli_only: true
       }
     })
-  })
-
-  it('仅在选择包含 API Key 账号时提示池模式要求', () => {
-    for (const [selectedTypes, visible] of [[['oauth'], false], [['apikey'], true], [['oauth', 'apikey'], true]] as const) {
-      const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: [...selectedTypes] })
-      expect(wrapper.find('[data-testid="bulk-edit-codex-cli-only-pool-hint"]').exists()).toBe(visible)
-    }
   })
 
   it('OpenAI OAuth 批量编辑应提交 codex_cli_only_allow_app_server 字段（需同时开启父开关）', async () => {

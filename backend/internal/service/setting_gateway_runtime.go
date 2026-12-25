@@ -706,7 +706,7 @@ func normalizedCodexClientMarkers(markers []string) map[string]struct{} {
 }
 
 // GetCodexRestrictionPolicy 读取 codex_cli_only 全局加固策略（黑/白名单、最低版本、引擎指纹门）。
-// 仅在调用方已确认账号 codex_cli_only 开启时读取；进程内 atomic.Value 缓存（60s TTL）避免热路径访问 DB。
+// 池账号的客户端限制在选号前判定，因此网关请求都会读取；进程内 atomic.Value 缓存（60s TTL）避免热路径访问 DB。
 // 任意键缺失/解析失败 → 安全默认：空名单、空版本、默认种子指纹信号。
 func (s *SettingService) GetCodexRestrictionPolicy(ctx context.Context) CodexRestrictionPolicy {
 	if cached, ok := s.codexRestrictionPolicyCache.Load().(*cachedCodexRestrictionPolicy); ok && cached != nil {

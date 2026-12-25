@@ -1025,8 +1025,8 @@
         </div>
       </div>
 
-      <!-- OpenAI OAuth / API Key pool: Codex client restriction -->
-      <div v-if="allOpenAIPassthroughCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <!-- OpenAI OAuth Codex CLI only -->
+      <div v-if="allOpenAIOAuth" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
           <label
             id="bulk-edit-openai-codex-cli-only-label"
@@ -1050,13 +1050,6 @@
           <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">
             {{ t('admin.accounts.openai.codexCLIOnlyDesc') }}
           </p>
-          <p
-            v-if="targetSelectedTypes.includes('apikey')"
-            data-testid="bulk-edit-codex-cli-only-pool-hint"
-            class="mb-3 text-xs text-amber-600 dark:text-amber-400"
-          >
-            {{ t('admin.accounts.openai.codexCLIOnlyPoolHint') }}
-          </p>
           <button
             id="bulk-edit-openai-codex-cli-only-toggle"
             type="button"
@@ -1076,8 +1069,8 @@
         </div>
       </div>
 
-      <!-- OpenAI OAuth / API Key pool: Codex app-server -->
-      <div v-if="allOpenAIPassthroughCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <!-- OpenAI OAuth: Codex app-server -->
+      <div v-if="allOpenAIOAuth" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
           <label
             id="bulk-edit-openai-codex-app-server-label"
@@ -2339,7 +2332,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.upstream_billing_probe_enabled = upstreamBillingAutoProbeMode.value === 'enabled'
   }
 
-  if (enableCodexCLIOnly.value && allOpenAIPassthroughCapable.value) {
+  if (enableCodexCLIOnly.value) {
     const extra = ensureExtra()
     extra.codex_cli_only = codexCLIOnlyEnabled.value
   }
@@ -2348,7 +2341,6 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   // 与 Create/Edit 语义对齐，避免在父开关关闭的账号上写入无意义的孤立字段。
   if (
     enableCodexCLIOnlyAppServer.value &&
-    allOpenAIPassthroughCapable.value &&
     enableCodexCLIOnly.value &&
     codexCLIOnlyEnabled.value
   ) {

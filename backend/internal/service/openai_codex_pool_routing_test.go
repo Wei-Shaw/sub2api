@@ -178,3 +178,14 @@ func TestCodexPoolWebSocketRejectsBeforeUpstream(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexPoolDiscoveryKeepsIdentityChecks(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{}
+	pool := codexRestrictedPoolAccount()
+	official := newCodexDetectorTestContext("codex_exec/0.180.0", "codex_exec")
+	require.True(t, codexPoolAllowsRequest(svc.WithCodexClientDiscoveryRestriction(context.Background(), official), &pool))
+	require.False(t, codexPoolAllowsRequest(svc.WithCodexClientRestriction(context.Background(), official, nil), &pool), "generation still needs a fingerprint")
+	require.False(t, codexPoolAllowsRequest(svc.WithCodexClientDiscoveryRestriction(context.Background(), newCodexDetectorTestContext("curl/8.0", "")), &pool))
+	require.NotEmpty(t, svc.codexPoolRestrictionPolicy(context.Background()).EngineFingerprintSignals, "discovery must not mutate the shared policy")
+}

@@ -112,7 +112,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	if err != nil {
 		reqLog.Warn("openai_input_tokens.account_select_failed", zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)))
 		cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
-		if cls.isCapacityFailure() {
+		if !cls.ModelNotFound {
 			markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 		}
 		h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
@@ -120,7 +120,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	}
 	if account == nil {
 		cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
-		if cls.isCapacityFailure() {
+		if !cls.ModelNotFound {
 			markOpsRoutingCapacityLimited(c)
 		}
 		h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
@@ -302,7 +302,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 		reqLog.Warn("openai_count_tokens.account_select_failed", zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)))
 		cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 		cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
-		if cls.isCapacityFailure() {
+		if !cls.ModelNotFound {
 			markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 		}
 		h.anthropicErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
@@ -311,7 +311,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	if account == nil {
 		cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 		cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
-		if cls.isCapacityFailure() {
+		if !cls.ModelNotFound {
 			markOpsRoutingCapacityLimited(c)
 		}
 		h.anthropicErrorResponse(c, cls.Status, cls.ErrType, cls.Message)

@@ -13,12 +13,7 @@ type codexPoolRoutingContextKey struct{}
 type codexPoolRoutingDecision struct {
 	officialOnly   bool
 	allowAppServer bool
-	rejection      string // client-facing reason when officialOnly is false
 }
-
-// CodexPoolClientsOnlyMessage is returned when every account that could serve
-// the request is reserved for Codex clients.
-const CodexPoolClientsOnlyMessage = "This group only allows Codex official clients for the requested model"
 
 // WithCodexClientRestriction evaluates the original client before routing or
 // upstream identity rewriting. Both account policies share one global policy
@@ -55,12 +50,6 @@ func (s *OpenAIGatewayService) withCodexClientRestrictionPolicy(ctx context.Cont
 	result := detector.Detect(c, account, policy, body)
 	matched := result.Enabled && result.Matched
 	decision := codexPoolRoutingDecision{officialOnly: matched, allowAppServer: matched}
-	if !matched {
-		decision.rejection = CodexPoolClientsOnlyMessage
-		if result.Reason == CodexClientRestrictionReasonVersionTooLow || result.Reason == CodexClientRestrictionReasonVersionTooHigh {
-			decision.rejection = CodexClientRestrictionMessage(result)
-		}
-	}
 	// The app-server exception only widens the identity gate. Blacklist, version
 	// and fingerprint failures cannot be rescued by it; avoid rescanning bodies.
 	if result.Enabled && result.Reason == CodexClientRestrictionReasonNotMatchedUA {
@@ -88,26 +77,6 @@ func codexPoolAllowsRequest(ctx context.Context, account *Account) bool {
 		return decision.allowAppServer
 	}
 	return decision.officialOnly
-}
-
-// codexPoolRejectsClient reports a positive client rejection. Unlike
-// codexPoolAllowsRequest it never treats missing evidence as the client's fault.
-func codexPoolRejectsClient(ctx context.Context, account *Account) bool {
-	if ctx == nil {
-		return false
-	}
-	_, evaluated := ctx.Value(codexPoolRoutingContextKey{}).(codexPoolRoutingDecision)
-	return evaluated && !codexPoolAllowsRequest(ctx, account)
-}
-
-// CodexPoolRejectionMessage returns the client-facing reason recorded for ctx.
-func CodexPoolRejectionMessage(ctx context.Context) string {
-	if ctx != nil {
-		if decision, ok := ctx.Value(codexPoolRoutingContextKey{}).(codexPoolRoutingDecision); ok && decision.rejection != "" {
-			return decision.rejection
-		}
-	}
-	return CodexPoolClientsOnlyMessage
 }
 
 // Check each WS turn before identity normalization, including passthrough mode.

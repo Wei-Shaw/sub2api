@@ -175,13 +175,6 @@ func modelAvailabilityDiagnosisContextKey(ctx context.Context) string {
 		_, _ = b.WriteString(";thinking=")
 		_, _ = b.WriteString(strconv.FormatBool(enabled))
 	}
-	// The diagnosis depends on whether this client may use Codex-only pools.
-	if decision, ok := ctx.Value(codexPoolRoutingContextKey{}).(codexPoolRoutingDecision); ok {
-		_, _ = b.WriteString(";codex_official=")
-		_, _ = b.WriteString(strconv.FormatBool(decision.officialOnly))
-		_, _ = b.WriteString(";codex_app_server=")
-		_, _ = b.WriteString(strconv.FormatBool(decision.allowAppServer))
-	}
 	return b.String()
 }
 
