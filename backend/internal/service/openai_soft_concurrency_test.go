@@ -128,6 +128,61 @@ func TestOpenAISoftConcurrencyLegacy(t *testing.T) {
 	}
 }
 
+func TestOpenAISoftConcurrencyUnsupportedModel(t *testing.T) {
+	groupID := int64(1)
+	for _, tc := range []struct {
+		mode, advanced, weighted string
+	}{
+		{"single", "false", "false"},
+		{"batch", "false", "false"},
+		{"strict", "true", "false"},
+		{"weighted", "true", "true"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+			slots := &softLimitSlots{used: map[int64]int{1: 2, 2: 2}}
+			accounts := []Account{
+				stickyTestAccount(1, 1, groupID, stickyModelCreds("original")),
+				stickyTestAccount(2, 2, groupID, stickyModelCreds("alternate")),
+			}
+			for i := range accounts {
+				accounts[i].Extra = map[string]any{OpenAISoftConcurrencyExtraKey: 2}
+			}
+			svc := softLimitService(slots)
+			svc.accountRepo = stubOpenAIAccountRepo{accounts: accounts}
+			svc.cfg.Gateway.Scheduling.LoadBatchEnabled = tc.mode != "single"
+			svc.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService(tc.advanced, tc.weighted)
+			selectModel := func(model string) *AccountSelectionResult {
+				t.Helper()
+				sel, _, err := svc.SelectAccountWithScheduler(context.Background(), &groupID, "", "old", model, nil, OpenAIUpstreamTransportAny, false)
+				require.NoError(t, err)
+				return sel
+			}
+			// A temporary model switch cannot borrow the other account's reserve.
+			queued := selectModel("alternate")
+			require.False(t, queued.Acquired)
+			require.NotNil(t, queued.WaitPlan)
+			require.Equal(t, int64(2), queued.WaitPlan.AccountID)
+			require.Equal(t, 2, queued.WaitPlan.MaxConcurrency)
+			require.True(t, queued.PreserveStickyBinding())
+
+			slots.used[2] = 1
+			alternate := selectModel("alternate")
+			require.True(t, alternate.Acquired)
+			require.Equal(t, int64(2), alternate.Account.ID)
+			require.True(t, alternate.PreserveStickyBinding())
+			alternate.ReleaseFunc()
+			boundID, err := svc.getStickySessionAccountID(context.Background(), &groupID, "old")
+			require.NoError(t, err)
+			require.Equal(t, int64(1), boundID)
+			original := selectModel("original")
+			require.True(t, original.Acquired)
+			require.Equal(t, int64(1), original.Account.ID)
+			original.ReleaseFunc()
+		})
+	}
+}
+
 func TestOpenAISoftConcurrencyWeighted(t *testing.T) {
 	slots := &softLimitSlots{used: map[int64]int{1: 2}}
 	scheduler := newDefaultOpenAIAccountScheduler(softLimitService(slots, 1, 2), nil)
