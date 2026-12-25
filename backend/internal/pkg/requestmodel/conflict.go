@@ -390,22 +390,32 @@ func foldRune(r rune) rune {
 // name=，同一 part 会被读成两个不同的字段。filename* 是非 ASCII 文件名的合法写法，
 // 不在此列。
 func hasExtendedNameParam(disposition string) bool {
-	lower := strings.ToLower(disposition)
-	for i := 0; ; {
-		idx := strings.Index(lower[i:], "name*")
-		if idx < 0 {
-			return false
+	inQuotes := false
+	for i := 0; i < len(disposition); i++ {
+		switch disposition[i] {
+		case '\\':
+			if inQuotes {
+				i++
+			}
+		case '"':
+			inQuotes = !inQuotes
+		default:
+			if inQuotes || i+len("name*") > len(disposition) {
+				continue
+			}
+			if !strings.EqualFold(disposition[i:i+len("name*")], "name*") {
+				continue
+			}
+			start := i
+			for start > 0 && (disposition[start-1] == ' ' || disposition[start-1] == '\t') {
+				start--
+			}
+			if start == 0 || disposition[start-1] == ';' {
+				return true
+			}
 		}
-		idx += i
-		start := idx
-		for start > 0 && (lower[start-1] == ' ' || lower[start-1] == '\t') {
-			start--
-		}
-		if start == 0 || lower[start-1] == ';' {
-			return true
-		}
-		i = idx + len("name*")
 	}
+	return false
 }
 
 // isRepeatableMultipartField 报告表单字段是否按列表语义合法重复：以 [] 结尾的
