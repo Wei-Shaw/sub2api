@@ -160,7 +160,8 @@ func TestOpenAIGatewayHandler_RecordCyberPolicyAndOpenAISafetyCapturePrompt(t *t
 		log := modRepo.snapshot()[1]
 		require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
 		require.Equal(t, "openai_safety:invalid_prompt", log.HighestCategory)
-		require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+		require.Equal(t, "post_upstream", log.Mode)
+		require.Equal(t, 1, log.ViolationCount)
 		require.Equal(t, "sensitive reasoning prompt", log.InputExcerpt)
 		require.Contains(t, log.Error, "code=invalid_prompt")
 	})
@@ -328,4 +329,48 @@ func TestWriteCyberSessionBlockedResponse_EmitsSSEWhenStreamAlreadyCommitted(t *
 		require.Contains(t, rec.Body.String(), "data: {")
 		require.Contains(t, rec.Body.String(), "session_blocked_by_cyber_policy")
 	})
+}
+
+func TestGatewayHandler_RecordOpenAISafetyOnNonClaudeAnthropicRefusal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modRepo := &captureModerationRepo{}
+	cmSvc := service.NewContentModerationService(
+		&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyRiskControlEnabled: "true"}},
+		modRepo, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(cmSvc.Stop)
+
+	h := &GatewayHandler{contentModerationService: cmSvc}
+	apiKey := &service.APIKey{
+		ID:     21,
+		UserID: 99,
+		Name:   "compat-key",
+		User:   &service.User{ID: 99, Email: "compat@example.com"},
+	}
+	account := &service.Account{ID: 6, Platform: service.PlatformKimi}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	body := []byte(`{"model":"kimi-k2","messages":[{"role":"user","content":"dangerous request"}]}`)
+
+	require.True(t, service.MarkNativeAnthropicRefusalOrSafety(
+		c,
+		service.PlatformKimi,
+		[]byte(`{"type":"message_delta","delta":{"stop_reason":"refusal"}}`),
+		&service.ClaudeUsage{InputTokens: 30, OutputTokens: 4},
+		"kimi-k2",
+	))
+	h.recordGatewayOpenAISafetyIfMarked(c, apiKey, account, "kimi-k2", body)
+
+	require.Eventually(t, func() bool {
+		return len(modRepo.snapshot()) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	log := modRepo.snapshot()[0]
+	require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
+	require.Equal(t, "openai_safety:refusal", log.HighestCategory)
+	require.Equal(t, "post_upstream", log.Mode)
+	require.Equal(t, 1, log.ViolationCount)
+	require.Equal(t, service.PlatformKimi, log.Provider)
+	require.Equal(t, "dangerous request", log.InputExcerpt)
 }

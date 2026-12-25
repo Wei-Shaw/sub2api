@@ -28,6 +28,7 @@ func (h *OpenAIGatewayHandler) recordOpenAIImagesSafetyRefusal(c *gin.Context, a
 		requestID = c.Writer.Header().Get("X-Request-Id")
 	}
 	in := service.ImageSafetyRecordInput{
+		LogOnly:           h.cyberPolicyLogOnly(c, apiKey),
 		RequestID:         requestID,
 		Endpoint:          GetInboundEndpoint(c),
 		Model:             model,

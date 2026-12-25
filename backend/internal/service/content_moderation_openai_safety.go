@@ -3,28 +3,38 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
-const opsOpenAISafetyKey = "ops_openai_safety"
+const (
+	opsOpenAISafetyKey           = "ops_openai_safety"
+	maxOpenAIRefusalDeltaMessage = 1024
+)
 
 var (
-	openAIContentFilterMarkerBytes = []byte("content_filter")
-	openAIIncompleteMarkerBytes    = []byte("incomplete")
-	openAIErrorMarkerBytes         = []byte("error")
-	openAIFailedMarkerBytes        = []byte("failed")
+	openAIContentFilterMarkerBytes     = []byte("content_filter")
+	openAIIncompleteMarkerBytes        = []byte("incomplete")
+	openAIErrorMarkerBytes             = []byte("error")
+	openAIFailedMarkerBytes            = []byte("failed")
+	openAIProhibitedContentMarkerBytes = []byte("PROHIBITED_CONTENT")
+	openAISafetyUpperMarkerBytes       = []byte("SAFETY")
+	openAIBlocklistUpperMarkerBytes    = []byte("BLOCKLIST")
+	openAISpiiUpperMarkerBytes         = []byte("SPII")
 )
 
 // OpenAISafetyMark carries upstream evidence for a non-cyber OpenAI model
-// safety/policy rejection (e.g. invalid_prompt, content_policy_violation,
-// content_filter, response.incomplete with moderation/content_filter).
+// safety/policy rejection or structured LLM refusal (e.g. invalid_prompt,
+// content_policy_violation, content_filter, response.incomplete with
+// moderation/content_filter, message.refusal, response.refusal.done).
 type OpenAISafetyMark struct {
 	UpstreamStatus    int
 	ErrorType         string
@@ -33,14 +43,45 @@ type OpenAISafetyMark struct {
 	Message           string
 	Body              string
 	UpstreamRequestID string
+
+	accumulatingDeltaRefusal bool
 }
 
 // MarkOpsOpenAISafety records the first non-cyber OpenAI upstream safety hit on c.
+// When streaming Chat Completions emits incremental delta.refusal chunks, later
+// delta_refusal chunks append to the recorded refusal message, and a complete
+// refusal frame upgrades the partial delta snapshot.
 func MarkOpsOpenAISafety(c *gin.Context, mark OpenAISafetyMark) {
 	if c == nil {
 		return
 	}
-	if GetOpsOpenAISafety(c) != nil || GetOpsCyberPolicy(c) != nil {
+	if GetOpsCyberPolicy(c) != nil {
+		return
+	}
+	isDeltaRefusal := mark.ErrorType == "delta_refusal"
+	rawDeltaMsg := mark.Message
+	if isDeltaRefusal {
+		mark.ErrorType = "refusal"
+		mark.accumulatingDeltaRefusal = true
+	}
+	if existing := GetOpsOpenAISafety(c); existing != nil {
+		if existing.accumulatingDeltaRefusal && mark.Code == "refusal" {
+			updated := *existing
+			if isDeltaRefusal {
+				if rawDeltaMsg != "" && len([]rune(updated.Message)) < maxOpenAIRefusalDeltaMessage {
+					updated.Message = trimRunes(updated.Message+rawDeltaMsg, maxOpenAIRefusalDeltaMessage)
+				}
+			} else {
+				if msg := strings.TrimSpace(mark.Message); msg != "" {
+					updated.Message = msg
+				}
+				if body := strings.TrimSpace(mark.Body); body != "" {
+					updated.Body = body
+				}
+				updated.accumulatingDeltaRefusal = false
+			}
+			c.Set(opsOpenAISafetyKey, &updated)
+		}
 		return
 	}
 	mark.ErrorType = strings.TrimSpace(mark.ErrorType)
@@ -49,7 +90,11 @@ func MarkOpsOpenAISafety(c *gin.Context, mark OpenAISafetyMark) {
 	if mark.Category == "" {
 		mark.Category = ContentModerationActionOpenAISafety
 	}
-	mark.Message = strings.TrimSpace(mark.Message)
+	if isDeltaRefusal {
+		mark.Message = trimRunes(strings.TrimLeft(rawDeltaMsg, "\r\n"), maxOpenAIRefusalDeltaMessage)
+	} else {
+		mark.Message = strings.TrimSpace(mark.Message)
+	}
 	mark.Body = strings.TrimSpace(mark.Body)
 	mark.UpstreamRequestID = strings.TrimSpace(mark.UpstreamRequestID)
 	c.Set(opsOpenAISafetyKey, &mark)
@@ -81,25 +126,150 @@ var openAISafetyRefusalMessageMarkers = []string{
 	"violating our usage policy",
 	"violates our usage policy",
 	"violate our usage policy",
+	"violate anthropic's usage policy",
+	"violates anthropic's usage policy",
+	"violating anthropic's usage policy",
 	"rejected by the safety system",
 	"as a result of our safety system",
+	"blocked by our safety systems",
+	"rejected by our safety systems",
+	"flagged by our safety systems",
 	"content management policy",
+	"blocked by content filtering policy",
+	"safeguards flagged this",
+}
+
+// IsOpenAIRefusalStreamEvent reports whether a Responses SSE/WS event may carry
+// a structured model refusal item/part so callers can invoke safety detection
+// without scanning ordinary token delta frames.
+func IsOpenAIRefusalStreamEvent(eventType string, payload []byte) bool {
+	if len(payload) == 0 || !bytes.Contains(payload, claudeRefusalMarkerBytes) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "response.refusal.done",
+		"response.content_part.done",
+		"response.output_item.done",
+		"response.completed",
+		"response.done":
+		return true
+	default:
+		return false
+	}
+}
+
+func payloadHasOpenAI200SafetyMarker(payload []byte) bool {
+	return bytes.Contains(payload, openAIContentFilterMarkerBytes) ||
+		bytes.Contains(payload, openAIIncompleteMarkerBytes) ||
+		bytes.Contains(payload, openAIErrorMarkerBytes) ||
+		bytes.Contains(payload, openAIFailedMarkerBytes) ||
+		bytes.Contains(payload, claudeRefusalMarkerBytes) ||
+		bytes.Contains(payload, openAIProhibitedContentMarkerBytes) ||
+		bytes.Contains(payload, openAISafetyUpperMarkerBytes) ||
+		bytes.Contains(payload, openAIBlocklistUpperMarkerBytes) ||
+		bytes.Contains(payload, openAISpiiUpperMarkerBytes)
+}
+
+func extractResponsesMessageItemRefusal(item gjson.Result) (string, bool) {
+	if !item.Exists() || !item.IsObject() {
+		return "", false
+	}
+	if itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String())); itemType != "" && itemType != "message" {
+		return "", false
+	}
+	content := item.Get("content")
+	if !content.IsArray() {
+		return "", false
+	}
+	var refusalText string
+	matched := false
+	content.ForEach(func(_, part gjson.Result) bool {
+		if strings.EqualFold(strings.TrimSpace(part.Get("type").String()), "refusal") {
+			matched = true
+			refusalText = strings.TrimSpace(part.Get("refusal").String())
+			if refusalText == "" {
+				refusalText = strings.TrimSpace(part.Get("text").String())
+			}
+			if refusalText == "" {
+				refusalText = "Model declined request (type=refusal)"
+			}
+			return false
+		}
+		return true
+	})
+	return refusalText, matched
+}
+
+func detectOpenAIResponsesStructuredRefusal(eventType string, payload []byte) (string, bool) {
+	if !bytes.Contains(payload, claudeRefusalMarkerBytes) {
+		return "", false
+	}
+	switch eventType {
+	case "response.refusal.done":
+		txt := strings.TrimSpace(gjson.GetBytes(payload, "refusal").String())
+		if txt == "" {
+			txt = "Model declined request (response.refusal.done)"
+		}
+		return txt, true
+	case "response.content_part.done":
+		part := gjson.GetBytes(payload, "part")
+		if strings.EqualFold(strings.TrimSpace(part.Get("type").String()), "refusal") {
+			txt := strings.TrimSpace(part.Get("refusal").String())
+			if txt == "" {
+				txt = strings.TrimSpace(part.Get("text").String())
+			}
+			if txt == "" {
+				txt = "Model declined request (part.type=refusal)"
+			}
+			return txt, true
+		}
+	case "response.output_item.done":
+		if txt, ok := extractResponsesMessageItemRefusal(gjson.GetBytes(payload, "item")); ok {
+			return txt, true
+		}
+	}
+
+	for _, outputPath := range []string{"output", "response.output"} {
+		output := gjson.GetBytes(payload, outputPath)
+		if !output.IsArray() {
+			continue
+		}
+		var foundText string
+		matched := false
+		output.ForEach(func(_, item gjson.Result) bool {
+			if txt, ok := extractResponsesMessageItemRefusal(item); ok {
+				matched = true
+				foundText = txt
+				return false
+			}
+			return true
+		})
+		if matched {
+			return foundText, true
+		}
+	}
+	return "", false
+}
+
+func isCompatSafetyFinishReason(finishReason string) bool {
+	switch strings.ToUpper(strings.TrimSpace(finishReason)) {
+	case "CONTENT_FILTER", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY":
+		return true
+	default:
+		return false
+	}
 }
 
 // DetectOpenAIUpstreamSafetyRefusal checks whether an OpenAI/compatible upstream
-// payload represents a deterministic safety/usage-policy rejection other than
-// cyber_policy. It avoids parameter-validation errors (such as
-// invalid_prompt_cache_key or 400s carrying error.param unless code is an
-// explicit content-filter code).
+// payload represents a deterministic safety/usage-policy rejection or structured
+// LLM refusal other than cyber_policy. It avoids parameter-validation errors
+// (such as invalid_prompt_cache_key or 400s carrying error.param unless code is
+// an explicit content-filter code).
 func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool, errType string, code string, category string, message string) {
 	if len(payload) == 0 {
 		return false, "", "", "", ""
 	}
-	if statusCode == http.StatusOK &&
-		!bytes.Contains(payload, openAIContentFilterMarkerBytes) &&
-		!bytes.Contains(payload, openAIIncompleteMarkerBytes) &&
-		!bytes.Contains(payload, openAIErrorMarkerBytes) &&
-		!bytes.Contains(payload, openAIFailedMarkerBytes) {
+	if statusCode == http.StatusOK && !payloadHasOpenAI200SafetyMarker(payload) {
 		return false, "", "", "", ""
 	}
 	if cyberHit, _, _ := detectOpenAICyberPolicy(payload); cyberHit {
@@ -116,26 +286,69 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		return true, "response_incomplete", norm, ContentModerationActionOpenAISafety + ":" + norm, "Response incomplete due to " + norm
 	}
 
-	// 2. Chat Completions finish_reason == "content_filter".
-	if bytes.Contains(payload, openAIContentFilterMarkerBytes) {
-		choices := gjson.GetBytes(payload, "choices")
-		if choices.IsArray() {
-			matchedFilter := false
-			choices.ForEach(func(_, ch gjson.Result) bool {
-				if strings.EqualFold(strings.TrimSpace(ch.Get("finish_reason").String()), "content_filter") {
-					matchedFilter = true
+	eventType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "type").String()))
+
+	// 2. Responses API structured LLM refusal (output content part type=="refusal" / response.refusal.done).
+	if refusalMsg, ok := detectOpenAIResponsesStructuredRefusal(eventType, payload); ok {
+		return true, "refusal", "refusal", ContentModerationActionOpenAISafety + ":refusal", refusalMsg
+	}
+
+	// 3. Chat Completions finish_reason == content_filter / refusal / safety or message.refusal / delta.refusal.
+	choices := gjson.GetBytes(payload, "choices")
+	if choices.IsArray() {
+		var (
+			matchedType string
+			matchedCode string
+			matchedCat  string
+			matchedMsg  string
+		)
+		choices.ForEach(func(_, ch gjson.Result) bool {
+			if msgRefusal := ch.Get("message.refusal"); msgRefusal.Type == gjson.String {
+				if txt := strings.TrimSpace(msgRefusal.String()); txt != "" {
+					matchedType = "refusal"
+					matchedCode = "refusal"
+					matchedCat = ContentModerationActionOpenAISafety + ":refusal"
+					matchedMsg = txt
 					return false
 				}
-				return true
-			})
-			if matchedFilter {
-				return true, "content_filter", "content_filter", ContentModerationActionOpenAISafety + ":content_filter", "Response filtered by upstream content_filter"
 			}
+			if deltaRefusal := ch.Get("delta.refusal"); deltaRefusal.Type == gjson.String {
+				if raw := deltaRefusal.String(); strings.TrimSpace(raw) != "" {
+					matchedType = "delta_refusal"
+					matchedCode = "refusal"
+					matchedCat = ContentModerationActionOpenAISafety + ":refusal"
+					matchedMsg = raw
+					return false
+				}
+			}
+			fr := strings.TrimSpace(ch.Get("finish_reason").String())
+			if strings.EqualFold(fr, "refusal") {
+				txt := firstNonEmpty(
+					strings.TrimSpace(ch.Get("message.content").String()),
+					strings.TrimSpace(ch.Get("delta.content").String()),
+					"Model declined request (finish_reason=refusal)",
+				)
+				matchedType = "refusal"
+				matchedCode = "refusal"
+				matchedCat = ContentModerationActionOpenAISafety + ":refusal"
+				matchedMsg = txt
+				return false
+			}
+			if isCompatSafetyFinishReason(fr) {
+				matchedType = "content_filter"
+				matchedCode = "content_filter"
+				matchedCat = ContentModerationActionOpenAISafety + ":content_filter"
+				matchedMsg = "Response filtered by upstream " + strings.ToLower(fr)
+				return false
+			}
+			return true
+		})
+		if matchedCode != "" {
+			return true, matchedType, matchedCode, matchedCat, matchedMsg
 		}
 	}
 
-	// 3. HTTP 400/403 or SSE/WS response.failed / error frames.
-	eventType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "type").String()))
+	// 4. HTTP 400/403 or SSE/WS response.failed / error frames.
 	isErrorFrame := eventType == "response.failed" || eventType == "error" || gjson.GetBytes(payload, "error").Exists()
 	isEligibleStatus := statusCode == http.StatusBadRequest ||
 		statusCode == http.StatusForbidden ||
@@ -167,10 +380,13 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		return true, rawType, firstNonEmpty(rawCode, "invalid_prompt"), ContentModerationActionOpenAISafety + ":invalid_prompt", msg
 	case lowerCode == "moderation_blocked":
 		return true, rawType, rawCode, ContentModerationActionOpenAISafety + ":moderation_blocked", msg
+	case lowerCode == "refusal" || lowerType == "refusal":
+		return true, rawType, "refusal", ContentModerationActionOpenAISafety + ":refusal", msg
 	case lowerCode == "content_filter" || lowerCode == "contentfilter" || strings.Contains(lowerCode, "content_filter"):
 		return true, rawType, rawCode, ContentModerationActionOpenAISafety + ":content_filter", msg
 	case lowerCode == "content_policy_violation" ||
 		lowerType == "content_policy_violation" ||
+		lowerType == "policy_error" ||
 		strings.Contains(lowerCode, "content_policy") ||
 		strings.Contains(lowerCode, "policy_violation") ||
 		strings.Contains(lowerCode, "safety_violation") ||
@@ -178,11 +394,11 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		return true, rawType, firstNonEmpty(rawCode, rawType), ContentModerationActionOpenAISafety + ":content_policy", msg
 	}
 
-	// Conservative message fallback: only on 400 / response.failed without error.param.
+	// Conservative message fallback: only on 400 / response.failed / error without error.param.
 	if rawParam != "" || msg == "" {
 		return false, "", "", "", ""
 	}
-	if statusCode != http.StatusBadRequest && eventType != "response.failed" {
+	if statusCode != http.StatusBadRequest && eventType != "response.failed" && eventType != "error" {
 		return false, "", "", "", ""
 	}
 	lowerMsg := strings.ToLower(msg)
@@ -200,7 +416,7 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 }
 
 // MarkOpenAIUpstreamSafetyEvent detects and marks a non-cyber OpenAI upstream
-// safety rejection on c. Returns true when marked.
+// safety rejection or structured LLM refusal on c. Returns true when marked.
 func MarkOpenAIUpstreamSafetyEvent(c *gin.Context, statusCode int, payload []byte, upstreamRequestID string) bool {
 	hit, errType, code, category, msg := DetectOpenAIUpstreamSafetyRefusal(statusCode, payload)
 	if !hit {
@@ -218,9 +434,44 @@ func MarkOpenAIUpstreamSafetyEvent(c *gin.Context, statusCode int, payload []byt
 	return true
 }
 
+// MarkOpenAIResponsesStructRefusal inspects an assembled apicompat.ResponsesResponse
+// (used by non-stream Responses->ChatCompletions and Responses->Anthropic bridges)
+// for output content parts of type=="refusal" and marks OpenAISafety on c.
+func MarkOpenAIResponsesStructRefusal(c *gin.Context, resp *apicompat.ResponsesResponse, upstreamRequestID string) bool {
+	if c == nil || resp == nil {
+		return false
+	}
+	for _, item := range resp.Output {
+		for _, part := range item.Content {
+			if strings.EqualFold(strings.TrimSpace(part.Type), "refusal") {
+				msg := strings.TrimSpace(part.Refusal)
+				if msg == "" {
+					msg = strings.TrimSpace(part.Text)
+				}
+				if msg == "" {
+					msg = "Model declined request (type=refusal)"
+				}
+				bodyBytes, _ := json.Marshal(part)
+				MarkOpsOpenAISafety(c, OpenAISafetyMark{
+					UpstreamStatus:    http.StatusOK,
+					ErrorType:         "refusal",
+					Code:              "refusal",
+					Category:          ContentModerationActionOpenAISafety + ":refusal",
+					Message:           msg,
+					Body:              truncateString(string(bodyBytes), 4096),
+					UpstreamRequestID: upstreamRequestID,
+				})
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // OpenAISafetyRecordInput carries fields for recording a non-cyber OpenAI model
-// upstream safety rejection in the risk control center (log-only evidence).
+// upstream safety rejection or structured refusal in the risk control center.
 type OpenAISafetyRecordInput struct {
+	LogOnly           bool // Trusted platform user: retain evidence without penalties or notifications.
 	RequestID         string
 	UserID            int64
 	UserEmail         string
@@ -242,9 +493,10 @@ type OpenAISafetyRecordInput struct {
 }
 
 // RecordOpenAISafetyEvent writes a non-cyber OpenAI model upstream safety
-// rejection to content_moderation_logs as risk_control_log_only evidence
-// (parity with RecordImageSafetyEvent: no hash blacklist, no auto-ban count,
-// no email, client response unchanged).
+// rejection or LLM refusal to content_moderation_logs, applies violation
+// counting / auto-ban policy (unless allowlisted or excluded by config), and
+// sends configured violation / ban notifications. Does not write to the input
+// hash blacklist; client response is unchanged.
 func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, in OpenAISafetyRecordInput) {
 	if s == nil || s.repo == nil {
 		return
@@ -257,6 +509,7 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 	if !runtimeSnapshot.riskControlEnabled {
 		return
 	}
+	cfg := runtimeSnapshot.config
 	if !runtimeSnapshot.includesGroup(in.GroupID) || !runtimeSnapshot.includesModel(in.Model) {
 		return
 	}
@@ -287,7 +540,7 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 		Endpoint:        in.Endpoint,
 		Provider:        provider,
 		Model:           in.Model,
-		Mode:            ContentModerationModeRiskControlLogOnly,
+		Mode:            "post_upstream",
 		Action:          ContentModerationActionOpenAISafety,
 		Flagged:         true,
 		HighestCategory: category,
@@ -296,8 +549,42 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 		Error:           trimRunes(redactContentModerationSecrets(formatOpenAISafetyUpstreamDetail(in)), maxFlaggedModerationExcerptRunes),
 		CreatedAt:       time.Now(),
 	}
+	_, allowlisted := runtimeSnapshot.allowlistedUsers[in.UserID]
+	logOnly := in.LogOnly || allowlisted
+	autoBanned := false
+	if logOnly {
+		log.Mode = ContentModerationModeCyberLogOnly
+	}
+	if !logOnly && !cfg.CyberPolicyExcludeFromBanCount {
+		autoBanned = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
+	}
+	log.EmailSent = false
+	logPersisted := true
 	if err := s.repo.CreateLog(ctx, log); err != nil {
+		logPersisted = false
 		slog.Warn("content_moderation.openai_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)
+	}
+	emailSent := false
+	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
+		if cfg.EmailOnHit {
+			if err := s.sendViolationEmail(ctx, cfg, log); err != nil {
+				slog.Warn("content_moderation.openai_safety_email_failed", "user_id", in.UserID, "error", err)
+			} else {
+				emailSent = true
+			}
+		}
+		if autoBanned {
+			if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
+				slog.Warn("content_moderation.openai_safety_ban_email_failed", "user_id", in.UserID, "error", err)
+			} else {
+				emailSent = true
+			}
+		}
+	}
+	if logPersisted && emailSent {
+		if err := s.repo.UpdateLogEmailSent(ctx, log.ID, true); err != nil {
+			slog.Warn("content_moderation.openai_safety_update_email_sent_failed", "log_id", log.ID, "error", err)
+		}
 	}
 }
 

@@ -82,6 +82,7 @@ func isImageSafetyRefusalMessage(message string) bool {
 
 // ImageSafetyRecordInput 是一次图像上游安全拒绝的风控记录入参。
 type ImageSafetyRecordInput struct {
+	LogOnly           bool // Trusted platform user: retain evidence without penalties or notifications.
 	RequestID         string
 	UserID            int64
 	UserEmail         string
@@ -100,13 +101,12 @@ type ImageSafetyRecordInput struct {
 	UpstreamRequestID string
 }
 
-// RecordImageSafetyEvent 把一次图像上游安全拒绝写入风控中心日志，仅作留证。
+// RecordImageSafetyEvent 把一次图像上游安全拒绝写入风控中心日志并纳入封号策略。
 //
-// 拒绝已由网关原样返回给用户；本方法是事后记录，不改变响应。上游安全系统对
-// 图像存在误判，因此记录固定为 risk_control_log_only：不写哈希黑名单、不计入
-// 自动封号次数、不发邮件。受 risk_control_enabled 总开关与内容审核
-// group/model scope 约束，不受内容审核 Enabled/Mode/sample 约束（与
-// cyber_policy 记录一致）。
+// 拒绝已由网关原样返回给用户；本方法是事后记录，不改变响应，也不写哈希黑名单。
+// 默认按 post_upstream 计入自动封号次数并按配置发送风控/封号通知（命中白名单用户或开启
+// CyberPolicyExcludeFromBanCount 时跳过封号计数）。受 risk_control_enabled 总开关与内容审核
+// group/model scope 约束，不受内容审核 Enabled/Mode/sample 约束（与 cyber_policy 记录一致）。
 func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, in ImageSafetyRecordInput) {
 	if s == nil || s.repo == nil {
 		return
@@ -119,6 +119,7 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 	if !runtimeSnapshot.riskControlEnabled {
 		return
 	}
+	cfg := runtimeSnapshot.config
 	if !runtimeSnapshot.includesGroup(in.GroupID) || !runtimeSnapshot.includesModel(in.Model) {
 		return
 	}
@@ -145,7 +146,7 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 		Endpoint:        in.Endpoint,
 		Provider:        provider,
 		Model:           in.Model,
-		Mode:            ContentModerationModeRiskControlLogOnly,
+		Mode:            "post_upstream",
 		Action:          ContentModerationActionImageSafety,
 		Flagged:         true,
 		HighestCategory: ContentModerationActionImageSafety,
@@ -154,8 +155,42 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 		Error:           trimRunes(redactContentModerationSecrets(formatImageSafetyUpstreamDetail(in)), maxFlaggedModerationExcerptRunes),
 		CreatedAt:       time.Now(),
 	}
+	_, allowlisted := runtimeSnapshot.allowlistedUsers[in.UserID]
+	logOnly := in.LogOnly || allowlisted
+	autoBanned := false
+	if logOnly {
+		log.Mode = ContentModerationModeCyberLogOnly
+	}
+	if !logOnly && !cfg.CyberPolicyExcludeFromBanCount {
+		autoBanned = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
+	}
+	log.EmailSent = false
+	logPersisted := true
 	if err := s.repo.CreateLog(ctx, log); err != nil {
+		logPersisted = false
 		slog.Warn("content_moderation.image_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)
+	}
+	emailSent := false
+	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
+		if cfg.EmailOnHit {
+			if err := s.sendViolationEmail(ctx, cfg, log); err != nil {
+				slog.Warn("content_moderation.image_safety_email_failed", "user_id", in.UserID, "error", err)
+			} else {
+				emailSent = true
+			}
+		}
+		if autoBanned {
+			if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
+				slog.Warn("content_moderation.image_safety_ban_email_failed", "user_id", in.UserID, "error", err)
+			} else {
+				emailSent = true
+			}
+		}
+	}
+	if logPersisted && emailSent {
+		if err := s.repo.UpdateLogEmailSent(ctx, log.ID, true); err != nil {
+			slog.Warn("content_moderation.image_safety_update_email_sent_failed", "log_id", log.ID, "error", err)
+		}
 	}
 }
 

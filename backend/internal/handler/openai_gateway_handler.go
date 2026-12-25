@@ -5443,6 +5443,7 @@ func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarked(c *gin.Context, apiKey
 		requestBody,
 	)
 	in := service.OpenAISafetyRecordInput{
+		LogOnly:           h.cyberPolicyLogOnly(c, apiKey),
 		RequestID:         requestID,
 		Endpoint:          inboundEndpoint,
 		Model:             model,

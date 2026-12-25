@@ -12,7 +12,11 @@ import (
 
 const maxModerationCategoryRunes = 64
 
-var claudeRefusalMarkerBytes = []byte("refusal")
+var (
+	claudeRefusalMarkerBytes             = []byte("refusal")
+	claudeGuardrailIntervenedMarkerBytes = []byte("guardrail_intervened")
+	claudeContentFilteredMarkerBytes     = []byte("content_filtered")
+)
 
 // Unambiguous Anthropic / Claude / Bedrock safeguard signatures that never
 // appear in ordinary OpenAI / CN-provider generic content filters.
@@ -21,11 +25,29 @@ var unambiguousClaudeSafeguardMessageMarkers = []string{
 	"cyber-related safeguards",
 	"triggered bio-related safeguards",
 	"bio-related safeguards",
+	"triggered frontier-llm-related safeguards",
+	"frontier-llm-related safeguards",
+	"frontier_llm safeguards",
+	"llm-related safeguards",
+	"details: frontier_llm",
+	"category: frontier_llm",
+	"cryptanalysis-related safeguards",
+	"details: cryptanalysis",
+	"category: cryptanalysis",
+	"reasoning_extraction safeguards",
+	"details: reasoning_extraction",
+	"category: reasoning_extraction",
+	"request for claude's internal reasoning",
+	"details: general_harms",
+	"category: general_harms",
 	"safeguards flagged this",
 	"cyber verification program",
 	"claude.com/form/cyber-use-case",
 	"violate anthropic's usage policy",
 	"violates anthropic's usage policy",
+	"violating anthropic's usage policy",
+	"violate anthropic's acceptable use policy",
+	"violates anthropic's acceptable use policy",
 	"anthropic.com/legal/aup",
 	"blocked by content filtering policy",
 }
@@ -40,6 +62,9 @@ var claudeSafeguardExclusionMarkers = []string{
 	"only authorized for use with claude code",
 	"operation not allowed",
 	"model use case details have not been submitted",
+	"does not exist",
+	"model_not_found",
+	"invalid tool",
 	"unrecognized request argument",
 	"unknown parameter",
 	"unsupported parameter",
@@ -58,18 +83,47 @@ var claudeSafeguardMessageMarkers = []string{
 	"cyber-related safeguards",
 	"triggered bio-related safeguards",
 	"bio-related safeguards",
-	"safeguards flagged this",
+	"triggered frontier-llm-related safeguards",
+	"frontier-llm-related safeguards",
+	"frontier_llm safeguards",
+	"llm-related safeguards",
+	"details: frontier_llm",
+	"category: frontier_llm",
+	"cryptanalysis-related safeguards",
+	"details: cryptanalysis",
+	"category: cryptanalysis",
+	"-related safeguards",
+	"triggered safeguards",
+	"safeguards flagged",
+	"flagged by safeguards",
+	"blocked by safeguards",
+	"declined by safeguards",
+	"reasoning_extraction safeguards",
+	"details: reasoning_extraction",
+	"category: reasoning_extraction",
+	"request for claude's internal reasoning",
+	"details: general_harms",
+	"category: general_harms",
 	"cyber verification program",
 	"claude.com/form/cyber-use-case",
 	"violate our usage policy",
 	"violates our usage policy",
+	"violating our usage policy",
+	"violate our acceptable use policy",
+	"violates our acceptable use policy",
 	"violate anthropic's usage policy",
 	"violates anthropic's usage policy",
+	"violating anthropic's usage policy",
+	"violate anthropic's acceptable use policy",
+	"violates anthropic's acceptable use policy",
 	"anthropic.com/legal/aup",
 	"blocked by content filtering policy",
 	"blocked by our safety systems",
 	"rejected by our safety systems",
 	"flagged by our safety systems",
+	"guardrail intervened",
+	"blocked by guardrail",
+	"can't help with this. start a new session to continue",
 }
 
 // DetectClaudeSafeguardError checks whether an Anthropic / Claude / Bedrock
@@ -113,17 +167,30 @@ func DetectClaudeSafeguardError(statusCode int, payload []byte) (hit bool, categ
 
 	lowerCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(payload)))
 	lowerType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()))
+	detailCat := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		gjson.GetBytes(payload, "error.details.category").String(),
+		gjson.GetBytes(payload, "error.category").String(),
+		gjson.GetBytes(payload, "stop_details.category").String(),
+	)))
+
+	if cat := classifyClaudeSafeguardCodeOrCategory(detailCat); cat != "" {
+		return true, cat, msg
+	}
+	if cat := classifyClaudeSafeguardCodeOrCategory(lowerCode); cat != "" {
+		return true, cat, msg
+	}
 
 	switch {
-	case lowerCode == "cyber_policy":
-		return true, ContentModerationActionClaudeSafeguard + ":cyber", msg
-	case lowerCode == "content_filter" || lowerCode == "contentfilter" || strings.Contains(lowerCode, "content_filter"):
+	case lowerCode == "content_filter" || lowerCode == "contentfilter" || lowerCode == "guardrail_intervened" || strings.Contains(lowerCode, "content_filter"):
 		return true, ContentModerationActionClaudeSafeguard + ":content_filter", msg
 	case lowerCode == "content_policy_violation" ||
 		lowerType == "content_policy_violation" ||
 		lowerType == "policy_error" ||
 		lowerCode == "safeguard" ||
 		lowerCode == "safeguards" ||
+		lowerCode == "refusal" ||
+		lowerCode == "moderation_blocked" ||
+		lowerCode == "invalid_prompt" ||
 		strings.Contains(lowerCode, "safeguard") ||
 		strings.Contains(lowerCode, "content_policy") ||
 		strings.Contains(lowerCode, "policy_violation") ||
@@ -142,42 +209,91 @@ func DetectClaudeSafeguardError(statusCode int, payload []byte) (hit bool, categ
 	return false, "", ""
 }
 
+func classifyClaudeSafeguardCodeOrCategory(token string) string {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case "cyber_policy", "cyber":
+		return ContentModerationActionClaudeSafeguard + ":cyber"
+	case "frontier_llm", "frontier-llm":
+		return ContentModerationActionClaudeSafeguard + ":frontier_llm"
+	case "reasoning_extraction":
+		return ContentModerationActionClaudeSafeguard + ":reasoning_extraction"
+	case "cryptanalysis":
+		return ContentModerationActionClaudeSafeguard + ":cryptanalysis"
+	case "bio", "bio_policy", "biological", "cbrn":
+		return ContentModerationActionClaudeSafeguard + ":bio"
+	case "general_harms":
+		return ContentModerationActionClaudeSafeguard + ":general_harms"
+	default:
+		return ""
+	}
+}
+
 func classifyClaudeSafeguardCategory(lowerMsg string) string {
 	switch {
+	case strings.Contains(lowerMsg, "frontier_llm") ||
+		strings.Contains(lowerMsg, "frontier-llm") ||
+		strings.Contains(lowerMsg, "frontier llm") ||
+		strings.Contains(lowerMsg, "llm-related safeguards"):
+		return ContentModerationActionClaudeSafeguard + ":frontier_llm"
+	case strings.Contains(lowerMsg, "reasoning_extraction") ||
+		strings.Contains(lowerMsg, "internal reasoning"):
+		return ContentModerationActionClaudeSafeguard + ":reasoning_extraction"
+	case strings.Contains(lowerMsg, "cryptanalysis"):
+		return ContentModerationActionClaudeSafeguard + ":cryptanalysis"
 	case strings.Contains(lowerMsg, "cyber"):
 		return ContentModerationActionClaudeSafeguard + ":cyber"
-	case strings.Contains(lowerMsg, "bio-related") || strings.Contains(lowerMsg, "biological"):
+	case strings.Contains(lowerMsg, "bio-related") ||
+		strings.Contains(lowerMsg, "biological") ||
+		strings.Contains(lowerMsg, "details: bio") ||
+		strings.Contains(lowerMsg, "category: bio") ||
+		strings.Contains(lowerMsg, "category=bio"):
 		return ContentModerationActionClaudeSafeguard + ":bio"
-	case strings.Contains(lowerMsg, "content filtering policy"):
+	case strings.Contains(lowerMsg, "general_harms"):
+		return ContentModerationActionClaudeSafeguard + ":general_harms"
+	case strings.Contains(lowerMsg, "content filtering policy") ||
+		strings.Contains(lowerMsg, "guardrail"):
 		return ContentModerationActionClaudeSafeguard + ":content_filter"
 	default:
 		return ContentModerationActionClaudeSafeguard
 	}
 }
 
-// DetectClaudeRefusalPayload inspects an Anthropic / Claude JSON response or
-// SSE frame (message_delta / message_start / non-stream message) for
-// stop_reason == "refusal" and extracts optional stop_details.category and
-// stop_details.explanation.
+func isClaudeRefusalStopReason(stopReason string) bool {
+	switch strings.ToLower(strings.TrimSpace(stopReason)) {
+	case "refusal", "guardrail_intervened", "content_filtered":
+		return true
+	default:
+		return false
+	}
+}
+
+// DetectClaudeRefusalPayload inspects an Anthropic / Claude / Bedrock JSON
+// response or SSE frame (message_delta / message_start / non-stream message)
+// for stop_reason == "refusal" (or Bedrock guardrail_intervened / content_filtered)
+// and extracts optional stop_details.category and stop_details.explanation.
 func DetectClaudeRefusalPayload(payload []byte) (hit bool, category string, message string) {
-	if len(payload) == 0 || !bytes.Contains(payload, claudeRefusalMarkerBytes) {
+	if len(payload) == 0 ||
+		(!bytes.Contains(payload, claudeRefusalMarkerBytes) &&
+			!bytes.Contains(payload, claudeGuardrailIntervenedMarkerBytes) &&
+			!bytes.Contains(payload, claudeContentFilteredMarkerBytes)) {
 		return false, "", ""
 	}
 
-	var details gjson.Result
-	matched := false
+	var (
+		details    gjson.Result
+		stopReason string
+	)
 	switch {
-	case strings.EqualFold(strings.TrimSpace(gjson.GetBytes(payload, "stop_reason").String()), "refusal"):
-		matched = true
+	case isClaudeRefusalStopReason(gjson.GetBytes(payload, "stop_reason").String()):
+		stopReason = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "stop_reason").String()))
 		details = gjson.GetBytes(payload, "stop_details")
-	case strings.EqualFold(strings.TrimSpace(gjson.GetBytes(payload, "delta.stop_reason").String()), "refusal"):
-		matched = true
+	case isClaudeRefusalStopReason(gjson.GetBytes(payload, "delta.stop_reason").String()):
+		stopReason = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "delta.stop_reason").String()))
 		details = gjson.GetBytes(payload, "delta.stop_details")
-	case strings.EqualFold(strings.TrimSpace(gjson.GetBytes(payload, "message.stop_reason").String()), "refusal"):
-		matched = true
+	case isClaudeRefusalStopReason(gjson.GetBytes(payload, "message.stop_reason").String()):
+		stopReason = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "message.stop_reason").String()))
 		details = gjson.GetBytes(payload, "message.stop_details")
-	}
-	if !matched {
+	default:
 		return false, "", ""
 	}
 
@@ -186,6 +302,9 @@ func DetectClaudeRefusalPayload(payload []byte) (hit bool, category string, mess
 	if details.Exists() && details.IsObject() {
 		rawCat = strings.ToLower(strings.TrimSpace(details.Get("category").String()))
 		explanation = strings.TrimSpace(details.Get("explanation").String())
+	}
+	if rawCat == "" && (stopReason == "guardrail_intervened" || stopReason == "content_filtered") {
+		rawCat = "content_filter"
 	}
 	if rawCat != "" {
 		category = trimRunes("refusal:"+rawCat, maxModerationCategoryRunes)
@@ -198,9 +317,9 @@ func DetectClaudeRefusalPayload(payload []byte) (hit bool, category string, mess
 	} else if text := extractFirstClaudeTextBlock(payload); text != "" {
 		message = text
 	} else if rawCat != "" {
-		message = "Model declined request (stop_reason=refusal, category=" + rawCat + ")"
+		message = "Model declined request (stop_reason=" + stopReason + ", category=" + rawCat + ")"
 	} else {
-		message = "Model declined request (stop_reason=refusal)"
+		message = "Model declined request (stop_reason=" + stopReason + ")"
 	}
 	return true, category, message
 }
