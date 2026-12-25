@@ -144,11 +144,14 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		injectedBody = reconciled
 	}
 
-	injectedBody = ensureGeminiFunctionCallThoughtSignatures(injectedBody)
 	// Some Gemini clients (e.g. go-genai based ones) drop functionCall.id /
 	// functionResponse.id when replaying history. Antigravity forwards Claude
 	// models to Anthropic, which requires tool_use.id, so fill them in (#9481).
-	injectedBody = ensureGeminiFunctionCallIDs(injectedBody)
+	baseInjectedBody := ensureGeminiFunctionCallIDs(injectedBody)
+	injectedBody = baseInjectedBody
+	if !isClaudeModelName(mappedModel) {
+		injectedBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+	}
 
 	// 包装请求
 	wrappedBody, err := s.wrapV1InternalRequest(projectID, mappedModel, injectedBody)
@@ -211,7 +214,11 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 			if fallbackModel != "" && fallbackModel != mappedModel {
 				logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity] Model not found (%s), retrying with fallback model %s (account: %s)", mappedModel, fallbackModel, account.Name)
 
-				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, injectedBody)
+				fallbackBody := baseInjectedBody
+				if !isClaudeModelName(fallbackModel) {
+					fallbackBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+				}
+				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, fallbackBody)
 				if err == nil {
 					fallbackReq, err := antigravity.NewAPIRequest(ctx, upstreamAction, accessToken, fallbackWrapped)
 					if err == nil {
@@ -237,6 +244,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusBadRequest &&
 			s.settingService != nil &&
 			s.settingService.IsSignatureRectifierEnabled(ctx) &&
+			!isClaudeModelName(mappedModel) &&
 			isSignatureRelatedError(signatureCheckBody) &&
 			bytes.Contains(injectedBody, []byte(`"thoughtSignature"`)) {
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(signatureCheckBody)))
