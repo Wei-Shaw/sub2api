@@ -71,6 +71,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	}
 	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
 	if err != nil {
+		writeChatInputAudioValidationError(c, err)
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
 	if err := validateClaude55Request(body, mappedModel); err != nil {
