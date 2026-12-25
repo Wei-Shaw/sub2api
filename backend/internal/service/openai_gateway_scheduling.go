@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -1831,6 +1832,23 @@ func (s *OpenAIGatewayService) parentAccountLookup(ctx context.Context) func(int
 	}
 }
 
+// readParentHealthyForShadow is parentHealthyForShadow for callers that must
+// tell an unusable parent from one that could not be read.
+func (s *OpenAIGatewayService) readParentHealthyForShadow(ctx context.Context, account *Account) (bool, error) {
+	var readErr error
+	healthy := parentHealthyForShadow(account, func(id int64) *Account {
+		if s.accountRepo == nil {
+			return nil
+		}
+		parent, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil && !errors.Is(err, ErrAccountNotFound) {
+			readErr = fmt.Errorf("read parent account %d: %w", id, err)
+		}
+		return parent
+	})
+	return healthy, readErr
+}
+
 func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDB(ctx context.Context, account *Account, groupID *int64, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) *Account {
 	latest := s.recheckSelectedOpenAIAccountFromDBBeforeProfit(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
 	if latest == nil {
@@ -1871,28 +1889,52 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	if err != nil || latest == nil {
 		return nil
 	}
-	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
-		return nil
-	}
-	if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !latest.IsPrivacySet() {
-		return nil
-	}
-	if !isOpenAICompatibleAccountEligibleForRequestBeforeProfit(ctx, latest, platform, requestedModel, requireCompact, requiredCapability) {
-		return nil
-	}
-	if !parentHealthyForShadow(latest, s.parentAccountLookup(ctx)) {
-		return nil
-	}
-	if s.isOpenAIAccountRequestRuntimeBlocked(latest, requestedModel) {
-		return nil
-	}
-	if s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, latest) {
-		return nil
-	}
-	if s.isOpenAIProxyStreamQuarantined(ctx, latest) {
+	reason, err := s.openAIAccountRecheckFailureReason(ctx, latest, groupID, platform, requestedModel, requireCompact, requiredCapability)
+	if reason != "" || err != nil {
 		return nil
 	}
 	return latest
+}
+
+// openAIAccountRecheckFailureReason reports why a freshly loaded account may no
+// longer serve groupID, or "" when it still may. HTTP sticky hits and later
+// turns of an open WebSocket share it, so both leave an account under the same
+// conditions.
+//
+// The error is set only when no reason was found but the group or the parent
+// account could not be read. HTTP selection then skips the account; an open
+// WebSocket keeps it, because nothing shows that the account changed.
+func (s *OpenAIGatewayService) openAIAccountRecheckFailureReason(ctx context.Context, latest *Account, groupID *int64, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) (string, error) {
+	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
+		return "group_mismatch", nil
+	}
+	var readErr error
+	if !latest.IsPrivacySet() {
+		required, err := s.readOpenAIGroupRequiresPrivacySet(ctx, groupID)
+		if err != nil {
+			readErr = err
+		} else if required {
+			return "privacy_not_set", nil
+		}
+	}
+	if reason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx, latest, platform, requestedModel, requireCompact, requiredCapability); reason != "" {
+		return reason, nil
+	}
+	if healthy, err := s.readParentHealthyForShadow(ctx, latest); err != nil {
+		readErr = err
+	} else if !healthy {
+		return "parent_unhealthy", nil
+	}
+	if s.isOpenAIAccountRequestRuntimeBlocked(latest, requestedModel) {
+		return "runtime_blocked", nil
+	}
+	if s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, latest) {
+		return "scheduling_threshold", nil
+	}
+	if s.isOpenAIProxyStreamQuarantined(ctx, latest) {
+		return "proxy_stream_quarantined", nil
+	}
+	return "", readErr
 }
 
 func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Account, groupID *int64) bool {
