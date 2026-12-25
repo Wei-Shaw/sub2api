@@ -565,6 +565,24 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}, 1.8)
 
+	// Global standard and priority rates from https://aistudio.google.com/docs/pricing
+	// and https://cloud.google.com/model-garden/pricing (Flash-Lite).
+	s.fallbackPrices["gemini-helium"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     1.5e-6,
+		OutputPricePerToken:    7.5e-6,
+		CacheReadPricePerToken: 0.075e-6,
+	}, 1.8)
+	s.fallbackPrices["gemini-4-neon"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     3e-6,
+		OutputPricePerToken:    15e-6,
+		CacheReadPricePerToken: 0.15e-6,
+	}, 1.8)
+	s.fallbackPrices["gemini-3.5-flash-lite"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     0.3e-6,
+		OutputPricePerToken:    2.5e-6,
+		CacheReadPricePerToken: 0.03e-6,
+	}, 1.8)
+
 	// Gemini 4 Hydrogen (Google AI pricing: $1.50 input / $7.50 output /
 	// $0.075 cached input per MTok; Priority is 1.8x). One rate covers every
 	// prompt length.
@@ -1403,8 +1421,13 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if strings.Contains(modelLower, "gemini-3.8-flash") || strings.Contains(modelLower, "gemini-3-8-flash") {
 		return s.fallbackPrices["gemini-3.8-flash"]
 	}
-	if normalizeGeminiThinkingTierAlias(lastSegment(strings.TrimSpace(modelLower))) == "gemini-4-carbon" {
-		return s.fallbackPrices["gemini-4-carbon"]
+	geminiModel := normalizeGeminiThinkingTierAlias(lastSegment(strings.TrimSpace(modelLower)))
+	if base := geminiRoutePriceModel(geminiModel); base != "" {
+		geminiModel = base
+	}
+	switch geminiModel {
+	case "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-3.5-flash-lite":
+		return s.fallbackPrices[geminiModel]
 	}
 	// Cyber 变体按独立条目匹配，须先于 "gemini-4-argon" 判断。
 	if strings.Contains(modelLower, "gemini-4-argon-cyber") {
