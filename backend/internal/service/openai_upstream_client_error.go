@@ -250,7 +250,7 @@ func isOpenAIStreamDeterministicClientError(payload []byte, message string) bool
 		openAIStreamCredentialAuthFailure(payload) {
 		return false
 	}
-	switch openAIStreamFailureStatus(payload, message) {
+	switch openAIStreamFailureStatus(nil, payload, message) {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
 		return false
 	}

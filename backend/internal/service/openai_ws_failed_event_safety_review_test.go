@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,8 @@ const (
 	safetyReviewFailedFrame = `{"type":"response.failed","sequence_number":3,"response":{"id":"resp_sr","status":"failed","error":{"type":"invalid_request_error","code":"workspace_suspended","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}}`
 	safetyReviewErrorFrame  = `{"type":"error","error":{"type":"invalid_request_error","code":"workspace_suspended","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}`
 	cleanFailedFrame        = `{"type":"response.failed","response":{"id":"resp_clean","created_at":1700000000,"status":"failed","error":{"code":"workspace_suspended","message":"blocked"}}}`
+	creditErrorFrame        = `{"type":"error","code":"credit_balance_exhausted","error":"private billing message","billing_url":"private billing URL"}`
+	creditFailedFrame       = `{"type":"response.failed","sequence_number":4,"billing_url":"private billing URL","response":{"id":"resp_key","model":"gpt-5.1","created_at":42,"usage":{"total_tokens":9,"server_side_tool_usage_details":{"private":"billing"}},"error":{"code":"credit_balance_exhausted","message":"private billing message","extra":"private"}}}`
 )
 
 func requireSafetyReviewStripped(t *testing.T, frame []byte) {
@@ -201,6 +204,8 @@ func TestOpenAIWSClientFrameConnWriteFrameStripsSafetyReviewDetails(t *testing.T
 		{name: "error", frame: safetyReviewErrorFrame},
 		{name: "response_failed", frame: safetyReviewFailedFrame},
 		{name: "clean_unchanged", frame: cleanFailedFrame, clean: true},
+		{name: "credit_error", frame: creditErrorFrame},
+		{name: "credit_failed", frame: creditFailedFrame},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -212,7 +217,7 @@ func TestOpenAIWSClientFrameConnWriteFrameStripsSafetyReviewDetails(t *testing.T
 					return
 				}
 				defer func() { _ = conn.CloseNow() }()
-				fc := &openAIWSClientFrameConn{conn: conn, interTurnStarted: make(chan struct{}, 1)}
+				fc := &openAIWSClientFrameConn{account: &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, conn: conn, interTurnStarted: make(chan struct{}, 1)}
 				serverErr <- fc.WriteFrame(r.Context(), coderws.MessageText, []byte(tt.frame))
 			}))
 			defer wsServer.Close()
@@ -228,6 +233,16 @@ func TestOpenAIWSClientFrameConnWriteFrameStripsSafetyReviewDetails(t *testing.T
 			cancelRead()
 			require.NoError(t, err)
 			require.NoError(t, <-serverErr)
+			if tt.frame == creditErrorFrame || tt.frame == creditFailedFrame {
+				require.Contains(t, string(got), openAIUpstreamAccessUnavailableClientMessage)
+				require.NotContains(t, string(got), openAICreditBalanceExhaustedCode)
+				require.NotContains(t, string(got), "private")
+				if tt.frame == creditFailedFrame {
+					require.Equal(t, int64(9), gjson.GetBytes(got, "response.usage.total_tokens").Int())
+					require.Equal(t, "resp_key", gjson.GetBytes(got, "response.id").String())
+				}
+				return
+			}
 			if tt.clean {
 				require.Equal(t, tt.frame, string(got))
 				return
@@ -261,6 +276,58 @@ func newSafetyReviewForwardV2Service(t *testing.T, events ...string) (*OpenAIGat
 		Extra:       map[string]any{"responses_websockets_v2_enabled": true},
 	}
 	return svc, account
+}
+
+func TestOpenAIWSV2CreditFailureForHTTPClient(t *testing.T) {
+	const created = `{"type":"response.created","response":{"id":"resp_key","object":"response","created_at":1700000000,"status":"in_progress","output":[]}}`
+	for _, tc := range []struct {
+		name          string
+		stream        bool
+		events        []string
+		wantCreatedAt int64
+	}{
+		{"nonstream error", false, []string{creditErrorFrame}, 0},
+		{"nonstream failed", false, []string{creditFailedFrame}, 0},
+		{"pre-output failed", true, []string{creditFailedFrame}, 0},
+		{"post-output error", true, []string{`{"type":"response.output_text.delta","delta":"partial"}`, creditErrorFrame}, 0},
+		{"post-output failed", true, []string{`{"type":"response.output_text.delta","delta":"partial"}`, creditFailedFrame}, 0},
+		{"post-output error keeps upstream created_at", true, []string{created, `{"type":"response.output_text.delta","delta":"partial"}`, creditErrorFrame}, 1700000000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, account := newSafetyReviewForwardV2Service(t, tc.events...)
+			repo := &openAIStream403AccountRepo{}
+			svc.rateLimitService = &RateLimitService{accountRepo: repo}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+			c.Request.Header.Set("User-Agent", "codex_cli_rs/0.98.0")
+			body := `{"model":"gpt-5.1","stream":` + strconv.FormatBool(tc.stream) + `,"input":"hello"}`
+			_, err := svc.Forward(context.Background(), c, account, []byte(body))
+			require.Error(t, err)
+			require.Equal(t, 1, repo.setErrorCalls)
+			if len(tc.events) == 1 {
+				var failover *UpstreamFailoverError
+				require.ErrorAs(t, err, &failover)
+				require.Equal(t, http.StatusBadGateway, failover.ClientStatusCode)
+				require.False(t, c.Writer.Written())
+				return
+			}
+			require.Equal(t, 1, strings.Count(rec.Body.String(), `"type":"response.failed"`))
+			require.Contains(t, rec.Body.String(), openAIUpstreamAccessUnavailableClientMessage)
+			require.NotContains(t, rec.Body.String(), "private")
+			require.NotContains(t, rec.Body.String(), openAICreditBalanceExhaustedCode)
+			if tc.wantCreatedAt > 0 {
+				var failed []byte
+				for _, line := range strings.Split(rec.Body.String(), "\n") {
+					if data, ok := extractOpenAISSEDataLine(line); ok && gjson.Get(data, "type").String() == "response.failed" {
+						failed = []byte(data)
+					}
+				}
+				require.NotNil(t, failed, rec.Body.String())
+				require.Equal(t, tc.wantCreatedAt, gjson.GetBytes(failed, "response.created_at").Int())
+			}
+		})
+	}
 }
 
 func TestOpenAIGatewayService_Forward_WSv2_StripsSafetyReviewDetailsForHTTPClient(t *testing.T) {
