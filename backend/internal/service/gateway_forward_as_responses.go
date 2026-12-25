@@ -21,6 +21,27 @@ import (
 	"go.uber.org/zap"
 )
 
+// resolveAnthropicResponsesModel returns the upstream model that a Responses
+// request for requestedModel is sent to on this account.
+func resolveAnthropicResponsesModel(account *Account, requestedModel string) string {
+	mappedModel := requestedModel
+	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
+		mappedModel = account.GetMappedModel(requestedModel)
+	}
+	if mappedModel == requestedModel && account.Platform == PlatformAnthropic && account.Type == AccountTypeServiceAccount {
+		normalized := normalizeVertexAnthropicModelID(claude.NormalizeModelID(requestedModel))
+		if normalized != requestedModel {
+			mappedModel = normalized
+		}
+	} else if mappedModel == requestedModel && account.Platform == PlatformAnthropic && account.Type != AccountTypeAPIKey {
+		normalized := claude.NormalizeModelID(requestedModel)
+		if normalized != requestedModel {
+			mappedModel = normalized
+		}
+	}
+	return mappedModel
+}
+
 // ForwardAsResponses accepts an OpenAI Responses API request body, converts it
 // to Anthropic Messages format, forwards to the Anthropic upstream, and converts
 // the response back to Responses format. This enables OpenAI Responses API
@@ -40,7 +61,9 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, err
 	}
 
-	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
+	// Legacy messages need the final upstream model to decide which history to keep.
+	ingressModel := resolveAnthropicResponsesModel(account, gjson.GetBytes(body, "model").String())
+	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressForUpstream(s.cfg, body, ingressModel)
 	if err != nil {
 		return nil, err
 	}
@@ -64,21 +87,7 @@ func (s *GatewayService) ForwardAsResponses(
 
 	// 3. Convert Responses → Anthropic
 	// Resolve the final upstream model before model-specific conversion.
-	mappedModel := originalModel
-	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
-		mappedModel = account.GetMappedModel(originalModel)
-	}
-	if mappedModel == originalModel && account.Platform == PlatformAnthropic && account.Type == AccountTypeServiceAccount {
-		normalized := normalizeVertexAnthropicModelID(claude.NormalizeModelID(originalModel))
-		if normalized != originalModel {
-			mappedModel = normalized
-		}
-	} else if mappedModel == originalModel && account.Platform == PlatformAnthropic && account.Type != AccountTypeAPIKey {
-		normalized := claude.NormalizeModelID(originalModel)
-		if normalized != originalModel {
-			mappedModel = normalized
-		}
-	}
+	mappedModel := resolveAnthropicResponsesModel(account, originalModel)
 	if err := validateClaude55Request(body, mappedModel); err != nil {
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

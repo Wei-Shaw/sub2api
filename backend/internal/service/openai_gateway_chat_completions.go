@@ -37,17 +37,20 @@ var cursorResponsesUnsupportedFields = []string{
 // messages. Responses and Anthropic use a request-level tool list for the
 // current generation. Native Chat forwarding keeps the declarations in place.
 func parseChatRequestForBridge(body []byte, platform string, req *apicompat.ChatCompletionsRequest) error {
-	if platform != PlatformKimi {
-		return json.Unmarshal(body, req)
+	if err := json.Unmarshal(body, req); err != nil {
+		return err
 	}
+	if platform != PlatformKimi {
+		return nil
+	}
+	// Do not embed *apicompat.ChatCompletionsRequest here: its custom
+	// UnmarshalJSON would be promoted onto wire and skip wire.Messages.
 	var wire struct {
-		*apicompat.ChatCompletionsRequest
 		Messages []struct {
 			apicompat.ChatMessage
 			Tools json.RawMessage `json:"tools"`
 		} `json:"messages"`
 	}
-	wire.ChatCompletionsRequest = req
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return err
 	}
@@ -271,6 +274,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		chatReq.Model = upstreamModel
 		responsesReq, err = chatCompletionsToResponses(s.cfg, &chatReq)
 		if err != nil {
+			writeChatInputAudioValidationError(c, err)
 			return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 		}
 		responsesReq.Model = upstreamModel

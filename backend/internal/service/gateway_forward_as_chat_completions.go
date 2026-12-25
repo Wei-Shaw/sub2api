@@ -67,7 +67,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	// Convert CC → Responses → Anthropic (chained conversion).
 	// Claude refuses (reasoning_extraction) when earlier turns show reasoning as
 	// visible text, so it is dropped here; other upstreams still get it back.
-	if ResolveThinkingProtocol(mappedModel) == ThinkingProtocolAnthropicStrict || isClaudeAnthropicModel(mappedModel) {
+	if rejectsVisibleHistoryReasoning(mappedModel) {
 		dropChatHistoryReasoning(ccReq.Messages)
 	}
 	responsesReq, err := apicompat.ChatCompletionsToResponsesWithOptions(&ccReq, apicompat.ChatCompletionsToResponsesOptions{
@@ -75,6 +75,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		ReplayAnthropicThinking: chatReplaysAnthropicThinking(mappedModel),
 	})
 	if err != nil {
+		writeChatInputAudioValidationError(c, err)
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
 	if err := validateClaude55Request(body, mappedModel); err != nil {
