@@ -2307,6 +2307,58 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_DBFreshGroupRecheckRele
 	selection.ReleaseFunc()
 }
 
+type schedulingRecheckRepoStub struct {
+	schedulerTestOpenAIAccountRepo
+	current *Account
+	reads   int
+}
+
+func (r *schedulingRecheckRepoStub) GetByIDForSchedulingRecheck(_ context.Context, _ int64) (*Account, error) {
+	r.reads++
+	if r.current == nil {
+		return nil, errors.New("recheck unavailable")
+	}
+	return r.current, nil
+}
+
+func TestOpenAILoadAwarenessRechecksBindingsBeforeHydrating(t *testing.T) {
+	groupID := int64(42)
+	cached := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{groupID}, Name: "hydrated"}
+	current := *cached
+	current.Name = "rechecked"
+	repo := &schedulingRecheckRepoStub{schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{*cached}}, current: &current}
+	cache := &openAISnapshotCacheStub{snapshotAccounts: []*Account{cached}, accountsByID: map[int64]*Account{cached.ID: cached}}
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	var acquired []int64
+	svc := &OpenAIGatewayService{
+		accountRepo: repo, cfg: cfg,
+		schedulerSnapshot:  &SchedulerSnapshotService{cache: cache},
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{acquiredIDs: &acquired}),
+	}
+	selectAccount := func() (*AccountSelectionResult, error) {
+		return svc.SelectAccountWithLoadAwareness(t.Context(), &groupID, "", "gpt-5.1", nil)
+	}
+	selected, err := selectAccount()
+	require.NoError(t, err)
+	require.True(t, selected.Acquired)
+	selected.ReleaseFunc()
+	require.Equal(t, 1, repo.reads)
+	require.Equal(t, "hydrated", selected.Account.Name)
+
+	current.GroupIDs = []int64{groupID + 1}
+	_, err = selectAccount()
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	repo.current = nil
+	_, err = selectAccount()
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.Equal(t, []int64{cached.ID}, acquired)
+
+	// Callers that return the recheck result directly still use the full reader.
+	full := svc.recheckSelectedOpenAIAccountFromDB(t.Context(), cached, &groupID, PlatformOpenAI, "gpt-5.1", false, "")
+	require.Same(t, &repo.accounts[0], full)
+}
+
 func TestOpenAIGatewayService_SelectAccountWithLoadAwareness_DBFreshGroupRecheckWaitsOnValidAccount(t *testing.T) {
 	ctx := context.Background()
 	groupID, otherGroupID := int64(10107), int64(10108)

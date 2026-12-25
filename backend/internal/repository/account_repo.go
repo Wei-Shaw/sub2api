@@ -268,15 +268,25 @@ func (r *accountRepository) CreateWithAccountGroups(ctx context.Context, account
 }
 
 func (r *accountRepository) GetByID(ctx context.Context, id int64) (*service.Account, error) {
+	return r.getByID(ctx, id, true)
+}
+
+// GetByIDForSchedulingRecheck retains the current bindings and proxy but skips
+// expanded groups. Only use before a separate final account hydration.
+func (r *accountRepository) GetByIDForSchedulingRecheck(ctx context.Context, id int64) (*service.Account, error) {
+	return r.getByID(ctx, id, false)
+}
+
+func (r *accountRepository) getByID(ctx context.Context, id int64, expandGroups bool) (*service.Account, error) {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.GetByID(ctx, id)
+		return scoped.getByID(ctx, id, expandGroups)
 	}
 	m, err := r.client.Account.Query().Where(dbaccount.IDEQ(id)).Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
 	}
 
-	accounts, err := r.accountsToService(ctx, []*dbent.Account{m})
+	accounts, err := r.accountsToServiceWithGroups(ctx, []*dbent.Account{m}, expandGroups)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +337,7 @@ func (r *accountRepository) GetByIDs(ctx context.Context, ids []int64) ([]*servi
 		accountIDs = append(accountIDs, acc.ID)
 	}
 
-	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := r.loadAccountGroups(ctx, accountIDs)
+	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := r.loadAccountGroups(ctx, accountIDs, true)
 	if err != nil {
 		return nil, err
 	}
@@ -3599,6 +3609,10 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 }
 
 func (r *accountRepository) accountsToService(ctx context.Context, accounts []*dbent.Account) ([]service.Account, error) {
+	return r.accountsToServiceWithGroups(ctx, accounts, true)
+}
+
+func (r *accountRepository) accountsToServiceWithGroups(ctx context.Context, accounts []*dbent.Account, expandGroups bool) ([]service.Account, error) {
 	if len(accounts) == 0 {
 		return []service.Account{}, nil
 	}
@@ -3619,7 +3633,7 @@ func (r *accountRepository) accountsToService(ctx context.Context, accounts []*d
 	if err != nil {
 		return nil, err
 	}
-	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := r.loadAccountGroups(ctx, accountIDs)
+	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := r.loadAccountGroups(ctx, accountIDs, expandGroups)
 	if err != nil {
 		return nil, err
 	}
@@ -3698,7 +3712,7 @@ func (r *accountRepository) loadProxies(ctx context.Context, proxyIDs []int64) (
 	return proxyMap, nil
 }
 
-func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []int64) (map[int64][]*service.Group, map[int64][]int64, map[int64][]service.AccountGroup, error) {
+func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []int64, expandGroups bool) (map[int64][]*service.Group, map[int64][]int64, map[int64][]service.AccountGroup, error) {
 	groupsByAccount := make(map[int64][]*service.Group)
 	groupIDsByAccount := make(map[int64][]int64)
 	accountGroupsByAccount := make(map[int64][]service.AccountGroup)
@@ -3720,13 +3734,16 @@ func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		groupIDs := make([]int64, 0, len(entries))
-		for _, ag := range entries {
-			groupIDs = append(groupIDs, ag.GroupID)
-		}
-		groupMap, err := r.loadGroups(ctx, groupIDs)
-		if err != nil {
-			return nil, nil, nil, err
+		var groupMap map[int64]*service.Group
+		if expandGroups {
+			groupIDs := make([]int64, 0, len(entries))
+			for _, ag := range entries {
+				groupIDs = append(groupIDs, ag.GroupID)
+			}
+			groupMap, err = r.loadGroups(ctx, groupIDs)
+			if err != nil {
+				return nil, nil, nil, err
+			}
 		}
 
 		for _, ag := range entries {
