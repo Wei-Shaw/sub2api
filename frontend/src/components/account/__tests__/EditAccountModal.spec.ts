@@ -361,6 +361,23 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it.each(['save', 'disable restriction', 'switch to Codex only', 'disable pool'])('edits a non-Codex-only pool: %s', async (action) => {
+    const account = buildAccount()
+    account.credentials.pool_mode = true
+    account.extra = { non_codex_only: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get('[data-testid="non-codex-only-toggle"]').attributes('aria-pressed')).toBe('true')
+    const toggle = { 'disable restriction': 'non-codex-only', 'switch to Codex only': 'codex-cli-only', 'disable pool': 'pool-mode' }[action]
+    if (toggle) await wrapper.get(`[data-testid="${toggle}-toggle"]`).trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.extra.non_codex_only).toBe(action === 'save')
+    expect(payload.extra.codex_cli_only).toBe(action === 'switch to Codex only' ? true : undefined)
+    wrapper.unmount()
+  })
+
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
     account.notes = 'local notes'

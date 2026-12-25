@@ -61,6 +61,14 @@ func TestCodexPoolRoutingClientPolicy(t *testing.T) {
 }
 
 func TestCodexPoolRoutingSchedulers(t *testing.T) {
+	testCodexPoolRoutingSchedulers(t, false)
+}
+
+func TestNonCodexPoolRoutingSchedulers(t *testing.T) {
+	testCodexPoolRoutingSchedulers(t, true)
+}
+
+func testCodexPoolRoutingSchedulers(t *testing.T, nonCodexOnly bool) {
 	gin.SetMode(gin.TestMode)
 	for _, mode := range []string{"legacy", "legacy_batch", "advanced"} {
 		for _, affinity := range []string{"none", "session", "previous_response"} {
@@ -71,6 +79,10 @@ func TestCodexPoolRoutingSchedulers(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					pool := codexRestrictedPoolAccount()
+					if nonCodexOnly {
+						pool.Extra = map[string]any{"non_codex_only": true}
+					}
+					allowed := official != nonCodexOnly
 					regular := Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 100}
 					cfg := &config.Config{}
 					cfg.Gateway.Scheduling.LoadBatchEnabled = mode == "legacy_batch"
@@ -105,14 +117,14 @@ func TestCodexPoolRoutingSchedulers(t *testing.T) {
 					if selection.ReleaseFunc != nil {
 						defer selection.ReleaseFunc()
 					}
-					if official {
+					if allowed {
 						require.Equal(t, pool.ID, selection.Account.ID)
 					} else {
 						require.Equal(t, regular.ID, selection.Account.ID)
 						require.NotContains(t, acquired, pool.ID)
 					}
 					// A failover that exhausts the ordinary accounts must never reopen the restricted pool.
-					if !official {
+					if !allowed {
 						_, _, err = svc.SelectAccountWithScheduler(ctx, nil, previous, session, "gpt-5.1", map[int64]struct{}{regular.ID: {}}, OpenAIUpstreamTransportAny, false)
 						require.ErrorIs(t, err, ErrNoAvailableAccounts)
 					}
@@ -188,4 +200,21 @@ func TestCodexPoolDiscoveryKeepsIdentityChecks(t *testing.T) {
 	require.False(t, codexPoolAllowsRequest(svc.WithCodexClientRestriction(context.Background(), official, nil), &pool), "generation still needs a fingerprint")
 	require.False(t, codexPoolAllowsRequest(svc.WithCodexClientDiscoveryRestriction(context.Background(), newCodexDetectorTestContext("curl/8.0", "")), &pool))
 	require.NotEmpty(t, svc.codexPoolRestrictionPolicy(context.Background()).EngineFingerprintSignals, "discovery must not mutate the shared policy")
+}
+
+func TestIsNonCodexOnlyEnabled(t *testing.T) {
+	account := codexRestrictedPoolAccount()
+	account.Extra = map[string]any{"non_codex_only": true}
+	require.True(t, account.IsNonCodexOnlyEnabled())
+	require.False(t, codexPoolAllowsRequest(context.Background(), &account), "missing request evidence fails closed")
+
+	account.Extra["codex_cli_only"] = true
+	require.False(t, account.IsNonCodexOnlyEnabled(), "codex_cli_only wins when both are set")
+
+	account.Extra["codex_cli_only"] = false
+	account.Credentials["pool_mode"] = false
+	require.False(t, account.IsNonCodexOnlyEnabled())
+	require.True(t, codexPoolAllowsRequest(context.Background(), &account))
+	require.False(t, (*Account)(nil).IsNonCodexOnlyEnabled())
+	require.True(t, codexPoolAllowsRequest(context.Background(), nil))
 }

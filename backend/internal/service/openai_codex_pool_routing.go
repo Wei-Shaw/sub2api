@@ -63,7 +63,8 @@ func (s *OpenAIGatewayService) withCodexClientRestrictionPolicy(ctx context.Cont
 // Only opted-in pool accounts are filtered here. Existing OAuth forwarding
 // policy is unchanged. Missing client evidence cannot admit a restricted pool.
 func codexPoolAllowsRequest(ctx context.Context, account *Account) bool {
-	if account == nil || !account.IsPoolMode() || !account.IsCodexCLIOnlyEnabled() {
+	nonCodexOnly := account.IsNonCodexOnlyEnabled()
+	if !nonCodexOnly && (account == nil || !account.IsPoolMode() || !account.IsCodexCLIOnlyEnabled()) {
 		return true
 	}
 	if ctx == nil {
@@ -72,6 +73,9 @@ func codexPoolAllowsRequest(ctx context.Context, account *Account) bool {
 	decision, ok := ctx.Value(codexPoolRoutingContextKey{}).(codexPoolRoutingDecision)
 	if !ok {
 		return false
+	}
+	if nonCodexOnly {
+		return !decision.officialOnly
 	}
 	if account.IsCodexCLIOnlyAppServerAllowed() {
 		return decision.allowAppServer

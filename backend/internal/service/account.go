@@ -2678,6 +2678,16 @@ func (a *Account) IsCodexCLIOnlyEnabled() bool {
 	return ok && enabled
 }
 
+// IsNonCodexOnlyEnabled 返回 OpenAI API Key 池账号是否启用"仅允许非 Codex 客户端"。
+// 字段：accounts.extra.non_codex_only；与 codex_cli_only 同时开启时以后者为准。
+func (a *Account) IsNonCodexOnlyEnabled() bool {
+	if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || !a.IsPoolMode() || a.IsCodexCLIOnlyEnabled() {
+		return false
+	}
+	enabled, ok := a.Extra["non_codex_only"].(bool)
+	return ok && enabled
+}
+
 // IsCodexRequestCompressionEnabled reports whether HTTP requests sent from this
 // account to the ChatGPT Codex Responses endpoint are compressed with zstd.
 // Field: accounts.extra.codex_request_compression. Missing or non-boolean

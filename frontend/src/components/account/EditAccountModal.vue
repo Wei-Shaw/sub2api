@@ -2782,6 +2782,34 @@
             />
           </button>
         </div>
+        <div
+          v-if="account?.type === 'apikey'"
+          class="mt-4 flex items-center justify-between"
+        >
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.nonCodexOnly') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.nonCodexOnlyDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="non-codex-only-toggle"
+            :aria-pressed="nonCodexOnlyEnabled"
+            @click="nonCodexOnlyEnabled = !nonCodexOnlyEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              nonCodexOnlyEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                nonCodexOnlyEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
       </div>
 
       <div
@@ -4421,6 +4449,10 @@ const supportsCodexClientRestriction = computed(() =>
 )
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+const nonCodexOnlyEnabled = ref(false)
+// 两个限制互斥：开启其中一个时关闭另一个。
+watch(codexCLIOnlyEnabled, (enabled) => { if (enabled) nonCodexOnlyEnabled.value = false })
+watch(nonCodexOnlyEnabled, (enabled) => { if (enabled) codexCLIOnlyEnabled.value = false })
 const codexRequestCompressionEnabled = ref(false)
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
@@ -5017,6 +5049,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
+  nonCodexOnlyEnabled.value = false
   codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
@@ -5098,6 +5131,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       codexCLIOnlyEnabled.value = extra?.codex_cli_only === true
       codexCLIOnlyAppServerEnabled.value =
         extra?.codex_cli_only_allow_app_server === true
+      nonCodexOnlyEnabled.value = extra?.non_codex_only === true && !codexCLIOnlyEnabled.value
       codexRequestCompressionEnabled.value = extra?.codex_request_compression === true
     }
     if (newAccount.type === 'oauth') {
@@ -6815,6 +6849,13 @@ const handleSubmit = async () => {
           newExtra.codex_cli_only_allow_app_server = true
         } else {
           delete newExtra.codex_cli_only_allow_app_server
+        }
+        if (supportsCodexClientRestriction.value && nonCodexOnlyEnabled.value) {
+          newExtra.non_codex_only = true
+        } else if (currentExtra.non_codex_only === true) {
+          newExtra.non_codex_only = false
+        } else {
+          delete newExtra.non_codex_only
         }
         if (codexRequestCompressionEnabled.value) {
           newExtra.codex_request_compression = true

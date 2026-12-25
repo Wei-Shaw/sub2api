@@ -248,4 +248,8 @@ func TestSchedulerMetadataAccountPreservesCodexPoolRestriction(t *testing.T) {
 	require.True(t, metadata.IsPoolMode())
 	require.True(t, metadata.IsCodexCLIOnlyEnabled())
 	require.True(t, metadata.IsCodexCLIOnlyAppServerAllowed())
+
+	account.Extra = map[string]any{"non_codex_only": true}
+	metadata = buildSchedulerMetadataAccount(account)
+	require.True(t, metadata.IsNonCodexOnlyEnabled())
 }

@@ -1747,6 +1747,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		// Pool client restrictions are evaluated before full account hydration.
 		"codex_cli_only",
 		"codex_cli_only_allow_app_server",
+		"non_codex_only",
 		"codex_fingerprint_mode",
 		"codex_fingerprint_seed",
 		"codex_5h_used_percent",
