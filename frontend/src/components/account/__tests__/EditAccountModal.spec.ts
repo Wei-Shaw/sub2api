@@ -7,7 +7,8 @@ import {
   setPlatformCatalog
 } from '@/constants/platformCatalog'
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, showErrorMock } = vi.hoisted(() => ({
+  showErrorMock: vi.fn(),
   updateAccountMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
@@ -16,7 +17,7 @@ const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, auth
 
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
-    showError: vi.fn(),
+    showError: showErrorMock,
     showSuccess: vi.fn(),
     showInfo: vi.fn()
   })
@@ -2160,6 +2161,92 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
   })
 
+  afterEach(() => vi.useRealTimers())
+
+  it('按最早未过期卡预览，并随分钟、小时和天的草稿实时更新', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-06T00:00:00Z'))
+    const account = buildOpenAIOAuthParentAccount()
+    account.extra = {
+      auto_reset_credit_enabled: true,
+      auto_reset_credit_expiry_enabled: true,
+      auto_reset_credit_expiry_minutes: 1000,
+      codex_reset_credit_snapshot: {
+        available_count: 2,
+        credits: [
+          { expires_at: '2026-11-09T12:00:00Z' },
+          { expires_at: '2026-11-05T12:00:00Z' },
+          { expires_at: '2026-11-07T12:00:00Z' }
+        ]
+      }
+    }
+    const wrapper = mountModal(account)
+    const triggerTime = () => wrapper.get('[data-testid="auto-reset-credit-trigger-at"]').attributes('datetime')
+    expect(triggerTime()).toBe('2026-11-06T19:20:00.000Z')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-value"]').setValue('2')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-unit"]').setValue('60')
+    expect(triggerTime()).toBe('2026-11-07T10:00:00.000Z')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-value"]').setValue('1')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-unit"]').setValue('1440')
+    expect(triggerTime()).toBe('2026-11-06T12:00:00.000Z')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-value"]').setValue('0')
+    expect(wrapper.get('[data-testid="auto-reset-credit-expiry-preview"]').text()).toContain('autoResetCredit.expiryInvalid')
+    expect(wrapper.find('[data-testid="auto-reset-credit-trigger-at"]').exists()).toBe(false)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-enabled"]').setValue(false)
+    expect(wrapper.find('[data-testid="auto-reset-credit-expiry-preview"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([
+    undefined,
+    { available_count: 0, credits: [{ expires_at: '2026-11-07T12:00:00Z' }] },
+    { available_count: 1, credits: [] },
+    { available_count: 1, credits: [{ expires_at: 'invalid' }] },
+    { available_count: 1, credits: [{ expires_at: '2026-11-07' }] },
+    { available_count: 1, credits: [{ expires_at: '2026-11-07T12:00:00' }] },
+    { available_count: 1, credits: [{ expires_at: '2027-02-30T12:00:00Z' }] },
+    { available_count: 1, credits: [{}] },
+    { available_count: 1, credits: [{ expires_at: '2026-11-06T00:00:00Z' }] }
+  ])('缺失、无可用或无效卡信息时不编造触发时间：%j', (snapshot) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-06T00:00:00Z'))
+    const account = buildOpenAIOAuthParentAccount()
+    account.extra = {
+      auto_reset_credit_enabled: true,
+      auto_reset_credit_expiry_enabled: true,
+      codex_reset_credit_snapshot: snapshot
+    }
+    const wrapper = mountModal(account)
+    expect(wrapper.get('[data-testid="auto-reset-credit-expiry-preview"]').text()).toContain('autoResetCredit.expiryPreviewUnavailable')
+    expect(wrapper.find('[data-testid="auto-reset-credit-trigger-at"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('到达触发时间后提示下次检查，过期后移除时间，并在关闭弹窗后停止时钟', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-06T00:00:00Z'))
+    const account = buildOpenAIOAuthParentAccount()
+    account.extra = {
+      auto_reset_credit_enabled: true,
+      auto_reset_credit_expiry_enabled: true,
+      auto_reset_credit_expiry_minutes: 1,
+      codex_reset_credit_snapshot: {
+        available_count: 1, credits: [{ expires_at: '2026-11-06T00:02:00Z' }]
+      }
+    }
+    const wrapper = mountModal(account)
+    expect(wrapper.get('[data-testid="auto-reset-credit-trigger-at"]').attributes('datetime')).toBe('2026-11-06T00:01:00.000Z')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(wrapper.get('[data-testid="auto-reset-credit-expiry-preview"]').text()).toContain('autoResetCredit.expiryPreviewDue')
+    expect(wrapper.find('[data-testid="auto-reset-credit-trigger-at"]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(wrapper.get('[data-testid="auto-reset-credit-expiry-preview"]').text()).toContain('autoResetCredit.expiryPreviewUnavailable')
+    await wrapper.setProps({ show: false })
+    expect(vi.getTimerCount()).toBe(0)
+    wrapper.unmount()
+  })
+
   it('仅对 OpenAI OAuth 母账号显示，默认关闭且阈值为 100/100', () => {
     const parent = mountModal(buildOpenAIOAuthParentAccount())
     expect(parent.find('[data-testid="auto-reset-credit-settings"]').exists()).toBe(true)
@@ -2168,6 +2255,7 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
     expect((parent.get('[data-testid="auto-reset-credit-5h-condition"]').element as HTMLInputElement).checked).toBe(true)
     expect((parent.get('[data-testid="auto-reset-credit-7d-condition"]').element as HTMLInputElement).checked).toBe(true)
     expect(parent.get('[data-testid="auto-reset-credit-5h-threshold"]').attributes('disabled')).toBeDefined()
+    expect((parent.get('[data-testid="auto-reset-credit-expiry-enabled"]').element as HTMLInputElement).checked).toBe(false)
     parent.unmount()
 
     for (const account of [buildAccount(), buildOpenAISetupTokenAccount(), buildOpenAISparkShadowAccount()]) {
@@ -2200,6 +2288,8 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
       auto_reset_credit_enabled: true,
       auto_reset_credit_5h_disabled: false,
       auto_reset_credit_7d_disabled: false,
+      auto_reset_credit_expiry_enabled: false,
+      auto_reset_credit_expiry_minutes: 60,
       auto_reset_credit_5h_threshold: 0.755,
       auto_reset_credit_7d_threshold: 0.92
     })
@@ -2226,11 +2316,13 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
   })
 
   it('开启后不能取消所有触发条件', async () => {
+    showErrorMock.mockClear()
     const wrapper = mountModal(buildOpenAIOAuthParentAccount())
     await wrapper.get('[data-testid="auto-reset-credit-enabled"]').trigger('click')
     await wrapper.get('[data-testid="auto-reset-credit-5h-condition"]').setValue(false)
     await wrapper.get('[data-testid="auto-reset-credit-7d-condition"]').setValue(false)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(showErrorMock).toHaveBeenCalledWith('admin.accounts.autoResetCredit.conditionRequired')
     expect(updateAccountMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -2316,6 +2408,8 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
         auto_reset_credit_7d_disabled: true,
         auto_reset_credit_5h_threshold: 0.8,
         auto_reset_credit_7d_threshold: 0.9,
+        auto_reset_credit_expiry_enabled: true,
+        auto_reset_credit_expiry_minutes: 4320,
         codex_auto_reset_credit_state: { status: 'available', available_count: 1 }
       }
       const wrapper = mountModal(account)
@@ -2327,9 +2421,73 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
       expect(submittedExtra).not.toHaveProperty('auto_reset_credit_7d_disabled')
       expect(submittedExtra).not.toHaveProperty('auto_reset_credit_5h_threshold')
       expect(submittedExtra).not.toHaveProperty('auto_reset_credit_7d_threshold')
+      expect(submittedExtra).not.toHaveProperty('auto_reset_credit_expiry_enabled')
+      expect(submittedExtra).not.toHaveProperty('auto_reset_credit_expiry_minutes')
       expect(submittedExtra).not.toHaveProperty('codex_auto_reset_credit_state')
       wrapper.unmount()
     }
+  })
+
+  it.each([
+    { value: 15, unit: 1, minutes: 15 },
+    { value: 2, unit: 60, minutes: 120 },
+    { value: 365, unit: 1440, minutes: 525600 }
+  ])('到期策略独立使用 $value × $unit 分钟并往返保存', async ({ value, unit, minutes }) => {
+    const account = buildOpenAIOAuthParentAccount()
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="auto-reset-credit-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="auto-reset-credit-5h-condition"]').setValue(false)
+    await wrapper.get('[data-testid="auto-reset-credit-7d-condition"]').setValue(false)
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-enabled"]').setValue(true)
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-value"]').setValue(String(value))
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-unit"]').setValue(String(unit))
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).toMatchObject({
+      auto_reset_credit_enabled: true, auto_reset_credit_5h_disabled: true,
+      auto_reset_credit_7d_disabled: true, auto_reset_credit_expiry_enabled: true,
+      auto_reset_credit_expiry_minutes: minutes
+    })
+    wrapper.unmount()
+    const loaded = mountModal({ ...account, extra })
+    expect((loaded.get('[data-testid="auto-reset-credit-expiry-value"]').element as HTMLInputElement).value).toBe(String(value))
+    expect((loaded.get('[data-testid="auto-reset-credit-expiry-unit"]').element as HTMLSelectElement).value).toBe(String(unit))
+    await loaded.setProps({ account: { ...buildOpenAIOAuthParentAccount(), id: 999, extra: {} } })
+    expect((loaded.get('[data-testid="auto-reset-credit-expiry-enabled"]').element as HTMLInputElement).checked).toBe(false)
+    expect((loaded.get('[data-testid="auto-reset-credit-expiry-value"]').element as HTMLInputElement).value).toBe('1')
+    expect((loaded.get('[data-testid="auto-reset-credit-expiry-unit"]').element as HTMLSelectElement).value).toBe('60')
+    loaded.unmount()
+  })
+
+  it('到期条件关闭后忽略无效草稿并保留原提前量', async () => {
+    const account = buildOpenAIOAuthParentAccount()
+    account.extra = {
+      auto_reset_credit_enabled: true,
+      auto_reset_credit_expiry_enabled: true,
+      auto_reset_credit_expiry_minutes: 1000
+    }
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-value"]').setValue('')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-enabled"]').setValue(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).toMatchObject({
+      auto_reset_credit_expiry_enabled: false,
+      auto_reset_credit_expiry_minutes: 1000
+    })
+    wrapper.unmount()
+  })
+
+  it.each(['0', '-1', '1.5', '525601', ''])('拒绝无效的到期提前分钟数 %s', async (value) => {
+    const wrapper = mountModal(buildOpenAIOAuthParentAccount())
+    await wrapper.get('[data-testid="auto-reset-credit-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-enabled"]').setValue(true)
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-unit"]').setValue('1')
+    await wrapper.get('[data-testid="auto-reset-credit-expiry-value"]').setValue(value)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
 

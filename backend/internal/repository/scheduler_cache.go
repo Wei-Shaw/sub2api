@@ -1765,6 +1765,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.OpenAIAutoResetCredit7dThresholdExtraKey,
 		service.OpenAIAutoResetCredit5hDisabledExtraKey,
 		service.OpenAIAutoResetCredit7dDisabledExtraKey,
+		service.OpenAIAutoResetCreditExpiryEnabledExtraKey,
+		service.OpenAIAutoResetCreditExpiryMinutesExtraKey,
 		service.OpenAIAutoResetCreditStateExtraKey,
 		"model_rate_limits",
 		service.UpstreamBillingProbeExtraKey,

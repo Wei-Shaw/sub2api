@@ -489,7 +489,11 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 			if err != nil {
 				return nil, fmt.Errorf("recheck automatic reset configuration: %w", err)
 			}
-			if !ResolveOpenAIAutoResetCreditConfig(account).Enabled || !account.IsActive() || !account.Schedulable {
+			if guard, ok := callCtx.Value(openAIAutoResetGuardKey{}).(openAIAutoResetGuard); ok {
+				if !guard.allows(account, time.Now()) {
+					return nil, errOpenAIAutoResetCanceled
+				}
+			} else if !ResolveOpenAIAutoResetCreditConfig(account).Enabled || !account.IsActive() || !account.Schedulable {
 				return nil, infraerrors.Conflict("OPENAI_AUTO_RESET_DISABLED", "automatic credit reset is no longer enabled for this account")
 			}
 		}
@@ -522,6 +526,10 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 		break
 	}
 
+	if targeted && autoResetResultError(payload.Code, payload.WindowsReset) != "" {
+		slog.Info("openai_quota_reset_not_confirmed", "account_id", accountID, "code", payload.Code, "windows_reset", payload.WindowsReset)
+		return &payload, nil
+	}
 	slog.Info("openai_quota_reset_success",
 		"account_id", accountID,
 		"code", payload.Code,

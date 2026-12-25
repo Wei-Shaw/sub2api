@@ -11,6 +11,115 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAccountRepositoryClearOpenAIQuotaRateLimit(t *testing.T) {
+	ctx := t.Context()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+
+	firstLimitedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	firstResetAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	account := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name:             "openai-quota-rate-limit-clear",
+		Platform:         service.PlatformOpenAI,
+		Type:             service.AccountTypeOAuth,
+		RateLimitedAt:    &firstLimitedAt,
+		RateLimitResetAt: &firstResetAt,
+		OverloadUntil:    func() *time.Time { v := time.Now().Add(2 * time.Hour); return &v }(),
+		Extra: map[string]any{
+			"model_rate_limits": map[string]any{"gpt-6": map[string]any{"reason": "keep"}},
+			"unrelated":         "keep",
+		},
+	})
+
+	// A confirmation from before the current 429 must not clear it or enqueue a
+	// scheduler change.
+	cleared, err := repo.ClearOpenAIQuotaRateLimit(ctx, account.ID, firstLimitedAt.Add(-time.Second))
+	require.NoError(t, err)
+	require.False(t, cleared)
+	current, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NotNil(t, current.RateLimitedAt)
+	require.Equal(t, firstLimitedAt, current.RateLimitedAt.UTC().Truncate(time.Microsecond))
+	require.NotNil(t, current.OverloadUntil)
+	require.Equal(t, "keep", current.Extra["unrelated"])
+
+	// The cutoff is inclusive and clears only the two account-level cooldown
+	// fields; overload and model-specific state are deliberately preserved.
+	cleared, err = repo.ClearOpenAIQuotaRateLimit(ctx, account.ID, firstLimitedAt)
+	require.NoError(t, err)
+	require.True(t, cleared)
+	current, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Nil(t, current.RateLimitedAt)
+	require.Nil(t, current.RateLimitResetAt)
+	require.NotNil(t, current.OverloadUntil)
+	require.Equal(t, "keep", current.Extra["unrelated"])
+	require.NotNil(t, current.Extra["model_rate_limits"])
+
+	// A later 429 must survive a stale confirmation.
+	secondLimitedAt := time.Now().Add(time.Second).UTC().Truncate(time.Microsecond)
+	secondResetAt := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Microsecond)
+	_, err = tx.Client().Account.UpdateOneID(account.ID).
+		SetRateLimitedAt(secondLimitedAt).
+		SetRateLimitResetAt(secondResetAt).
+		Save(ctx)
+	require.NoError(t, err)
+	cleared, err = repo.ClearOpenAIQuotaRateLimit(ctx, account.ID, firstLimitedAt)
+	require.NoError(t, err)
+	require.False(t, cleared)
+	current, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NotNil(t, current.RateLimitedAt)
+	require.Equal(t, secondLimitedAt, current.RateLimitedAt.UTC().Truncate(time.Microsecond))
+
+	// Zero confirmations are rejected without touching the row. A nil persisted
+	// 429 still matches a non-zero confirmation for runtime-only blocks.
+	cleared, err = repo.ClearOpenAIQuotaRateLimit(ctx, account.ID, time.Time{})
+	require.NoError(t, err)
+	require.False(t, cleared)
+	_, err = tx.Client().Account.UpdateOneID(account.ID).
+		ClearRateLimitedAt().
+		ClearRateLimitResetAt().
+		Save(ctx)
+	require.NoError(t, err)
+	cleared, err = repo.ClearOpenAIQuotaRateLimit(ctx, account.ID, time.Now())
+	require.NoError(t, err)
+	require.True(t, cleared)
+
+	// Platform/type guards prevent an OAuth confirmation from clearing another
+	// account class, and a missing row is reported as a no-op.
+	apiKey := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name:          "openai-quota-rate-limit-api-key",
+		Platform:      service.PlatformOpenAI,
+		Type:          service.AccountTypeAPIKey,
+		RateLimitedAt: func() *time.Time { v := time.Now(); return &v }(),
+	})
+	cleared, err = repo.ClearOpenAIQuotaRateLimit(ctx, apiKey.ID, time.Now())
+	require.NoError(t, err)
+	require.False(t, cleared)
+	apiKeyAfter, err := repo.GetByID(ctx, apiKey.ID)
+	require.NoError(t, err)
+	require.NotNil(t, apiKeyAfter.RateLimitedAt)
+
+	otherPlatformLimitedAt := time.Now()
+	otherPlatform := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name:          "non-openai-quota-rate-limit",
+		Platform:      service.PlatformAnthropic,
+		Type:          service.AccountTypeOAuth,
+		RateLimitedAt: &otherPlatformLimitedAt,
+	})
+	cleared, err = repo.ClearOpenAIQuotaRateLimit(ctx, otherPlatform.ID, time.Now())
+	require.NoError(t, err)
+	require.False(t, cleared)
+	otherPlatformAfter, err := repo.GetByID(ctx, otherPlatform.ID)
+	require.NoError(t, err)
+	require.NotNil(t, otherPlatformAfter.RateLimitedAt)
+
+	missing, err := repo.ClearOpenAIQuotaRateLimit(ctx, 9223372036854775807, time.Now())
+	require.NoError(t, err)
+	require.False(t, missing)
+}
+
 // TestAccountRepositorySetRateLimitedIfUnchanged exercises the atomic generation
 // CAS backing the Ollama Cloud usage probe write-back (SetRateLimitedIfUnchanged).
 // It must only write when the row still carries the exact UpdatedAt /

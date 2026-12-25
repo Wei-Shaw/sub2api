@@ -3026,6 +3026,9 @@
           <button
             type="button"
             data-testid="auto-reset-credit-enabled"
+            role="switch"
+            :aria-checked="autoResetCreditEnabled"
+            :aria-label="t('admin.accounts.autoResetCredit.title')"
             @click="autoResetCreditEnabled = !autoResetCreditEnabled"
             :class="[
               'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -3089,6 +3092,72 @@
           </div>
         </div>
         <p class="input-hint">{{ t('admin.accounts.autoResetCredit.thresholdHint') }}</p>
+        <div>
+          <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input
+              v-model="autoResetCreditExpiryEnabled"
+              type="checkbox"
+              class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+              :disabled="!autoResetCreditEnabled"
+              data-testid="auto-reset-credit-expiry-enabled"
+            />
+            {{ t('admin.accounts.autoResetCredit.enableExpiry') }}
+          </label>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label for="auto-reset-credit-expiry-value" class="input-label">{{ t('admin.accounts.autoResetCredit.expiryLeadTime') }}</label>
+              <input
+                id="auto-reset-credit-expiry-value"
+                v-model.number="autoResetCreditExpiryValue"
+                type="number"
+                min="1"
+                :max="Math.floor(maxExpiryMinutes / autoResetCreditExpiryUnit)"
+                step="1"
+                class="input"
+                :disabled="!autoResetCreditEnabled || !autoResetCreditExpiryEnabled"
+                data-testid="auto-reset-credit-expiry-value"
+              />
+            </div>
+            <div>
+              <label for="auto-reset-credit-expiry-unit" class="input-label">{{ t('admin.accounts.autoResetCredit.expiryUnit') }}</label>
+              <select
+                id="auto-reset-credit-expiry-unit"
+                v-model.number="autoResetCreditExpiryUnit"
+                class="input"
+                :disabled="!autoResetCreditEnabled || !autoResetCreditExpiryEnabled"
+                data-testid="auto-reset-credit-expiry-unit"
+              >
+                <option :value="1">{{ t('admin.accounts.autoResetCredit.minutes') }}</option>
+                <option :value="60">{{ t('admin.accounts.autoResetCredit.hours') }}</option>
+                <option :value="1440">{{ t('admin.accounts.autoResetCredit.days') }}</option>
+              </select>
+            </div>
+          </div>
+          <p class="input-hint">{{ t('admin.accounts.autoResetCredit.expiryHint') }}</p>
+          <div
+            v-if="autoResetCreditEnabled && autoResetCreditExpiryEnabled"
+            class="mt-2 space-y-1 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800"
+            aria-live="polite"
+            data-testid="auto-reset-credit-expiry-preview"
+          >
+            <p v-if="!validAutoResetExpiry()" class="input-hint">{{ t('admin.accounts.autoResetCredit.expiryInvalid') }}</p>
+            <template v-else-if="autoResetCreditExpiryPreview">
+              <p v-if="autoResetCreditExpiryPreview.triggerAt.getTime() <= autoResetCreditPreviewNow" class="font-medium">
+                {{ t('admin.accounts.autoResetCredit.expiryPreviewDue') }}
+              </p>
+              <p v-else class="font-medium">
+                {{ t('admin.accounts.autoResetCredit.expiryPreviewAt') }}
+                <time :datetime="autoResetCreditExpiryPreview.triggerAt.toISOString()" data-testid="auto-reset-credit-trigger-at">{{ formatDateTimeToMinute(autoResetCreditExpiryPreview.triggerAt) }}</time>
+              </p>
+              <p class="input-hint">
+                {{ t('admin.accounts.autoResetCredit.expiryPreviewExpiresAt') }}
+                <time :datetime="autoResetCreditExpiryPreview.expiresAt.toISOString()">{{ formatDateTimeToMinute(autoResetCreditExpiryPreview.expiresAt) }}</time>
+              </p>
+              <p class="input-hint">{{ t('admin.accounts.autoResetCredit.expiryPreviewHint', { timezone: browserTimeZone }) }}</p>
+            </template>
+            <p v-else class="input-hint">{{ t('admin.accounts.autoResetCredit.expiryPreviewUnavailable') }}</p>
+          </div>
+        </div>
       </div>
 
       <!-- 配额控制 (Anthropic OAuth/SetupToken: 亲和 + 窗口费用 + 会话 + RPM 等) -->
@@ -3588,6 +3657,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useIntervalFn } from '@vueuse/core'
 import { useAppStore } from '@/stores/app'
 
 import { adminAPI } from '@/api/admin'
@@ -3682,6 +3752,7 @@ import {
 } from '@/components/account/credentialsBuilder'
 import {
   formatDateTime,
+  formatDateTimeToMinute,
   formatDateTimeLocalInput,
   getBrowserTimeZone,
   parseDateTimeLocalInput
@@ -4320,6 +4391,46 @@ const autoResetCredit7dSelected = ref(true)
 const autoResetCredit5hThreshold = ref(100)
 const autoResetCredit7dThreshold = ref(100)
 const isValidAutoResetThreshold = (value: number) => Number.isFinite(value) && value >= 0.1 && value <= 100
+const autoResetCreditExpiryEnabled = ref(false)
+const maxExpiryMinutes = 365 * 24 * 60
+const isValidExpiryMinutes = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= maxExpiryMinutes
+const autoResetCreditExpiryValue = ref(1)
+const autoResetCreditExpiryUnit = ref(60)
+const autoResetCreditExpiryMinutes = computed(() => autoResetCreditExpiryValue.value * autoResetCreditExpiryUnit.value)
+const validAutoResetExpiry = () => Number.isInteger(autoResetCreditExpiryValue.value) &&
+  [1, 60, 1440].includes(autoResetCreditExpiryUnit.value) &&
+  isValidExpiryMinutes(autoResetCreditExpiryMinutes.value)
+const autoResetCreditPreviewNow = ref(Date.now())
+const { pause: pauseAutoResetPreview, resume: resumeAutoResetPreview } = useIntervalFn(
+  () => { autoResetCreditPreviewNow.value = Date.now() }, 60_000, { immediate: false }
+)
+watch(() => props.show && autoResetCreditEnabled.value && autoResetCreditExpiryEnabled.value, (visible) => {
+  autoResetCreditPreviewNow.value = Date.now()
+  if (visible) resumeAutoResetPreview()
+  else pauseAutoResetPreview()
+}, { immediate: true })
+const autoResetCreditExpiryPreview = computed(() => {
+  if (!validAutoResetExpiry()) return null
+  const snapshot = props.account?.extra?.codex_reset_credit_snapshot
+  const available = snapshot?.available_count
+  if (available == null || !Number.isInteger(available) || available <= 0 ||
+    !Array.isArray(snapshot?.credits) || snapshot.credits.length < available) return null
+  let earliest = Infinity
+  for (const credit of snapshot.credits) {
+    const raw = credit?.expires_at
+    // Incomplete card details cannot predict the backend's safe consumption decision.
+    if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw)) return null
+    const expiresAt = Date.parse(raw)
+    if (!Number.isFinite(expiresAt) || new Date(raw.slice(0, 10)).toISOString().slice(0, 10) !== raw.slice(0, 10)) return null
+    if (expiresAt > autoResetCreditPreviewNow.value) earliest = Math.min(earliest, expiresAt)
+  }
+  if (!Number.isFinite(earliest)) return null
+  return {
+    expiresAt: new Date(earliest),
+    triggerAt: new Date(earliest - autoResetCreditExpiryMinutes.value * 60_000)
+  }
+})
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -4984,6 +5095,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoResetCreditEnabled.value = extra?.auto_reset_credit_enabled === true
 	autoResetCredit5hSelected.value = extra?.auto_reset_credit_5h_disabled !== true
 	autoResetCredit7dSelected.value = extra?.auto_reset_credit_7d_disabled !== true
+	autoResetCreditExpiryEnabled.value = extra?.auto_reset_credit_expiry_enabled === true
+	const expiryMinutes = isValidExpiryMinutes(extra?.auto_reset_credit_expiry_minutes) ? extra.auto_reset_credit_expiry_minutes : 60
+	autoResetCreditExpiryUnit.value = expiryMinutes % 1440 === 0 ? 1440 : expiryMinutes % 60 === 0 ? 60 : 1
+	autoResetCreditExpiryValue.value = expiryMinutes / autoResetCreditExpiryUnit.value
 	autoResetCredit5hThreshold.value =
 		typeof extra?.auto_reset_credit_5h_threshold === 'number' ? extra.auto_reset_credit_5h_threshold * 100 : 100
 	autoResetCredit7dThreshold.value =
@@ -6055,7 +6170,7 @@ const handleSubmit = async () => {
     !isSparkShadow.value &&
     autoResetCreditEnabled.value
   ) {
-    if (!autoResetCredit5hSelected.value && !autoResetCredit7dSelected.value) {
+    if (!autoResetCredit5hSelected.value && !autoResetCredit7dSelected.value && !autoResetCreditExpiryEnabled.value) {
       appStore.showError(t('admin.accounts.autoResetCredit.conditionRequired'))
       return
     }
@@ -6064,6 +6179,10 @@ const handleSubmit = async () => {
       (autoResetCredit7dSelected.value && !isValidAutoResetThreshold(autoResetCredit7dThreshold.value))
     ) {
       appStore.showError(t('admin.accounts.autoResetCredit.thresholdInvalid'))
+      return
+    }
+    if (autoResetCreditExpiryEnabled.value && !validAutoResetExpiry()) {
+      appStore.showError(t('admin.accounts.autoResetCredit.expiryInvalid'))
       return
     }
   }
@@ -6740,6 +6859,11 @@ const handleSubmit = async () => {
 			}
 			assignAutoResetThreshold('auto_reset_credit_5h_threshold', autoResetCredit5hThreshold.value)
 			assignAutoResetThreshold('auto_reset_credit_7d_threshold', autoResetCredit7dThreshold.value)
+			newExtra.auto_reset_credit_expiry_enabled = autoResetCreditExpiryEnabled.value
+			const savedExpiryMinutes = props.account.extra?.auto_reset_credit_expiry_minutes
+			newExtra.auto_reset_credit_expiry_minutes = validAutoResetExpiry()
+				? autoResetCreditExpiryMinutes.value
+				: isValidExpiryMinutes(savedExpiryMinutes) ? savedExpiryMinutes : 60
 		}
 		// 运行态只允许后端服务更新，账号编辑不得回写旧状态。
 		delete newExtra.codex_auto_reset_credit_state
@@ -6924,6 +7048,8 @@ const handleSubmit = async () => {
       delete sanitizedExtra.auto_reset_credit_7d_disabled
       delete sanitizedExtra.auto_reset_credit_5h_threshold
       delete sanitizedExtra.auto_reset_credit_7d_threshold
+      delete sanitizedExtra.auto_reset_credit_expiry_enabled
+      delete sanitizedExtra.auto_reset_credit_expiry_minutes
       delete sanitizedExtra.codex_auto_reset_credit_state
     }
 

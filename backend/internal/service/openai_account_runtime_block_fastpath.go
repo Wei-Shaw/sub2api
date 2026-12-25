@@ -375,7 +375,7 @@ func (s *OpenAIGatewayService) openAIAccountRuntimeBlockLock(accountID int64) *s
 	return mu
 }
 
-func (s *OpenAIGatewayService) blockAccountSchedulingLocked(account *Account, until time.Time, _ string) (uint64, bool) {
+func (s *OpenAIGatewayService) blockAccountSchedulingLocked(account *Account, until time.Time, reason string) (uint64, bool) {
 	generation := s.openaiAccountRuntimeBlockSequence.Add(1)
 	s.openaiAccountRuntimeBlockGeneration.Store(account.ID, generation)
 	now := time.Now()
@@ -383,6 +383,7 @@ func (s *OpenAIGatewayService) blockAccountSchedulingLocked(account *Account, un
 	if blockUntil.IsZero() || !blockUntil.After(now) {
 		blockUntil = now.Add(openAIStopSchedulingBridgeCooldown)
 	}
+	s.recordOpenAIAccountRuntimeBlockReason(account, reason, blockUntil, now)
 
 	for {
 		current, loaded := s.openaiAccountRuntimeBlockUntil.Load(account.ID)
@@ -410,6 +411,57 @@ func (s *OpenAIGatewayService) blockAccountSchedulingLocked(account *Account, un
 	}
 }
 
+func (s *OpenAIGatewayService) recordOpenAIAccountRuntimeBlockReason(account *Account, reason string, blockUntil, recordedAt time.Time) {
+	if s == nil || !isOpenAIOAuthAccount(account) {
+		return
+	}
+	value, _ := s.openaiAccountRuntimeBlockReasons.LoadOrStore(account.ID, openAIAccountRuntimeBlockReasons{})
+	state, ok := value.(openAIAccountRuntimeBlockReasons)
+	if !ok {
+		state = openAIAccountRuntimeBlockReasons{}
+	}
+	if reason == "429" || reason == "429_fallback" {
+		// Keep the most recent 429 event. This lets a post-confirmation 429
+		// survive even when it reuses the exact same deadline as the older one.
+		state.rateLimitAt = recordedAt
+	} else if blockUntil.After(state.otherUntil) {
+		state.otherUntil = blockUntil
+	} else {
+		return
+	}
+	s.openaiAccountRuntimeBlockReasons.Store(account.ID, state)
+}
+
+// ClearOpenAIQuotaRateLimitBlock removes only an OAuth 429 block confirmed
+// before confirmedAt. Non-429 reasons and newer 429 events are retained.
+func (s *OpenAIGatewayService) ClearOpenAIQuotaRateLimitBlock(accountID int64, confirmedAt time.Time) {
+	if s == nil || accountID <= 0 || confirmedAt.IsZero() {
+		return
+	}
+	mu := s.openAIAccountRuntimeBlockLock(accountID)
+	mu.Lock()
+	defer mu.Unlock()
+	value, ok := s.openaiAccountRuntimeBlockReasons.Load(accountID)
+	if !ok {
+		return
+	}
+	state, ok := value.(openAIAccountRuntimeBlockReasons)
+	if !ok || state.rateLimitAt.IsZero() || state.rateLimitAt.After(confirmedAt) {
+		return
+	}
+	state.rateLimitAt = time.Time{}
+	if state.otherUntil.After(time.Now()) {
+		s.openaiAccountRuntimeBlockUntil.Store(accountID, state.otherUntil)
+		s.openaiAccountRuntimeBlockReasons.Store(accountID, state)
+		s.openaiAccountRuntimeBlockGeneration.Store(accountID, s.openaiAccountRuntimeBlockSequence.Add(1))
+		return
+	}
+	s.openaiAccountRuntimeBlockReasons.Delete(accountID)
+	s.openaiAccountRuntimeBlockUntil.Delete(accountID)
+	s.openaiOAuth429RetryStartedAt.Delete(accountID)
+	s.openaiAccountRuntimeBlockGeneration.Store(accountID, s.openaiAccountRuntimeBlockSequence.Add(1))
+}
+
 func (s *OpenAIGatewayService) ClearAccountSchedulingBlock(accountID int64) {
 	if s == nil || accountID <= 0 {
 		return
@@ -418,6 +470,7 @@ func (s *OpenAIGatewayService) ClearAccountSchedulingBlock(accountID int64) {
 	mu.Lock()
 	defer mu.Unlock()
 	s.openaiAccountRuntimeBlockUntil.Delete(accountID)
+	s.openaiAccountRuntimeBlockReasons.Delete(accountID)
 	s.openaiOAuth429RetryStartedAt.Delete(accountID)
 	s.openaiAccountRuntimeBlockGeneration.Store(accountID, s.openaiAccountRuntimeBlockSequence.Add(1))
 }
@@ -436,6 +489,7 @@ func (s *OpenAIGatewayService) isOpenAIAccountRuntimeBlocked(account *Account) b
 	cooldownUntil, ok := value.(time.Time)
 	if !ok || cooldownUntil.IsZero() {
 		s.openaiAccountRuntimeBlockUntil.Delete(account.ID)
+		s.openaiAccountRuntimeBlockReasons.Delete(account.ID)
 		s.openaiAccountRuntimeBlockGeneration.Store(account.ID, s.openaiAccountRuntimeBlockSequence.Add(1))
 		return false
 	}
@@ -443,6 +497,7 @@ func (s *OpenAIGatewayService) isOpenAIAccountRuntimeBlocked(account *Account) b
 		return true
 	}
 	s.openaiAccountRuntimeBlockUntil.Delete(account.ID)
+	s.openaiAccountRuntimeBlockReasons.Delete(account.ID)
 	s.openaiAccountRuntimeBlockGeneration.Store(account.ID, s.openaiAccountRuntimeBlockSequence.Add(1))
 	return false
 }
@@ -531,6 +586,17 @@ type openAIAccountRuntimeBlockSnapshot struct {
 	blocked    bool
 }
 
+// openAIAccountRuntimeBlockReasons keeps the reason metadata needed by the
+// quota-reset recovery path. The actual runtime blocker remains a time.Time so
+// the existing scheduler and Grok paths keep their original representation.
+// Only OAuth 429/429_fallback blocks are tracked here; other reasons are kept
+// separately so recovering a quota cannot accidentally clear an auth/model
+// failure that happens to overlap the quota cooldown.
+type openAIAccountRuntimeBlockReasons struct {
+	rateLimitAt time.Time
+	otherUntil  time.Time
+}
+
 func (s *OpenAIGatewayService) peekOpenAIAccountRuntimeBlock(account *Account) openAIAccountRuntimeBlockSnapshot {
 	if s == nil || !isOpenAIAccount(account) {
 		return openAIAccountRuntimeBlockSnapshot{}
@@ -545,6 +611,7 @@ func (s *OpenAIGatewayService) peekOpenAIAccountRuntimeBlock(account *Account) o
 	until, isTime := value.(time.Time)
 	if !isTime || until.IsZero() || !time.Now().Before(until) {
 		s.openaiAccountRuntimeBlockUntil.Delete(account.ID)
+		s.openaiAccountRuntimeBlockReasons.Delete(account.ID)
 		s.openaiOAuth429RetryStartedAt.Delete(account.ID)
 		s.openaiAccountRuntimeBlockGeneration.Store(account.ID, s.openaiAccountRuntimeBlockSequence.Add(1))
 		return openAIAccountRuntimeBlockSnapshot{}
@@ -574,6 +641,7 @@ func (s *OpenAIGatewayService) clearOpenAIAccountRuntimeBlockIfUnchanged(account
 		return
 	}
 	s.openaiAccountRuntimeBlockUntil.Delete(accountID)
+	s.openaiAccountRuntimeBlockReasons.Delete(accountID)
 	s.openaiOAuth429RetryStartedAt.Delete(accountID)
 	s.openaiAccountRuntimeBlockGeneration.Store(accountID, s.openaiAccountRuntimeBlockSequence.Add(1))
 }

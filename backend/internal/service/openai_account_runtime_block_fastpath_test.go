@@ -766,6 +766,51 @@ func TestOpenAIRuntimeBlock_ClearAccountSchedulingBlock(t *testing.T) {
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
+func TestOpenAIQuotaRateLimitBlock_ClearKeepsOverlappingNon429Block(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 48, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	quotaUntil := time.Now().Add(10 * time.Minute)
+	svc.BlockAccountScheduling(account, quotaUntil, "429")
+	confirmedAt := time.Now()
+	authUntil := time.Now().Add(20 * time.Minute)
+	svc.BlockAccountScheduling(account, authUntil, "oauth_401")
+
+	svc.ClearOpenAIQuotaRateLimitBlock(account.ID, confirmedAt)
+
+	value, ok := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
+	require.True(t, ok)
+	actualUntil, ok := value.(time.Time)
+	require.True(t, ok)
+	require.WithinDuration(t, authUntil, actualUntil, time.Second)
+	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}
+
+func TestOpenAIQuotaRateLimitBlock_ClearRemovesConfirmed429(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 49, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	svc.BlockAccountScheduling(account, time.Now().Add(10*time.Minute), "429_fallback")
+	confirmedAt := time.Now()
+
+	svc.ClearOpenAIQuotaRateLimitBlock(account.ID, confirmedAt)
+
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}
+
+func TestOpenAIQuotaRateLimitBlock_ClearKeeps429AddedAfterConfirmation(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 50, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	until := time.Now().Add(10 * time.Minute)
+	svc.BlockAccountScheduling(account, until, "429")
+	confirmedAt := time.Now()
+	// Deliberately reuse the same deadline: generation/deadline equality alone
+	// must not make a later 429 look like the already-confirmed one.
+	svc.BlockAccountScheduling(account, until, "429")
+
+	svc.ClearOpenAIQuotaRateLimitBlock(account.ID, confirmedAt)
+
+	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}
+
 func TestRuntimeBlockHonorsClearedPersistedCooldown(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := &Account{ID: 92, Platform: PlatformGrok, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}
