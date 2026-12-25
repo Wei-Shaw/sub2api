@@ -100,7 +100,7 @@ export function describePaymentScenarioError(
     }
   }
 
-  if (method === 'alipay' && (code === 'PAYMENT_GATEWAY_ERROR' || code === 'UNHANDLED_PAYMENT_SCENARIO')) {
+  if ((method === 'alipay' || method === 'aipay') && (code === 'PAYMENT_GATEWAY_ERROR' || code === 'UNHANDLED_PAYMENT_SCENARIO')) {
     return {
       messageKey: context.isMobile
         ? 'payment.errors.alipayMobileUnavailable'

@@ -86,6 +86,7 @@ describe('built-in payment method helpers', () => {
   it('only treats exact built-in aliases as Alipay or WeChat Pay', () => {
     expect(isBuiltInAlipayMethod('alipay')).toBe(true)
     expect(isBuiltInAlipayMethod('alipay_direct')).toBe(true)
+    expect(isBuiltInAlipayMethod('aipay')).toBe(true)
     expect(isBuiltInAlipayMethod('card_alipay')).toBe(false)
 
     expect(isBuiltInWxpayMethod('wxpay')).toBe(true)

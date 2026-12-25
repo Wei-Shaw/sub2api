@@ -573,6 +573,10 @@ func buildVisibleMethodSourceAvailability(instances []*dbent.PaymentProviderInst
 			if inst.SupportedTypes == "" || payment.InstanceSupportsType(inst.SupportedTypes, payment.TypeAlipay) || payment.InstanceSupportsType(inst.SupportedTypes, payment.TypeAlipayDirect) {
 				available[VisibleMethodSourceOfficialAlipay] = true
 			}
+		case payment.TypeAIPay:
+			if inst.SupportedTypes == "" || payment.InstanceSupportsType(inst.SupportedTypes, payment.TypeAIPay) {
+				available[payment.TypeAIPay] = true
+			}
 		case payment.TypeWxpay:
 			if inst.SupportedTypes == "" || payment.InstanceSupportsType(inst.SupportedTypes, payment.TypeWxpay) || payment.InstanceSupportsType(inst.SupportedTypes, payment.TypeWxpayDirect) {
 				available[VisibleMethodSourceOfficialWechat] = true
@@ -594,6 +598,7 @@ func buildVisibleMethodSourceAvailability(instances []*dbent.PaymentProviderInst
 func applyVisibleMethodRoutingToEnabledTypes(base []string, vals map[string]string, available map[string]bool) []string {
 	shouldExpose := map[string]bool{
 		payment.TypeAlipay: visibleMethodShouldBeExposed(payment.TypeAlipay, vals, available),
+		payment.TypeAIPay:  available[payment.TypeAIPay] && psSliceContains(base, payment.TypeAIPay),
 		payment.TypeWxpay:  visibleMethodShouldBeExposed(payment.TypeWxpay, vals, available),
 	}
 
@@ -614,7 +619,7 @@ func applyVisibleMethodRoutingToEnabledTypes(base []string, vals map[string]stri
 	for _, paymentType := range base {
 		visibleMethod := NormalizeVisibleMethod(paymentType)
 		switch visibleMethod {
-		case payment.TypeAlipay, payment.TypeWxpay:
+		case payment.TypeAlipay, payment.TypeAIPay, payment.TypeWxpay:
 			if shouldExpose[visibleMethod] {
 				appendType(visibleMethod)
 			}
@@ -623,7 +628,7 @@ func applyVisibleMethodRoutingToEnabledTypes(base []string, vals map[string]stri
 		}
 	}
 
-	for _, visibleMethod := range []string{payment.TypeAlipay, payment.TypeWxpay} {
+	for _, visibleMethod := range []string{payment.TypeAlipay, payment.TypeAIPay, payment.TypeWxpay} {
 		if shouldExpose[visibleMethod] {
 			appendType(visibleMethod)
 		}

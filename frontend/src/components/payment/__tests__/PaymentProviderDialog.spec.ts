@@ -97,6 +97,23 @@ function mountDialog(options: { editing?: ProviderInstance | null } = {}) {
 }
 
 describe('PaymentProviderDialog callback URLs', () => {
+  it('preserves AI Pay identity and does not send blank credentials on edit', async () => {
+    const provider = providerFactory({
+      provider_key: 'aipay', name: 'AI Pay', supported_types: ['aipay'],
+      config: { appId: 'app-test', sellerId: 'seller-test' },
+    })
+    const wrapper = mountDialog({ editing: provider })
+    ;(wrapper.vm as unknown as { loadProvider: (provider: ProviderInstance) => void }).loadProvider(provider)
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    const payload = wrapper.emitted('save')?.[0]?.[0] as { config: Record<string, string> }
+    expect(payload.config.notifyUrl).toBe(window.location.origin + '/api/v1/payment/webhook/aipay')
+    expect(payload.config.sellerId).toBe('seller-test')
+    expect(payload.config).not.toHaveProperty('privateKey')
+    expect(payload.config).not.toHaveProperty('publicKey')
+    wrapper.unmount()
+  })
+
   it.each([
     ['https://notify.example.com/', 'https://return.example.com///', 'https://notify.example.com', 'https://return.example.com'],
     [' https://notify.example.com/sub/ ', ' https://return.example.com/site/ ', 'https://notify.example.com/sub', 'https://return.example.com/site'],

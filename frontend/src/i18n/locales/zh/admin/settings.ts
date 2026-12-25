@@ -840,6 +840,7 @@ export default {
         helpTextPlaceholder: '输入帮助说明文本...',
         providerEasypay: '易支付',
         providerAlipay: '支付宝官方',
+        providerAipay: 'AI付（支付宝）',
         providerWxpay: '微信官方',
         providerStripe: 'Stripe',
         providerAirwallex: 'Airwallex',

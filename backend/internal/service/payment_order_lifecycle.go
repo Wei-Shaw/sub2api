@@ -136,6 +136,12 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 		case checkPaidResultAlreadyPaid:
 			return checkPaidResultAlreadyPaid, nil
 		case checkPaidResultQueryFailed:
+			if o.PaymentType == payment.TypeAIPay {
+				if fs == OrderStatusExpired {
+					return checkPaidResultQueryFailed, nil
+				}
+				return "", infraerrors.ServiceUnavailable("PAYMENT_UNCONFIRMED", "payment status is unknown, try again later")
+			}
 			if fs == OrderStatusExpired && time.Since(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
 				return checkPaidResultQueryFailed, nil
 			}
@@ -144,6 +150,15 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending)).SetStatus(fs).Save(ctx)
 	if err != nil {
 		return "", fmt.Errorf("update order status: %w", err)
+	}
+	if c == 0 && o.PaymentType == payment.TypeAIPay {
+		current, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
+		if err != nil {
+			return "", err
+		}
+		if current.PaidAt != nil {
+			return checkPaidResultAlreadyPaid, nil
+		}
 	}
 	if c > 0 {
 		auditAction := "ORDER_CANCELLED"
@@ -166,18 +181,48 @@ func (s *PaymentService) reconcilePaid(ctx context.Context, o *dbent.PaymentOrde
 func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.PaymentOrder, opts checkPaidOptions) string {
 	prov, err := s.getOrderProvider(ctx, o)
 	if err != nil {
+		if o.PaymentType == payment.TypeAIPay {
+			slog.Warn("AI Pay provider unavailable", "orderID", o.ID)
+			return checkPaidResultQueryFailed
+		}
 		return ""
+	}
+	if o.PaymentType == payment.TypeAIPay && (prov.ProviderKey() != payment.TypeAIPay || validateProviderSnapshotMetadata(o, payment.TypeAIPay, providerMerchantIdentityMetadata(prov)) != nil) {
+		slog.Warn("AI Pay query identity mismatch", "orderID", o.ID)
+		return checkPaidResultQueryFailed
 	}
 	queryRef := paymentOrderQueryReference(o, prov)
 	if queryRef == "" {
+		if o.PaymentType == payment.TypeAIPay {
+			return checkPaidResultQueryFailed
+		}
 		return ""
 	}
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := prov.QueryOrder(ctx, queryRef)
 	finishProviderCall()
-	if err != nil {
+	if err != nil || resp == nil {
 		slog.Warn("query upstream failed", "orderID", o.ID, "error", err)
 		return checkPaidResultQueryFailed
+	}
+	if o.PaymentType == payment.TypeAIPay {
+		slog.Info("AI Pay query completed", "orderID", o.ID, "status", resp.Status)
+		if resp.Status == payment.ProviderStatusFailed {
+			if !opts.cancelIfUnpaid {
+				changed, updateErr := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending)).SetStatus(OrderStatusCancelled).Save(ctx)
+				if updateErr != nil {
+					return checkPaidResultQueryFailed
+				}
+				if changed > 0 {
+					s.writeAuditLog(ctx, o.ID, "ORDER_CANCELLED", payment.TypeAIPay, map[string]any{"reason": "gateway_closed"})
+				}
+				return checkPaidResultCancelled
+			}
+			return ""
+		}
+		if resp.Status != payment.ProviderStatusPaid && resp.Status != payment.ProviderStatusPending {
+			return checkPaidResultQueryFailed
+		}
 	}
 	if resp.Status == payment.ProviderStatusPaid {
 		if !isValidProviderAmount(resp.Amount) {
@@ -190,12 +235,21 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 			slog.Warn("query upstream returned invalid paid amount", "orderID", o.ID, "queryRef", queryRef, "paid", resp.Amount)
 			retriedResp, retryOK := requeryPaidOrderOnce(ctx, prov, queryRef)
 			if !retryOK {
+				if o.PaymentType == payment.TypeAIPay {
+					return checkPaidResultQueryFailed
+				}
 				return ""
 			}
 			resp = retriedResp
 		}
 		notificationTradeNo := o.PaymentTradeNo
-		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
+		if prov.ProviderKey() == payment.TypeAIPay {
+			if !aiPayExactAmount(resp.Amount, o.PayAmount) || strings.TrimSpace(resp.TradeNo) == "" || validateProviderSnapshotMetadata(o, payment.TypeAIPay, resp.Metadata) != nil {
+				s.writeAuditLog(ctx, o.ID, "PAYMENT_QUERY_MISMATCH", payment.TypeAIPay, nil)
+				return checkPaidResultQueryFailed
+			}
+			notificationTradeNo = resp.TradeNo
+		} else if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
 			if _, updateErr := s.entClient.PaymentOrder.Update().
 				Where(paymentorder.IDEQ(o.ID)).
 				SetPaymentTradeNo(upstreamTradeNo).
@@ -208,6 +262,12 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		}
 		if err := s.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
 			slog.Error("fulfillment failed during checkPaid", "orderID", o.ID, "error", err)
+			if o.PaymentType == payment.TypeAIPay {
+				current, loadErr := s.entClient.PaymentOrder.Get(ctx, o.ID)
+				if loadErr != nil || current.PaidAt == nil {
+					return checkPaidResultQueryFailed
+				}
+			}
 			// Still return already_paid — order was paid, fulfillment can be retried
 		}
 		return checkPaidResultAlreadyPaid
@@ -217,8 +277,12 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 	}
 	if cp, ok := prov.(payment.CancelableProvider); ok {
 		finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
-		_ = cp.CancelPayment(ctx, queryRef)
+		closeErr := cp.CancelPayment(ctx, queryRef)
 		finishProviderCall()
+		if closeErr != nil && o.PaymentType == payment.TypeAIPay {
+			slog.Warn("AI Pay close unconfirmed", "orderID", o.ID)
+			return checkPaidResultQueryFailed
+		}
 	}
 	return ""
 }
@@ -262,7 +326,7 @@ func paymentOrderQueryReference(order *dbent.PaymentOrder, prov payment.Provider
 	}
 
 	switch payment.GetBasePaymentType(providerKey) {
-	case payment.TypeAlipay, payment.TypeEasyPay, payment.TypeWxpay:
+	case payment.TypeAlipay, payment.TypeAIPay, payment.TypeEasyPay, payment.TypeWxpay:
 		return strings.TrimSpace(order.OutTradeNo)
 	default:
 		if tradeNo := strings.TrimSpace(order.PaymentTradeNo); tradeNo != "" {
@@ -304,9 +368,9 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	// Only verify orders that are still pending or recently expired
-	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {
+	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired || (o.PaymentType == payment.TypeAIPay && o.Status == OrderStatusCancelled) {
 		result := s.reconcilePaid(ctx, o)
-		if result == checkPaidResultAlreadyPaid {
+		if result == checkPaidResultAlreadyPaid || result == checkPaidResultCancelled {
 			// Reload order to get updated status
 			o, err = s.entClient.PaymentOrder.Get(ctx, o.ID)
 			if err != nil {
@@ -334,6 +398,8 @@ func (s *PaymentService) ReconcilePendingPaymentOrders(ctx context.Context) (int
 				paymentorder.PaymentTypeHasPrefix(payment.TypeAlipay+"_"),
 				paymentorder.ProviderKeyEQ(payment.TypeAlipay),
 				paymentorder.ProviderKeyHasPrefix(payment.TypeAlipay+"_"),
+				paymentorder.PaymentTypeEQ(payment.TypeAIPay),
+				paymentorder.ProviderKeyEQ(payment.TypeAIPay),
 			),
 		).
 		Order(dbent.Asc(paymentorder.FieldCreatedAt)).
@@ -350,6 +416,36 @@ func (s *PaymentService) ReconcilePendingPaymentOrders(ctx context.Context) (int
 		}
 	}
 	return recovered, nil
+}
+
+// Recover interrupted AI Pay fulfillment independently of notification delivery.
+// Never retry an unpaid checkout failure. The redeem code and lease are reused.
+func (s *PaymentService) recoverAIPayFulfillment(ctx context.Context) error {
+	now := time.Now()
+	orders, err := s.entClient.PaymentOrder.Query().Where(
+		paymentorder.PaymentTypeEQ(payment.TypeAIPay), paymentorder.PaidAtNotNil(),
+		paymentorder.OrderTypeEQ(payment.OrderTypeBalance),
+		paymentorder.Or(
+			paymentorder.And(paymentorder.StatusIn(OrderStatusPaid, OrderStatusFailed), paymentorder.UpdatedAtLT(now.Add(-time.Minute))),
+			paymentorder.And(paymentorder.StatusEQ(OrderStatusRecharging), paymentorder.UpdatedAtLT(now.Add(-paymentFulfillmentLeaseDuration))),
+		),
+	).Order(dbent.Asc(paymentorder.FieldUpdatedAt)).Limit(pendingPaymentReconcileLimit).All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, order := range orders {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.Info("AI Pay fulfillment retry", "orderID", order.ID, "previousStatus", order.Status)
+		if !s.hasAuditLog(ctx, order.ID, "RECHARGE_RETRY") {
+			s.writeAuditLog(ctx, order.ID, "RECHARGE_RETRY", "system", map[string]any{"previousStatus": order.Status})
+		}
+		if err := s.executeFulfillment(ctx, order.ID); err != nil {
+			slog.Warn("AI Pay fulfillment retry failed", "orderID", order.ID)
+		}
+	}
+	return nil
 }
 
 // VerifyOrderPublic returns the currently persisted public order state without
@@ -400,7 +496,11 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 	for _, o := range orders {
 		// Check upstream payment status before expiring — the user may have
 		// paid just before timeout and the webhook hasn't arrived yet.
-		outcome, _ := s.cancelCore(ctx, o, OrderStatusExpired, "system", "order expired")
+		outcome, expireErr := s.cancelCore(ctx, o, OrderStatusExpired, "system", "order expired")
+		if expireErr != nil {
+			slog.Error("expire payment failed", "orderID", o.ID, "error", expireErr)
+			continue
+		}
 		if outcome == checkPaidResultAlreadyPaid {
 			slog.Info("order was paid during expiry", "orderID", o.ID)
 			continue
@@ -476,6 +576,9 @@ func (s *PaymentService) createProviderFromInstance(ctx context.Context, inst *d
 	cfg, err := s.loadBalancer.GetInstanceConfig(ctx, int64(inst.ID))
 	if err != nil {
 		return nil, fmt.Errorf("load provider instance config: %w", err)
+	}
+	if cfg == nil {
+		cfg = map[string]string{}
 	}
 	if inst.PaymentMode != "" {
 		cfg["paymentMode"] = inst.PaymentMode

@@ -250,6 +250,7 @@ func TestGetBasePaymentType(t *testing.T) {
 		{payment.TypeLink, payment.TypeStripe},
 		{payment.TypeAlipay, payment.TypeAlipay},
 		{payment.TypeAlipayDirect, payment.TypeAlipay},
+		{payment.TypeAIPay, payment.TypeAIPay},
 		{payment.TypeWxpay, payment.TypeWxpay},
 		{payment.TypeWxpayDirect, payment.TypeWxpay},
 		{"unknown", "unknown"},
@@ -323,6 +324,7 @@ func TestBuildVisibleMethodSourceAvailability(t *testing.T) {
 
 	instances := []*dbent.PaymentProviderInstance{
 		{ProviderKey: payment.TypeAlipay, SupportedTypes: "alipay"},
+		{ProviderKey: payment.TypeAIPay, SupportedTypes: "aipay"},
 		{ProviderKey: payment.TypeEasyPay, SupportedTypes: "wxpay_direct, alipay"},
 		{ProviderKey: payment.TypeWxpay, SupportedTypes: "wxpay_direct"},
 	}
@@ -330,6 +332,9 @@ func TestBuildVisibleMethodSourceAvailability(t *testing.T) {
 	got := buildVisibleMethodSourceAvailability(instances)
 	if !got[VisibleMethodSourceOfficialAlipay] {
 		t.Fatalf("expected %q to be available", VisibleMethodSourceOfficialAlipay)
+	}
+	if !got[payment.TypeAIPay] {
+		t.Fatalf("expected %q to be available", payment.TypeAIPay)
 	}
 	if !got[VisibleMethodSourceEasyPayAlipay] {
 		t.Fatalf("expected %q to be available", VisibleMethodSourceEasyPayAlipay)

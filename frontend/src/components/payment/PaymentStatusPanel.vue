@@ -40,6 +40,14 @@
       </div>
     </template>
 
+    <template v-else-if="creditPending">
+      <div class="card space-y-3 p-6 text-center" role="status">
+        <p class="text-lg font-semibold">{{ t('payment.result.creditPending') }}</p>
+        <p class="text-sm">{{ t('payment.result.creditPendingHint') }}</p>
+        <a class="btn btn-secondary" href="/orders">{{ t('payment.result.viewOrders') }}</a>
+      </div>
+    </template>
+
     <!-- Cancelled -->
     <template v-else-if="outcome === 'cancelled'">
       <div class="card p-6">
@@ -200,6 +208,13 @@
       </button>
     </template>
 
+    <template v-else-if="props.paymentType === 'aipay' && remainingSeconds === 0">
+      <div class="card space-y-3 p-6 text-center" role="status">
+        <p>{{ t('payment.result.processingHint') }}</p>
+        <a href="/orders" class="btn btn-secondary">{{ t('payment.result.viewOrders') }}</a>
+      </div>
+    </template>
+
     <!-- Waiting for Popup/Redirect Mode -->
     <template v-else>
       <div class="card p-6">
@@ -270,6 +285,7 @@ const qrCanvas = ref<HTMLCanvasElement | null>(null)
 const qrUrl = ref('')
 const remainingSeconds = ref(0)
 const cancelling = ref(false)
+const creditPending = ref(false)
 const paidOrder = ref<PaymentOrder | null>(null)
 const deepLinkState = ref<AlipayDeepLinkState>('idle')
 const deepLinkFallbackVisible = ref(false)
@@ -431,6 +447,11 @@ async function pollStatus() {
     if (outcome.value) return
     order = await tryRecoverPendingOrder(order)
     if (outcome.value) return
+    if (props.paymentType === 'aipay' && (order.status === 'PAID' || order.status === 'RECHARGING' || (order.status === 'FAILED' && order.paid_at))) {
+      creditPending.value = true
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null }
+      return
+    }
     if (isSuccessStatus(order.status)) {
       cleanup()
       paidOrder.value = order
@@ -451,10 +472,19 @@ async function pollStatus() {
 function startCountdown(seconds: number) {
   remainingSeconds.value = Math.max(0, seconds)
   const deadline = Date.now() + remainingSeconds.value * 1000
-  if (remainingSeconds.value <= 0) { setOutcome('expired'); return }
+  if (remainingSeconds.value <= 0) {
+    if (props.paymentType !== 'aipay') setOutcome('expired')
+    return
+  }
   countdownTimer = setInterval(() => {
     remainingSeconds.value = Math.max(0, Math.floor((deadline - Date.now()) / 1000))
-    if (remainingSeconds.value <= 0) { setOutcome('expired'); cleanup() }
+    if (remainingSeconds.value <= 0) {
+      if (props.paymentType === 'aipay') {
+        if (countdownTimer) clearInterval(countdownTimer)
+        countdownTimer = null
+        void pollStatus()
+      } else { setOutcome('expired'); cleanup() }
+    }
   }, 1000)
 }
 
@@ -462,7 +492,13 @@ async function handleCancel() {
   if (!props.orderId || cancelling.value) return
   cancelling.value = true
   try {
-    await paymentAPI.cancelOrder(props.orderId)
+    const result = await paymentAPI.cancelOrder(props.orderId)
+    if (outcome.value) return
+    if (result?.data?.message === 'already_paid') {
+      if (props.paymentType === 'aipay') creditPending.value = true
+      await pollStatus()
+      return
+    }
     cleanup()
     setOutcome('cancelled')
   } catch (err: unknown) {

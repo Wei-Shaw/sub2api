@@ -246,6 +246,9 @@ func (s *PaymentService) loadProviders(ctx context.Context) {
 			slog.Warn("[PaymentService] failed to decrypt config for instance", "instanceID", inst.ID, "error", err)
 			continue
 		}
+		if cfg == nil {
+			cfg = map[string]string{}
+		}
 		if inst.PaymentMode != "" {
 			cfg["paymentMode"] = inst.PaymentMode
 		}

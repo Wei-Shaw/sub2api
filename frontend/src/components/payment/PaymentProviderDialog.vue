@@ -589,6 +589,7 @@ function removeEasyPayCustomMethod(index: number) {
 }
 
 function onKeyChange() {
+  if (form.provider_key === 'aipay') form.enabled = false
   form.supported_types = [...(PROVIDER_SUPPORTED_TYPES[form.provider_key] || [])]
   form.payment_mode = defaultPaymentMode(form.provider_key)
   clearConfig()
@@ -787,7 +788,7 @@ function reset(defaultKey: string) {
   form.name = ''
   form.provider_key = defaultKey
   form.supported_types = [...(PROVIDER_SUPPORTED_TYPES[defaultKey] || [])]
-  form.enabled = true
+  form.enabled = defaultKey !== 'aipay'
   form.payment_mode = defaultPaymentMode(defaultKey)
   form.refund_enabled = false
   form.allow_user_refund = false

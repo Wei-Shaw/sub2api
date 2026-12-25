@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
+
+var ErrAIPayRouteMismatch = errors.New("AI Pay webhook route mismatch")
 
 // GetWebhookProvider returns the provider instance that should verify a webhook.
 // It resolves the original provider instance from the order whenever possible and
@@ -30,9 +33,20 @@ func (s *PaymentService) GetWebhookProvider(ctx context.Context, providerKey, ou
 // Official WeChat Pay may require multiple candidates because the callback body
 // cannot be bound to a merchant before decryption.
 func (s *PaymentService) GetWebhookProviders(ctx context.Context, providerKey, outTradeNo string) ([]payment.Provider, error) {
+	if providerKey == payment.TypeAIPay && outTradeNo == "" {
+		return nil, payment.ErrProviderNotFound
+	}
 	if outTradeNo != "" {
 		order, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNo(outTradeNo)).Only(ctx)
+		if providerKey == payment.TypeAIPay {
+			if err != nil || order.PaymentType != payment.TypeAIPay || psOrderProviderSnapshot(order) == nil || !psHasPinnedProviderInstance(order) {
+				return nil, payment.ErrProviderNotFound
+			}
+		}
 		if err == nil {
+			if order.PaymentType == payment.TypeAIPay && providerKey != payment.TypeAIPay {
+				return nil, ErrAIPayRouteMismatch
+			}
 			if psHasPinnedProviderInstance(order) {
 				prov, err := s.getPinnedOrderProvider(ctx, order)
 				if err != nil {

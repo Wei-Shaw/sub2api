@@ -225,6 +225,10 @@ func (a *Alipay) createPagePayTrade(client *alipay.Client, req payment.CreatePay
 	param.TotalAmount = req.Amount
 	param.Subject = req.Subject
 	param.ProductCode = alipayProductCodePagePay
+	if req.PaymentType == payment.TypeAIPay {
+		param.SellerId = a.config["sellerId"]
+		param.TimeExpire = req.TimeExpire
+	}
 	param.NotifyURL = notifyURL
 	param.ReturnURL = returnURL
 
