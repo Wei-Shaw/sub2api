@@ -925,6 +925,11 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	hasTTFTSample := false
 	for i := range candidates {
 		candidate := &candidates[i]
+		// A top-K account can have idle slots reserved for another session.
+		// Keep the bounded overflow path available for new traffic in that case.
+		if req.concurrencyLimit(candidate.account) < candidate.account.Concurrency {
+			plan.includeOverflowFallback = true
+		}
 		candidate.priority = openAIAccountSchedulingPriority(candidate.account)
 		if candidate.priority < minPriority {
 			minPriority = candidate.priority
@@ -1178,6 +1183,13 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrder(
 	return s.tryAcquireOpenAISelectionOrderWithBudget(ctx, req, selectionOrder, budget)
 }
 
+func (req OpenAIAccountScheduleRequest) concurrencyLimit(account *Account) int {
+	// Weighted hits and sticky spillover can both reach load balancing.
+	// A replacement account must never inherit the original account's reserve.
+	sticky := account.ID > 0 && (account.ID == req.StickyAccountID || account.ID == req.StickyPreviousAccountID)
+	return account.openAIConcurrencyLimit(sticky)
+}
+
 func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
@@ -1195,12 +1207,12 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 		if candidate.account == nil {
 			continue
 		}
-		if candidate.loadKnown && candidate.account.Concurrency > 0 &&
-			candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency {
+		limit := req.concurrencyLimit(candidate.account)
+		if candidate.loadKnown && limit > 0 && candidate.loadInfo.CurrentConcurrency >= limit {
 			continue
 		}
 
-		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, limit, budget)
 		if !attempted {
 			break
 		}
@@ -1231,9 +1243,9 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
-		if fresh.Concurrency != candidate.account.Concurrency {
+		if freshLimit := req.concurrencyLimit(fresh); freshLimit != limit {
 			release(result)
-			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, fresh.Concurrency, budget)
+			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, freshLimit, budget)
 			if !attempted {
 				continue
 			}
@@ -1736,8 +1748,8 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 				continue
 			}
 			if budget != nil && budget.limited {
-				knownFull := candidate.loadKnown && candidate.account.Concurrency > 0 &&
-					candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency
+				limit := req.concurrencyLimit(candidate.account)
+				knownFull := candidate.loadKnown && limit > 0 && candidate.loadInfo.CurrentConcurrency >= limit
 				if budget.wasAttempted(candidate.account.ID) != wantAttempted || knownFull != wantKnownFull {
 					continue
 				}
@@ -1761,7 +1773,7 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 				Account: fresh,
 				WaitPlan: &AccountWaitPlan{
 					AccountID:      fresh.ID,
-					MaxConcurrency: fresh.Concurrency,
+					MaxConcurrency: req.concurrencyLimit(fresh),
 					Timeout:        cfg.FallbackWaitTimeout,
 					MaxWaiting:     cfg.FallbackMaxWaiting,
 				},

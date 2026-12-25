@@ -1574,6 +1574,19 @@ func (a *Account) IsOpenAI() bool {
 	return a.Platform == PlatformOpenAI
 }
 
+const OpenAISoftConcurrencyExtraKey = "openai_soft_concurrency"
+
+// openAIConcurrencyLimit uses the same account slot counter for both classes.
+// Only a binding to this account can use the space above the soft limit.
+func (a *Account) openAIConcurrencyLimit(sticky bool) int {
+	if !sticky && a.IsOpenAI() && a.Concurrency > 0 {
+		if soft := parseExtraInt(a.Extra[OpenAISoftConcurrencyExtraKey]); soft > 0 && soft < a.Concurrency {
+			return soft
+		}
+	}
+	return a.Concurrency
+}
+
 func (a *Account) IsOpenAILongContextBillingEnabled() bool {
 	if a == nil || !a.IsOpenAI() || a.Extra == nil {
 		return false
