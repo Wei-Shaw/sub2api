@@ -841,7 +841,7 @@
               class="input-label mb-0"
               for="bulk-edit-concurrency-enabled"
             >
-              {{ t('admin.accounts.concurrency') }}
+              {{ allOpenAIPassthroughCapable ? t('admin.accounts.hardConcurrency') : t('admin.accounts.concurrency') }}
             </label>
             <input
               v-model="enableConcurrency"
@@ -863,6 +863,13 @@
             @input="concurrency = Math.max(1, concurrency || 1)"
           />
         </div>
+        <OpenAISoftConcurrencyField
+          v-if="allOpenAIPassthroughCapable"
+          v-model="softConcurrency"
+          v-model:enabled="enableSoftConcurrency"
+          :hard-limit="enableConcurrency ? concurrency : undefined"
+          bulk
+        />
         <div>
           <div class="mb-3 flex items-center justify-between">
             <label
@@ -1682,6 +1689,7 @@ import {
 } from '@/components/account/credentialsBuilder'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import OpenAISoftConcurrencyField from '@/components/account/OpenAISoftConcurrencyField.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   OPENAI_IMAGE_SIZE_TIERS_EXTRA_KEY,
@@ -1849,6 +1857,7 @@ const headerOverrideAllowVariables = computed(
 const enableHeaderOverride = ref(false)
 const enableProxy = ref(false)
 const enableConcurrency = ref(false)
+const enableSoftConcurrency = ref(false)
 const enableLoadFactor = ref(false)
 const enablePriority = ref(false)
 const enableRateMultiplier = ref(false)
@@ -1887,6 +1896,7 @@ const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 const proxyId = ref<number | null>(null)
 const concurrency = ref(1)
+const softConcurrency = ref<number | ''>('')
 const loadFactor = ref<number | null>(null)
 const priority = ref(1)
 const rateMultiplier = ref(1)
@@ -2176,6 +2186,9 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
 
   if (enableConcurrency.value) {
     updates.concurrency = concurrency.value
+  }
+  if (enableSoftConcurrency.value && allOpenAIPassthroughCapable.value) {
+    ensureExtra().openai_soft_concurrency = softConcurrency.value || 0
   }
 
   if (enableLoadFactor.value) {
@@ -2490,6 +2503,7 @@ const handleSubmit = async () => {
     enableHeaderOverride.value ||
     enableProxy.value ||
     enableConcurrency.value ||
+    (enableSoftConcurrency.value && allOpenAIPassthroughCapable.value) ||
     enableLoadFactor.value ||
     enablePriority.value ||
     enableRateMultiplier.value ||
@@ -2639,6 +2653,8 @@ watch(
       enableHeaderOverride.value = false
       enableProxy.value = false
       enableConcurrency.value = false
+      enableSoftConcurrency.value = false
+      softConcurrency.value = ''
       enableLoadFactor.value = false
       enablePriority.value = false
       enableRateMultiplier.value = false
