@@ -583,6 +583,9 @@ gateway:
   # Image stream data interval timeout (seconds), 0=disable; independent from ordinary text streams
   # 图片流数据间隔超时（秒），0=禁用；独立于普通文本流式
   image_stream_data_interval_timeout: 900
+  # Per-image limit before Base64 encoding for URL backfill (1–128 MiB). Oversized images keep their URL.
+  # 回填原图上限，单位 MiB。调高会增加内存占用。环境变量 IMAGES_URL_TO_B64_MAX_MB。
+  images_url_to_b64_max_mb: 20
   # Image stream keepalive interval (seconds), 0=disable; independent from ordinary text streams
   # 图片流式 keepalive 间隔（秒），0=禁用；独立于普通文本流式
   image_stream_keepalive_interval: 10

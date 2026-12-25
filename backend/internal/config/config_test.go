@@ -149,6 +149,27 @@ func TestLoadDefaultMinOutputTokens(t *testing.T) {
 	require.Equal(t, 128, cfg.Gateway.MinOutputTokens)
 }
 
+func TestLoadImagesURLToB64MaxMB(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"", 20}, {"48", 48}, {"1", 1}, {"128", 128}, {"0", 0}, {"-1", 0}, {"129", 0},
+	} {
+		t.Run("env="+tc.value, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			t.Setenv("IMAGES_URL_TO_B64_MAX_MB", tc.value)
+			cfg, err := Load()
+			if tc.want == 0 {
+				require.ErrorContains(t, err, "gateway.images_url_to_b64_max_mb")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Gateway.ImagesURLToB64MaxMB)
+		})
+	}
+}
+
 func TestLoadMinOutputTokensFromEnv(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("GATEWAY_MIN_OUTPUT_TOKENS", "16")
