@@ -401,6 +401,12 @@ gateway:
   # ChatGPT Frameless Live 单会话硬上限（秒）。
   live:
     max_session_duration_seconds: 3600
+  # 仅限制独立 /alpha/search 请求；同一用户的所有 API Key 在单个进程内共享。
+  # 排队期间不占用用户或账号的通用并发额度；队列满或等待超时返回 429。
+  alpha_search:
+    # 0 关闭；最多额外排队两倍于此值的请求。
+    max_concurrent_per_user: 3
+    wait_timeout_seconds: 15
   # OpenAI Responses WebSocket 配置（默认开启，可按需回滚到 HTTP）
   openai_ws:
     # 新版 WS mode 路由（默认关闭）。关闭时忽略账号级 WS mode（包括 http_bridge），保持 legacy ctx_pool 行为。

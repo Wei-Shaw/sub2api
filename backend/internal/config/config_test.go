@@ -279,6 +279,20 @@ func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	require.Equal(t, "app-user", cfg.Redis.Username)
 }
 
+func TestAlphaSearchConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, AlphaSearchConfig{MaxConcurrentPerUser: 3, WaitTimeoutSeconds: 15}, cfg.Gateway.AlphaSearch)
+
+	cfg.Gateway.AlphaSearch.WaitTimeoutSeconds = 0
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.wait_timeout_seconds")
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = 0
+	require.NoError(t, cfg.Validate())
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = -1
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.max_concurrent_per_user")
+}
+
 func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()
