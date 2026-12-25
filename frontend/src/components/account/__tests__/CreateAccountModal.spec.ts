@@ -276,6 +276,22 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     wrapper.unmount()
   })
 
+  it('does not carry the non-Codex-only restriction over to an OAuth account', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-testid="pool-mode-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="non-codex-only-toggle"]').trigger('click')
+    await selectButtonByText(wrapper, 'OAuth')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex import')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-session"]').trigger('click')
+    await flushPromises()
+    expect(importCodexSessionMock).toHaveBeenCalledTimes(1)
+    expect(importCodexSessionMock.mock.calls[0][0].extra).not.toHaveProperty('non_codex_only')
+    wrapper.unmount()
+  })
+
   it('fills the name and notes from the unsaved API key and its adaptive Chat URL', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'Kimi')

@@ -6235,7 +6235,7 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   } else {
     delete extra.codex_cli_only_allow_app_server
   }
-  if (supportsCodexClientRestriction.value && nonCodexOnlyEnabled.value) {
+  if (accountCategory.value === 'apikey' && poolModeEnabled.value && nonCodexOnlyEnabled.value) {
     extra.non_codex_only = true
   } else {
     delete extra.non_codex_only

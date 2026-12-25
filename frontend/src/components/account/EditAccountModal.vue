@@ -6850,7 +6850,7 @@ const handleSubmit = async () => {
         } else {
           delete newExtra.codex_cli_only_allow_app_server
         }
-        if (supportsCodexClientRestriction.value && nonCodexOnlyEnabled.value) {
+        if (props.account.type === 'apikey' && poolModeEnabled.value && nonCodexOnlyEnabled.value) {
           newExtra.non_codex_only = true
         } else if (currentExtra.non_codex_only === true) {
           newExtra.non_codex_only = false
