@@ -615,6 +615,13 @@ func resolveModelsListCacheTTL(cfg *config.Config) time.Duration {
 	return time.Duration(cfg.Gateway.ModelsListCacheTTLSeconds) * time.Second
 }
 
+// A group can switch between a concrete platform and composite routing.
+// Keep the existing invalidation keys, but only reuse the same account scope.
+type modelsListCacheEntry struct {
+	models []string
+	shared bool
+}
+
 func modelsListCacheKey(groupID *int64, platform string) string {
 	return fmt.Sprintf("%d|%s", derefGroupID(groupID), strings.TrimSpace(platform))
 }
@@ -680,6 +687,8 @@ type AccountSelectionResult struct {
 	stickySessionCleared bool
 	// stickySessionBound 标记本次选号在转发前向缓存写入了当前选中账号的临时粘性绑定。
 	stickySessionBound bool
+	// preserveStickyBinding 标记本次选号为临时溢出，调用方准入后不得覆写既有粘性绑定。
+	preserveStickyBinding bool
 	// profitGate 携带本次选号真实生效的利润门（无门为 nil）。门安装在调度栈的
 	// 局部 ctx 上，handler 必须经 ContextWithSelectionProfitGate 重放后才能在
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。
@@ -692,6 +701,11 @@ type AccountSelectionResult struct {
 // ProfitGateActive 报告本次选号是否处于利润门之下。
 func (r *AccountSelectionResult) ProfitGateActive() bool {
 	return r != nil && r.profitGate != nil
+}
+
+// PreserveStickyBinding 报告本次选号是否需要保留既有粘性绑定（临时溢出不得覆写）。
+func (r *AccountSelectionResult) PreserveStickyBinding() bool {
+	return r != nil && r.preserveStickyBinding
 }
 
 // StickyInitialAccountID 返回选号入口在实际生效分组上观测到的既有粘性绑定账号 ID。
@@ -868,6 +882,9 @@ type UpstreamFailoverError struct {
 	// account over a fresh connection; the reset is not an account failure and
 	// must not trigger sticky-session escape or a schedule-result failure.
 	ConnectionResetBeforeOutput bool
+	// StreamReadErrorCode is the stable client code for an upstream stream that
+	// broke before any output. ClientMessage holds the matching sanitized text.
+	StreamReadErrorCode string
 	// streamUsageLimitReached 标记流内 usage_limit_reached：账号未消耗同账号重试窗口
 	// 就直接切换，因此换号只受常规切换上限约束，不受 OAuth 429 的账号数上限约束。
 	streamUsageLimitReached bool
@@ -1584,9 +1601,6 @@ func (s *GatewayService) getOAuthToken(ctx context.Context, account *Account) (s
 	return accessToken, "oauth", nil
 }
 
-// GetAvailableModels returns the list of models available for a group
-// It aggregates model_mapping keys from all schedulable accounts in the group
-
 // DoGrokNativeResponsesJSON POSTs a non-streaming Responses body to the account's
 // Grok upstream and returns the raw JSON body. Used by /v1/web_search.
 // Gin-free: UA is always the pinned Grok CLI identity (resolveGrokUpstreamUserAgent ignores inbound).
@@ -1681,20 +1695,38 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 	return s.accountRepo.ListSchedulable(ctx)
 }
 
+// GetAvailableModels uses the same platform pool as OpenAI-compatible scheduling.
+// Group allowlists and channel restrictions still apply after the catalog lookup.
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	shared := s.cfg.UsesSharedSimpleModePool() && domain.UsesOpenAIGateway(platform)
+	return s.getAvailableModels(ctx, groupID, platform, shared)
+}
+
+// GetCompositePlatformModels keeps discovery scoped to the accounts considered
+// by resolveCompositeModelOwnership, even in shared simple mode.
+func (s *GatewayService) GetCompositePlatformModels(ctx context.Context, groupID *int64, platform string) []string {
+	return s.getAvailableModels(ctx, groupID, platform, false)
+}
+
+func (s *GatewayService) getAvailableModels(ctx context.Context, groupID *int64, platform string, shared bool) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
-			if models, ok := cached.([]string); ok {
+			if entry, ok := cached.(modelsListCacheEntry); ok && entry.shared == shared {
 				modelsListCacheHitTotal.Add(1)
-				return cloneStringSlice(models)
+				return cloneStringSlice(entry.models)
 			}
 		}
 	}
 	modelsListCacheMissTotal.Add(1)
 
-	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
-
+	var accounts []Account
+	var err error
+	if shared {
+		accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+	} else {
+		accounts, err = s.listModelCatalogAccounts(ctx, groupID)
+	}
 	if err != nil || len(accounts) == 0 {
 		return nil
 	}
@@ -1761,7 +1793,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	}
 	if !hasAnyMapping {
 		if s.modelsListCache != nil {
-			s.modelsListCache.Set(cacheKey, []string(nil), s.modelsListCacheTTL)
+			s.modelsListCache.Set(cacheKey, modelsListCacheEntry{shared: shared}, s.modelsListCacheTTL)
 			modelsListCacheStoreTotal.Add(1)
 		}
 		return nil
@@ -1785,7 +1817,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	}
 
 	if s.modelsListCache != nil {
-		s.modelsListCache.Set(cacheKey, cloneStringSlice(models), s.modelsListCacheTTL)
+		s.modelsListCache.Set(cacheKey, modelsListCacheEntry{models: cloneStringSlice(models), shared: shared}, s.modelsListCacheTTL)
 		modelsListCacheStoreTotal.Add(1)
 	}
 	return cloneStringSlice(models)

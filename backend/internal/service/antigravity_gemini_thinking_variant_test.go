@@ -36,7 +36,10 @@ func TestGeminiThinkingLevelFromBody(t *testing.T) {
 		{"budget 4000 (agy medium)", `{"generationConfig":{"thinkingConfig":{"thinkingBudget":4000}}}`, "medium"},
 		{"budget 24576", `{"generationConfig":{"thinkingConfig":{"thinkingBudget":24576}}}`, "high"},
 		{"thinkingLevel wins over budget", `{"generationConfig":{"thinkingConfig":{"thinkingBudget":24576,"thinkingLevel":"low"}}}`, "low"},
+		{"thinkingLevel minimal", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}`, "low"},
 		{"thinkingLevel medium", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MEDIUM"}}}`, "medium"},
+		{"thinkingLevel xhigh", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"XHIGH"}}}`, "xhigh"},
+		{"thinkingLevel max", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MAX"}}}`, "xhigh"},
 		{"invalid json", `{"generationConfig":`, "high"},
 	}
 	for _, tt := range tests {
@@ -255,6 +258,20 @@ func TestGetMappedModelKeepsSuffixedGemini4TierIDs(t *testing.T) {
 		require.Equal(t, "gemini-4-neon-medium", svc.getMappedModelForThinkingLevel(account, "gemini-4-neon", "medium"))
 		// 裸名解析不会因为目录里有 -xhigh 而主动升档。
 		require.Equal(t, "gemini-4-neon-high", svc.getMappedModelForThinkingLevel(account, "gemini-4-neon", "high"))
+		// 显式请求 thinkingLevel=XHIGH 或 compat output_config.effort=xhigh/max 时命中 -xhigh；
+		// 目标模型无 -xhigh 变体时自动降级到 -high。
+		require.Equal(t, "gemini-4-neon-xhigh",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-neon",
+				geminiThinkingLevelFromBody([]byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"XHIGH"}}}`))))
+		require.Equal(t, "gemini-4-neon-xhigh",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-neon",
+				geminiThinkingLevelFromClaudeBody([]byte(`{"output_config":{"effort":"xhigh"}}`), nil)))
+		require.Equal(t, "gemini-4-neon-low",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-neon",
+				geminiThinkingLevelFromClaudeBody([]byte(`{"thinking":{"type":"disabled"},"output_config":{"effort":"xhigh"}}`), &antigravity.ThinkingConfig{Type: "disabled"})))
+		require.Equal(t, "gemini-4-carbon-high",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-carbon",
+				geminiThinkingLevelFromBody([]byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"XHIGH"}}}`))))
 	})
 }
 
