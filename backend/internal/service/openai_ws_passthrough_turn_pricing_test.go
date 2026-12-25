@@ -70,11 +70,14 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 
 	var hooksMu sync.Mutex
 	var callbacks []string
+	var capturedRequest string
 	afterTurnCalls := 0
 	hooks := &OpenAIWSIngressHooks{
-		BeforeRequest: func(int, []byte, string) error {
+		MaxReasoningEffort: "low",
+		BeforeRequest: func(_ int, payload []byte, _ string) error {
 			hooksMu.Lock()
 			callbacks = append(callbacks, "before_request")
+			capturedRequest = string(payload)
 			hooksMu.Unlock()
 			return nil
 		},
@@ -108,10 +111,13 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 	require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
 
 	writeCtx, cancelWrite := context.WithTimeout(context.Background(), time.Second)
-	err = clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1"}`))
+	followup := `{"type":"response.create","model":"gpt-5.1","reasoning":{"effort":"high"},"input":"original follow-up"}`
+	err = clientConn.Write(writeCtx, coderws.MessageText, []byte(followup))
 	cancelWrite()
 	require.NoError(t, err)
-	require.Equal(t, "response.create", gjson.GetBytes(requirePassthroughUpstreamWrite(t, upstream, time.Second), "type").String())
+	forwarded := requirePassthroughUpstreamWrite(t, upstream, time.Second)
+	require.Equal(t, "response.create", gjson.GetBytes(forwarded, "type").String())
+	require.Equal(t, "low", gjson.GetBytes(forwarded, "reasoning.effort").String())
 	upstream.Send(`{"type":"response.completed","response":{"id":"resp_pricing_2","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
 	event, err = readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
 	require.NoError(t, err)
@@ -120,10 +126,12 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 	hooksMu.Lock()
 	gotCallbacks := append([]string(nil), callbacks...)
 	gotAfter := afterTurnCalls
+	gotRequest := capturedRequest
 	hooksMu.Unlock()
 
 	require.Equal(t, []string{"before_request", "before_turn"}, gotCallbacks)
 	require.Equal(t, 2, gotAfter)
+	require.Equal(t, followup, gotRequest, "audit must retain the client frame before policy rewrites")
 }
 
 func TestPassthroughIngressBeforeTurnRejectionDoesNotForwardFollowUp(t *testing.T) {

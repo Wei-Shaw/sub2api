@@ -224,6 +224,7 @@ export interface ContentModerationLog {
   category_scores: Record<string, number>
   threshold_snapshot: Record<string, number>
   input_excerpt: string
+  has_request_body?: boolean
   upstream_latency_ms: number | null
   error: string
   violation_count: number
@@ -321,6 +322,11 @@ export async function listLogs(
   return data
 }
 
+export async function getLogRequestBody(id: number): Promise<{ request_body: string }> {
+  const { data } = await apiClient.get<{ request_body: string }>(`/admin/risk-control/logs/${id}/request-body`)
+  return data
+}
+
 export async function unbanUser(userID: number): Promise<ContentModerationUnbanUserResponse> {
   const { data } = await apiClient.post<ContentModerationUnbanUserResponse>(
     `/admin/risk-control/users/${userID}/unban`
@@ -341,6 +347,7 @@ export async function clearFlaggedHashes(): Promise<ClearFlaggedHashesResponse> 
 }
 
 export const riskControlAPI = {
+  getLogRequestBody,
   getConfig,
   updateConfig,
   searchAccounts,

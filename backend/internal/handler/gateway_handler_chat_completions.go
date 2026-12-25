@@ -59,6 +59,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
+	captureCyberPolicyRequestBody(c, body)
 
 	setOpsRequestContext(c, "", false)
 

@@ -188,6 +188,7 @@ func TestOpenAIResponsesWebSocketV2PassthroughCyberMarkIsConsumedAfterTurn(t *te
 		return len(logs) == 1 && logs[0].Action == service.ContentModerationActionCyberPolicy &&
 			strings.Contains(logs[0].Error, "upstream_usage=in:11,out:3")
 	}, 3*time.Second, 10*time.Millisecond, "handler AfterTurn must call recordCyberPolicyIfMarked and write the risk-control event")
+	require.Equal(t, requestPayload, harness.moderationRepo.logSnapshot()[0].RequestBody)
 
 	keyCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	keyCtx.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", strings.NewReader(requestPayload))
@@ -229,6 +230,44 @@ func TestOpenAIResponsesWebSocketV2PassthroughCyberMarkIsConsumedAfterTurn(t *te
 		t.Fatalf("blocked follow-up reached upstream: %s", second)
 	default:
 	}
+}
+
+func TestOpenAIResponsesWebSocketV2CyberRecordsOffendingFollowup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		require.NoError(t, err)
+		defer func() { _ = conn.CloseNow() }()
+		for _, event := range []string{
+			`{"type":"response.completed","response":{"id":"resp_first","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`,
+			`{"type":"response.failed","response":{"id":"resp_second","model":"gpt-5.1","error":{"code":"cyber_policy","message":"blocked follow-up"}}}`,
+		} {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			_, _, err = conn.Read(ctx)
+			require.NoError(t, err)
+			err = conn.Write(ctx, coderws.MessageText, []byte(event))
+			cancel()
+			require.NoError(t, err)
+		}
+	}))
+	defer upstreamServer.Close()
+	harness := newOpenAIWSPassthroughHandlerHarness(t, upstreamServer.URL)
+	first := `{"type":"response.create","model":"gpt-5.1","input":"first harmless request"}`
+	second := `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_first","input":"second request evidence"}`
+	for i, payload := range []string{first, second} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := harness.clientConn.Write(ctx, coderws.MessageText, []byte(payload))
+		require.NoError(t, err)
+		_, event, err := harness.clientConn.Read(ctx)
+		cancel()
+		require.NoError(t, err)
+		require.Equal(t, []string{"response.completed", "response.failed"}[i], gjson.GetBytes(event, "type").String())
+	}
+	require.Eventually(t, func() bool { return len(harness.moderationRepo.logSnapshot()) == 1 }, 3*time.Second, 10*time.Millisecond)
+	log := harness.moderationRepo.logSnapshot()[0]
+	require.Equal(t, second, log.RequestBody)
+	require.Contains(t, log.InputExcerpt, "second request evidence")
+	require.NotContains(t, log.RequestBody, "first harmless request")
 }
 
 func TestOpenAIResponsesWebSocketV2PassthroughNonCyberTurnAllowsFollowup(t *testing.T) {

@@ -90,6 +90,10 @@ func (r *contentModerationTestRepo) CreateLog(ctx context.Context, log *ContentM
 	return nil
 }
 
+func (r *contentModerationTestRepo) GetLogRequestBody(context.Context, int64) (string, error) {
+	return "", ErrContentModerationLogNotFound
+}
+
 func (r *contentModerationTestRepo) ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error) {
 	return nil, nil, nil
 }

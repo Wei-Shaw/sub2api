@@ -1368,6 +1368,10 @@ func (r *contentModerationHandlerTestRepo) logSnapshot() []service.ContentModera
 	return append([]service.ContentModerationLog(nil), r.logs...)
 }
 
+func (r *contentModerationHandlerTestRepo) GetLogRequestBody(context.Context, int64) (string, error) {
+	return "", service.ErrContentModerationLogNotFound
+}
+
 func (r *contentModerationHandlerTestRepo) ListLogs(ctx context.Context, filter service.ContentModerationLogFilter) ([]service.ContentModerationLog, *pagination.PaginationResult, error) {
 	return nil, nil, nil
 }

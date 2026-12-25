@@ -417,6 +417,8 @@ type ContentModerationLog struct {
 	CategoryScores    map[string]float64           `json:"category_scores"`
 	ThresholdSnapshot map[string]float64           `json:"threshold_snapshot"`
 	InputExcerpt      string                       `json:"input_excerpt"`
+	RequestBody       string                       `json:"-"`
+	HasRequestBody    bool                         `json:"has_request_body"`
 	UpstreamLatencyMS *int                         `json:"upstream_latency_ms,omitempty"`
 	Error             string                       `json:"error"`
 	ViolationCount    int                          `json:"violation_count"`
@@ -493,6 +495,7 @@ type ContentModerationClearHashesResult struct {
 type ContentModerationRepository interface {
 	CreateLog(ctx context.Context, log *ContentModerationLog) error
 	ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error)
+	GetLogRequestBody(ctx context.Context, id int64) (string, error)
 	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block；
 	// excludeCyberPolicy 为 true 时额外排除 cyber_policy 行）。
 	CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error)
@@ -1604,6 +1607,15 @@ func (s *ContentModerationService) ListLogs(ctx context.Context, filter ContentM
 		filter.Pagination.SortOrder = pagination.SortOrderDesc
 	}
 	return s.repo.ListLogs(ctx, filter)
+}
+
+var ErrContentModerationLogNotFound = infraerrors.NotFound("CONTENT_MODERATION_LOG_NOT_FOUND", "content moderation log not found")
+
+func (s *ContentModerationService) GetLogRequestBody(ctx context.Context, id int64) (string, error) {
+	if id <= 0 {
+		return "", infraerrors.BadRequest("INVALID_LOG_ID", "Invalid log ID")
+	}
+	return s.repo.GetLogRequestBody(ctx, id)
 }
 
 func (s *ContentModerationService) UnbanUser(ctx context.Context, userID int64) (*ContentModerationUnbanUserResult, error) {
@@ -3377,6 +3389,7 @@ type CyberPolicyRecordInput struct {
 	Category        string
 	Model           string
 	Prompt          string
+	RequestBody     string // Original client payload, before gateway transformations.
 	UpstreamMessage string
 	UpstreamBody    string
 	UpstreamStatus  int
@@ -3449,9 +3462,11 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		HighestCategory: category,
 		HighestScore:    1.0,
 		InputExcerpt:    trimRunes(redactContentModerationSecrets(strings.TrimSpace(in.Prompt)), maxFlaggedModerationExcerptRunes),
+		RequestBody:     redactContentModerationRequestBody(in.RequestBody),
 		Error:           trimRunes(redactContentModerationSecrets(errBody), maxFlaggedModerationExcerptRunes),
 		CreatedAt:       time.Now(),
 	}
+	log.HasRequestBody = log.RequestBody != ""
 	// 开关开时 cyber_policy 不参与封号计数：当次不判定（此处跳过），
 	// 历史行由 CountFlaggedByUserSince 的 excludeCyberPolicy 排除。
 	autoBanned := false

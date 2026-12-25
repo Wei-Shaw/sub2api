@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"regexp"
 	"strings"
@@ -17,17 +18,18 @@ func TestContentModerationRepositoryEngineMetaInsert(t *testing.T) {
 	for _, meta := range []*service.ContentModerationEngineMeta{nil, {Engine: "typesafe", Model: "jev-fixed", RulesVersion: "rules-v1", SkippedImages: 1}} {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
-		args := make([]driver.Value, 26)
+		args := make([]driver.Value, 27)
 		for i := range args {
 			args[i] = sqlmock.AnyArg()
 		}
+		args[26] = `{"input":"original request"}`
 		if meta == nil {
 			args[25] = nil
 		} else {
 			args[25] = `{"engine":"typesafe","model":"jev-fixed","rules_version":"rules-v1","skipped_images":1}`
 		}
 		mock.ExpectQuery("INSERT INTO content_moderation_logs").WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(1, time.Now()))
-		err = NewContentModerationRepository(db).CreateLog(context.Background(), &service.ContentModerationLog{EngineMeta: meta})
+		err = NewContentModerationRepository(db).CreateLog(context.Background(), &service.ContentModerationLog{EngineMeta: meta, RequestBody: `{"input":"original request"}`})
 		require.NoError(t, err)
 		require.NoError(t, mock.ExpectationsWereMet())
 		mock.ExpectClose()
@@ -40,11 +42,13 @@ func TestContentModerationRepositoryEngineMetaRead(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		columns := []string{"id", "request_id", "user_id", "user_email", "api_key_id", "api_key_name", "group_id", "group_name", "endpoint", "provider", "model", "mode", "action", "flagged", "highest_category", "highest_score", "category_scores", "threshold_snapshot", "input_excerpt", "upstream_latency_ms", "error", "violation_count", "auto_banned", "email_sent", "status", "queue_delay_ms", "matched_keyword", "created_at", "engine_meta"}
-		mock.ExpectQuery("SELECT[\\s\\S]*l.engine_meta").WillReturnRows(sqlmock.NewRows(columns).AddRow(1, "req", nil, "", nil, "", nil, "", "/v1/responses", "business", "gpt-model", "observe", "allow", false, "sexual", 0.1, `{"sexual":0.1}`, `{"sexual":0.8}`, "sample", 10, "", 0, false, false, "active", nil, "", time.Now(), meta))
+		columns := []string{"id", "request_id", "user_id", "user_email", "api_key_id", "api_key_name", "group_id", "group_name", "endpoint", "provider", "model", "mode", "action", "flagged", "highest_category", "highest_score", "category_scores", "threshold_snapshot", "input_excerpt", "upstream_latency_ms", "error", "violation_count", "auto_banned", "email_sent", "status", "queue_delay_ms", "matched_keyword", "created_at", "engine_meta", "has_request_body"}
+		mock.ExpectQuery("SELECT[\\s\\S]*l.engine_meta").WillReturnRows(sqlmock.NewRows(columns).AddRow(1, "req", nil, "", nil, "", nil, "", "/v1/responses", "business", "gpt-model", "observe", "allow", false, "sexual", 0.1, `{"sexual":0.1}`, `{"sexual":0.8}`, "sample", 10, "", 0, false, false, "active", nil, "", time.Now(), meta, true))
 		logs, _, err := NewContentModerationRepository(db).ListLogs(context.Background(), service.ContentModerationLogFilter{})
 		require.NoError(t, err)
 		require.Len(t, logs, 1)
+		require.True(t, logs[0].HasRequestBody)
+		require.Empty(t, logs[0].RequestBody)
 		require.Equal(t, "gpt-model", logs[0].Model)
 		if meta == nil {
 			require.Nil(t, logs[0].EngineMeta)
@@ -56,6 +60,24 @@ func TestContentModerationRepositoryEngineMetaRead(t *testing.T) {
 		mock.ExpectClose()
 		require.NoError(t, db.Close())
 	}
+}
+
+func TestContentModerationRepositoryGetLogRequestBody(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewContentModerationRepository(db)
+	query := regexp.QuoteMeta("SELECT request_body FROM content_moderation_logs WHERE id = $1")
+	for _, body := range []string{`{"input":"original request"}`, ""} {
+		mock.ExpectQuery(query).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"request_body"}).AddRow(body))
+		got, err := repo.GetLogRequestBody(context.Background(), 7)
+		require.NoError(t, err)
+		require.Equal(t, body, got)
+	}
+	mock.ExpectQuery(query).WithArgs(int64(8)).WillReturnError(sql.ErrNoRows)
+	_, err = repo.GetLogRequestBody(context.Background(), 8)
+	require.ErrorIs(t, err, service.ErrContentModerationLogNotFound)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestBuildContentModerationLogWhere_BlockedIncludesAllBlockActions(t *testing.T) {
