@@ -23,6 +23,9 @@ import (
 //     model). Returning 503 here misleads operators and trips reverse-proxy
 //     health checks; 404 lets the client surface the real problem.
 //
+//   - 403 forbidden_error — every account that could serve the model is
+//     reserved for Codex clients and this client did not qualify.
+//
 //   - 503 api_error — accounts that could serve the model exist but are
 //     temporarily exhausted (rate limit, quota auto-pause, runtime block) OR
 //     the group has no accounts at all. Both stay on 503 because retrying
@@ -33,10 +36,18 @@ type noAccountErrorClassification struct {
 	ErrType       string
 	Message       string
 	ModelNotFound bool // true when this is a 404 model_not_found classification
+	// ClientRestricted is true when Codex-only pools reject this client (403).
+	ClientRestricted bool
 	// RetryAfterSeconds carries the earliest recovery time the gateway could
 	// determine for a temporary availability failure. Zero means unknown; no
 	// Retry-After header is emitted in that case.
 	RetryAfterSeconds int
+}
+
+// isCapacityFailure separates temporary pool exhaustion from failures that only
+// a configuration or client change can resolve.
+func (classification noAccountErrorClassification) isCapacityFailure() bool {
+	return !classification.ModelNotFound && !classification.ClientRestricted
 }
 
 func customizeCompositeNoAccountResponse(c *gin.Context, apiKey *service.APIKey, selectionErr error, classification noAccountErrorClassification) noAccountErrorClassification {
@@ -78,7 +89,7 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 	// one message that names the real problem. It also flips the ops attribution
 	// from a local model-configuration issue to routing capacity, because call
 	// sites gate markOpsRoutingCapacityLimitedIfNoAvailable on ModelNotFound.
-	if fallback.ModelNotFound {
+	if !fallback.isCapacityFailure() {
 		return fallback
 	}
 	match := selectionModelRateLimitedPattern.FindStringSubmatch(strings.ToLower(err.Error()))
@@ -157,6 +168,14 @@ func classifyNoAccountError(
 			ModelNotFound: true,
 		}
 	}
+	if result.CodexClientRestricted {
+		return noAccountErrorClassification{
+			Status:           http.StatusForbidden,
+			ErrType:          "forbidden_error",
+			Message:          service.CodexPoolRejectionMessage(ctx),
+			ClientRestricted: true,
+		}
+	}
 	fallback.RetryAfterSeconds = result.RetryAfterSeconds
 	return fallback
 }
@@ -180,6 +199,8 @@ func classifyNoAccountErrorFromGin(
 	classification.applyRetryAfter(c)
 	if classification.ModelNotFound {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	} else if classification.ClientRestricted {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
 	}
 	return classification
 }

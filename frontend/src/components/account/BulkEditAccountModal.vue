@@ -1050,6 +1050,13 @@
           <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">
             {{ t('admin.accounts.openai.codexCLIOnlyDesc') }}
           </p>
+          <p
+            v-if="targetSelectedTypes.includes('apikey')"
+            data-testid="bulk-edit-codex-cli-only-pool-hint"
+            class="mb-3 text-xs text-amber-600 dark:text-amber-400"
+          >
+            {{ t('admin.accounts.openai.codexCLIOnlyPoolHint') }}
+          </p>
           <button
             id="bulk-edit-openai-codex-cli-only-toggle"
             type="button"

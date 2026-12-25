@@ -104,8 +104,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	var lastUpstreamErr error
 
 	// Discovery also uses pool admission, including pinned-account fallback.
-	// This GET request has no body; evaluate the original client headers.
-	c.Request = c.Request.WithContext(h.gatewayService.WithCodexClientRestriction(c.Request.Context(), c, nil))
+	c.Request = c.Request.WithContext(h.gatewayService.WithCodexClientDiscoveryRestriction(c.Request.Context(), c))
 
 	for {
 		account, err := h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, "", "", failedAccountIDs)

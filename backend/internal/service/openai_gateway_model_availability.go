@@ -83,6 +83,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
 		// the pool-level hint must be omitted rather than inflated by a cooling peer.
 		hasUncooledCandidate := false
+		hasRestrictedCandidate, hasClientEligibleCandidate := false, false
 		for i := range accounts {
 			diag.HasAccountsInPool = true
 			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
@@ -96,6 +97,12 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			if supported {
 				diag.HasModelSupport = true
+				// Accounts that never accept this client must not shape its retry hint.
+				if codexPoolRejectsClient(ctx, &accounts[i]) {
+					hasRestrictedCandidate = true
+					continue
+				}
+				hasClientEligibleCandidate = true
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
 					if earliestRecovery == 0 || remaining < earliestRecovery {
 						earliestRecovery = remaining
@@ -105,6 +112,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 				}
 			}
 		}
+		diag.CodexClientRestricted = hasRestrictedCandidate && !hasClientEligibleCandidate
 		if hasUncooledCandidate {
 			earliestRecovery = 0
 		}

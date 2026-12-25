@@ -23,6 +23,9 @@ type ModelAvailabilityDiagnosis struct {
 	// HasRetiredSubscriptionModel records a ChatGPT upstream blocked by model
 	// retirement, so an unsupported request can include migration guidance.
 	HasRetiredSubscriptionModel bool
+	// CodexClientRestricted is true when every model-capable account is a
+	// Codex-only pool that rejects this client, so retrying cannot succeed.
+	CodexClientRestricted bool
 	// RetryAfterSeconds is the shortest known cooldown among model-capable
 	// accounts, rounded up and capped by gateway.retry_after_max_seconds. Zero
 	// means no recovery time could be determined, in which case handlers must

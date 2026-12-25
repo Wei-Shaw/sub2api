@@ -25,7 +25,7 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 	}
 	// Pinned discovery may fall back to scheduling, which needs client evidence
 	// to admit Codex-only pools even for bodyless model-list requests.
-	c.Request = c.Request.WithContext(h.openAIGatewayService.WithCodexClientRestriction(c.Request.Context(), c, nil))
+	c.Request = c.Request.WithContext(h.openAIGatewayService.WithCodexClientDiscoveryRestriction(c.Request.Context(), c))
 	response, account, err := h.openAIGatewayService.FetchPinnedOpenAIModelsList(
 		c.Request.Context(), group, h.maxAccountSwitches, etag,
 	)

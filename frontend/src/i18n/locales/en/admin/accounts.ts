@@ -748,6 +748,8 @@ export default {
         codexCLIOnly: 'Codex official clients only',
         codexCLIOnlyDesc:
           'Applies to OpenAI OAuth and API Key pool accounts. When enabled, requests must pass Codex client checks. Pool accounts are skipped during routing for other requests, which can use other eligible accounts.',
+        codexCLIOnlyPoolHint:
+          'The selection includes API Key accounts. Accounts without pool mode save this setting but ignore it until pool mode is turned on, when the restriction takes effect immediately.',
         codexCLIOnlyAppServer: 'Allow Codex app-server clients',
         codexCLIOnlyAppServerDesc:
           "Effective only when the switch above is on. When enabled, this account also allows third-party clients that embed the Codex engine over the app-server protocol (e.g. Claude Code's codex plugin); they still pass the global engine-fingerprint gate. OR-combined with the global app-server toggle.",

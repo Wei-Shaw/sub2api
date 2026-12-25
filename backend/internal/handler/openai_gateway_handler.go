@@ -850,7 +850,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 				cls = classifySelectionFailureError(err, cls)
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
-				if !cls.ModelNotFound {
+				if cls.isCapacityFailure() {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
 				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
@@ -870,7 +870,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if selection == nil || selection.Account == nil {
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
-			if !cls.ModelNotFound {
+			if cls.isCapacityFailure() {
 				markOpsRoutingCapacityLimited(c)
 			}
 			h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
@@ -1662,7 +1662,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				if err != nil {
 					cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
-					if !cls.ModelNotFound {
+					if cls.isCapacityFailure() {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
 					h.anthropicStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
@@ -1684,7 +1684,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if selection == nil || selection.Account == nil {
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
-			if !cls.ModelNotFound {
+			if cls.isCapacityFailure() {
 				markOpsRoutingCapacityLimited(c)
 			}
 			h.anthropicStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
@@ -3492,7 +3492,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			} else {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+				closeOpenAIWSNoAccount(wsSelectionCtx, c, wsConn, h.gatewayService, apiKey, wsForwardModel, requestPlatform)
 			}
 			return
 		}
@@ -3500,7 +3500,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			} else {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+				closeOpenAIWSNoAccount(wsSelectionCtx, c, wsConn, h.gatewayService, apiKey, wsForwardModel, requestPlatform)
 			}
 			return
 		}
@@ -4813,6 +4813,17 @@ func closeOpenAIClientWS(conn *coderws.Conn, status coderws.StatusCode, reason s
 	}
 	_ = conn.Close(status, reason)
 	_ = conn.CloseNow()
+}
+
+// closeOpenAIWSNoAccount tells clients rejected by Codex-only pools to stop
+// retrying; every other selection failure stays retryable.
+func closeOpenAIWSNoAccount(ctx context.Context, c *gin.Context, conn *coderws.Conn, diag service.ModelAvailabilityDiagnoser, apiKey *service.APIKey, model, platform string) {
+	if cls := classifyNoAccountError(ctx, diag, apiKey, model, model, platform); cls.ClientRestricted {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+		closeOpenAIClientWS(conn, coderws.StatusPolicyViolation, cls.Message)
+		return
+	}
+	closeOpenAIClientWS(conn, coderws.StatusTryAgainLater, "no available account")
 }
 
 func openAIWSNextAttemptMessage(current, retryPayload []byte, retryCurrentTurn bool) ([]byte, bool) {

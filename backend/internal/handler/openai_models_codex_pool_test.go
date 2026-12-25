@@ -35,7 +35,9 @@ func TestModelsDiscoveryCodexOnlyPoolRouting(t *testing.T) {
 			}{
 				{name: "official_client", userAgent: "codex_cli_rs/0.144.0", fingerprint: true, wantStatus: http.StatusOK, wantAccountIDs: []int64{1}, wantModel: "gpt-5.6"},
 				{name: "non_codex_client", userAgent: "curl/8.0", fingerprint: true, wantStatus: http.StatusServiceUnavailable},
-				{name: "missing_fingerprint", userAgent: "codex_cli_rs/0.144.0", wantStatus: http.StatusServiceUnavailable},
+				// Real Codex clients send no x-codex-* headers on GET /models.
+				{name: "official_client_without_fingerprint", userAgent: "codex_cli_rs/0.144.0", wantStatus: http.StatusOK, wantAccountIDs: []int64{1}, wantModel: "gpt-5.6"},
+				{name: "unrecognized_version", userAgent: "codex_cli_rs/invalid", wantStatus: http.StatusServiceUnavailable},
 				{name: "non_codex_uses_regular_account", userAgent: "curl/8.0", fingerprint: true, regularAccount: true, wantStatus: http.StatusOK, wantAccountIDs: []int64{2}, wantModel: "gpt-5.5"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

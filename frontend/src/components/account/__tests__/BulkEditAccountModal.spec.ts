@@ -368,6 +368,13 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
+  it('仅在选择包含 API Key 账号时提示池模式要求', () => {
+    for (const [selectedTypes, visible] of [[['oauth'], false], [['apikey'], true], [['oauth', 'apikey'], true]] as const) {
+      const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: [...selectedTypes] })
+      expect(wrapper.find('[data-testid="bulk-edit-codex-cli-only-pool-hint"]').exists()).toBe(visible)
+    }
+  })
+
   it('OpenAI OAuth 批量编辑应提交 codex_cli_only_allow_app_server 字段（需同时开启父开关）', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],
