@@ -31,6 +31,11 @@ func TestResponsesReasoningContentFallback(t *testing.T) {
 			want:      "raw reasoning",
 		},
 		{
+			name:      "summary_parts_are_paragraphs",
+			reasoning: `{"type":"reasoning","summary":[{"type":"summary_text","text":"first"},{"type":"summary_text","text":""},{"type":"summary_text","text":"second"}]}`,
+			want:      "first\n\nsecond",
+		},
+		{
 			name:      "summary_takes_precedence",
 			reasoning: `{"type":"reasoning","summary":[{"type":"summary_text","text":"short "},{"type":"summary_text","text":"summary"}],"content":[{"type":"reasoning_text","text":"full reasoning"}],"encrypted_content":"opaque-signature"}`,
 			want:      "short summary",
