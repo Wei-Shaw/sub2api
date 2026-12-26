@@ -411,7 +411,19 @@ func isUnambiguousClaudeSafeguardPayload(statusCode int, payload []byte) bool {
 	return false
 }
 
+func hasImageGenerationSafetyModel(models ...string) bool {
+	for _, m := range models {
+		if IsImageGenerationSafetyModel(m) {
+			return true
+		}
+	}
+	return false
+}
+
 func isClaudeSafeguardForAccount(account *Account, statusCode int, payload []byte, models ...string) bool {
+	if hasImageGenerationSafetyModel(models...) {
+		return false
+	}
 	if !isClaudeFamilyTarget(account, models...) && !isUnambiguousClaudeSafeguardPayload(statusCode, payload) {
 		return false
 	}
@@ -423,8 +435,12 @@ func isClaudeSafeguardForAccount(account *Account, statusCode int, payload []byt
 // when the target account/model belongs to the Anthropic/Claude family, and
 // restricts non-Claude OpenAI/compat accounts to unambiguous Anthropic/Bedrock
 // safeguard signatures so ordinary OpenAI/CN content_filter or
-// content_policy_violation errors stay on openai_safety (log-only).
+// content_policy_violation errors stay on openai_safety (and image models fall
+// through to log-only image_safety).
 func MarkClaudeSafeguardErrorForAccount(c *gin.Context, account *Account, statusCode int, payload []byte, usage *ClaudeUsage, models ...string) bool {
+	if hasImageGenerationSafetyModel(models...) {
+		return false
+	}
 	if !isClaudeFamilyTarget(account, models...) && !isUnambiguousClaudeSafeguardPayload(statusCode, payload) {
 		return false
 	}
@@ -438,6 +454,9 @@ func MarkClaudeSafeguardErrorForAccount(c *gin.Context, account *Account, status
 // MarkClaudeSafeguardErrorForModels scopes Claude Safeguard detection when only
 // model names (without an Account pointer) are in scope.
 func MarkClaudeSafeguardErrorForModels(c *gin.Context, platform string, statusCode int, payload []byte, usage *ClaudeUsage, models ...string) bool {
+	if hasImageGenerationSafetyModel(models...) {
+		return false
+	}
 	if !isClaudeModelName(models...) && !isUnambiguousClaudeSafeguardPayload(statusCode, payload) {
 		return false
 	}
@@ -446,8 +465,8 @@ func MarkClaudeSafeguardErrorForModels(c *gin.Context, platform string, statusCo
 
 // MarkNativeAnthropicRefusalOrSafety classifies stop_reason=="refusal" on
 // multi-provider Anthropic-protocol paths: Claude targets (or frames carrying
-// Anthropic stop_details) use Claude Safeguard governance, while non-Claude CN
-// models fall back to log-only openai_safety.
+// Anthropic stop_details) use Claude Safeguard governance, while non-Claude
+// models route through openai_safety (or log-only image_safety for image models).
 func MarkNativeAnthropicRefusalOrSafety(c *gin.Context, platform string, payload []byte, usage *ClaudeUsage, models ...string) bool {
 	hit, category, msg := DetectClaudeRefusalPayload(payload)
 	if !hit {

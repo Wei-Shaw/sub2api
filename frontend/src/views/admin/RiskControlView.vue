@@ -2311,7 +2311,9 @@ function resultLabel(row: ContentModerationLog): string {
 
 function resultBadgeClass(row: ContentModerationLog): string {
   if (row.action === 'block' || row.action === 'keyword_block') return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
-  if (row.action === 'cyber_policy' || row.action === 'claude_safeguard' || row.action === 'image_safety' || row.action === 'openai_safety') {
+  // image_safety stores the upstream image rejection in `error`; it is always log-only evidence and never counts toward auto-ban.
+  if (row.action === 'image_safety') return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
+  if (row.action === 'cyber_policy' || row.action === 'claude_safeguard' || row.action === 'openai_safety') {
     if (row.mode === 'risk_control_log_only' || row.mode === 'cyber_log_only') {
       return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
     }

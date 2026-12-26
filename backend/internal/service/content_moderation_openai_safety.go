@@ -21,14 +21,15 @@ const (
 )
 
 var (
-	openAIContentFilterMarkerBytes     = []byte("content_filter")
-	openAIIncompleteMarkerBytes        = []byte("incomplete")
-	openAIErrorMarkerBytes             = []byte("error")
-	openAIFailedMarkerBytes            = []byte("failed")
-	openAIProhibitedContentMarkerBytes = []byte("PROHIBITED_CONTENT")
-	openAISafetyUpperMarkerBytes       = []byte("SAFETY")
-	openAIBlocklistUpperMarkerBytes    = []byte("BLOCKLIST")
-	openAISpiiUpperMarkerBytes         = []byte("SPII")
+	openAIContentFilterMarkerBytes       = []byte("content_filter")
+	openAIIncompleteMarkerBytes          = []byte("incomplete")
+	openAIErrorMarkerBytes               = []byte("error")
+	openAIFailedMarkerBytes              = []byte("failed")
+	openAIProhibitedContentMarkerBytes   = []byte("PROHIBITED_CONTENT")
+	openAISafetyUpperMarkerBytes         = []byte("SAFETY")
+	openAIBlocklistUpperMarkerBytes      = []byte("BLOCKLIST")
+	openAISpiiUpperMarkerBytes           = []byte("SPII")
+	openAIImageRecitationUpperMarkerByte = []byte("IMAGE_RECITATION")
 )
 
 // OpenAISafetyMark carries upstream evidence for a non-cyber OpenAI model
@@ -167,7 +168,8 @@ func payloadHasOpenAI200SafetyMarker(payload []byte) bool {
 		bytes.Contains(payload, openAIProhibitedContentMarkerBytes) ||
 		bytes.Contains(payload, openAISafetyUpperMarkerBytes) ||
 		bytes.Contains(payload, openAIBlocklistUpperMarkerBytes) ||
-		bytes.Contains(payload, openAISpiiUpperMarkerBytes)
+		bytes.Contains(payload, openAISpiiUpperMarkerBytes) ||
+		bytes.Contains(payload, openAIImageRecitationUpperMarkerByte)
 }
 
 func extractResponsesMessageItemRefusal(item gjson.Result) (string, bool) {
@@ -251,9 +253,18 @@ func detectOpenAIResponsesStructuredRefusal(eventType string, payload []byte) (s
 	return "", false
 }
 
+func isImageSafetyFinishReason(finishReason string) bool {
+	switch strings.ToUpper(strings.TrimSpace(finishReason)) {
+	case "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+		return true
+	default:
+		return false
+	}
+}
+
 func isCompatSafetyFinishReason(finishReason string) bool {
 	switch strings.ToUpper(strings.TrimSpace(finishReason)) {
-	case "CONTENT_FILTER", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY":
+	case "CONTENT_FILTER", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII":
 		return true
 	default:
 		return false
@@ -332,6 +343,14 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 				matchedCode = "refusal"
 				matchedCat = ContentModerationActionOpenAISafety + ":refusal"
 				matchedMsg = txt
+				return false
+			}
+			if isImageSafetyFinishReason(fr) {
+				norm := strings.ToLower(fr)
+				matchedType = ContentModerationActionImageSafety
+				matchedCode = norm
+				matchedCat = ContentModerationActionImageSafety
+				matchedMsg = "Image generation filtered by upstream " + norm
 				return false
 			}
 			if isCompatSafetyFinishReason(fr) {
@@ -472,6 +491,7 @@ func MarkOpenAIResponsesStructRefusal(c *gin.Context, resp *apicompat.ResponsesR
 // upstream safety rejection or structured refusal in the risk control center.
 type OpenAISafetyRecordInput struct {
 	LogOnly           bool // Trusted platform user: retain evidence without penalties or notifications.
+	IsImageGeneration bool // Explicit image-generation request: 400 safety rejections stay log-only image_safety.
 	RequestID         string
 	UserID            int64
 	UserEmail         string
@@ -492,13 +512,67 @@ type OpenAISafetyRecordInput struct {
 	UpstreamRequestID string
 }
 
+// IsImageGenerationSafetyModel identifies dedicated image-generation model IDs
+// across OpenAI, Grok, Gemini, and compatible providers so image safety 400s
+// never feed the text/chat auto-ban violation counter.
+func IsImageGenerationSafetyModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return false
+	}
+	if isOpenAIImageGenerationModel(m) || isGeminiCompatibleImageModel(m) {
+		return true
+	}
+	return strings.HasPrefix(m, "dall-e-") ||
+		strings.HasPrefix(m, "chatgpt-image-") ||
+		strings.HasPrefix(m, "imagen-") ||
+		(strings.HasPrefix(m, "grok-") && strings.Contains(m, "-image"))
+}
+
+func isImageSafetyOpenAIRecord(in OpenAISafetyRecordInput) bool {
+	if strings.EqualFold(strings.TrimSpace(in.Category), ContentModerationActionImageSafety) ||
+		strings.EqualFold(strings.TrimSpace(in.UpstreamType), ContentModerationActionImageSafety) ||
+		strings.EqualFold(strings.TrimSpace(in.UpstreamType), "image_generation_user_error") ||
+		strings.EqualFold(strings.TrimSpace(in.UpstreamCode), "image_generation_user_error") {
+		return true
+	}
+	if IsImageGenerationEndpoint(in.Endpoint) || IsImageGenerationSafetyModel(in.Model) {
+		return true
+	}
+	return in.IsImageGeneration &&
+		(in.UpstreamStatus == http.StatusBadRequest || !strings.EqualFold(strings.TrimSpace(in.UpstreamCode), "refusal"))
+}
+
 // RecordOpenAISafetyEvent writes a non-cyber OpenAI model upstream safety
 // rejection or LLM refusal to content_moderation_logs, applies violation
 // counting / auto-ban policy (unless allowlisted or excluded by config), and
-// sends configured violation / ban notifications. Does not write to the input
-// hash blacklist; client response is unchanged.
+// sends configured violation / ban notifications. Image-generation safety
+// rejections are routed to RecordImageSafetyEvent (log-only, never counted
+// toward auto-ban). Does not write to the input hash blacklist; client response
+// is unchanged.
 func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, in OpenAISafetyRecordInput) {
 	if s == nil || s.repo == nil {
+		return
+	}
+	if isImageSafetyOpenAIRecord(in) {
+		s.RecordImageSafetyEvent(ctx, ImageSafetyRecordInput{
+			RequestID:         in.RequestID,
+			UserID:            in.UserID,
+			UserEmail:         in.UserEmail,
+			APIKeyID:          in.APIKeyID,
+			APIKeyName:        in.APIKeyName,
+			GroupID:           in.GroupID,
+			GroupName:         in.GroupName,
+			Endpoint:          in.Endpoint,
+			Provider:          in.Provider,
+			Model:             in.Model,
+			Prompt:            in.Prompt,
+			UpstreamStatus:    in.UpstreamStatus,
+			UpstreamType:      in.UpstreamType,
+			UpstreamCode:      in.UpstreamCode,
+			UpstreamMessage:   in.UpstreamMessage,
+			UpstreamRequestID: in.UpstreamRequestID,
+		})
 		return
 	}
 	runtimeSnapshot, err := s.loadRuntimeSnapshot(ctx)

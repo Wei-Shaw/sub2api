@@ -909,6 +909,53 @@ func TestUpstreamRefusals_UnifiedAutoBanPolicyAcrossOpenAIAndClaude(t *testing.T
 	})
 	require.Equal(t, StatusActive, userRepo.user.Status)
 
+	// Image generation 400 safety rejections (both direct /v1/images/* and
+	// /v1/responses or /v1/chat/completions image-generation errors) remain
+	// log-only evidence and MUST NOT count toward the auto-ban threshold.
+	svc.RecordImageSafetyEvent(context.Background(), ImageSafetyRecordInput{
+		RequestID:       "req-img-direct",
+		UserID:          501,
+		UserEmail:       "user501@example.com",
+		Endpoint:        "/v1/images/generations",
+		Provider:        PlatformOpenAI,
+		Model:           "gpt-image-2",
+		Prompt:          "draw risky image",
+		UpstreamStatus:  http.StatusBadRequest,
+		UpstreamType:    "image_generation_user_error",
+		UpstreamCode:    "moderation_blocked",
+		UpstreamMessage: "Your request was rejected by the safety system.",
+	})
+	svc.RecordOpenAISafetyEvent(context.Background(), OpenAISafetyRecordInput{
+		IsImageGeneration: true,
+		RequestID:         "req-img-responses-tool",
+		UserID:            501,
+		UserEmail:         "user501@example.com",
+		Endpoint:          "/v1/responses",
+		Provider:          PlatformOpenAI,
+		Model:             "gpt-5.4",
+		Prompt:            "draw risky image via tool",
+		Category:          "openai_safety:moderation_blocked",
+		UpstreamStatus:    http.StatusBadRequest,
+		UpstreamType:      "image_generation_user_error",
+		UpstreamCode:      "moderation_blocked",
+		UpstreamMessage:   "Your request was rejected by the safety system.",
+	})
+	svc.RecordOpenAISafetyEvent(context.Background(), OpenAISafetyRecordInput{
+		RequestID:       "req-img-finish-reason",
+		UserID:          501,
+		UserEmail:       "user501@example.com",
+		Endpoint:        "/v1/chat/completions",
+		Provider:        PlatformGemini,
+		Model:           "gemini-2.5-flash-image",
+		Prompt:          "draw risky gemini image",
+		Category:        ContentModerationActionImageSafety,
+		UpstreamStatus:  http.StatusOK,
+		UpstreamType:    ContentModerationActionImageSafety,
+		UpstreamCode:    "image_safety",
+		UpstreamMessage: "Image generation filtered by upstream image_safety",
+	})
+	require.Equal(t, StatusActive, userRepo.user.Status)
+
 	// Hit 3: OpenAI model-level refusal -> reaches threshold=3 and auto-bans user
 	svc.RecordOpenAISafetyEvent(context.Background(), OpenAISafetyRecordInput{
 		RequestID:       "req-hit-3",
@@ -925,12 +972,18 @@ func TestUpstreamRefusals_UnifiedAutoBanPolicyAcrossOpenAIAndClaude(t *testing.T
 	})
 
 	logs := repo.snapshotLogs()
-	require.Len(t, logs, 3)
+	require.Len(t, logs, 6)
 	require.Equal(t, 1, logs[0].ViolationCount)
 	require.False(t, logs[0].AutoBanned)
 	require.Equal(t, 2, logs[1].ViolationCount)
 	require.False(t, logs[1].AutoBanned)
-	require.Equal(t, 3, logs[2].ViolationCount)
-	require.True(t, logs[2].AutoBanned)
+	for _, idx := range []int{2, 3, 4} {
+		require.Equal(t, ContentModerationActionImageSafety, logs[idx].Action)
+		require.Equal(t, ContentModerationModeRiskControlLogOnly, logs[idx].Mode)
+		require.Zero(t, logs[idx].ViolationCount)
+		require.False(t, logs[idx].AutoBanned)
+	}
+	require.Equal(t, 3, logs[5].ViolationCount)
+	require.True(t, logs[5].AutoBanned)
 	require.Equal(t, StatusDisabled, userRepo.user.Status)
 }

@@ -175,9 +175,9 @@ type ContentModerationConfig struct {
 	KeywordBlockingMode  string                       `json:"keyword_blocking_mode"`
 	ModelFilter          ContentModerationModelFilter `json:"model_filter"`
 	// CyberPolicyExcludeFromBanCount 为 true 时，上游安全/护栏拒绝（cyber_policy、claude_safeguard、
-	// openai_safety、image_safety）不参与自动封号计数：当次不判定封号，且历史上游拒绝行在
-	// CountFlaggedByUserSince 中被排除。
-	// 默认 false（全部计入，与默认封号策略一致；旧配置 JSON 无此字段时反序列化为 false）。
+	// openai_safety）不参与自动封号计数：当次不判定封号，且历史上游拒绝行在
+	// CountFlaggedByUserSince 中被排除（生图 image_safety 始终仅留证不计入封号）。
+	// 默认 false（计入，与默认封号策略一致；旧配置 JSON 无此字段时反序列化为 false）。
 	CyberPolicyExcludeFromBanCount bool `json:"cyber_policy_exclude_from_ban_count"`
 }
 
@@ -494,8 +494,8 @@ type ContentModerationClearHashesResult struct {
 type ContentModerationRepository interface {
 	CreateLog(ctx context.Context, log *ContentModerationLog) error
 	ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error)
-	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block；
-	// excludeCyberPolicy 为 true 时额外排除全部上游拒绝行：cyber_policy / claude_safeguard / openai_safety / image_safety）。
+	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block 与生图 image_safety；
+	// excludeCyberPolicy 为 true 时额外排除上游拒绝行：cyber_policy / claude_safeguard / openai_safety）。
 	CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error)
 	CleanupExpiredLogs(ctx context.Context, hitBefore time.Time, nonHitBefore time.Time) (*ContentModerationCleanupResult, error)
 	// UpdateLogEmailSent 回写邮件发送结果（F7：CreateLog 先行后补 EmailSent）。

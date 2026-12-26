@@ -153,7 +153,7 @@ func TestRecordImageSafetyEvent_DisabledWhenRiskControlOff(t *testing.T) {
 	require.Empty(t, repo.snapshotLogs())
 }
 
-func TestRecordImageSafetyEvent_CountsTowardBanAndAutoBansAtThreshold(t *testing.T) {
+func TestRecordImageSafetyEvent_WritesLogOnlyEvidence(t *testing.T) {
 	repo := &contentModerationTestRepo{}
 	userRepo := &contentModerationTestUserRepo{user: &User{ID: 42, Role: RoleUser, Status: StatusActive}}
 	svc := NewContentModerationService(
@@ -177,7 +177,7 @@ func TestRecordImageSafetyEvent_CountsTowardBanAndAutoBansAtThreshold(t *testing
 	require.Len(t, logs, 1)
 	log := logs[0]
 	require.Equal(t, ContentModerationActionImageSafety, log.Action)
-	require.Equal(t, "post_upstream", log.Mode)
+	require.Equal(t, ContentModerationModeRiskControlLogOnly, log.Mode, "image safety evidence must never feed the auto-ban count")
 	require.True(t, log.Flagged)
 	require.Equal(t, ContentModerationActionImageSafety, log.HighestCategory)
 	require.Equal(t, 1.0, log.HighestScore)
@@ -192,55 +192,10 @@ func TestRecordImageSafetyEvent_CountsTowardBanAndAutoBansAtThreshold(t *testing
 	require.Contains(t, log.Error, "upstream_status=400")
 	require.Contains(t, log.Error, "upstream_request_id=b553d2f5")
 	require.Contains(t, log.Error, "safety system")
-	require.Equal(t, 1, log.ViolationCount)
-	require.True(t, log.AutoBanned)
-	require.Equal(t, StatusDisabled, userRepo.user.Status)
+	require.Zero(t, log.ViolationCount)
+	require.False(t, log.AutoBanned)
+	require.Equal(t, StatusActive, userRepo.user.Status)
 	require.False(t, log.EmailSent)
-}
-
-func TestRecordImageSafetyEvent_RespectsAllowlistAndExcludeFromBanCount(t *testing.T) {
-	t.Run("allowlisted_user_logs_without_ban_count", func(t *testing.T) {
-		repo := &contentModerationTestRepo{}
-		userRepo := &contentModerationTestUserRepo{user: &User{ID: 42, Role: RoleUser, Status: StatusActive}}
-		svc := NewContentModerationService(
-			&contentModerationTestSettingRepo{values: map[string]string{
-				SettingKeyRiskControlEnabled:       "true",
-				SettingKeyCyberPolicyUserAllowlist: "42",
-				SettingKeyContentModerationConfig:  `{"auto_ban_enabled":true,"ban_threshold":1}`,
-			}},
-			repo, nil, nil, userRepo, nil, nil, nil,
-		)
-		t.Cleanup(svc.Stop)
-
-		svc.RecordImageSafetyEvent(context.Background(), imageSafetyTestInput(nil))
-		logs := repo.snapshotLogs()
-		require.Len(t, logs, 1)
-		require.Equal(t, ContentModerationModeCyberLogOnly, logs[0].Mode)
-		require.Zero(t, logs[0].ViolationCount)
-		require.False(t, logs[0].AutoBanned)
-		require.Equal(t, StatusActive, userRepo.user.Status)
-	})
-
-	t.Run("exclude_from_ban_count_skips_ban", func(t *testing.T) {
-		repo := &contentModerationTestRepo{}
-		userRepo := &contentModerationTestUserRepo{user: &User{ID: 42, Role: RoleUser, Status: StatusActive}}
-		svc := NewContentModerationService(
-			&contentModerationTestSettingRepo{values: map[string]string{
-				SettingKeyRiskControlEnabled:      "true",
-				SettingKeyContentModerationConfig: `{"auto_ban_enabled":true,"ban_threshold":1,"cyber_policy_exclude_from_ban_count":true}`,
-			}},
-			repo, nil, nil, userRepo, nil, nil, nil,
-		)
-		t.Cleanup(svc.Stop)
-
-		svc.RecordImageSafetyEvent(context.Background(), imageSafetyTestInput(nil))
-		logs := repo.snapshotLogs()
-		require.Len(t, logs, 1)
-		require.Equal(t, "post_upstream", logs[0].Mode)
-		require.Zero(t, logs[0].ViolationCount)
-		require.False(t, logs[0].AutoBanned)
-		require.Equal(t, StatusActive, userRepo.user.Status)
-	})
 }
 
 func TestRecordImageSafetyEvent_RespectsScope(t *testing.T) {

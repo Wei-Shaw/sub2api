@@ -385,7 +385,7 @@ export default {
       autoBan: 'Auto Ban User',
       autoBanHint: 'Disable the user, invalidate auth cache, and send a ban notice after the hit threshold is reached.',
       cyberPolicyExcludeBan: 'Exclude Upstream Safety / Safeguard Rejections from Ban Count',
-      cyberPolicyExcludeBanHint: 'When enabled, upstream rejections (cyber_policy, Claude Safeguard, upstream safety rejections, and image safety rejections) no longer count toward auto-ban violations: no ban judgment on the hit itself, and history rows are excluded from the rolling count. Logs and notice emails are unaffected.',
+      cyberPolicyExcludeBanHint: 'When enabled, upstream rejections (cyber_policy, Claude Safeguard, and upstream safety rejections) no longer count toward auto-ban violations: no ban judgment on the hit itself, and history rows are excluded from the rolling count (image safety rejections remain log-only and are never counted). Logs and notice emails are unaffected.',
       violationNotCounted: 'Not counted',
       banThreshold: 'Ban Threshold',
       violationWindowHours: 'Count Window (hours)',
