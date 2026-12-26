@@ -15,8 +15,8 @@ const groups = [
   { id: 2, name: 'Composite', platform: 'composite', status: 'active' }
 ] as any
 
-const mountSelector = (modelValue: number[] = []) => mount(GroupSelector, {
-  props: { modelValue, groups },
+const mountSelector = (modelValue: number[] = [], options = groups) => mount(GroupSelector, {
+  props: { modelValue, groups: options },
   global: { stubs: { GroupBadge: { props: ['name'], template: '<span>{{ name }}</span>' }, Icon: true } }
 })
 
@@ -28,6 +28,18 @@ describe('GroupSelector simple-mode binding policy', () => {
     const wrapper = mountSelector()
     expect(wrapper.text()).toContain('Basic')
     expect(wrapper.text()).not.toContain('Composite')
+  })
+
+  it('allows Composite bindings in isolated Simple mode and preserves existing selections', async () => {
+    authState.isSimpleMode = true
+    const wrapper = mountSelector([2], [groups[0], { ...groups[1], account_binding_allowed: true }])
+    expect(wrapper.text()).toContain('Composite')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    const options = wrapper.findAll('input[type="checkbox"]')
+    expect((options[1].element as HTMLInputElement).checked).toBe(true)
+    await options[1].setValue(false)
+    expect(wrapper.emitted('update:modelValue')).toEqual([[[]]])
+    wrapper.unmount()
   })
 
   it('keeps composite groups available in advanced mode', () => {

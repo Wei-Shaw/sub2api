@@ -67,6 +67,16 @@ func (s *simpleModeAccountService) ValidateAccountGroupBindings(_ context.Contex
 }
 
 func TestAccountHandlerSimpleModeUsesMinimalGroupReferences(t *testing.T) {
+	t.Run("shared pool", func(t *testing.T) {
+		testAccountHandlerSimpleModeUsesMinimalGroupReferences(t, false)
+	})
+	t.Run("isolated pool", func(t *testing.T) {
+		testAccountHandlerSimpleModeUsesMinimalGroupReferences(t, true)
+	})
+}
+
+func testAccountHandlerSimpleModeUsesMinimalGroupReferences(t *testing.T, groupIsolation bool) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	richGroup := &service.Group{ID: 7, Name: "basic", Platform: service.PlatformAnthropic, Status: service.StatusActive, RateMultiplier: 9, IsExclusive: true, SubscriptionType: service.SubscriptionTypeSubscription, RPMLimit: 99}
 	historicalComposite := &service.Group{ID: 9, Name: "historical composite", Platform: service.PlatformComposite, Status: service.StatusActive}
@@ -82,7 +92,7 @@ func TestAccountHandlerSimpleModeUsesMinimalGroupReferences(t *testing.T) {
 	svc := &simpleModeAccountService{stubAdminService: newStubAdminService(), account: account}
 	svc.accounts = []service.Account{account}
 	h := NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	h.cfg = &config.Config{RunMode: config.RunModeSimple}
+	h.cfg = &config.Config{RunMode: config.RunModeSimple, SimpleMode: config.SimpleModeConfig{GroupIsolation: groupIsolation}}
 	r := gin.New()
 	r.GET("/accounts", h.List)
 	r.GET("/accounts/:id", h.GetByID)
@@ -117,14 +127,18 @@ func TestAccountHandlerSimpleModeUsesMinimalGroupReferences(t *testing.T) {
 			}
 			groups, ok := data["groups"].([]any)
 			require.True(t, ok)
-			require.Len(t, groups, 1)
-			require.Equal(t, []any{float64(7)}, data["group_ids"])
+			expectedIDs := []any{float64(7)}
+			if groupIsolation {
+				expectedIDs = append(expectedIDs, float64(9))
+			}
+			require.Len(t, groups, len(expectedIDs))
+			require.Equal(t, expectedIDs, data["group_ids"])
 			group, ok := groups[0].(map[string]any)
 			require.True(t, ok)
 			require.ElementsMatch(t, []string{"id", "name", "platform", "status"}, mapKeys(group))
 			accountGroups, ok := data["account_groups"].([]any)
 			require.True(t, ok)
-			require.Len(t, accountGroups, 1)
+			require.Len(t, accountGroups, len(expectedIDs))
 			accountGroup, ok := accountGroups[0].(map[string]any)
 			require.True(t, ok)
 			require.ElementsMatch(t, []string{"account_id", "group_id", "priority", "created_at", "group"}, mapKeys(accountGroup))
@@ -136,6 +150,16 @@ func TestAccountHandlerSimpleModeUsesMinimalGroupReferences(t *testing.T) {
 }
 
 func TestAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t *testing.T) {
+	t.Run("shared pool", func(t *testing.T) {
+		testAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t, false)
+	})
+	t.Run("isolated pool", func(t *testing.T) {
+		testAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t, true)
+	})
+}
+
+func testAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t *testing.T, groupIsolation bool) {
+	t.Helper()
 	richGroup := &service.Group{ID: 7, Name: "basic", Platform: service.PlatformAnthropic, Status: service.StatusActive, RateMultiplier: 9}
 	historicalComposite := &service.Group{ID: 9, Name: "historical composite", Platform: service.PlatformComposite, Status: service.StatusActive}
 	account := service.Account{
@@ -146,7 +170,7 @@ func TestAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t *testing.T) 
 	svc := &simpleModeAccountService{stubAdminService: newStubAdminService(), account: account}
 	svc.accounts = []service.Account{account}
 	h := NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	h.cfg = &config.Config{RunMode: config.RunModeSimple}
+	h.cfg = &config.Config{RunMode: config.RunModeSimple, SimpleMode: config.SimpleModeConfig{GroupIsolation: groupIsolation}}
 	r := gin.New()
 	r.GET("/accounts", h.List)
 
@@ -161,7 +185,11 @@ func TestAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t *testing.T) 
 	}
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &payload))
 	require.Len(t, payload.Data.Items, 1)
-	require.Equal(t, []any{float64(7)}, payload.Data.Items[0]["group_ids"])
+	expectedIDs := []any{float64(7)}
+	if groupIsolation {
+		expectedIDs = append(expectedIDs, float64(9))
+	}
+	require.Equal(t, expectedIDs, payload.Data.Items[0]["group_ids"])
 	require.NotContains(t, payload.Data.Items[0], "groups")
 	require.NotContains(t, payload.Data.Items[0], "account_groups")
 
