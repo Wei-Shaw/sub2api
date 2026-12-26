@@ -3911,13 +3911,20 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					}
 				case "tool_use":
 					id, _ := bm["id"].(string)
+					origID, idSig := antigravity.DecodeToolUseIDSignature(id)
 					name, _ := bm["name"].(string)
 					if strings.TrimSpace(id) != "" && strings.TrimSpace(name) != "" {
 						toolUseIDToName[id] = name
 					}
+					if strings.TrimSpace(origID) != "" && strings.TrimSpace(name) != "" {
+						toolUseIDToName[origID] = name
+					}
 					callIDs = append(callIDs, id)
 					signature, _ := bm["signature"].(string)
 					signature = strings.TrimSpace(signature)
+					if signature == "" {
+						signature = strings.TrimSpace(idSig)
+					}
 					if signature == "" {
 						signature = pendingSignature
 					}
@@ -3934,7 +3941,11 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					})
 				case "tool_result":
 					toolUseID, _ := bm["tool_use_id"].(string)
+					origToolUseID, _ := antigravity.DecodeToolUseIDSignature(toolUseID)
 					name := toolUseIDToName[toolUseID]
+					if name == "" {
+						name = toolUseIDToName[origToolUseID]
+					}
 					if name == "" {
 						name = "tool"
 					}
