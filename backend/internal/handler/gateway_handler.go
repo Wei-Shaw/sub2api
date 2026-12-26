@@ -1508,6 +1508,10 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		writeModelsList(c, platform, filter.FilterIDs([]string{typesafe.JevLatestModel}))
 		return
 	}
+	if platform == service.PlatformAntigravity {
+		writeModelsList(c, platform, defaultModelIDsForPlatform(platform))
+		return
+	}
 
 	// Use the same platform catalogs as allowlisted and Codex discovery.
 	if platform == service.PlatformOpenCodeGo || platform == service.PlatformOllamaCloud {
