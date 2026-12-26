@@ -120,11 +120,21 @@ func (s *grokMediaSlotsCache) assertReleased(t *testing.T) {
 
 type grokMediaSlotBindings struct {
 	testutil.StubGatewayCache
-	owner   int64
-	writes  int
-	key     string
-	billed  map[string]bool
-	pending map[string][]byte
+	service.GrokVideoSettlementQueue
+	scheduled time.Time
+	owner     int64
+	writes    int
+	key       string
+	billed    map[string]bool
+	pending   map[string][]byte
+}
+
+func (s *grokMediaSlotBindings) ScheduleGrokVideoSettlement(ctx context.Context, key string, data []byte, ttl time.Duration, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.scheduled = at
+	return s.SetGrokVideoPendingBilling(ctx, key, data, ttl)
 }
 
 func (s *grokMediaSlotBindings) SetGrokVideoPendingBilling(_ context.Context, key string, body []byte, _ time.Duration) error {
@@ -397,6 +407,39 @@ func TestGrokMediaVideoLookupOwnerIsolation(t *testing.T) {
 			require.Zero(t, slots.acquired)
 			require.Zero(t, upstream.calls)
 			require.Zero(t, bindings.writes)
+		})
+	}
+}
+
+func TestGrokVideoCreatesScheduleSettlementWithoutPolling(t *testing.T) {
+	for name, create := range map[string]func(*OpenAIGatewayHandler, *gin.Context){
+		"generation": (*OpenAIGatewayHandler).GrokVideoGeneration,
+		"edit":       (*OpenAIGatewayHandler).GrokVideoEdit,
+		"extension":  (*OpenAIGatewayHandler).GrokVideoExtension,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, slots, bindings, upstream := newGrokMediaSlotHandler(t, false, false)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			accept := upstream.call
+			upstream.call = func(req *http.Request, id int64) (*http.Response, error) {
+				cancel() // client disconnects as the upstream accepts the task
+				return accept(req, id)
+			}
+			c, w := grokMediaSlotContext(ctx, true)
+			create(h, c)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			slots.assertReleased(t)
+			require.Equal(t, 1, upstream.calls)
+			require.Empty(t, bindings.billed)
+			require.False(t, bindings.scheduled.IsZero())
+			var pending service.GrokVideoPendingBilling
+			require.NoError(t, json.Unmarshal(bindings.pending["10:20:task"], &pending))
+			require.NotNil(t, pending.Settlement)
+			require.Equal(t, bindings.owner, pending.Settlement.AccountID)
+			require.Equal(t, int64(24), pending.Settlement.GroupID)
+			require.Equal(t, service.PlatformGrok, pending.Settlement.QuotaPlatform)
+			require.Equal(t, 6, pending.VideoDurationSeconds)
 		})
 	}
 }
