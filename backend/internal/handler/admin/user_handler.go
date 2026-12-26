@@ -23,7 +23,8 @@ import (
 // UserWithConcurrency wraps AdminUser with current concurrency info
 type UserWithConcurrency struct {
 	dto.AdminUser
-	CurrentConcurrency int `json:"current_concurrency"`
+	CurrentConcurrency  int `json:"current_concurrency"`
+	BorrowedConcurrency int `json:"borrowed_concurrency,omitempty"`
 }
 
 // UserHandler handles admin user management
@@ -193,6 +194,7 @@ func (h *UserHandler) List(c *gin.Context) {
 		}
 		if info := loadInfo[users[i].ID]; info != nil {
 			out[i].CurrentConcurrency = info.CurrentConcurrency
+			out[i].BorrowedConcurrency = info.BorrowedConcurrency
 		}
 	}
 

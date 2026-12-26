@@ -67,6 +67,8 @@ var (
 	// ARGV[1] = maxConcurrency
 	// ARGV[2] = TTL（秒）
 	// ARGV[3] = requestID
+	// 仅借用模式传入 KEYS[3..5]（普通池、Live 池、容量）与 ARGV[4..5]（单人上限、用户 ID）。
+	// 返回值 2 表示仅缺容量快照，未占槽，可刷新后重试。
 	// 返回 {是否成功, Redis 当前秒}，Go 侧复用同一时间源写活跃索引，省去额外 TIME 往返。
 	acquireScript = redis.NewScript(`
 		-- Redis 3.2-4.x compat: opt into effects replication so redis.call('TIME')
@@ -87,23 +89,32 @@ var (
 		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
 		redis.call('ZREMRANGEBYSCORE', liveKey, '-inf', now - 60)
 
-		-- 检查是否已存在（支持重试场景刷新时间戳）
-		local exists = redis.call('ZSCORE', key, requestID)
-		if exists ~= false then
-			redis.call('ZADD', key, now, requestID)
-			redis.call('EXPIRE', key, ttl)
-			return {1, now}
+		-- Optional user pool. Account slots and unpooled users keep their hard limit.
+		local pool = KEYS[3]
+		if pool then
+			redis.call('ZREMRANGEBYSCORE', pool, '-inf', expireBefore)
+			redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now - 60)
 		end
-
-		-- 检查是否达到并发上限
-		local count = redis.call('ZCARD', key) + redis.call('ZCARD', liveKey)
-		if count < maxConcurrency then
-			redis.call('ZADD', key, now, requestID)
-			redis.call('EXPIRE', key, ttl)
-			return {1, now}
+		if redis.call('ZSCORE', key, requestID) == false then
+			local count = redis.call('ZCARD', key) + redis.call('ZCARD', liveKey)
+			-- Own slots always have priority, including while the pool is over capacity.
+			if count >= maxConcurrency then
+				if not pool then return {0, now} end
+				local limit = tonumber(ARGV[4])
+				if limit > 0 and count >= limit then return {0, now} end
+				local capacity = redis.call('GET', KEYS[5])
+				if not capacity then return {2, now} end
+				local used = redis.call('ZCARD', pool) + redis.call('ZCARD', KEYS[4])
+				if used >= tonumber(capacity) then return {0, now} end
+			end
 		end
-
-		return {0, now}
+		redis.call('ZADD', key, now, requestID)
+		redis.call('EXPIRE', key, ttl)
+		if pool then
+			redis.call('ZADD', pool, now, ARGV[5] .. ':' .. requestID)
+			redis.call('EXPIRE', pool, ttl)
+		end
+		return {1, now}
 	`)
 
 	// getCountScript 统计有序集合中的槽位数量并清理过期条目
@@ -160,6 +171,12 @@ var (
 		redis.call('EXPIRE', accountLive, ttl)
 		redis.call('EXPIRE', userLive, ttl)
 		redis.call('EXPIRE', apiLive, ttl)
+		if KEYS[6] and userMax > 0 then
+			local pool = KEYS[6]
+			redis.call('ZREMRANGEBYSCORE', pool, '-inf', liveExpireBefore)
+			redis.call('ZADD', pool, now, ARGV[6] .. ':' .. leaseID)
+			redis.call('EXPIRE', pool, ttl)
+		end
 		return 1
 	`)
 
@@ -169,13 +186,23 @@ var (
 		local leaseID = ARGV[2]
 		local now = tonumber(redis.call('TIME')[1])
 		local expireBefore = now - ttl
-		for _, key in ipairs(KEYS) do
+		for i = 1, 3 do
+			local key = KEYS[i]
 			redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
 			if redis.call('ZSCORE', key, leaseID) == false then return 0 end
 		end
-		for _, key in ipairs(KEYS) do
+		for i = 1, 3 do
+			local key = KEYS[i]
 			redis.call('ZADD', key, now, leaseID)
 			redis.call('EXPIRE', key, ttl)
+		end
+		-- Only leases of finite users were added to the pool at acquisition.
+		if KEYS[4] then
+			local member = ARGV[3] .. ':' .. leaseID
+			if redis.call('ZSCORE', KEYS[4], member) then
+				redis.call('ZADD', KEYS[4], now, member)
+				redis.call('EXPIRE', KEYS[4], ttl)
+			end
 		end
 		return 1
 	`)
@@ -356,6 +383,7 @@ var (
 
 type concurrencyCache struct {
 	rdb                 *redis.Client
+	pool                *userConcurrencyPool
 	slotTTLSeconds      int // 槽位过期时间（秒）
 	waitQueueTTLSeconds int // 等待队列过期时间（秒）
 }
@@ -364,6 +392,10 @@ type concurrencyCache struct {
 // slotTTLMinutes: 槽位过期时间（分钟），0 或负数使用默认值 15 分钟
 // waitQueueTTLSeconds: 等待队列过期时间（秒），0 或负数使用 slot TTL
 func NewConcurrencyCache(rdb *redis.Client, slotTTLMinutes int, waitQueueTTLSeconds int) service.ConcurrencyCache {
+	return newConcurrencyCache(rdb, slotTTLMinutes, waitQueueTTLSeconds)
+}
+
+func newConcurrencyCache(rdb *redis.Client, slotTTLMinutes int, waitQueueTTLSeconds int) *concurrencyCache {
 	if slotTTLMinutes <= 0 {
 		slotTTLMinutes = defaultSlotTTLMinutes
 	}
@@ -707,8 +739,20 @@ func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accou
 
 func (c *concurrencyCache) AcquireUserSlot(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
 	key := userSlotKey(userID)
-	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{key, liveUserSlotKey(userID)}, maxConcurrency, c.slotTTLSeconds, requestID)
+	keys := []string{key, liveUserSlotKey(userID)}
+	args := []any{maxConcurrency, c.slotTTLSeconds, requestID}
+	if c.pool != nil && maxConcurrency > 0 {
+		keys = append(keys, userPoolKey, liveUserPoolKey, userPoolCapacityKey)
+		args = append(args, c.pool.limit, userID)
+	}
+	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, keys, args...)
+	if err == nil && result == poolCapacityMissing {
+		// Refresh only on demand. Recheck all limits atomically after the SQL query.
+		if err := c.refreshPoolCapacity(ctx); err != nil {
+			return false, err
+		}
+		result, now, err = runScriptInt64Pair(ctx, c.rdb, acquireScript, keys, args...)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -721,7 +765,16 @@ func (c *concurrencyCache) AcquireUserSlot(ctx context.Context, userID int64, ma
 
 func (c *concurrencyCache) ReleaseUserSlot(ctx context.Context, userID int64, requestID string) error {
 	key := userSlotKey(userID)
-	if err := c.rdb.ZRem(ctx, key, requestID).Err(); err != nil {
+	var err error
+	if c.pool == nil {
+		err = c.rdb.ZRem(ctx, key, requestID).Err()
+	} else {
+		pipe := c.rdb.TxPipeline()
+		pipe.ZRem(ctx, key, requestID)
+		pipe.ZRem(ctx, userPoolKey, strconv.FormatInt(userID, 10)+":"+requestID)
+		_, err = pipe.Exec(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	// 释放后按 Redis 中剩余负载修正索引状态。
@@ -809,13 +862,18 @@ func (c *concurrencyCache) AcquireLiveLease(
 	if replacingRegularSlots {
 		replacing = 1
 	}
-	result, err := acquireLiveLeaseScript.Run(ctx, c.rdb, []string{
+	keys := []string{
 		accountSlotKey(accountID),
 		liveAccountSlotKey(accountID),
 		userSlotKey(userID),
 		liveUserSlotKey(userID),
 		liveAPIKeySlotKey(apiKeyID),
-	}, accountMax, userMax, liveLeaseTTLSeconds, leaseID, replacing).Int()
+	}
+	if c.pool != nil {
+		keys = append(keys, liveUserPoolKey)
+	}
+	result, err := acquireLiveLeaseScript.Run(ctx, c.rdb, keys,
+		accountMax, userMax, liveLeaseTTLSeconds, leaseID, replacing, userID).Int()
 	return result == 1, err
 }
 
@@ -823,11 +881,15 @@ func (c *concurrencyCache) RefreshLiveLease(ctx context.Context, accountID, user
 	if c == nil || c.rdb == nil || leaseID == "" {
 		return false, nil
 	}
-	result, err := refreshLiveLeaseScript.Run(ctx, c.rdb, []string{
+	keys := []string{
 		liveAccountSlotKey(accountID),
 		liveUserSlotKey(userID),
 		liveAPIKeySlotKey(apiKeyID),
-	}, liveLeaseTTLSeconds, leaseID).Int()
+	}
+	if c.pool != nil {
+		keys = append(keys, liveUserPoolKey)
+	}
+	result, err := refreshLiveLeaseScript.Run(ctx, c.rdb, keys, liveLeaseTTLSeconds, leaseID, userID).Int()
 	return result == 1, err
 }
 
@@ -839,6 +901,9 @@ func (c *concurrencyCache) ReleaseLiveLease(ctx context.Context, accountID, user
 	pipe.ZRem(ctx, liveAccountSlotKey(accountID), leaseID)
 	pipe.ZRem(ctx, liveUserSlotKey(userID), leaseID)
 	pipe.ZRem(ctx, liveAPIKeySlotKey(apiKeyID), leaseID)
+	if c.pool != nil {
+		pipe.ZRem(ctx, liveUserPoolKey, strconv.FormatInt(userID, 10)+":"+leaseID)
+	}
 	_, err := pipe.Exec(ctx)
 	return err
 }
@@ -1070,6 +1135,9 @@ func (c *concurrencyCache) GetUsersLoadBatch(ctx context.Context, users []servic
 			WaitingCount:       waitingCount,
 			LoadRate:           loadRate,
 		}
+		if c.pool != nil && uc.maxConcurrency > 0 {
+			loadMap[uc.id].BorrowedConcurrency = max(0, currentConcurrency-uc.maxConcurrency)
+		}
 	}
 
 	return loadMap, nil
@@ -1144,6 +1212,11 @@ func (c *concurrencyCache) reconcileExpiredIndexCandidates(ctx context.Context, 
 // API Key 槽位（concurrency:api_key:*）是 stats-only 数据：每次 Track/读取都会按分数
 // 裁剪过期成员，key 自带 TTL，可在一个 slot TTL 内自愈，因此不参与启动清理。
 func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, activeRequestPrefix string) error {
+	if c.pool != nil {
+		// Other process prefixes may own active slots. Rely on Redis timeouts for
+		// both indexes and slots instead of deleting peers' slots on restart.
+		return c.pruneBorrowingPool(ctx)
+	}
 	if activeRequestPrefix == "" {
 		return nil
 	}

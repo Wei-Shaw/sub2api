@@ -664,6 +664,7 @@ export default {
       userDeletedSuccess: 'User deleted successfully',
       balanceAdjustedSuccess: 'Balance adjusted successfully',
       concurrencyAdjustedSuccess: 'Concurrency adjusted successfully',
+      borrowedConcurrency: 'Borrowed: {count}',
       failedToSave: 'Failed to save user',
       failedToAdjust: 'Adjustment failed',
       deleteConfirm: "Are you sure you want to delete '{email}'? This action cannot be undone.",

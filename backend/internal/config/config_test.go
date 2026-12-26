@@ -2177,6 +2177,11 @@ func TestValidateConfigErrors(t *testing.T) {
 			wantErr: "gateway.concurrency_slot_ttl_minutes",
 		},
 		{
+			name:    "negative user concurrency borrow limit",
+			mutate:  func(c *Config) { c.Gateway.UserConcurrencyBorrowLimit = -1 },
+			wantErr: "gateway.user_concurrency_borrow_limit",
+		},
+		{
 			name:    "gateway max conns per host",
 			mutate:  func(c *Config) { c.Gateway.MaxConnsPerHost = -1 },
 			wantErr: "gateway.max_conns_per_host",
