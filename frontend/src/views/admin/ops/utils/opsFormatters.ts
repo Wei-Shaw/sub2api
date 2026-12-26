@@ -6,7 +6,7 @@
  */
 
 import type { OpsSeverity } from '@/api/admin/ops'
-import { formatBytes } from '@/utils/format'
+import { formatBytes, formatDate, getDisplayLocale } from '@/utils/format'
 
 export function getSeverityClass(severity: OpsSeverity): string {
   const classes: Record<string, string> = {
@@ -23,11 +23,17 @@ export function truncateMessage(msg: string, maxLength = 80): string {
   return msg.length > maxLength ? msg.substring(0, maxLength) + '...' : msg
 }
 
+export function formatOpsDurationUnit(value: number, unit: 'second' | 'minute' | 'hour' | 'day', locale: string): string {
+  if (locale !== 'ru') return `${value}${unit[0]}`
+  return value.toLocaleString(getDisplayLocale(locale), { style: 'unit', unit, unitDisplay: 'short' })
+}
+
 /**
  * 格式化日期时间（短格式，和旧 Ops 页面一致）。
  * 输出: `MM-DD HH:mm:ss`
  */
 export function formatDateTime(dateStr: string): string {
+  if (getDisplayLocale() === 'ru-RU') return formatDate(dateStr)
   const d = new Date(dateStr)
   if (Number.isNaN(d.getTime())) return ''
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
@@ -60,9 +66,15 @@ export function parseTimeRangeMinutes(range: string): number {
 
 export function formatHistoryLabel(date: string | undefined, timeRange: string): string {
   if (!date) return ''
+  const minutes = parseTimeRangeMinutes(timeRange)
+  if (getDisplayLocale() === 'ru-RU') {
+    return formatDate(date, {
+      ...(minutes >= 24 * 60 ? { day: '2-digit', month: '2-digit' } : {}),
+      hour: '2-digit', minute: '2-digit', hour12: false
+    })
+  }
   const d = new Date(date)
   if (Number.isNaN(d.getTime())) return ''
-  const minutes = parseTimeRangeMinutes(timeRange)
   if (minutes >= 24 * 60) {
     return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
   }

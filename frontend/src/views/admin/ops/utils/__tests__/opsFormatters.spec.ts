@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatMemorySizeMB } from '../opsFormatters'
+import { formatMemorySizeMB, formatOpsDurationUnit } from '../opsFormatters'
+
+describe('formatOpsDurationUnit', () => {
+  it('uses the Russian labels for wait times', () => {
+    expect(formatOpsDurationUnit(4, 'hour', 'ru')).toMatch(/^4\sч$/)
+    expect(formatOpsDurationUnit(52, 'minute', 'ru')).toMatch(/^52\sмин$/)
+    expect(formatOpsDurationUnit(6, 'day', 'ru')).toMatch(/^6\sдн\.$/)
+    expect(formatOpsDurationUnit(6, 'day', 'en')).toBe('6d')
+  })
+})
 
 describe('formatMemorySizeMB', () => {
   it('keeps capacities below one GiB in MB', () => {

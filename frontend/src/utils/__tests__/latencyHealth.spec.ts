@@ -39,6 +39,12 @@ describe('formatUsageOutputRate', () => {
     }
   )
 
+  it('keeps the existing calculation and localizes the Russian output unit', () => {
+    expect(formatUsageOutputRate({ ...row, output_tokens: 56, duration_ms: 1250 }, 'токенов/с')).toBe('44,8 токенов/с')
+    expect(formatUsageOutputRate({ ...row, output_tokens: 56, duration_ms: 1250 })).toBe('44.8 tok/s')
+    expect(formatUsageOutputRate({ ...row, duration_ms: 0 }, 'токенов/с')).toBe('—')
+  })
+
   it('rounds to one decimal place', () => {
     expect(formatUsageOutputRate({ ...row, output_tokens: 101, duration_ms: 3000 })).toBe('33.7 tok/s')
   })

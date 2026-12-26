@@ -40,7 +40,7 @@
               <div>
                 <div class="flex items-center gap-2">
                   <h3 class="font-semibold text-gray-900 dark:text-white">
-                    {{ subscription.group?.name || `Group #${subscription.group_id}` }}
+                    {{ subscription.group?.name || t('payment.groupFallback', { id: subscription.group_id }) }}
                   </h3>
                   <span :class="['rounded-md border px-2 py-0.5 text-[11px] font-medium', platformBadgeClass(subscription.group?.platform || '')]">
                     {{ platformLabel(subscription.group?.platform || '') }}
@@ -50,7 +50,7 @@
                   {{ subscription.group.description }}
                 </p>
                 <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-gray-400 dark:text-gray-500">
-                  <span>{{ t('payment.planCard.rate') }}: ×{{ subscription.group?.rate_multiplier ?? 1 }}</span>
+                  <span>{{ t('payment.planCard.rate') }}: ×{{ formatRateValue(subscription.group?.rate_multiplier ?? 1) }}</span>
                   <span v-if="subscriptionHasPeakRate(subscription)" class="text-amber-700 dark:text-amber-300">
                     {{ t('payment.planCard.peakRate') }}: {{ subscriptionPeakRateLabel(subscription) }}
                   </span>
@@ -68,7 +68,7 @@
                       : 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
                 ]"
               >
-                {{ t(`userSubscriptions.status.${subscription.status}`) }}
+                {{ subscriptionStatusLabel(subscription.status) }}
               </span>
               <button
                 v-if="subscription.status === 'active'"
@@ -107,9 +107,7 @@
                   {{ t('userSubscriptions.daily') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
-                  ${{ (subscription.daily_usage_usd || 0).toFixed(2) }} / ${{
-                    subscription.group.daily_limit_usd.toFixed(2)
-                  }}
+                  {{ formatQuotaAmount(subscription.daily_usage_usd ?? 0) }} / {{ formatQuotaAmount(subscription.group.daily_limit_usd) }}
                 </span>
               </div>
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -144,9 +142,7 @@
                   {{ t('userSubscriptions.weekly') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
-                  ${{ (subscription.weekly_usage_usd || 0).toFixed(2) }} / ${{
-                    subscription.group.weekly_limit_usd.toFixed(2)
-                  }}
+                  {{ formatQuotaAmount(subscription.weekly_usage_usd ?? 0) }} / {{ formatQuotaAmount(subscription.group.weekly_limit_usd) }}
                 </span>
               </div>
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -171,9 +167,7 @@
                 class="text-xs text-gray-500 dark:text-dark-400"
               >
                 {{
-                  t('userSubscriptions.resetIn', {
-                    time: formatResetTime(subscription.weekly_window_start, 168)
-                  })
+                  formatResetWindow(subscription.weekly_window_start, 168)
                 }}
               </p>
             </div>
@@ -185,9 +179,7 @@
                   {{ t('userSubscriptions.monthly') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
-                  ${{ (subscription.monthly_usage_usd || 0).toFixed(2) }} / ${{
-                    subscription.group.monthly_limit_usd.toFixed(2)
-                  }}
+                  {{ formatQuotaAmount(subscription.monthly_usage_usd ?? 0) }} / {{ formatQuotaAmount(subscription.group.monthly_limit_usd) }}
                 </span>
               </div>
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -212,9 +204,7 @@
                 class="text-xs text-gray-500 dark:text-dark-400"
               >
                 {{
-                  t('userSubscriptions.resetIn', {
-                    time: formatResetTime(subscription.monthly_window_start, 720)
-                  })
+                  formatResetWindow(subscription.monthly_window_start, 720)
                 }}
               </p>
             </div>
@@ -256,7 +246,9 @@ import subscriptionsAPI from '@/api/subscriptions'
 import type { UserSubscription } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { formatRateValue } from '@/utils/formatters'
 import { formatDateTimeToMinute } from '@/utils/format'
+import { formatQuotaAmount } from '@/utils/quotaAmount'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { platformBorderClass, platformBadgeClass, platformButtonClass, platformLabel } from '@/utils/platformColors'
 import {
@@ -276,12 +268,17 @@ function platformAccentDotClass(p: string): string {
   }
 }
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 
 const subscriptions = ref<UserSubscription[]>([])
 const loading = ref(true)
+
+function subscriptionStatusLabel(status: UserSubscription['status']): string {
+  const key = `userSubscriptions.status.${status}`
+  return te(key) ? t(key) : status
+}
 
 function subscriptionHasPeakRate(subscription: UserSubscription): boolean {
   return hasPeakRate(subscription.group)
@@ -339,7 +336,7 @@ function formatExpirationDate(expiresAt: string): string {
     return `${dateStr} (${t('common.tomorrow')})`
   }
 
-  return t('userSubscriptions.daysRemaining', { days }) + ` (${dateStr})`
+  return t('userSubscriptions.daysRemaining', { days }, days) + ` (${dateStr})`
 }
 
 function getExpirationClass(expiresAt: string): string {
@@ -356,14 +353,14 @@ function getExpirationClass(expiresAt: string): string {
 
 function formatDurationParts(parts: RemainingDurationParts): string {
   if (parts.days > 0) {
-    return `${parts.days}d ${parts.hours}h`
+    return t('common.time.countdown.daysHours', { d: parts.days, h: parts.hours })
   }
 
   if (parts.hours > 0) {
-    return `${parts.hours}h ${parts.minutes}m`
+    return t('common.time.countdown.hoursMinutes', { h: parts.hours, m: parts.minutes })
   }
 
-  return `${parts.minutes}m`
+  return t('common.time.countdown.minutes', { m: parts.minutes })
 }
 
 function formatDailyUsageWindow(subscription: UserSubscription): string {
@@ -373,19 +370,19 @@ function formatDailyUsageWindow(subscription: UserSubscription): string {
     return t('userSubscriptions.quotaEndsIn', { time: formatDurationParts(parts) })
   }
 
-  return t('userSubscriptions.resetIn', {
-    time: formatResetTime(subscription.daily_window_start, 24)
-  })
+  return formatResetWindow(subscription.daily_window_start, 24)
 }
 
-function formatResetTime(windowStart: string | null, windowHours: number): string {
+function formatResetWindow(windowStart: string | null, windowHours: number): string {
   if (!windowStart) return t('userSubscriptions.windowNotActive')
 
   const start = new Date(windowStart)
   const end = new Date(start.getTime() + windowHours * 60 * 60 * 1000)
   const parts = getRemainingDurationParts(end)
 
-  return parts ? formatDurationParts(parts) : t('userSubscriptions.windowNotActive')
+  return parts
+    ? t('userSubscriptions.resetIn', { time: formatDurationParts(parts) })
+    : t('userSubscriptions.windowNotActive')
 }
 
 onMounted(() => {

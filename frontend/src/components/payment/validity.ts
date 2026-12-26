@@ -1,6 +1,9 @@
 import type { SubscriptionPlan } from '@/types/payment'
 
-type TranslateFn = (key: string) => string
+type TranslateFn = {
+  (key: string): string
+  (key: string, values: { count: number }, plural: number): string
+}
 
 /**
  * 用户侧套餐有效期后缀（"$9.9 / 月"、"$9.9 / 30天"）。
@@ -17,16 +20,17 @@ type TranslateFn = (key: string) => string
 export function planValiditySuffix(
   plan: Pick<SubscriptionPlan, 'validity_days' | 'validity_unit'>,
   t: TranslateFn,
+  compactMonth = true,
 ): string {
   const unit = String(plan.validity_unit || 'day').trim().toLowerCase()
   const base = unit.endsWith('s') ? unit.slice(0, -1) : unit
   const days = plan.validity_days
   if (base === 'month') {
-    return days === 1 ? t('payment.perMonth') : `${days}${t('payment.months')}`
+    return compactMonth && days === 1 ? t('payment.perMonth') : t('payment.months', { count: days }, days)
   }
   if (base === 'week') {
-    return `${days}${t('payment.weeks')}`
+    return t('payment.weeks', { count: days }, days)
   }
   // 其余单位（含数据库默认的 day 与未知值）后端一律按天计费，展示保持一致。
-  return `${days}${t('payment.days')}`
+  return t('payment.days', { count: days }, days)
 }

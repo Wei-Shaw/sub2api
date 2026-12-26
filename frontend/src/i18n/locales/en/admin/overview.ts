@@ -1,6 +1,14 @@
 export default {
     // Dashboard
     dashboard: {
+      topUsersTrend: "Usage trend for top {count} users",
+      activeCount: "Active: {count}",
+      errorCount: "With errors: {count}",
+      activeUserCount: "{count} active user | {count} active users",
+      durationMilliseconds: "{count} ms",
+      durationSeconds: "{count} s",
+      actualCost: "Actual",
+      standardCost: "Standard",
       title: 'Admin Dashboard',
       description: 'System overview and real-time statistics',
       apiKeys: 'API Keys',
@@ -98,6 +106,7 @@ export default {
         secretAccessKey: 'Secret Access Key',
         secretConfigured: 'Already configured, leave empty to keep',
         forcePathStyle: 'Force Path Style',
+        forcePathStyleHint: 'Path-style addressing puts the bucket name in the URL path, as in https://s3.example.com/bucket/object.',
         testConnection: 'Test Connection',
         testSuccess: 'S3 connection test successful',
         testFailed: 'S3 connection test failed',
@@ -112,7 +121,7 @@ export default {
         bucketInherited: 'Leave empty to use the backup bucket',
         prefix: 'Key prefix',
         publicBaseUrl: 'Public base URL',
-        publicBaseUrlPlaceholder: 'Leave empty to return presigned links',
+        publicBaseUrlHint: 'Leave empty to return presigned links',
         presignExpiryHours: 'Presigned link TTL (hours)',
         saved: 'Async image object storage saved'
       },
@@ -585,7 +594,7 @@ export default {
         concurrencyPlaceholder: '0 = unlimited',
         concurrencyHint: 'Max concurrent requests for this user; 0 = unlimited.',
         rpmLimitPlaceholder: '0 = unlimited',
-        rpmLimitHint: 'Max requests per minute for this user; 0 = unlimited. Acts as a fallback only when the group has no rpm_limit set.'
+        rpmLimitHint: 'The user RPM limit applies across all groups alongside group limits. Set it to 0 to disable only the global limit.'
       },
       columns: {
         user: 'User',
@@ -819,6 +828,7 @@ export default {
           usage: 'Current Usage',
         },
         placeholder: 'unlimited',
+        limitLabel: '{platform}: {window} spending limit in USD',
         save: 'Save',
         saving: 'Saving...',
         cancel: 'Cancel',
@@ -826,6 +836,7 @@ export default {
         clearAllConfirm: 'Clear daily / weekly / monthly limits for ALL platforms? All platforms will become "unlimited" with no local undo — you must manually re-enter values before saving.',
         reset: {
           button: 'Reset window',
+          label: 'Reset {window} usage for {platform}',
           unavailable: 'No limit configured for this platform, so there is no usage window to reset',
           confirm: 'Reset the {window} usage for {platform} for this user? This is effective immediately.',
           success: 'Reset {platform} {window} usage',
@@ -900,7 +911,7 @@ export default {
       accountsRateLimited: 'Limited:',
       accountsTotal: 'Total:',
       accountsUnit: 'accounts',
-      rateAndAccounts: '{rate}x rate · {count} accounts',
+      rateAndAccounts: '{rate} rate · {count} accounts',
       accountsCount: '{count} accounts',
       rateLabel: 'rate',
       accountFilters: {
@@ -926,7 +937,7 @@ export default {
         rateMultiplierHint: '1.0 = standard rate, 0.5 = half price, 2.0 = double',
         rpmLimit: 'Requests Per Minute (RPM)',
         rpmLimitPlaceholder: '0 = unlimited',
-        rpmLimitHint: 'Max requests per minute for each user in this group; 0 = unlimited. Once set, it takes over per-user rate limiting in this group (overrides the user-level rpm_limit fallback).',
+        rpmLimitHint: 'Per-user RPM limit in this group. Set to 0 to disable the group limit. A user-specific group override takes priority. The global user limit still applies.',
         maxReasoningEffort: 'Max reasoning effort',
         maxReasoningEffortUnlimited: 'Unlimited (follow request)',
         maxReasoningEffortHint: 'Limits explicit Anthropic and OpenAI reasoning effort requests. For Composite groups, it applies to the resolved target platform. Omitted effort stays omitted. The ceiling takes precedence over reasoning effort mappings.',
@@ -1180,6 +1191,7 @@ export default {
         enabledHint: 'Accounts are limited to OpenAI accounts bound to this group, at most 10.',
         disabledHint: 'Disabled: ordinary lists use local mappings or defaults; Codex uses a local catalog when configured, otherwise scheduler discovery.',
         accounts: 'Pinned accounts',
+        unpinAccount: 'Unpin account {id}',
         searchPlaceholder: 'Search accounts (OpenAI accounts in this group)',
         searchEmpty: 'No matching accounts',
         fallback: 'Fall back to the scheduler when all pinned accounts are unavailable',

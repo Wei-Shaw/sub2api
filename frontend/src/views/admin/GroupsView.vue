@@ -289,7 +289,7 @@
                 >
                 <span
                   class="ml-1 inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
-                  >{{ t("admin.groups.accountsUnit") }}</span
+                  >{{ t("admin.groups.accountsUnit", row.active_account_count || 0) }}</span
                 >
               </div>
               <div v-if="row.rate_limited_account_count">
@@ -302,7 +302,7 @@
                 >
                 <span
                   class="ml-1 inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
-                  >{{ t("admin.groups.accountsUnit") }}</span
+                  >{{ t("admin.groups.accountsUnit", row.rate_limited_account_count) }}</span
                 >
               </div>
               <div>
@@ -315,7 +315,7 @@
                 >
                 <span
                   class="ml-1 inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
-                  >{{ t("admin.groups.accountsUnit") }}</span
+                  >{{ t("admin.groups.accountsUnit", row.account_count || 0) }}</span
                 >
               </div>
             </div>
@@ -382,7 +382,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1 md:flex-nowrap">
               <button
                 @click="handleEdit(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
@@ -1258,8 +1258,11 @@
               />
             </div>
             <div>
-              <label class="input-label">{{ t("admin.groups.profitControl.safetyBuffer") }}</label>
+              <label for="create-profit-safety-buffer" class="input-label">
+                {{ t("admin.groups.profitControl.safetyBuffer") }}
+              </label>
               <input
+                id="create-profit-safety-buffer"
                 v-model.number="createForm.profit_safety_buffer_percent"
                 type="number"
                 step="0.1"
@@ -1267,8 +1270,11 @@
                 max="99.99"
                 class="input"
                 placeholder="0"
-                :title="t('admin.groups.profitControl.safetyBufferHint')"
+                aria-describedby="create-profit-safety-buffer-hint"
               />
+              <p id="create-profit-safety-buffer-hint" class="input-hint">
+                {{ t("admin.groups.profitControl.safetyBufferHint") }}
+              </p>
             </div>
           </div>
         </div>
@@ -2865,8 +2871,11 @@
               />
             </div>
             <div>
-              <label class="input-label">{{ t("admin.groups.profitControl.safetyBuffer") }}</label>
+              <label for="edit-profit-safety-buffer" class="input-label">
+                {{ t("admin.groups.profitControl.safetyBuffer") }}
+              </label>
               <input
+                id="edit-profit-safety-buffer"
                 v-model.number="editForm.profit_safety_buffer_percent"
                 type="number"
                 step="0.1"
@@ -2874,8 +2883,11 @@
                 max="99.99"
                 class="input"
                 placeholder="0"
-                :title="t('admin.groups.profitControl.safetyBufferHint')"
+                aria-describedby="edit-profit-safety-buffer-hint"
               />
+              <p id="edit-profit-safety-buffer-hint" class="input-hint">
+                {{ t("admin.groups.profitControl.safetyBufferHint") }}
+              </p>
             </div>
           </div>
         </div>
@@ -4272,6 +4284,8 @@ import type { ChannelModelPricing } from "@/api/admin/channels";
 import { VueDraggable } from "vue-draggable-plus";
 import { createStableObjectKeyResolver } from "@/utils/stableObjectKey";
 import { extractApiErrorMessage } from "@/utils/apiError";
+import { getLocale } from "@/i18n";
+import { formatCurrency } from "@/utils/format";
 import { useKeyedDebouncedSearch } from "@/composables/useKeyedDebouncedSearch";
 import { getPersistedPageSize } from "@/composables/usePersistedPageSize";
 import {
@@ -5411,6 +5425,9 @@ const formatImagePricePreview = (value: number | string | null | undefined) => {
   if (!Number.isFinite(price) || price < 0) {
     return t("admin.groups.imagePricing.notConfigured");
   }
+  if (getLocale() === "ru") {
+    return formatCurrency(price, "USD", { fractionDigits: 6, minimumFractionDigits: 0 });
+  }
   return `$${price.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}`;
 };
 
@@ -5421,6 +5438,9 @@ const formatVideoPricePreview = (value: number | string | null | undefined) => {
   const price = Number(value);
   if (!Number.isFinite(price) || price < 0) {
     return t("admin.groups.videoPricing.notConfigured");
+  }
+  if (getLocale() === "ru") {
+    return formatCurrency(price, "USD", { fractionDigits: 6, minimumFractionDigits: 0 });
   }
   return `$${price.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}`;
 };

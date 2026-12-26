@@ -25,11 +25,12 @@ vi.mock('vue-router', async () => {
   }
 })
 
+const inputLocale = vi.hoisted(() => ({ value: 'en' }))
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
-    useI18n: () => ({
+    useI18n: () => ({ locale: inputLocale,
       t: (key: string) => key,
     }),
   }
@@ -101,6 +102,7 @@ const recoverySnapshotFactory = (resumeToken: string) => ({
 
 describe('PaymentResultView', () => {
   beforeEach(() => {
+    inputLocale.value = 'en'
     routeState.query = {}
     routerPush.mockReset()
     pollOrderStatus.mockReset()
@@ -116,6 +118,31 @@ describe('PaymentResultView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it.each([
+    { orderType: 'subscription', amount: 10, pay: 70, fee: 0 },
+    { orderType: 'subscription', amount: 70, pay: 71.4, fee: 2 },
+    { orderType: 'balance', amount: 10, pay: 70, fee: 0 }
+  ])('does not assign a gateway currency to an ambiguous Russian plan price: $orderType $pay', async ({ orderType, amount, pay, fee }) => {
+    inputLocale.value = 'ru'
+    routeState.query = { order_id: '42' }
+    pollOrderStatus.mockResolvedValueOnce({
+      ...orderFactory('PAID'), order_type: orderType, amount, pay_amount: pay, fee_rate: fee, currency: 'CNY'
+    })
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain(formatPaymentAmount(pay, 'CNY', 'ru'))
+    if (fee) expect(wrapper.text()).toContain(formatPaymentAmount(1.4, 'CNY', 'ru'))
+    if (orderType === 'subscription') {
+      expect(wrapper.text()).not.toContain('payment.orders.subscriptionPrice')
+      expect(wrapper.text()).not.toContain('payment.orders.creditedAmount')
+      if (!fee) expect(wrapper.text()).not.toContain(formatPaymentAmount(amount, 'CNY', 'ru'))
+    } else {
+      expect(wrapper.text()).toContain('payment.orders.creditedAmount')
+      expect(wrapper.text()).toContain(formatPaymentAmount(amount, 'USD', 'ru'))
+    }
+    wrapper.unmount()
   })
 
   it('renders a pending state instead of a failure state when the restored order is still pending', async () => {

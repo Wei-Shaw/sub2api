@@ -14,7 +14,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: (key: string, params?: { id?: number }) =>
+        key === 'common.userById' ? `User #${params?.id}` : key,
     }),
   }
 })
@@ -65,6 +66,15 @@ describe('UserTokenRanking', () => {
 
     await rows[0].trigger('click')
     expect(wrapper.emitted('select-user')![0]).toEqual([1, 'u1@test.com'])
+  })
+
+  it('shows the user ID once when the email is blank', async () => {
+    getUserBreakdown.mockResolvedValueOnce({ users: [{ ...item(17, 100), email: '   ' }, item(3, 10)] })
+    const wrapper = mountRanking()
+    await flushPromises()
+    const cells = wrapper.findAll('tbody td:nth-child(2)')
+    expect(cells[0].text()).toBe('User #17')
+    expect(cells[1].text()).toMatch(/u3@test\.com\s*#3/)
   })
 
   it('reloads when shared filters change', async () => {

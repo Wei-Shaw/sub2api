@@ -256,7 +256,7 @@
             {{ t('admin.errorPassthrough.form.matchConditions') }}
           </h4>
 
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label class="input-label text-xs">{{ t('admin.errorPassthrough.form.errorCodes') }}</label>
               <input
@@ -275,7 +275,7 @@
                 class="input font-mono text-xs"
                 :placeholder="t('admin.errorPassthrough.form.keywordsPlaceholder')"
               />
-              <p class="input-hint text-xs">{{ t('admin.errorPassthrough.form.keywordsHint') }}</p>
+              <p class="input-hint break-words text-xs">{{ t('admin.errorPassthrough.form.keywordsHint') }}</p>
             </div>
           </div>
 

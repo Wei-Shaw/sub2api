@@ -9,7 +9,7 @@
     <template v-if="!isCredits">
       <UsageProgressBar
         v-if="snapshot?.data?.five_hour"
-        label="5h"
+        :label="t('admin.accounts.usageWindow.windowHours', { count: 5 })"
         :utilization="snapshot.data.five_hour.used_percent"
         :resets-at="snapshot.data.five_hour.reset_at"
         color="indigo"
@@ -17,7 +17,7 @@
       />
       <UsageProgressBar
         v-if="snapshot?.data?.seven_day"
-        label="7d"
+        :label="t('admin.accounts.usageWindow.windowDays', { count: 7 })"
         :utilization="snapshot.data.seven_day.used_percent"
         :resets-at="snapshot.data.seven_day.reset_at"
         color="emerald"

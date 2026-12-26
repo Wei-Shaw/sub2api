@@ -2525,14 +2525,11 @@
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
               <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
-                {{ localText("邮箱快捷登录", "Email OAuth Sign-in") }}
+                {{ t('admin.settings.emailOAuth.title') }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 {{
-                  localText(
-                    "开启 GitHub 或 Google 邮箱授权登录后，系统会读取已验证邮箱，存在则直接登录，不存在则自动注册。",
-                    "After GitHub or Google email OAuth is enabled, the system reads a verified email, signs in matching users, and auto-registers missing users.",
-                  )
+                  t('admin.settings.emailOAuth.description')
                 }}
               </p>
             </div>
@@ -2546,10 +2543,7 @@
                       </h3>
                       <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                         {{
-                          localText(
-                            "GitHub OAuth App 需要 read:user user:email 权限，回调地址填写下方后端地址。",
-                            "GitHub OAuth App needs read:user user:email scopes. Use the backend callback URL below.",
-                          )
+                          t('admin.settings.emailOAuth.githubHint')
                         }}
                       </p>
                     </div>
@@ -2558,28 +2552,17 @@
 
                   <div v-if="form.github_oauth_enabled" class="mt-4 space-y-4">
                     <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600 dark:bg-dark-800 dark:text-gray-300">
-                      <template v-if="isZhLocale">
-                        开通引导：GitHub Settings → Developer settings →
-                        <a
-                          data-testid="github-oauth-apps-guide-link"
-                          href="https://github.com/settings/developers"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="font-medium text-primary-600 hover:underline dark:text-primary-400"
-                        >OAuth Apps</a>
-                        → New OAuth App；Homepage URL 填站点域名，Authorization callback URL 填下面的后端回调地址。
-                      </template>
-                      <template v-else>
-                        Setup guide: GitHub Settings → Developer settings →
-                        <a
-                          data-testid="github-oauth-apps-guide-link"
-                          href="https://github.com/settings/developers"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="font-medium text-primary-600 hover:underline dark:text-primary-400"
-                        >OAuth Apps</a>
-                        → New OAuth App. Use your site origin as Homepage URL and the backend callback URL below as Authorization callback URL.
-                      </template>
+                      <i18n-t keypath="admin.settings.emailOAuth.githubGuide" scope="global">
+                        <template #oauthApps>
+                          <a
+                              data-testid="github-oauth-apps-guide-link"
+                              href="https://github.com/settings/developers"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class="font-medium text-primary-600 hover:underline dark:text-primary-400"
+                            >OAuth Apps</a>
+                        </template>
+                      </i18n-t>
                     </div>
 
                     <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -2600,7 +2583,7 @@
                           class="input font-mono text-sm"
                           :placeholder="
                             form.github_oauth_client_secret_configured
-                              ? localText('密钥已配置，留空以保留当前值。', 'Secret configured. Leave empty to keep the current value.')
+                              ? t('admin.settings.emailOAuth.secretConfigured')
                               : 'GitHub OAuth Client Secret'
                           "
                         />
@@ -2609,7 +2592,7 @@
 
                     <div>
                       <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        {{ localText("后端回调地址", "Backend Callback URL") }}
+                        {{ t('admin.settings.emailOAuth.backendCallback') }}
                       </label>
                       <input
                         v-model="form.github_oauth_redirect_url"
@@ -2623,7 +2606,7 @@
                           class="btn btn-secondary btn-sm w-fit"
                           @click="setAndCopyEmailOAuthRedirectUrl('github')"
                         >
-                          {{ localText("生成并复制", "Generate and copy") }}
+                          {{ t('admin.settings.emailOAuth.generateAndCopy') }}
                         </button>
                         <code
                           v-if="githubOAuthRedirectUrlSuggestion"
@@ -2636,7 +2619,7 @@
 
                     <div>
                       <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        {{ localText("前端回跳地址", "Frontend Callback URL") }}
+                        {{ t('admin.settings.emailOAuth.frontendCallback') }}
                       </label>
                       <input
                         v-model="form.github_oauth_frontend_redirect_url"
@@ -2656,10 +2639,7 @@
                       </h3>
                       <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                         {{
-                          localText(
-                            "Google OAuth 客户端需要 openid email profile 范围，并在凭据里登记后端回调地址。",
-                            "Google OAuth client needs openid email profile scopes and the backend callback URL registered in credentials.",
-                          )
+                          t('admin.settings.emailOAuth.googleHint')
                         }}
                       </p>
                     </div>
@@ -2669,10 +2649,7 @@
                   <div v-if="form.google_oauth_enabled" class="mt-4 space-y-4">
                     <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600 dark:bg-dark-800 dark:text-gray-300">
                       {{
-                        localText(
-                          "开通引导：Google Cloud Console → APIs & Services → OAuth consent screen 完成同意屏幕；Credentials → Create Credentials → OAuth client ID，类型选择 Web application，并把下面地址加入 Authorized redirect URIs。",
-                          "Setup guide: Google Cloud Console → APIs & Services → OAuth consent screen, then Credentials → Create Credentials → OAuth client ID, choose Web application, and add the URL below to Authorized redirect URIs.",
-                        )
+                        t('admin.settings.emailOAuth.googleGuide')
                       }}
                     </div>
 
@@ -2694,7 +2671,7 @@
                           class="input font-mono text-sm"
                           :placeholder="
                             form.google_oauth_client_secret_configured
-                              ? localText('密钥已配置，留空以保留当前值。', 'Secret configured. Leave empty to keep the current value.')
+                              ? t('admin.settings.emailOAuth.secretConfigured')
                               : 'Google OAuth Client Secret'
                           "
                         />
@@ -2703,7 +2680,7 @@
 
                     <div>
                       <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        {{ localText("后端回调地址", "Backend Callback URL") }}
+                        {{ t('admin.settings.emailOAuth.backendCallback') }}
                       </label>
                       <input
                         v-model="form.google_oauth_redirect_url"
@@ -2717,7 +2694,7 @@
                           class="btn btn-secondary btn-sm w-fit"
                           @click="setAndCopyEmailOAuthRedirectUrl('google')"
                         >
-                          {{ localText("生成并复制", "Generate and copy") }}
+                          {{ t('admin.settings.emailOAuth.generateAndCopy') }}
                         </button>
                         <code
                           v-if="googleOAuthRedirectUrlSuggestion"
@@ -2730,7 +2707,7 @@
 
                     <div>
                       <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        {{ localText("前端回跳地址", "Frontend Callback URL") }}
+                        {{ t('admin.settings.emailOAuth.frontendCallback') }}
                       </label>
                       <input
                         v-model="form.google_oauth_frontend_redirect_url"
@@ -2784,14 +2761,11 @@
                     <div class="flex items-start justify-between gap-4">
                       <div>
                         <h3 class="font-medium text-gray-900 dark:text-white">
-                          {{ localText("PC 应用", "PC App") }}
+                          {{ t('admin.settings.wechatConnect.openLabel') }}
                         </h3>
                         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                           {{
-                            localText(
-                              "桌面浏览器通过微信开放平台扫码登录。可与公众号或移动应用同时存在。",
-                              "Desktop browsers sign in through WeChat Open Platform QR login. This can coexist with Official Account or Mobile App.",
-                            )
+                            t('admin.settings.wechatConnect.openDescription')
                           }}
                         </p>
                       </div>
@@ -2809,7 +2783,7 @@
                         <label
                           class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                         >
-                          {{ localText("PC AppID", "PC App ID") }}
+                          {{ t('admin.settings.wechatConnect.openAppId') }}
                         </label>
                         <input
                           v-model="form.wechat_connect_open_app_id"
@@ -2817,10 +2791,7 @@
                           type="text"
                           class="input font-mono text-sm"
                           :placeholder="
-                            localText(
-                              '微信开放平台 PC 应用 AppID',
-                              'WeChat Open Platform PC App ID',
-                            )
+                            t('admin.settings.wechatConnect.openAppIdPlaceholder')
                           "
                         />
                       </div>
@@ -2828,7 +2799,7 @@
                         <label
                           class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                         >
-                          {{ localText("PC AppSecret", "PC App Secret") }}
+                          {{ t('admin.settings.wechatConnect.openAppSecret') }}
                         </label>
                         <input
                           v-model="form.wechat_connect_open_app_secret"
@@ -2837,14 +2808,8 @@
                           class="input font-mono text-sm"
                           :placeholder="
                             form.wechat_connect_open_app_secret_configured
-                              ? localText(
-                                  '密钥已配置，留空以保留当前值。',
-                                  'Secret configured. Leave empty to keep the current value.',
-                                )
-                              : localText(
-                                  '微信开放平台 PC 应用 AppSecret',
-                                  'WeChat Open Platform PC App Secret',
-                                )
+                              ? t('admin.settings.emailOAuth.secretConfigured')
+                              : t('admin.settings.wechatConnect.openAppSecretPlaceholder')
                           "
                         />
                       </div>
@@ -2857,14 +2822,11 @@
                     <div class="flex items-start justify-between gap-4">
                       <div>
                         <h3 class="font-medium text-gray-900 dark:text-white">
-                          {{ localText("公众号", "Official Account") }}
+                          {{ t('admin.settings.wechatConnect.mpLabel') }}
                         </h3>
                         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                           {{
-                            localText(
-                              "仅在微信内浏览器可用；非微信环境下会显示不可用。",
-                              "Only available inside the WeChat browser. It is shown as unavailable outside WeChat.",
-                            )
+                            t('admin.settings.wechatConnect.mpDescription')
                           }}
                         </p>
                       </div>
@@ -2882,7 +2844,7 @@
                         <label
                           class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                         >
-                          {{ localText("公众号 AppID", "Official Account App ID") }}
+                          {{ t('admin.settings.wechatConnect.mpAppId') }}
                         </label>
                         <input
                           v-model="form.wechat_connect_mp_app_id"
@@ -2890,10 +2852,7 @@
                           type="text"
                           class="input font-mono text-sm"
                           :placeholder="
-                            localText(
-                              '公众号 AppID',
-                              'Official Account App ID',
-                            )
+                            t('admin.settings.wechatConnect.mpAppId')
                           "
                         />
                       </div>
@@ -2902,10 +2861,7 @@
                           class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                         >
                           {{
-                            localText(
-                              "公众号 AppSecret",
-                              "Official Account App Secret",
-                            )
+                            t('admin.settings.wechatConnect.mpAppSecret')
                           }}
                         </label>
                         <input
@@ -2915,14 +2871,8 @@
                           class="input font-mono text-sm"
                           :placeholder="
                             form.wechat_connect_mp_app_secret_configured
-                              ? localText(
-                                  '密钥已配置，留空以保留当前值。',
-                                  'Secret configured. Leave empty to keep the current value.',
-                                )
-                              : localText(
-                                  '公众号 AppSecret',
-                                  'Official Account App Secret',
-                                )
+                              ? t('admin.settings.emailOAuth.secretConfigured')
+                              : t('admin.settings.wechatConnect.mpAppSecret')
                           "
                         />
                       </div>
@@ -2935,14 +2885,11 @@
                     <div class="flex items-start justify-between gap-4">
                       <div>
                         <h3 class="font-medium text-gray-900 dark:text-white">
-                          {{ localText("移动应用", "Mobile App") }}
+                          {{ t('admin.settings.wechatConnect.mobileLabel') }}
                         </h3>
                         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                           {{
-                            localText(
-                              "原生移动端通过微信 SDK 唤起授权，网页端不会直接发起该流程。",
-                              "Native mobile clients start authorization through the WeChat SDK. The web UI does not launch this flow directly.",
-                            )
+                            t('admin.settings.wechatConnect.mobileDescription')
                           }}
                         </p>
                       </div>
@@ -2960,7 +2907,7 @@
                         <label
                           class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                         >
-                          {{ localText("移动应用 AppID", "Mobile App ID") }}
+                          {{ t('admin.settings.wechatConnect.mobileAppId') }}
                         </label>
                         <input
                           v-model="form.wechat_connect_mobile_app_id"
@@ -2968,10 +2915,7 @@
                           type="text"
                           class="input font-mono text-sm"
                           :placeholder="
-                            localText(
-                              '移动应用 AppID',
-                              'Mobile App ID',
-                            )
+                            t('admin.settings.wechatConnect.mobileAppId')
                           "
                         />
                       </div>
@@ -2979,7 +2923,7 @@
                         <label
                           class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                         >
-                          {{ localText("移动应用 AppSecret", "Mobile App Secret") }}
+                          {{ t('admin.settings.wechatConnect.mobileAppSecret') }}
                         </label>
                         <input
                           v-model="form.wechat_connect_mobile_app_secret"
@@ -2988,14 +2932,8 @@
                           class="input font-mono text-sm"
                           :placeholder="
                             form.wechat_connect_mobile_app_secret_configured
-                              ? localText(
-                                  '密钥已配置，留空以保留当前值。',
-                                  'Secret configured. Leave empty to keep the current value.',
-                                )
-                              : localText(
-                                  '移动应用 AppSecret',
-                                  'Mobile App Secret',
-                                )
+                              ? t('admin.settings.emailOAuth.secretConfigured')
+                              : t('admin.settings.wechatConnect.mobileAppSecret')
                           "
                         />
                       </div>
@@ -3012,10 +2950,7 @@
                   class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-900/40 dark:bg-amber-900/10 dark:text-amber-300"
                 >
                   {{
-                    localText(
-                      "如果同时启用 PC 应用和公众号/移动应用，这些应用需要挂在同一个微信开放平台主体下，否则 UnionID 无法稳定归并账号。",
-                      "When PC App is enabled together with Official Account or Mobile App, they should belong to the same WeChat Open Platform account so UnionID can merge identities reliably.",
-                    )
+                    t('admin.settings.wechatConnect.unionIdHint')
                   }}
                 </div>
 
@@ -3025,10 +2960,7 @@
                       class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                     >
                       {{
-                        localText(
-                          "浏览器回调地址",
-                          "Browser Redirect URL",
-                        )
+                        t('admin.settings.wechatConnect.browserRedirect')
                       }}
                     </label>
                     <input
@@ -3040,10 +2972,7 @@
                     />
                     <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
                       {{
-                        localText(
-                          "用于 PC 应用和公众号的网页回调。移动应用走原生 SDK 时不直接使用这个浏览器回调。",
-                          "Used by PC App and Official Account browser callbacks. Native mobile SDK flows do not start from this browser callback directly.",
-                        )
+                        t('admin.settings.wechatConnect.browserRedirectHint')
                       }}
                     </p>
                     <div
@@ -3269,7 +3198,7 @@
                         <input
                           v-model="form.dingtalk_connect_sync_display_name_attr_name"
                           type="text"
-                          :placeholder="localText('钉钉姓名', 'DingTalk Name')"
+                          :placeholder="t('admin.settings.dingTalkFieldDefaults.displayName')"
                           class="input text-sm flex-1 max-w-xs"
                         />
                       </div>
@@ -3315,7 +3244,7 @@
                         <input
                           v-model="form.dingtalk_connect_sync_corp_email_attr_name"
                           type="text"
-                          :placeholder="localText('钉钉企业邮箱', 'DingTalk Corporate Email')"
+                          :placeholder="t('admin.settings.dingTalkFieldDefaults.email')"
                           class="input text-sm flex-1 max-w-xs"
                         />
                       </div>
@@ -3361,7 +3290,7 @@
                         <input
                           v-model="form.dingtalk_connect_sync_dept_attr_name"
                           type="text"
-                          :placeholder="localText('钉钉部门', 'DingTalk Department')"
+                          :placeholder="t('admin.settings.dingTalkFieldDefaults.department')"
                           class="input text-sm flex-1 max-w-xs"
                         />
                       </div>
@@ -4524,9 +4453,9 @@
                   <div
                     v-for="(row, i) in codexFingerprintRows"
                     :key="`codex-fp-${i}`"
-                    class="mb-2 flex items-center gap-2"
+                    class="mb-2 flex flex-wrap items-center gap-2"
                   >
-                    <select v-model="row.type" class="input w-32 text-sm">
+                    <select v-model="row.type" class="input w-full text-sm sm:w-48">
                       <option value="header_exact">{{ t("admin.settings.gatewayForwarding.codexFpTypeHeaderExact") }}</option>
                       <option value="header_prefix">{{ t("admin.settings.gatewayForwarding.codexFpTypeHeaderPrefix") }}</option>
                       <option value="body_path">{{ t("admin.settings.gatewayForwarding.codexFpTypeBodyPath") }}</option>
@@ -4534,7 +4463,7 @@
                     <input
                       v-model="row.match"
                       type="text"
-                      class="input flex-1 font-mono text-sm"
+                      class="input min-w-[min(100%,10rem)] flex-1 font-mono text-sm"
                       :placeholder="t('admin.settings.gatewayForwarding.codexFpMatchPlaceholder')"
                     />
                     <label class="flex shrink-0 items-center gap-1 text-xs text-gray-600 dark:text-gray-400">
@@ -6399,12 +6328,14 @@
                 </div>
                 <div>
                   <label
+                    for="site-subtitle"
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                   >
                     {{ t("admin.settings.site.siteSubtitle") }}
                   </label>
                   <input
-                    v-model="form.site_subtitle"
+                    id="site-subtitle"
+                    v-model="siteSubtitleInput"
                     type="text"
                     class="input"
                     :placeholder="
@@ -6930,20 +6861,17 @@
 	              <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
 	                <div>
 	                  <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
-	                    {{ localText("登录条款确认", "Login agreement") }}
+	                    {{ t('admin.settings.loginAgreement.title') }}
 	                  </h2>
 	                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
 	                    {{
-	                      localText(
-	                        "控制登录页是否要求用户先阅读并同意服务条款、隐私政策或其他 Markdown 文档。",
-	                        "Control whether the login page requires users to accept Markdown policy documents first.",
-	                      )
+	                      t('admin.settings.loginAgreement.description')
 	                    }}
 	                  </p>
 	                </div>
 	                <div class="flex items-center gap-3">
 	                  <span class="text-sm text-gray-600 dark:text-gray-300">
-	                    {{ form.login_agreement_enabled ? localText("已启用", "Enabled") : localText("未启用", "Disabled") }}
+	                    {{ form.login_agreement_enabled ? t('admin.settings.loginAgreement.enabled') : t('admin.settings.loginAgreement.disabled') }}
 	                  </span>
 	                  <Toggle v-model="form.login_agreement_enabled" />
 	                </div>
@@ -6954,7 +6882,7 @@
 	              <div class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_220px]">
 	                <div>
 	                  <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-	                    {{ localText("展示形式", "Display mode") }}
+	                    {{ t('admin.settings.loginAgreement.displayMode') }}
 	                  </label>
 	                  <div class="grid grid-cols-2 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700">
                     <button
@@ -6968,7 +6896,7 @@
                       @click="form.login_agreement_mode = 'modal'"
                     >
                       <Icon name="shield" size="sm" />
-                      {{ localText("弹窗", "Modal") }}
+                      {{ t('admin.settings.loginAgreement.modal') }}
                     </button>
                     <button
                       type="button"
@@ -6981,21 +6909,21 @@
                       @click="form.login_agreement_mode = 'checkbox'"
                     >
                       <Icon name="checkCircle" size="sm" />
-                      {{ localText("复选框", "Checkbox") }}
+                      {{ t('admin.settings.loginAgreement.checkbox') }}
                     </button>
                   </div>
                   <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
                     {{
                       form.login_agreement_mode === "checkbox"
-                        ? localText("复选框会显示在登录按钮下方，未勾选前所有登录入口禁用。", "The checkbox appears below the login button and gates all login actions.")
-                        : localText("弹窗会在登录页打开，用户拒绝后所有登录入口保持禁用。", "The modal opens on the login page and gates all login actions until accepted.")
+                        ? t('admin.settings.loginAgreement.checkboxHint')
+                        : t('admin.settings.loginAgreement.modalHint')
                     }}
                   </p>
                 </div>
 
                 <div>
                   <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    {{ localText("条款更新日期", "Updated date") }}
+                    {{ t('admin.settings.loginAgreement.updatedDate') }}
                   </label>
                   <input
                     v-model="form.login_agreement_updated_at"
@@ -7003,7 +6931,7 @@
                     class="input"
                   />
                   <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                    {{ localText("日期或文档内容变化后，用户需要重新同意。", "Changing the date or content requires fresh consent.") }}
+                    {{ t('admin.settings.loginAgreement.updatedDateHint') }}
                   </p>
                 </div>
               </div>
@@ -7012,14 +6940,11 @@
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <h3 class="text-sm font-medium text-gray-900 dark:text-white">
-                      {{ localText("协议文档", "Agreement documents") }}
+                      {{ t('admin.settings.loginAgreement.documents') }}
                     </h3>
                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                       {{
-                        localText(
-                          "文档名称可自定义，内容按 Markdown 保存。可参考：服务条款、使用政策、支持的国家和地区、服务特定条款。",
-                          "Document titles are customizable and content is saved as Markdown.",
-                        )
+                        t('admin.settings.loginAgreement.documentsHint')
                       }}
                     </p>
                   </div>
@@ -7029,7 +6954,7 @@
                     @click="addLoginAgreementDocument"
                   >
                     <Icon name="plus" size="sm" />
-                    {{ localText("添加文档", "Add document") }}
+                    {{ t('admin.settings.loginAgreement.addDocument') }}
                   </button>
                 </div>
 
@@ -7057,7 +6982,7 @@
                         </span>
                         <div class="min-w-0">
                           <p class="truncate text-sm font-semibold text-gray-900 dark:text-white">
-                            {{ doc.title || localText("未命名文档", "Untitled document") }}
+                            {{ doc.title || t('admin.settings.loginAgreement.untitledDocument') }}
                           </p>
                           <p class="truncate text-xs text-gray-500 dark:text-gray-400">
                             {{ loginAgreementRoutePath(doc, index) }}
@@ -7080,18 +7005,18 @@
                     <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
                       <div>
                         <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
-                          {{ localText("文档名称", "Document title") }}
+                          {{ t('admin.settings.loginAgreement.documentTitle') }}
                         </label>
                         <input
                           v-model="doc.title"
                           type="text"
                           class="input text-sm"
-                          :placeholder="localText('例如：服务条款', 'Example: Terms of Service')"
+                          :placeholder="t('admin.settings.loginAgreement.documentTitlePlaceholder')"
                         />
                       </div>
                       <div>
                         <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
-                          {{ localText("路由标识", "Route slug") }}
+                          {{ t('admin.settings.loginAgreement.routeSlug') }}
                         </label>
                         <div class="flex overflow-hidden rounded-lg border border-gray-300 bg-white focus-within:border-primary-500 focus-within:ring-1 focus-within:ring-primary-500 dark:border-dark-600 dark:bg-dark-900">
                           <span class="inline-flex flex-shrink-0 items-center border-r border-gray-200 bg-gray-50 px-3 text-sm text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400">
@@ -7108,13 +7033,13 @@
                     </div>
                     <div class="mt-3">
                       <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
-                        {{ localText("Markdown 内容", "Markdown content") }}
+                        {{ t('admin.settings.loginAgreement.markdownContent') }}
                       </label>
                         <textarea
                           v-model="doc.content_md"
                           rows="8"
                           class="input font-mono text-sm"
-                          :placeholder="localText('在这里填写正式 Markdown 内容。', 'Write the final Markdown content here.')"
+                          :placeholder="t('admin.settings.loginAgreement.markdownPlaceholder')"
                         ></textarea>
                     </div>
                   </div>
@@ -8029,20 +7954,14 @@
                     />
                   </div>
                   <div>
-                    <label class="input-label">{{
+                    <label for="payment-balance-recharge-multiplier" class="input-label">{{
                       t("admin.settings.payment.balanceRechargeMultiplier")
                     }}</label>
                     <input
-                      :value="form.payment_balance_recharge_multiplier || ''"
-                      @input="
-                        form.payment_balance_recharge_multiplier =
-                          parseFloat(
-                            ($event.target as HTMLInputElement).value,
-                          ) || 1
-                      "
-                      type="number"
-                      step="0.000001"
-                      min="0.000001"
+                      id="payment-balance-recharge-multiplier"
+                      v-model="form.payment_balance_recharge_multiplier"
+                      type="text"
+                      inputmode="decimal"
                       class="input"
                     />
                     <p class="mt-0.5 text-xs text-gray-400">
@@ -8053,33 +7972,27 @@
                       }}
                     </p>
                     <p
+                      v-if="balanceRechargeMultiplier !== null"
                       class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400"
                     >
                       {{
                         t("admin.settings.payment.balanceRechargePreview", {
-                          usd: formatBalanceRechargeMultiplier(
-                            Number(form.payment_balance_recharge_multiplier) ||
-                              1,
-                          ),
+                          usd: locale === "ru"
+                            ? formatBalanceRechargeMultiplier(balanceRechargeMultiplier).replace(".", ",")
+                            : formatBalanceRechargeMultiplier(balanceRechargeMultiplier),
                         })
                       }}
                     </p>
                   </div>
                   <div>
-                    <label class="input-label">{{
+                    <label for="payment-subscription-conversion-rate" class="input-label">{{
                       t("admin.settings.payment.subscriptionUsdToCnyRate")
                     }}</label>
                     <input
-                      :value="form.payment_subscription_usd_to_cny_rate || ''"
-                      @input="
-                        form.payment_subscription_usd_to_cny_rate =
-                          parseFloat(
-                            ($event.target as HTMLInputElement).value,
-                          ) || 0
-                      "
-                      type="number"
-                      step="0.01"
-                      min="0"
+                      id="payment-subscription-conversion-rate"
+                      v-model="form.payment_subscription_usd_to_cny_rate"
+                      type="text"
+                      inputmode="decimal"
                       class="input"
                       :placeholder="
                         t(
@@ -8180,11 +8093,11 @@
                       class="w-40"
                     />
                   </div>
-                  <div>
+                  <div class="min-w-0 max-w-full">
                     <label class="input-label">{{
                       t("admin.settings.payment.cancelRateLimit")
                     }}</label>
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         :class="[
@@ -8210,10 +8123,10 @@
                       <Select
                         v-model="form.payment_cancel_rate_limit_window_mode"
                         :options="cancelRateLimitModeOptions"
-                        class="w-24"
+                        class="w-48 max-w-full"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
-                      <span
+                      <label for="cancel-period" class="w-full sm:w-auto"
                         :class="[
                           'text-sm whitespace-nowrap',
                           form.payment_cancel_rate_limit_enabled
@@ -8221,53 +8134,46 @@
                             : 'text-gray-400 dark:text-gray-600',
                         ]"
                         >{{
-                          t("admin.settings.payment.cancelRateLimitEvery")
-                        }}</span
+                          t("admin.settings.payment.cancelRateLimitWindow")
+                        }}</label
                       >
                       <input
+                        id="cancel-period"
                         v-model.number="form.payment_cancel_rate_limit_window"
                         type="number"
                         min="1"
                         required
-                        class="input w-14 text-center"
+                        class="input w-20 px-2 text-center"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
                       <Select
                         v-model="form.payment_cancel_rate_limit_unit"
                         :options="cancelRateLimitUnitOptions"
-                        class="w-28"
+                        class="w-32"
                         :disabled="!form.payment_cancel_rate_limit_enabled"
                       />
-                      <span
-                        :class="[
-                          'text-sm whitespace-nowrap',
-                          form.payment_cancel_rate_limit_enabled
-                            ? 'text-gray-700 dark:text-gray-300'
-                            : 'text-gray-400 dark:text-gray-600',
-                        ]"
-                        >{{
-                          t("admin.settings.payment.cancelRateLimitAllowMax")
-                        }}</span
-                      >
-                      <input
-                        v-model.number="form.payment_cancel_rate_limit_max"
-                        type="number"
-                        min="1"
-                        required
-                        class="input w-14 text-center"
-                        :disabled="!form.payment_cancel_rate_limit_enabled"
-                      />
-                      <span
-                        :class="[
-                          'text-sm whitespace-nowrap',
-                          form.payment_cancel_rate_limit_enabled
-                            ? 'text-gray-700 dark:text-gray-300'
-                            : 'text-gray-400 dark:text-gray-600',
-                        ]"
-                        >{{
-                          t("admin.settings.payment.cancelRateLimitTimes")
-                        }}</span
-                      >
+                      <div class="flex max-w-full flex-wrap items-center gap-2">
+                        <label for="cancel-maximum" class="w-full sm:w-auto"
+                          :class="[
+                            'text-sm [overflow-wrap:anywhere]',
+                            form.payment_cancel_rate_limit_enabled
+                              ? 'text-gray-700 dark:text-gray-300'
+                              : 'text-gray-400 dark:text-gray-600',
+                          ]"
+                          >{{
+                            t("admin.settings.payment.cancelRateLimitMax")
+                          }}</label
+                        >
+                        <input
+                          id="cancel-maximum"
+                          v-model.number="form.payment_cancel_rate_limit_max"
+                          type="number"
+                          min="1"
+                          required
+                          class="input w-20 px-2 text-center"
+                          :disabled="!form.payment_cancel_rate_limit_enabled"
+                        />
+                      </div>
                     </div>
                   </div>
                   <div>
@@ -9000,6 +8906,8 @@ import BackupSettings from "@/views/admin/BackupView.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {
+  BALANCE_RECHARGE_MULTIPLIER_MAX_DECIMALS,
+  formatBalanceRechargeMultiplier,
   normalizeRechargeBonusMode,
   normalizeRechargeBonusTiers,
   sanitizeRechargeBonusTiersForSubmit,
@@ -9009,6 +8917,7 @@ import {
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
 import { useClipboard } from "@/composables/useClipboard";
+import { DEFAULT_SITE_SUBTITLE } from "@/utils/branding";
 import {
   useStepUp,
   isStepUpCancelled,
@@ -9019,7 +8928,7 @@ import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeys
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
-import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
+import { parseDecimalAmount } from "@/utils/decimalAmount";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
@@ -9041,11 +8950,6 @@ const appStore = useAppStore();
 // 关闭 step-up 开关是敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 码重试
 const settingsStepUp = useStepUp();
 const adminSettingsStore = useAdminSettingsStore();
-const isZhLocale = computed(() => locale.value.startsWith("zh"));
-
-function localText(zh: string, en: string): string {
-  return isZhLocale.value ? zh : en;
-}
 
 const paymentGuideHref = computed(() =>
   locale.value.startsWith("zh")
@@ -9258,22 +9162,22 @@ function defaultLoginAgreementDocuments(): LoginAgreementDocument[] {
   return [
     {
       id: "terms",
-      title: localText("服务条款", "Terms of Service"),
+      title: t('admin.settings.loginAgreement.termsOfService'),
       content_md: "",
     },
     {
       id: "usage-policy",
-      title: localText("使用政策", "Usage Policy"),
+      title: t('admin.settings.loginAgreement.usagePolicy'),
       content_md: "",
     },
     {
       id: "supported-regions",
-      title: localText("支持的国家和地区", "Supported Countries and Regions"),
+      title: t('admin.settings.loginAgreement.supportedRegions'),
       content_md: "",
     },
     {
       id: "service-specific-terms",
-      title: localText("服务特定条款", "Service-Specific Terms"),
+      title: t('admin.settings.loginAgreement.serviceTerms'),
       content_md: "",
     },
   ];
@@ -9685,7 +9589,11 @@ type SettingsForm = Omit<
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
   | "openai_oauth_scheduling_rate_multiplier"
+  | "payment_balance_recharge_multiplier"
+  | "payment_subscription_usd_to_cny_rate"
 > & {
+  payment_balance_recharge_multiplier: number | string;
+  payment_subscription_usd_to_cny_rate: number | string;
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
@@ -9777,7 +9685,7 @@ const form = reactive<SettingsForm>({
   default_user_rpm_limit: 0,
   site_name: "Sub2API",
   site_logo: "",
-  site_subtitle: "Subscription to API Conversion Platform",
+  site_subtitle: DEFAULT_SITE_SUBTITLE,
   api_base_url: "",
   contact_info: "",
   doc_url: "",
@@ -9884,9 +9792,9 @@ const form = reactive<SettingsForm>({
   dingtalk_connect_sync_corp_email_attr_key: "dingtalk_email",
   dingtalk_connect_sync_display_name_attr_key: "dingtalk_name",
   dingtalk_connect_sync_dept_attr_key: "dingtalk_department",
-  dingtalk_connect_sync_corp_email_attr_name: localText("钉钉企业邮箱", "DingTalk Corporate Email"),
-  dingtalk_connect_sync_display_name_attr_name: localText("钉钉姓名", "DingTalk Name"),
-  dingtalk_connect_sync_dept_attr_name: localText("钉钉部门", "DingTalk Department"),
+  dingtalk_connect_sync_corp_email_attr_name: t('admin.settings.dingTalkFieldDefaults.email'),
+  dingtalk_connect_sync_display_name_attr_name: t('admin.settings.dingTalkFieldDefaults.displayName'),
+  dingtalk_connect_sync_dept_attr_name: t('admin.settings.dingTalkFieldDefaults.department'),
   wechat_connect_enabled: false,
   wechat_connect_app_id: "",
   wechat_connect_app_secret: "",
@@ -10043,6 +9951,15 @@ const form = reactive<SettingsForm>({
 // 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
 // enabled 键（与上游一致），由下面的映射保证同一时间至多一家启用。
 type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun";
+
+const siteSubtitleInput = computed({
+  get: () => locale.value === "ru" && form.site_subtitle === DEFAULT_SITE_SUBTITLE
+    ? ""
+    : form.site_subtitle,
+  set: (value: string) => {
+    form.site_subtitle = value;
+  },
+});
 
 const captchaProviderSelection = ref<CaptchaProviderSelection>("turnstile");
 
@@ -10237,26 +10154,17 @@ const authSourceDefaultsMeta = computed(() => [
   {
     source: "github" as AuthSourceType,
     title: "GitHub",
-    description: localText(
-      "通过 GitHub 已验证邮箱首次注册或首次绑定时应用。",
-      "Applied on first signup or first bind through a verified GitHub email.",
-    ),
+    description: t('admin.settings.emailOAuth.githubDefaultsHint'),
   },
   {
     source: "google" as AuthSourceType,
     title: "Google",
-    description: localText(
-      "通过 Google 已验证邮箱首次注册或首次绑定时应用。",
-      "Applied on first signup or first bind through a verified Google email.",
-    ),
+    description: t('admin.settings.emailOAuth.googleDefaultsHint'),
   },
   {
     source: "dingtalk" as AuthSourceType,
     title: t("auth.dingtalkProviderName"),
-    description: localText(
-      "通过钉钉首次注册或首次绑定时应用。",
-      "Applied on first signup or first bind through DingTalk.",
-    ),
+    description: t('admin.settings.dingTalkFieldDefaults.defaultsHint'),
   },
 ]);
 
@@ -10728,7 +10636,7 @@ async function setAndCopyEmailOAuthRedirectUrl(provider: EmailOAuthProvider) {
   }
   await copyToClipboard(
     url,
-    localText("回调地址已写入并复制。", "Callback URL set and copied."),
+    t('admin.settings.emailOAuth.callbackCopied'),
   );
 }
 
@@ -11303,7 +11211,29 @@ const siteBillingModeHint = computed(() =>
   t(`admin.settings.features.siteBillingMode.hints.${SITE_BILLING_MODE_I18N_KEYS[siteBillingMode.value]}`),
 );
 
+const balanceRechargeMultiplier = computed(() => {
+  const raw = form.payment_balance_recharge_multiplier;
+  const amount = parseDecimalAmount(raw, "any");
+  const places = String(raw).split(/[.,]/)[1]?.length ?? 0;
+  return amount !== null && amount > 0 && places <= BALANCE_RECHARGE_MULTIPLIER_MAX_DECIMALS
+    ? amount
+    : null;
+});
+
 async function saveSettings() {
+  const multiplier = balanceRechargeMultiplier.value;
+  if (multiplier === null) {
+    appStore.showError(t("admin.settings.payment.balanceRechargeMultiplierInvalid"));
+    return;
+  }
+  // An empty string or zero explicitly disables conversion. Preserve numeric
+  // values received from the API; edited text keeps the form's 0.01 step.
+  const rateInput = form.payment_subscription_usd_to_cny_rate;
+  const subscriptionRate = rateInput === "" ? 0 : parseDecimalAmount(rateInput);
+  if (subscriptionRate === null) {
+    appStore.showError(t("admin.settings.payment.subscriptionUsdToCnyRateInvalid"));
+    return;
+  }
   saving.value = true;
   try {
     const normalizedTableDefaultPageSize = Math.floor(
@@ -11343,10 +11273,7 @@ async function saveSettings() {
       normalizeLoginAgreementDocumentsForSave();
     if (form.login_agreement_enabled && normalizedLoginAgreementDocuments.length === 0) {
       appStore.showError(
-        localText(
-          "启用登录条款确认时，至少需要保留一份文档。",
-          "At least one document is required when login agreement is enabled.",
-        ),
+        t('admin.settings.loginAgreement.documentRequired'),
       );
       return;
     }
@@ -11355,10 +11282,7 @@ async function saveSettings() {
     );
     if (emptyTitleDocument) {
       appStore.showError(
-        localText(
-          "登录条款文档名称不能为空。",
-          "Login agreement document title cannot be empty.",
-        ),
+        t('admin.settings.loginAgreement.titleRequired'),
       );
       return;
     }
@@ -11366,10 +11290,7 @@ async function saveSettings() {
       findDuplicateLoginAgreementDocumentId(normalizedLoginAgreementDocuments);
     if (duplicateLoginAgreementDocumentId) {
       appStore.showError(
-        localText(
-          `登录条款文档路由不能重复：/legal/${duplicateLoginAgreementDocumentId}`,
-          `Login agreement document routes cannot be duplicated: /legal/${duplicateLoginAgreementDocumentId}`,
-        ),
+        t('admin.settings.loginAgreement.duplicateRoute', { id: duplicateLoginAgreementDocumentId }),
       );
       return;
     }
@@ -11418,10 +11339,7 @@ async function saveSettings() {
 
     if (form.wechat_connect_mp_enabled && form.wechat_connect_mobile_enabled) {
       appStore.showError(
-        localText(
-          "公众号和移动应用不能同时启用。",
-          "Official Account and Mobile App cannot be enabled at the same time.",
-        ),
+        t('admin.settings.wechatConnect.conflictingModes'),
       );
       return;
     }
@@ -11695,10 +11613,8 @@ async function saveSettings() {
       payment_order_timeout_minutes:
         Number(form.payment_order_timeout_minutes) || 0,
       payment_balance_disabled: form.payment_balance_disabled,
-      payment_balance_recharge_multiplier:
-        Number(form.payment_balance_recharge_multiplier) || 1,
-      payment_subscription_usd_to_cny_rate:
-        Number(form.payment_subscription_usd_to_cny_rate) || 0,
+      payment_balance_recharge_multiplier: multiplier,
+      payment_subscription_usd_to_cny_rate: subscriptionRate,
       payment_recharge_fee_rate: Number(form.payment_recharge_fee_rate) || 0,
       payment_recharge_bonus_tiers: sanitizeRechargeBonusTiersForSubmit(
         form.payment_recharge_bonus_tiers,
@@ -13332,11 +13248,11 @@ watch(
 
 @media (min-width: 768px) {
   .settings-tabs {
-    @apply min-w-full;
+    @apply min-w-0 flex-wrap;
   }
 
   .settings-tab {
-    @apply min-w-0 flex-1 basis-0 overflow-hidden px-2 text-[13px];
+    @apply flex-1 basis-auto px-2 text-[13px];
   }
 
   .settings-tab-icon {
@@ -13395,7 +13311,7 @@ watch(
 }
 
 .settings-tab-label {
-  @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap leading-none;
+  @apply leading-tight;
 }
 
 /* ============ 系统设置 保存浮标 ============ */

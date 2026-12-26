@@ -34,7 +34,7 @@
             {{ t('subscriptionProgress.title') }}
           </h3>
           <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
-            {{ t('subscriptionProgress.activeCount', { count: activeSubscriptions.length }) }}
+            {{ t('subscriptionProgress.activeCount', { count: activeSubscriptions.length }, activeSubscriptions.length) }}
           </p>
         </div>
 
@@ -46,7 +46,7 @@
           >
             <div class="mb-2 flex items-center justify-between">
               <span class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ subscription.group?.name || `Group #${subscription.group_id}` }}
+                {{ subscription.group?.name || t('payment.groupFallback', { id: subscription.group_id }) }}
               </span>
               <span
                 v-if="subscription.expires_at"
@@ -185,8 +185,9 @@ import { useSubscriptionStore } from '@/stores'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import type { UserSubscription } from '@/types'
 import { getExpirationDateRelation } from '@/utils/subscriptionQuota'
+import { formatCurrency } from '@/utils/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const subscriptionStore = useSubscriptionStore()
 
@@ -256,6 +257,10 @@ function getProgressWidth(used: number | undefined, limit: number | null | undef
 }
 
 function formatUsage(used: number | undefined, limit: number | null | undefined): string {
+  if (locale.value === 'ru') {
+    const amount = (value: number) => formatCurrency(value, 'USD', { fractionDigits: 2, locale: locale.value })
+    return `${amount(used ?? 0)} / ${limit == null ? '∞' : amount(limit)}`
+  }
   const usedValue = (used || 0).toFixed(2)
   const limitValue = limit?.toFixed(2) || '∞'
   return `$${usedValue}/$${limitValue}`
@@ -270,7 +275,7 @@ function formatDaysRemaining(expiresAt: string): string {
   if (relation === 'today') return t('subscriptionProgress.expiresToday')
   if (relation === 'tomorrow') return t('subscriptionProgress.expiresTomorrow')
   const days = Math.ceil(diff / (1000 * 60 * 60 * 24))
-  return t('subscriptionProgress.daysRemaining', { days })
+  return t('subscriptionProgress.daysRemaining', { days }, days)
 }
 
 function getDaysRemainingClass(expiresAt: string): string {

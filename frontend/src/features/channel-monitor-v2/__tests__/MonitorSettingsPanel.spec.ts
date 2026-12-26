@@ -27,7 +27,8 @@ vi.mock('@/utils/featureFlags', () => ({
   getChannelMonitorMode: () => 'v2',
   isChannelMonitorV2Mode: () => true,
 }))
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal()),
   useI18n: () => ({ t: (key: string) => key, te: () => false }),
 }))
 

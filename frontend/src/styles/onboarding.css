@@ -103,7 +103,9 @@
 .theme-tour-popover .driver-popover-footer {
   display: flex !important;
   align-items: center !important;
-  justify-content: space-between !important; /* Push Left and Right apart */
+  justify-content: space-between !important;
+  flex-wrap: wrap !important;
+  gap: 12px !important;
   padding: 16px 24px !important;
   background-color: #f9fafb !important;
   border-top: 1px solid #f3f4f6 !important;
@@ -118,13 +120,17 @@
 .footer-left {
   display: flex !important;
   align-items: center !important;
-  gap: 16px !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
 }
 
 /* Right Container: Buttons */
 .footer-right {
   display: flex !important;
   align-items: center !important;
+  flex-wrap: wrap !important;
+  justify-content: flex-end !important;
+  margin-left: auto !important;
   gap: 8px !important;
 }
 

@@ -1,3 +1,5 @@
+import { extractLocalizedApiErrorMessage } from './apiError'
+
 interface APIErrorLike {
   message?: string
   response?: {
@@ -20,6 +22,9 @@ export function buildAuthErrorMessage(
   }
 ): string {
   const { fallback } = options
+  const localized = extractLocalizedApiErrorMessage(error)
+  if (localized) return localized
+
   const message = extractErrorMessage(error)
   return message || fallback
 }

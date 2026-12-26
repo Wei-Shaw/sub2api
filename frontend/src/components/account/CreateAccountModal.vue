@@ -474,7 +474,7 @@
               <Icon name="key" size="sm" />
             </div>
             <div>
-              <span class="block text-sm font-medium text-gray-900 dark:text-white">API Key</span>
+              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.apiKey') }}</span>
               <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.types.responsesApi') }}</span>
             </div>
           </button>
@@ -534,7 +534,7 @@
               <Icon name="key" size="sm" />
             </div>
             <div>
-              <span class="block text-sm font-medium text-gray-900 dark:text-white">API Key</span>
+              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.apiKey') }}</span>
               <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.types.responsesApi') }}</span>
             </div>
           </button>
@@ -1304,7 +1304,7 @@
               <Icon name="cloud" size="sm" />
             </div>
             <div>
-              <span class="block text-sm font-medium text-gray-900 dark:text-white">API Key</span>
+              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.apiKey') }}</span>
               <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.types.antigravityApikey') }}</span>
             </div>
           </button>
@@ -1442,7 +1442,7 @@
 
         <template v-else>
           <div>
-            <label class="input-label">Service Account JSON</label>
+            <label class="input-label">{{ t('admin.accounts.vertexSaJsonLabel') }}</label>
             <input
               ref="vertexServiceAccountFileInput"
               type="file"
@@ -1615,7 +1615,7 @@
               @click="addAntigravityPresetMapping(preset.from, preset.to)"
               :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
             >
-              + {{ preset.label }}
+              + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
             </button>
           </div>
         </div>
@@ -1923,7 +1923,7 @@
                   @click="addPresetMapping(preset.from, preset.to)"
                   :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
                 >
-                  + {{ preset.label }}
+                  + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
                 </button>
               </div>
             </div>
@@ -2769,7 +2769,7 @@
                 @click="addPresetMapping(preset.from, preset.to)"
                 :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
               >
-                + {{ preset.label }}
+                + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
               </button>
             </div>
           </div>
@@ -3413,8 +3413,14 @@
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
         <div>
-          <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
-          <input v-model.number="form.rate_multiplier" type="number" min="0" step="0.001" class="input" />
+          <label for="create-account-rate-multiplier" class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
+          <input
+            id="create-account-rate-multiplier"
+            v-model="rateMultiplierInput"
+            type="text"
+            inputmode="decimal"
+            class="input"
+          />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
         </div>
       </div>
@@ -3517,8 +3523,8 @@
         data-testid="create-openai-ws-mode"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="min-w-0 flex-1 basis-64 break-words">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.wsMode') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.wsModeDesc') }}
@@ -3526,9 +3532,12 @@
             <p v-if="openAIWSModeHintKey" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t(openAIWSModeHintKey) }}
             </p>
+            <p v-if="openaiPassthroughEnabled" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.responsesWebsocketsV2PassthroughHint') }}
+            </p>
           </div>
-          <div class="w-52">
-            <Select v-model="openaiResponsesWebSocketV2Mode" :options="openAIWSModeOptions" />
+          <div class="w-full min-w-0 sm:w-64">
+            <Select v-model="openaiResponsesWebSocketV2Mode" :options="openAIWSModeOptions" :aria-label="t('admin.accounts.openai.wsMode')" />
           </div>
         </div>
       </div>
@@ -3774,7 +3783,7 @@
         v-if="form.platform === 'openai' && (form.type === 'oauth' || form.type === 'apikey')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between gap-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <div class="min-w-0">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.codexVideoReadBridge') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -3785,7 +3794,7 @@
               }}
             </p>
           </div>
-          <div class="w-52 flex-shrink-0">
+          <div class="w-full sm:w-64 sm:shrink-0">
             <Select
               v-model="codexVideoReadBridgeMode"
               data-testid="create-codex-video-read-bridge-select"
@@ -4381,6 +4390,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { parseDecimalAmount } from '@/utils/decimalAmount'
 
 import {
   claudeModels,
@@ -4484,6 +4494,7 @@ import {
 } from '@/utils/format'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
 import { VERTEX_LOCATION_OPTIONS } from '@/constants/account'
 import {
@@ -5394,6 +5405,7 @@ const tempUnschedPresets = computed(() => [
   }
 ])
 
+const rateMultiplierInput = ref<number | string>(1)
 const form = reactive({
   name: '',
   notes: '',
@@ -5993,7 +6005,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       })
       return
     }
-    appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.failedToCreate')))
   } finally {
     submitting.value = false
   }
@@ -6012,6 +6024,7 @@ const resetForm = () => {
   form.load_factor = null
   form.priority = 1
   form.rate_multiplier = 1
+  rateMultiplierInput.value = 1
   form.group_ids = []
   form.expires_at = null
   accountCategory.value = 'oauth-based'
@@ -6375,6 +6388,15 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  // All creation paths (including the next OAuth step) consume the numeric form value.
+  const raw = rateMultiplierInput.value
+  const rate = parseDecimalAmount(raw, 'any')
+  if (rate === null || (String(raw).split(/[.,]/)[1]?.length ?? 0) > 3) {
+    appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+    return
+  }
+  form.rate_multiplier = rate
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {
