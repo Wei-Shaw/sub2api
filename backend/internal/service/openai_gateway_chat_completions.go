@@ -271,6 +271,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		// Normal path: convert Chat Completions → Responses.
 		// ChatCompletionsToResponses always sets Stream=true (upstream always streams).
 		chatReq.Model = upstreamModel
+		if isDeepSeekCodexModel(upstreamModel) {
+			chatReq.ReasoningEffort = deepSeekChatEffort(body, chatReq.ReasoningEffort)
+		}
 		responsesReq, err = chatCompletionsToResponses(s.cfg, &chatReq)
 		if err != nil {
 			writeChatInputAudioValidationError(c, err)
@@ -1511,4 +1514,18 @@ func buildChatStreamErrorSSE(code, message string) string {
 		return "data: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"" + code + "\",\"message\":\"upstream error\"}}\n\n"
 	}
 	return "data: " + string(payload) + "\n\n"
+}
+
+// DeepSeek Chat's explicit toggle takes precedence over effort. Responses
+// expresses both settings through reasoning.effort.
+func deepSeekChatEffort(body []byte, effort string) string {
+	switch gjson.GetBytes(body, "thinking.type").String() {
+	case "disabled":
+		return "none"
+	case "enabled":
+		if effort == "" || effort == "none" {
+			return deepSeekDefaultReasoningEffort
+		}
+	}
+	return effort
 }

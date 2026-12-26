@@ -427,3 +427,39 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBodyStripsReasoningConten
 	require.False(t, changed)
 	require.JSONEq(t, string(body), string(normalized))
 }
+
+func TestDeepSeekResponsesNoneIsNotAPlaceholder(t *testing.T) {
+	account := rawChatCompletionsTestAccount()
+	account.Credentials["model_mapping"] = map[string]any{"alias": "deepseek-flash", "deepseek-other": "gpt-5.4"}
+	for _, model := range []string{"deepseek-v4-pro", "alias", "deepseek-other"} {
+		t.Run(model, func(t *testing.T) {
+			want := model != "deepseek-other"
+			body := []byte(`{"model":"` + model + `","reasoning":{"effort":"none"}}`)
+			got, err := filterOpenAIResponsesNoneReasoningEffortForAccount(account, body)
+			require.NoError(t, err)
+			require.Equal(t, want, gjson.GetBytes(got, "reasoning.effort").Exists())
+			obj := map[string]any{"model": model, "reasoning": map[string]any{"effort": "none"}}
+			deleteOpenAIResponsesNoneReasoningEffortFromObject(account, obj)
+			require.Equal(t, want, obj["reasoning"] != nil)
+		})
+	}
+}
+
+func TestDeepSeekResponsesNoneEffectiveModelAndEmptyObject(t *testing.T) {
+	account := rawChatCompletionsTestAccount()
+	for _, tc := range []struct {
+		body, model string
+		keep        bool
+	}{
+		{`{"model":"alias","reasoning":{"effort":"none"}}`, "deepseek-flash", true},
+		{`{"model":"deepseek-flash","reasoning":{"effort":"none"}}`, "gpt-5.4", false},
+		{`{"model":"deepseek-flash","reasoning":{}}`, "deepseek-flash", false},
+	} {
+		got, err := filterOpenAIResponsesNoneForModel(account, []byte(tc.body), tc.model)
+		require.NoError(t, err)
+		require.Equal(t, tc.keep, gjson.GetBytes(got, "reasoning").Exists())
+	}
+	obj := map[string]any{"model": "deepseek-flash", "reasoning": map[string]any{}}
+	deleteOpenAIResponsesNoneReasoningEffortFromObject(account, obj)
+	require.NotContains(t, obj, "reasoning")
+}
