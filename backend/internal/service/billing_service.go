@@ -1054,6 +1054,12 @@ func (s *BillingService) initFallbackPricing() {
 		CacheReadPricePerToken: 0.10e-6,
 	}
 
+	s.fallbackPrices["minimax-m3.1-flash"] = &ModelPricing{
+		InputPricePerToken:     0.15e-6, // $0.15 per MTok
+		OutputPricePerToken:    0.60e-6,
+		CacheReadPricePerToken: 0.015e-6,
+	}
+
 	// 注意：MiniMax M3 在 >512K context 时价格翻倍，本兜底采用 ≤512K 标准 tier（保守口径，对用户有利）。
 	// 如需支持长上下文 multiplier，可后续参考 GPT-5.4 模式扩展 LongContextXxx 字段。
 	s.fallbackPrices["minimax-m3"] = &ModelPricing{
@@ -1570,6 +1576,10 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	switch modelID {
 	case "minimax-m4", "minimax-m4-highspeed":
 		return s.fallbackPrices[modelID]
+	}
+	// minimax-m3.1-flash 必须排在 minimax-m3 之前（前者包含后者子串）。
+	if strings.Contains(modelLower, "minimax-m3.1-flash") {
+		return s.fallbackPrices["minimax-m3.1-flash"]
 	}
 	if strings.Contains(modelLower, "minimax-m3") {
 		return s.fallbackPrices["minimax-m3"]

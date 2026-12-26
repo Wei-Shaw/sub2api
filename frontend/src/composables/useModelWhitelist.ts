@@ -262,6 +262,7 @@ const doubaoModels = [
 // MiniMax
 const minimaxModels = [
   'MiniMax-M4', 'MiniMax-M4-Highspeed',
+  'MiniMax-M3.1-Flash',
   'MiniMax-M3',
   'MiniMax-M2.7',
   'MiniMax-M2.7-highspeed',
