@@ -359,6 +359,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	accountBoundHistoryRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
@@ -411,6 +412,20 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					return nil, fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
 				}
 				continue
+			}
+			if !accountBoundHistoryRetryTried && isOpenAIAccountBoundHistoryError(resp.StatusCode, probeBody) {
+				accountBoundHistoryRetryTried = true
+				retryBody, retry, retryErr := buildOpenAISelfContainedRetryBody(body)
+				if retryErr != nil {
+					return nil, retryErr
+				}
+				if retry {
+					body = retryBody
+					rejectedFieldRetryState.remember(body)
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once without account-bound history (account: %s)", account.Name)
+					continue
+				}
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip passthrough account-bound history retry because the request is not self-contained without it (account: %s)", account.Name)
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
@@ -1181,7 +1196,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	// （shouldFailoverOpenAIPassthroughResponse 已保证不切号），客户端需要其
 	// error.code/param/message 做明确处理（如丢弃失效加密思考块或触发自动压缩）；
 	// 在净化信封内仅保留标准字段并脱敏，不暴露上游额外字段与敏感头。
-	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) || isOpenAIAccountBoundHistoryError(resp.StatusCode, body) {
 		if resp.StatusCode == http.StatusBadRequest {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}

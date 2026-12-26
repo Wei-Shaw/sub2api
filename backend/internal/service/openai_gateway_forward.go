@@ -1184,6 +1184,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	httpInvalidEncryptedTargetedRetried := false
 	httpInvalidEncryptedFullRetried := false
 	httpLineageAttemptBody := lineageEntryBody
+	accountBoundHistoryRetryTried := false
 	compactModelFallbackRetried := false
 	agentTaskRecoveryTried := false
 	// #8933: the whole request gets at most one extra attempt after an upstream
@@ -1328,6 +1329,23 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					}
 					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip non-WSv2 invalid_encrypted_content retry because encrypted reasoning items are missing (account: %s)", account.Name)
 				}
+			}
+			if !accountBoundHistoryRetryTried && isOpenAIAccountBoundHistoryError(resp.StatusCode, respBody) {
+				accountBoundHistoryRetryTried = true
+				retryBody, retry, retryErr := buildOpenAISelfContainedRetryBody(body)
+				if retryErr != nil {
+					return nil, retryErr
+				}
+				if retry {
+					body = retryBody
+					requestView = newOpenAIRequestView(body)
+					reqBody = nil
+					httpLineageAttemptBody = body
+					rejectedFieldRetryState.remember(body)
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request once without account-bound history (account: %s)", account.Name)
+					continue
+				}
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip account-bound history retry because the request is not self-contained without it (account: %s)", account.Name)
 			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize rejected Responses field retry body: %w", retryErr)
