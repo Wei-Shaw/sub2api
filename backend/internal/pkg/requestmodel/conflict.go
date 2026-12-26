@@ -411,11 +411,9 @@ func hasExtendedNameParam(disposition string) bool {
 			if !strings.EqualFold(disposition[i:i+len("name*")], "name*") {
 				continue
 			}
-			start := i
-			for start > 0 && (disposition[start-1] == ' ' || disposition[start-1] == '\t') {
-				start--
-			}
-			if start == 0 || disposition[start-1] == ';' {
+			// Match the whitespace rules of mime.ParseMediaType.
+			prefix := strings.TrimRightFunc(disposition[:i], unicode.IsSpace)
+			if prefix == "" || prefix[len(prefix)-1] == ';' {
 				return true
 			}
 		}
