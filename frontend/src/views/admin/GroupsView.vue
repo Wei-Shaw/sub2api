@@ -3,11 +3,11 @@
     <TablePageLayout>
       <template #filters>
         <div
-          class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start"
+          class="flex flex-col justify-between gap-3 sm:gap-4 lg:flex-row lg:items-start"
         >
-          <!-- Left: fuzzy search + filters (can wrap to multiple lines) -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
-            <div class="relative w-full sm:w-64">
+          <!-- Left: fuzzy search + filters (2-col grid on mobile, flex-wrap on sm+) -->
+          <div class="grid w-full grid-cols-2 gap-2.5 sm:flex sm:flex-1 sm:flex-wrap sm:items-center sm:gap-3">
+            <div class="relative col-span-2 w-full sm:w-64">
               <Icon
                 name="search"
                 size="md"
@@ -25,14 +25,14 @@
               v-model="filters.platform"
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
-              class="w-44"
+              class="w-full sm:w-44"
               @change="loadGroups"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
-              class="w-40"
+              class="w-full sm:w-40"
               @change="loadGroups"
             />
             <Select
@@ -40,14 +40,14 @@
               v-model="filters.is_exclusive"
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
-              class="w-44"
+              class="col-span-2 w-full sm:w-44"
               @change="loadGroups"
             />
           </div>
 
           <!-- Right: actions -->
           <div
-            class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto"
+            class="flex w-full flex-shrink-0 flex-wrap items-center justify-start gap-2 sm:justify-end sm:gap-3 lg:w-auto"
           >
             <button
               @click="loadGroups"
@@ -67,14 +67,14 @@
                 class="btn btn-secondary"
                 :title="t('admin.groups.columnSettings')"
               >
-                <Icon name="grid" size="md" class="mr-2" />
+                <Icon name="grid" size="md" class="md:mr-2" />
                 <span class="hidden md:inline">{{
                   t("admin.groups.columnSettings")
                 }}</span>
               </button>
               <div
                 v-if="showColumnDropdown"
-                class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                class="absolute left-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800 sm:left-auto sm:right-0"
               >
                 <button
                   v-for="col in toggleableColumns"
@@ -1084,7 +1084,7 @@
               placeholder="1"
             />
           </div>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label class="input-label">480p ($/s)</label>
               <input
@@ -1165,7 +1165,7 @@
             <div class="mb-1 font-medium">
               {{ t(videoPricingI18nKey("finalPricePreview")) }}
             </div>
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div
                 v-for="item in createVideoFinalPricePreview"
                 :key="item.label"
@@ -2691,7 +2691,7 @@
               placeholder="1"
             />
           </div>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label class="input-label">480p ($/s)</label>
               <input
@@ -2772,7 +2772,7 @@
             <div class="mb-1 font-medium">
               {{ t(videoPricingI18nKey("finalPricePreview")) }}
             </div>
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div
                 v-for="item in editVideoFinalPricePreview"
                 :key="item.label"

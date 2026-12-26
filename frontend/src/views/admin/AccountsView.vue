@@ -2,7 +2,7 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
-        <div class="flex flex-wrap-reverse items-start justify-between gap-3">
+        <div class="flex flex-col-reverse gap-3 lg:flex-row lg:items-start lg:justify-between">
           <AccountTableFilters
             v-model:searchQuery="params.search"
             :filters="params"
@@ -20,14 +20,20 @@
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef">
                 <button
+                  type="button"
                   @click="
                     showAutoRefreshDropdown = !showAutoRefreshDropdown;
                     showAccountToolsDropdown = false
                   "
-                  class="btn btn-secondary px-2 md:px-3"
+                  class="btn btn-secondary h-10 px-3"
+                  :class="autoRefreshEnabled ? 'border-primary-300 bg-primary-50/70 text-primary-700 dark:border-primary-700 dark:bg-primary-900/20 dark:text-primary-300' : ''"
                   :title="t('admin.accounts.autoRefresh')"
+                  :aria-label="t('admin.accounts.autoRefresh')"
                 >
-                  <Icon name="refresh" size="sm" :class="[autoRefreshEnabled ? 'animate-spin' : '']" />
+                  <Icon name="clock" size="sm" :class="[autoRefreshEnabled ? 'text-primary-600 dark:text-primary-400' : '']" />
+                  <span v-if="autoRefreshEnabled" class="font-mono text-xs tabular-nums md:hidden">
+                    {{ autoRefreshCountdown }}s
+                  </span>
                   <span class="hidden md:inline">
                     {{
                       autoRefreshEnabled
@@ -38,7 +44,7 @@
                 </button>
                 <div
                   v-if="showAutoRefreshDropdown"
-                  class="absolute right-0 z-50 mt-2 w-56 origin-top-right rounded-lg border border-gray-200 bg-white shadow-lg dark:border-dark-700 dark:bg-dark-800"
+                  class="absolute left-0 z-50 mt-2 w-56 origin-top-left rounded-xl border border-gray-200 bg-white shadow-lg dark:border-dark-700 dark:bg-dark-800 sm:left-auto sm:right-0 sm:origin-top-right"
                 >
                   <div class="p-2">
                     <button
@@ -66,14 +72,16 @@
               <div class="relative" ref="accountToolsDropdownRef">
                 <button
                   ref="accountToolsTriggerRef"
+                  type="button"
                   @click="toggleAccountToolsDropdown"
-                  class="btn btn-secondary px-2 md:px-3"
+                  class="btn btn-secondary h-10 px-3"
                   :title="t('admin.accounts.moreActions')"
+                  :aria-label="t('admin.accounts.moreActions')"
                   :aria-expanded="showAccountToolsDropdown"
                 >
-                  <Icon name="more" size="sm" class="md:mr-1.5" />
+                  <Icon name="more" size="sm" class="md:mr-0.5" />
                   <span class="hidden md:inline">{{ t('admin.accounts.moreActions') }}</span>
-                  <Icon name="chevronDown" size="xs" class="ml-1 hidden md:inline" />
+                  <Icon name="chevronDown" size="xs" class="hidden md:inline" />
                 </button>
                 <Teleport to="body">
                   <div
@@ -207,6 +215,326 @@
           :overscan="5"
           :virtualize-threshold="50"
         >
+          <template #mobile-header>
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <label class="inline-flex min-h-[36px] cursor-pointer items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <input
+                  type="checkbox"
+                  data-testid="mobile-select-all"
+                  class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-800"
+                  :checked="allVisibleSelected"
+                  @change="toggleSelectAllVisible($event)"
+                />
+                <span>{{ t('common.selectAll') }} ({{ accounts.length }})</span>
+              </label>
+              <div class="flex items-center gap-1.5">
+                <select
+                  :value="sortState.sort_by"
+                  data-testid="mobile-sort-field"
+                  :aria-label="t('admin.accounts.columns.name')"
+                  class="h-8 rounded-lg border border-gray-200 bg-white px-2 text-xs font-medium text-gray-700 focus:border-primary-500 focus:outline-none dark:border-dark-700 dark:bg-dark-800 dark:text-gray-200"
+                  @change="handleMobileSortFieldChange(($event.target as HTMLSelectElement).value)"
+                >
+                  <option v-for="option in mobileSortOptions" :key="option.value" :value="option.value">
+                    {{ option.label }}
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  data-testid="mobile-sort-order"
+                  class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700"
+                  :title="sortState.sort_order === 'asc' ? 'ASC' : 'DESC'"
+                  :aria-label="sortState.sort_order === 'asc' ? 'ASC' : 'DESC'"
+                  @click="handleSort(sortState.sort_by, sortState.sort_order === 'asc' ? 'desc' : 'asc')"
+                >
+                  <Icon :name="sortState.sort_order === 'asc' ? 'chevronUp' : 'chevronDown'" size="xs" />
+                </button>
+              </div>
+            </div>
+          </template>
+          <template #mobile-card="{ row }">
+            <div
+              data-testid="mobile-account-card"
+              class="rounded-xl border bg-white p-3.5 shadow-sm transition-colors dark:bg-dark-900"
+              :class="
+                isSelected(row.id)
+                  ? 'border-primary-400 bg-primary-50/30 ring-1 ring-primary-400/20 dark:border-primary-600 dark:bg-primary-900/15'
+                  : 'border-gray-200 dark:border-dark-700'
+              "
+            >
+              <!-- Card Header: Checkbox + Identity + Status -->
+              <div class="flex items-start justify-between gap-2.5">
+                <div class="flex min-w-0 flex-1 items-start gap-2.5">
+                  <label class="mt-0.5 -m-1 inline-flex shrink-0 cursor-pointer p-1">
+                    <input
+                      type="checkbox"
+                      data-testid="mobile-select-row"
+                      :checked="isSelected(row.id)"
+                      :aria-label="row.name"
+                      class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-800"
+                      @change="toggleSel(row.id)"
+                    />
+                  </label>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <a
+                        v-if="accountHomepageUrl(row)"
+                        :href="accountHomepageUrl(row)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="truncate border-b border-dotted border-gray-300 text-[15px] font-semibold leading-snug text-gray-900 dark:border-dark-600 dark:text-white"
+                      >
+                        {{ row.name }}
+                      </a>
+                      <span
+                        v-else
+                        class="truncate text-[15px] font-semibold leading-snug text-gray-900 dark:text-white"
+                      >
+                        {{ row.name }}
+                      </span>
+                      <button
+                        v-if="row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream')"
+                        type="button"
+                        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+                        :title="t('admin.accounts.upstreamBilling.saveGroup')"
+                        :aria-label="t('admin.accounts.upstreamBilling.saveGroup')"
+                        :disabled="syncingUpstreamGroup.has(row.id)"
+                        @click.stop="syncUpstreamGroup(row)"
+                      >
+                        <Icon name="refresh" size="xs" :class="{ 'animate-spin': syncingUpstreamGroup.has(row.id) }" />
+                      </button>
+                      <span class="shrink-0 font-mono text-xs text-gray-400 dark:text-dark-400">#{{ row.id }}</span>
+                    </div>
+                    <p
+                      v-if="accountDisplayEmail(row)"
+                      class="mt-0.5 truncate text-xs text-gray-500 dark:text-dark-400"
+                    >
+                      {{ accountDisplayEmail(row) }}
+                    </p>
+                  </div>
+                </div>
+                <div class="shrink-0">
+                  <AccountStatusIndicator :account="row" @show-temp-unsched="handleShowTempUnsched" />
+                </div>
+              </div>
+
+              <!-- Platform / Plan / Privacy / Groups Badges -->
+              <div class="mt-2.5 flex flex-wrap items-start gap-1.5">
+                <PlatformTypeBadge
+                  :platform="row.platform"
+                  :type="row.type"
+                  :auth-mode="getOpenAIAuthMode(row)"
+                  :plan-type="getAccountPlanType(row)"
+                  :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
+                  :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at"
+                />
+                <span
+                  v-if="getAntigravityTierLabel(row)"
+                  :class="['inline-block rounded px-1.5 py-0.5 text-[10px] font-medium', getAntigravityTierClass(row)]"
+                >
+                  {{ getAntigravityTierLabel(row) }}
+                </span>
+                <div
+                  v-if="getOpenAICompactMeta(row)"
+                  :class="[
+                    'inline-flex items-center gap-1.5 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] font-medium leading-4 dark:bg-dark-800',
+                    getOpenAICompactMeta(row)?.className
+                  ]"
+                  :title="getOpenAICompactTitle(row)"
+                >
+                  <span :class="['h-1.5 w-1.5 rounded-full', getOpenAICompactMeta(row)?.dotClass]" />
+                  <span>{{ getOpenAICompactMeta(row)?.label }}</span>
+                </div>
+                <AccountGroupsCell
+                  v-if="!authStore.isSimpleMode && accountGroupsForRow(row).length > 0"
+                  :groups="accountGroupsForRow(row)"
+                  :max-display="3"
+                />
+              </div>
+
+              <!-- Quick Controls Surface: Switch + Capacity + Priority -->
+              <div class="mt-3 rounded-lg bg-gray-50/90 px-3 py-2.5 dark:bg-dark-800/70">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {{ t('admin.accounts.columns.schedulable') }}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    :aria-checked="row.schedulable"
+                    :aria-label="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')"
+                    @click="handleToggleSchedulable(row)"
+                    :disabled="togglingSchedulable === row.id"
+                    class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800"
+                    :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']"
+                    :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')"
+                  >
+                    <span
+                      class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
+                      :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']"
+                    />
+                  </button>
+                </div>
+
+                <div class="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-gray-200/70 pt-2.5 dark:border-dark-700/80">
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs text-gray-500 dark:text-dark-400">
+                      {{ t('admin.accounts.columns.capacity') }}
+                    </span>
+                    <AccountCapacityCell :account="row" />
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs text-gray-500 dark:text-dark-400">
+                      {{ t('admin.accounts.columns.priority') }}
+                    </span>
+                    <AccountPriorityCell
+                      :account="row"
+                      @updated="handleAccountUpdated"
+                      @error="(message: string) => appStore.showError(message)"
+                    />
+                  </div>
+                  <div
+                    v-if="isColumnVisible('rate_multiplier') || (row.rate_multiplier ?? 1) !== 1"
+                    class="flex items-center gap-1.5"
+                  >
+                    <span class="text-xs text-gray-500 dark:text-dark-400">
+                      {{ t('admin.accounts.columns.billingRateMultiplier') }}
+                    </span>
+                    <span class="inline-flex items-center gap-1 font-mono text-xs font-medium text-gray-700 dark:text-gray-300">
+                      <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
+                      <Icon
+                        v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
+                        name="sync"
+                        size="xs"
+                        class="text-emerald-600 dark:text-emerald-400"
+                      />
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Full-Width Usage Windows -->
+              <div
+                v-if="isColumnVisible('usage')"
+                class="mt-3 border-t border-gray-100 pt-2.5 dark:border-dark-800"
+              >
+                <div class="mb-1.5 text-[11px] font-medium text-gray-500 dark:text-dark-400">
+                  {{ t('admin.accounts.columns.usageWindows') }}
+                </div>
+                <AccountUsageCell
+                  :account="row"
+                  :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
+                  :today-stats-loading="todayStatsLoading"
+                  :manual-refresh-token="usageManualRefreshToken"
+                  :batched-usage="usageBatchByAccountId[String(row.id)] ?? null"
+                  :batched-usage-error="usageBatchErrorByAccountId[String(row.id)] ?? null"
+                  :batched-usage-loading="usageBatchLoadingByAccountId[String(row.id)] === true"
+                  :request-batched-usage="isDesktopViewport ? queueBatchedUsage : null"
+                  @account-updated="handleAccountUpdated"
+                  @account-error="handleAccountError"
+                  @usage-loaded="handleAccountUsageLoaded(row.id, $event)"
+                />
+              </div>
+
+              <!-- Optional Today Stats -->
+              <div
+                v-if="isColumnVisible('today_stats')"
+                class="mt-2.5 border-t border-gray-100 pt-2.5 dark:border-dark-800"
+              >
+                <div class="mb-1 text-[11px] font-medium text-gray-500 dark:text-dark-400">
+                  {{ t('admin.accounts.columns.todayStats') }}
+                </div>
+                <AccountTodayStatsCell
+                  :stats="todayStatsByAccountId[String(row.id)] ?? null"
+                  :loading="todayStatsLoading"
+                  :error="todayStatsError"
+                />
+              </div>
+
+              <!-- Optional Upstream Billing Rate (API Key accounts only) -->
+              <div
+                v-if="isColumnVisible('upstream_billing_rate') && row.type === 'apikey'"
+                class="mt-2.5 flex items-center justify-between gap-2 border-t border-gray-100 pt-2.5 dark:border-dark-800"
+              >
+                <span class="shrink-0 text-xs text-gray-500 dark:text-dark-400">
+                  {{ t('admin.accounts.columns.upstreamBillingRate') }}
+                </span>
+                <UpstreamBillingRateCell
+                  :account="row"
+                  :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
+                  :now="upstreamBillingNow"
+                  :probing="probingUpstreamBilling.has(row.id)"
+                  @probe="handleProbeUpstreamBilling(row)"
+                />
+              </div>
+
+              <!-- Compact Secondary Metadata (only non-empty items) -->
+              <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-gray-100 pt-2 text-xs text-gray-500 dark:border-dark-800 dark:text-dark-400">
+                <span v-if="isColumnVisible('last_used_at')">
+                  {{ t('admin.accounts.columns.lastUsed') }}: {{ formatRelativeTime(row.last_used_at) }}
+                </span>
+                <span v-if="isColumnVisible('created_at') && row.created_at">
+                  {{ t('admin.accounts.columns.createdAt') }}: {{ formatDateTime(row.created_at) }}
+                </span>
+                <span v-if="isColumnVisible('proxy') && row.proxy" class="inline-flex items-center gap-1">
+                  {{ t('admin.accounts.columns.proxy') }}: {{ row.proxy.name }}
+                  <span v-if="row.proxy.country_code">({{ row.proxy.country_code }})</span>
+                </span>
+                <span v-if="row.proxy_fallback_origin_id" class="inline-flex items-center gap-1">
+                  <span class="rounded bg-yellow-100 px-1.5 py-0.5 text-[11px] font-medium text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200">
+                    {{ t('admin.accounts.fallbackActive') }}
+                  </span>
+                  <button
+                    type="button"
+                    class="rounded border border-gray-300 px-1.5 py-0.5 text-[11px] text-gray-600 dark:border-dark-600 dark:text-gray-300"
+                    @click="onRevertFallback(row)"
+                  >
+                    {{ t('admin.accounts.revertProxy') }}
+                  </button>
+                </span>
+                <span v-if="isColumnVisible('expires_at') && row.expires_at" class="inline-flex items-center gap-1">
+                  {{ t('admin.accounts.columns.expiresAt') }}: {{ formatExpiresAt(row.expires_at) }}
+                  <span
+                    v-if="isExpired(row.expires_at)"
+                    class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
+                  >
+                    {{ t('admin.accounts.expired') }}
+                  </span>
+                </span>
+                <span v-if="isColumnVisible('notes') && row.notes" class="w-full truncate">
+                  {{ t('admin.accounts.columns.notes') }}: {{ row.notes }}
+                </span>
+              </div>
+
+              <!-- Balanced Full-Width Card Footer Actions -->
+              <div class="-mx-3.5 -mb-3.5 mt-3 grid grid-cols-3 divide-x divide-gray-100 rounded-b-xl border-t border-gray-100 bg-gray-50/60 dark:divide-dark-800 dark:border-dark-800 dark:bg-dark-800/40">
+                <button
+                  type="button"
+                  @click="handleEdit(row)"
+                  class="flex min-h-[42px] items-center justify-center gap-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100/80 hover:text-primary-600 dark:text-gray-300 dark:hover:bg-dark-700/60 dark:hover:text-primary-400"
+                >
+                  <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>
+                  <span>{{ t('common.edit') }}</span>
+                </button>
+                <button
+                  type="button"
+                  @click="handleDelete(row)"
+                  class="flex min-h-[42px] items-center justify-center gap-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-gray-300 dark:hover:bg-red-900/20 dark:hover:text-red-400"
+                >
+                  <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
+                  <span>{{ t('common.delete') }}</span>
+                </button>
+                <button
+                  type="button"
+                  @click="openMenu(row, $event)"
+                  class="flex min-h-[42px] items-center justify-center gap-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100/80 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-dark-700/60 dark:hover:text-white"
+                >
+                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM12.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM18.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0z" /></svg>
+                  <span>{{ t('common.more') }}</span>
+                </button>
+              </div>
+            </div>
+          </template>
           <template #header-select>
             <input
               type="checkbox"
@@ -760,6 +1088,17 @@ const loadInitialAccountSortState = (): AccountSortState => {
   }
 }
 const sortState = reactive<AccountSortState>(loadInitialAccountSortState())
+const mobileSortOptions = computed(() => [
+  { value: 'name', label: t('admin.accounts.columns.name') },
+  { value: 'status', label: t('admin.accounts.columns.status') },
+  { value: 'priority', label: t('admin.accounts.columns.priority') },
+  { value: 'last_used_at', label: t('admin.accounts.columns.lastUsed') },
+  { value: 'created_at', label: t('admin.accounts.columns.createdAt') }
+])
+const handleMobileSortFieldChange = (key: string) => {
+  if (!ACCOUNT_SORTABLE_KEYS.has(key)) return
+  handleSort(key, sortState.sort_order)
+}
 
 // Auto refresh settings
 const showAutoRefreshDropdown = ref(false)

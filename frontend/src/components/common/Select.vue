@@ -217,12 +217,13 @@ const dropdownStyle = computed(() => {
 
   const rect = triggerRect.value
   const viewportRight = Math.max(dropdownViewportPadding, window.innerWidth - dropdownViewportPadding)
-  const left = Math.min(
-    Math.max(dropdownViewportPadding, rect.left),
-    viewportRight
+  const maxViewportWidth = Math.max(0, window.innerWidth - dropdownViewportPadding * 2)
+  const preferredMinWidth = Math.min(Math.max(dropdownMinimumWidth, rect.width), maxViewportWidth)
+  const left = Math.max(
+    dropdownViewportPadding,
+    Math.min(rect.left, viewportRight - preferredMinWidth)
   )
   const availableWidth = Math.max(0, viewportRight - left)
-  const preferredMinWidth = Math.max(dropdownMinimumWidth, rect.width)
   const minWidth = Math.min(preferredMinWidth, availableWidth)
   const style: Record<string, string> = {
     position: 'fixed',

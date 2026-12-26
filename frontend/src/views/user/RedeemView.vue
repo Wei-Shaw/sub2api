@@ -21,7 +21,7 @@
 
       <!-- Redeem Form -->
       <div class="card">
-        <div class="p-6">
+        <div class="p-4 sm:p-6">
           <form @submit.prevent="handleRedeem" class="space-y-5">
             <div>
               <label for="code" class="input-label">
@@ -200,12 +200,12 @@
 
       <!-- Recent Activity -->
       <div class="card">
-        <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+        <div class="border-b border-gray-100 px-4 py-4 dark:border-dark-700 sm:px-6">
           <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
             {{ t('redeem.recentActivity') }}
           </h2>
         </div>
-        <div class="p-6">
+        <div class="p-4 sm:p-6">
           <!-- Loading State -->
           <div v-if="loadingHistory" class="flex items-center justify-center py-8">
             <svg class="h-6 w-6 animate-spin text-primary-500" fill="none" viewBox="0 0 24 24">
@@ -230,9 +230,9 @@
             <div
               v-for="item in history"
               :key="item.id"
-              class="flex items-center justify-between rounded-xl bg-gray-50 p-4 dark:bg-dark-800"
+              class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-gray-50 p-3.5 dark:bg-dark-800 sm:p-4"
             >
-              <div class="flex items-center gap-4">
+              <div class="flex min-w-0 items-center gap-3 sm:gap-4">
                 <div
                   :class="[
                     'flex h-10 w-10 items-center justify-center rounded-xl',
