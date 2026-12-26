@@ -1220,10 +1220,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		serviceTier := normalizeOpenAIServiceTier(requestView.ServiceTier)
 		parts := shareResponsesUpload(ctx, upstreamReq, body, rejectedFieldRetryState)
-		sameLineage := parts != nil && bytes.Equal(lineageEntryBody, body)
+		sameLineage := parts != nil && bytes.Equal(httpLineageAttemptBody, body)
 		if parts != nil {
 			if sameLineage {
-				lineageEntryBody = nil
+				httpLineageAttemptBody = nil
 			}
 			body, reqBody = nil, nil
 			requestView = openAIRequestView{}
@@ -1235,7 +1235,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			body = bytes.Join(parts, nil)
 			requestView = newOpenAIRequestView(body)
 			if sameLineage {
-				lineageEntryBody = body
+				httpLineageAttemptBody = body
 			}
 		}
 
@@ -1501,6 +1501,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		} else {
 			nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
 			if err != nil {
+				restoreBody()
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {
 					if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 						c, account, requestedModel, body, http.StatusBadRequest, signal.message, signal.payload, compactModelFallbackRetried,
