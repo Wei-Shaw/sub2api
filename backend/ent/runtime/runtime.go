@@ -1237,6 +1237,10 @@ func init() {
 	groupDescReasoningEffortMappings := groupFields[63].Descriptor()
 	// group.DefaultReasoningEffortMappings holds the default value on creation for the reasoning_effort_mappings field.
 	group.DefaultReasoningEffortMappings = groupDescReasoningEffortMappings.Default.([]domain.ReasoningEffortMapping)
+	// groupDescReasoningEffortStepdown is the schema descriptor for reasoning_effort_stepdown field.
+	groupDescReasoningEffortStepdown := groupFields[63].Descriptor()
+	// group.DefaultReasoningEffortStepdown holds the default value on creation for the reasoning_effort_stepdown field.
+	group.DefaultReasoningEffortStepdown = groupDescReasoningEffortStepdown.Default.(bool)
 	// groupDescProfitControlEnabled is the schema descriptor for profit_control_enabled field.
 	groupDescProfitControlEnabled := groupFields[64].Descriptor()
 	// group.DefaultProfitControlEnabled holds the default value on creation for the profit_control_enabled field.
