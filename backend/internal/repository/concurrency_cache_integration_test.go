@@ -44,6 +44,21 @@ type apiKeyConcurrencyCacheForTest interface {
 	GetAPIKeyConcurrencyBatch(ctx context.Context, apiKeyIDs []int64) (map[int64]int, error)
 }
 
+func (s *ConcurrencyCacheSuite) TestBorrowedSlotsShareCapacityWithLiveLeases() {
+	c := s.rawCache
+	c.pool = &userConcurrencyPool{}
+	require.NoError(s.T(), s.rdb.Set(s.ctx, userPoolCapacityKey, 2, time.Minute).Err())
+	checkUserSlot(s.T(), c, 1, 1, "own", true)
+	ok, err := c.AcquireLiveLease(s.ctx, 10, 1, 2, 1, 30, "live", false)
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok)
+	checkUserSlot(s.T(), c, 1, 1, "extra", false)
+	require.NoError(s.T(), c.ReleaseLiveLease(s.ctx, 10, 2, 30, "live"))
+	checkUserSlot(s.T(), c, 1, 1, "extra", true)
+	require.NoError(s.T(), c.ReleaseUserSlot(s.ctx, 1, "extra"))
+	require.EqualValues(s.T(), 1, s.rdb.ZCard(s.ctx, userPoolKey).Val())
+}
+
 func (s *ConcurrencyCacheSuite) apiKeyConcurrencyCache() apiKeyConcurrencyCacheForTest {
 	cache, ok := s.cache.(apiKeyConcurrencyCacheForTest)
 	require.True(s.T(), ok)

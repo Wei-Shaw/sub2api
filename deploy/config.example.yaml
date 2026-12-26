@@ -570,6 +570,12 @@ gateway:
   # Concurrency slot expiration time (minutes)
   # 并发槽位过期时间（分钟）
   concurrency_slot_ttl_minutes: 30
+  # 允许用户借用其他启用用户的闲置并发。默认关闭，不限并发的用户不参与。
+  # 自有额度优先，原用户回来时总占用可短暂超过池容量，不中断已运行的请求。
+  # 首次启用或切换模式前应排空请求，共用 Redis 的实例必须统一配置。详见 docs/user-concurrency-borrowing.md。
+  user_concurrency_borrowing: false
+  # 借用后单用户总并发上限，0 表示仅受池容量限制，不降低自有额度。
+  user_concurrency_borrow_limit: 0
   # On Antigravity Gemini Chat Completions and Responses streams, let the upstream decide
   # whether to return thought summaries. Long silent thinking periods may hit the stream timeout.
   # 让上游决定是否返回思考摘要。长时间没有数据的思考阶段可能触发流超时。

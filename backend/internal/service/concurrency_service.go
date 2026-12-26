@@ -330,10 +330,11 @@ type AccountLoadInfo struct {
 }
 
 type UserLoadInfo struct {
-	UserID             int64
-	CurrentConcurrency int
-	WaitingCount       int
-	LoadRate           int // 0-100+ (percent)
+	UserID              int64
+	CurrentConcurrency  int
+	BorrowedConcurrency int
+	WaitingCount        int
+	LoadRate            int // 0-100+ (percent)
 }
 
 // AcquireAccountSlot attempts to acquire a concurrency slot for an account.

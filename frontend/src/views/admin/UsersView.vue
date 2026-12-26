@@ -578,6 +578,9 @@
               :current="row.current_concurrency ?? 0"
               :max="row.concurrency"
             />
+            <span v-if="row.borrowed_concurrency > 0" class="text-xs text-sky-600 dark:text-sky-400">
+              {{ t('admin.users.borrowedConcurrency', { count: row.borrowed_concurrency }) }}
+            </span>
           </template>
 
           <template #cell-status="{ value }">
