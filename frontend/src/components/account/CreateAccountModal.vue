@@ -3435,36 +3435,17 @@
         </p>
       </div>
 
-      <!-- OpenAI 自动透传开关（OAuth/API Key） -->
+      <!-- OpenAI Responses forwarding mode -->
       <div
         v-if="form.platform === 'openai'"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
-            <label class="input-label mb-0">{{ t('admin.accounts.openai.oauthPassthrough') }}</label>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.openai.oauthPassthroughDesc') }}
-            </p>
-          </div>
-          <button
-            type="button"
-            data-testid="create-openai-passthrough-toggle"
-            @click="openaiPassthroughEnabled = !openaiPassthroughEnabled"
-            :class="[
-              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
-              openaiPassthroughEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
-            ]"
-          >
-            <span
-              :class="[
-                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
-                openaiPassthroughEnabled ? 'translate-x-5' : 'translate-x-0'
-              ]"
-            />
-          </button>
-        </div>
-        <label v-if="openaiPassthroughEnabled" class="mt-3 flex items-start gap-2">
+        <OpenAIResponsesForwardModeSelect
+          v-model="openaiResponsesForwardMode"
+          id="create-openai-responses-forward-mode"
+          :api-key="accountCategory === 'apikey'"
+        />
+        <label v-if="openaiResponsesForwardMode === 'passthrough'" class="mt-3 flex items-start gap-2">
           <input
             v-model="openaiPassthroughModelFilterEnabled"
             type="checkbox"
@@ -3513,7 +3494,7 @@
 
       <!-- OpenAI WS Mode 三态（off/ctx_pool/passthrough） -->
       <div
-        v-if="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
+        v-if="openaiResponsesForwardMode !== 'strict_raw' && form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
         data-testid="create-openai-ws-mode"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
@@ -3857,7 +3838,7 @@
         v-if="form.platform === 'openai' && accountCategory === 'apikey'"
         class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between gap-4">
+        <div v-if="openaiResponsesForwardMode !== 'strict_raw'" class="flex items-center justify-between gap-4">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.openai.responsesMode') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -4378,6 +4359,7 @@
 </template>
 
 <script setup lang="ts">
+import OpenAIResponsesForwardModeSelect, { type OpenAIResponsesForwardMode } from './OpenAIResponsesForwardModeSelect.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -5050,7 +5032,7 @@ const applyGrokOAuthUpstreamConfig = (credentials: Record<string, unknown>) => {
 }
 const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(true)
-const openaiPassthroughEnabled = ref(false)
+const openaiResponsesForwardMode = ref<OpenAIResponsesForwardMode>('normal')
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
@@ -5176,7 +5158,7 @@ const openAIResponsesModeOptions = computed(() => [
   { value: 'force_chat_completions', label: t('admin.accounts.openai.responsesModeForceChatCompletions') }
 ])
 const openAITextEndpointCapabilityLabel = computed(() => {
-  if (openAIResponsesMode.value === 'force_responses') {
+  if (openaiResponsesForwardMode.value === 'strict_raw' || openAIResponsesMode.value === 'force_responses') {
     return t('admin.accounts.openai.capabilityResponses')
   }
   if (openAIResponsesMode.value === 'force_chat_completions') {
@@ -5321,7 +5303,7 @@ const openAIWSModeHintKey = computed(() =>
 )
 
 const isOpenAIModelRestrictionDisabled = computed(() =>
-  form.platform === 'openai' && openaiPassthroughEnabled.value && !openaiPassthroughModelFilterEnabled.value
+  form.platform === 'openai' && openaiResponsesForwardMode.value === 'passthrough' && !openaiPassthroughModelFilterEnabled.value
 )
 
 const mixedChannelWarningMessageText = computed(() => {
@@ -5589,7 +5571,7 @@ watch(
       interceptWarmupRequests.value = false
     }
     if (newPlatform !== 'openai') {
-      openaiPassthroughEnabled.value = false
+      openaiResponsesForwardMode.value = 'normal'
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
@@ -5628,6 +5610,9 @@ watch(
 watch(
   [accountCategory, () => form.platform],
   ([category, platform]) => {
+    if (platform === 'openai' && category !== 'apikey' && openaiResponsesForwardMode.value === 'strict_raw') {
+      openaiResponsesForwardMode.value = 'normal'
+    }
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
@@ -6065,7 +6050,7 @@ const resetForm = () => {
   grokOAuthBaseUrl.value = ''
   interceptWarmupRequests.value = false
   autoPauseOnExpired.value = true
-  openaiPassthroughEnabled.value = false
+  openaiResponsesForwardMode.value = 'normal'
   openaiPassthroughModelFilterEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
@@ -6147,19 +6132,27 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value
     extra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiOAuthResponsesWebSocketV2Mode.value)
   } else if (accountCategory.value === 'apikey') {
-    extra.openai_apikey_responses_websockets_v2_mode = openaiAPIKeyResponsesWebSocketV2Mode.value
-    extra.openai_apikey_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiAPIKeyResponsesWebSocketV2Mode.value)
+    const apiKeyWSMode = openaiResponsesForwardMode.value === 'strict_raw'
+      ? OPENAI_WS_MODE_OFF
+      : openaiAPIKeyResponsesWebSocketV2Mode.value
+    extra.openai_apikey_responses_websockets_v2_mode = apiKeyWSMode
+    extra.openai_apikey_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(apiKeyWSMode)
   }
   // 清理兼容旧键，统一改用分类型开关。
   delete extra.responses_websockets_v2_enabled
   delete extra.openai_ws_enabled
-  if (openaiPassthroughEnabled.value) {
+  delete extra.openai_responses_forward_mode
+  if (openaiResponsesForwardMode.value === 'strict_raw' && accountCategory.value === 'apikey') {
+    extra.openai_responses_forward_mode = 'strict_raw'
+    delete extra.openai_passthrough
+    delete extra.openai_oauth_passthrough
+  } else if (openaiResponsesForwardMode.value === 'passthrough') {
     extra.openai_passthrough = true
   } else {
     delete extra.openai_passthrough
     delete extra.openai_oauth_passthrough
   }
-  if (openaiPassthroughEnabled.value && openaiPassthroughModelFilterEnabled.value) {
+  if (openaiResponsesForwardMode.value === 'passthrough' && openaiPassthroughModelFilterEnabled.value) {
     extra.openai_passthrough_model_filter = true
   } else {
     delete extra.openai_passthrough_model_filter
@@ -6231,6 +6224,7 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   if (
     accountCategory.value === 'apikey' &&
     openAITextGenerationCapabilityEnabled.value &&
+    openaiResponsesForwardMode.value !== 'strict_raw' &&
     openAIResponsesMode.value !== 'auto'
   ) {
     extra.openai_responses_mode = openAIResponsesMode.value

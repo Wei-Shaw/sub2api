@@ -461,7 +461,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// Read request body
-	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	body, strictForwardBody, err := readLenientJSONRequestBodyWithOriginal(c.Request, h.cfg)
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -484,6 +484,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	setOpsRequestContext(c, "", false)
+	// Strict Responses accounts must receive exactly what the authenticated
+	// client sent, before compact promotion, reasoning caps, channel mapping or
+	// any other compatibility rewrite. Normal accounts continue using body.
+	strictInboundPath := c.Request.URL.Path
 	sessionHashBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
@@ -522,6 +526,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
 	}
+	reasoningPolicyWouldRewrite := false
 	ingressBodyChanged := false
 	if cappedBody, changed, err := applyOpenAIReasoningEffortPolicyForRequestWithFields(
 		c, apiKey, body, reqModel,
@@ -532,6 +537,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	} else if changed {
 		body = cappedBody
 		ingressBodyChanged = true
+		reasoningPolicyWouldRewrite = true
 	}
 	if normalizedBody, changed := normalizeCodexUntrustedContext(body); changed {
 		body = normalizedBody
@@ -765,6 +771,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		imageSize = service.OpenAIResponsesImageRequestSize(body)
 		c.Request = c.Request.WithContext(service.WithOpenAIImageSizeRouting(c.Request.Context(), imageSize))
 	}
+	strictContinuationAccountID, strictOwnerErr := h.gatewayService.StrictHTTPContinuationAccount(c.Request.Context(), apiKey.GroupID, previousResponseID)
+	if strictOwnerErr != nil {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Unable to verify the Responses continuation owner", streamStarted)
+		return
+	}
+	if strictContinuationAccountID > 0 {
+		requiredCapability = service.OpenAIEndpointCapabilityStrictResponses
+	}
 
 	// composite 账号池 per-attempt 平台策略状态：被配额/渠道限制拒绝的平台记入
 	// deniedPlatforms，重选时以 filtered candidate ctx 传 selector 做整平台 mask；
@@ -820,6 +834,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
 				return
 			}
+			if strictContinuationAccountID > 0 {
+				h.handleStreamingAwareError(c, http.StatusConflict, "invalid_request_error", "No available strict Responses account owns this continuation", streamStarted)
+				return
+			}
 			if len(failedAccountIDs) == 0 {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -872,6 +890,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if strictContinuationAccountID > 0 {
+				h.handleStreamingAwareError(c, http.StatusConflict, "invalid_request_error", "No available strict Responses account owns this continuation", streamStarted)
+				return
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
 			if !cls.ModelNotFound {
@@ -893,6 +915,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		strict := account.IsOpenAIStrictResponsesPassthroughEnabled()
+		if previousResponseID != "" && (strict || strictContinuationAccountID > 0) &&
+			(!strict || account.ID != strictContinuationAccountID) {
+			releaseCompositePoolSelection(selection)
+			h.handleStreamingAwareError(c, http.StatusConflict, "invalid_request_error", "The strict Responses continuation owner is unavailable", streamStarted)
+			return
+		}
 		if videoRead && (!h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
 			failedAccountIDs[account.ID] = struct{}{}
 			if selection.ReleaseFunc != nil {
@@ -963,6 +992,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 放在槽位获取前，deny/over-limit 可直接终止而不占槽。canonical
 		// forwardBody 保持不可变，策略结果只用于本次尝试的派生。
 		poolPolicyBody := forwardBody
+		effortRewrite := reasoningPolicyWouldRewrite
 		if cappedBody, changed, err := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody); err != nil {
 			releaseCompositePoolSelection(selection)
 			respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
@@ -971,6 +1001,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		} else if changed {
 			poolPolicyBody = cappedBody
+			effortRewrite = true
 		}
 
 		// composite 账号池 per-attempt 平台策略：对实际选中平台补做 user×platform
@@ -1015,6 +1046,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 
+		// Check the final per-account policy before using the original bytes.
+		if strict && (effortRewrite || attemptPolicy.Mapping.Mapped) {
+			releaseCompositePoolSelection(selection)
+			h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+				"Strict raw Responses cannot rewrite the model or reasoning effort required by policy", streamStarted)
+			return
+		}
+
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
@@ -1040,11 +1079,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// reasoning item（含耦合的 id/summary），避免非透传上游 400 拒绝 Kiro reasoning 形态。
 		// 池请求先按选中平台的渠道映射从 poolPolicyBody 派生本次 attempt 的
 		// channel-mapped body，再交给账号级 model_mapping（derive 内应用一次）。
-		attemptChannelBody := poolPolicyBody
-		if isPoolAttempt {
-			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+		attemptBody := strictForwardBody
+		if strict {
+			// A stateless retry may switch accounts but not protocol.
+			requiredCapability = service.OpenAIEndpointCapabilityStrictResponses
+		} else {
+			attemptBody = poolPolicyBody
+			if isPoolAttempt {
+				attemptBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+			}
+			attemptBody = h.deriveOpenAIForwardAttemptBody(reqLog, attemptBody, account, &passthroughFailoverState)
 		}
-		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
 		var videoSlotErr error
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -1066,6 +1111,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				}
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
+			}
+			if strict && c.Request.URL.Path != strictInboundPath {
+				path := c.Request.URL.Path
+				c.Request.URL.Path = strictInboundPath
+				defer func() { c.Request.URL.Path = path }()
 			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
@@ -1174,6 +1224,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 							zap.Int64("account_id", account.ID),
 							zap.Int("upstream_status", failoverErr.StatusCode),
 						)
+						return
+					}
+					if previousResponseID != "" && strict {
+						reqLog.Warn("openai.strict_responses_continuation_failover_blocked",
+							zap.Int64("account_id", account.ID),
+							zap.Int("upstream_status", failoverErr.StatusCode),
+						)
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
