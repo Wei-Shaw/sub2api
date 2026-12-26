@@ -1164,6 +1164,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, currentAPIKey)
 				}
 				h.recordGatewayCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && result == nil, attemptBody, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			} else if service.GetOpsOpenAISafety(c) != nil {
+				h.recordGatewayOpenAISafetyIfMarked(c, currentAPIKey, account, reqModel, attemptBody)
 			}
 
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"

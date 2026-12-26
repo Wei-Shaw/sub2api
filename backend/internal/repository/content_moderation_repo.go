@@ -196,9 +196,8 @@ func (r *contentModerationRepository) CountFlaggedByUserSince(ctx context.Contex
 	if userID <= 0 {
 		return 0, nil
 	}
-	// SQL 中的 'cyber_policy' 字面量须与 service.ContentModerationActionCyberPolicy 保持一致。
-	// 'cyber_log_only' matches service.ContentModerationModeCyberLogOnly; these
-	// events remain evidence but never become penalties after allowlist removal.
+	// SQL 中的上游拒绝 action 字面量须与 service.ContentModerationAction* 保持一致。
+	// 'cyber_log_only' / 'risk_control_log_only' 为白名单或仅留证模式；这些事件保留证据但绝不转化为封号处罚。
 	var count int
 	err := r.db.QueryRowContext(ctx, `
 WITH last_auto_ban AS (
@@ -211,9 +210,10 @@ FROM content_moderation_logs
 WHERE user_id = $1
   AND flagged = TRUE
   AND action <> 'hash_block'
+  AND action <> 'image_safety'
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
-  AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard'))
+  AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard', 'openai_safety'))
   AND created_at >= $2
   AND created_at > COALESCE((SELECT at FROM last_auto_ban), '-infinity'::timestamptz)
 `, userID, since, excludeCyberPolicy).Scan(&count)

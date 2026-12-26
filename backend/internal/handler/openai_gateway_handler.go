@@ -5438,11 +5438,16 @@ func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarked(c *gin.Context, apiKey
 		requestID = c.Writer.Header().Get("X-Request-Id")
 	}
 	inboundEndpoint := GetInboundEndpoint(c)
+	upstreamModel := strings.TrimSpace(c.GetString(service.OpsUpstreamModelKey))
 	promptExcerpt := service.ExtractPostModerationAuditText(
 		service.InferContentModerationProtocol(inboundEndpoint, requestBody),
 		requestBody,
 	)
 	in := service.OpenAISafetyRecordInput{
+		LogOnly: h.cyberPolicyLogOnly(c, apiKey),
+		IsImageGeneration: service.IsExplicitImageGenerationIntent(inboundEndpoint, model, requestBody) ||
+			service.IsImageGenerationSafetyModel(model) ||
+			service.IsImageGenerationSafetyModel(upstreamModel),
 		RequestID:         requestID,
 		Endpoint:          inboundEndpoint,
 		Model:             model,
