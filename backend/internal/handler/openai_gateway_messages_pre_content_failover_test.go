@@ -87,6 +87,8 @@ type preContentFailoverScenario struct {
 	requestBody    string
 	targetPlatform string
 	path           string
+	usageRepo      service.UsageLogRepository
+	afterServe     func(*service.OpenAIGatewayService)
 }
 
 type preContentFailoverAccountRepo struct {
@@ -129,6 +131,7 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	repo := &preContentFailoverAccountRepo{&grokCredentialHandlerRepo{accounts: sc.accounts, missingOnGet: map[int64]bool{}}}
 	upstream := &preContentFailoverUpstream{respond: sc.respond}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Default.RateMultiplier = 1
 	cfg.Gateway.MaxAccountSwitches = 3
 	if sc.maxSwitches > 0 {
 		cfg.Gateway.MaxAccountSwitches = sc.maxSwitches
@@ -138,7 +141,7 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCache.Stop)
 	gateway := service.NewOpenAIGatewayService(
-		repo, nil, nil, nil, nil, nil, nil, cfg, nil, nil,
+		repo, sc.usageRepo, nil, nil, nil, nil, nil, cfg, nil, nil,
 		service.NewBillingService(cfg, nil), nil, billingCache, upstream,
 		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
 	)
@@ -150,7 +153,7 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	apiKey := &service.APIKey{
 		ID: 9102, GroupID: &groupID,
 		User:  &service.User{ID: 9103, Status: service.StatusActive},
-		Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI, Status: service.StatusActive, AllowMessagesDispatch: true},
+		Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI, Status: service.StatusActive, AllowMessagesDispatch: true, RateMultiplier: 1},
 	}
 	if sc.targetPlatform != "" {
 		apiKey.Group.Platform = service.PlatformComposite
@@ -170,6 +173,7 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	})
 	router.POST("/v1/messages", h.Messages)
 	router.POST("/v1/chat/completions", h.ChatCompletions)
+	router.POST("/v1/responses", h.Responses)
 
 	rec := httptest.NewRecorder()
 	requestBody := sc.requestBody
@@ -183,6 +187,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(requestBody))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
+	if sc.afterServe != nil {
+		sc.afterServe(gateway)
+	}
 	return rec, upstream
 }
 
