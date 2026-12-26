@@ -763,6 +763,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
+					if isClaudeFiveHourSelectionFailure(err) {
+						setClaudeFiveHourLimitRetryHint(c)
+						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+						h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage, streamStarted)
+						return
+					}
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -2276,6 +2282,10 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
+	if isClaudeFiveHourFailover(failoverErr) {
+		setClaudeFiveHourLimitRetryHint(c)
+		errMsg = claudeFiveHourLimitMessage
+	}
 	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 
@@ -2558,6 +2568,12 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		account, err = h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, sessionHash, parsedReq.Model, excludedAccountIDs)
 		if err != nil {
 			reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
+			if isClaudeFiveHourSelectionFailure(err) {
+				setClaudeFiveHourLimitRetryHint(c)
+				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage)
+				return
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 			if !cls.ModelNotFound {
@@ -2592,7 +2608,11 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	// 转发请求（不记录使用量）
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {
 		reqLog.Error("gateway.count_tokens_forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-		// 错误响应已在 ForwardCountTokens 中处理
+		if errors.Is(err, service.ErrClaudeFiveHourLimit) {
+			setClaudeFiveHourLimitRetryHint(c)
+			h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage)
+		}
+		// 其他错误响应已在 ForwardCountTokens 中处理
 		// 上游未服务该会话，立即释放选号时注册的会话槽（客户端可能已断开，用独立 ctx）
 		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 		return

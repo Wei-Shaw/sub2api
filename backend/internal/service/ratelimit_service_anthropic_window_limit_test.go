@@ -87,6 +87,22 @@ func TestHandleUpstreamError_AnthropicWindowLimitPreemptsTempUnschedRule(t *test
 	require.Zero(t, repo.tempUnschedCalls, "official Anthropic window limits should not be shortened by local temp-unsched rules")
 	require.Equal(t, 1, repo.rateLimitCalls)
 	require.Equal(t, resetAt, repo.lastRateLimitReset)
+	require.Equal(t, resetAt.Unix(), repo.lastExtraUpdates[claudeFiveHourLimitResetKey])
+}
+
+func TestHandleUpstreamError_AnthropicWindowLimitIdentifiesExistingCooldown(t *testing.T) {
+	resetAt := time.Now().Add(time.Hour).Truncate(time.Second)
+	headers := make(http.Header)
+	headers.Set("anthropic-ratelimit-unified-5h-status", "rejected")
+	headers.Set("anthropic-ratelimit-unified-5h-reset", strconv.FormatInt(resetAt.Unix(), 10))
+
+	repo := &anthropicWindowLimitRepo{}
+	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	account := &Account{ID: 42, Type: AccountTypeOAuth, Platform: PlatformAnthropic, RateLimitResetAt: &resetAt}
+	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil)
+
+	require.Zero(t, repo.rateLimitCalls, "the existing reset must not be rewritten")
+	require.Equal(t, resetAt.Unix(), repo.lastExtraUpdates[claudeFiveHourLimitResetKey])
 }
 
 // fable429Headers 构造 7d_oi（Fable 专属 7d 窗口）触发 429 的完整响应头，

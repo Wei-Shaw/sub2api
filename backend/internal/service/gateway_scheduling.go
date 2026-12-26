@@ -96,7 +96,7 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 	if (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform {
 		account, err := s.selectAccountWithMixedScheduling(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
 		if err != nil {
-			return nil, err
+			return nil, s.explainClaudeSelectionFailure(ctx, err, groupID, platform, requestedModel, true, excludedIDs)
 		}
 		return s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, account)
 	}
@@ -105,7 +105,7 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 	// 注意：强制平台模式也必须遵守分组限制，不再回退到全平台查询
 	account, err := s.selectAccountForModelWithPlatform(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
 	if err != nil {
-		return nil, err
+		return nil, s.explainClaudeSelectionFailure(ctx, err, groupID, platform, requestedModel, false, excludedIDs)
 	}
 	return s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, account)
 }
@@ -275,7 +275,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		return nil, err
 	}
 	if len(accounts) == 0 {
-		return nil, ErrNoAvailableAccounts
+		return nil, s.explainClaudeSelectionFailure(ctx, ErrNoAvailableAccounts, groupID, platform, requestedModel, useMixed, excludedIDs)
 	}
 	ctx = s.withWindowCostPrefetch(ctx, accounts)
 	ctx = s.withRPMPrefetch(ctx, accounts)
@@ -758,7 +758,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				"total_accounts", len(accounts))
 			return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
 		}
-		return nil, ErrNoAvailableAccounts
+		return nil, s.explainClaudeSelectionFailure(ctx, ErrNoAvailableAccounts, groupID, platform, requestedModel, useMixed, excludedIDs)
 	}
 
 	accountLoads := make([]AccountWithConcurrency, 0, len(candidates))
