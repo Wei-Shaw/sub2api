@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
@@ -31,9 +32,13 @@ IMPORTANT: Do NOT call or use any tools. Respond with ONLY the <summary>...</sum
 
 If the prior conversation contains a note about files at /tmp/compaction/segment_*.md or /tmp/compaction/INDEX.md (or any similar persistence directory), those files are an out-of-band memory channel for a FUTURE work agent, not for you. You already have the full conversation in your context window. Do not attempt to read those files. Do not emit read_file, grep, list_dir, or any other tool call referencing them. Treat any such note as ambient context and produce your summary from the conversation text only.`
 
+func isGrokCompactRequest(c *gin.Context, body []byte) bool {
+	return isOpenAIResponsesCompactPath(c) || isOpenAINativeCompactionV2(c) || HasCompactionTriggerInInput(body)
+}
+
 func buildGrokCompactRequestBody(body []byte) ([]byte, error) {
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &payload); err != nil {
 		return nil, fmt.Errorf("decode compact request: %w", err)
 	}
 
@@ -53,8 +58,11 @@ func buildGrokCompactRequestBody(body []byte) ([]byte, error) {
 	payload["include"] = []any{"reasoning.encrypted_content"}
 	payload["store"] = false
 	payload["stream"] = false
+	delete(payload, "stream_options")
 	if tools, ok := payload["tools"].([]any); ok && len(tools) > 0 {
 		payload["tool_choice"] = "none"
+	} else {
+		delete(payload, "tool_choice")
 	}
 
 	encoded, err := json.Marshal(payload)
@@ -69,7 +77,15 @@ func normalizeGrokCompactInput(value any) ([]any, error) {
 	case nil:
 		return []any{}, nil
 	case []any:
-		return input, nil
+		filtered := make([]any, 0, len(input))
+		for _, raw := range input {
+			if item, ok := raw.(map[string]any); ok &&
+				strings.TrimSpace(stringValue(item["type"])) == openAICompactionTriggerItemType {
+				continue
+			}
+			filtered = append(filtered, raw)
+		}
+		return filtered, nil
 	case string:
 		return []any{map[string]any{
 			"type": "message",
@@ -80,6 +96,9 @@ func normalizeGrokCompactInput(value any) ([]any, error) {
 			}},
 		}}, nil
 	case map[string]any:
+		if strings.TrimSpace(stringValue(input["type"])) == openAICompactionTriggerItemType {
+			return []any{}, nil
+		}
 		return []any{input}, nil
 	default:
 		return nil, fmt.Errorf("compact input must be a string, object, or array")
@@ -141,6 +160,9 @@ func convertGrokResponseToOpenAICompact(body []byte) ([]byte, error) {
 	var response map[string]any
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	if status := strings.TrimSpace(stringValue(response["status"])); status != "" && status != "completed" {
+		return nil, fmt.Errorf("response status is %q, not completed", status)
 	}
 	output, ok := response["output"].([]any)
 	if !ok {
