@@ -21,9 +21,12 @@ import (
 	"go.uber.org/zap"
 )
 
-// resolveAnthropicResponsesModel returns the upstream model that a Responses
-// request for requestedModel is sent to on this account.
+// resolveAnthropicResponsesModel resolves the upstream target for Responses
+// and Chat Completions before either bridge converts the conversation history.
 func resolveAnthropicResponsesModel(account *Account, requestedModel string) string {
+	if account.IsAnthropicOAuthOrSetupToken() {
+		return claude.NormalizeModelID(account.GetMappedModel(requestedModel))
+	}
 	mappedModel := requestedModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(requestedModel)
@@ -61,9 +64,10 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, err
 	}
 
-	// Legacy messages need the final upstream model to decide which history to keep.
-	ingressModel := resolveAnthropicResponsesModel(account, gjson.GetBytes(body, "model").String())
-	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressForUpstream(s.cfg, body, ingressModel)
+	// Resolve once: history filtering, validation and forwarding must agree.
+	originalModel := gjson.GetBytes(body, "model").String()
+	mappedModel := resolveAnthropicResponsesModel(account, originalModel)
+	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressForUpstream(s.cfg, body, mappedModel)
 	if err != nil {
 		return nil, err
 	}
@@ -82,12 +86,9 @@ func (s *GatewayService) ForwardAsResponses(
 	if err := json.Unmarshal(adaptedBody, &responsesReq); err != nil {
 		return nil, fmt.Errorf("parse responses request: %w", err)
 	}
-	originalModel := responsesReq.Model
 	clientStream := responsesReq.Stream
 
 	// 3. Convert Responses → Anthropic
-	// Resolve the final upstream model before model-specific conversion.
-	mappedModel := resolveAnthropicResponsesModel(account, originalModel)
 	if err := validateClaude55Request(body, mappedModel); err != nil {
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

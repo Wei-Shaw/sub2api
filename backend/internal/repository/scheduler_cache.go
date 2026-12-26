@@ -1646,6 +1646,7 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 	// Candidate-list admission evaluates the account override before hydrating
 	// the full account. Dropping it silently falls back to the platform threshold.
 	keys := []string{"model_mapping", "compact_model_mapping", "api_key", "project_id", "oauth_type", "plan_type", "account_scheduling_threshold",
+		service.ModelMappingAllowUnlistedCredentialKey,
 		// OpenAI OAuth video_read 候选过滤按 SupportsOpenAIEndpointCapability 校验
 		// GetChatGPTAccountID() 非空；缺失 chatgpt_account_id 会导致快照态下全部直连
 		// OAuth 账号在选号阶段被判 capability_mismatch，表现为 /v1/files 成功但 /v1/responses 503。

@@ -35,11 +35,23 @@ func testForwardHistoryReasoning(
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
-		name        string
-		clientModel string
-		mapping     map[string]any
-		wantKept    bool
+		name         string
+		clientModel  string
+		mapping      map[string]any
+		wantKept     bool
+		accountType  string
+		wantUpstream string
 	}{
+		{
+			name: "oauth alias resolves once before history conversion", accountType: AccountTypeOAuth,
+			clientModel: "public-alias", wantUpstream: "claude-opus-4-5-20251101",
+			mapping: map[string]any{"public-alias": "claude-opus-4-5", "claude-opus-4-5": "deepseek-v4-pro"},
+		},
+		{
+			name: "setup token wildcard resolves to claude", accountType: AccountTypeSetupToken,
+			clientModel: "public-alias", wantUpstream: "claude-opus-4-6",
+			mapping: map[string]any{"public-*": "claude-opus-4-6"},
+		},
 		{name: "claude", clientModel: "claude-opus-4-6"},
 		{name: "alias mapped to claude", clientModel: "my-model", mapping: map[string]any{"my-model": "claude-opus-4-6"}},
 		{name: "alias mapped to short claude name", clientModel: "my-model", mapping: map[string]any{"my-model": "opus-4-5"}},
@@ -65,11 +77,16 @@ func testForwardHistoryReasoning(
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"invalid_request_error","message":"stop after request capture"}}`)),
 			}}
-			credentials := map[string]any{"api_key": "test-key"}
+			accountType := tt.accountType
+			credentials := map[string]any{"access_token": "test-token"}
+			if accountType == "" {
+				accountType = AccountTypeAPIKey
+				credentials = map[string]any{"api_key": "test-key"}
+			}
 			if tt.mapping != nil {
 				credentials["model_mapping"] = tt.mapping
 			}
-			account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: credentials}
+			account := &Account{ID: 1, Platform: PlatformAnthropic, Type: accountType, Credentials: credentials}
 			svc := &GatewayService{cfg: &config.Config{}, httpUpstream: upstream}
 
 			_, err := forward(svc, context.Background(), c, account, body, nil)
@@ -79,6 +96,9 @@ func testForwardHistoryReasoning(
 			sent := string(upstream.lastBody)
 			for _, reasoning := range []string{"SECRET-A", "SECRET-B", "SECRET-C"} {
 				require.Equal(t, tt.wantKept, strings.Contains(sent, reasoning), reasoning)
+			}
+			if tt.wantUpstream != "" {
+				require.Equal(t, tt.wantUpstream, gjson.GetBytes(upstream.lastBody, "model").String())
 			}
 			require.Contains(t, sent, "visible answer")
 			require.Contains(t, sent, "what next?")
