@@ -292,6 +292,7 @@ type openAIFirstOutputHeaderGuard struct {
 	cancel  context.CancelFunc
 	release context.CancelFunc
 	timer   *time.Timer
+	stopped bool
 	fired   chan struct{}
 	once    sync.Once
 }
@@ -315,7 +316,8 @@ func newOpenAIFirstOutputHeaderGuard(
 }
 
 func (g *openAIFirstOutputHeaderGuard) stopHeaderWait() bool {
-	if g.timer.Stop() {
+	if g.stopped || g.timer.Stop() {
+		g.stopped = true
 		return false
 	}
 	<-g.fired

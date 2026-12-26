@@ -479,6 +479,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		return nil, errors.New("client websocket writer is nil")
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
+	replay := openAIBridgeReplay(c, account, token)
 
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 	if err != nil {
@@ -618,9 +619,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if buildErr != nil {
 			return nil, buildErr
 		}
-		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		resp, err = s.doOpenAIUpstreamWithToken(upstreamReq, proxyURL, account, &replay)
+		if c != nil && account.IsOpenAIOAuth() {
+			c.Set(openAIBridgeReplacementKey(account), replay)
+		}
 		if err != nil {
-			if turn == 1 {
+			if turn == 1 || isClientCanceledTransportError(ctx, err) {
 				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 			}
 			safeErr := sanitizeUpstreamErrorMessage(err.Error())
