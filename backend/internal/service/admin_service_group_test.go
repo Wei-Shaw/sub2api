@@ -236,8 +236,10 @@ func TestAdminServiceSimpleModeNormalizesAllUnsupportedCreateFieldsDirectly(t *t
 	require.Same(t, repo.created, created)
 	require.Equal(t, CreateGroupInput{
 		Name: "simple", Description: "allowed", Platform: PlatformAnthropic,
-		RateMultiplier: 1, SubscriptionType: SubscriptionTypeStandard,
+		ForceOpenAIFast: true,
+		RateMultiplier:  1, SubscriptionType: SubscriptionTypeStandard,
 	}, *input)
+	require.False(t, created.ForceOpenAIFast)
 	require.Equal(t, 1.0, created.RateMultiplier)
 	require.Equal(t, SubscriptionTypeStandard, created.SubscriptionType)
 	require.False(t, created.IsExclusive)
@@ -272,7 +274,8 @@ func TestAdminServiceSimpleModeNormalizesAllUnsupportedUpdateFieldsDirectly(t *t
 
 	updated, err := svc.UpdateGroup(context.Background(), 1, input)
 	require.NoError(t, err)
-	require.Equal(t, UpdateGroupInput{Name: "renamed", Description: &description}, *input)
+	require.Equal(t, UpdateGroupInput{Name: "renamed", Description: &description, ForceOpenAIFast: &truth}, *input)
+	require.False(t, updated.ForceOpenAIFast)
 	require.Equal(t, "renamed", updated.Name)
 	require.Equal(t, description, updated.Description)
 	require.Equal(t, PlatformAnthropic, updated.Platform)
