@@ -157,6 +157,8 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
+	// 记下调度所用的模型：走 codex/images 的请求不受文字额度自动暂停影响。
+	requestCtx = service.WithOpenAIImagesRoutingModel(requestCtx, routingModel)
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
