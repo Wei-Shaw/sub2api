@@ -191,8 +191,8 @@
 </tr>
 
 <tr>
-<td width="180"><a href="https://apione.ai"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
-<td>感谢 <a href="https://apione.ai">APIONE</a> 对本项目的赞助！还在为模型掺水、提示词注入、上游不稳定而烦恼？APIONE 坚持 0 掺水、0 注入，支持 Claude、GPT、Gemini 等主流模型，兼容 Claude Code、Codex 等 AI 编程工具。欢迎各大中转站接入上游，提供专属代理价格，量大更优惠！</td>
+<td width="180"><a href="https://apione.ai/?source=sub2api"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
+<td>感谢 <a href="https://apione.ai/?source=sub2api">APIONE</a> 对本项目的赞助！还在为模型掺水、提示词注入、上游不稳定而烦恼？APIONE 坚持 0 掺水、0 注入，支持 Claude、GPT、Gemini 等主流模型，兼容 Claude Code、Codex 等 AI 编程工具。欢迎各大中转站接入上游，提供专属代理价格，量大更优惠！</td>
 </tr>
 
 </table>

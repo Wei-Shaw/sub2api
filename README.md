@@ -188,8 +188,8 @@ Please read the following carefully before using this project:
 </tr>
 
 <tr>
-<td width="180"><a href="https://apione.ai"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
-<td>Thanks to <a href="https://apione.ai">APIONE</a> for sponsoring this project! Still frustrated by model dilution, prompt injection, and unstable upstreams? APIONE is committed to zero dilution and zero injection, supporting mainstream models such as Claude, GPT, and Gemini, and compatible with AI coding tools like Claude Code and Codex. API relay platforms are welcome to integrate APIONE as their upstream, with exclusive reseller pricing and even better discounts for high volume!</td>
+<td width="180"><a href="https://apione.ai/?source=sub2api"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
+<td>Thanks to <a href="https://apione.ai/?source=sub2api">APIONE</a> for sponsoring this project! Still frustrated by model dilution, prompt injection, and unstable upstreams? APIONE is committed to zero dilution and zero injection, supporting mainstream models such as Claude, GPT, and Gemini, and compatible with AI coding tools like Claude Code and Codex. API relay platforms are welcome to integrate APIONE as their upstream, with exclusive reseller pricing and even better discounts for high volume!</td>
 </tr>
 
 </table>

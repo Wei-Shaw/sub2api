@@ -185,8 +185,8 @@
 </tr>
 
 <tr>
-<td width="180"><a href="https://apione.ai"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
-<td><a href="https://apione.ai">APIONE</a> 様、本プロジェクトへのご支援ありがとうございます！モデルの水増し、プロンプトインジェクション、上流の不安定さにお悩みではありませんか？APIONE は水増しゼロ・インジェクションゼロを徹底し、Claude、GPT、Gemini などの主要モデルに対応、Claude Code や Codex といった AI コーディングツールとも互換性があります。各 API 中継サービスによる上流としての接続も大歓迎です。専用の代理店価格を提供しており、大口のご利用でさらにお得になります！</td>
+<td width="180"><a href="https://apione.ai/?source=sub2api"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
+<td><a href="https://apione.ai/?source=sub2api">APIONE</a> 様、本プロジェクトへのご支援ありがとうございます！モデルの水増し、プロンプトインジェクション、上流の不安定さにお悩みではありませんか？APIONE は水増しゼロ・インジェクションゼロを徹底し、Claude、GPT、Gemini などの主要モデルに対応、Claude Code や Codex といった AI コーディングツールとも互換性があります。各 API 中継サービスによる上流としての接続も大歓迎です。専用の代理店価格を提供しており、大口のご利用でさらにお得になります！</td>
 </tr>
 
 </table>
