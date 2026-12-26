@@ -27,6 +27,17 @@ describe('UsageProgressBar', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    [100, '0%'], [99.98, '<0.1%'], [99.9, '0.1%'],
+    [0.1, '99.9%'], [0.02, '>99.9%'], [0, '100%'],
+  ])('distinguishes near-empty and near-full matrix windows at %s used', (utilization, expected) => {
+    const wrapper = mount(UsageProgressBar, {
+      props: { matrix: true, label: '5h', utilization, color: 'indigo' }
+    })
+    expect(wrapper.text()).toBe(expected)
+    wrapper.unmount()
+  })
+
   it('keeps default percentage rounding for other usage bars', () => {
     const wrapper = mount(UsageProgressBar, {
       props: { label: '5h', utilization: 0.021136, color: 'amber' }
@@ -88,6 +99,16 @@ describe('UsageProgressBar', () => {
 
     expect(wrapper.text()).toContain('2h 30m')
     expect(wrapper.text()).not.toContain('usage.resetNow')
+  })
+
+  it('shows a live sub-minute matrix window until it expires', async () => {
+    const wrapper = mount(UsageProgressBar, {
+      props: { matrix: true, label: '1m', color: 'indigo', utilization: 15, resetsAt: '2026-03-17T00:00:59Z' }
+    })
+    expect(wrapper.text()).toContain('<1m')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(wrapper.text()).toContain('usage.resetPending')
+    wrapper.unmount()
   })
 
   it('refreshes an active window countdown when a background tab becomes visible', async () => {
