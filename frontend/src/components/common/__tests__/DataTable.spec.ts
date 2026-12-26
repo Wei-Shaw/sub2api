@@ -357,4 +357,26 @@ describe('DataTable', () => {
 
     expect(wrapper.emitted('update:selectedKeys')?.at(-1)?.[0]).toEqual([99, 1, 2])
   })
+
+  it('supports custom mobile-header and mobile-card slots in mobile viewport', () => {
+    stubMobileMatchMedia()
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [{ key: 'name', label: 'Name' }],
+        data: [
+          { id: 1, name: 'Alpha' },
+          { id: 2, name: 'Beta' }
+        ],
+        rowKey: 'id'
+      },
+      slots: {
+        'mobile-header': '<div data-test="custom-mobile-header">Header</div>',
+        'mobile-card': '<template #mobile-card="{ row }"><div data-test="custom-mobile-card">{{ row.name }}</div></template>'
+      }
+    })
+
+    expect(wrapper.find('[data-test="custom-mobile-header"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="custom-mobile-card"]').map((n) => n.text())).toEqual(['Alpha', 'Beta'])
+    wrapper.unmount()
+  })
 })

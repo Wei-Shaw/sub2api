@@ -1,8 +1,8 @@
 <template>
-  <div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
+  <div class="flex flex-col justify-between gap-3 sm:gap-4 lg:flex-row lg:items-start">
     <!-- Left: Search + Filters -->
-    <div class="flex flex-1 flex-wrap items-center gap-3">
-      <div class="relative w-full sm:w-64">
+    <div class="grid w-full grid-cols-2 gap-2.5 sm:flex sm:flex-1 sm:flex-wrap sm:items-center sm:gap-3">
+      <div class="relative col-span-2 w-full sm:w-64">
         <Icon
           name="search"
           size="md"
@@ -21,7 +21,7 @@
         v-model="provider"
         :options="providerFilterOptions"
         :placeholder="t('admin.channelMonitor.allProviders')"
-        class="w-44"
+        class="w-full sm:w-44"
         @change="$emit('reload')"
       />
 
@@ -29,13 +29,13 @@
         v-model="enabled"
         :options="enabledFilterOptions"
         :placeholder="t('admin.channelMonitor.enabledFilter')"
-        class="w-40"
+        class="w-full sm:w-40"
         @change="$emit('reload')"
       />
     </div>
 
     <!-- Right: Actions -->
-    <div class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto">
+    <div class="flex w-full flex-shrink-0 flex-wrap items-center justify-start gap-2 sm:justify-end sm:gap-3 lg:w-auto">
       <button
         @click="$emit('reload')"
         :disabled="loading"

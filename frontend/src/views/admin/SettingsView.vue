@@ -90,20 +90,20 @@
 
               <!-- Key Exists -->
               <div v-else class="space-y-4">
-                <div class="flex items-center justify-between">
-                  <div>
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="min-w-0">
                     <label
                       class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300"
                     >
                       {{ t("admin.settings.adminApiKey.currentKey") }}
                     </label>
                     <code
-                      class="rounded bg-gray-100 px-2 py-1 font-mono text-sm text-gray-900 dark:bg-dark-700 dark:text-gray-100"
+                      class="inline-block max-w-full break-all rounded bg-gray-100 px-2 py-1 font-mono text-sm text-gray-900 dark:bg-dark-700 dark:text-gray-100"
                     >
                       {{ adminApiKeyMasked }}
                     </code>
                   </div>
-                  <div class="flex gap-2">
+                  <div class="flex flex-wrap gap-2">
                     <button
                       type="button"
                       @click="regenerateAdminApiKey"
@@ -2039,7 +2039,7 @@
                     {{ t("admin.settings.captcha.provider") }}
                   </label>
                   <div
-                    class="grid grid-cols-3 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
+                    class="grid grid-cols-1 gap-1.5 rounded-lg bg-gray-100 p-1 dark:bg-dark-700 sm:grid-cols-3 sm:gap-2"
                   >
                     <button
                       type="button"
@@ -6239,11 +6239,11 @@
           <!-- Web Search Test Dialog -->
           <div
             v-if="wsTestDialogOpen"
-            class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4"
             @click.self="wsTestDialogOpen = false"
           >
             <div
-              class="mx-4 w-full max-w-lg rounded-xl bg-white p-6 shadow-xl dark:bg-dark-800"
+              class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-xl dark:bg-dark-800 sm:p-6"
             >
               <h3
                 class="mb-4 text-lg font-semibold text-gray-900 dark:text-white"
@@ -13306,10 +13306,35 @@ watch(
 /* ============ 系统设置 Tab 导航 ============ */
 .settings-tabs-shell {
   @apply sticky z-20 -mx-1 rounded-2xl border border-white/80 bg-white/90 p-1.5 backdrop-blur-xl;
-  top: 4.75rem;
+  top: 4rem;
   box-shadow:
     0 12px 28px rgb(15 23 42 / 0.07),
     0 1px 0 rgb(255 255 255 / 0.9) inset;
+}
+
+@media (min-width: 640px) {
+  .settings-tabs-shell {
+    top: 4.75rem;
+  }
+}
+
+@media (max-width: 639px) {
+  :deep(.card > .p-6) {
+    padding: 1rem;
+  }
+
+  :deep(.card > .px-6) {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+
+  :deep(.card .flex.items-center.justify-between) {
+    gap: 0.75rem;
+  }
+
+  :deep(.card .flex.items-center.justify-between > div:first-child) {
+    min-width: 0;
+  }
 }
 
 .settings-tabs-scroll {

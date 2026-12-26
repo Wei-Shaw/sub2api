@@ -159,4 +159,21 @@ describe('UserDashboardStats 按平台拆分', () => {
     const w = mountStats(makeStats({ by_platform: [usage('openai', 1)] }), null, true)
     expect(w.html()).not.toContain('dashboard.platformBreakdown')
   })
+
+  it('简易模式下隐藏余额卡片并让今日消费卡片在移动端跨两列占满整行', () => {
+    const simpleWrapper = mountStats(makeStats({ today_actual_cost: 151.6226, today_cost: 151.6226 }), null, true)
+    const simpleRow1 = simpleWrapper.findAll('div.grid')[0]
+    expect(simpleRow1.classes()).toContain('lg:grid-cols-3')
+    const simpleCards = simpleRow1.findAll(':scope > .card')
+    expect(simpleCards).toHaveLength(3)
+    expect(simpleCards[2].classes()).toContain('col-span-2')
+    expect(simpleCards[2].classes()).toContain('lg:col-span-1')
+
+    const fullWrapper = mountStats(makeStats({ today_actual_cost: 151.6226, today_cost: 151.6226 }), null, false)
+    const fullRow1 = fullWrapper.findAll('div.grid')[0]
+    expect(fullRow1.classes()).toContain('lg:grid-cols-4')
+    const fullCards = fullRow1.findAll(':scope > .card')
+    expect(fullCards).toHaveLength(4)
+    expect(fullCards[3].classes()).not.toContain('col-span-2')
+  })
 })
