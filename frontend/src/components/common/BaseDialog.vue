@@ -4,7 +4,7 @@
       <div
         v-if="show"
         class="modal-overlay"
-        :style="zIndexStyle"
+        :style="[zIndexStyle, viewportStyle]"
         :aria-labelledby="dialogId"
         role="dialog"
         aria-modal="true"
@@ -20,7 +20,7 @@
             <button
               v-if="showCloseButton"
               @click="emit('close')"
-              class="-mr-2 rounded-xl p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:bg-dark-700 dark:hover:text-dark-300 dark:focus-visible:ring-offset-dark-900"
+              class="-mr-2 shrink-0 rounded-xl p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:bg-dark-700 dark:hover:text-dark-300 dark:focus-visible:ring-offset-dark-900"
               aria-label="Close modal"
             >
               <Icon name="x" size="md" />
@@ -84,6 +84,36 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<Emits>()
+
+// Mobile keyboards can shrink and pan the visual viewport without resizing
+// the layout viewport used by fixed elements and vh units.
+const viewportStyle = ref<Record<string, string>>({})
+watch(
+  () => props.show,
+  (show, _, onCleanup) => {
+    const viewport = window.visualViewport
+    if (!show || !viewport) {
+      viewportStyle.value = {}
+      return
+    }
+    const updateViewport = () => {
+      viewportStyle.value = {
+        '--dialog-viewport-height': `${viewport.height}px`,
+        '--dialog-viewport-width': `${viewport.width}px`,
+        '--dialog-viewport-top': `${viewport.offsetTop}px`,
+        '--dialog-viewport-left': `${viewport.offsetLeft}px`
+      }
+    }
+    updateViewport()
+    viewport.addEventListener('resize', updateViewport)
+    viewport.addEventListener('scroll', updateViewport)
+    onCleanup(() => {
+      viewport.removeEventListener('resize', updateViewport)
+      viewport.removeEventListener('scroll', updateViewport)
+    })
+  },
+  { immediate: true }
+)
 
 // Custom z-index style (overrides the default z-50 from CSS)
 const zIndexStyle = computed(() => {
