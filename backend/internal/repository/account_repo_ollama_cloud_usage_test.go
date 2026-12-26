@@ -456,3 +456,54 @@ func TestUpdateOllamaCloudUsageRollsBackWhenOutboxFails(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestOllamaCloudEligibleSQLAllowsEmptyBaseURLOnlyForOllamaCloudPlatform(t *testing.T) {
+	require.Contains(t, ollamaCloudUsageEligibleSQL, "platform = 'ollama_cloud'")
+	require.Contains(t, ollamaCloudUsageEligibleSQL, "btrim(coalesce(credentials ->> 'base_url', '')) = ''")
+	require.Contains(t, ollamaCloudUsageEligibleSQL, ollamaCloudBaseURLRegexSQL)
+}
+
+func TestUpdateOllamaCloudUsageProbeSnapshot(t *testing.T) {
+	t.Run("rejects nil and ineligible inputs", func(t *testing.T) {
+		repo := newAccountRepositoryWithSQL(nil, nil, nil)
+		err := repo.UpdateOllamaCloudUsageProbeSnapshot(context.Background(), nil, &service.OllamaCloudUsageSnapshot{})
+		require.ErrorIs(t, err, service.ErrAccountNilInput)
+
+		err = repo.UpdateOllamaCloudUsageProbeSnapshot(context.Background(), ollamaCloudUsageRepositoryAccount(), nil)
+		require.ErrorIs(t, err, service.ErrAccountNilInput)
+
+		nonOllama := ollamaCloudUsageRepositoryAccount()
+		nonOllama.Credentials["base_url"] = "https://api.openai.com"
+		client, _ := newOllamaCloudUsageRepositoryTestClient(t)
+		repo = newAccountRepositoryWithSQL(client, nil, nil)
+		err = repo.UpdateOllamaCloudUsageProbeSnapshot(context.Background(), nonOllama, &service.OllamaCloudUsageSnapshot{})
+		require.ErrorIs(t, err, service.ErrOllamaCloudUsageUnavailable)
+	})
+
+	t.Run("updates snapshot via CAS without requiring session", func(t *testing.T) {
+		client, mock := newOllamaCloudUsageRepositoryTestClient(t)
+		account := &service.Account{
+			ID:          21,
+			Platform:    service.PlatformOllamaCloud,
+			Type:        service.AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "key"},
+			Extra:       map[string]any{},
+		}
+		mock.ExpectBegin()
+		expectOllamaCloudUsageGroupLock(mock, account, true, "null", "null", "null")
+		mock.ExpectExec(`(?s)`+regexp.QuoteMeta("UPDATE accounts")+`.*`+regexp.QuoteMeta("jsonb_set")).
+			WithArgs(sqlmock.AnyArg(), "key", sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		repo := newAccountRepositoryWithSQL(client, nil, nil)
+
+		now := time.Now().UTC()
+		err := repo.UpdateOllamaCloudUsageProbeSnapshot(context.Background(), account, &service.OllamaCloudUsageSnapshot{
+			Status:        service.OllamaCloudUsageStatusOK,
+			LastAttemptAt: now,
+			NextRefreshAt: now.Add(time.Hour),
+		})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}

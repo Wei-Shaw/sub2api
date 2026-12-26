@@ -241,3 +241,26 @@ func TestOllamaCloudUsageExhaustionResetAtFetchedBoundary(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, got.Equal(now.Add(2*time.Hour)))
 }
+
+func TestOllamaCloudUsageExhaustionResetAtMonthlyWindow(t *testing.T) {
+	now := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
+	minFresh := now.Add(-time.Hour)
+	futureReset := now.Add(48 * time.Hour)
+	pastReset := now.Add(-time.Hour)
+
+	snapshot := &OllamaCloudUsageSnapshot{
+		Status:    OllamaCloudUsageStatusOK,
+		FetchedAt: mustT(now.Add(-time.Minute)),
+		Data: &OllamaCloudUsageData{
+			Monthly: &OllamaCloudUsageWindow{UsedPercent: 100, ResetAt: &futureReset},
+		},
+	}
+	got, ok := ollamaCloudUsageExhaustionResetAt(snapshot, now, minFresh)
+	require.True(t, ok)
+	require.True(t, got.Equal(futureReset))
+
+	snapshot.Data.Monthly.ResetAt = &pastReset
+	got, ok = ollamaCloudUsageExhaustionResetAt(snapshot, now, minFresh)
+	require.False(t, ok)
+	require.True(t, got.IsZero())
+}
