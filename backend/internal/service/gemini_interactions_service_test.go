@@ -114,6 +114,7 @@ func TestGeminiForwardInteractions_StreamingRasterLayersSkipsThought(t *testing.
 		"event: interaction.completed",
 		`data: {"event_type":"interaction.completed","interaction":{"id":"v1_stream_1","model":"gemini-nano-banana-3","status":"completed","steps":[{"type":"thought","outputs":[{"type":"image","mime_type":"image/png","data":"` + geminiTestPNG + `"}]},{"type":"model_output","outputs":[{"type":"image","mime_type":"image/png","data":"` + geminiTestPNG + `"},{"type":"image","mime_type":"image/png","data":"` + geminiTestPNG + `"},{"type":"image","mime_type":"image/png","data":"` + geminiTestPNG + `"}]}],"usage":{"total_input_tokens":50,"total_output_tokens":4000,"total_thought_tokens":100,"output_tokens_by_modality":[{"modality":"image","tokens":3900}]}}}`,
 		"",
+		"",
 	}, "\n")
 	stub := &interactionsHTTPStub{
 		resp: &http.Response{
@@ -228,6 +229,7 @@ func TestGeminiForwardInteractions_StreamingIncrementalDeltasSkipThoughtAndPrese
 		"",
 		"event: interaction.completed",
 		`data: {"event_type":"interaction.completed","interaction":{"id":"v1_real_id","model":"gemini-nano-banana-3","status":"completed","usage":{"total_input_tokens":30,"total_output_tokens":3000,"output_tokens_by_modality":[{"modality":"image","tokens":2900}]}}}`,
+		"",
 		"",
 	}, "\n")
 	stub := &interactionsHTTPStub{
@@ -436,6 +438,7 @@ func TestGeminiForwardInteractions_FailedStreamAndTextOnlyDoNotPhantomChargeImag
 			"",
 			"event: error",
 			`data: {"event_type":"error","error":{"code":"invalid_request","message":"Unsupported SVG parameter combination"}}`,
+			"",
 			"",
 		}, "\n")
 		stub := &interactionsHTTPStub{

@@ -87,6 +87,9 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 	if len(body) == 0 {
 		return nil, "", s.writeGoogleError(c, http.StatusBadRequest, "Request body is empty")
 	}
+	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+		return nil, "", s.writeGoogleError(c, http.StatusBadRequest, "Invalid JSON request body")
+	}
 
 	mappedModel := account.GetMappedModel(originalModel)
 	if geminiImageGenerationDenied(c, body, originalModel, mappedModel) {
@@ -337,12 +340,15 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 	streamFinished := false
 	interactionFailed := false
 	var interactionID string
-	var terminalPayload []byte
+	var forwardErr error
 
 	if stream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		streamRes, err := s.handleInteractionsStreamingResponse(c, resp, startTime, account, requestID)
 		if err != nil {
-			return nil, "", err
+			if streamRes == nil || (!streamRes.usage.hasObservedTokens() && observedGeminiImageOutputs(c) == 0) {
+				return nil, "", err
+			}
+			forwardErr = err
 		}
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
@@ -350,7 +356,6 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 		streamFinished = streamRes.finished
 		interactionFailed = streamRes.failed
 		interactionID = streamRes.interactionID
-		terminalPayload = streamRes.lastInteractionBody
 	} else {
 		usageResp, respBody, failed, err := s.handleInteractionsNonStreamingResponse(c, resp, account, requestID)
 		if err != nil {
@@ -359,7 +364,6 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 		usage = usageResp
 		interactionFailed = failed
 		interactionID = extractGeminiInteractionIDFromPayload(respBody)
-		terminalPayload = respBody
 	}
 
 	if usage == nil {
@@ -372,8 +376,8 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 	imageInputSize := extractGeminiImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
 	imageCount := observedGeminiImageOutputs(c)
-	if imageCount == 0 && !interactionFailed && (!clientDisconnect || streamFinished) && !hasExplicitTextOnlyInteractionOutput(terminalPayload, usage) {
-		imageCount = resolveGeminiImageCount(c, originalModel, mappedModel)
+	if interactionFailed || (clientDisconnect && !streamFinished) {
+		imageCount = 0
 	}
 
 	return &ForwardResult{
@@ -394,7 +398,7 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
 		UpstreamPriceMultiplier:       VertexUpstreamPriceMultiplier(account, mappedModel, ""),
-	}, interactionID, nil
+	}, interactionID, forwardErr
 }
 
 func (s *GeminiMessagesCompatService) handleInteractionsNonStreamingResponse(
@@ -471,9 +475,13 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 	}
 
 	reader := newBoundedSSELineReader(resp.Body, s.cfg)
+	var sseEvents geminiNativeSSEEvents
+	var usageCounters geminiInteractionUsageCounters
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	clientDisconnect := false
+	downstreamFailed := false
+	eventWriteFailed := false
 	finished := false
 	failed := false
 	sawDataEvent := false
@@ -481,84 +489,139 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 	var lastInteractionBody []byte
 	tracker := newInteractionStreamImageTracker()
 
+	observeEvent := func(payload string, dispatched bool) {
+		delivered := dispatched && !eventWriteFailed
+		eventWriteFailed = downstreamFailed
+		sawDataEvent = true
+		rawBytes := []byte(payload)
+		if !gjson.ValidBytes(rawBytes) || !gjson.ParseBytes(rawBytes).IsObject() {
+			return
+		}
+		if u := usageCounters.observe(rawBytes); u != nil {
+			usage = u
+		}
+		observeInteractionMetadata(c, rawBytes)
+		if delivered {
+			recordObservedGeminiImageCount(c, tracker.Observe(rawBytes))
+		}
+		if sig, ok := detectGeminiInteractionFailureSignal(rawBytes); ok {
+			failed = true
+			finished = true
+			if sig.Kind > bestSignal.Kind {
+				bestSignal = sig
+			}
+		}
+		if interaction := gjson.GetBytes(rawBytes, "interaction"); interaction.IsObject() {
+			if dispatched {
+				lastInteractionBody = []byte(interaction.Raw)
+			}
+			switch strings.ToLower(strings.TrimSpace(interaction.Get("status").String())) {
+			case "completed", "requires_action":
+				if dispatched {
+					finished = true
+				}
+			case "failed", "cancelled", "canceled":
+				finished = true
+				failed = true
+			}
+		} else if isTopLevelInteractionObject(rawBytes) {
+			if dispatched {
+				lastInteractionBody = append([]byte(nil), rawBytes...)
+			}
+			switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(rawBytes, "status").String())) {
+			case "completed", "requires_action":
+				if dispatched {
+					finished = true
+				}
+			case "failed", "cancelled", "canceled":
+				finished = true
+				failed = true
+			}
+		}
+		switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(rawBytes, "event_type").String())) {
+		case "interaction.completed", "interaction.complete":
+			if dispatched {
+				finished = true
+			}
+		case "interaction.failed", "error":
+			finished = true
+			failed = true
+		}
+		if firstTokenMs == nil {
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
+	}
+
 	for {
 		line, err := reader.ReadLineString()
 		if len(line) > 0 && (err == nil || errors.Is(err, io.EOF)) {
-			trimmed := strings.TrimRight(line, "\r\n")
-			if strings.HasPrefix(trimmed, "data:") {
-				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-				if payload != "" && payload != "[DONE]" {
-					sawDataEvent = true
-					rawBytes := []byte(payload)
-					if u := extractGeminiInteractionUsage(rawBytes); u != nil {
-						usage = u
-					}
-					observeInteractionMetadata(c, rawBytes)
-					if count := tracker.Observe(rawBytes); count > 0 {
-						recordObservedGeminiImageCount(c, count)
-					}
-					if sig, ok := detectGeminiInteractionFailureSignal(rawBytes); ok {
-						failed = true
-						finished = true
-						if sig.Kind > bestSignal.Kind {
-							bestSignal = sig
-						}
-					}
-					if interaction := gjson.GetBytes(rawBytes, "interaction"); interaction.IsObject() {
-						lastInteractionBody = []byte(interaction.Raw)
-						switch strings.ToLower(strings.TrimSpace(interaction.Get("status").String())) {
-						case "completed":
-							finished = true
-						case "failed", "cancelled", "canceled":
-							finished = true
-							failed = true
-						}
-					} else if isTopLevelInteractionObject(rawBytes) {
-						lastInteractionBody = append([]byte(nil), rawBytes...)
-						switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(rawBytes, "status").String())) {
-						case "completed":
-							finished = true
-						case "failed", "cancelled", "canceled":
-							finished = true
-							failed = true
-						}
-					}
-					switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(rawBytes, "event_type").String())) {
-					case "interaction.completed", "interaction.complete":
-						finished = true
-					case "interaction.failed", "error":
-						finished = true
-						failed = true
-					}
-					if firstTokenMs == nil {
-						ms := int(time.Since(startTime).Milliseconds())
-						firstTokenMs = &ms
-					}
+			if !downstreamFailed {
+				if _, wErr := io.WriteString(c.Writer, line); wErr != nil {
+					downstreamFailed = true
+					eventWriteFailed = true
+					clientDisconnect = true
+				} else {
+					flusher.Flush()
 				}
 			}
-			_, _ = io.WriteString(c.Writer, line)
-			flusher.Flush()
+			sseEvents.observeWireLine(line, func(payload string) {
+				observeEvent(payload, true)
+			})
 		}
 
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			if !geminiStreamAbortedWithBillableOutput(c, err, usage) {
+			if !sseEvents.hasPending() && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe)) && finished && !failed && (c.Request == nil || c.Request.Context().Err() == nil) {
+				break
+			}
+			sseEvents.flush(func(payload string) {
+				observeEvent(payload, false)
+			})
+			if geminiStreamAbortedWithBillableOutput(c, err, usage) {
+				clientDisconnect = true
+				logger.LegacyPrintf("service.gemini_interactions", "[GeminiAPI] Client disconnected during interactions stream (account=%d), billing collected usage: %v", account.ID, err)
+				break
+			}
+			if c.Request != nil && c.Request.Context().Err() != nil {
 				return nil, err
 			}
-			clientDisconnect = true
-			logger.LegacyPrintf("service.gemini_interactions", "[GeminiAPI] Client disconnected during interactions stream (account=%d), billing collected usage: %v", account.ID, err)
-			break
+			s.markGeminiResponseSignal(c, account, geminiResponseSignal{
+				Kind:    geminiSignalError,
+				Status:  http.StatusBadGateway,
+				Reason:  "stream_read_error",
+				Message: err.Error(),
+			}, true, upstreamRequestID)
+			return &geminiInteractionsStreamResult{
+				usage:            usage,
+				firstTokenMs:     firstTokenMs,
+				clientDisconnect: clientDisconnect,
+				finished:         false,
+				failed:           true,
+			}, err
 		}
 	}
 
-	if !clientDisconnect {
+	sseEvents.flush(func(payload string) {
+		observeEvent(payload, false)
+	})
+
+	if !clientDisconnect && (c.Request == nil || c.Request.Context().Err() == nil) {
 		if bestSignal.Kind != geminiSignalNone {
 			s.markGeminiResponseSignal(c, account, bestSignal, true, upstreamRequestID)
 		} else if !sawDataEvent {
 			failed = true
 			s.markGeminiEmptyResponse(c, account, true, upstreamRequestID)
+		} else if !finished {
+			failed = true
+			s.markGeminiResponseSignal(c, account, geminiResponseSignal{
+				Kind:    geminiSignalError,
+				Status:  http.StatusBadGateway,
+				Reason:  "stream_incomplete",
+				Message: "upstream stream ended before completion",
+			}, true, upstreamRequestID)
 		}
 	}
 
@@ -620,31 +683,16 @@ func observeInteractionMetadata(c *gin.Context, payload []byte) {
 	}
 }
 
-// extractGeminiInteractionUsage parses token usage from Interactions API payloads
-// (supporting usage / usage_metadata / usageMetadata in both snake_case and camelCase,
-// and falling back to generateContent usageMetadata).
-func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
+// geminiInteractionUsageCounters accumulates Interactions API usage across
+// partial SSE frames while respecting explicit zero updates.
+type geminiInteractionUsageCounters struct {
+	input, cached, output, thought, images int
+}
+
+func (c *geminiInteractionUsageCounters) observe(data []byte) *ClaudeUsage {
 	if len(data) == 0 || !gjson.ValidBytes(data) {
 		return nil
 	}
-	var usage gjson.Result
-	for _, path := range []string{
-		"interaction.usage",
-		"interaction.usage_metadata",
-		"interaction.usageMetadata",
-		"usage",
-		"usage_metadata",
-	} {
-		candidate := gjson.GetBytes(data, path)
-		if candidate.IsObject() {
-			usage = candidate
-			break
-		}
-	}
-	if !usage.IsObject() {
-		return extractGeminiUsage(data)
-	}
-
 	firstField := func(obj gjson.Result, keys ...string) gjson.Result {
 		for _, k := range keys {
 			if v := obj.Get(k); v.Exists() && v.Type != gjson.Null {
@@ -653,42 +701,98 @@ func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
 		}
 		return gjson.Result{}
 	}
-
-	input := firstField(usage, "total_input_tokens", "totalInputTokens")
-	cached := firstField(usage, "total_cached_tokens", "totalCachedTokens")
-	output := firstField(usage, "total_output_tokens", "totalOutputTokens")
-	thought := firstField(usage, "total_thought_tokens", "totalThoughtTokens")
-
-	var imageTokens gjson.Result
-	for _, key := range []string{"output_tokens_by_modality", "outputTokensByModality"} {
-		details := usage.Get(key)
-		if !details.Exists() {
+	var input, cached, output, thought, imageTokens gjson.Result
+	found := false
+	for _, path := range []string{
+		"interaction.usage",
+		"interaction.usage_metadata",
+		"interaction.usageMetadata",
+		"usage",
+		"usage_metadata",
+		"usageMetadata",
+	} {
+		candidate := gjson.GetBytes(data, path)
+		if !candidate.IsObject() {
 			continue
 		}
-		details.ForEach(func(_, detail gjson.Result) bool {
-			if strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
-				imageTokens = firstField(detail, "tokens", "token_count", "tokenCount")
-				return false
+		candInput := firstField(candidate, "total_input_tokens", "totalInputTokens", "promptTokenCount", "prompt_token_count")
+		candCached := firstField(candidate, "total_cached_tokens", "totalCachedTokens", "cachedContentTokenCount", "cached_content_token_count")
+		candOutput := firstField(candidate, "total_output_tokens", "totalOutputTokens", "candidatesTokenCount", "candidates_token_count")
+		candThought := firstField(candidate, "total_thought_tokens", "totalThoughtTokens", "thoughtsTokenCount", "thoughts_token_count")
+		var candImageTokens gjson.Result
+		for _, key := range []string{"output_tokens_by_modality", "outputTokensByModality"} {
+			details := candidate.Get(key)
+			if !details.Exists() {
+				continue
 			}
-			return true
-		})
-		if imageTokens.Exists() {
+			details.ForEach(func(_, detail gjson.Result) bool {
+				if strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
+					candImageTokens = firstField(detail, "tokens", "token_count", "tokenCount")
+					return false
+				}
+				return true
+			})
+			if candImageTokens.Exists() {
+				break
+			}
+		}
+		if !candImageTokens.Exists() {
+			for _, key := range []string{"candidatesTokensDetails", "candidates_tokens_details"} {
+				details := candidate.Get(key)
+				if !details.IsArray() {
+					continue
+				}
+				details.ForEach(func(_, detail gjson.Result) bool {
+					if strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
+						candImageTokens = firstField(detail, "tokenCount", "token_count")
+						return !candImageTokens.Exists()
+					}
+					return true
+				})
+				if candImageTokens.Exists() {
+					break
+				}
+			}
+		}
+		if candInput.Exists() || candCached.Exists() || candOutput.Exists() ||
+			candThought.Exists() || candImageTokens.Exists() {
+			input, cached, output, thought, imageTokens = candInput, candCached, candOutput, candThought, candImageTokens
+			found = true
 			break
 		}
 	}
-
-	if !input.Exists() && !cached.Exists() && !output.Exists() &&
-		!thought.Exists() && !imageTokens.Exists() {
-		return extractGeminiUsage(data)
+	if !found {
+		return nil
 	}
-
-	cacheReadTokens := int(cached.Int())
+	if input.Exists() {
+		c.input = int(input.Int())
+	}
+	if cached.Exists() {
+		c.cached = int(cached.Int())
+	}
+	if output.Exists() {
+		c.output = int(output.Int())
+	}
+	if thought.Exists() {
+		c.thought = int(thought.Int())
+	}
+	if imageTokens.Exists() {
+		c.images = int(imageTokens.Int())
+	}
 	return &ClaudeUsage{
-		InputTokens:          max(int(input.Int())-cacheReadTokens, 0),
-		OutputTokens:         int(output.Int() + thought.Int()),
-		CacheReadInputTokens: cacheReadTokens,
-		ImageOutputTokens:    int(imageTokens.Int()),
+		InputTokens:          max(c.input-c.cached, 0),
+		OutputTokens:         c.output + c.thought,
+		CacheReadInputTokens: c.cached,
+		ImageOutputTokens:    c.images,
 	}
+}
+
+// extractGeminiInteractionUsage parses token usage from Interactions API payloads
+// (supporting usage / usage_metadata / usageMetadata in both snake_case and camelCase,
+// and falling back to generateContent usageMetadata).
+func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
+	var counters geminiInteractionUsageCounters
+	return counters.observe(data)
 }
 
 func isGeminiInteractionEmptyResponseBody(body []byte) bool {
