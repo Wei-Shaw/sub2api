@@ -92,6 +92,40 @@ func TestChatStreamReadErrorBeforeOutputFailsOver(t *testing.T) {
 	}
 }
 
+func TestCompatReadErrorFailoverKeepsTempUnschedRuleScope(t *testing.T) {
+	type handleFunc func(*OpenAIGatewayService, *http.Response, *gin.Context, *Account, string, string, string, time.Time) (*OpenAIForwardResult, error)
+	for name, handle := range map[string]handleFunc{
+		"messages stream":   (*OpenAIGatewayService).handleAnthropicStreamingResponse,
+		"messages buffered": (*OpenAIGatewayService).handleAnthropicBufferedStreamingResponse,
+		"chat buffered":     (*OpenAIGatewayService).handleChatBufferedStreamingResponse,
+		"chat stream": func(s *OpenAIGatewayService, resp *http.Response, c *gin.Context, account *Account, originalModel, billingModel, upstreamModel string, startTime time.Time) (*OpenAIForwardResult, error) {
+			return s.handleChatStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime, 70*1024)
+		},
+	} {
+		for _, scope := range []string{"", TempUnschedScopeModel, TempUnschedScopeAccount} {
+			t.Run(name+"/scope="+scope, func(t *testing.T) {
+				svc, repo := newStreamFailedTempUnschedService()
+				svc.cfg = &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}
+				account := streamFailedTempUnschedAccount(PlatformOpenAI, streamFailedTempUnschedRule(http.StatusBadGateway, OpenAIUpstreamHTTP2StreamErrorCode, scope))
+				c, _ := newStreamReadFailoverContext(context.Background(), "/v1/messages")
+				resp := newStreamReadFailoverResponse(&errTailReader{data: []byte(streamReadFailoverCreated), err: errStreamReadFailoverHTTP2})
+
+				_, err := handle(svc, resp, c, account, "client-model", "billing-model", "gpt-5.4", time.Now())
+
+				var failoverErr *UpstreamFailoverError
+				require.ErrorAs(t, err, &failoverErr)
+				if scope == TempUnschedScopeAccount {
+					require.Equal(t, 1, repo.tempCalls)
+					require.Empty(t, repo.modelScopes)
+				} else {
+					require.Zero(t, repo.tempCalls)
+					require.Equal(t, []string{"gpt-5.4"}, repo.modelScopes)
+				}
+			})
+		}
+	}
+}
+
 func TestChatStreamReadErrorAfterKeepaliveOnlyFailsOver(t *testing.T) {
 	c, rec := newStreamReadFailoverContext(context.Background(), "/v1/chat/completions")
 	pr, pw := io.Pipe()
