@@ -2243,6 +2243,7 @@ const handleBulkToggleOpenAIFast = async (enabled: boolean) => {
     const skippedCount = result.openai_fast_skipped_count ?? 0
     if (successIds.length > 0) {
       updateOpenAIFastInList(successIds, enabled)
+      resetAutoRefreshCache()
       enterAutoRefreshSilentWindow()
     }
     if (successCount > 0 && failedCount === 0) {
@@ -2737,8 +2738,22 @@ const handleToggleOpenAIFast = async (a: Account) => {
   const nextFast = !isOpenAIFastEnabled(a)
   togglingOpenAIFast.value = a.id
   try {
-    await adminAPI.accounts.bulkUpdate([a.id], { extra: { openai_force_fast: nextFast } })
+    const result = await adminAPI.accounts.bulkUpdate([a.id], { extra: { openai_force_fast: nextFast } })
+    const { successIds, failedCount, successCount, hasIds, hasCounts } = normalizeBulkSchedulableResult(result, [a.id])
+    const succeeded = hasIds
+      ? successIds.includes(a.id) && failedCount === 0
+      : hasCounts
+        ? successCount > 0 && failedCount === 0
+        : false
+    if (!succeeded) {
+      appStore.showError(t('admin.accounts.failedToToggleOpenAIFast'))
+      load().catch((error) => {
+        console.error('Failed to refresh accounts after OpenAI Fast toggle mismatch:', error)
+      })
+      return
+    }
     updateOpenAIFastInList([a.id], nextFast)
+    resetAutoRefreshCache()
     enterAutoRefreshSilentWindow()
   } catch (error) {
     console.error('Failed to toggle OpenAI Fast:', error)

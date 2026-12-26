@@ -4417,6 +4417,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
 const openAIForceFastEnabled = ref(false)
+const initialOpenAIForceFastEnabled = ref(false)
 const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
 watch(editBaseUrl, () => {
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
@@ -5024,6 +5025,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
   openAIForceFastEnabled.value = false
+  initialOpenAIForceFastEnabled.value = false
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   editPlanType.value = ''
   openAICompactMode.value = 'auto'
@@ -5048,7 +5050,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       newAccount.type === 'oauth' && extra?.openai_responses_flatten_namespaces === true
     const longContextBillingValue = extra?.openai_long_context_billing_enabled
     openAILongContextBillingEnabled.value = longContextBillingValue === true
-    openAIForceFastEnabled.value = extra?.openai_force_fast === true
+    const currentForceFast = extra?.openai_force_fast === true
+    openAIForceFastEnabled.value = currentForceFast
+    initialOpenAIForceFastEnabled.value = currentForceFast
     // plan_type 手动覆盖仅 OAuth 有实际调度语义(IsOpenAIChatGPTSubscription 要求 oauth),故只对 oauth 回填
     editPlanType.value = newAccount.type === 'oauth'
       ? readPlanType(newAccount.credentials as Record<string, unknown> | undefined)
@@ -6699,7 +6703,13 @@ const handleSubmit = async () => {
       } else {
         newExtra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
       }
-      newExtra.openai_force_fast = openAIForceFastEnabled.value
+      // 仅在弹窗中显式修改了 Fast 开关时写回，避免编辑其他字段时用打开弹窗时的旧快照覆盖并发修改；
+      // 未传该键时后端 normalizeOpenAIForceFastUpdateExtra 会保留数据库当前值。
+      if (openAIForceFastEnabled.value !== initialOpenAIForceFastEnabled.value) {
+        newExtra.openai_force_fast = openAIForceFastEnabled.value
+      } else {
+        delete newExtra.openai_force_fast
+      }
       if (props.account.type === 'apikey' && ignoreDefaultTierDowngrade.value) {
         newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
       } else {
