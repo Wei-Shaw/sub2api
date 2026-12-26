@@ -761,6 +761,19 @@ Simple Mode is designed for individual developers or internal teams who want qui
 
 ---
 
+## Check models on an OpenAI account
+
+Open **Model Restriction → Model Whitelist** when editing an OpenAI account. **Sync upstream supported models** lists candidates without selecting them. For a new account, save it first and reopen the editor to run tests.
+
+1. Choose **Test models**. The number on the button shows how many text models will be tested, including unchecked candidates. Tests run one at a time using the saved settings and leave the selection unchanged. Recognized media and realtime models, wildcard rules and conflicting mappings are skipped.
+2. A model passes when it returns nonempty text and a successful completion event. Authentication failure or rate limiting stops the batch. You can also stop it manually.
+3. Choose **Select passed only** to uncheck failed, skipped and untested models. You can recheck individual models in the same list. This action is disabled when no model passes.
+4. Review the selection and choose **Update** to save it. Custom mappings stay intact. Saving an empty whitelist without mappings removes model restrictions.
+
+Tests send real requests that may incur charges and update account health or rate limits. Stopping or discarding the draft cannot undo those requests. Passing on one account does not guarantee access for a group or API key.
+
+[Example selection with simulated results](docs/screenshots/openai-model-checks-en.png)
+
 ## OpenAI Image Output Formats
 
 On `/v1/images/generations` and `/v1/images/edits`, OAuth / Setup Token requests use the Codex-native Images endpoints when the mapped upstream model is a supported GPT Image 1.5, 2, 2.5, or 2.6 model. Models before 2.6 can fall back to Responses if the native endpoint returns 404 or 405.
