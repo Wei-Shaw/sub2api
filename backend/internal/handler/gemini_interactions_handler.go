@@ -135,7 +135,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 		return
 	}
 
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body))
+	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, geminiInflightEstimate(reqModel, body, urlModel, channelMapping.MappedModel))
 	if err != nil {
 		reqLog.Info("gemini.interactions.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)

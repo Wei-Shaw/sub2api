@@ -335,11 +335,13 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 	var firstTokenMs *int
 	clientDisconnect := false
 	streamFinished := false
+	sawNonImageOutput := false
 	interactionFailed := false
 	var interactionID string
 	var terminalPayload []byte
 
-	if stream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+	isSSEStream := stream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	if isSSEStream {
 		streamRes, err := s.handleInteractionsStreamingResponse(c, resp, startTime, account, requestID)
 		if err != nil {
 			return nil, "", err
@@ -348,6 +350,7 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
 		streamFinished = streamRes.finished
+		sawNonImageOutput = streamRes.sawNonImageOutput
 		interactionFailed = streamRes.failed
 		interactionID = streamRes.interactionID
 		terminalPayload = streamRes.lastInteractionBody
@@ -372,7 +375,9 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 	imageInputSize := extractGeminiImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
 	imageCount := observedGeminiImageOutputs(c)
-	if imageCount == 0 && !interactionFailed && (!clientDisconnect || streamFinished) && !hasExplicitTextOnlyInteractionOutput(terminalPayload, usage) {
+	complete := (isSSEStream && streamFinished) || (!isSSEStream && !clientDisconnect)
+	nonImageStream := sawNonImageOutput && usage.ImageOutputTokens == 0
+	if imageCount == 0 && !interactionFailed && complete && !nonImageStream && !hasExplicitNonImageInteractionOutput(terminalPayload, usage) {
 		imageCount = resolveGeminiImageCount(c, originalModel, mappedModel)
 	}
 
@@ -441,6 +446,7 @@ type geminiInteractionsStreamResult struct {
 	failed              bool
 	interactionID       string
 	lastInteractionBody []byte
+	sawNonImageOutput   bool
 }
 
 func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
@@ -570,6 +576,7 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 		failed:              failed,
 		interactionID:       extractGeminiInteractionIDFromPayload(lastInteractionBody),
 		lastInteractionBody: lastInteractionBody,
+		sawNonImageOutput:   tracker.sawNonImageOutput,
 	}, nil
 }
 
@@ -634,6 +641,7 @@ func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
 		"interaction.usageMetadata",
 		"usage",
 		"usage_metadata",
+		"usageMetadata",
 	} {
 		candidate := gjson.GetBytes(data, path)
 		if candidate.IsObject() {
@@ -711,38 +719,45 @@ func isGeminiInteractionEmptyResponseBody(body []byte) bool {
 	return !hasKeys
 }
 
-func hasExplicitTextOnlyInteractionOutput(payload []byte, usage *ClaudeUsage) bool {
+func hasExplicitNonImageInteractionOutput(payload []byte, usage *ClaudeUsage) bool {
 	if usage != nil && usage.ImageOutputTokens > 0 {
 		return false
 	}
-	if len(payload) == 0 || !gjson.ValidBytes(payload) {
-		return false
+	images, nonImage := interactionOutputSummary(payload)
+	return nonImage && images == 0
+}
+
+type interactionOutputClass int
+
+const (
+	interactionIgnored interactionOutputClass = iota
+	interactionThought
+	interactionToolCall
+	interactionModelContent
+)
+
+// A model tool call is explicit output, but its arguments are never generated images.
+func classifyInteractionOutput(item gjson.Result) interactionOutputClass {
+	if !item.IsObject() {
+		return interactionIgnored
 	}
-	root := gjson.ParseBytes(payload)
-	if interaction := root.Get("interaction"); interaction.IsObject() {
-		root = interaction
+	switch strings.ToLower(strings.TrimSpace(item.Get("role").String())) {
+	case "", "model", "assistant":
+	default:
+		return interactionIgnored
 	}
-	if outputs := root.Get("outputs"); outputs.IsArray() && len(outputs.Array()) > 0 {
-		return countGeminiInteractionImageOutputs(payload) == 0
+	kind := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+	if item.Get("thought").Bool() || kind == "thought" {
+		return interactionThought
 	}
-	if steps := root.Get("steps"); steps.IsArray() && len(steps.Array()) > 0 {
-		hasModelStepOutput := false
-		steps.ForEach(func(_, step gjson.Result) bool {
-			if strings.EqualFold(strings.TrimSpace(step.Get("type").String()), "thought") {
-				return true
-			}
-			if (step.Get("outputs").IsArray() && len(step.Get("outputs").Array()) > 0) ||
-				(step.Get("content").IsArray() && len(step.Get("content").Array()) > 0) {
-				hasModelStepOutput = true
-				return false
-			}
-			return true
-		})
-		if hasModelStepOutput {
-			return countGeminiInteractionImageOutputs(payload) == 0
-		}
+	switch kind {
+	case "function_call", "tool_call", "tool_use":
+		return interactionToolCall
+	case "user", "input", "user_input", "function_result", "function_response",
+		"tool_result", "tool_response", "code_execution", "code_execution_result", "system":
+		return interactionIgnored
 	}
-	return false
+	return interactionModelContent
 }
 
 func detectGeminiInteractionFailureSignal(payload []byte) (geminiResponseSignal, bool) {
@@ -866,20 +881,28 @@ func observeGeminiInteractionImageOutputs(c *gin.Context, payload []byte) {
 	}
 }
 
+type interactionContentKey struct {
+	step    int
+	content int // -1 for standalone content frames identified only by index
+}
+
 // interactionStreamImageTracker tracks image outputs across incremental SSE events
-// while skipping thought steps and deduplicating SVG + PNG preview pairs.
+// while skipping non-model steps and deduplicating SVG + PNG preview pairs.
 type interactionStreamImageTracker struct {
-	stepTypes     map[int]string
-	deltaRaster   int
-	deltaSVG      int
-	snapshotMax   int
-	seenDeltaKeys map[string]struct{}
+	sawNonImageOutput bool
+	skippedSteps      map[int]interactionOutputClass
+	skippedContents   map[interactionContentKey]interactionOutputClass
+	deltaRaster       int
+	deltaSVG          int
+	snapshotMax       int
+	seenDeltaKeys     map[string]struct{}
 }
 
 func newInteractionStreamImageTracker() *interactionStreamImageTracker {
 	return &interactionStreamImageTracker{
-		stepTypes:     make(map[int]string),
-		seenDeltaKeys: make(map[string]struct{}),
+		skippedSteps:    make(map[int]interactionOutputClass),
+		skippedContents: make(map[interactionContentKey]interactionOutputClass),
+		seenDeltaKeys:   make(map[string]struct{}),
 	}
 }
 
@@ -889,51 +912,80 @@ func (t *interactionStreamImageTracker) Observe(payload []byte) int {
 	}
 	root := gjson.ParseBytes(payload)
 
-	// Track step types announced by step.start / content.start frames.
-	if step := root.Get("step"); step.IsObject() {
-		stepType := strings.ToLower(strings.TrimSpace(step.Get("type").String()))
-		if stepType != "" {
-			idx := int(root.Get("index").Int())
-			if step.Get("index").Exists() {
-				idx = int(step.Get("index").Int())
-			}
-			t.stepTypes[idx] = stepType
-		}
+	frameClass := classifyInteractionOutput(root)
+	key := interactionContentKey{step: -1, content: -1}
+	if index := root.Get("index"); index.Exists() {
+		key.step = int(index.Int())
 	}
-	if content := root.Get("content"); content.IsObject() {
-		contentType := strings.ToLower(strings.TrimSpace(content.Get("type").String()))
-		if contentType != "" && root.Get("index").Exists() {
-			t.stepTypes[int(root.Get("index").Int())] = contentType
+	if index := root.Get("content_index"); index.Exists() {
+		key.content = int(index.Int())
+	} else if index := root.Get("output_index"); index.Exists() {
+		key.content = int(index.Int())
+	}
+
+	// A skipped step excludes every child. A skipped content item must not
+	// hide sibling images in the same model step.
+	for _, field := range []string{"step", "content"} {
+		part := root.Get(field)
+		if !part.IsObject() {
+			continue
+		}
+		if index := part.Get("index"); index.Exists() && (field == "step" || key.step < 0) {
+			key.step = int(index.Int())
+		}
+		class := classifyInteractionOutput(part)
+		if _, skipped := t.skippedSteps[key.step]; !skipped && frameClass == interactionModelContent && class == interactionToolCall {
+			t.sawNonImageOutput = true
+		}
+		if key.step >= 0 && (class != interactionModelContent || frameClass != interactionModelContent) {
+			if frameClass != interactionModelContent {
+				class = frameClass
+			}
+			if field == "step" {
+				t.skippedSteps[key.step] = class
+			} else {
+				t.skippedContents[key] = class
+			}
 		}
 	}
 
 	// Count complete snapshot frames (e.g. interaction.completed).
-	if snap := countGeminiInteractionImageOutputs(payload); snap > t.snapshotMax {
-		t.snapshotMax = snap
-	}
+	snap, nonImage := interactionOutputSummary(payload)
+	t.snapshotMax = max(t.snapshotMax, snap)
+	t.sawNonImageOutput = t.sawNonImageOutput || nonImage
 
-	// Accumulate non-thought incremental image deltas when final frames omit outputs.
+	// Accumulate model incremental image deltas when final frames omit outputs.
 	if delta := root.Get("delta"); delta.IsObject() {
-		idx := -1
-		if root.Get("index").Exists() {
-			idx = int(root.Get("index").Int())
-		}
-		if idx >= 0 && t.stepTypes[idx] == "thought" {
+		deltaClass := classifyInteractionOutput(delta)
+		stepClass, stepSkipped := t.skippedSteps[key.step]
+		contentClass, contentSkipped := t.skippedContents[key]
+		if frameClass == interactionIgnored || deltaClass == interactionIgnored ||
+			(stepSkipped && stepClass != interactionThought) ||
+			(contentSkipped && contentClass == interactionIgnored) {
 			return max(t.snapshotMax, max(t.deltaRaster, t.deltaSVG))
+		}
+		if stepClass == interactionThought || contentClass == interactionThought ||
+			frameClass == interactionThought || deltaClass == interactionThought ||
+			contentClass == interactionToolCall {
+			// An image embedded in thought or tool-call content must not reappear
+			// as a fallback image when completion omits the output snapshot.
+			if interactionItemImageKind(delta) != geminiImagePartNone {
+				t.sawNonImageOutput = true
+			}
+			return max(t.snapshotMax, max(t.deltaRaster, t.deltaSVG))
+		}
+		if frameClass == interactionToolCall || deltaClass == interactionToolCall {
+			t.sawNonImageOutput = true
+			return max(t.snapshotMax, max(t.deltaRaster, t.deltaSVG))
+		}
+		if strings.TrimSpace(delta.Get("text").String()) != "" {
+			t.sawNonImageOutput = true
 		}
 		kind := interactionOutputImageKind(delta)
 		if kind != geminiImagePartNone {
 			dedupKey := ""
-			if idx >= 0 {
-				contentIdx := -1
-				if root.Get("content_index").Exists() {
-					contentIdx = int(root.Get("content_index").Int())
-				} else if root.Get("output_index").Exists() {
-					contentIdx = int(root.Get("output_index").Int())
-				}
-				if contentIdx >= 0 {
-					dedupKey = fmt.Sprintf("%d:%d:%d", idx, contentIdx, kind)
-				}
+			if key.step >= 0 && key.content >= 0 {
+				dedupKey = fmt.Sprintf("%d:%d:%d", key.step, key.content, kind)
 			}
 			alreadySeen := false
 			if dedupKey != "" {
@@ -958,65 +1010,87 @@ func (t *interactionStreamImageTracker) Observe(payload []byte) int {
 }
 
 // countGeminiInteractionImageOutputs counts billable image outputs in Interactions API
-// responses (top-level outputs, or steps[].outputs when top-level outputs is absent),
+// responses (top-level outputs, or steps[].outputs when top-level outputs is empty or absent),
 // skipping thought blocks and counting SVG + preview pairs without double-charging.
 func countGeminiInteractionImageOutputs(payload []byte) int {
+	images, _ := interactionOutputSummary(payload)
+	return images
+}
+
+func interactionOutputSummary(payload []byte) (images int, nonImage bool) {
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
-		return 0
+		return 0, false
 	}
 	root := gjson.ParseBytes(payload)
 	if interaction := root.Get("interaction"); interaction.IsObject() {
 		root = interaction
 	}
-
-	countList := func(outputs gjson.Result) int {
-		rasterCount := 0
-		svgCount := 0
+	visit := func(outputs gjson.Result) {
+		raster, svg := 0, 0
 		outputs.ForEach(func(_, item gjson.Result) bool {
-			switch interactionOutputImageKind(item) {
-			case geminiImagePartRaster:
-				rasterCount++
-			case geminiImagePartSVG:
-				svgCount++
+			switch classifyInteractionOutput(item) {
+			case interactionThought:
+				nonImage = nonImage || interactionItemImageKind(item) != geminiImagePartNone
+			case interactionToolCall:
+				nonImage = true
+			case interactionModelContent:
+				switch interactionItemImageKind(item) {
+				case geminiImagePartRaster:
+					raster++
+				case geminiImagePartSVG:
+					svg++
+				default:
+					nonImage = nonImage || strings.TrimSpace(item.Get("text").String()) != ""
+				}
 			}
 			return true
 		})
-		return max(rasterCount, svgCount)
+		images += max(raster, svg)
 	}
-
-	if outputs := root.Get("outputs"); outputs.IsArray() && len(outputs.Array()) > 0 {
-		return countList(outputs)
+	// Nonempty outputs supersede step snapshots of the same content.
+	if outputs := root.Get("outputs"); outputs.IsArray() && outputs.Get("0").Exists() {
+		visit(outputs)
+		return images, nonImage
 	}
-	if steps := root.Get("steps"); steps.IsArray() {
-		total := 0
-		steps.ForEach(func(_, step gjson.Result) bool {
-			if strings.EqualFold(strings.TrimSpace(step.Get("type").String()), "thought") {
-				return true
+	root.Get("steps").ForEach(func(_, step gjson.Result) bool {
+		switch classifyInteractionOutput(step) {
+		case interactionThought:
+			// Thought images are explicit exclusions, not missing output.
+			nonImage = nonImage || interactionItemImageKind(step) != geminiImagePartNone
+			for _, field := range []string{"outputs", "content"} {
+				if items := step.Get(field); items.IsArray() && !nonImage {
+					items.ForEach(func(_, item gjson.Result) bool {
+						nonImage = interactionItemImageKind(item) != geminiImagePartNone
+						return !nonImage
+					})
+				}
 			}
-			if outputs := step.Get("outputs"); outputs.IsArray() && len(outputs.Array()) > 0 {
-				total += countList(outputs)
-				return true
+		case interactionToolCall:
+			nonImage = true
+		case interactionModelContent:
+			if outputs := step.Get("outputs"); outputs.IsArray() && outputs.Get("0").Exists() {
+				visit(outputs)
+			} else if content := step.Get("content"); content.IsArray() {
+				visit(content)
 			}
-			if content := step.Get("content"); content.IsArray() && len(content.Array()) > 0 {
-				total += countList(content)
-			}
-			return true
-		})
-		if total > 0 {
-			return total
 		}
+		return true
+	})
+	if images == 0 {
+		images = countGeminiImageOutputs(payload)
 	}
-	return countGeminiImageOutputs(payload)
+	return images, nonImage
 }
 
 func interactionOutputImageKind(item gjson.Result) geminiImagePartKind {
-	if !item.IsObject() {
+	if classifyInteractionOutput(item) != interactionModelContent {
 		return geminiImagePartNone
 	}
+	return interactionItemImageKind(item)
+}
+
+func interactionItemImageKind(item gjson.Result) geminiImagePartKind {
 	itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
-	if itemType == "thought" || item.Get("thought").Bool() {
-		return geminiImagePartNone
-	}
 	mimeType := item.Get("mime_type")
 	if !mimeType.Exists() {
 		mimeType = item.Get("mimeType")

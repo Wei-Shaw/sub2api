@@ -55,7 +55,7 @@ func TestIsGeminiImageGenerationIntent(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, isGeminiImageGenerationIntent([]byte(tc.body), tc.models...))
+			require.Equal(t, tc.want, IsGeminiImageGenerationIntent([]byte(tc.body), tc.models...))
 		})
 	}
 }

@@ -202,3 +202,52 @@ func TestWebSearch_RejectsWhenInflightExceedsBalance(t *testing.T) {
 	require.Contains(t, w.Body.String(), "balance")
 	require.Equal(t, 1, cache.count(), "rejected request must not leave a reservation behind")
 }
+
+func TestGeminiInflightEstimate(t *testing.T) {
+	for _, tc := range []struct {
+		model, candidate, body string
+		kind                   service.InflightEstimateKind
+		units                  int
+	}{
+		{"gemini-3-pro-image-preview", "", "{}", service.InflightEstimateImage, 1},
+		{"alias", "models/gemini-nano-banana-3", `{"n":2}`, service.InflightEstimateImage, 2},
+		{"alias", "", `{"generationConfig":{"responseModalities":["IMAGE"],"candidateCount":3}}`, service.InflightEstimateImage, 3},
+		{"alias", "", `{"response_format":[{"type":"image"},{"mimeType":"image/png"}]}`, service.InflightEstimateImage, 2},
+		{"alias", "", `{"input":[{"type":"image"}],"n":4}`, service.InflightEstimateToken, 4},
+	} {
+		body := []byte(tc.body)
+		req := geminiInflightEstimate(tc.model, body, tc.candidate)
+		require.Equal(t, tc.kind, req.Kind, tc.body)
+		require.Equal(t, tc.units, req.Units)
+		require.True(t, req.GeminiImageCapable)
+		require.Equal(t, tc.model, req.Model)
+		require.Equal(t, len(body), req.BodyBytes)
+	}
+	body := []byte(`{"generation_config":{"max_output_tokens":123,"image_config":{"num_images":3}}}`)
+	require.Equal(t, 123, geminiInflightEstimate("alias", body).MaxTokens)
+	count := tokenInflightEstimate("gemini-3-pro-image-preview", body)
+	require.False(t, count.GeminiImageCapable)
+	require.Equal(t, service.InflightEstimateToken, count.Kind)
+}
+
+func TestGeminiRequestedImageUnits(t *testing.T) {
+	for _, key := range []string{"n", "candidateCount", "candidate_count", "numberOfImages", "number_of_images", "imageCount", "image_count", "numImages", "num_images", "layerCount", "layer_count", "numLayers", "num_layers", "layers"} {
+		require.Equal(t, 7, geminiRequestedImageUnits([]byte(`{"`+key+`":7}`)), key)
+	}
+	for _, config := range []string{"", "generationConfig", "generation_config"} {
+		for _, format := range []string{"response_format", "responseFormat"} {
+			for value, want := range map[string]int{
+				`[{"type":"IMAGE"},{"type":"text"},{"mime_type":"image/png"},{"mimeType":"IMAGE/jpeg"},{"image_size":"2K"},{"imageSize":"4K"},{"imageSize":" "}]`: 5,
+				`{"type":"image","num_layers":8,"n":2}`: 8,
+				`[{"type":"image"},{"type":"image"}]`:   3,
+			} {
+				body := `{"` + format + `":` + value + `,"image_config":{"image_count":3}}`
+				if config != "" {
+					body = `{"` + config + `":` + body + `}`
+				}
+				require.Equal(t, want, geminiRequestedImageUnits([]byte(body)), body)
+			}
+		}
+	}
+	require.Equal(t, 1, geminiRequestedImageUnits([]byte(`{"n":-1,"layers":0,"input":{"n":9}}`)))
+}

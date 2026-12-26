@@ -3,14 +3,17 @@
 package handler
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -118,4 +121,57 @@ func TestGeminiV1BetaInteractions_OnlyIncompatibleAccountsReturns400(t *testing.
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "No compatible Gemini accounts available for Interactions API")
 	require.Empty(t, upstream.calledAccounts())
+}
+
+type geminiReservationProbe struct {
+	cachedBillingReservationCache
+	amount float64
+}
+
+func (c *geminiReservationProbe) ReserveInflightBalance(_ context.Context, _ int64, _ string, amount, _ float64, _ time.Duration) (bool, float64, error) {
+	c.amount = amount
+	return false, 0, nil // Stop at admission, before selecting an account.
+}
+
+func TestGeminiHandlersReserveRequestedChannelPrice(t *testing.T) {
+	env := newCachedBillingEnv(t, 500, 901)
+	env.group.AllowImageGeneration = true
+	price := 2.0
+	env.group.ModelPricing = []service.ChannelModelPricing{{
+		Models: []string{"priced-alias"}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &price,
+	}}
+	channels := service.NewChannelService(&poolAttemptFakeChannelRepo{
+		channels: []service.Channel{{
+			ID: 1, Status: service.StatusActive, GroupIDs: []int64{env.group.ID},
+			BillingModelSource: service.BillingModelSourceRequested,
+			ModelMapping:       map[string]map[string]string{service.PlatformGemini: {"priced-alias": "gemini-nano-banana-3"}},
+		}},
+		platforms: map[int64]string{env.group.ID: service.PlatformGemini},
+	}, nil, nil, nil, nil)
+	cfg := &config.Config{}
+	cfg.Billing.InflightReservation.Enabled = true
+	cache := &geminiReservationProbe{cachedBillingReservationCache: cachedBillingReservationCache{balance: 500}}
+	bcs := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(bcs.Stop)
+	billing := service.NewBillingService(cfg, nil)
+	env.h.billingCacheService = bcs
+	env.h.gatewayService = service.NewGatewayService(nil, &fakeGroupRepo{group: env.group}, nil, nil, nil, nil, nil, nil, cfg, nil, nil,
+		billing, nil, bcs, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, channels, service.NewModelPricingResolver(channels, billing), nil, nil, nil)
+	for _, action := range []string{"interactions", "generateContent", "countTokens"} {
+		t.Run(action, func(t *testing.T) {
+			cache.amount = 0
+			const body = `{"model":"priced-alias","input":"hello","candidateCount":3}`
+			if action == "interactions" {
+				env.serve(http.MethodPost, "/v1beta/interactions", body, nil, env.h.GeminiV1BetaInteractions)
+			} else {
+				path := "priced-alias:" + action
+				env.serve(http.MethodPost, "/v1beta/models/"+path, body, gin.Params{{Key: "modelAction", Value: path}}, env.h.GeminiV1BetaModels)
+			}
+			want := 3 * price
+			if action == "countTokens" {
+				want = price
+			}
+			require.InDelta(t, want, cache.amount, 1e-12)
+		})
+	}
 }

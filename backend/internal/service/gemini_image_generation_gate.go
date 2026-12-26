@@ -24,7 +24,7 @@ func GeminiImageGenerationDenied(group *Group, geminiBody []byte, models ...stri
 	default:
 		return false
 	}
-	return isGeminiImageGenerationIntent(geminiBody, models...)
+	return IsGeminiImageGenerationIntent(geminiBody, models...)
 }
 
 // geminiImageGenerationDenied 是转发层在账号模型映射之后的门禁：models 传入
@@ -38,7 +38,8 @@ func geminiImageGenerationDenied(c *gin.Context, geminiBody []byte, models ...st
 	return true
 }
 
-func isGeminiImageGenerationIntent(geminiBody []byte, models ...string) bool {
+// IsGeminiImageGenerationIntent checks both model names and requested output modalities.
+func IsGeminiImageGenerationIntent(geminiBody []byte, models ...string) bool {
 	return slices.ContainsFunc(models, isGeminiImageOutputModel) || geminiRequestAsksForImageOutput(geminiBody)
 }
 
@@ -68,7 +69,7 @@ func geminiRequestAsksForImageOutput(body []byte) bool {
 		case "imageConfig", "image_config":
 			found = geminiImageConfigHasFields(value)
 		case "responseFormat", "response_format":
-			found = geminiResponseFormatAsksForImage(value)
+			found = GeminiResponseFormatAsksForImage(value)
 		}
 		return !found
 	})
@@ -87,14 +88,15 @@ func geminiGenerationConfigAsksForImage(config gjson.Result) bool {
 		case "imageConfig", "image_config":
 			found = geminiImageConfigHasFields(value)
 		case "responseFormat", "response_format":
-			found = geminiResponseFormatAsksForImage(value)
+			found = GeminiResponseFormatAsksForImage(value)
 		}
 		return !found
 	})
 	return found
 }
 
-func geminiResponseFormatAsksForImage(rf gjson.Result) bool {
+// GeminiResponseFormatAsksForImage recognizes image format entries and arrays.
+func GeminiResponseFormatAsksForImage(rf gjson.Result) bool {
 	if rf.IsObject() {
 		if strings.EqualFold(strings.TrimSpace(rf.Get("type").String()), "image") {
 			return true
@@ -115,7 +117,7 @@ func geminiResponseFormatAsksForImage(rf gjson.Result) bool {
 	if rf.IsArray() {
 		found := false
 		rf.ForEach(func(_, item gjson.Result) bool {
-			found = geminiResponseFormatAsksForImage(item)
+			found = GeminiResponseFormatAsksForImage(item)
 			return !found
 		})
 		return found
