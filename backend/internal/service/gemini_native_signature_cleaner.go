@@ -2,9 +2,41 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 )
+
+// GeminiNativeAllowsDummyThoughtSignature 判断当前账号最终映射的模型是否允许使用
+// Gemini 的 dummy thoughtSignature（Claude 模型不接受该值，需保留原始签名）。
+func GeminiNativeAllowsDummyThoughtSignature(account *Account, requestedModel string, body []byte) bool {
+	targetModel := resolveGeminiNativeTargetModel(account, requestedModel, body)
+	if targetModel == "" {
+		targetModel = requestedModel
+	}
+	return !isClaudeModelName(targetModel)
+}
+
+func resolveGeminiNativeTargetModel(account *Account, requestedModel string, body []byte) string {
+	if account == nil {
+		return requestedModel
+	}
+	if account.Platform == PlatformAntigravity && account.Type != AccountTypeAPIKey {
+		trimmed := strings.TrimSpace(strings.TrimPrefix(requestedModel, "models/"))
+		if strings.HasPrefix(trimmed, "gemini-") && !hasGeminiThinkingVariantSuffix(trimmed) {
+			if mapped, ok := resolveGeminiThinkingVariant(account, requestedModel, body); ok {
+				return mapped
+			}
+		}
+		return mapAntigravityModel(account, requestedModel)
+	}
+	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
+		if mapped := account.GetMappedModel(requestedModel); mapped != "" {
+			return mapped
+		}
+	}
+	return requestedModel
+}
 
 // CleanGeminiNativeThoughtSignatures 从 Gemini 原生 API 请求中替换 thoughtSignature 字段为 dummy 签名，
 // 以避免跨账号签名验证错误。
