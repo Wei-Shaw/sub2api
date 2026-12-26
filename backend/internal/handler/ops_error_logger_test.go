@@ -799,6 +799,10 @@ func TestNormalizeOpsErrorType(t *testing.T) {
 		// Empty type falls through to code-based mapping.
 		{"empty type with balance code", "", "INSUFFICIENT_BALANCE", "billing_error"},
 		{"empty type with subscription code", "", "SUBSCRIPTION_NOT_FOUND", "subscription_error"},
+		{"empty type with upstream stream read error code", "", service.OpenAIUpstreamStreamReadErrorCode, "upstream_error"},
+		{"empty type with upstream http2 stream error code", "", service.OpenAIUpstreamHTTP2StreamErrorCode, "upstream_error"},
+		{"empty type with upstream stream truncated code", "", service.OpenAIUpstreamStreamTruncatedCode, "upstream_error"},
+		{"unknown type with upstream stream read error code", "<nil>", service.OpenAIUpstreamStreamReadErrorCode, "upstream_error"},
 		{"empty type no code", "", "", "api_error"},
 
 		// Known type overrides conflicting code-based mapping.
@@ -2232,4 +2236,111 @@ func TestOpsErrorLoggerMiddleware_RecordsClientClosedWhenIgnoreContextCanceledDi
 	require.Equal(t, int64(1), OpsErrorLogQueueLength())
 	job := <-opsErrorLogQueue
 	require.Equal(t, statusClientClosedRequest, job.entry.StatusCode)
+}
+
+func TestParseOpsSSEFailure_UpstreamStreamTransportErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		code    string
+		message string
+	}{
+		{
+			name:    "stream read error",
+			code:    service.OpenAIUpstreamStreamReadErrorCode,
+			message: "Upstream response stream was interrupted",
+		},
+		{
+			name:    "http2 stream error",
+			code:    service.OpenAIUpstreamHTTP2StreamErrorCode,
+			message: "Upstream HTTP/2 stream failed",
+		},
+		{
+			name:    "stream truncated",
+			code:    service.OpenAIUpstreamStreamTruncatedCode,
+			message: "Upstream response stream ended before completion",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+"/event_error", func(t *testing.T) {
+			body := "event: error\ndata: {\"type\":\"error\",\"sequence_number\":0,\"code\":\"" + tt.code + "\",\"message\":\"" + tt.message + "\",\"param\":null}\n\n"
+			parsed := parseOpsErrorResponse([]byte(body))
+			require.True(t, parsed.StreamFailure)
+			require.Equal(t, "upstream_error", parsed.ErrorType)
+			require.Equal(t, tt.code, parsed.Code)
+			require.Equal(t, tt.message, parsed.Message)
+			require.Equal(t, http.StatusBadGateway, inferStreamFailureStatus(nil, parsed))
+		})
+
+		t.Run(tt.name+"/response_failed", func(t *testing.T) {
+			body := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"" + tt.code + "\",\"message\":\"" + tt.message + "\"}}}\n\n"
+			parsed := parseOpsErrorResponse([]byte(body))
+			require.True(t, parsed.StreamFailure)
+			require.Equal(t, "upstream_error", parsed.ErrorType)
+			require.Equal(t, tt.code, parsed.Code)
+			require.Equal(t, tt.message, parsed.Message)
+			require.Equal(t, http.StatusBadGateway, inferStreamFailureStatus(nil, parsed))
+		})
+	}
+}
+
+func TestOpsErrorLoggerMiddleware_UpstreamStreamTransportErrorsAttributedToProvider(t *testing.T) {
+	tests := []struct {
+		name    string
+		code    string
+		message string
+	}{
+		{
+			name:    "upstream_stream_read_error",
+			code:    service.OpenAIUpstreamStreamReadErrorCode,
+			message: "Upstream response stream was interrupted",
+		},
+		{
+			name:    "upstream_http2_stream_error",
+			code:    service.OpenAIUpstreamHTTP2StreamErrorCode,
+			message: "Upstream HTTP/2 stream failed",
+		},
+		{
+			name:    "upstream_stream_truncated",
+			code:    service.OpenAIUpstreamStreamTruncatedCode,
+			message: "Upstream response stream ended before completion",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 2)
+			gin.SetMode(gin.TestMode)
+
+			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			router := gin.New()
+			router.Use(OpsErrorLoggerMiddleware(ops))
+			router.POST("/v1/responses", func(c *gin.Context) {
+				setOpsRequestContext(c, "gpt-5.5", true)
+				c.Status(http.StatusOK)
+				_, _ = c.Writer.WriteString(
+					"event: error\ndata: {\"type\":\"error\",\"sequence_number\":0,\"code\":\"" + tt.code + "\",\"message\":\"" + tt.message + "\",\"param\":null}\n\n",
+				)
+			})
+
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
+
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Equal(t, int64(1), OpsErrorLogQueueLength())
+			job := <-opsErrorLogQueue
+			require.NotNil(t, job.entry)
+			require.Equal(t, http.StatusBadGateway, job.entry.StatusCode)
+			require.Equal(t, "upstream_error", job.entry.ErrorType)
+			require.Equal(t, "upstream", job.entry.ErrorPhase)
+			require.Equal(t, "provider", job.entry.ErrorOwner)
+			require.Equal(t, "upstream_http", job.entry.ErrorSource)
+			require.False(t, job.entry.IsBusinessLimited)
+			require.Equal(t, tt.message, job.entry.ErrorMessage)
+			require.NotNil(t, job.entry.UpstreamStatusCode)
+			require.Equal(t, http.StatusBadGateway, *job.entry.UpstreamStatusCode)
+			require.NotNil(t, job.entry.UpstreamErrorMessage)
+			require.Equal(t, tt.message, *job.entry.UpstreamErrorMessage)
+		})
+	}
 }

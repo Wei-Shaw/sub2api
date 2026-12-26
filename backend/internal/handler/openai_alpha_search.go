@@ -92,6 +92,20 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 
+	// Queue before reserving shared user/account slots or balance. A search
+	// burst must not tie up those resources while waiting for admission.
+	if h.alphaSearchLimiter != nil {
+		release := h.alphaSearchLimiter.acquire(c.Request.Context(), subject.UserID)
+		if release == nil {
+			if c.Request.Context().Err() == nil {
+				c.Header("Retry-After", "1")
+				h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Alpha search queue full or wait timed out")
+			}
+			return
+		}
+		defer release()
+	}
+
 	userRelease, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, false, &streamStarted, reqLog)
 	if !acquired {
 		return
@@ -267,7 +281,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			return
 		}
 		switchCount++
-		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr, switchCount, &oauth429FailoverState) {
 			h.handleFailoverExhausted(c, failoverErr, false)
 			return
 		}

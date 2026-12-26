@@ -279,6 +279,20 @@ func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	require.Equal(t, "app-user", cfg.Redis.Username)
 }
 
+func TestAlphaSearchConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, AlphaSearchConfig{MaxConcurrentPerUser: 3, WaitTimeoutSeconds: 15}, cfg.Gateway.AlphaSearch)
+
+	cfg.Gateway.AlphaSearch.WaitTimeoutSeconds = 0
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.wait_timeout_seconds")
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = 0
+	require.NoError(t, cfg.Validate())
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = -1
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.max_concurrent_per_user")
+}
+
 func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()
@@ -627,6 +641,52 @@ func TestValidateOpenAIFirstOutputTimeoutMinimum(t *testing.T) {
 	require.NoError(t, err)
 	cfg.Gateway.OpenAIFirstOutputTimeoutSeconds = 30
 	require.NoError(t, cfg.Validate())
+}
+
+func TestLoadDefaultOpenAIFirstOutputTimeoutMaxSwitches(t *testing.T) {
+	resetViperWithJWTSecret(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 1, cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches)
+}
+
+func TestLoadOpenAIFirstOutputTimeoutMaxSwitchesFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_OPENAI_FIRST_OUTPUT_TIMEOUT_MAX_SWITCHES", "2")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 2, cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches)
+}
+
+func TestValidateOpenAIFirstOutputTimeoutMaxSwitches(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   int
+		wantErr string
+	}{
+		{name: "zero", value: 0, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+		{name: "negative", value: -1, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+		{name: "minimum", value: 1},
+		{name: "middle", value: 2},
+		{name: "maximum", value: 3},
+		{name: "too large", value: 4, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			cfg, err := Load()
+			require.NoError(t, err)
+			cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches = tc.value
+			err = cfg.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestLoadDefaultOpenAIWSConfig(t *testing.T) {

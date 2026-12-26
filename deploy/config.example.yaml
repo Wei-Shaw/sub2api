@@ -274,6 +274,11 @@ gateway:
   openai_first_output_timeout_seconds: 0
   # Optional high/xhigh/max override (seconds, 0=use the standard timeout)
   openai_high_effort_first_output_timeout_seconds: 0
+  # Max account switches after an OpenAI first-output timeout on HTTP /v1/responses (default 1, range 1-3).
+  # Other pre-output failovers there (e.g. stream idle timeout before output) share this budget.
+  # Each extra switch adds one more timeout period to the worst-case wait and records one more account's timeout.
+  # HTTP /v1/responses 首个语义输出超时后最多切换账号次数（默认 1，范围 1-3，出字前空闲超时等共用）；每多换一次，最坏等待时间多一个超时时长，且多记一个账号的超时。
+  openai_first_output_timeout_max_switches: 1
   # Max request body size in bytes (default: 256MB)
   # 请求体最大字节数（默认 256MB）
   max_body_size: 268435456
@@ -396,6 +401,12 @@ gateway:
   # ChatGPT Frameless Live 单会话硬上限（秒）。
   live:
     max_session_duration_seconds: 3600
+  # 仅限制独立 /alpha/search 请求；同一用户的所有 API Key 在单个进程内共享。
+  # 排队期间不占用用户或账号的通用并发额度；队列满或等待超时返回 429。
+  alpha_search:
+    # 0 关闭；最多额外排队两倍于此值的请求。
+    max_concurrent_per_user: 3
+    wait_timeout_seconds: 15
   # OpenAI Responses WebSocket 配置（默认开启，可按需回滚到 HTTP）
   openai_ws:
     # 新版 WS mode 路由（默认关闭）。关闭时忽略账号级 WS mode（包括 http_bridge），保持 legacy ctx_pool 行为。
