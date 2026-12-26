@@ -475,6 +475,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
+	captureCyberPolicyRequestBody(c, body)
 
 	// Reject invalid UTF-8 before JSON transformation so malformed bytes do not
 	// become retryable upstream errors.
@@ -1516,6 +1517,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
+	captureCyberPolicyRequestBody(c, body)
 
 	if !gjson.ValidBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)
@@ -3147,6 +3149,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
+	captureCyberPolicyRequestBody(c, firstMessage)
 	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
@@ -3705,6 +3708,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				c.Set(securityAuditWSTurnContextKey, turn)
 				service.BeginOpsStreamTurn(c, turn)
 				setCyberTurnBody(turn, payload)
+				// Retain the latest client frame across retries that rebuild turn 1
+				// with a synthetic continuation payload.
+				c.Set(cyberPolicyRequestBodyKey, string(payload))
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
 				// BeforeTurn 中保留同一检查作为防御式兜底。
@@ -5351,9 +5357,11 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 			cancel()
 		}
 	}
+	originalRequestBody := cyberPolicyRequestBody(c, cyberBlockBody)
+	auditBody := []byte(originalRequestBody)
 	promptExcerpt := service.ExtractPostModerationAuditText(
-		service.InferContentModerationProtocol(inboundEndpoint, cyberBlockBody),
-		cyberBlockBody,
+		service.InferContentModerationProtocol(inboundEndpoint, auditBody),
+		auditBody,
 	)
 	recordProvider := mark.EffectiveProvider(accountPlatform)
 	recordAction := mark.EffectiveAction()
@@ -5377,6 +5385,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				Category:        recordCategory,
 				Model:           model,
 				Prompt:          promptExcerpt,
+				RequestBody:     originalRequestBody,
 				UpstreamMessage: mark.Message,
 				UpstreamBody:    mark.Body,
 				UpstreamStatus:  mark.UpstreamStatus,

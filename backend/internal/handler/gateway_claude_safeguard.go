@@ -254,9 +254,11 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 	opsSvc := h.gatewayOpsService()
 	apiKeySvc := h.apiKeyService
 
+	originalRequestBody := cyberPolicyRequestBody(c, requestBody)
+	auditBody := []byte(originalRequestBody)
 	promptExcerpt := service.ExtractPostModerationAuditText(
-		service.InferContentModerationProtocol(inboundEndpoint, requestBody),
-		requestBody,
+		service.InferContentModerationProtocol(inboundEndpoint, auditBody),
+		auditBody,
 	)
 	recordProvider := mark.EffectiveProvider(accountPlatform)
 	recordAction := mark.EffectiveAction()
@@ -281,6 +283,7 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 				Category:        recordCategory,
 				Model:           model,
 				Prompt:          promptExcerpt,
+				RequestBody:     originalRequestBody,
 				UpstreamMessage: mark.Message,
 				UpstreamBody:    mark.Body,
 				UpstreamStatus:  mark.UpstreamStatus,

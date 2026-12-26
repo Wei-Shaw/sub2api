@@ -45,6 +45,10 @@ func (r *cyberOrderingTestRepo) ListModerationAccountsByIDs(context.Context, []i
 	return []ContentModerationExcludedAccount{}, nil
 }
 
+func (r *cyberOrderingTestRepo) GetLogRequestBody(context.Context, int64) (string, error) {
+	return "", ErrContentModerationLogNotFound
+}
+
 func (r *cyberOrderingTestRepo) ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error) {
 	return nil, nil, nil
 }

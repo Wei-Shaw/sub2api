@@ -12,6 +12,7 @@ const {
   searchAccounts,
   getStatus,
   listLogs,
+  getLogRequestBody,
   getGroups,
   getProxies,
   testAPIKeys,
@@ -23,6 +24,7 @@ const {
   searchAccounts: vi.fn(),
   getStatus: vi.fn(),
   listLogs: vi.fn(),
+  getLogRequestBody: vi.fn(),
   getGroups: vi.fn(),
   getProxies: vi.fn(),
   testAPIKeys: vi.fn(),
@@ -38,6 +40,7 @@ vi.mock('@/api/admin', () => ({
       searchAccounts,
       getStatus,
       listLogs,
+      getLogRequestBody,
       testAPIKeys,
       deleteFlaggedHash: vi.fn(),
       clearFlaggedHashes: vi.fn(),
@@ -204,6 +207,7 @@ describe('admin RiskControlView', () => {
     searchAccounts.mockReset()
     getStatus.mockReset()
     listLogs.mockReset()
+    getLogRequestBody.mockReset()
     getGroups.mockReset()
     showError.mockReset()
     showSuccess.mockReset()
@@ -211,6 +215,7 @@ describe('admin RiskControlView', () => {
 
     getConfig.mockResolvedValue(baseConfig())
     getStatus.mockResolvedValue(runtimeStatus())
+    getLogRequestBody.mockResolvedValue({ request_body: '' })
     listLogs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
     getGroups.mockResolvedValue([])
     getProxies.mockResolvedValue([])
@@ -326,6 +331,52 @@ describe('admin RiskControlView', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('audit https://target.example.com/api/login')
     expect(wrapper.get('[data-test="input-detail-upstream-error"]').text()).toContain('This request triggered cyber-related safeguards.')
+    expect(getLogRequestBody).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="input-detail-request-body"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('loads original cyber requests only on opening details and ignores stale responses', async () => {
+    const row: ContentModerationLog = {
+      id: 21, request_id: 'cyber-1', user_id: 100, user_email: 'u@example.com',
+      api_key_id: 9, api_key_name: 'key', group_id: 7, group_name: 'openai', endpoint: '/v1/responses',
+      provider: 'openai', model: 'client-model', mode: 'post_upstream', action: 'cyber_policy', flagged: true,
+      highest_category: 'cyber_policy', highest_score: 1, matched_keyword: '', category_scores: {}, threshold_snapshot: {},
+      input_excerpt: 'first request excerpt', has_request_body: true, upstream_latency_ms: null, error: 'cyber blocked',
+      violation_count: 1, auto_banned: false, email_sent: false, user_status: 'active', queue_delay_ms: null,
+      created_at: '2026-12-25T00:00:00Z',
+    }
+    listLogs.mockResolvedValue({ items: [row, { ...row, id: 22, input_excerpt: 'second request excerpt' }], total: 2, page: 1, page_size: 20, pages: 1 })
+    let resolveFirst!: (value: { request_body: string }) => void
+    const firstRequest = new Promise<{ request_body: string }>((resolve) => { resolveFirst = resolve })
+    const rawBody = JSON.stringify({ input: '长请求内容。'.repeat(1000) + '<script>tail</script>', tools: [{ type: 'function', name: 'inspect' }] })
+    getLogRequestBody.mockReturnValueOnce(firstRequest).mockResolvedValueOnce({ request_body: rawBody })
+    const wrapper = mount(RiskControlView, { global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true, Toggle: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true } } })
+    await flushPromises()
+    expect(getLogRequestBody).not.toHaveBeenCalled()
+
+    await findButtonByText(wrapper, 'first request excerpt').trigger('click')
+    expect(getLogRequestBody).toHaveBeenCalledWith(21)
+    expect(wrapper.get('[data-test="input-detail-request-body"]').text()).toContain('common.loading')
+    await findButtonByText(wrapper, 'second request excerpt').trigger('click')
+    await flushPromises()
+    expect(getLogRequestBody).toHaveBeenCalledWith(22)
+    expect(wrapper.get('[data-test="input-detail-request-body"] pre').text()).toBe(rawBody)
+    expect(wrapper.find('[data-test="input-detail-request-body"] script').exists()).toBe(false)
+
+    resolveFirst({ request_body: 'stale first request' })
+    await flushPromises()
+    expect(wrapper.get('[data-test="input-detail-request-body"] pre').text()).toBe(rawBody)
+
+    await findButtonByText(wrapper, 'common.close').trigger('click')
+    getLogRequestBody.mockRejectedValueOnce(new Error('network error'))
+    await findButtonByText(wrapper, 'second request excerpt').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="input-detail-request-body"]').text()).toContain('admin.riskControl.requestBodyLoadFailed')
+    getLogRequestBody.mockResolvedValueOnce({ request_body: rawBody })
+    await findButtonByText(wrapper, 'common.tryAgain').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="input-detail-request-body"] pre').text()).toBe(rawBody)
     wrapper.unmount()
   })
 

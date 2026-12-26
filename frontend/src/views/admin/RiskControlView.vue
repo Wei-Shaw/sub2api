@@ -1170,6 +1170,21 @@
           </div>
 
           <div
+            v-if="inputDetailRow.has_request_body"
+            data-test="input-detail-request-body"
+            class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800"
+          >
+            <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.inputDetailRequestBody') }}</p>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.inputDetailRequestBodyHint') }}</p>
+            <p v-if="inputDetailRequestBodyLoading" class="mt-3 text-sm text-gray-500">{{ t('common.loading') }}</p>
+            <div v-else-if="inputDetailRequestBodyError" class="mt-3 space-y-2">
+              <p class="text-sm text-red-500">{{ t('admin.riskControl.requestBodyLoadFailed') }}</p>
+              <button type="button" class="btn btn-secondary" @click="openInputDetail(inputDetailRow)">{{ t('common.tryAgain') }}</button>
+            </div>
+            <pre v-else class="mt-3 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-4 text-xs leading-6 text-gray-200 shadow-inner dark:bg-black/50">{{ inputDetailRequestBody || '-' }}</pre>
+          </div>
+
+          <div
             v-if="inputDetailSecondaryError"
             data-test="input-detail-upstream-error"
             class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800"
@@ -1296,6 +1311,10 @@ const moderationTestPrompt = ref('')
 const moderationTestImages = ref<string[]>([])
 const moderationTestResult = ref<ContentModerationTestAuditResult | null>(null)
 const inputDetailRow = ref<ContentModerationLog | null>(null)
+const inputDetailRequestBody = ref('')
+const inputDetailRequestBodyLoading = ref(false)
+const inputDetailRequestBodyError = ref(false)
+let inputDetailRequestVersion = 0
 const savedEngine = ref<ModerationEngine>('openai')
 const engineOptions: SelectOption[] = [{ value: 'openai', label: 'OpenAI' }, { value: 'typesafe', label: 'TypeSafe AI' }]
 const engineLabel = (engine: ModerationEngine) => engine === 'typesafe' ? 'TypeSafe AI' : 'OpenAI'
@@ -2045,12 +2064,30 @@ function inputSummaryText(row: ContentModerationLog): string {
   return row.input_excerpt || row.error || '-'
 }
 
-function openInputDetail(row: ContentModerationLog) {
+async function openInputDetail(row: ContentModerationLog) {
+  const version = ++inputDetailRequestVersion
   inputDetailRow.value = row
+  inputDetailRequestBody.value = ''
+  inputDetailRequestBodyLoading.value = false
+  inputDetailRequestBodyError.value = false
+  if (!row.has_request_body) return
+  inputDetailRequestBodyLoading.value = true
+  try {
+    const result = await adminAPI.riskControl.getLogRequestBody(row.id)
+    if (version === inputDetailRequestVersion) inputDetailRequestBody.value = result.request_body
+  } catch {
+    if (version === inputDetailRequestVersion) inputDetailRequestBodyError.value = true
+  } finally {
+    if (version === inputDetailRequestVersion) inputDetailRequestBodyLoading.value = false
+  }
 }
 
 function closeInputDetail() {
+  ++inputDetailRequestVersion
   inputDetailRow.value = null
+  inputDetailRequestBody.value = ''
+  inputDetailRequestBodyLoading.value = false
+  inputDetailRequestBodyError.value = false
 }
 
 async function unbanUser(row: ContentModerationLog) {

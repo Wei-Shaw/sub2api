@@ -1010,6 +1010,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
+			// BeforeRequest audits the client payload, before compatibility,
+			// account identity, tool aliases and reasoning policy rewrites.
+			clientPayload := payload
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
 			if isResponseCreate {
@@ -1078,7 +1081,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					requestModelForThisFrame = capturedSessionModel
 				}
 				if hooks != nil && hooks.BeforeRequest != nil {
-					if err := hooks.BeforeRequest(turnNo, payload, requestModelForThisFrame); err != nil {
+					if err := hooks.BeforeRequest(turnNo, clientPayload, requestModelForThisFrame); err != nil {
 						return payload, nil, err
 					}
 				}

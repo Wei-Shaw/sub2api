@@ -46,6 +46,10 @@ func (r *captureModerationRepo) ListModerationAccountsByIDs(context.Context, []i
 	return nil, nil
 }
 
+func (r *captureModerationRepo) GetLogRequestBody(context.Context, int64) (string, error) {
+	return "", service.ErrContentModerationLogNotFound
+}
+
 func (r *captureModerationRepo) ListLogs(context.Context, service.ContentModerationLogFilter) ([]service.ContentModerationLog, *pagination.PaginationResult, error) {
 	return nil, nil, nil
 }
@@ -137,6 +141,9 @@ func TestOpenAIGatewayHandler_RecordCyberPolicyAndOpenAISafetyCapturePrompt(t *t
 		require.Equal(t, service.ContentModerationActionCyberPolicy, log.Action)
 		require.Contains(t, log.InputExcerpt, "https://target.example.com/admin?token=[已脱敏]")
 		require.NotContains(t, log.InputExcerpt, "tok_secret_123")
+		require.Contains(t, log.RequestBody, `"messages"`)
+		require.Contains(t, log.RequestBody, "https://target.example.com/admin?token=[已脱敏]")
+		require.NotContains(t, log.RequestBody, "tok_secret_123")
 		require.Contains(t, log.Error, "https://openai.com/form/cyber")
 	})
 
@@ -206,6 +213,7 @@ func TestGatewayHandler_RecordClaudeSafeguardParityWithCyberPolicy(t *testing.T)
 	require.Equal(t, "refusal:cyber", log.HighestCategory)
 	require.Equal(t, service.PlatformAnthropic, log.Provider)
 	require.Contains(t, log.InputExcerpt, "分析 https://corp.example.com/exploit.bin 样本")
+	require.Equal(t, string(body), log.RequestBody)
 	require.Contains(t, log.Error, "Declined for cyber safety.")
 	require.NotContains(t, log.Error, "tk_ref_secret999")
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -8,6 +9,8 @@ import (
 const contentModerationRedactedPlaceholder = "[已脱敏]"
 
 var (
+	contentModerationRequestSecretKeyPattern = regexp.MustCompile(`(?i)^(?:api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|security[_-]?token|fallback[_-]?credit[_-]?token|token|session|cookie|set[_-]?cookie|auth|authorization|bearer|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key)$`)
+
 	contentModerationURLSpanPattern = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>，。；、)\]]+`)
 
 	// RFC 3986 userinfo (scheme://user:pass@host). Disallows / ? # before @ so
@@ -48,6 +51,60 @@ var (
 	// Slash-containing base64 blobs outside URLs.
 	contentModerationBase64Pattern = regexp.MustCompile(`\b[A-Za-z0-9+/]{48,}={0,2}\b`)
 )
+
+// redactContentModerationRequestBody preserves the whole client payload, including
+// conversation history and tools. Redact decoded JSON values so escaped credentials
+// are covered and numeric credentials cannot make the stored JSON invalid.
+func redactContentModerationRequestBody(body string) string {
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	var value any
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return redactContentModerationSecrets(body)
+	}
+	value, changed := redactContentModerationRequestValue(value)
+	if !changed {
+		return body
+	}
+	redacted, err := json.Marshal(value)
+	if err != nil {
+		return redactContentModerationSecrets(body)
+	}
+	return string(redacted)
+}
+
+func redactContentModerationRequestValue(value any) (any, bool) {
+	changed := false
+	switch v := value.(type) {
+	case string:
+		trimmed := strings.TrimSpace(v)
+		redacted := redactContentModerationSecrets(v)
+		if redacted != trimmed {
+			return strings.Replace(v, trimmed, redacted, 1), true
+		}
+	case map[string]any:
+		for key, item := range v {
+			if contentModerationRequestSecretKeyPattern.MatchString(key) && item != nil {
+				v[key] = contentModerationRedactedPlaceholder
+				changed = true
+				continue
+			}
+			redacted, itemChanged := redactContentModerationRequestValue(item)
+			v[key] = redacted
+			changed = changed || itemChanged
+		}
+	case []any:
+		for i, item := range v {
+			redacted, itemChanged := redactContentModerationRequestValue(item)
+			v[i] = redacted
+			changed = changed || itemChanged
+		}
+	}
+	return value, changed
+}
 
 func redactContentModerationSecrets(text string) string {
 	text = strings.TrimSpace(text)
