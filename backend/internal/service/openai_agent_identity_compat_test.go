@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -483,7 +484,14 @@ func TestOpenAIAgentIdentityChatRecoveryKeepsAutoDerivedSessionIsolationStable(t
 	secondKey := gjson.GetBytes(upstream.bodies[1], "prompt_cache_key").String()
 	require.NotEmpty(t, firstKey)
 	require.Equal(t, firstKey, secondKey)
-	require.Equal(t, generateSessionUUID(isolateOpenAIUpstreamSessionID(99, codexAccountIdentitySource(c, account), firstKey)), upstream.requests[0].Header.Get("session_id"))
+	// This agent credential has no ChatGPT namespace. The body and header
+	// must use the same tenant-isolated key across task recovery.
+	var chat apicompat.ChatCompletionsRequest
+	require.NoError(t, json.Unmarshal(body, &chat))
+	rawKey := deriveCompatPromptCacheKey(&chat, "gpt-5.4")
+	require.Equal(t, generateSessionUUID(isolateOpenAISessionID(99, rawKey)), firstKey)
+	require.Equal(t, firstKey, upstream.requests[0].Header.Get("session_id"))
+	require.Empty(t, upstream.requests[0].Header.Get("conversation_id"))
 	require.Equal(t, upstream.requests[0].Header.Get("session_id"), upstream.requests[1].Header.Get("session_id"))
 }
 
