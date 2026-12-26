@@ -39,6 +39,7 @@
 | `groups.capacity.read` | 所选启用分组的容量；统计整个分组，不按账户类型裁剪 |
 | `openai.quota.read` | OpenAI 额度、点数及重置次数查询和展示快照刷新 |
 | `openai.quota.reset` | 执行 OpenAI 上游额度重置，可能消耗可用次数 |
+| `claude.resets.read` | 查询 Claude OAuth 账户的剩余重置次数、到期时间和可清除窗口；只读，不消耗次数。兑换不对受限密钥开放 |
 | `openai.referrals.read` | 查询邀请资格与名额并刷新展示快照 |
 | `openai.referrals.invite` | 实际发送邀请；不由邀请查询权限附带授予 |
 
