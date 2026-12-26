@@ -107,6 +107,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if legacyIngressChanged {
 		body = legacyIngressBody
 	}
+	if itemTypesBody, itemTypesChanged, itemTypesErr := normalizeOpenAIResponsesInputItemTypes(body); itemTypesErr != nil {
+		return nil, itemTypesErr
+	} else if itemTypesChanged {
+		body = itemTypesBody
+	}
 	if account.IsOpenAI() {
 		cleaned, _, cleanErr := dropOpenAIPlaceholderTools(body)
 		if cleanErr != nil {
