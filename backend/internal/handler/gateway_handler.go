@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1873,10 +1874,18 @@ func mergeModelIDs(primary, secondary []string) []string {
 
 // AntigravityModels 返回 Antigravity 支持的全部模型
 // GET /antigravity/models
-// 分组级模型白名单开启时按白名单过滤。
+// GET /antigravity/v1/models
+// 分组内 Antigravity 账号配置了 credentials.model_mapping 时，按映射左侧的客户端模型名列出；
+// 没有显式映射时回落内置默认列表。分组级模型白名单开启时再按白名单过滤。
 func (h *GatewayHandler) AntigravityModels(c *gin.Context) {
 	models := antigravity.DefaultModels()
-	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
+	apiKey, hasAPIKey := middleware2.GetAPIKeyFromContext(c)
+	if h.geminiCompatService != nil {
+		if ids, display, err := h.geminiCompatService.AntigravityConfiguredModelListing(c.Request.Context(), antigravityModelsGroupID(apiKey, hasAPIKey)); err == nil && len(ids) > 0 {
+			models = buildAntigravityConfiguredModels(ids, display)
+		}
+	}
+	if hasAPIKey && apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 		filtered := make([]antigravity.ClaudeModel, 0, len(models))
 		for _, model := range models {
 			if apiKey.Group.ModelAllowlist.Allows(model.ID) {
@@ -1889,6 +1898,46 @@ func (h *GatewayHandler) AntigravityModels(c *gin.Context) {
 		"object": "list",
 		"data":   models,
 	})
+}
+
+func antigravityModelsGroupID(apiKey *service.APIKey, ok bool) *int64 {
+	if !ok || apiKey == nil {
+		return nil
+	}
+	if apiKey.Group != nil {
+		id := apiKey.Group.ID
+		return &id
+	}
+	return apiKey.GroupID
+}
+
+// buildAntigravityConfiguredModels 把配置的模型名转换为与 DefaultModels 相同结构的列表。
+// display_name / created_at 优先沿用内置默认目录；其次用账号同步到的上游 display_name；否则用模型名本身。
+func buildAntigravityConfiguredModels(ids []string, display map[string]string) []antigravity.ClaudeModel {
+	defaults := make(map[string]antigravity.ClaudeModel, len(antigravity.DefaultModels()))
+	for _, m := range antigravity.DefaultModels() {
+		defaults[m.ID] = m
+	}
+	sorted := append([]string(nil), ids...)
+	sort.Strings(sorted)
+	out := make([]antigravity.ClaudeModel, 0, len(sorted))
+	for _, id := range sorted {
+		if m, ok := defaults[id]; ok {
+			out = append(out, m)
+			continue
+		}
+		name := id
+		if d := strings.TrimSpace(display[id]); d != "" {
+			name = d
+		}
+		out = append(out, antigravity.ClaudeModel{
+			ID:          id,
+			Type:        "model",
+			DisplayName: name,
+			CreatedAt:   "2024-01-01T00:00:00Z",
+		})
+	}
+	return out
 }
 
 func cloneAPIKeyWithGroup(apiKey *service.APIKey, group *service.Group) *service.APIKey {

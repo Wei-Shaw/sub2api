@@ -522,6 +522,66 @@ func (s *GeminiMessagesCompatService) AntigravityGeminiModelIDs(ctx context.Cont
 	return models, nil
 }
 
+// AntigravityConfiguredModelListing 返回分组内可调度 Antigravity 账号在 credentials.model_mapping
+// 中显式配置的模型名（映射左侧，即客户端可请求的名字），以及可用于展示的 display_name。
+// 只读取持久化配置，不包含 resolveModelMapping 运行时补齐的默认透传条目。
+// 没有任何显式映射时返回空列表，由调用方回落到内置默认目录。
+func (s *GeminiMessagesCompatService) AntigravityConfiguredModelListing(ctx context.Context, groupID *int64) ([]string, map[string]string, error) {
+	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformAntigravity, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := make(map[string]struct{})
+	display := make(map[string]string)
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformAntigravity {
+			continue
+		}
+		mapping := stringMappingFromRaw(account.Credentials["model_mapping"])
+		if len(mapping) == 0 {
+			continue
+		}
+		meta := account.GetUpstreamModelMetadataSnapshot()
+		for model, target := range mapping {
+			model = strings.TrimSpace(model)
+			if model == "" || strings.TrimSpace(target) == "" {
+				continue
+			}
+			seen[model] = struct{}{}
+			if _, ok := display[model]; ok {
+				continue
+			}
+			if name := antigravityConfiguredModelDisplayName(meta, model, target); name != "" {
+				display[model] = name
+			}
+		}
+	}
+	models := make([]string, 0, len(seen))
+	for model := range seen {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+	return models, display, nil
+}
+
+func antigravityConfiguredModelDisplayName(meta *UpstreamModelMetadataSnapshot, model, target string) string {
+	if meta == nil {
+		return ""
+	}
+	for _, id := range []string{model, strings.TrimSpace(target)} {
+		if id == "" {
+			continue
+		}
+		if m, ok := meta.Models[id]; ok {
+			if name := strings.TrimSpace(m.DisplayName); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 // HasAntigravityAccounts 检查是否有可用的 antigravity 账户
 func (s *GeminiMessagesCompatService) HasAntigravityAccounts(ctx context.Context, groupID *int64) (bool, error) {
 	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformAntigravity, false)
