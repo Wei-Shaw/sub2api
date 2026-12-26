@@ -37,10 +37,15 @@ export interface RechargeBonusQuote {
   tier: RechargeBonusTier | null
 }
 
+// 四舍五入（远离零），与后端 decimal.Round 一致。toPrecision(15) 先消除 IEEE 754 误差，
+// 如 1.38 × 7.25 = 10.004999…、2.175 × 100 = 217.49999…，否则半分会被舍掉。
+// 前提：精确值不超过 15 位有效数字（充值金额范围内成立，数亿以上不保证）。
 export function roundRechargeAmount(value: number, digits = 2): number {
   if (!Number.isFinite(value)) return 0
   const factor = 10 ** digits
-  return Math.round((value + Number.EPSILON) * factor) / factor
+  const scaled = Number((Number(value.toPrecision(15)) * factor).toPrecision(15))
+  const rounded = Math.round(Math.abs(scaled)) / factor
+  return scaled < 0 ? -rounded : rounded
 }
 
 function hasAtMostTwoDecimals(value: number): boolean {
@@ -170,7 +175,9 @@ export function quoteRechargeBonus(
   quote.tier = tier
   if (mode === 'discount') {
     if (tier.bonus_percent >= 100) return quote
-    const payBase = roundRechargeAmount((amount * (100 - tier.bonus_percent)) / 100, digits)
+    // 百分比最多两位小数；先取整，避免 100 − 97.45 = 2.5499999…997 的误差带进实付。
+    const payPercent = roundRechargeAmount(100 - tier.bonus_percent)
+    const payBase = roundRechargeAmount((amount * payPercent) / 100, digits)
     if (payBase <= 0 || payBase >= amount) return quote
     const paidCredit = roundRechargeAmount(payBase * rate)
     quote.payBase = payBase
