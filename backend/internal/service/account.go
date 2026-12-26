@@ -2675,6 +2675,36 @@ func (a *Account) IsCodexCLIOnlyEnabled() bool {
 	return ok && enabled
 }
 
+// ResponsesImageFileOffloadExtraKey controls opt-in offloading of inline base64
+// input_image payloads on OpenAI-compatible Responses API requests to upstream
+// /files (file_id) so multi-turn conversations avoid re-uploading identical
+// images on every turn.
+const ResponsesImageFileOffloadExtraKey = "responses_image_file_offload"
+
+// ResponsesImageFileOffloadMaxImagesExtraKey optionally overrides the maximum
+// number of distinct inline images offloaded per Responses request.
+// Missing/nil defaults to DefaultResponsesImageFileOffloadMaxImages (512);
+// 0, negative, or empty string disables the per-request limit (unlimited).
+const ResponsesImageFileOffloadMaxImagesExtraKey = "responses_image_file_offload_max_images"
+
+// DefaultResponsesImageFileOffloadMaxImages is the default per-request limit on
+// distinct inline images offloaded when the account does not explicitly set
+// responses_image_file_offload_max_images.
+const DefaultResponsesImageFileOffloadMaxImages = 512
+
+// ResponsesImageFileOffloadTTLHoursExtraKey optionally overrides the upstream
+// /files expires_after duration (in hours) for offloaded inline images.
+// Missing/nil/empty/<=0 defaults to DefaultResponsesImageFileOffloadTTLHours (72).
+// Values are clamped to [MinResponsesImageFileOffloadTTLHours, MaxResponsesImageFileOffloadTTLHours]
+// (1..720 hours, matching OpenAI and DeepSeek's [3600, 2592000] second range).
+const ResponsesImageFileOffloadTTLHoursExtraKey = "responses_image_file_offload_ttl_hours"
+
+const (
+	DefaultResponsesImageFileOffloadTTLHours = 72
+	MinResponsesImageFileOffloadTTLHours     = 1
+	MaxResponsesImageFileOffloadTTLHours     = 720
+)
+
 // IsCodexRequestCompressionEnabled reports whether HTTP requests sent from this
 // account to the ChatGPT Codex Responses endpoint are compressed with zstd.
 // Field: accounts.extra.codex_request_compression. Missing or non-boolean
@@ -2685,6 +2715,66 @@ func (a *Account) IsCodexRequestCompressionEnabled() bool {
 	}
 	enabled, ok := a.Extra["codex_request_compression"].(bool)
 	return ok && enabled
+}
+
+// IsResponsesImageFileOffloadEnabled reports whether inline base64 input_image
+// payloads on Responses API requests from this account should be uploaded once
+// to the upstream Files API and referenced via file_id.
+// Field: accounts.extra.responses_image_file_offload. Only applies to API Key
+// accounts on OpenAI-gateway platforms (e.g. OpenAI, DeepSeek, and other
+// OpenAI-compatible Responses providers). Missing or non-boolean values are
+// treated as false.
+func (a *Account) IsResponsesImageFileOffloadEnabled() bool {
+	if a == nil || a.Type != AccountTypeAPIKey || !domain.UsesOpenAIGateway(a.Platform) || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[ResponsesImageFileOffloadExtraKey].(bool)
+	return ok && enabled
+}
+
+// GetResponsesImageFileOffloadMaxImages returns the per-request distinct-image
+// limit for Responses inline image offloading.
+//   - Missing or nil field: DefaultResponsesImageFileOffloadMaxImages (512).
+//   - Explicitly set to 0, negative, or empty string: 0 (unlimited).
+//   - Positive integer: that explicit cap.
+func (a *Account) GetResponsesImageFileOffloadMaxImages() int {
+	if a == nil || a.Extra == nil {
+		return DefaultResponsesImageFileOffloadMaxImages
+	}
+	v, exists := a.Extra[ResponsesImageFileOffloadMaxImagesExtraKey]
+	if !exists || v == nil {
+		return DefaultResponsesImageFileOffloadMaxImages
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+		return 0
+	}
+	val := parseExtraInt(v)
+	if val <= 0 {
+		return 0
+	}
+	return val
+}
+
+// GetResponsesImageFileOffloadTTLSeconds returns the upstream /files
+// expires_after duration in seconds for offloaded inline images.
+// Missing, nil, empty, or non-positive values fall back to 72 hours (259200s);
+// positive values are clamped to [1h, 720h] ([3600s, 2592000s]).
+func (a *Account) GetResponsesImageFileOffloadTTLSeconds() int {
+	hours := DefaultResponsesImageFileOffloadTTLHours
+	if a != nil && a.Extra != nil {
+		if v, exists := a.Extra[ResponsesImageFileOffloadTTLHoursExtraKey]; exists && v != nil {
+			if parsed := parseExtraInt(v); parsed > 0 {
+				hours = parsed
+			}
+		}
+	}
+	if hours < MinResponsesImageFileOffloadTTLHours {
+		hours = MinResponsesImageFileOffloadTTLHours
+	}
+	if hours > MaxResponsesImageFileOffloadTTLHours {
+		hours = MaxResponsesImageFileOffloadTTLHours
+	}
+	return hours * 3600
 }
 
 // IsCodexCLIOnlyAppServerAllowed 返回 codex_cli_only 账号是否额外放行 Codex app-server
