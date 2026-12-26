@@ -228,6 +228,10 @@ func (r Remote) Upload(ctx context.Context, data []byte, model string) (string, 
 // View returns up to 12 frames of ref between start and end as image data URLs, in order.
 // end <= 0 lets the server choose the window end; fps <= 0 uses the server default.
 func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) ([]string, error) {
+	return r.view(ctx, ref, start, end, fps, nil)
+}
+
+func (r Remote) view(ctx context.Context, ref string, start, end, fps float64, audio *soundtrack) ([]string, error) {
 	if err := r.checkReady(); err != nil {
 		return nil, err
 	}
@@ -261,7 +265,14 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 	if err := setAll(args, "resolution", viewResolution); err != nil {
 		return nil, err
 	}
-	if err := args.SetRaw("modalities", `["frames"]`); err != nil {
+	modalities := []string{"frames"}
+	if audio != nil {
+		if end <= start || end-start > 30 {
+			return nil, NewTurnError("video_read audio requires a positive window of at most 30 seconds")
+		}
+		modalities = append(modalities, "audio")
+	}
+	if err := args.Set("modalities", modalities); err != nil {
 		return nil, err
 	}
 
@@ -301,9 +312,15 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 	if err != nil {
 		return nil, err
 	}
-	frames, _, err := framesFromResult(result, frameBudget, session.workingLease)
+	frames, retained, err := framesFromResult(result, frameBudget, session.workingLease)
 	if err != nil {
 		return nil, err
+	}
+	if audio != nil {
+		if err := audio.load(result, end-start, frameBudget-retained, session.workingLease); err != nil {
+			session.workingLease.ReleaseFrameBytes(int64(retained))
+			return nil, err
+		}
 	}
 	return frames, nil
 }
