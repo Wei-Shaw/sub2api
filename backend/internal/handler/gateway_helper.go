@@ -63,12 +63,12 @@ func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.
 	if !strings.Contains(c.Request.URL.Path, "messages") {
 		// 与 Validate 行为一致：非 messages 路径 UA 命中即可视为 Claude Code 客户端。
 		isClaudeCode = true
+	} else if parsedReq != nil {
+		isClaudeCode = claudeCodeValidator.ValidateParsedRequest(c.Request, parsedReq)
 	} else {
 		// 仅在确认为 Claude CLI 且 messages 路径时再做 body 解析。
-		bodyMap := claudeCodeBodyMapFromParsedRequest(parsedReq)
-		if bodyMap == nil && len(body) > 0 {
-			_ = json.Unmarshal(body, &bodyMap)
-		}
+		var bodyMap map[string]any
+		_ = json.Unmarshal(body, &bodyMap)
 		isClaudeCode = claudeCodeValidator.Validate(c.Request, bodyMap)
 	}
 
@@ -83,30 +83,6 @@ func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.
 	}
 
 	c.Request = c.Request.WithContext(ctx)
-}
-
-func claudeCodeBodyMapFromParsedRequest(parsedReq *service.ParsedRequest) map[string]any {
-	if parsedReq == nil {
-		return nil
-	}
-	bodyMap := map[string]any{
-		"model": parsedReq.Model,
-	}
-	// 探测识别（max_tokens=1）需要看到该字段，复用已解析请求时一并带上。
-	if parsedReq.MaxTokens > 0 {
-		bodyMap["max_tokens"] = parsedReq.MaxTokens
-	}
-	if parsedReq.HasSystem {
-		if system, ok := parsedReq.SystemValue(); ok {
-			bodyMap["system"] = system
-		} else {
-			bodyMap["system"] = nil
-		}
-	}
-	if parsedReq.MetadataUserID != "" {
-		bodyMap["metadata"] = map[string]any{"user_id": parsedReq.MetadataUserID}
-	}
-	return bodyMap
 }
 
 // 并发槽位等待相关常量

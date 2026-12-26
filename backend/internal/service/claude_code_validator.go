@@ -69,6 +69,31 @@ func NewClaudeCodeValidator() *ClaudeCodeValidator {
 	return &ClaudeCodeValidator{}
 }
 
+// ValidateParsedRequest 仅提取 Claude Code 识别所需字段，避免解码整个 messages 数组。
+func (v *ClaudeCodeValidator) ValidateParsedRequest(r *http.Request, parsedReq *ParsedRequest) bool {
+	if parsedReq == nil {
+		return false
+	}
+	bodyMap := map[string]any{
+		"model": parsedReq.Model,
+	}
+	// 探测识别（max_tokens=1）需要看到该字段，复用已解析请求时一并带上。
+	if parsedReq.MaxTokens > 0 {
+		bodyMap["max_tokens"] = parsedReq.MaxTokens
+	}
+	if parsedReq.HasSystem {
+		if system, ok := parsedReq.SystemValue(); ok {
+			bodyMap["system"] = system
+		} else {
+			bodyMap["system"] = nil
+		}
+	}
+	if parsedReq.MetadataUserID != "" {
+		bodyMap["metadata"] = map[string]any{"user_id": parsedReq.MetadataUserID}
+	}
+	return v.Validate(r, bodyMap)
+}
+
 // Validate 验证请求是否来自 Claude Code CLI
 // 采用与 claude-relay-service 完全一致的验证策略：
 //
