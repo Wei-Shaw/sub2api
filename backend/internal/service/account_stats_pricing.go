@@ -230,6 +230,11 @@ func calculateTokenStatsCost(pricing *ChannelModelPricing, tokens UsageTokens) *
 	p := pricing
 	if len(pricing.Intervals) > 0 {
 		totalTokens := tokens.InputTokens + tokens.OutputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
+		// New API's len excludes generated tokens. Imported token tiers carry
+		// this label through the existing account statistics rule storage.
+		if pricing.Intervals[0].TierLabel == newAPIInputTier {
+			totalTokens -= tokens.OutputTokens
+		}
 		if iv := FindMatchingInterval(pricing.Intervals, totalTokens); iv != nil {
 			p = &ChannelModelPricing{
 				InputPrice:         iv.InputPrice,
