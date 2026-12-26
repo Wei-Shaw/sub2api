@@ -1710,6 +1710,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"base_rpm",
 		"rpm_strategy",
 		"rpm_sticky_buffer",
+		service.OpenAISoftConcurrencyExtraKey,
 		"max_sessions",
 		"session_idle_timeout_minutes",
 		"openai_oauth_responses_websockets_v2_enabled",

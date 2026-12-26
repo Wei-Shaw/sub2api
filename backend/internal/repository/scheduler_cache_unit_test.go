@@ -544,6 +544,16 @@ func TestSchedulerMetadataPayload_KeepsOpenAIAutoResetCreditFields(t *testing.T)
 	require.Equal(t, checkedAt, state["checked_at"])
 }
 
+func TestBuildSchedulerMetadataAccount_KeepsOpenAISoftConcurrency(t *testing.T) {
+	account := service.Account{
+		Platform: service.PlatformOpenAI, Concurrency: 10,
+		Extra: map[string]any{service.OpenAISoftConcurrencyExtraKey: 8},
+	}
+	meta := buildSchedulerMetadataAccount(account)
+	require.Equal(t, 8, meta.Extra[service.OpenAISoftConcurrencyExtraKey])
+	require.Equal(t, 10, meta.Concurrency)
+}
+
 func TestBuildSchedulerMetadataAccount_KeepsQuotaStateForCachedAccounts(t *testing.T) {
 	now := time.Now().UTC()
 	activeStart := now.Add(-time.Hour).Format(time.RFC3339)
