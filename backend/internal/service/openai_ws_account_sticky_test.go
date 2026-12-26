@@ -177,6 +177,35 @@ func TestOpenAIGatewayService_SelectAccountByPreviousResponseID_DBRuntimeRecheck
 	require.Zero(t, boundAccountID)
 }
 
+// 调度快照尚未刷新时，以数据库中刚开启的 Codex 客户端限制为准。
+func TestOpenAIGatewayService_SelectAccountByPreviousResponseID_DBRecheckCodexOnlyPool(t *testing.T) {
+	ctx, groupID := context.Background(), int64(24)
+	dbAccount := codexRestrictedPoolAccount()
+	dbAccount.AccountGroups = []AccountGroup{{AccountID: 1, GroupID: groupID}}
+	dbAccount.Extra["openai_apikey_responses_websockets_v2_enabled"] = true
+	stale := dbAccount
+	stale.Extra = map[string]any{"openai_apikey_responses_websockets_v2_enabled": true}
+	cache := &stubGatewayCache{}
+	store := NewOpenAIWSStateStore(cache)
+	svc := &OpenAIGatewayService{
+		accountRepo:        stubOpenAIAccountRepo{accounts: []Account{dbAccount}},
+		cache:              cache,
+		cfg:                newOpenAIWSV2TestConfig(),
+		concurrencyService: NewConcurrencyService(stubConcurrencyCache{}),
+		openaiWSStateStore: store,
+		schedulerSnapshot:  &SchedulerSnapshotService{cache: &openAISnapshotCacheStub{accountsByID: map[int64]*Account{1: &stale}}},
+	}
+	require.NoError(t, store.BindResponseAccount(ctx, groupID, "resp_codex_only", 1, time.Hour))
+	selection, err := svc.SelectAccountByPreviousResponseID(ctx, &groupID, "resp_codex_only", "gpt-5.1", nil, false)
+	require.NoError(t, err)
+	require.Nil(t, selection)
+
+	codexCtx := context.WithValue(ctx, codexPoolRoutingContextKey{}, codexPoolRoutingDecision{officialOnly: true})
+	selection, err = svc.SelectAccountByPreviousResponseID(codexCtx, &groupID, "resp_codex_only", "gpt-5.1", nil, false)
+	require.NoError(t, err)
+	require.NotNil(t, selection, "Codex 客户端仍可续用受限池账号")
+}
+
 func TestOpenAIGatewayService_SelectAccountByPreviousResponseID_Excluded(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(23)

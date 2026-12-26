@@ -121,6 +121,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	if service.IsImageGenerationIntentForPlatformValidated("/v1/responses", reqModel, body, openAICompatibleRequestPlatform(c.Request.Context(), apiKey)) {
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
 	}
+	requestCtx = h.openAIGatewayService.WithCodexClientRestriction(requestCtx, c, body)
 	c.Request = c.Request.WithContext(requestCtx)
 
 	// 解析渠道级模型映射

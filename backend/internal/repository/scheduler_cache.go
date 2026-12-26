@@ -1645,7 +1645,7 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 	}
 	// Candidate-list admission evaluates the account override before hydrating
 	// the full account. Dropping it silently falls back to the platform threshold.
-	keys := []string{"model_mapping", "compact_model_mapping", "api_key", "project_id", "oauth_type", "plan_type", "account_scheduling_threshold",
+	keys := []string{"model_mapping", "compact_model_mapping", "pool_mode", "api_key", "project_id", "oauth_type", "plan_type", "account_scheduling_threshold",
 		// OpenAI OAuth video_read 候选过滤按 SupportsOpenAIEndpointCapability 校验
 		// GetChatGPTAccountID() 非空；缺失 chatgpt_account_id 会导致快照态下全部直连
 		// OAuth 账号在选号阶段被判 capability_mismatch，表现为 /v1/files 成功但 /v1/responses 503。
@@ -1744,6 +1744,10 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		// ollama_cloud legacy 账号的 5h/7d 调度阈值停调跑在本投影上：
 		// 缺该快照键会导致快照态 decodeOllamaCloudUsageSnapshot 恒为 nil 而失去停调保护。
 		service.OllamaCloudUsageSnapshotExtraKey,
+		// Pool client restrictions are evaluated before full account hydration.
+		"codex_cli_only",
+		"codex_cli_only_allow_app_server",
+		"non_codex_only",
 		"codex_fingerprint_mode",
 		"codex_fingerprint_seed",
 		"codex_5h_used_percent",

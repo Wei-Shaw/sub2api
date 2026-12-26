@@ -237,3 +237,19 @@ func TestSchedulerMetadataAccountDropsInvalidUpstreamBillingProbe(t *testing.T) 
 		require.NotContains(t, metadata.Extra, service.UpstreamBillingProbeExtraKey)
 	}
 }
+
+func TestSchedulerMetadataAccountPreservesCodexPoolRestriction(t *testing.T) {
+	account := service.Account{
+		ID: 42, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"pool_mode": true},
+		Extra:       map[string]any{"codex_cli_only": true, "codex_cli_only_allow_app_server": true},
+	}
+	metadata := buildSchedulerMetadataAccount(account)
+	require.True(t, metadata.IsPoolMode())
+	require.True(t, metadata.IsCodexCLIOnlyEnabled())
+	require.True(t, metadata.IsCodexCLIOnlyAppServerAllowed())
+
+	account.Extra = map[string]any{"non_codex_only": true}
+	metadata = buildSchedulerMetadataAccount(account)
+	require.True(t, metadata.IsNonCodexOnlyEnabled())
+}

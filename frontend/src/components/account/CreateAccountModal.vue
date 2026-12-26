@@ -1941,6 +1941,7 @@
             </div>
             <button
               type="button"
+              data-testid="pool-mode-toggle"
               @click="poolModeEnabled = !poolModeEnabled"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -2390,6 +2391,7 @@
             </div>
             <button
               type="button"
+              data-testid="pool-mode-toggle"
               @click="poolModeEnabled = !poolModeEnabled"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -3683,7 +3685,7 @@
       </div>
 
       <div
-        v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
+        v-if="supportsCodexClientRestriction"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <div class="flex items-center justify-between">
@@ -3695,6 +3697,8 @@
           </div>
           <button
             type="button"
+            data-testid="codex-cli-only-toggle"
+            :aria-pressed="codexCLIOnlyEnabled"
             @click="codexCLIOnlyEnabled = !codexCLIOnlyEnabled"
             :class="[
               'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -3721,6 +3725,7 @@
           </div>
           <button
             type="button"
+            data-testid="codex-cli-only-app-server-toggle"
             @click="codexCLIOnlyAppServerEnabled = !codexCLIOnlyAppServerEnabled"
             :class="[
               'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -3731,6 +3736,34 @@
               :class="[
                 'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
                 codexCLIOnlyAppServerEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <div
+          v-if="accountCategory === 'apikey'"
+          class="mt-4 flex items-center justify-between"
+        >
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.nonCodexOnly') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.nonCodexOnlyDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="non-codex-only-toggle"
+            :aria-pressed="nonCodexOnlyEnabled"
+            @click="nonCodexOnlyEnabled = !nonCodexOnlyEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              nonCodexOnlyEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                nonCodexOnlyEnabled ? 'translate-x-5' : 'translate-x-0'
               ]"
             />
           </button>
@@ -5071,8 +5104,15 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
+const supportsCodexClientRestriction = computed(() =>
+  form.platform === 'openai' && (accountCategory.value === 'oauth-based' || (accountCategory.value === 'apikey' && poolModeEnabled.value))
+)
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+const nonCodexOnlyEnabled = ref(false)
+// 两个限制互斥：开启其中一个时关闭另一个。
+watch(codexCLIOnlyEnabled, (enabled) => { if (enabled) nonCodexOnlyEnabled.value = false })
+watch(nonCodexOnlyEnabled, (enabled) => { if (enabled) codexCLIOnlyEnabled.value = false })
 const codexRequestCompressionEnabled = ref(false)
 type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
 const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
@@ -5598,6 +5638,7 @@ watch(
       openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
+      nonCodexOnlyEnabled.value = false
       codexRequestCompressionEnabled.value = false
       codexVideoReadBridgeMode.value = 'inherit'
     }
@@ -5631,6 +5672,7 @@ watch(
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
+      nonCodexOnlyEnabled.value = false
       codexRequestCompressionEnabled.value = false
       codexVideoReadBridgeMode.value = category === 'apikey' ? 'disabled' : 'inherit'
     } else if (platform === 'openai' && category === 'oauth-based') {
@@ -6078,6 +6120,7 @@ const resetForm = () => {
   openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
+  nonCodexOnlyEnabled.value = false
   codexRequestCompressionEnabled.value = false
   codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'off'
@@ -6177,20 +6220,25 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     delete extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
   }
 
-  if (accountCategory.value === 'oauth-based' && codexCLIOnlyEnabled.value) {
+  if (supportsCodexClientRestriction.value && codexCLIOnlyEnabled.value) {
     extra.codex_cli_only = true
   } else {
     delete extra.codex_cli_only
   }
   delete extra.codex_cli_only_allowed_clients
   if (
-    accountCategory.value === 'oauth-based' &&
+    supportsCodexClientRestriction.value &&
     codexCLIOnlyEnabled.value &&
     codexCLIOnlyAppServerEnabled.value
   ) {
     extra.codex_cli_only_allow_app_server = true
   } else {
     delete extra.codex_cli_only_allow_app_server
+  }
+  if (accountCategory.value === 'apikey' && poolModeEnabled.value && nonCodexOnlyEnabled.value) {
+    extra.non_codex_only = true
+  } else {
+    delete extra.non_codex_only
   }
   if (accountCategory.value === 'oauth-based' && codexRequestCompressionEnabled.value) {
     extra.codex_request_compression = true
