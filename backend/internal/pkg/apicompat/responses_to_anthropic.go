@@ -28,7 +28,7 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 	for _, item := range resp.Output {
 		switch item.Type {
 		case "reasoning":
-			reasoningText := responsesReasoningText(item)
+			reasoningText := responsesReasoningText(&ReasoningJoiner{}, 0, item)
 			// Always surface encrypted_content as thinking.signature so Claude
 			// Code / multi-turn clients can send it back. Signature-only
 			// thinking blocks are valid when the model omits a visible summary.
@@ -222,6 +222,7 @@ type ResponsesEventToAnthropicState struct {
 	CurrentToolHadDelta       bool
 	currentToolArgsBuffer     *strings.Builder
 	currentToolArgsValidation *streamStringBytes
+	thinkingJoiners           map[int]ReasoningJoiner // by content block index
 	// PendingThinkingSignature is filled from reasoning.encrypted_content and
 	// emitted as signature_delta before the thinking block is closed.
 	PendingThinkingSignature string
@@ -257,6 +258,7 @@ func NewResponsesEventToAnthropicState() *ResponsesEventToAnthropicState {
 	return &ResponsesEventToAnthropicState{
 		OutputIndexToBlockIdx: make(map[int]int),
 		textByPart:            make(map[responsesTextPart]*strings.Builder),
+		thinkingJoiners:       make(map[int]ReasoningJoiner),
 		Created:               time.Now().Unix(),
 	}
 }
@@ -646,12 +648,16 @@ func resToAnthHandleReasoningDelta(evt *ResponsesStreamEvent, state *ResponsesEv
 		return nil
 	}
 
+	joiner := state.thinkingJoiners[blockIdx]
+	thinking := joiner.Join(evt.OutputIndex, evt.SummaryIndex, evt.Delta)
+	state.thinkingJoiners[blockIdx] = joiner
+
 	return []AnthropicStreamEvent{{
 		Type:  "content_block_delta",
 		Index: &blockIdx,
 		Delta: &AnthropicDelta{
 			Type:     "thinking_delta",
-			Thinking: evt.Delta,
+			Thinking: thinking,
 		},
 	}}
 }
