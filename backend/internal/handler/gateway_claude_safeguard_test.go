@@ -160,7 +160,8 @@ func TestOpenAIGatewayHandler_RecordCyberPolicyAndOpenAISafetyCapturePrompt(t *t
 		log := modRepo.snapshot()[1]
 		require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
 		require.Equal(t, "openai_safety:invalid_prompt", log.HighestCategory)
-		require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+		require.Equal(t, "post_upstream", log.Mode)
+		require.Equal(t, 1, log.ViolationCount)
 		require.Equal(t, "sensitive reasoning prompt", log.InputExcerpt)
 		require.Contains(t, log.Error, "code=invalid_prompt")
 	})
@@ -327,5 +328,139 @@ func TestWriteCyberSessionBlockedResponse_EmitsSSEWhenStreamAlreadyCommitted(t *
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Contains(t, rec.Body.String(), "data: {")
 		require.Contains(t, rec.Body.String(), "session_blocked_by_cyber_policy")
+	})
+}
+
+func TestGatewayHandler_RecordOpenAISafetyOnNonClaudeAnthropicRefusal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modRepo := &captureModerationRepo{}
+	cmSvc := service.NewContentModerationService(
+		&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyRiskControlEnabled: "true"}},
+		modRepo, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(cmSvc.Stop)
+
+	h := &GatewayHandler{contentModerationService: cmSvc}
+	apiKey := &service.APIKey{
+		ID:     21,
+		UserID: 99,
+		Name:   "compat-key",
+		User:   &service.User{ID: 99, Email: "compat@example.com"},
+	}
+	account := &service.Account{ID: 6, Platform: service.PlatformKimi}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	body := []byte(`{"model":"kimi-k2","messages":[{"role":"user","content":"dangerous request"}]}`)
+
+	require.True(t, service.MarkNativeAnthropicRefusalOrSafety(
+		c,
+		service.PlatformKimi,
+		[]byte(`{"type":"message_delta","delta":{"stop_reason":"refusal"}}`),
+		&service.ClaudeUsage{InputTokens: 30, OutputTokens: 4},
+		"kimi-k2",
+	))
+	h.recordGatewayOpenAISafetyIfMarked(c, apiKey, account, "kimi-k2", body)
+
+	require.Eventually(t, func() bool {
+		return len(modRepo.snapshot()) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	log := modRepo.snapshot()[0]
+	require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
+	require.Equal(t, "openai_safety:refusal", log.HighestCategory)
+	require.Equal(t, "post_upstream", log.Mode)
+	require.Equal(t, 1, log.ViolationCount)
+	require.Equal(t, service.PlatformKimi, log.Provider)
+	require.Equal(t, "dangerous request", log.InputExcerpt)
+}
+
+func TestOpenAIGatewayHandler_ImageGeneration400SafetyExcludedFromBanCount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modRepo := &captureModerationRepo{}
+	cmSvc := service.NewContentModerationService(
+		&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyRiskControlEnabled: "true"}},
+		modRepo, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(cmSvc.Stop)
+
+	h := &OpenAIGatewayHandler{contentModerationService: cmSvc}
+	apiKey := &service.APIKey{
+		ID:     31,
+		UserID: 105,
+		Name:   "img-key",
+		User:   &service.User{ID: 105, Email: "img@example.com"},
+	}
+	account := &service.Account{ID: 8, Platform: service.PlatformOpenAI}
+
+	t.Run("explicit_responses_image_generation_tool_400_stays_log_only_image_safety", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		body := []byte(`{"model":"gpt-5.4","tools":[{"type":"image_generation"}],"input":"draw restricted scene"}`)
+
+		require.True(t, service.MarkOpenAIUpstreamSafetyEvent(
+			c,
+			http.StatusBadRequest,
+			[]byte(`{"error":{"type":"invalid_request_error","code":"moderation_blocked","message":"Your request was rejected by the safety system."}}`),
+			"req_img_400",
+		))
+		h.recordOpenAISafetyIfMarked(c, apiKey, account, "gpt-5.4", body)
+
+		require.Eventually(t, func() bool {
+			return len(modRepo.snapshot()) == 1
+		}, 2*time.Second, 10*time.Millisecond)
+
+		log := modRepo.snapshot()[0]
+		require.Equal(t, service.ContentModerationActionImageSafety, log.Action)
+		require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+		require.Zero(t, log.ViolationCount)
+		require.False(t, log.AutoBanned)
+	})
+
+	t.Run("aliased_upstream_image_model_and_codex_sse_failed_stay_log_only_image_safety", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set(service.OpsUpstreamModelKey, "gpt-image-2")
+		body := []byte(`{"model":"custom-draw-alias","messages":[{"role":"user","content":"draw restricted"}]}`)
+
+		require.True(t, service.MarkOpenAIUpstreamSafetyEvent(
+			c,
+			http.StatusBadRequest,
+			[]byte(`{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Your request was rejected by the safety system."}}`),
+			"req_alias_img_400",
+		))
+		h.recordOpenAISafetyIfMarked(c, apiKey, account, "custom-draw-alias", body)
+
+		require.Eventually(t, func() bool {
+			return len(modRepo.snapshot()) == 2
+		}, 2*time.Second, 10*time.Millisecond)
+
+		log := modRepo.snapshot()[1]
+		require.Equal(t, service.ContentModerationActionImageSafety, log.Action)
+		require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+		require.Zero(t, log.ViolationCount)
+	})
+
+	t.Run("codex_passive_image_gen_namespace_text_400_still_counts_as_openai_safety", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		body := []byte(`{"model":"gpt-5.4","tools":[{"type":"namespace","name":"image_gen"}],"input":"text prompt violating usage policy"}`)
+
+		require.True(t, service.MarkOpenAIUpstreamSafetyEvent(
+			c,
+			http.StatusBadRequest,
+			[]byte(`{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy."}}`),
+			"req_txt_400",
+		))
+		h.recordOpenAISafetyIfMarked(c, apiKey, account, "gpt-5.4", body)
+
+		require.Eventually(t, func() bool {
+			return len(modRepo.snapshot()) == 3
+		}, 2*time.Second, 10*time.Millisecond)
+
+		log := modRepo.snapshot()[2]
+		require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
+		require.Equal(t, "post_upstream", log.Mode)
+		require.Equal(t, 1, log.ViolationCount)
 	})
 }

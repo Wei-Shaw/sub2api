@@ -46,13 +46,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	originalModel := ccReq.Model
 	clientStream := ccReq.Stream
 
-	// 2. Convert CC → Responses → Anthropic (chained conversion)
-	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
-	if err != nil {
-		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
-	}
-
-	// Resolve the final upstream model before model-specific conversion.
+	// 2. Resolve the final upstream model before model-specific conversion.
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
@@ -67,6 +61,18 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		if normalized != originalModel {
 			mappedModel = normalized
 		}
+	}
+
+	// Convert CC → Responses → Anthropic (chained conversion).
+	// Claude refuses (reasoning_extraction) when earlier turns show reasoning as
+	// visible text, so it is dropped here; other upstreams still get it back.
+	if rejectsVisibleHistoryReasoning(mappedModel) {
+		dropChatHistoryReasoning(ccReq.Messages)
+	}
+	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
+	if err != nil {
+		writeChatInputAudioValidationError(c, err)
+		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
 	if err := validateClaude55Request(body, mappedModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -306,7 +312,7 @@ func extractCCReasoningEffortFromBody(body []byte, modelCandidates ...string) *s
 	if model == "" {
 		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	}
-	normalized := normalizeOpenAIReasoningEffortForModel(raw, model)
+	normalized := normalizeOpenAIUsageReasoningEffort(raw, model)
 	if normalized == "" {
 		return nil
 	}
@@ -642,6 +648,9 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	}
 
 	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processAnthropicEvent)
+	if stream.upstreamErrPayload != "" {
+		MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(stream.upstreamErrPayload), &usage)
+	}
 	if failure := stream.failure(); failure != nil {
 		return finishAnthropicCompatStreamFailure(c, writerSizeBeforeStream, failure, resultWithUsage(), func() {
 			writeAnthropicCompatCCStreamFailure(c, failure)

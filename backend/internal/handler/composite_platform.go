@@ -158,25 +158,40 @@ func anthropicCompatibleReasoningEffortPolicy(maxEffort string, mappings []servi
 }
 
 func bindRequestedReasoningEffort(c *gin.Context, body []byte, model string) {
-	if c == nil || c.Request == nil {
+	if c == nil || c.Request == nil || service.IsRequestedReasoningEffortInspected(c.Request.Context()) {
 		return
 	}
-	effort := service.CanonicalRequestedReasoningEffort(body, model)
-	if effort == nil {
-		return
+	ctx := service.MarkRequestedReasoningEffortInspected(c.Request.Context())
+	effort, pendingPersistent := service.InspectRequestedReasoningEffort(body, model)
+	if effort != nil {
+		ctx = service.WithRequestedReasoningEffort(ctx, *effort)
 	}
-	c.Request = c.Request.WithContext(service.WithRequestedReasoningEffort(c.Request.Context(), *effort))
+	if pendingPersistent {
+		ctx = service.WithPendingPersistentReasoningEffort(ctx)
+	}
+	c.Request = c.Request.WithContext(ctx)
 }
 
-func bindRequestedReasoningEffortWithFields(c *gin.Context, body []byte, model, reasoningEffort, reasoningEffortTop, outputConfigEffort string) {
-	if c == nil || c.Request == nil {
+func bindRequestedReasoningEffortWithFields(c *gin.Context, body []byte, model, reasoningEffort, reasoningEffortTop, outputConfigEffort string, hasExperimentalPersistent bool) {
+	if c == nil || c.Request == nil || service.IsRequestedReasoningEffortInspected(c.Request.Context()) {
 		return
 	}
-	effort := service.CanonicalRequestedReasoningEffortWithFields(body, reasoningEffort, reasoningEffortTop, outputConfigEffort, model)
-	if effort == nil {
-		return
+	ctx := service.MarkRequestedReasoningEffortInspected(c.Request.Context())
+	effort, pendingPersistent := service.InspectRequestedReasoningEffortWithIngressFields(
+		body,
+		model,
+		reasoningEffort,
+		reasoningEffortTop,
+		outputConfigEffort,
+		hasExperimentalPersistent,
+	)
+	if effort != nil {
+		ctx = service.WithRequestedReasoningEffort(ctx, *effort)
 	}
-	c.Request = c.Request.WithContext(service.WithRequestedReasoningEffort(c.Request.Context(), *effort))
+	if pendingPersistent {
+		ctx = service.WithPendingPersistentReasoningEffort(ctx)
+	}
+	c.Request = c.Request.WithContext(ctx)
 }
 
 func stampOpenAIRequestedReasoningEffort(result *service.OpenAIForwardResult, c *gin.Context) {
@@ -186,7 +201,12 @@ func stampOpenAIRequestedReasoningEffort(result *service.OpenAIForwardResult, c 
 	if c == nil || c.Request == nil {
 		return
 	}
-	result.RequestedReasoningEffort = service.RequestedReasoningEffortFromContext(c.Request.Context())
+	result.RequestedReasoningEffort = service.RequestedReasoningEffortFromContextForModels(
+		c.Request.Context(),
+		result.UpstreamModel,
+		result.BillingModel,
+		result.Model,
+	)
 }
 
 func stampForwardRequestedReasoningEffort(result *service.ForwardResult, requested *string) {
@@ -210,8 +230,9 @@ func applyOpenAIReasoningEffortPolicyForRequestWithFields(
 	apiKey *service.APIKey,
 	body []byte,
 	model, reasoningEffort, reasoningEffortTop, outputConfigEffort string,
+	hasExperimentalPersistent bool,
 ) ([]byte, bool, error) {
-	bindRequestedReasoningEffortWithFields(c, body, strings.TrimSpace(model), reasoningEffort, reasoningEffortTop, outputConfigEffort)
+	bindRequestedReasoningEffortWithFields(c, body, strings.TrimSpace(model), reasoningEffort, reasoningEffortTop, outputConfigEffort, hasExperimentalPersistent)
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {
 		return body, false, nil

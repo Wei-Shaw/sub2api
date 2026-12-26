@@ -50,6 +50,50 @@ func TestCanonicalRequestedReasoningEffort(t *testing.T) {
 	require.Equal(t, "high", *claude)
 
 	require.Nil(t, CanonicalRequestedReasoningEffort([]byte(`{"model":"gpt-5.4"}`), "gpt-5.4"))
+
+	// GPT-6.3 Persistent mode: Codex CLI wire value ("disabled") and public API
+	// reasoning.experimental.persistent record as "persistent"; non-GPT-6.3
+	// models ignore both.
+	for _, body := range []string{
+		`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`,
+		`{"model":"gpt-6.3-astra-2026-12-11","reasoning_effort":"DISABLED"}`,
+		`{"model":"gpt-6.3-astra","tools":[{"type":"clock"}],"reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`,
+	} {
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(body), &parsed))
+		got := CanonicalRequestedReasoningEffort([]byte(body))
+		require.NotNil(t, got, body)
+		require.Equal(t, "persistent", *got, body)
+		gotMap := CanonicalRequestedReasoningEffortFromReqBody(parsed)
+		require.NotNil(t, gotMap, body)
+		require.Equal(t, "persistent", *gotMap, body)
+	}
+	require.Nil(t, CanonicalRequestedReasoningEffort([]byte(`{"model":"gpt-6.2-astra","reasoning":{"effort":"disabled"}}`)))
+	require.Nil(t, CanonicalRequestedReasoningEffort([]byte(`{"model":"gpt-6.2-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`)))
+	// Anthropic output_config.effort="disabled" is not an OpenAI persistent wire value.
+	require.Nil(t, CanonicalRequestedReasoningEffort([]byte(`{"model":"gpt-6.3-astra","output_config":{"effort":"disabled"}}`)))
+
+	// Mixed top-level effort + experimental.persistent aligns with policy priority:
+	// GPT-6.3 treats experimental.persistent as persistent unless configuration_update overrides it.
+	mixedBody := []byte(`{"model":"gpt-6.3-astra","output_config":{"effort":"low"},"reasoning":{"effort":"low","experimental":{"persistent":{"deadline":"24h"}}}}`)
+	mixedReq := CanonicalRequestedReasoningEffort(mixedBody)
+	require.NotNil(t, mixedReq)
+	require.Equal(t, "persistent", *mixedReq)
+	mixedFwd := extractOpenAIReasoningEffortFromView(newOpenAIRequestView(mixedBody), "gpt-6.3-astra")
+	require.NotNil(t, mixedFwd)
+	require.Equal(t, "persistent", *mixedFwd)
+
+	// Flat reasoning_effort="disabled" on ExtractResponsesReasoningEffortFromBody
+	flatResp := ExtractResponsesReasoningEffortFromBody([]byte(`{"model":"gpt-6.3-astra","reasoning_effort":"disabled"}`), "gpt-6.3-astra")
+	require.NotNil(t, flatResp)
+	require.Equal(t, "persistent", *flatResp)
+
+	// ResolveRequestedReasoningEffort never derives model suffixes from admin-mapped target models.
+	require.Nil(t, ResolveRequestedReasoningEffort([]byte(`{"type":"response.create","model":"public","input":"hi"}`), "public", "gpt-5.4-max"))
+	require.Nil(t, ResolveRequestedReasoningEffort([]byte(`{"type":"response.create","model":"gpt-5.4-max","input":"hi"}`), "public", "gpt-5.4-max"))
+	wsPersistent := ResolveRequestedReasoningEffort([]byte(`{"type":"response.create","model":"public","reasoning":{"effort":"disabled"}}`), "public", "gpt-6.3-astra")
+	require.NotNil(t, wsPersistent)
+	require.Equal(t, "persistent", *wsPersistent)
 }
 
 func TestCanonicalRequestedReasoningEffortFromConfigurationUpdates(t *testing.T) {
@@ -88,7 +132,9 @@ func TestForwardedReasoningEffortFromConfigurationUpdates(t *testing.T) {
 		{"latest known effort", astra, `[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"unknown"}}]`, "max"},
 		{"back to xhigh", astra, `[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration\u005fupdate","reasoning":{"effort":"xhigh"}},{"type":"configuration_update","text":{"verbosity":"low"}}]`, "xhigh"},
 		{"legacy max", "gpt-5.5", `[{"type":"configuration_update","reasoning":{"effort":"max"}}]`, "xhigh"},
-		{"persistent has no fixed effort", astra, `[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]`, ""},
+		{"gpt63 persistent records persistent", astra, `[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]`, "persistent"},
+		{"persistent superseded by low", astra, `[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"low"}}]`, "low"},
+		{"non-gpt63 ignores unrecognized disabled update", "gpt-6.2-astra", `[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]`, "low"},
 		{"ignore nested update", astra, `[{"role":"user","content":[{"type":"configuration_update","reasoning":{"effort":"max"}}]}]`, "low"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,6 +155,31 @@ func TestForwardedReasoningEffortFromConfigurationUpdates(t *testing.T) {
 			}
 		})
 	}
+
+	// Top-level Codex CLI "disabled" and public API reasoning.experimental.persistent
+	// both extract as "persistent" across View, Body, Map, and Responses/CC extractors.
+	for _, bodyStr := range []string{
+		`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`,
+		`{"model":"gpt-6.3-astra","tools":[{"type":"clock"}],"reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`,
+	} {
+		body := []byte(bodyStr)
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal(body, &parsed))
+		for _, got := range []*string{
+			extractOpenAIReasoningEffortFromView(newOpenAIRequestView(body), astra),
+			extractOpenAIReasoningEffortFromBody(body, astra),
+			extractOpenAIReasoningEffort(parsed, astra),
+			ExtractResponsesReasoningEffortFromBody(body, astra),
+		} {
+			require.NotNil(t, got, bodyStr)
+			require.Equal(t, "persistent", *got, bodyStr)
+		}
+	}
+	ccPersistent := extractCCReasoningEffortFromBody([]byte(`{"model":"gpt-6.3-astra","reasoning_effort":"disabled"}`), astra)
+	require.NotNil(t, ccPersistent)
+	require.Equal(t, "persistent", *ccPersistent)
+	require.Nil(t, extractOpenAIReasoningEffortFromBody([]byte(`{"model":"gpt-6.2-astra","reasoning":{"effort":"disabled"}}`), "gpt-6.2-astra"))
+	require.Nil(t, extractOpenAIReasoningEffortFromBody([]byte(`{"model":"gpt-6.2-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`), "gpt-6.2-astra"))
 }
 
 func TestRequestedReasoningEffortContext(t *testing.T) {
@@ -119,6 +190,29 @@ func TestRequestedReasoningEffortContext(t *testing.T) {
 	got := RequestedReasoningEffortFromContext(ctx)
 	require.NotNil(t, got)
 	require.Equal(t, "max", *got)
+
+	pendingCtx := WithPendingPersistentReasoningEffort(context.Background())
+	require.Nil(t, RequestedReasoningEffortFromContext(pendingCtx))
+	require.Nil(t, RequestedReasoningEffortFromContextForModels(pendingCtx, "gpt-6.2-astra", "public"))
+	// Effective upstream model (first non-empty) wins over intermediate channel-mapped model.
+	require.Nil(t, RequestedReasoningEffortFromContextForModels(pendingCtx, "gpt-6.2-astra", "gpt-6.2-astra", "gpt-6.3-astra"))
+	resolved := RequestedReasoningEffortFromContextForModels(pendingCtx, "gpt-6.3-astra", "public")
+	require.NotNil(t, resolved)
+	require.Equal(t, "persistent", *resolved)
+
+	// Pending persistent overrides fallback fixed effort on GPT-6.3, but falls back on non-GPT-6.3.
+	mixedPendingCtx := WithPendingPersistentReasoningEffort(WithRequestedReasoningEffort(context.Background(), "low"))
+	resolvedMixed63 := RequestedReasoningEffortFromContextForModels(mixedPendingCtx, "gpt-6.3-astra", "public")
+	require.NotNil(t, resolvedMixed63)
+	require.Equal(t, "persistent", *resolvedMixed63)
+	resolvedMixed62 := RequestedReasoningEffortFromContextForModels(mixedPendingCtx, "gpt-6.2-astra", "public")
+	require.NotNil(t, resolvedMixed62)
+	require.Equal(t, "low", *resolvedMixed62)
+
+	require.True(t, ReasoningEffortValuesEqual("persistent", "Persistent"))
+	require.True(t, ReasoningEffortValuesEqual("x-high", "xhigh"))
+	require.False(t, ReasoningEffortValuesEqual("none", "persistent"))
+	require.False(t, ReasoningEffortValuesEqual("persistent", "high"))
 }
 
 func TestNormalizeMaxReasoningEffort(t *testing.T) {
