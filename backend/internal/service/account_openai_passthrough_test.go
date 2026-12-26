@@ -83,6 +83,16 @@ func TestAccount_IsCodexCLIOnlyEnabled(t *testing.T) {
 		require.True(t, account.IsCodexCLIOnlyEnabled())
 	})
 
+	t.Run("OpenAI API Key 池账号开启", func(t *testing.T) {
+		account := codexRestrictedPoolAccount()
+		require.True(t, account.IsCodexCLIOnlyEnabled())
+		account.Credentials["pool_mode"] = false
+		require.False(t, account.IsCodexCLIOnlyEnabled())
+		account.Credentials["pool_mode"] = true
+		account.Platform = PlatformAnthropic
+		require.False(t, account.IsCodexCLIOnlyEnabled())
+	})
+
 	t.Run("OpenAI OAuth 关闭", func(t *testing.T) {
 		account := &Account{
 			Platform: PlatformOpenAI,
@@ -114,7 +124,7 @@ func TestAccount_IsCodexCLIOnlyEnabled(t *testing.T) {
 		require.False(t, account.IsCodexCLIOnlyEnabled())
 	})
 
-	t.Run("非 OAuth 账号始终关闭", func(t *testing.T) {
+	t.Run("普通 API Key 和其他平台账号关闭", func(t *testing.T) {
 		apiKeyAccount := &Account{
 			Platform: PlatformOpenAI,
 			Type:     AccountTypeAPIKey,
