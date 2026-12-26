@@ -242,3 +242,28 @@ func TestFilterCodexInput_NonToolCallItemKeepsID(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "ws_001", item["id"], "unconstrained items keep their id in preserve mode")
 }
+
+// Client-executed video_read items must echo the original call_id so the
+// upstream can pair the returned frames/audio with the call (#9377).
+func TestFilterCodexInput_PreservesVideoReadCallIDs(t *testing.T) {
+	newInput := func() []any {
+		return []any{
+			map[string]any{"type": "video_read_call", "id": "vrc_123", "call_id": "call_123", "execution": "client", "video_id": "checkout", "status": "completed"},
+			map[string]any{"type": "video_read_call_output", "call_id": "call_123", "execution": "client", "status": "completed", "output": "Media unavailable"},
+		}
+	}
+
+	for _, opts := range []codexInputFilterOptions{
+		{},
+		{PreserveReferences: true},
+		{PreserveCallIDs: true},
+		{PreserveReferences: true, PreserveCallIDs: true},
+	} {
+		filtered := filterCodexInputWithOptions(newInput(), opts)
+		require.Len(t, filtered, 2)
+		require.Equal(t, "call_123", filtered[0].(map[string]any)["call_id"], "video_read_call %+v", opts)
+		require.Equal(t, "call_123", filtered[1].(map[string]any)["call_id"], "video_read_call_output %+v", opts)
+		require.NotContains(t, filtered[0].(map[string]any), "name", "video_read_call %+v", opts)
+		require.NotContains(t, filtered[1].(map[string]any), "name", "video_read_call_output %+v", opts)
+	}
+}
