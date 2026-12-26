@@ -53,6 +53,7 @@ func TestRequestBodyMemoryRejectsOverloadAndReleasesAfterHandler(t *testing.T) {
 	w := request("/v1/responses")
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 	require.Equal(t, "1", w.Header().Get("Retry-After"))
+	require.JSONEq(t, `{"error":{"message":"Request body buffering capacity is exhausted; retry later","type":"service_unavailable_error","code":"server_is_overloaded"}}`, w.Body.String())
 	releaseHeld()
 	select {
 	case first := <-firstDone:
@@ -106,4 +107,38 @@ func TestRejectRequestBodyReadErrorCancellation(t *testing.T) {
 			require.Equal(t, bodyBefore, recorder.Body.String())
 		})
 	}
+}
+
+func TestRequestBodyMemoryRejectsRequestLargerThanWholeBudget(t *testing.T) {
+	budget := pkghttputil.NewBodyMemoryBudget(1024)
+	handler := func(c *gin.Context) {
+		_, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+		if RejectRequestBodyMemoryOverload(c, err) {
+			return
+		}
+		if err != nil {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	}
+	router := gin.New()
+	router.POST("/v1/responses", RequestBodyLimit(8192, budget), handler)
+	router.POST("/v1/messages", RequestBodyLimit(8192, budget), handler)
+
+	for _, tc := range []struct{ path, want string }{
+		{"/v1/responses", `{"error":{"message":"Request body is too large for this server to buffer","type":"invalid_request_error","code":"request_too_large"}}`},
+		{"/v1/messages", `{"type":"error","error":{"type":"request_too_large","message":"Request body is too large for this server to buffer"}}`},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(strings.Repeat("x", 4096))))
+		require.Equal(t, http.StatusRequestEntityTooLarge, w.Code, tc.path)
+		require.Empty(t, w.Header().Get("Retry-After"), tc.path)
+		require.JSONEq(t, tc.want, w.Body.String(), tc.path)
+	}
+
+	// The rejected requests released everything: a request that fits still passes.
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(strings.Repeat("x", 300))))
+	require.Equal(t, http.StatusNoContent, w.Code)
 }
