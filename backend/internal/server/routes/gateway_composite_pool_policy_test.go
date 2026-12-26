@@ -459,8 +459,8 @@ func TestNonCompositePoolPreviousResponseIDStillForwards(t *testing.T) {
 }
 
 // 池策略 cap 按 attempt 应用：deepseek 账号首跳失败后 failover 到 openai，
-// openai attempt 使用从 canonical body 新鲜 cap 的 medium——策略按 attempt
-// 应用、canonical body 不被改写。
+// CN 和 openai attempt 均从 canonical body 独立 cap 为 medium——策略按 attempt
+// 应用、canonical body 保留客户端的 xhigh，不被改写。
 func TestCompositePoolReasoningPolicyCapAppliedPerAttempt(t *testing.T) {
 	upstream := &captureUpstream{failHost: map[string]bool{
 		"deepseek-pool-fake.test": true,
@@ -490,8 +490,8 @@ func TestCompositePoolReasoningPolicyCapAppliedPerAttempt(t *testing.T) {
 	}
 	deepseekAttempt, ok := byHost["deepseek-pool-fake.test"]
 	require.True(t, ok, "deepseek account must be attempted first")
-	require.Equal(t, "xhigh", gjson.GetBytes(deepseekAttempt.body, "reasoning_effort").String(),
-		"non-openai attempt must keep the client effort uncapped")
+	require.Equal(t, "medium", gjson.GetBytes(deepseekAttempt.body, "reasoning_effort").String(),
+		"CN attempt must carry the group-capped effort applied per attempt")
 	openaiAttempt, ok := byHost["openai-pool-fake.test"]
 	require.True(t, ok, "failover must reach the openai account")
 	// openai 平台账号经 CC→Responses 协议转发，出站体为 reasoning.effort。
