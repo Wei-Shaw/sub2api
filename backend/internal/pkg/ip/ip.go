@@ -33,6 +33,16 @@ func SetLegacyForwardedIPTrust(c *gin.Context, enabled bool) {
 	SetForwardedIPSettings(c, enabled, nil)
 }
 
+// ForwardedIPHeaderNames returns the custom client-IP header names snapshotted
+// for this request (empty when none are configured or no snapshot exists).
+func ForwardedIPHeaderNames(c *gin.Context) []string {
+	settings, ok := requestForwardedIPSettings(c)
+	if !ok {
+		return nil
+	}
+	return append([]string(nil), settings.headers...)
+}
+
 func requestForwardedIPSettings(c *gin.Context) (forwardedIPSettings, bool) {
 	if c == nil {
 		return forwardedIPSettings{}, false
