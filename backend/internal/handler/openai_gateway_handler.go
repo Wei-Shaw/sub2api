@@ -3688,6 +3688,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// 后续 turn 的计费分组同样在 BeforeTurn 经认证缓存重取，使分组调价对
 		// 已打开的连接生效。
 		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
+		// BeforeRequest runs right before BeforeTurn and records the model of the
+		// turn about to start.
+		turnClientModel := reqModel
 		// Passthrough ingress does not invoke BeforeTurn for the first frame.
 		if err := checkSimpleModeTurnBilling(wsAttemptCtx); err != nil {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
@@ -3724,6 +3727,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if model == "" {
 					model = reqModel
 				}
+				turnClientModel = model
 				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
 				// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过
 				// 则关闭整条连接，与推理强度 deny 一致。实际生效模型始终参与校验；
@@ -3794,6 +3798,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnPricing.freeze(turnAt)
 				if turn == 1 {
 					return nil
+				}
+				turnRouteModel := turnClientModel
+				if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+					turnRouteModel = wsRouteModel
+				}
+				turnMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(wsAttemptCtx, apiKey.GroupID, turnRouteModel)
+				if err := h.gatewayService.RecheckOpenAIWSTurnAccount(
+					turnCtx, account, apiKey.GroupID, sessionHash, requestPlatform,
+					openAIChannelForwardModel(turnMapping, turnRouteModel), requiredCapability,
+				); err != nil {
+					return err
 				}
 				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
 				releaseTurnSlots()
@@ -4058,6 +4073,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				} else {
 					closeOpenAIClientWS(wsConn, coderws.StatusNormalClosure, "")
 				}
+				return
+			}
+
+			if errors.Is(err, service.ErrOpenAIWSTurnAccountChanged) {
+				reqLog.Info("openai.websocket_ingress_closed_account_changed", zap.Int64("account_id", account.ID))
+				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
 				return
 			}
 

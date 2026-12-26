@@ -2359,36 +2359,50 @@ type openAIGroupPrivacyRequirement struct {
 }
 
 func (s *OpenAIGatewayService) withOpenAIGroupPrivacyRequirement(ctx context.Context, groupID *int64) context.Context {
+	required, err := s.loadOpenAIGroupRequiresPrivacySet(ctx, groupID)
 	return context.WithValue(ctx, openAIGroupPrivacyRequirementContextKey{}, openAIGroupPrivacyRequirement{
 		groupID:  derefGroupID(groupID),
-		required: s.loadOpenAIGroupRequiresPrivacySet(ctx, groupID),
+		required: required || err != nil,
 	})
 }
 
+// openAIGroupRequiresPrivacySet treats an unreadable group as requiring privacy.
 func (s *OpenAIGatewayService) openAIGroupRequiresPrivacySet(ctx context.Context, groupID *int64) bool {
+	required, err := s.readOpenAIGroupRequiresPrivacySet(ctx, groupID)
+	return required || err != nil
+}
+
+// readOpenAIGroupRequiresPrivacySet is openAIGroupRequiresPrivacySet for callers
+// that must tell a privacy requirement from a group that could not be read.
+func (s *OpenAIGatewayService) readOpenAIGroupRequiresPrivacySet(ctx context.Context, groupID *int64) (bool, error) {
 	if cached, ok := ctx.Value(openAIGroupPrivacyRequirementContextKey{}).(openAIGroupPrivacyRequirement); ok && cached.groupID == derefGroupID(groupID) {
-		return cached.required
+		return cached.required, nil
 	}
 	return s.loadOpenAIGroupRequiresPrivacySet(ctx, groupID)
 }
 
-func (s *OpenAIGatewayService) loadOpenAIGroupRequiresPrivacySet(ctx context.Context, groupID *int64) bool {
+// loadOpenAIGroupRequiresPrivacySet returns an error when the group could not be
+// read. A group that no longer exists counts as requiring privacy.
+func (s *OpenAIGatewayService) loadOpenAIGroupRequiresPrivacySet(ctx context.Context, groupID *int64) (bool, error) {
 	if s == nil || groupID == nil {
-		return false
+		return false, nil
 	}
 	// 直连请求的被调度分组即认证分组，复用 auth 快照；composite 等 ID 不一致时回源。
 	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) && ctxGroup.ID == *groupID {
-		return ctxGroup.RequirePrivacySet
+		return ctxGroup.RequirePrivacySet, nil
 	}
 	if s.schedulerSnapshot == nil {
-		return false
+		return false, nil
 	}
 	// GetByID 会聚合账号计数；隐私开关只在分组行上。
 	group, err := s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID)
-	if err != nil {
-		return true
+	if errors.Is(err, ErrGroupNotFound) {
+		return true, nil
 	}
-	return group != nil && group.RequirePrivacySet
+	if err != nil {
+		return false, fmt.Errorf("read group %d: %w", *groupID, err)
+	}
+	return group != nil && group.RequirePrivacySet, nil
 }
 
 // applyLegacySelectionDecision 把非高级调度路径的选号结果回填到决策：记录选中账号，

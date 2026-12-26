@@ -2642,3 +2642,42 @@ func TestOpenAIWSConnPool_SnapshotTransportMetrics(t *testing.T) {
 	require.Equal(t, int64(2), snapshot.ProxyClientCacheMisses)
 	require.InDelta(t, 1.0/3.0, snapshot.TransportReuseRatio, 0.0001)
 }
+
+func TestOpenAIWSConnPool_DoesNotReuseConnectionFromAnotherExit(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 4
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 4
+	pool := newOpenAIWSConnPool(cfg)
+	t.Cleanup(pool.Close)
+	dialer := &openAIWSQueueDialer{conns: []openAIWSClientConn{&openAIWSFakeConn{}, &openAIWSFakeConn{}}}
+	pool.setClientDialerForTest(dialer)
+
+	acquire := func(proxy *Proxy, preferred string, force bool) (*openAIWSConnLease, error) {
+		account := &Account{ID: 126, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 4, ProxyID: &proxy.ID, Proxy: proxy}
+		return pool.Acquire(context.Background(), openAIWSAcquireRequest{
+			Account: account, WSURL: "wss://example.com/v1/responses", ProxyURL: openAIWSAccountProxyURL(account),
+			PreferredConnID: preferred, ForcePreferredConn: force,
+		})
+	}
+	oldExit := &Proxy{ID: 1, Protocol: "http", Host: "exit-old.example", Port: 8080}
+	newExit := &Proxy{ID: 2, Protocol: "http", Host: "exit-new.example", Port: 8080}
+
+	first, err := acquire(oldExit, "", false)
+	require.NoError(t, err)
+	oldConnID := first.ConnID()
+	first.Release()
+
+	same, err := acquire(oldExit, "", false)
+	require.NoError(t, err)
+	require.Equal(t, oldConnID, same.ConnID(), "an unchanged exit keeps reusing the connection")
+	same.Release()
+
+	moved, err := acquire(newExit, oldConnID, false)
+	require.NoError(t, err)
+	require.NotEqual(t, oldConnID, moved.ConnID())
+	require.False(t, moved.Reused())
+	moved.Release()
+
+	_, err = acquire(newExit, oldConnID, true)
+	require.ErrorIs(t, err, errOpenAIWSPreferredConnUnavailable)
+}
