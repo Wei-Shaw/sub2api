@@ -15,6 +15,57 @@ import (
 	"testing"
 )
 
+func TestGeminiNativeAntigravityCatalogMatchesDetails(t *testing.T) {
+	for _, route := range []string{"/v1beta/models", "/antigravity/v1beta/models"} {
+		t.Run(route, func(t *testing.T) {
+			f := newGeminiDeclaredModelsFixture(t, []service.Account{{
+				ID: 1, Platform: service.PlatformAntigravity,
+				Extra: map[string]any{"mixed_scheduling": true},
+				Credentials: map[string]any{"model_mapping": map[string]any{
+					"gemini-custom":  "gemini-3.8-flash-high",
+					"gemini-3-flash": "gemini-3-flash",
+				}},
+			}})
+			request := func(model string) *httptest.ResponseRecorder {
+				c, rec := f.context(route, model, service.GroupModelAllowlist{})
+				if strings.HasPrefix(route, "/antigravity/") {
+					c.Set(string(middleware.ContextKeyForcePlatform), service.PlatformAntigravity)
+				}
+				if model == "" {
+					f.handler.GeminiV1BetaListModels(c)
+				} else {
+					f.handler.GeminiV1BetaGetModel(c)
+				}
+				return rec
+			}
+			list := request("")
+			require.Equal(t, http.StatusOK, list.Code)
+			var got gemini.ModelsListResponse
+			require.NoError(t, json.Unmarshal(list.Body.Bytes(), &got))
+			var names []string
+			for _, m := range got.Models {
+				names = append(names, m.Name)
+			}
+			require.Equal(t, http.StatusOK, request("gemini-custom").Code)
+			require.Equal(t, http.StatusOK, request("gemini-3-flash").Code)
+			require.Equal(t, http.StatusNotFound, request("gemini-3.8-flash-high").Code)
+			require.Equal(t, []string{"models/gemini-3-flash", "models/gemini-custom"}, names)
+			require.Zero(t, f.upstream.calls)
+		})
+	}
+}
+
+func TestGeminiNativeAntigravityDetailRequiresMixedScheduling(t *testing.T) {
+	f := newGeminiDeclaredModelsFixture(t, []service.Account{{
+		ID: 1, Platform: service.PlatformAntigravity,
+		Credentials: map[string]any{"model_mapping": map[string]any{"gemini-custom": "gemini-3-flash"}},
+	}})
+	c, rec := f.context("/v1beta/models", "gemini-custom", service.GroupModelAllowlist{})
+	f.handler.GeminiV1BetaGetModel(c)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Zero(t, f.upstream.calls)
+}
+
 func TestGeminiNativeModelsUsesAccountMappings(t *testing.T) {
 	for _, tt := range []struct {
 		name                     string
