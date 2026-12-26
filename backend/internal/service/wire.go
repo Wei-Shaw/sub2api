@@ -310,8 +310,14 @@ func ProvideCNProviderQuotaService(
 	proxyRepo ProxyRepository,
 	httpUpstream HTTPUpstream,
 	cfg *config.Config,
+	rateLimitService *RateLimitService,
 ) *CNProviderQuotaService {
-	return NewCNProviderQuotaService(accountRepo, proxyRepo, httpUpstream, cfg)
+	svc := NewCNProviderQuotaService(accountRepo, proxyRepo, httpUpstream, cfg)
+	// Restore account runtime state in the service layer after consuming a Zhipu reset card.
+	if rateLimitService != nil {
+		svc.SetZhipuResetRecoverer(rateLimitService)
+	}
+	return svc
 }
 
 // ProvideCNProviderBalanceService 构造国产供应商余额探测服务。
@@ -930,6 +936,7 @@ var ProviderSet = wire.NewSet(
 	ProvideOpenAITokenProvider,
 	ProvideOpenAIQuotaService,
 	ProvideOpenAIQuotaAutoResetService,
+	ProvideZhipuQuotaAutoResetService,
 	ProvideGrokQuotaService,
 	ProvideCNProviderQuotaService,
 	ProvideCNProviderBalanceService,

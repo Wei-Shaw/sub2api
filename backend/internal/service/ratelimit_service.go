@@ -335,6 +335,16 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	// Team 联动熔断必须先于池模式/自定义错误码/临时不可调度的各类早退；
 	// 同请求内与 fastpath 调用点的重复触发由方法内去重吸收。
 	s.maybeHandleOpenAITeamLinkedError(ctx, account, statusCode, responseBody)
+	if account != nil && account.Platform == PlatformZhipu && isZhipuFairUseErrorBody(responseBody) {
+		if s.accountRepo != nil {
+			if err := s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
+				ZhipuFairUseLimitedAtExtraKey: time.Now().UTC().Format(time.RFC3339),
+			}); err != nil {
+				slog.Warn("zhipu_fair_use_mark_failed", "account_id", account.ID, "error", err)
+			}
+		}
+		NotifyZhipuAutoReset(account.ID)
+	}
 	customErrorCodesEnabled := account.IsCustomErrorCodesEnabled()
 
 	// 池模式默认不标记本地账号状态；但管理员显式配置的临时不可调度规则优先。

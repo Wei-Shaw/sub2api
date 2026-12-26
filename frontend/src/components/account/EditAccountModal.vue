@@ -3091,6 +3091,86 @@
         <p class="input-hint">{{ t('admin.accounts.autoResetCredit.thresholdHint') }}</p>
       </div>
 
+      <div
+        v-if="isZhipuAutoResetEligible"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4"
+        data-testid="zhipu-auto-reset-section"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <label class="input-label mb-0">{{ t('admin.accounts.cnProviders.zhipuAutoReset.title') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.cnProviders.zhipuAutoReset.hint') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="zhipu-auto-reset-enabled"
+            @click="zhipuAutoResetEnabled = !zhipuAutoResetEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              zhipuAutoResetEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                zhipuAutoResetEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="zhipuAutoReset5hSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!zhipuAutoResetEnabled"
+                data-testid="zhipu-auto-reset-5h-condition"
+              />
+              {{ t('admin.accounts.cnProviders.zhipuAutoReset.condition5h') }}
+            </label>
+            <label class="input-label">{{ t('admin.accounts.cnProviders.zhipuAutoReset.threshold5h') }}</label>
+            <input
+              v-model.number="zhipuAutoReset5hThreshold"
+              type="number"
+              min="0.1"
+              max="100"
+              step="0.1"
+              class="input"
+              :disabled="!zhipuAutoResetEnabled || !zhipuAutoReset5hSelected"
+              data-testid="zhipu-auto-reset-5h-threshold"
+            />
+          </div>
+          <div>
+            <label class="mb-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                v-model="zhipuAutoReset7dSelected"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+                :disabled="!zhipuAutoResetEnabled"
+                data-testid="zhipu-auto-reset-7d-condition"
+              />
+              {{ t('admin.accounts.cnProviders.zhipuAutoReset.condition7d') }}
+            </label>
+            <label class="input-label">{{ t('admin.accounts.cnProviders.zhipuAutoReset.threshold7d') }}</label>
+            <input
+              v-model.number="zhipuAutoReset7dThreshold"
+              type="number"
+              min="0.1"
+              max="100"
+              step="0.1"
+              class="input"
+              :disabled="!zhipuAutoResetEnabled || !zhipuAutoReset7dSelected"
+              data-testid="zhipu-auto-reset-7d-threshold"
+            />
+          </div>
+        </div>
+        <p class="input-hint">{{ t('admin.accounts.cnProviders.zhipuAutoReset.thresholdHint') }}</p>
+      </div>
+
       <!-- 配额控制 (Anthropic OAuth/SetupToken: 亲和 + 窗口费用 + 会话 + RPM 等) -->
       <div
         v-if="account?.platform === 'anthropic' && (account?.type === 'oauth' || account?.type === 'setup-token')"
@@ -3678,7 +3758,8 @@ import {
   type CnProviderPlatform,
   type HeaderOverrideRow,
   type OpenCodeAccountMode,
-  type OpenCodeGoProtocolRule
+  type OpenCodeGoProtocolRule,
+  zhipuAutoResetSupported
 } from '@/components/account/credentialsBuilder'
 import {
   formatDateTime,
@@ -4319,6 +4400,25 @@ const autoResetCredit5hSelected = ref(true)
 const autoResetCredit7dSelected = ref(true)
 const autoResetCredit5hThreshold = ref(100)
 const autoResetCredit7dThreshold = ref(100)
+const zhipuAutoResetEnabled = ref(false)
+const zhipuAutoReset5hThreshold = ref(100)
+const zhipuAutoReset7dThreshold = ref(100)
+const zhipuAutoReset5hSelected = ref(true)
+const zhipuAutoReset7dSelected = ref(true)
+const isZhipuAutoResetEligible = computed(() => {
+  if (!props.account) return false
+  return zhipuAutoResetSupported(
+    props.account.platform,
+    props.account.type,
+    {
+      account_mode: editAccountMode.value,
+      api_protocol: editApiProtocol.value,
+      base_url: editBaseUrl.value,
+      api_base_urls: { chat_completions: editAdaptiveBaseUrls.value.chat_completions }
+    },
+    isSparkShadow.value
+  )
+})
 const isValidAutoResetThreshold = (value: number) => Number.isFinite(value) && value >= 0.1 && value <= 100
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
@@ -4988,6 +5088,13 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 		typeof extra?.auto_reset_credit_5h_threshold === 'number' ? extra.auto_reset_credit_5h_threshold * 100 : 100
 	autoResetCredit7dThreshold.value =
 		typeof extra?.auto_reset_credit_7d_threshold === 'number' ? extra.auto_reset_credit_7d_threshold * 100 : 100
+	zhipuAutoResetEnabled.value = extra?.zhipu_auto_reset_enabled === true
+	zhipuAutoReset5hSelected.value = extra?.zhipu_auto_reset_5h_disabled !== true
+	zhipuAutoReset7dSelected.value = extra?.zhipu_auto_reset_7d_disabled !== true
+	zhipuAutoReset5hThreshold.value =
+		typeof extra?.zhipu_auto_reset_5h_threshold === 'number' ? extra.zhipu_auto_reset_5h_threshold * 100 : 100
+	zhipuAutoReset7dThreshold.value =
+		typeof extra?.zhipu_auto_reset_7d_threshold === 'number' ? extra.zhipu_auto_reset_7d_threshold * 100 : 100
 	upstreamBillingAutoProbeEnabled.value = extra?.upstream_billing_probe_enabled === true
   upstreamGroupSyncEnabled.value =
     upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_group_sync_enabled === true
@@ -6067,6 +6174,19 @@ const handleSubmit = async () => {
       return
     }
   }
+  if (isZhipuAutoResetEligible.value && zhipuAutoResetEnabled.value) {
+    if (!zhipuAutoReset5hSelected.value && !zhipuAutoReset7dSelected.value) {
+      appStore.showError(t('admin.accounts.cnProviders.zhipuAutoReset.conditionRequired'))
+      return
+    }
+    if (
+      (zhipuAutoReset5hSelected.value && !isValidAutoResetThreshold(zhipuAutoReset5hThreshold.value)) ||
+      (zhipuAutoReset7dSelected.value && !isValidAutoResetThreshold(zhipuAutoReset7dThreshold.value))
+    ) {
+      appStore.showError(t('admin.accounts.cnProviders.zhipuAutoReset.thresholdInvalid'))
+      return
+    }
+  }
 
   const ollamaMonthlyCreditUsd = isOllamaCreditsAccount.value
     ? parseOllamaMonthlyCreditUsd(editOllamaMonthlyCreditUsd.value)
@@ -6900,6 +7020,28 @@ const handleSubmit = async () => {
       updatePayload.extra = newExtra
     }
 
+    // Persist Zhipu GLM auto-reset config; always strip backend-managed runtime keys.
+    if (props.account.platform === 'zhipu' && props.account.type === 'apikey') {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      if (isZhipuAutoResetEligible.value) {
+        newExtra.zhipu_auto_reset_enabled = zhipuAutoResetEnabled.value
+        newExtra.zhipu_auto_reset_5h_disabled = !zhipuAutoReset5hSelected.value
+        newExtra.zhipu_auto_reset_7d_disabled = !zhipuAutoReset7dSelected.value
+        newExtra.zhipu_auto_reset_5h_threshold = zhipuAutoReset5hThreshold.value / 100
+        newExtra.zhipu_auto_reset_7d_threshold = zhipuAutoReset7dThreshold.value / 100
+      } else {
+        delete newExtra.zhipu_auto_reset_enabled
+        delete newExtra.zhipu_auto_reset_5h_disabled
+        delete newExtra.zhipu_auto_reset_7d_disabled
+        delete newExtra.zhipu_auto_reset_5h_threshold
+        delete newExtra.zhipu_auto_reset_7d_threshold
+      }
+      delete newExtra.zhipu_auto_reset_state
+      delete newExtra.zhipu_fair_use_limited_at
+      updatePayload.extra = newExtra
+    }
+
     // 上游ID头名只在改动时写回 extra，避免用弹窗打开时的快照覆盖运行态键。
     const nextUpstreamRequestIdHeader = upstreamRequestIdHeader.value.trim()
     if (nextUpstreamRequestIdHeader !== readUpstreamRequestIdHeader(props.account.extra)) {
@@ -6925,6 +7067,21 @@ const handleSubmit = async () => {
       delete sanitizedExtra.auto_reset_credit_5h_threshold
       delete sanitizedExtra.auto_reset_credit_7d_threshold
       delete sanitizedExtra.codex_auto_reset_credit_state
+    }
+
+    if (
+      updatePayload.extra &&
+      typeof updatePayload.extra === 'object' &&
+      !(props.account.platform === 'zhipu' && props.account.type === 'apikey' && !isSparkShadow.value)
+    ) {
+      const sanitizedExtra = updatePayload.extra as Record<string, unknown>
+      delete sanitizedExtra.zhipu_auto_reset_enabled
+      delete sanitizedExtra.zhipu_auto_reset_5h_disabled
+      delete sanitizedExtra.zhipu_auto_reset_7d_disabled
+      delete sanitizedExtra.zhipu_auto_reset_5h_threshold
+      delete sanitizedExtra.zhipu_auto_reset_7d_threshold
+      delete sanitizedExtra.zhipu_auto_reset_state
+      delete sanitizedExtra.zhipu_fair_use_limited_at
     }
 
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {

@@ -9,11 +9,17 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 // cnQuotaProber 抽象额度探测（*CNProviderQuotaService 实现，测试可替换）。
 type cnQuotaProber interface {
 	QueryUsage(ctx context.Context, accountID int64) (*CNProviderQuotaProbeResult, error)
+}
+
+// zhipuResetCardLister optionally refreshes Zhipu reset card snapshots during periodic quota probes.
+type zhipuResetCardLister interface {
+	ListZhipuResetCards(ctx context.Context, accountID int64) (*ZhipuResetCards, error)
 }
 
 // cnQuotaProbeConcurrency 周期任务并发探测额度账号的并发度。
@@ -304,6 +310,19 @@ func (s *CNProviderBalanceCheckService) probeQuota(ctx context.Context, accountI
 	}
 	if result != nil && !result.Success && result.Error != "" {
 		log.Printf("[CNBalance] quota probe account %d (%s) error: %s", accountID, platform, result.Error)
+	}
+	if platform == PlatformZhipu {
+		if lister, ok := s.quotaService.(zhipuResetCardLister); ok {
+			if _, cardErr := lister.ListZhipuResetCards(ctx, accountID); cardErr != nil {
+				switch infraerrors.Reason(cardErr) {
+				case ZhipuResetErrUnsupported, ZhipuResetErrRegionUnsupported, "CN_QUOTA_NOT_CODING_PLAN":
+					// Expected for unsupported regions, custom relays, or non-coding accounts.
+				default:
+					log.Printf("[CNBalance] reset card refresh account %d (%s) failed: %v", accountID, platform, cardErr)
+				}
+			}
+		}
+		NotifyZhipuAutoReset(accountID)
 	}
 }
 

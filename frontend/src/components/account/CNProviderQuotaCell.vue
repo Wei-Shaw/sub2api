@@ -29,7 +29,7 @@
         class="inline-flex items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium leading-4 text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
         :disabled="loading"
         :title="t('admin.accounts.cnProviders.probeTooltip')"
-        @click="handleProbe()"
+        @click="handleProbe(true)"
       >
         <svg
           class="h-2.5 w-2.5"
@@ -49,6 +49,17 @@
       </button>
     </div>
 
+    <!-- Zhipu GLM Coding Plan (China site, personal and team) reset cards. -->
+    <ZhipuResetCardActions
+      v-if="resetCardsSupported"
+      :account="account"
+      :cards="resetCards"
+      :tiers="data?.tiers ?? null"
+      :refreshing="loading"
+      @used="handleResetCardUsed"
+      @cards-refreshed="handleResetCardsRefreshed"
+    />
+
     <div
       v-if="error"
       class="truncate text-[10px] leading-4 text-red-600 dark:text-red-400"
@@ -63,10 +74,15 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import type { CNProviderQuotaProbeResult } from '@/api/admin/cnProviders'
+import type {
+  CNProviderQuotaProbeResult,
+  ZhipuResetCards,
+  ZhipuResetCardUseResult
+} from '@/api/admin/cnProviders'
 import type { Account } from '@/types'
-import { cnQuotaCellVisible } from './credentialsBuilder'
+import { cnQuotaCellVisible, zhipuResetCardsSupported } from './credentialsBuilder'
 import UsageProgressBar from './UsageProgressBar.vue'
+import ZhipuResetCardActions from './ZhipuResetCardActions.vue'
 
 const props = defineProps<{
   account: Account
@@ -79,7 +95,12 @@ const visible = computed(() => cnQuotaCellVisible(props.account))
 const loading = ref(false)
 const error = ref<string | null>(null)
 const probeData = ref<CNProviderQuotaProbeResult | null>(null)
+const resetCards = ref<ZhipuResetCards | null>(null)
 let probeGeneration = 0
+
+const resetCardsSupported = computed(() =>
+  zhipuResetCardsSupported(props.account.platform, props.account.credentials)
+)
 
 // 后端周期任务/手动探测写入的 extra 快照键（<provider>_ 前缀，与后端
 // cnQuotaExtraUpdates 对齐）。页面加载即有数据，无需等待探测。
@@ -178,16 +199,31 @@ const windowLabel = (window: string) => {
   return t('admin.accounts.cnProviders.window5h')
 }
 
-const handleProbe = async () => {
+const refreshResetCards = async (generation: number, accountID: number): Promise<string | null> => {
+  try {
+    const cards = await adminAPI.cnProviders.listResetCards(accountID)
+    if (generation === probeGeneration && props.account.id === accountID && cards) {
+      resetCards.value = cards
+    }
+    return null
+  } catch (e) {
+    return t('admin.accounts.cnProviders.resetCardsFailed', { error: extractErrorMessage(e) })
+  }
+}
+
+// Manual Query refreshes reset cards in parallel with quota; mount auto-probe stays quota-only.
+const handleProbe = async (withResetCards = false) => {
   if (loading.value) return
   const generation = ++probeGeneration
   const accountID = props.account.id
   loading.value = true
   error.value = null
+  const cardsRequest =
+    withResetCards && resetCardsSupported.value ? refreshResetCards(generation, accountID) : null
   try {
     const result = await adminAPI.cnProviders.queryQuota(accountID)
     if (generation !== probeGeneration) return
-    // 失败时保留已渲染的快照条形图（仅显示错误行），成功才覆盖。
+    // Keep previously rendered bars on failure; overwrite only on success.
     if (result.success) {
       probeData.value = result
     } else {
@@ -196,15 +232,36 @@ const handleProbe = async () => {
   } catch (e) {
     if (generation === probeGeneration) error.value = extractErrorMessage(e)
   } finally {
-    if (generation === probeGeneration) loading.value = false
+    const cardsError = await cardsRequest
+    if (generation === probeGeneration) {
+      if (cardsError && !error.value) error.value = cardsError
+      loading.value = false
+    }
   }
 }
+
+const handleResetCardUsed = (result: ZhipuResetCardUseResult) => {
+  if (result.cards) resetCards.value = result.cards
+  if (result.probe?.success) probeData.value = result.probe
+}
+
+const handleResetCardsRefreshed = (cards: ZhipuResetCards) => {
+  resetCards.value = cards
+}
+
+watch(
+  () => (props.account.extra as Record<string, unknown> | undefined)?.zhipu_reset_cards_updated_at,
+  () => {
+    resetCards.value = null
+  }
+)
 
 watch(
   [() => props.account.id, () => props.account.platform],
   () => {
     probeGeneration++
     probeData.value = null
+    resetCards.value = null
     error.value = null
     loading.value = false
   }

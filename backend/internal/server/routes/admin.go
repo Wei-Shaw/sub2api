@@ -519,6 +519,9 @@ func registerCNProviderRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		cn.GET("/accounts/:id/quota", h.Admin.CNProvider.QueryQuota)
 		// payg 账号余额（kimi/deepseek；zhipu 无余额端点）。
 		cn.GET("/accounts/:id/balance", h.Admin.CNProvider.QueryBalance)
+		// Zhipu Coding Plan reset cards (personal and team): GET lists and snapshots, POST redeems one card.
+		cn.GET("/accounts/:id/reset-quota", h.Admin.CNProvider.ListResetCards)
+		cn.POST("/accounts/:id/reset-quota", h.Admin.CNProvider.UseResetCard)
 	}
 }
 

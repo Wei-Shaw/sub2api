@@ -591,6 +591,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err != nil {
 		return nil, err
 	}
+	accountExtra, err = normalizeZhipuAutoResetExtra(input.Platform, input.Type, false, input.Credentials, accountExtra)
+	if err != nil {
+		return nil, err
+	}
 	if err := ValidateUpstreamRequestIDHeaderExtra(accountExtra); err != nil {
 		return nil, err
 	}
@@ -655,6 +659,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 
 	AfterAccountCommit(ctx, func(_ context.Context) {
 		s.invalidateOpenAIVideoOptInCache()
+		if ResolveZhipuAutoResetConfig(account).Enabled {
+			NotifyZhipuAutoReset(account.ID)
+		}
 		// OAuth 账号：创建后异步设置隐私。
 		// 使用 Ensure（幂等）而非 Force：新建账号 Extra 为空时效果相同，但更安全。
 		if account.Type == AccountTypeOAuth {
@@ -718,6 +725,14 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 		normalizedExtra, err = normalizeOpenAIAutoResetCreditExtra(account.Platform, effectiveType, account.IsShadow(), normalizedExtra)
+		if err != nil {
+			return nil, err
+		}
+		effectiveCredentials := account.Credentials
+		if len(input.Credentials) > 0 && !account.IsCredentialShadow() {
+			effectiveCredentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
+		}
+		normalizedExtra, err = normalizeZhipuAutoResetExtra(account.Platform, effectiveType, account.IsShadow(), effectiveCredentials, normalizedExtra)
 		if err != nil {
 			return nil, err
 		}
@@ -835,6 +850,8 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			OllamaCloudUsageAutoRefreshExtraKey,
 			OllamaCloudUsageSnapshotExtraKey,
 			OpenAIAutoResetCreditStateExtraKey,
+			ZhipuAutoResetStateExtraKey,
+			ZhipuFairUseLimitedAtExtraKey,
 			OpenCodeGoUsageAutoRefreshExtraKey,
 			OpenCodeGoUsageSnapshotExtraKey,
 		} {
@@ -947,6 +964,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if account.Extra != nil && !isOpenAIAutoResetCreditAccount(account) {
 		stripOpenAIAutoResetCreditManagedExtra(account.Extra, true)
+	}
+	if account.Extra != nil && !isZhipuAutoResetAccount(account) {
+		stripZhipuAutoResetManagedExtra(account.Extra, true)
 	}
 	if account.Platform == PlatformOpenAI && account.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
 		if account.Type != AccountTypeAPIKey || (input.Extra == nil && previousTierEndpoint != account.GetCredential("base_url")) {
@@ -1097,6 +1117,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	AfterAccountCommit(ctx, func(context.Context) {
 		s.invalidateOpenAIVideoOptInCache()
+		if ResolveZhipuAutoResetConfig(updated).Enabled {
+			NotifyZhipuAutoReset(updated.ID)
+		}
 	})
 	return updated, nil
 }
@@ -1106,6 +1129,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
 	updates = sanitizedCodexFingerprintExtraUpdates(updates)
 	updates = stripOpenAIAutoResetCreditManagedExtra(updates, true)
+	updates = stripZhipuAutoResetManagedExtra(updates, true)
 	delete(updates, UpstreamBillingProbeEnabledExtraKey)
 	delete(updates, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(updates, UpstreamBillingGroupSyncEnabledExtraKey)
@@ -1184,6 +1208,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// Managed probe/session state may only enter through dedicated typed endpoints.
 	input.Extra = sanitizedCodexFingerprintExtraUpdates(input.Extra)
 	input.Extra = stripOpenAIAutoResetCreditManagedExtra(input.Extra, true)
+	input.Extra = stripZhipuAutoResetManagedExtra(input.Extra, true)
 	delete(input.Extra, UpstreamBillingProbeEnabledExtraKey)
 	delete(input.Extra, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(input.Extra, UpstreamBillingGroupSyncEnabledExtraKey)
@@ -1677,6 +1702,9 @@ func (s *adminServiceImpl) SetAccountSchedulable(ctx context.Context, id int64, 
 	}
 	AfterAccountCommit(ctx, func(context.Context) {
 		s.invalidateOpenAIVideoOptInCache()
+		if ResolveZhipuAutoResetConfig(updated).Enabled {
+			NotifyZhipuAutoReset(updated.ID)
+		}
 	})
 	return updated, nil
 }

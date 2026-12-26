@@ -76,6 +76,9 @@ type CNProviderQuotaService struct {
 	httpUpstream HTTPUpstream
 	cfg          *config.Config
 	flight       singleflight.Group
+
+	// zhipuResetRecoverer restores account runtime state after consuming a Zhipu reset card.
+	zhipuResetRecoverer ZhipuResetAccountRecoverer
 }
 
 // NewCNProviderQuotaService 构造 Coding Plan 额度探测服务。
