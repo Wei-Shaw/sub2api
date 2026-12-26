@@ -582,7 +582,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		)
 		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
 	case 429:
-		s.handle429(ctx, account, headers, responseBody)
+		s.handle429(ctx, account, headers, responseBody, firstRequestedModel(requestedModel))
 		shouldDisable = false
 	case 529:
 		// Handled after pool/custom-code policy gates above.
@@ -1244,7 +1244,7 @@ func (s *RateLimitService) handleCustomErrorCode(ctx context.Context, account *A
 
 // handle429 处理429限流错误
 // 解析响应头获取重置时间，标记账号为限流状态
-func (s *RateLimitService) handle429(ctx context.Context, account *Account, headers http.Header, responseBody []byte) {
+func (s *RateLimitService) handle429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel ...string) {
 	// OpenAI OAuth stays on the same account for the gateway's bounded retry
 	// window. Persisting a rate-limit reset on the first 429 would make the next
 	// retry ineligible and silently turn same-account recovery into a switch.
@@ -1264,6 +1264,9 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		if account.ParentAccountID != nil {
 			notifyOpenAIAutoReset(*account.ParentAccountID)
 		}
+		return
+	}
+	if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, firstRequestedModel(requestedModel)) {
 		return
 	}
 	// 真实 Ollama Cloud 用量账号（credentials base_url 指向 ollama.com）的 429 由
@@ -1394,6 +1397,93 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	}
 
 	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
+}
+
+func (s *RateLimitService) handleOpenAIAPIKeyModel429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel string) bool {
+	if account == nil || !account.IsOpenAIApiKey() || !isOpenAIAPIKeyRateLimit429(headers, responseBody) {
+		return false
+	}
+	requestedModel = modelRateLimitKeyForUpstreamModelNotFound(ctx, account, requestedModel)
+	requestedModel = strings.TrimSpace(requestedModel)
+	if requestedModel == "" || s.accountRepo == nil {
+		return false
+	}
+
+	now := time.Now()
+	resetAt := openAIAPIKeyRateLimitResetAt(headers, now)
+	if resetAt == nil {
+		cooldown, enabled := s.get429FallbackCooldown(ctx, account)
+		if !enabled || cooldown <= 0 {
+			return true
+		}
+		fallback := now.Add(cooldown)
+		resetAt = &fallback
+	}
+	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, requestedModel, *resetAt, openAIAPIKeyRateLimitReason); err != nil {
+		slog.Warn("openai_api_key_model_rate_limit_set_failed", "account_id", account.ID, "model", requestedModel, "error", err)
+	}
+	slog.Info("openai_api_key_model_rate_limited", "account_id", account.ID, "model", requestedModel, "reset_at", *resetAt)
+	return true
+}
+
+func isOpenAIAPIKeyRateLimit429(headers http.Header, responseBody []byte) bool {
+	if headers != nil && (strings.TrimSpace(headers.Get("x-ratelimit-remaining-requests")) != "" || strings.TrimSpace(headers.Get("x-ratelimit-reset-requests")) != "") {
+		return true
+	}
+	if len(responseBody) == 0 {
+		return false
+	}
+	errorType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.type").String()))
+	errorCode := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.code").String()))
+	return errorType == "requests" || errorType == "tokens" ||
+		(errorCode == "rate_limit_exceeded" && errorType != "usage_limit_reached")
+}
+
+func openAIAPIKeyRateLimitResetAt(headers http.Header, now time.Time) *time.Time {
+	if headers == nil {
+		return nil
+	}
+	for _, header := range []string{"x-ratelimit-reset-requests", "Retry-After"} {
+		raw := strings.TrimSpace(headers.Get(header))
+		if raw == "" {
+			continue
+		}
+		if resetAt := parseRetryAfterResetTime(http.Header{"Retry-After": []string{raw}}, now); resetAt != nil && resetAt.After(now) {
+			return resetAt
+		}
+		if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
+			resetAt := now.Add(time.Duration(seconds * float64(time.Second)))
+			return &resetAt
+		}
+		if duration := parseOpenAIAPIKeyResetDuration(raw); duration > 0 {
+			resetAt := now.Add(duration)
+			return &resetAt
+		}
+	}
+	return nil
+}
+
+func parseOpenAIAPIKeyResetDuration(raw string) time.Duration {
+	parts := strings.Fields(strings.ToLower(strings.TrimSpace(raw)))
+	if len(parts) != 1 {
+		return 0
+	}
+	value := strings.TrimSpace(parts[0])
+	for _, suffix := range []struct {
+		text string
+		unit time.Duration
+	}{
+		{"ms", time.Millisecond}, {"s", time.Second}, {"m", time.Minute}, {"h", time.Hour},
+	} {
+		if strings.HasSuffix(value, suffix.text) {
+			number := strings.TrimSuffix(value, suffix.text)
+			seconds, err := strconv.ParseFloat(number, 64)
+			if err == nil && seconds > 0 {
+				return time.Duration(seconds * float64(suffix.unit))
+			}
+		}
+	}
+	return 0
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {
