@@ -1220,6 +1220,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 							continue
 						}
 					}
+					selectionCtx = freezeOpenAIStickyBindingAfterUpstreamReject(c, selectionCtx, failoverErr)
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					if lastFailoverErr == nil ||
@@ -1899,6 +1900,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 							continue
 						}
 					}
+					selectionCtx = freezeOpenAIStickyBindingAfterUpstreamReject(c, selectionCtx, failoverErr)
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
@@ -2029,6 +2031,10 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 			status = http.StatusServiceUnavailable
 		}
 		h.anthropicStreamingAwareError(c, status, "api_error", failoverErr.ClientMessage, streamStarted)
+		return
+	}
+	if failoverErr.IsOpenAIUpstreamRejectFailover() && failoverErr.StatusCode == http.StatusBadRequest {
+		h.writeAnthropicUpstreamRejectExhausted(c, failoverErr, streamStarted)
 		return
 	}
 	// A failed or error frame that triggered the failover no longer reaches the
@@ -4379,6 +4385,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
+	if failoverErr.IsOpenAIUpstreamRejectFailover() && statusCode == http.StatusBadRequest {
+		h.writeOpenAIUpstreamRejectExhausted(c, failoverErr, streamStarted)
+		return
+	}
 	if statusCode == http.StatusBadRequest && service.IsOpenAICompatibleModelNotFound400(responseBody) && !streamStarted {
 		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody))
 		service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
@@ -4426,12 +4436,28 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 	responseBody []byte,
 	streamStarted bool,
 ) bool {
-	if h.errorPassthroughService == nil || statusCode <= 0 || len(responseBody) == 0 {
+	respCode, msg, ok := h.resolveOpenAIFailoverPassthroughRule(c, statusCode, responseBody)
+	if !ok {
 		return false
+	}
+	h.handleStreamingAwareError(c, respCode, "upstream_error", msg, streamStarted)
+	return true
+}
+
+// resolveOpenAIFailoverPassthroughRule returns the client status and message of
+// the configured error passthrough rule matching an exhausted failover, leaving
+// the wire format to the caller.
+func (h *OpenAIGatewayHandler) resolveOpenAIFailoverPassthroughRule(
+	c *gin.Context,
+	statusCode int,
+	responseBody []byte,
+) (int, string, bool) {
+	if h.errorPassthroughService == nil || statusCode <= 0 || len(responseBody) == 0 {
+		return 0, "", false
 	}
 	rule := h.errorPassthroughService.MatchRule("openai", statusCode, responseBody)
 	if rule == nil {
-		return false
+		return 0, "", false
 	}
 
 	respCode := statusCode
@@ -4447,9 +4473,7 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 	if rule.SkipMonitoring {
 		c.Set(service.OpsSkipPassthroughKey, true)
 	}
-
-	h.handleStreamingAwareError(c, respCode, "upstream_error", msg, streamStarted)
-	return true
+	return respCode, msg, true
 }
 
 func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError) (int, string) {
