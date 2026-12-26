@@ -405,3 +405,50 @@ func TestAccountHandlerListSchedulerScoreIgnoresPagination(t *testing.T) {
 	require.Less(t, payload.Data.Items[0].SchedulerScore.BaseScore, 3.75)
 	require.Empty(t, payload.Data.Items[0].SchedulerScores)
 }
+
+func TestAccountHandlerListAndGetByIDSetPrivateNoCache(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	adminSvc := newStubAdminService()
+	now := time.Now().UTC()
+	account := service.Account{
+		ID:          512,
+		Name:        "sync-account",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeOAuth,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 2,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	adminSvc.accounts = []service.Account{account}
+	adminSvc.getAccountResult = &account
+	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router.GET("/api/v1/admin/accounts", handler.List)
+	router.GET("/api/v1/admin/accounts/:id", handler.GetByID)
+
+	recLite := httptest.NewRecorder()
+	router.ServeHTTP(recLite, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?page=1&page_size=20&lite=1", nil))
+	require.Equal(t, http.StatusOK, recLite.Code)
+	require.Equal(t, "private, no-cache", recLite.Header().Get("Cache-Control"))
+	etag := recLite.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+
+	rec304 := httptest.NewRecorder()
+	req304 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?page=1&page_size=20&lite=1", nil)
+	req304.Header.Set("If-None-Match", etag)
+	router.ServeHTTP(rec304, req304)
+	require.Equal(t, http.StatusNotModified, rec304.Code)
+	require.Equal(t, "private, no-cache", rec304.Header().Get("Cache-Control"))
+
+	recFull := httptest.NewRecorder()
+	router.ServeHTTP(recFull, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?page=1&page_size=20", nil))
+	require.Equal(t, http.StatusOK, recFull.Code)
+	require.Equal(t, "private, no-cache", recFull.Header().Get("Cache-Control"))
+
+	recDetail := httptest.NewRecorder()
+	router.ServeHTTP(recDetail, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/512", nil))
+	require.Equal(t, http.StatusOK, recDetail.Code)
+	require.Equal(t, "private, no-cache", recDetail.Header().Get("Cache-Control"))
+}

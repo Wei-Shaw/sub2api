@@ -844,6 +844,8 @@ func (h *AccountHandler) List(c *gin.Context) {
 
 	h.enrichShadowParents(c.Request.Context(), result)
 
+	c.Header("Cache-Control", "private, no-cache")
+
 	if lite {
 		compact := make([]AccountListItemWithConcurrency, len(result))
 		for i := range result {
@@ -970,6 +972,7 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	if h.accountTestService != nil && account != nil && account.IsGrok() {
 		result.GrokModelDiagnostics = h.accountTestService.GetGrokModelDiagnostics(c.Request.Context(), account)
 	}
+	c.Header("Cache-Control", "private, no-cache")
 	response.Success(c, result)
 }
 
