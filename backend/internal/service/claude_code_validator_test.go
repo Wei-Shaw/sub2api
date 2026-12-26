@@ -328,6 +328,52 @@ func TestClaudeCodeValidator_SecurityMonitorWithoutBillingBlock(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeValidator_BackgroundStateClassifierWithoutBillingBlock(t *testing.T) {
+	raw, err := os.ReadFile("testdata/background_state_system_prompt.txt")
+	require.NoError(t, err)
+	prompt := string(raw)
+
+	tests := []struct {
+		name       string
+		system     []string
+		wantAccept bool
+	}{
+		{name: "official classifier request", system: []string{prompt}, wantAccept: true},
+		{name: "with trailing supplement entry", system: []string{prompt, "HANDED OVER FOR THE USER'S OWN MERGE OR REVIEW"}, wantAccept: true},
+		{name: "truncated prompt", system: []string{prompt[:4000]}},
+		{name: "prefix not at start", system: []string{"Preamble. " + prompt}},
+	}
+	for _, marker := range []string{"THE FOUR STATES", "THE HARD BOUNDARIES", "OTHER DISAMBIGUATION:", `"output.result"`} {
+		tests = append(tests, struct {
+			name       string
+			system     []string
+			wantAccept bool
+		}{name: "missing marker " + marker, system: []string{strings.ReplaceAll(prompt, marker, "ALTERED")}})
+	}
+
+	validator := NewClaudeCodeValidator()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://example.com/v1/messages?beta=true", nil)
+			req.Header.Set("User-Agent", "claude-cli/2.1.351 (external, cli)")
+			req.Header.Set("X-App", "cli-bg")
+			req.Header.Set("anthropic-beta", "claude-code-20250219")
+			req.Header.Set("anthropic-version", "2023-06-01")
+
+			system := make([]any, 0, len(tt.system))
+			for _, text := range tt.system {
+				system = append(system, map[string]any{"type": "text", "text": text})
+			}
+			body := map[string]any{
+				"model":    "claude-opus-4-5",
+				"system":   system,
+				"metadata": map[string]any{"user_id": claudeCodeMetadataUserIDJSON},
+			}
+			require.Equal(t, tt.wantAccept, validator.Validate(req, body))
+		})
+	}
+}
+
 func TestClaudeCodeValidator_BillingBlockVSCodeEntrypointRecognized(t *testing.T) {
 	// 回归：Claude Code 在 VSCode 扩展内运行时，计费块入口为 cc_entrypoint=claude-vscode
 	// 而非 cli。其安全监视器子请求同样不携带身份 prose，此前写死 cc_entrypoint=cli 的
