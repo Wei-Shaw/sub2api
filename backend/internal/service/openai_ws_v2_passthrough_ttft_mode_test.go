@@ -104,7 +104,15 @@ func openAIWSTTFTModeHTTPExpectedMs(t *testing.T, events []openAIWSTTFTModeTestE
 	return 0
 }
 
-func TestOpenAIWSPassthroughFirstTokenFollowsTTFTMode(t *testing.T) {
+func TestOpenAIWSFirstTokenFollowsTTFTMode(t *testing.T) {
+	for _, ingressMode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool} {
+		t.Run(ingressMode, func(t *testing.T) {
+			testOpenAIWSFirstTokenByMode(t, ingressMode)
+		})
+	}
+}
+
+func testOpenAIWSFirstTokenByMode(t *testing.T, ingressMode string) {
 	for _, mode := range []string{OpenAITTFTModeSemantic, OpenAITTFTModeVisible} {
 		t.Run(mode, func(t *testing.T) {
 			for _, client := range []struct {
@@ -112,19 +120,18 @@ func TestOpenAIWSPassthroughFirstTokenFollowsTTFTMode(t *testing.T) {
 				delay time.Duration
 			}{{"immediate", 0}, {"delayed", 75 * time.Millisecond}} {
 				t.Run(client.name, func(t *testing.T) {
-					runOpenAIWSPassthroughTTFTModeCase(t, mode, client.delay)
+					runOpenAIWSTTFTModeCase(t, ingressMode, mode, client.delay)
 				})
 			}
 		})
 	}
 }
 
-func runOpenAIWSPassthroughTTFTModeCase(t *testing.T, mode string, clientDelay time.Duration) {
+func runOpenAIWSTTFTModeCase(t *testing.T, ingressMode, mode string, clientDelay time.Duration) {
 	gin.SetMode(gin.TestMode)
+	previousSettings, _ := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
 	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{openAITTFTMode: mode, expiresAt: time.Now().Add(time.Minute).UnixNano()})
-	t.Cleanup(func() {
-		gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{openAITTFTMode: OpenAITTFTModeSemantic, expiresAt: time.Now().Add(time.Minute).UnixNano()})
-	})
+	t.Cleanup(func() { gatewayForwardingCache.Store(previousSettings) })
 
 	const reasoningDelay = 600 * time.Millisecond
 	const tolerance = 250 * time.Millisecond
@@ -158,19 +165,27 @@ func runOpenAIWSPassthroughTTFTModeCase(t *testing.T, mode string, clientDelay t
 	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
 	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
 	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+	cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+	dialer := &openAIWSSingleConnDialer{conn: upstreamConn}
+	pool := newOpenAIWSConnPool(cfg)
+	pool.setClientDialerForTest(dialer)
+	t.Cleanup(pool.Close)
 	svc := &OpenAIGatewayService{
 		cfg:                       cfg,
 		httpUpstream:              &httpUpstreamRecorder{},
 		cache:                     &stubGatewayCache{},
 		openaiWSResolver:          NewOpenAIWSProtocolResolver(cfg),
 		toolCorrector:             NewCodexToolCorrector(),
-		openaiWSPassthroughDialer: &openAIWSSingleConnDialer{conn: upstreamConn},
+		openaiWSPassthroughDialer: dialer,
+		openaiWSPool:              pool,
 	}
 	account := &Account{
 		ID: 454, Name: "openai-ws-ttft-mode", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
 		Status: StatusActive, Schedulable: true, Concurrency: 1,
 		Credentials: map[string]any{"api_key": "sk-test"},
-		Extra:       map[string]any{"openai_apikey_responses_websockets_v2_mode": OpenAIWSIngressModePassthrough},
+		Extra:       map[string]any{"openai_apikey_responses_websockets_v2_mode": ingressMode},
 	}
 
 	resultCh := make(chan *OpenAIForwardResult, len(turns))
@@ -234,6 +249,10 @@ func runOpenAIWSPassthroughTTFTModeCase(t *testing.T, mode string, clientDelay t
 		got := time.Duration(*result.FirstTokenMs) * time.Millisecond
 		require.GreaterOrEqual(t, got, expected, "turn %d first token must not precede the SSE first-token event", i+1)
 		require.Less(t, got, expected+tolerance, "turn %d first token must match the SSE rule for mode %s", i+1, mode)
+		require.NotNil(t, result.ScheduleFirstTokenMs())
+		if ingressMode == OpenAIWSIngressModeCtxPool && mode == OpenAITTFTModeSemantic {
+			require.GreaterOrEqual(t, *result.ScheduleFirstTokenMs()-*result.FirstTokenMs, int(reasoningDelay.Milliseconds()))
+		}
 	}
 	_ = clientConn.Close(coderws.StatusNormalClosure, "done")
 }
