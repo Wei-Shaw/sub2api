@@ -398,6 +398,33 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('loads, saves, and clears passthrough native client tool preservation for OpenAI API Key accounts only', async () => {
+    const oauthAccount = buildAccount()
+    oauthAccount.type = 'oauth'
+    oauthAccount.extra = { openai_passthrough: true }
+    const oauthWrapper = mountModal(oauthAccount)
+    expect(oauthWrapper.find('[data-testid="edit-openai-passthrough-preserve-client-tools"]').exists()).toBe(false)
+    oauthWrapper.unmount()
+
+    const account = buildAccount()
+    account.type = 'apikey'
+    account.extra = { openai_passthrough: true, openai_passthrough_preserve_client_tools: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="edit-openai-passthrough-preserve-client-tools"]')
+    expect(toggle.element.checked).toBe(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_passthrough_preserve_client_tools).toBe(true)
+
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    await wrapper.get('[data-testid="edit-openai-passthrough-toggle"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('openai_passthrough_preserve_client_tools')
+    wrapper.unmount()
+  })
+
   it('passes existing non-identity mappings to the whitelist selector and preserves them on save', async () => {
     const account = buildAccount()
     account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-latest': 'deepseek-chat' }
