@@ -159,46 +159,9 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		respBody := s.readUpstreamErrorBody(resp)
-		resp.Body = io.NopCloser(bytes.NewReader(respBody))
-		upstreamMsg := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody))
-		if upstreamMsg == "" {
-			upstreamMsg = fmt.Sprintf("xAI upstream returned status %d", resp.StatusCode)
-		}
-		kind := "http_error"
-		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
-			kind = "failover"
-		}
-		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-			ProxyID:            opsUpstreamProxyID(account),
-			ProxyName:          opsUpstreamProxyName(account),
-			Platform:           account.Platform,
-			AccountID:          account.ID,
-			AccountName:        account.Name,
-			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
-			Kind:               kind,
-			Message:            upstreamMsg,
-		})
-		errCtx := withGrokTeamRateLimitModel(ctx, upstreamModel)
-		s.handleGrokAccountUpstreamError(errCtx, account, resp.StatusCode, resp.Header, respBody)
-		// Quota/rate-limit responses stamp the team+model overlay. Capacity is
-		// request pressure and must not hide sibling accounts.
-		if shouldMarkGrokTeamModelRateLimit(resp.StatusCode, respBody) {
-			markGrokTeamModelRateLimit(account, upstreamModel, resolveGrokTeamRateLimitUntil(time.Now().Add(grokTeamRateLimitDefaultTTL), time.Now()))
-		}
-		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
-			retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, respBody)
-			return nil, &UpstreamFailoverError{
-				StatusCode:               resp.StatusCode,
-				ResponseBody:             respBody,
-				ResponseHeaders:          resp.Header.Clone(),
-				RetryableOnSameAccount:   retryable,
-				RequestScopedTransient:   retryable && resp.StatusCode == http.StatusTooManyRequests,
-				SameAccountRetryDelay:    retryDelay,
-				SameAccountRetryDeadline: retryDeadline,
-				SameAccountRetryMax:      retryMax,
-			}
+		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		if err := s.handleGrokTextUpstreamError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, true); err != nil {
+			return nil, err
 		}
 		return s.handleErrorResponse(ctx, resp, c, account, patchedBody, upstreamModel)
 	}
@@ -1459,7 +1422,7 @@ func (s *OpenAIGatewayService) describeGrokComposerImage(
 			upstreamMsg = fmt.Sprintf("xAI image bridge upstream returned status %d", resp.StatusCode)
 		}
 		kind := "http_error"
-		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
+		if s.shouldFailoverGrokUpstreamError(account, resp.StatusCode, respBody) {
 			kind = "failover"
 		}
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1474,7 +1437,7 @@ func (s *OpenAIGatewayService) describeGrokComposerImage(
 			Message:            upstreamMsg,
 		})
 		s.handleGrokAccountUpstreamError(withGrokTeamRateLimitModel(ctx, grokComposerImageBridgeVisionModel), account, resp.StatusCode, resp.Header, respBody)
-		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
+		if s.shouldFailoverGrokUpstreamError(account, resp.StatusCode, respBody) {
 			retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, respBody)
 			return "", OpenAIUsage{}, &UpstreamFailoverError{
 				StatusCode:               resp.StatusCode,
@@ -2048,6 +2011,83 @@ func persistGrokTransientModelCooldown(account *Account, decision GrokUpstreamFa
 	return true
 }
 
+// Both public text endpoints can receive the same refusal in one client turn.
+func (s *OpenAIGatewayService) handleGrokTextUpstreamError(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, respBody []byte, upstreamMsg, upstreamModel string, nativeResponses bool) error {
+	failover := s.shouldFailoverGrokUpstreamError(account, resp.StatusCode, respBody)
+	detail := ""
+	policy := false
+	if resp.StatusCode == http.StatusForbidden {
+		policy = isGrokContentPolicyRejection(resp.StatusCode, respBody)
+		upstreamMsg = "xAI upstream returned status 403"
+		if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
+			maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
+			if maxBytes <= 0 {
+				maxBytes = 2048
+			}
+			detail = truncateString(grokForbiddenDetail(respBody, policy), maxBytes)
+		}
+		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, detail)
+	} else if upstreamMsg == "" {
+		upstreamMsg = fmt.Sprintf("xAI upstream returned status %d", resp.StatusCode)
+	}
+	kind := "http_error"
+	if failover {
+		kind = "failover"
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		UpstreamStatusCode: resp.StatusCode,
+		UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
+		Kind:               kind,
+		Message:            upstreamMsg,
+		Detail:             detail,
+	})
+	errCtx := withGrokTeamRateLimitModel(ctx, upstreamModel)
+	s.handleGrokAccountUpstreamError(errCtx, account, resp.StatusCode, resp.Header, respBody)
+	// Quota/rate-limit responses stamp the team+model overlay. Capacity is
+	// request pressure and must not hide sibling accounts.
+	if nativeResponses && shouldMarkGrokTeamModelRateLimit(resp.StatusCode, respBody) {
+		markGrokTeamModelRateLimit(account, upstreamModel, resolveGrokTeamRateLimitUntil(time.Now().Add(grokTeamRateLimitDefaultTTL), time.Now()))
+	}
+	if failover {
+		retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, respBody)
+		return &UpstreamFailoverError{
+			StatusCode:               resp.StatusCode,
+			ResponseBody:             respBody,
+			ResponseHeaders:          resp.Header.Clone(),
+			RetryableOnSameAccount:   retryable,
+			RequestScopedTransient:   retryable && resp.StatusCode == http.StatusTooManyRequests,
+			SameAccountRetryDelay:    retryDelay,
+			SameAccountRetryDeadline: retryDeadline,
+			SameAccountRetryMax:      retryMax,
+		}
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		return nil
+	}
+	status, code, message := http.StatusBadRequest, "invalid_request", "Request rejected by upstream"
+	if policy {
+		status, code, message = http.StatusForbidden, "content_policy_violation", "Request blocked by upstream content policy"
+		if hit, cyberCode, _ := detectOpenAICyberPolicy(respBody); hit {
+			MarkOpsCyberPolicy(c, CyberPolicyMark{Code: cyberCode, Message: message, UpstreamStatus: resp.StatusCode})
+		}
+	} else if isGrokAccountNeutralForbidden(account, resp.StatusCode, respBody) {
+		if nativeResponses {
+			s.verifyGrokForbiddenAccount(account.ID, upstreamModel)
+		}
+	} else {
+		return nil
+	}
+	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	MarkResponseCommitted(c)
+	c.JSON(status, gin.H{"error": gin.H{"type": "invalid_request_error", "code": code, "message": message}})
+	return fmt.Errorf("grok: %s (upstream 403)", message)
+}
+
 func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte) {
 	if s == nil || account == nil {
 		return
@@ -2062,7 +2102,16 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 	// Capacity 429 is model pressure, not account quota exhaustion. Keep the
 	// snapshot for observability but do not install account-level rate limiting;
 	// the failover decision below applies a bounded model-scoped block instead.
-	s.updateGrokUsageSnapshotWithRateLimit(ctx, account, snapshot, decision.Class != GrokFailureModelCapacity)
+	// A 403 without account evidence gets the same treatment: its headers must
+	// not rate-limit the account before the response itself is classified.
+	accountNeutral := isGrokAccountNeutralForbidden(account, statusCode, responseBody)
+	s.updateGrokUsageSnapshotWithRateLimit(ctx, account, snapshot, decision.Class != GrokFailureModelCapacity && !accountNeutral)
+	if accountNeutral {
+		// Cooling the account here lets one request quarantine every account
+		// on its failover chain.
+		slog.Info("grok_unclassified_forbidden_account_state_skipped", "account_id", account.ID)
+		return
+	}
 
 	// Body-first free-usage / empty / billing / capacity must run before the
 	// status switch so non-429 free-usage bodies still cool the account.
@@ -2140,6 +2189,43 @@ func isGrokSpendingLimitError(responseBody []byte) bool {
 	)))
 	return strings.Contains(message, "spending limit") ||
 		strings.Contains(message, "run out of credits")
+}
+
+// An unclassified refusal ends the user request immediately. Verify access
+// separately, without carrying request data, before changing scheduling state.
+func (s *OpenAIGatewayService) verifyGrokForbiddenAccount(accountID int64, model string) {
+	if s.accountRepo == nil || s.httpUpstream == nil {
+		return
+	}
+	if _, running := s.grokForbiddenChecks.LoadOrStore(accountID, struct{}{}); running {
+		return
+	}
+	go func() {
+		defer s.grokForbiddenChecks.Delete(accountID)
+		ctx, cancel := context.WithTimeout(context.Background(), grokQuotaUpstreamTimeout)
+		defer cancel()
+		account, err := s.accountRepo.GetByID(ctx, accountID)
+		if err != nil || account == nil || account.Platform != PlatformGrok || account.IsPoolMode() {
+			return
+		}
+		token, err := grokTestAccessToken(ctx, account, s.grokTokenProvider)
+		if err != nil {
+			return
+		}
+
+		resp, err := doGrokResponsesAccountTest(ctx, account, token, model, s.cfg, s.settingService, s.httpUpstream)
+		if err != nil {
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			body := s.readUpstreamErrorBody(resp)
+			if !isGrokContentPolicyRejection(resp.StatusCode, body) && !isGrokEdgeForbidden(body) {
+				s.tempUnscheduleGrok(ctx, account, 30*time.Minute, "grok account test denied")
+			}
+		}
+	}()
 }
 
 func (s *OpenAIGatewayService) tempUnscheduleGrok(ctx context.Context, account *Account, cooldown time.Duration, reason string) {
