@@ -70,6 +70,10 @@ type TestEvent struct {
 type AccountTestOptions struct {
 	ImageDataURL string
 	AudioDataURL string
+	// RawPrompt 覆盖 OpenAI Responses 探针的默认 "hi" 文本（降智检测取样用）。
+	RawPrompt string
+	// OmitInstructions 不下发默认 Codex instructions（降智检测取样用，避免代理提示词干扰数字指纹）。
+	OmitInstructions bool
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -455,7 +459,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		case APIProtocolAdaptive:
 			return s.testCNProviderAdaptiveConnection(c, account, modelID, prompt)
 		case APIProtocolResponses:
-			return s.testOpenAIAccountConnection(c, account, modelID, prompt, normalizeAccountTestMode(mode))
+			return s.testOpenAIAccountConnection(c, account, modelID, prompt, normalizeAccountTestMode(mode), testOpts)
 		case APIProtocolChatCompletions:
 			return s.testCNProviderChatCompletionsConnection(c, account, modelID, prompt)
 		case APIProtocolAnthropic:
@@ -464,7 +468,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 
 	if account.IsOpenAI() {
-		return s.testOpenAIAccountConnection(c, account, modelID, prompt, normalizeAccountTestMode(mode))
+		return s.testOpenAIAccountConnection(c, account, modelID, prompt, normalizeAccountTestMode(mode), testOpts)
 	}
 
 	if account.IsGemini() {
@@ -889,9 +893,10 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 }
 
 // testOpenAIAccountConnection tests an OpenAI account's connection
-func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string) error {
+func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string, opts ...AccountTestOptions) error {
 	ctx := c.Request.Context()
 	mode = normalizeAccountTestMode(mode)
+	testOpts := firstAccountTestOptions(opts)
 
 	// Default to openai.DefaultTestModel for OpenAI testing
 	testModelID := modelID
@@ -985,7 +990,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// A standard Platform API connectivity test must not identify as Codex:
 	// an organization can have Responses access without Codex API-key access.
 	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
-	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
+	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth, testOpts)
 	if officialAPIKey {
 		delete(payload, "instructions")
 	}
@@ -1071,7 +1076,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 				return s.sendErrorAndEnd(c, fmt.Sprintf("Agent Identity task recovery failed: %s", err.Error()))
 			}
 			c.Request = c.Request.WithContext(markAgentIdentityTaskRecoveryTried(ctx))
-			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode)
+			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode, testOpts)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
@@ -2880,7 +2885,13 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 }
 
 // createOpenAITestPayload creates a test payload for OpenAI Responses API
-func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
+func createOpenAITestPayload(modelID string, isOAuth bool, opts ...AccountTestOptions) map[string]any {
+	testOpts := firstAccountTestOptions(opts)
+	promptText := "hi"
+	if trimmed := strings.TrimSpace(testOpts.RawPrompt); trimmed != "" {
+		promptText = trimmed
+	}
+
 	payload := map[string]any{
 		"model": modelID,
 		"input": []map[string]any{
@@ -2889,7 +2900,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 				"content": []map[string]any{
 					{
 						"type": "input_text",
-						"text": "hi",
+						"text": promptText,
 					},
 				},
 			},
@@ -2903,7 +2914,9 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 	}
 
 	// Codex and compatible upstreams use the default Codex instructions.
-	payload["instructions"] = openai.DefaultInstructions
+	if !testOpts.OmitInstructions {
+		payload["instructions"] = openai.DefaultInstructions
+	}
 
 	return payload
 }
@@ -3466,6 +3479,28 @@ func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID in
 		StartedAt:    startedAt,
 		FinishedAt:   finishedAt,
 	}, nil
+}
+
+// RunPromptSample runs one account probe with a caller-supplied prompt and returns the reply text.
+// It reuses the full account test path (credentials, headers, model mapping, account proxy and SSE
+// parsing) through an in-memory recorder, so no HTTP response is written to a real client.
+// Used by the model-fingerprint (degrade) check to sample OpenAI OAuth accounts.
+func (s *AccountTestService) RunPromptSample(ctx context.Context, accountID int64, modelID, prompt string, omitInstructions bool) (string, string, error) {
+	w := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(w)
+	ginCtx.Request = (&http.Request{}).WithContext(ctx)
+	ginCtx.Set(accountTestBackgroundKey, true)
+
+	testErr := s.TestAccountConnection(ginCtx, accountID, modelID, "", AccountTestModeDefault, AccountTestOptions{
+		RawPrompt:        prompt,
+		OmitInstructions: omitInstructions,
+	})
+
+	responseText, errMsg := parseTestSSEOutput(w.Body.String())
+	if testErr != nil && errMsg == "" {
+		errMsg = testErr.Error()
+	}
+	return responseText, errMsg, testErr
 }
 
 // parseTestSSEOutput extracts response text and error message from captured SSE output.

@@ -588,6 +588,10 @@ const (
 	// SettingKeyOpenCodeGoUsageSettings stores the opt-in global runner switch and interval.
 	SettingKeyOpenCodeGoUsageSettings = "opencode_go_usage_settings"
 
+	// SettingKeyDegradeCheckAutoSettings stores the opt-in automatic degrade-check
+	// runner settings (enabled, interval and the model name to probe).
+	SettingKeyDegradeCheckAutoSettings = "degrade_check_auto_settings"
+
 	// =========================
 	// Overload Cooldown (529)
 	// =========================

@@ -19,6 +19,14 @@
               <Icon name="chart" size="sm" class="text-indigo-500" />
               {{ t('admin.accounts.viewStats') }}
             </button>
+            <button v-if="canDegradeCheck" @click="$emit('degrade-check', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+              <Icon name="search" size="sm" class="text-violet-500" />
+              {{ t('admin.accounts.degradeCheck.menu') }}
+            </button>
+            <button v-if="hasDegradeSuspect" @click="$emit('clear-degrade-suspect', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-emerald-600 hover:bg-gray-100 dark:hover:bg-dark-700">
+              <Icon name="checkCircle" size="sm" />
+              {{ t('admin.accounts.degradeCheck.clearSuspect') }}
+            </button>
             <button @click="$emit('schedule', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="clock" size="sm" class="text-orange-500" />
               {{ t('admin.scheduledTests.schedule') }}
@@ -71,7 +79,7 @@ import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 
 const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()
-const emit = defineEmits(['close', 'test', 'stats', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
+const emit = defineEmits(['close', 'test', 'stats', 'degrade-check', 'clear-degrade-suspect', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
 const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
 const { width: viewportWidth, height: viewportHeight } = useWindowSize()
@@ -109,6 +117,28 @@ useResizeObserver(menuRef, updatePosition)
 const canDuplicate = computed(() => {
   if (!props.account || props.account.parent_account_id != null) return false
   return ['apikey', 'upstream', 'bedrock', 'service_account'].includes(props.account.type)
+})
+// 降智检测：API Key / 上游透传账号凭 base_url + api_key 直连上游；
+// OpenAI OAuth 账号走账号自身的 Codex 通道取样。影子账号不持凭据；
+// antigravity / composite 的上游契约与 SDK 支持的协议不一致。
+const canDegradeCheck = computed(() => {
+  const account = props.account
+  if (!account || account.parent_account_id != null) return false
+  if (account.platform === 'openai' && ['oauth', 'setup-token'].includes(account.type)) return true
+  if (!['apikey', 'upstream'].includes(account.type)) return false
+  if (['antigravity', 'composite'].includes(account.platform)) return false
+  const credentialsStatus = account.credentials_status
+  if (credentialsStatus && typeof credentialsStatus === 'object') {
+    return credentialsStatus.has_api_key === true
+  }
+  // 后端未返回 credentials_status 时不拦截，由后端给出明确错误。
+  return true
+})
+// 降智检测写入的「疑似降智」标记：存在时提供手动解除入口。
+const hasDegradeSuspect = computed(() => {
+  const extra = props.account?.extra as Record<string, unknown> | undefined
+  const marker = extra?.degrade_suspect
+  return Boolean(marker && typeof marker === 'object')
 })
 const isRateLimited = computed(() => {
   if (props.account?.rate_limit_reset_at && new Date(props.account.rate_limit_reset_at) > new Date()) {
