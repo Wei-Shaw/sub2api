@@ -2137,6 +2137,21 @@ func TestValidateConfigErrors(t *testing.T) {
 			wantErr: "gateway.max_same_account_retries_gemini",
 		},
 		{
+			name:    "gateway openai capacity shed same account retries negative",
+			mutate:  func(c *Config) { c.Gateway.OpenAICapacityShedSameAccountRetries = -1 },
+			wantErr: "gateway.openai_capacity_shed_same_account_retries",
+		},
+		{
+			name:    "gateway openai capacity shed same account retries too large",
+			mutate:  func(c *Config) { c.Gateway.OpenAICapacityShedSameAccountRetries = 11 },
+			wantErr: "gateway.openai_capacity_shed_same_account_retries",
+		},
+		{
+			name:    "gateway openai capacity shed retry delay too large",
+			mutate:  func(c *Config) { c.Gateway.OpenAICapacityShedRetryDelayMS = 10001 },
+			wantErr: "gateway.openai_capacity_shed_retry_delay_ms",
+		},
+		{
 			name:    "gateway openai first output timeout below minimum",
 			mutate:  func(c *Config) { c.Gateway.OpenAIFirstOutputTimeoutSeconds = 29 },
 			wantErr: "gateway.openai_first_output_timeout_seconds",

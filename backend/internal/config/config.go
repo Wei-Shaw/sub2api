@@ -1232,6 +1232,13 @@ type GatewayConfig struct {
 	MaxAccountSwitchesGemini int `mapstructure:"max_account_switches_gemini"`
 	// Gemini 同账号重试次数（429/5xx 等可重试错误在换号前对同一账号的重发次数，不含首次请求）
 	MaxSameAccountRetriesGemini int `mapstructure:"max_same_account_retries_gemini"`
+	// OpenAICapacityShedSameAccountRetries: OpenAI 上游容量降载（server_is_overloaded / slow_down）
+	// 且 Retry-After 超过内置同号重试上限（8s）时，在客户端收到任何输出前对同一账号的额外重放次数。
+	// 0 表示关闭（默认，保持原有行为：直接换号，账号耗尽即返回 503）。上限 10；实际次数还受账号级
+	// 同号重试预算（pool_mode_retry_count，非池模式默认 3）约束。
+	OpenAICapacityShedSameAccountRetries int `mapstructure:"openai_capacity_shed_same_account_retries"`
+	// OpenAICapacityShedRetryDelayMS: 上述容量降载同号重放的固定间隔（毫秒），忽略上游给出的分钟级 Retry-After。
+	OpenAICapacityShedRetryDelayMS int `mapstructure:"openai_capacity_shed_retry_delay_ms"`
 
 	// Let the upstream decide whether to stream thought summaries on Antigravity Gemini compatibility requests.
 	AntigravityGeminiOmitIncludeThoughts bool `mapstructure:"antigravity_gemini_omit_include_thoughts"`
@@ -2605,6 +2612,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.max_account_switches", 10)
 	viper.SetDefault("gateway.max_account_switches_gemini", 3)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
+	viper.SetDefault("gateway.openai_capacity_shed_same_account_retries", 0)
+	viper.SetDefault("gateway.openai_capacity_shed_retry_delay_ms", 1500)
 	viper.SetDefault("gateway.force_codex_cli", false)
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
@@ -3582,6 +3591,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.MaxSameAccountRetriesGemini < 0 || c.Gateway.MaxSameAccountRetriesGemini > 10 {
 		return fmt.Errorf("gateway.max_same_account_retries_gemini must be between 0-10")
+	}
+	if c.Gateway.OpenAICapacityShedSameAccountRetries < 0 || c.Gateway.OpenAICapacityShedSameAccountRetries > 10 {
+		return fmt.Errorf("gateway.openai_capacity_shed_same_account_retries must be between 0-10")
+	}
+	if c.Gateway.OpenAICapacityShedRetryDelayMS < 0 || c.Gateway.OpenAICapacityShedRetryDelayMS > 10000 {
+		return fmt.Errorf("gateway.openai_capacity_shed_retry_delay_ms must be between 0-10000")
 	}
 	if c.Gateway.OpenAIFirstOutputTimeoutSeconds < 0 || c.Gateway.OpenAIFirstOutputTimeoutSeconds > 600 ||
 		(c.Gateway.OpenAIFirstOutputTimeoutSeconds > 0 && c.Gateway.OpenAIFirstOutputTimeoutSeconds < 30) {
