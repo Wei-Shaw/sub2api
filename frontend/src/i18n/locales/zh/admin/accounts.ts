@@ -1412,6 +1412,34 @@ export default {
         authMethod: '授权方式',
         manualAuth: '手动授权',
         cookieAutoAuth: 'Cookie 自动授权',
+        directSetupTokenAuth: '直接粘贴 Setup Token',
+        directSetupTokenDesc:
+          '直接粘贴通过 Claude CLI（claude setup-token）生成的长期令牌（sk-ant-oat01-...），无需打开浏览器授权。',
+        setupTokenLabel: 'Setup Token',
+        setupTokenPlaceholder:
+          '每行一个 Setup Token，例如：\nsk-ant-oat01-xxxxx...\nsk-ant-oat01-yyyyy...',
+        setupTokenPlaceholderSingle: 'sk-ant-oat01-xxxxx...',
+        setupTokenHint:
+          '令牌必须以 sk-ant-oat01- 开头，可通过本地终端执行 claude setup-token 获取。',
+        setupTokenSubmitCreate: '使用 Setup Token 创建账号',
+        setupTokenSubmitReauth: '使用 Setup Token 重新授权',
+        pleaseEnterSetupToken: '请输入至少一个有效的 Setup Token（以 sk-ant-oat01- 开头）',
+        setupTokenSingleOnly: '重新授权仅支持单个 Setup Token，请只粘贴一行令牌',
+        setupTokenInvalidPrefix:
+          'Setup Token 格式不正确，必须以 sk-ant-oat01- 开头（可通过 claude setup-token 获取）',
+        setupTokenSessionKeyMismatch:
+          '检测到您粘贴的是 claude.ai sessionKey（sk-ant-sid01-...），请切换到「Cookie 自动授权」使用',
+        setupTokenAuthCodeMismatch:
+          '检测到您粘贴的是 OAuth 授权码（code#state），请切换到「手动授权」使用',
+        cookieSetupTokenMismatch:
+          '检测到您粘贴的是 CLI Setup Token（sk-ant-oat01-...），请选择「Setup Token」授权方式并切换到「直接粘贴 Setup Token」使用',
+        cookieAuthCodeMismatch:
+          '检测到您粘贴的是 OAuth 授权码（code#state），请切换到「手动授权」使用',
+        manualSetupTokenMismatch:
+          '检测到您粘贴的是 CLI Setup Token（sk-ant-oat01-...），请选择「Setup Token」授权方式并切换到「直接粘贴 Setup Token」使用',
+        manualSessionKeyMismatch:
+          '检测到您粘贴的是 claude.ai sessionKey（sk-ant-sid01-...），请切换到「Cookie 自动授权」使用',
+        setupTokenCreateFailed: 'Setup Token #{index}: {error}',
         cookieAutoAuthDesc: '使用 claude.ai sessionKey 自动完成 OAuth 授权，无需手动打开浏览器。',
         sessionKey: 'sessionKey',
         keysCount: '{count} 个密钥',

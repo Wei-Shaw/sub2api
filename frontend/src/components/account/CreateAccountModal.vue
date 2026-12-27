@@ -4067,6 +4067,7 @@
         :show-proxy-warning="form.platform !== 'openai' && form.platform !== 'grok' && !!form.proxy_id"
         :allow-multiple="form.platform === 'anthropic'"
         :show-cookie-option="form.platform === 'anthropic'"
+        :show-setup-token-option="form.platform === 'anthropic' && addMethod === 'setup-token'"
         :show-refresh-token-option="form.platform === 'openai' || form.platform === 'antigravity' || form.platform === 'grok'"
         :show-mobile-refresh-token-option="form.platform === 'openai'"
         :show-session-token-option="false"
@@ -4082,6 +4083,7 @@
         :show-project-id="geminiOAuthType === 'code_assist'"
         @generate-url="handleGenerateUrl"
         @cookie-auth="handleCookieAuth"
+        @direct-setup-token="handleDirectSetupToken"
         @validate-refresh-token="handleValidateRefreshToken"
         @validate-mobile-refresh-token="handleOpenAIValidateMobileRT"
         @validate-session-token="handleValidateSessionToken"
@@ -4525,6 +4527,13 @@ import {
 } from '@/utils/openaiWsMode'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
 import {
+  buildAnthropicDirectSetupTokenCredentials,
+  parseAnthropicTokenLines,
+  validateAnthropicCookieInput,
+  validateAnthropicManualCodeInput,
+  validateAnthropicSetupTokenInput
+} from '@/utils/anthropicAuthInput'
+import {
   normalizeNonNegativeNumberOnBlur,
   normalizePositiveIntOnBlur,
   resolveNonNegativeNumberInput,
@@ -4540,6 +4549,8 @@ interface OAuthFlowExposed {
   oauthState: string
   projectId: string
   sessionKey: string
+  setupToken?: string
+  manualAuthValidationError?: string
   refreshToken: string
   sessionToken: string
   codexSession: string
@@ -5489,7 +5500,12 @@ const canExchangeCode = computed(() => {
   if (form.platform === 'grok') {
     return authCode.trim() && grokOAuth.sessionId.value && !grokOAuth.loading.value
   }
-  return authCode.trim() && oauth.sessionId.value && !oauth.loading.value
+  return Boolean(
+    authCode.trim() &&
+      oauth.sessionId.value &&
+      !oauth.loading.value &&
+      !validateAnthropicManualCodeInput(authCode)
+  )
 })
 
 // Watchers
@@ -7727,9 +7743,77 @@ const handleGrokExchange = async (authCode: string) => {
   }
 }
 
+const buildAnthropicOAuthExtra = (
+  baseExtra?: Record<string, unknown>
+): Record<string, unknown> => {
+  const extra: Record<string, unknown> = { ...(baseExtra || {}) }
+
+  // Add window cost limit settings
+  if (windowCostEnabled.value && windowCostLimit.value != null && windowCostLimit.value > 0) {
+    extra.window_cost_limit = windowCostLimit.value
+    extra.window_cost_sticky_reserve = windowCostStickyReserve.value ?? 10
+  }
+
+  // Add session limit settings
+  if (sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
+    extra.max_sessions = maxSessions.value
+    extra.session_idle_timeout_minutes = sessionIdleTimeout.value ?? 5
+  }
+
+  // Add RPM limit settings
+  if (rpmLimitEnabled.value) {
+    const DEFAULT_BASE_RPM = 15
+    extra.base_rpm = (baseRpm.value != null && baseRpm.value > 0)
+      ? baseRpm.value
+      : DEFAULT_BASE_RPM
+    extra.rpm_strategy = rpmStrategy.value
+    if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
+      extra.rpm_sticky_buffer = rpmStickyBuffer.value
+    }
+  }
+
+  // UMQ mode（独立于 RPM）
+  if (userMsgQueueMode.value) {
+    extra.user_msg_queue_mode = userMsgQueueMode.value
+  }
+
+  // Add TLS fingerprint settings
+  if (tlsFingerprintEnabled.value) {
+    extra.enable_tls_fingerprint = true
+    if (tlsFingerprintProfileId.value) {
+      extra.tls_fingerprint_profile_id = tlsFingerprintProfileId.value
+    }
+  }
+
+  // Add session ID masking settings
+  if (sessionIdMaskingEnabled.value) {
+    extra.session_id_masking_enabled = true
+  }
+
+  // Add cache TTL override settings
+  if (cacheTTLOverrideEnabled.value) {
+    extra.cache_ttl_override_enabled = true
+    extra.cache_ttl_override_target = cacheTTLOverrideTarget.value
+  }
+
+  // Add custom base URL settings
+  if (customBaseUrlEnabled.value && customBaseUrl.value.trim()) {
+    extra.custom_base_url_enabled = true
+    extra.custom_base_url = customBaseUrl.value.trim()
+  }
+
+  return extra
+}
+
 // Anthropic OAuth 授权码兑换
 const handleAnthropicExchange = async (authCode: string) => {
   if (!authCode.trim() || !oauth.sessionId.value) return
+
+  const manualValidation = validateAnthropicManualCodeInput(authCode)
+  if (manualValidation) {
+    oauth.error.value = t(manualValidation.messageKey)
+    return
+  }
 
   oauth.loading.value = true
   oauth.error.value = ''
@@ -7749,61 +7833,7 @@ const handleAnthropicExchange = async (authCode: string) => {
 
     // Build extra with quota control settings
     const baseExtra = oauth.buildExtraInfo(tokenInfo) || {}
-    const extra: Record<string, unknown> = { ...baseExtra }
-
-    // Add window cost limit settings
-    if (windowCostEnabled.value && windowCostLimit.value != null && windowCostLimit.value > 0) {
-      extra.window_cost_limit = windowCostLimit.value
-      extra.window_cost_sticky_reserve = windowCostStickyReserve.value ?? 10
-    }
-
-    // Add session limit settings
-    if (sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
-      extra.max_sessions = maxSessions.value
-      extra.session_idle_timeout_minutes = sessionIdleTimeout.value ?? 5
-    }
-
-    // Add RPM limit settings
-    if (rpmLimitEnabled.value) {
-      const DEFAULT_BASE_RPM = 15
-      extra.base_rpm = (baseRpm.value != null && baseRpm.value > 0)
-        ? baseRpm.value
-        : DEFAULT_BASE_RPM
-      extra.rpm_strategy = rpmStrategy.value
-      if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
-        extra.rpm_sticky_buffer = rpmStickyBuffer.value
-      }
-    }
-
-    // UMQ mode（独立于 RPM）
-    if (userMsgQueueMode.value) {
-      extra.user_msg_queue_mode = userMsgQueueMode.value
-    }
-
-    // Add TLS fingerprint settings
-    if (tlsFingerprintEnabled.value) {
-      extra.enable_tls_fingerprint = true
-      if (tlsFingerprintProfileId.value) {
-        extra.tls_fingerprint_profile_id = tlsFingerprintProfileId.value
-      }
-    }
-
-    // Add session ID masking settings
-    if (sessionIdMaskingEnabled.value) {
-      extra.session_id_masking_enabled = true
-    }
-
-    // Add cache TTL override settings
-    if (cacheTTLOverrideEnabled.value) {
-      extra.cache_ttl_override_enabled = true
-      extra.cache_ttl_override_target = cacheTTLOverrideTarget.value
-    }
-
-    // Add custom base URL settings
-    if (customBaseUrlEnabled.value && customBaseUrl.value.trim()) {
-      extra.custom_base_url_enabled = true
-      extra.custom_base_url = customBaseUrl.value.trim()
-    }
+    const extra = buildAnthropicOAuthExtra(baseExtra)
 
     const credentials: Record<string, unknown> = { ...tokenInfo }
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
@@ -7834,7 +7864,117 @@ const handleExchangeCode = async () => {
   }
 }
 
+const handleDirectSetupToken = async (setupTokenInput: string) => {
+  if (form.platform !== 'anthropic' || addMethod.value !== 'setup-token') {
+    return
+  }
+
+  const tokens = parseAnthropicTokenLines(setupTokenInput)
+  if (tokens.length === 0) {
+    oauth.error.value = t('admin.accounts.oauth.pleaseEnterSetupToken')
+    return
+  }
+
+  const validation = validateAnthropicSetupTokenInput(setupTokenInput, { allowMultiple: true })
+  if (validation) {
+    oauth.error.value = t(validation.messageKey)
+    return
+  }
+
+  const tempUnschedPayload = tempUnschedEnabled.value
+    ? buildTempUnschedRules(tempUnschedRules.value)
+    : []
+  if (tempUnschedEnabled.value && tempUnschedPayload.length === 0) {
+    appStore.showError(t('admin.accounts.tempUnschedulable.rulesInvalid'))
+    return
+  }
+
+  oauth.loading.value = true
+  oauth.error.value = ''
+
+  try {
+    let successCount = 0
+    let failedCount = 0
+    const errors: string[] = []
+    const extra = buildAnthropicOAuthExtra()
+
+    for (let i = 0; i < tokens.length; i++) {
+      try {
+        const accountName = tokens.length > 1 ? `${form.name} #${i + 1}` : form.name
+        const credentials = buildAnthropicDirectSetupTokenCredentials(tokens[i])
+        applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
+        if (tempUnschedEnabled.value) {
+          credentials.temp_unschedulable_enabled = true
+          credentials.temp_unschedulable_rules = tempUnschedPayload
+        }
+
+        await adminAPI.accounts.create({
+          name: accountName,
+          notes: form.notes,
+          platform: form.platform,
+          type: 'setup-token',
+          credentials,
+          extra: withUpstreamRequestIdHeader(extra),
+          proxy_id: form.proxy_id,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
+          group_ids: form.group_ids,
+          expires_at: form.expires_at,
+          auto_pause_on_expired: autoPauseOnExpired.value
+        })
+
+        successCount++
+      } catch (error: any) {
+        failedCount++
+        const errMsg =
+          error.response?.data?.detail ||
+          error.response?.data?.message ||
+          error.message ||
+          t('admin.accounts.oauth.authFailed')
+        errors.push(
+          tokens.length > 1
+            ? t('admin.accounts.oauth.setupTokenCreateFailed', { index: i + 1, error: errMsg })
+            : errMsg
+        )
+      }
+    }
+
+    if (successCount > 0 && failedCount === 0) {
+      appStore.showSuccess(
+        tokens.length > 1
+          ? t('admin.accounts.oauth.batchSuccess', { count: successCount })
+          : t('admin.accounts.accountCreated')
+      )
+      emit('created')
+      handleClose()
+    } else if (successCount > 0 && failedCount > 0) {
+      appStore.showWarning(
+        t('admin.accounts.oauth.batchPartialSuccess', { success: successCount, failed: failedCount })
+      )
+      oauth.error.value = errors.join('\n')
+      emit('created')
+    } else {
+      oauth.error.value = errors.join('\n')
+      appStore.showError(
+        tokens.length > 1
+          ? t('admin.accounts.oauth.batchFailed')
+          : errors[0] || t('admin.accounts.oauth.authFailed')
+      )
+    }
+  } finally {
+    oauth.loading.value = false
+  }
+}
+
 const handleCookieAuth = async (sessionKey: string) => {
+  const cookieValidation = validateAnthropicCookieInput(sessionKey)
+  if (cookieValidation) {
+    oauth.error.value = t(cookieValidation.messageKey)
+    return
+  }
+
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -7874,61 +8014,7 @@ const handleCookieAuth = async (sessionKey: string) => {
 
         // Build extra with quota control settings
         const baseExtra = oauth.buildExtraInfo(tokenInfo) || {}
-        const extra: Record<string, unknown> = { ...baseExtra }
-
-        // Add window cost limit settings
-        if (windowCostEnabled.value && windowCostLimit.value != null && windowCostLimit.value > 0) {
-          extra.window_cost_limit = windowCostLimit.value
-          extra.window_cost_sticky_reserve = windowCostStickyReserve.value ?? 10
-        }
-
-        // Add session limit settings
-        if (sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
-          extra.max_sessions = maxSessions.value
-          extra.session_idle_timeout_minutes = sessionIdleTimeout.value ?? 5
-        }
-
-        // Add RPM limit settings
-        if (rpmLimitEnabled.value) {
-          const DEFAULT_BASE_RPM = 15
-          extra.base_rpm = (baseRpm.value != null && baseRpm.value > 0)
-            ? baseRpm.value
-            : DEFAULT_BASE_RPM
-          extra.rpm_strategy = rpmStrategy.value
-          if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
-            extra.rpm_sticky_buffer = rpmStickyBuffer.value
-          }
-        }
-
-        // UMQ mode（独立于 RPM）
-        if (userMsgQueueMode.value) {
-          extra.user_msg_queue_mode = userMsgQueueMode.value
-        }
-
-        // Add TLS fingerprint settings
-        if (tlsFingerprintEnabled.value) {
-          extra.enable_tls_fingerprint = true
-          if (tlsFingerprintProfileId.value) {
-            extra.tls_fingerprint_profile_id = tlsFingerprintProfileId.value
-          }
-        }
-
-        // Add session ID masking settings
-        if (sessionIdMaskingEnabled.value) {
-          extra.session_id_masking_enabled = true
-        }
-
-        // Add cache TTL override settings
-        if (cacheTTLOverrideEnabled.value) {
-          extra.cache_ttl_override_enabled = true
-          extra.cache_ttl_override_target = cacheTTLOverrideTarget.value
-        }
-
-        // Add custom base URL settings
-        if (customBaseUrlEnabled.value && customBaseUrl.value.trim()) {
-          extra.custom_base_url_enabled = true
-          extra.custom_base_url = customBaseUrl.value.trim()
-        }
+        const extra = buildAnthropicOAuthExtra(baseExtra)
 
         const accountName = keys.length > 1 ? `${form.name} #${i + 1}` : form.name
 

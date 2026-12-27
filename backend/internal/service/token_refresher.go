@@ -49,7 +49,14 @@ func (r *ClaudeTokenRefresher) CanRefresh(account *Account) bool {
 
 // NeedsRefresh 检查token是否需要刷新
 // 基于 expires_at 字段判断是否在刷新窗口内
+// 对于没有 refresh_token 的长期 setup-token 账号，始终跳过自动刷新
 func (r *ClaudeTokenRefresher) NeedsRefresh(account *Account, refreshWindow time.Duration) bool {
+	if account == nil {
+		return false
+	}
+	if account.Type == AccountTypeSetupToken && strings.TrimSpace(account.GetCredential("refresh_token")) == "" {
+		return false
+	}
 	expiresAt := account.GetCredentialAsTime("expires_at")
 	if expiresAt == nil {
 		return false

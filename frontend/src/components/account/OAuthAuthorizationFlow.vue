@@ -37,6 +37,18 @@
                 t('admin.accounts.oauth.cookieAutoAuth')
               }}</span>
             </label>
+            <label v-if="setupTokenOptionEnabled" class="flex cursor-pointer items-center gap-2">
+              <input
+                v-model="inputMethod"
+                type="radio"
+                value="setup_token"
+                data-testid="input-method-setup-token"
+                class="text-blue-600 focus:ring-blue-500"
+              />
+              <span class="text-sm text-blue-900 dark:text-blue-200">{{
+                t('admin.accounts.oauth.directSetupTokenAuth')
+              }}</span>
+            </label>
             <label v-if="showRefreshTokenOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
@@ -523,6 +535,116 @@
           </div>
         </div>
 
+        <!-- Direct Setup Token Input (Anthropic setup-token only) -->
+        <div v-if="inputMethod === 'setup_token'" class="space-y-4">
+          <div
+            class="rounded-lg border border-blue-300 bg-white/80 p-4 dark:border-blue-600 dark:bg-gray-800/80"
+          >
+            <p class="mb-3 text-sm text-blue-700 dark:text-blue-300">
+              {{ t('admin.accounts.oauth.directSetupTokenDesc') }}
+            </p>
+
+            <!-- Setup Token Input -->
+            <div class="mb-4">
+              <label
+                class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-700 dark:text-gray-300"
+              >
+                <Icon name="key" size="sm" class="text-blue-500" />
+                {{ t('admin.accounts.oauth.setupTokenLabel') }}
+                <span
+                  v-if="parsedSetupTokenCount > 1 && allowMultiple"
+                  data-testid="setup-token-count-badge"
+                  class="rounded-full bg-blue-500 px-2 py-0.5 text-xs text-white"
+                >
+                  {{ t('admin.accounts.oauth.keysCount', { count: parsedSetupTokenCount }) }}
+                </span>
+              </label>
+              <textarea
+                v-model="setupTokenInput"
+                data-testid="direct-setup-token-input"
+                rows="3"
+                class="input w-full resize-y font-mono text-sm"
+                spellcheck="false"
+                autocomplete="off"
+                :placeholder="
+                  allowMultiple
+                    ? t('admin.accounts.oauth.setupTokenPlaceholder')
+                    : t('admin.accounts.oauth.setupTokenPlaceholderSingle')
+                "
+              ></textarea>
+              <p
+                v-if="parsedSetupTokenCount > 1 && allowMultiple"
+                data-testid="setup-token-batch-hint"
+                class="mt-1 text-xs text-blue-600 dark:text-blue-400"
+              >
+                {{ t('admin.accounts.oauth.batchCreateAccounts', { count: parsedSetupTokenCount }) }}
+              </p>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.oauth.setupTokenHint') }}
+              </p>
+            </div>
+
+            <!-- Inline Validation / Mismatch Guidance -->
+            <div
+              v-if="setupTokenValidationError"
+              data-testid="setup-token-validation-error"
+              class="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-900/30"
+            >
+              <p class="whitespace-pre-line text-sm text-amber-800 dark:text-amber-300">
+                {{ setupTokenValidationError }}
+              </p>
+            </div>
+
+            <!-- Error Message -->
+            <div
+              v-if="error"
+              class="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 dark:border-red-700 dark:bg-red-900/30"
+            >
+              <p class="whitespace-pre-line text-sm text-red-600 dark:text-red-400">
+                {{ error }}
+              </p>
+            </div>
+
+            <!-- Submit Button -->
+            <button
+              type="button"
+              data-testid="direct-setup-token-submit"
+              class="btn btn-primary w-full"
+              :disabled="loading || !setupTokenInput.trim() || !!setupTokenValidationError"
+              @click="handleDirectSetupToken"
+            >
+              <svg
+                v-if="loading"
+                class="-ml-1 mr-2 h-4 w-4 animate-spin"
+                fill="none"
+                viewBox="0 0 24 24"
+              >
+                <circle
+                  class="opacity-25"
+                  cx="12"
+                  cy="12"
+                  r="10"
+                  stroke="currentColor"
+                  stroke-width="4"
+                ></circle>
+                <path
+                  class="opacity-75"
+                  fill="currentColor"
+                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                ></path>
+              </svg>
+              <Icon v-else name="sparkles" size="sm" class="mr-2" />
+              {{
+                loading
+                  ? t('admin.accounts.oauth.authorizing')
+                  : allowMultiple
+                    ? t('admin.accounts.oauth.setupTokenSubmitCreate')
+                    : t('admin.accounts.oauth.setupTokenSubmitReauth')
+              }}
+            </button>
+          </div>
+        </div>
+
         <!-- Cookie Auto-Auth Form -->
         <div v-if="inputMethod === 'cookie'" class="space-y-4">
           <div
@@ -608,6 +730,17 @@
               ></p>
             </div>
 
+            <!-- Inline Mismatch Guidance (Anthropic) -->
+            <div
+              v-if="cookieValidationError"
+              data-testid="cookie-validation-error"
+              class="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-900/30"
+            >
+              <p class="whitespace-pre-line text-sm text-amber-800 dark:text-amber-300">
+                {{ cookieValidationError }}
+              </p>
+            </div>
+
             <!-- Error Message -->
             <div
               v-if="error"
@@ -621,8 +754,9 @@
             <!-- Auth Button -->
             <button
               type="button"
+              data-testid="cookie-auth-submit"
               class="btn btn-primary w-full"
-              :disabled="loading || !sessionKeyInput.trim()"
+              :disabled="loading || !sessionKeyInput.trim() || !!cookieValidationError"
               @click="handleCookieAuth"
             >
               <svg
@@ -855,6 +989,17 @@
                     {{ oauthAuthCodeHint }}
                   </p>
 
+                  <!-- Inline Mismatch Guidance (Anthropic) -->
+                  <div
+                    v-if="manualAuthValidationError"
+                    data-testid="manual-auth-validation-error"
+                    class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-900/30"
+                  >
+                    <p class="whitespace-pre-line text-sm text-amber-800 dark:text-amber-300">
+                      {{ manualAuthValidationError }}
+                    </p>
+                  </div>
+
                   <!-- Gemini-specific state parameter warning -->
                   <div
                     v-if="platform === 'gemini'"
@@ -901,6 +1046,12 @@ import Icon from '@/components/icons/Icon.vue'
 import type { AddMethod, AuthInputMethod } from '@/composables/useAccountOAuth'
 import type { AccountPlatform } from '@/types'
 import { adminAPI } from '@/api/admin'
+import {
+  parseAnthropicTokenLines,
+  validateAnthropicCookieInput,
+  validateAnthropicManualCodeInput,
+  validateAnthropicSetupTokenInput
+} from '@/utils/anthropicAuthInput'
 
 interface Props {
   addMethod: AddMethod
@@ -913,6 +1064,7 @@ interface Props {
   allowMultiple?: boolean
   methodLabel?: string
   showCookieOption?: boolean // Whether to show cookie auto-auth option
+  showSetupTokenOption?: boolean // Whether to show direct paste Setup Token option (Anthropic setup-token only)
   showRefreshTokenOption?: boolean // Whether to show refresh token input option (OpenAI only)
   showMobileRefreshTokenOption?: boolean // Whether to show mobile refresh token option (OpenAI only)
   showSessionTokenOption?: boolean
@@ -944,6 +1096,7 @@ const props = withDefaults(defineProps<Props>(), {
   allowMultiple: false,
   methodLabel: 'Authorization Method',
   showCookieOption: true,
+  showSetupTokenOption: false,
   showRefreshTokenOption: false,
   showMobileRefreshTokenOption: false,
   showSessionTokenOption: false,
@@ -964,6 +1117,7 @@ const emit = defineEmits<{
   'generate-url': []
   'exchange-code': [code: string]
   'cookie-auth': [sessionKey: string]
+  'direct-setup-token': [setupTokenInput: string]
   'validate-refresh-token': [refreshToken: string]
   'validate-mobile-refresh-token': [refreshToken: string]
   'validate-session-token': [sessionToken: string]
@@ -979,6 +1133,12 @@ const { t } = useI18n()
 const passwordAuthEnabled = ref(false)
 const emailPasswordOptionEnabled = computed(
   () => props.showEmailPasswordOption && props.platform === 'grok' && passwordAuthEnabled.value
+)
+const setupTokenOptionEnabled = computed(
+  () =>
+    props.showSetupTokenOption &&
+    props.platform === 'anthropic' &&
+    props.addMethod === 'setup-token'
 )
 
 const showLocalCallbackNotice = computed(() => props.platform === 'openai' || props.platform === 'grok')
@@ -1016,6 +1176,7 @@ const inputMethod = ref<AuthInputMethod>(props.initialInputMethod)
 const isAgentIdentityInput = computed(() => inputMethod.value === 'agent_identity')
 const authCodeInput = ref('')
 const sessionKeyInput = ref('')
+const setupTokenInput = ref('')
 const refreshTokenInput = ref('')
 const sessionTokenInput = ref('')
 const codexSessionInput = ref('')
@@ -1045,10 +1206,17 @@ watch(emailPasswordOptionEnabled, (enabled) => {
   if (!enabled && inputMethod.value === 'email_password') inputMethod.value = 'manual'
 })
 
+watch(setupTokenOptionEnabled, (enabled) => {
+  if (!enabled && inputMethod.value === 'setup_token') {
+    inputMethod.value = 'manual'
+  }
+})
+
 // Computed: show method selection only when there is something to choose.
 const methodOptionCount = computed(() => [
   props.showManualOption,
   props.showCookieOption,
+  setupTokenOptionEnabled.value,
   props.showRefreshTokenOption,
   props.showMobileRefreshTokenOption,
   props.showSessionTokenOption,
@@ -1066,10 +1234,31 @@ const { copied, copyToClipboard } = useClipboard()
 
 // Computed
 const parsedKeyCount = computed(() => {
-  return sessionKeyInput.value
-    .split('\n')
-    .map((k) => k.trim())
-    .filter((k) => k).length
+  return parseAnthropicTokenLines(sessionKeyInput.value).length
+})
+
+const parsedSetupTokenCount = computed(() => {
+  return parseAnthropicTokenLines(setupTokenInput.value).length
+})
+
+const setupTokenValidationError = computed(() => {
+  if (props.platform !== 'anthropic') return ''
+  const result = validateAnthropicSetupTokenInput(setupTokenInput.value, {
+    allowMultiple: props.allowMultiple
+  })
+  return result ? t(result.messageKey) : ''
+})
+
+const cookieValidationError = computed(() => {
+  if (props.platform !== 'anthropic') return ''
+  const result = validateAnthropicCookieInput(sessionKeyInput.value)
+  return result ? t(result.messageKey) : ''
+})
+
+const manualAuthValidationError = computed(() => {
+  if (props.platform !== 'anthropic') return ''
+  const result = validateAnthropicManualCodeInput(authCodeInput.value)
+  return result ? t(result.messageKey) : ''
 })
 
 // Computed: count of refresh tokens entered
@@ -1180,8 +1369,14 @@ const handleRegenerate = () => {
 }
 
 const handleCookieAuth = () => {
-  if (sessionKeyInput.value.trim()) {
+  if (sessionKeyInput.value.trim() && !cookieValidationError.value) {
     emit('cookie-auth', sessionKeyInput.value)
+  }
+}
+
+const handleDirectSetupToken = () => {
+  if (setupTokenInput.value.trim() && !setupTokenValidationError.value) {
+    emit('direct-setup-token', setupTokenInput.value)
   }
 }
 
@@ -1219,6 +1414,8 @@ defineExpose({
   oauthState,
   projectId,
   sessionKey: sessionKeyInput,
+  setupToken: setupTokenInput,
+  manualAuthValidationError,
   refreshToken: refreshTokenInput,
   sessionToken: sessionTokenInput,
   codexSession: codexSessionInput,
@@ -1231,6 +1428,7 @@ defineExpose({
     oauthState.value = ''
     projectId.value = ''
     sessionKeyInput.value = ''
+    setupTokenInput.value = ''
     refreshTokenInput.value = ''
     sessionTokenInput.value = ''
     codexSessionInput.value = ''
