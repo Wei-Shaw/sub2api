@@ -1130,16 +1130,19 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		return nil, s.writeGoogleError(c, http.StatusNotFound, "Unsupported action: "+action)
 	}
 
-	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
-	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s.
-	body = ensureGeminiFunctionCallThoughtSignatures(body)
-
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
 	}
 	if action != "countTokens" && geminiImageGenerationDenied(c, body, originalModel, mappedModel) {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, ImageGenerationPermissionMessage())
+	}
+
+	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
+	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s. Skip Claude models, which reject
+	// Gemini's dummy thoughtSignature.
+	if !isClaudeModelName(mappedModel) {
+		body = ensureGeminiFunctionCallThoughtSignatures(body)
 	}
 
 	proxyURL := ""
@@ -3290,7 +3293,18 @@ type geminiUsageCounters struct {
 	prompt, candidates, cached, thoughts, images int
 }
 
+func (c *geminiUsageCounters) observeEnvelope(payload []byte) *ClaudeUsage {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return nil
+	}
+	inner, _ := unwrapGeminiResponse(payload)
+	return c.observe(inner)
+}
+
 func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
+	if len(data) == 0 || !gjson.ValidBytes(data) {
+		return nil
+	}
 	usage := gjson.GetBytes(data, "usageMetadata")
 	if usage.Type == gjson.Null {
 		usage = gjson.GetBytes(data, "usage_metadata")

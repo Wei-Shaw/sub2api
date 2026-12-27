@@ -316,3 +316,82 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 		}
 	}()
 }
+
+// recordGatewayOpenAISafetyIfMarked records non-Claude / compatible-provider
+// upstream safety rejections or refusals observed on GatewayHandler paths.
+func (h *GatewayHandler) recordGatewayOpenAISafetyIfMarked(
+	c *gin.Context,
+	apiKey *service.APIKey,
+	account *service.Account,
+	model string,
+	requestBody []byte,
+) {
+	if h == nil || c == nil || service.GetOpsCyberPolicy(c) != nil {
+		return
+	}
+	mark := service.GetOpsOpenAISafety(c)
+	if mark == nil {
+		return
+	}
+	if c.GetBool(openAISafetyRecordedKey) {
+		return
+	}
+	c.Set(openAISafetyRecordedKey, true)
+	cmSvc := h.gatewayContentModerationService()
+	if cmSvc == nil {
+		return
+	}
+	model = clientRequestedModel(c, model)
+	requestCtx := context.Background()
+	requestID := ""
+	if c.Request != nil {
+		requestCtx = c.Request.Context()
+		requestID = contentModerationRequestID(requestCtx)
+	}
+	if requestID == "" {
+		requestID = c.Writer.Header().Get("X-Request-Id")
+	}
+	inboundEndpoint := GetInboundEndpoint(c)
+	upstreamModel := strings.TrimSpace(c.GetString(service.OpsUpstreamModelKey))
+	promptExcerpt := service.ExtractPostModerationAuditText(
+		service.InferContentModerationProtocol(inboundEndpoint, requestBody),
+		requestBody,
+	)
+	in := service.OpenAISafetyRecordInput{
+		LogOnly: h.gatewayCyberPolicyLogOnly(requestCtx, c, apiKey),
+		IsImageGeneration: service.IsExplicitImageGenerationIntent(inboundEndpoint, model, requestBody) ||
+			service.IsImageGenerationSafetyModel(model) ||
+			service.IsImageGenerationSafetyModel(upstreamModel),
+		RequestID:         requestID,
+		Endpoint:          inboundEndpoint,
+		Model:             model,
+		Prompt:            promptExcerpt,
+		Category:          mark.Category,
+		UpstreamStatus:    mark.UpstreamStatus,
+		UpstreamType:      mark.ErrorType,
+		UpstreamCode:      mark.Code,
+		UpstreamMessage:   mark.Message,
+		UpstreamBody:      mark.Body,
+		UpstreamRequestID: mark.UpstreamRequestID,
+	}
+	if apiKey != nil {
+		in.APIKeyID = apiKey.ID
+		in.APIKeyName = apiKey.Name
+		in.GroupID = apiKey.GroupID
+		if apiKey.User != nil {
+			in.UserID = apiKey.User.ID
+			in.UserEmail = apiKey.User.Email
+		}
+		if apiKey.Group != nil {
+			in.GroupName = apiKey.Group.Name
+		}
+	}
+	if account != nil {
+		in.Provider = account.Platform
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), imageSafetyRecordTimeout)
+		defer cancel()
+		cmSvc.RecordOpenAISafetyEvent(ctx, in)
+	}()
+}
