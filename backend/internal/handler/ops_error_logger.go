@@ -1048,7 +1048,7 @@ func (state *opsCaptureWriterState) captureResponseChunk(chunk []byte, status in
 		if !state.frameTruncated {
 			if len(state.probe) < opsTerminalSSEFrameProbeLimit {
 				state.probe = append(state.probe, b)
-			} else {
+			} else if state.frameLineLen != 0 || (b != '\n' && b != '\r') {
 				state.frameTruncated = true
 			}
 		}

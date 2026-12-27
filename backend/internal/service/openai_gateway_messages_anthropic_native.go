@@ -407,6 +407,12 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
+	defer func() {
+		// The error that follows is JSON, and c.JSON keeps a Content-Type that is already set.
+		if !w.Written() {
+			w.Header().Del("Content-Type")
+		}
+	}()
 
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
@@ -447,8 +453,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		defer close(events)
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
-				return
+			for _, line := range strings.Split(strings.TrimSuffix(scanner.Text(), "\r"), "\r") {
+				if !sendEvent(scanEvent{line: line}) {
+					return
+				}
 			}
 		}
 		if err := scanner.Err(); err != nil {

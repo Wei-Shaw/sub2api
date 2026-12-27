@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	errormodel "github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -44,6 +46,12 @@ type messagesStreamErrorCase struct {
 	plain     bool
 	// noKey makes the gateway fail before it calls the upstream.
 	noKey bool
+	// first is how an account tried before this one fails: rate limit or credential.
+	first string
+	// hidden is an upstream status that a rule keeps out of Ops.
+	hidden  int
+	maxLine int
+	usage   *compositePoolUsageLogRepo
 }
 
 func serveMessagesStreamError(t *testing.T, tc messagesStreamErrorCase) *httptest.ResponseRecorder {
@@ -53,7 +61,7 @@ func serveMessagesStreamError(t *testing.T, tc messagesStreamErrorCase) *httptes
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	account := preContentAccounts(1)[0]
+	account := preContentAccounts(2)[1]
 	model := "gpt-5.4"
 	switch tc.upstream {
 	case "anthropic":
@@ -69,7 +77,43 @@ func serveMessagesStreamError(t *testing.T, tc messagesStreamErrorCase) *httptes
 	case "chat":
 		account.Extra = map[string]any{"openai_responses_supported": false}
 	}
-	upstream := &preContentFailoverUpstream{respond: func(int) (*http.Response, error) {
+	var rules *service.ErrorPassthroughService
+	var grokTokens *service.GrokTokenProvider
+	if tc.first == "credential" {
+		account.Platform = service.PlatformGrok
+		model = "grok"
+	}
+	accounts, wantCalls := []service.Account{account}, 1
+	if tc.noKey {
+		wantCalls = 0
+	}
+	if tc.first != "" {
+		failing := account
+		failing.ID, failing.Priority = 9201, 1
+		accounts = append(accounts, failing)
+	}
+	switch tc.first {
+	case "rate limit":
+		wantCalls = 2
+	case "credential":
+		accounts[1].Type = service.AccountTypeOAuth
+		accounts[1].Credentials = map[string]any{
+			"access_token": "expired", "refresh_token": "revoked", "expires_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
+		}
+	}
+	if tc.hidden != 0 {
+		rules = service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*errormodel.ErrorPassthroughRule{{
+			ID: 1, Name: "hidden", Enabled: true, ErrorCodes: []int{tc.hidden}, MatchMode: errormodel.MatchModeAny,
+			PassthroughCode: true, PassthroughBody: true, SkipMonitoring: true,
+		}}}, nil)
+	}
+	upstream := &preContentFailoverUpstream{respond: func(call int) (*http.Response, error) {
+		if call < wantCalls {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"error":{"message":"rate limited"}}`)),
+			}, nil
+		}
 		var tail io.Reader = strings.NewReader("")
 		switch tc.end {
 		case "cut":
@@ -94,7 +138,7 @@ func serveMessagesStreamError(t *testing.T, tc messagesStreamErrorCase) *httptes
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
-	cfg.Gateway.MaxLineSize = messagesStreamErrorTooLong
+	cfg.Gateway.MaxLineSize = max(messagesStreamErrorTooLong, tc.maxLine)
 	cfg.Gateway.StreamKeepaliveInterval = tc.keepalive
 	if tc.end == "idle" {
 		cfg.Gateway.StreamDataIntervalTimeout = 1 + tc.keepalive
@@ -104,11 +148,19 @@ func serveMessagesStreamError(t *testing.T, tc messagesStreamErrorCase) *httptes
 	}
 	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCache.Stop)
+	repo := &preContentFailoverAccountRepo{&grokCredentialHandlerRepo{accounts: accounts, missingOnGet: map[int64]bool{}}}
+	if tc.first == "credential" {
+		grokTokens = service.NewGrokTokenProvider(repo, &grokCredentialHandlerTokenCache{})
+		grokTokens.SetRefreshAPI(service.NewOAuthRefreshAPI(repo, &grokCredentialHandlerTokenCache{}), &grokCredentialHandlerRefresher{mode: "all_revoked"})
+	}
+	if tc.usage == nil {
+		tc.usage = &compositePoolUsageLogRepo{}
+	}
 	gateway := service.NewOpenAIGatewayService(
-		&preContentFailoverAccountRepo{&grokCredentialHandlerRepo{accounts: []service.Account{account}, missingOnGet: map[int64]bool{}}},
-		&compositePoolUsageLogRepo{}, nil, nil, nil, nil, nil, cfg, nil, nil,
+		repo,
+		tc.usage, nil, nil, nil, nil, nil, cfg, nil, nil,
 		service.NewBillingService(cfg, nil), nil, billingCache, upstream,
-		service.NewDeferredService(nil, nil, 0), nil, nil, nil, nil, nil, nil, nil,
+		service.NewDeferredService(nil, nil, 0), nil, grokTokens, nil, nil, nil, nil, nil,
 	)
 	rec := httptest.NewRecorder()
 	concurrency := service.NewConcurrencyService(&concurrencyCacheMock{
@@ -117,7 +169,7 @@ func serveMessagesStreamError(t *testing.T, tc messagesStreamErrorCase) *httptes
 		},
 		acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
 	})
-	h := NewOpenAIGatewayHandler(gateway, concurrency, billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+	h := NewOpenAIGatewayHandler(gateway, concurrency, billingCache, &service.APIKeyService{}, nil, rules, nil, nil, cfg)
 	h.concurrencyHelper = NewConcurrencyHelper(concurrency, SSEPingFormatComment, 5*time.Millisecond)
 
 	groupID := int64(9601)
@@ -140,7 +192,7 @@ func serveMessagesStreamError(t *testing.T, tc messagesStreamErrorCase) *httptes
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(
 		`{"model":"`+model+`","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"stream":`+stream+`}`)).WithContext(ctx)
 	router.ServeHTTP(rec, req)
-	require.Equal(t, !tc.noKey, upstream.calls() == 1)
+	require.Equal(t, wantCalls, upstream.calls())
 	return rec
 }
 
@@ -197,6 +249,8 @@ func TestOpenAIMessagesStreamErrorAddedWhenStreamEndsEarly(t *testing.T) {
 		{name: "chat upstream idle after content", upstream: "chat", body: messagesStreamErrorChatPartial, end: "idle"},
 		{name: "chat upstream line too long after content", upstream: "chat", body: messagesStreamErrorChatPartial + tooLong},
 		{name: "responses upstream idle after content", upstream: "responses", body: messagesStreamErrorBridgePartial, end: "idle"},
+		{name: "second account, after a hidden rate limit", upstream: "anthropic", body: compatStreamUsagePartialStream, end: "cut", first: "rate limit", hidden: http.StatusTooManyRequests},
+		{name: "second account, after a credential failure", upstream: "responses", body: messagesStreamErrorBridgePartial, end: "idle", first: "credential"},
 		{name: "queue ping, native upstream line too long", upstream: "anthropic", body: tooLong, queuePing: true},
 		{name: "queue ping, native upstream idle", upstream: "anthropic", end: "idle", queuePing: true},
 		{name: "queue ping, responses upstream line too long", upstream: "responses", body: tooLong, queuePing: true},
@@ -219,6 +273,64 @@ func TestOpenAIMessagesStreamErrorAddedWhenStreamEndsEarly(t *testing.T) {
 			require.Equal(t, http.StatusBadGateway, entry.StatusCode)
 			require.Equal(t, "Upstream request failed", entry.ErrorMessage)
 			require.Equal(t, "upstream/provider/upstream_http", entry.ErrorPhase+"/"+entry.ErrorOwner+"/"+entry.ErrorSource)
+			if tc.first != "" {
+				require.Equal(t, "[9201,9202]", gjson.Get(*entry.UpstreamErrorsJSON, "#.account_id").Raw)
+			}
+		})
+	}
+}
+
+func TestOpenAIMessagesStreamErrorCarriageReturns(t *testing.T) {
+	const whole = compatStreamUsagePartialStream + compatStreamUsageCompletion
+	last := strings.LastIndex(strings.TrimSuffix(whole, "\n\n"), "\n\n") + 2
+	unnamed := regexp.MustCompile("(?m)^event: .*\n").ReplaceAllString(whole, "")
+	for name, tc := range map[string]struct{ body, want string }{
+		"every line":                 {strings.ReplaceAll(whole, "\n", "\r"), whole},
+		"every line, no event lines": {strings.ReplaceAll(unnamed, "\n", "\r"), unnamed},
+		"last event":                 {whole[:last] + strings.ReplaceAll(whole[last:], "\n", "\r"), whole},
+		"two before every LF":        {strings.ReplaceAll(whole, "\n", "\r\r\n"), whole},
+		"three and LF end an event":  {strings.ReplaceAll(whole, "\n\n", "\r\r\r\n"), whole},
+	} {
+		t.Run(name, func(t *testing.T) {
+			usage := &compositePoolUsageLogRepo{}
+			rec := serveMessagesStreamError(t, messagesStreamErrorCase{upstream: "anthropic", body: tc.body, end: "close", usage: usage})
+
+			require.Equal(t, tc.want, rec.Body.String())
+			require.Zero(t, OpsErrorLogEnqueuedTotal())
+			logs := usage.snapshot()
+			require.Len(t, logs, 1)
+			require.Equal(t, 7, logs[0].OutputTokens)
+		})
+	}
+}
+
+func TestOpenAIMessagesStreamErrorBeforeFirstEventIsJSON(t *testing.T) {
+	for name, body := range map[string]string{"nothing": "", "part of an event": "event: message_start\ndata: {"} {
+		t.Run(name, func(t *testing.T) {
+			check := func(rec *httptest.ResponseRecorder) {
+				require.Equal(t, http.StatusBadGateway, rec.Code)
+				require.Equal(t, "application/json; charset=utf-8", rec.Header().Get("Content-Type"))
+				require.Equal(t, "Upstream request failed", gjson.Get(rec.Body.String(), "error.message").String())
+			}
+			check(serveMessagesStreamError(t, messagesStreamErrorCase{upstream: "anthropic", body: body, end: "cut"}))
+
+			account := poolOpenAIAccount(9204, 41011, 0)
+			account.Platform = service.PlatformOpenCodeGo
+			account.Credentials = map[string]any{
+				"api_key": "test-key", "base_url": "https://upstream.example", "api_protocol": service.APIProtocolAdaptive,
+				"api_base_urls":  map[string]any{service.APIProtocolAnthropic: "https://upstream.example"},
+				"model_mapping":  map[string]any{"my-model": "claude-sonnet-4-5"},
+				"protocol_rules": []any{map[string]any{"pattern": "claude-*", "protocol": "anthropic"}},
+			}
+			h := newCompositePoolMessagesHarness(t, []*service.Account{account})
+			h.group.AllowMessagesDispatch = true
+			h.openAIUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
+				return preContentSSEResponse(io.NopCloser(io.MultiReader(strings.NewReader(body), unexpectedEOFReader{})))
+			}
+			c, rec := h.newRequest(t, "/v1/messages", strings.Replace(poolMessagesBody(), `"stream":false`, `"stream":true`, 1), service.PlatformAnthropic, service.PlatformOpenCodeGo)
+			h.handler.Messages(c)
+			require.Len(t, h.openAIUpstream.snapshot(), 1)
+			check(rec)
 		})
 	}
 }
@@ -247,11 +359,15 @@ func TestOpenAIMessagesStreamErrorKeepsUpstreamError(t *testing.T) {
 		data  = `data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}` + "\n"
 		split = `data: {"type":"error","error":` + "\n" + `data: {"type":"overloaded_error","message":"Overloaded"}}` + "\n"
 	)
+	longest := strings.Replace(data, `"}}`, `"},"pad":"`+strings.Repeat("x", opsTerminalSSEFrameProbeLimit-len(data)-len(`,"pad":""`))+`"}`, 1)
+	require.Len(t, longest, opsTerminalSSEFrameProbeLimit)
 	for _, tc := range []struct {
 		messagesStreamErrorCase
 		wantLast string
 	}{
 		{messagesStreamErrorCase{name: "no event line", body: data + "\n", end: "close"}, messagesStreamErrorFallback},
+		{messagesStreamErrorCase{name: "no event line, a rule hides 502", body: data + "\n", end: "close", hidden: http.StatusBadGateway}, messagesStreamErrorFallback},
+		{messagesStreamErrorCase{name: "no event line, no blank line, as long as Ops reads", body: longest, end: "close", maxLine: 2 * len(longest)}, messagesStreamErrorFallback},
 		{messagesStreamErrorCase{name: "no blank line, close", body: "event: error\n" + data, end: "close"}, "event: error\n" + data + "\n"},
 		{messagesStreamErrorCase{name: "no blank line, cut", body: "event: error\n" + data, end: "cut"}, "event: error\n" + data + "\n"},
 		{messagesStreamErrorCase{name: "no blank line, idle", body: "event: error\n" + data, end: "idle"}, "event: error\n" + data + "\n"},

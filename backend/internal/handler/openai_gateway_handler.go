@@ -2039,9 +2039,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				if shouldReportOpenAIHTTPAccountFailure(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
 				}
+				opsWriter, _ := c.Writer.(*opsCaptureWriter)
+				_, captured := opsWriter.capturedTerminalError()
 				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)
-				if wroteFallback && result != nil && result.Stream {
-					service.SetOpsUpstreamError(c, http.StatusBadGateway, "Upstream stream ended early", "")
+				if wroteFallback && !captured && result != nil && result.Stream {
+					h.gatewayService.RecordOpenAIMessagesStreamUpstreamError(c, account, result.RequestID, "stream_error", "Upstream stream ended early")
 				}
 				reqLog.Warn("openai_messages.forward_failed",
 					zap.Int64("account_id", account.ID),
