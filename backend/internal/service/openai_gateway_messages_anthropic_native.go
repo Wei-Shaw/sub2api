@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -375,7 +374,6 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	clientDisconnected := false
-	sawTerminalEvent := false
 
 	scanner := bufio.NewScanner(resp.Body)
 	maxLineSize := defaultMaxLineSize
@@ -463,6 +461,35 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		keepaliveTimer.Reset(keepaliveInterval)
 	}
 	inPartialEvent := false
+	isSSE := strings.HasPrefix(strings.ToLower(contentType), "text/event-stream")
+	var pending bytes.Buffer
+	var parser openAICompatSSEFrameParser
+	complete := false
+	writePending := func() {
+		if _, err := w.Write(pending.Bytes()); err != nil {
+			clientDisconnected = true
+			logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
+		} else if !inPartialEvent {
+			// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
+			flusher.Flush()
+			lastDataAt = time.Now()
+			resetKeepaliveTimer()
+		}
+		pending.Reset()
+	}
+	// finishStream forwards a last event that lacks only its blank line, drops one that was cut
+	// short, and reports whether the stream was complete.
+	finishStream := func() bool {
+		frame, _ := parser.Finish()
+		whole, terminal := nativeAnthropicEventState(frame)
+		complete = complete || terminal
+		if whole && !clientDisconnected {
+			inPartialEvent = false
+			_ = pending.WriteByte('\n')
+			writePending()
+		}
+		return complete
+	}
 
 	for {
 		select {
@@ -471,17 +498,18 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
+				finished := finishStream()
 				if !clientDisconnected {
 					flusher.Flush()
 				}
-				if !sawTerminalEvent {
+				if !finished {
 					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
 						fmt.Errorf("stream usage incomplete: missing terminal event")
 				}
 				return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), nil
 			}
 			if ev.err != nil {
-				if sawTerminalEvent {
+				if finishStream() {
 					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), nil
 				}
 				if clientDisconnected {
@@ -504,9 +532,6 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
 				observer.ObserveAnthropic([]byte(trimmed))
-				if anthropicStreamEventIsTerminal("", trimmed) {
-					sawTerminalEvent = true
-				}
 				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" && !anthropicStreamDataIsPing(trimmed) {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
@@ -520,29 +545,18 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				} else if MarkNativeAnthropicRefusalOrSafety(c, claudeAccountPlatform(account), trimmedBytes, usage, originalModel, billingModel, upstreamModel) {
 					UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 				}
-			} else {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
-					sawTerminalEvent = true
-				}
+			}
+			if frame, ok := parser.AddLine(line); ok {
+				_, terminal := nativeAnthropicEventState(frame)
+				complete = complete || terminal
 			}
 
 			if !clientDisconnected {
-				restored := reverseToolNamesIfPresentString(c, line)
-				if _, err := io.WriteString(w, restored); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
-				} else if _, err := io.WriteString(w, "\n"); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
-				} else if line == "" {
-					// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
-					flusher.Flush()
-					lastDataAt = time.Now()
-					resetKeepaliveTimer()
-					inPartialEvent = false
-				} else {
-					inPartialEvent = true
+				_, _ = pending.WriteString(reverseToolNamesIfPresentString(c, line))
+				_ = pending.WriteByte('\n')
+				inPartialEvent = line != ""
+				if !inPartialEvent || !isSSE {
+					writePending()
 				}
 			}
 
@@ -558,6 +572,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Stream data interval timeout: account=%d model=%s interval=%s", account.ID, upstreamModel, streamInterval)
 			if s.rateLimitService != nil {
 				s.rateLimitService.HandleStreamTimeout(ctx, account, upstreamModel)
+			}
+			if finishStream() {
+				MarkResponseCommitted(c)
 			}
 			return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
 				fmt.Errorf("stream data interval timeout")
@@ -584,6 +601,14 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			resetKeepaliveTimer()
 		}
 	}
+}
+
+// nativeAnthropicEventState reports whether all of an event's data arrived, and whether the
+// event ends the message.
+func nativeAnthropicEventState(frame openAICompatSSEFrame) (whole, terminal bool) {
+	data := strings.TrimSpace(frame.Data)
+	whole = data == "[DONE]" || gjson.Valid(data)
+	return whole, whole && anthropicStreamEventIsTerminal(frame.EventType, data)
 }
 
 // nativeAnthropicStreamResult 组装流式直通结果；流中断时同样返回已观测到的
