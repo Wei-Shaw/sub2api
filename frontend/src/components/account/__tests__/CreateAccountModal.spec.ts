@@ -225,6 +225,33 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('creates a Codex-only API Key pool and clears the restriction when pool mode is disabled', async () => {
+    for (const disablePool of [false, true]) {
+      createAccountMock.mockClear()
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      expect(wrapper.find('[data-testid="codex-cli-only-toggle"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="pool-mode-toggle"]').trigger('click')
+      await wrapper.get('[data-testid="codex-cli-only-toggle"]').trigger('click')
+      await wrapper.get('[data-testid="codex-cli-only-app-server-toggle"]').trigger('click')
+      if (disablePool) {
+        await wrapper.get('[data-testid="pool-mode-toggle"]').trigger('click')
+        expect(wrapper.find('[data-testid="codex-cli-only-toggle"]').exists()).toBe(false)
+      }
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex pool')
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      const payload = createAccountMock.mock.calls[0][0]
+      expect(payload.credentials.pool_mode).toBe(disablePool ? undefined : true)
+      expect(payload.extra?.codex_cli_only).toBe(disablePool ? undefined : true)
+      expect(payload.extra?.codex_cli_only_allow_app_server).toBe(disablePool ? undefined : true)
+      wrapper.unmount()
+    }
+  })
+
   it('fills the name and notes from the unsaved API key and its adaptive Chat URL', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'Kimi')
