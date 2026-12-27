@@ -51,18 +51,56 @@ func rememberRejectedThinking(ctx context.Context, cache ClaudeSignatureSessionC
 	}
 }
 
+// Cache only the preflight decision. The 400 retry path and admin reads still
+// load the full settings, including custom signature patterns.
+type thinkingSessionPolicy struct {
+	apiKey    bool
+	oauth     bool
+	expiresAt time.Time
+}
+
+func (s *SettingService) cacheThinkingSessionPolicy(settings *RectifierSettings) *thinkingSessionPolicy {
+	policy := &thinkingSessionPolicy{expiresAt: time.Now().Add(time.Minute)}
+	if settings.Enabled && settings.ThinkingSessionEnabled {
+		policy.apiKey = settings.APIKeySignatureEnabled
+		policy.oauth = settings.ThinkingSignatureEnabled
+	}
+	s.thinkingSessionPolicy.Store(policy)
+	return policy
+}
+
+func (s *SettingService) getThinkingSessionPolicy(ctx context.Context) *thinkingSessionPolicy {
+	if p := s.thinkingSessionPolicy.Load(); p != nil && time.Now().Before(p.expiresAt) {
+		return p
+	}
+	s.thinkingSessionMu.Lock()
+	defer s.thinkingSessionMu.Unlock()
+	if p := s.thinkingSessionPolicy.Load(); p != nil && time.Now().Before(p.expiresAt) {
+		return p
+	}
+
+	// A canceled request must not disable preflight for other sessions.
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	settings, err := s.GetRectifierSettings(dbCtx)
+	if err != nil {
+		// Skip optional rewrites on read failure and retry after a short backoff.
+		policy := &thinkingSessionPolicy{expiresAt: time.Now().Add(5 * time.Second)}
+		s.thinkingSessionPolicy.Store(policy)
+		return policy
+	}
+	return s.cacheThinkingSessionPolicy(settings)
+}
+
 func (s *GatewayService) thinkingSessionEnabled(ctx context.Context, account *Account) bool {
 	if s.settingService == nil {
 		return false
 	}
-	settings, err := s.settingService.GetRectifierSettings(ctx)
-	if err != nil || !settings.Enabled || !settings.ThinkingSessionEnabled {
-		return false
-	}
+	policy := s.settingService.getThinkingSessionPolicy(ctx)
 	if account.Type == AccountTypeAPIKey {
-		return settings.APIKeySignatureEnabled
+		return policy.apiKey
 	}
-	return settings.ThinkingSignatureEnabled
+	return policy.oauth
 }
 
 func thinkingBlockFingerprint(block gjson.Result) string {

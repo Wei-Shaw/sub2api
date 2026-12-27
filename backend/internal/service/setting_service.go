@@ -136,6 +136,10 @@ type SettingService struct {
 	codexRestrictionPolicyCache atomic.Value // *cachedCodexRestrictionPolicy
 	codexRestrictionPolicySF    singleflight.Group
 
+	// Serialize cold reads with admin writes so a slow read cannot restore an old policy.
+	thinkingSessionMu     sync.Mutex
+	thinkingSessionPolicy atomic.Pointer[thinkingSessionPolicy]
+
 	cyberSessionBlockRuntimeMu    sync.Mutex
 	cyberSessionBlockRuntimeCache atomic.Value // *cachedCyberSessionBlockRuntime
 	cyberSessionBlockRuntimeSF    singleflight.Group

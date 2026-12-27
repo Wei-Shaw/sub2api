@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,7 +79,14 @@ func TestForwardRemembersRejectedThinking(t *testing.T) {
 	forward("session-a", "bad", "legacy config", 1, "thinking", "text")
 	require.Zero(t, cache.reads)
 	require.Empty(t, cache.values)
-	settings.data[SettingKeyRectifierSettings] = `{"enabled":true,"thinking_session_enabled":true,"apikey_signature_enabled":true}`
+	setSession := func(enabled, apiKey bool) {
+		t.Helper()
+		require.NoError(t, svc.settingService.SetRectifierSettings(t.Context(), &RectifierSettings{
+			Enabled: true, ThinkingSessionEnabled: enabled,
+			ThinkingSignatureEnabled: true, APIKeySignatureEnabled: apiKey,
+		}))
+	}
+	setSession(true, true)
 	rejectNext = true
 	forward("session-a", "bad", "first", 1, "thinking", "text")
 	require.Len(t, cache.values, 1)
@@ -88,14 +97,81 @@ func TestForwardRemembersRejectedThinking(t *testing.T) {
 	forward("session-a", "bad", "follow-up", 2, "thinking")
 	forward("", "bad", "follow-up", 1, "thinking")
 	reads := cache.reads
-	settings.data[SettingKeyRectifierSettings] = `{"enabled":true,"thinking_session_enabled":false,"apikey_signature_enabled":true}`
+	setSession(false, true)
 	forward("session-a", "bad", "disabled", 1, "thinking")
 	require.Equal(t, reads, cache.reads)
-	settings.data[SettingKeyRectifierSettings] = `{"enabled":true,"thinking_session_enabled":true,"thinking_signature_enabled":true,"apikey_signature_enabled":false}`
+	setSession(true, false)
 	forward("session-a", "bad", "follow-up", 1, "thinking")
 
 	metadata := `{"device_id":"d","session_id":"session-a"}`
 	key := claudeSignatureSessionKey(nil, metadata, &SessionContext{APIKeyID: 1}, account, model)
 	require.Contains(t, cache.values, key)
 	require.NotContains(t, cache.values, claudeSignatureSessionKey(nil, metadata, &SessionContext{APIKeyID: 1}, account, "claude-opus-4-6"))
+}
+
+type thinkingSessionSettingRepo struct {
+	gatewayTTLSettingRepo
+	reads atomic.Int32
+	err   error
+}
+
+func (r *thinkingSessionSettingRepo) GetValue(ctx context.Context, key string) (string, error) {
+	r.reads.Add(1)
+	if r.err != nil {
+		return "", r.err
+	}
+	return r.gatewayTTLSettingRepo.GetValue(ctx, key)
+}
+
+func (r *thinkingSessionSettingRepo) Set(ctx context.Context, key, value string) error {
+	if r.err != nil {
+		return r.err
+	}
+	return r.gatewayTTLSettingRepo.Set(ctx, key, value)
+}
+
+func TestThinkingSessionPolicyCache(t *testing.T) {
+	repo := &thinkingSessionSettingRepo{}
+	settings := &SettingService{settingRepo: repo}
+	gateway := &GatewayService{settingService: settings}
+	apiKey := &Account{Type: AccountTypeAPIKey}
+	oauth := &Account{Type: AccountTypeOAuth}
+	ctx := t.Context()
+
+	// A missing setting defaults to off and concurrent requests share one read.
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if gateway.thinkingSessionEnabled(ctx, apiKey) {
+				t.Error("unexpected preflight with default settings")
+			}
+		}()
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, repo.reads.Load())
+
+	// Simulate a different instance enabling OAuth, then expiry on this instance.
+	repo.data = map[string]string{SettingKeyRectifierSettings: `{"enabled":true,"thinking_session_enabled":true,"thinking_signature_enabled":true}`}
+	settings.thinkingSessionPolicy.Store(&thinkingSessionPolicy{})
+	require.True(t, gateway.thinkingSessionEnabled(ctx, oauth))
+	require.False(t, gateway.thinkingSessionEnabled(ctx, apiKey))
+	require.EqualValues(t, 2, repo.reads.Load())
+
+	repo.err = context.DeadlineExceeded
+	require.Error(t, settings.SetRectifierSettings(ctx, &RectifierSettings{}))
+	require.True(t, gateway.thinkingSessionEnabled(ctx, oauth))
+	settings.thinkingSessionPolicy.Store(&thinkingSessionPolicy{})
+	require.False(t, gateway.thinkingSessionEnabled(ctx, oauth))
+	require.False(t, gateway.thinkingSessionEnabled(ctx, oauth))
+	require.EqualValues(t, 3, repo.reads.Load())
+
+	repo.err = nil
+	require.NoError(t, settings.SetRectifierSettings(ctx, &RectifierSettings{
+		Enabled: true, ThinkingSessionEnabled: true, APIKeySignatureEnabled: true,
+	}))
+	require.True(t, gateway.thinkingSessionEnabled(ctx, apiKey))
+	require.False(t, gateway.thinkingSessionEnabled(ctx, oauth))
+	require.EqualValues(t, 3, repo.reads.Load())
 }
