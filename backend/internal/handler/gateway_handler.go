@@ -2338,6 +2338,9 @@ func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, statu
 				return
 			}
 		}
+		if GetInboundEndpoint(c) == EndpointMessages {
+			errType = service.AnthropicStreamErrorType(c, status, errType, message)
+		}
 		// Stream already started, send error as SSE event then close
 		flusher, ok := c.Writer.(http.Flusher)
 		if ok {

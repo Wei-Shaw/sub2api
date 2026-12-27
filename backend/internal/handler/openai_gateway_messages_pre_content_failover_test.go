@@ -87,6 +87,7 @@ type preContentFailoverScenario struct {
 	requestBody    string
 	targetPlatform string
 	path           string
+	ops            *service.OpsService
 }
 
 type preContentFailoverAccountRepo struct {
@@ -156,6 +157,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 		apiKey.Group.Platform = service.PlatformComposite
 	}
 	router := gin.New()
+	if sc.ops != nil {
+		router.Use(OpsErrorLoggerMiddleware(sc.ops))
+	}
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
@@ -299,7 +303,10 @@ func TestOpenAIMessagesSlotAcquireFailureAfterKeepaliveIsSSE(t *testing.T) {
 }
 
 func newFailedFrameCodeRule(code string) *service.ErrorPassthroughService {
-	status := http.StatusTeapot
+	return newFailedFrameCodeRuleWithStatus(code, http.StatusTeapot)
+}
+
+func newFailedFrameCodeRuleWithStatus(code string, status int) *service.ErrorPassthroughService {
 	rule := &model.ErrorPassthroughRule{
 		ID: 1, Name: "frame code rule", Enabled: true, Priority: 1,
 		Keywords: []string{code}, MatchMode: model.MatchModeAny,
@@ -368,6 +375,56 @@ func TestOpenAIMessagesNonStreamFailedFrameExhaustedAppliesRule(t *testing.T) {
 
 	require.Equal(t, 1, upstream.calls())
 	requireFailedFrameRuleJSON(t, rec)
+}
+
+func TestOpenAIMessagesFailoverExhaustedErrorType(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		pinged     bool
+		failed     string
+		ruleStatus int
+		wantType   string
+		opsType    string
+	}{
+		{"server error", false, preContentHandlerFailed, 0, "upstream_error", "upstream_error"},
+		{"server error after a ping", true, preContentHandlerFailed, 0, "api_error", "upstream_error"},
+		{"rule after a ping", true, preContentRateLimitFailed, http.StatusBadGateway, "api_error", "upstream_error"},
+		{"rule with a 4xx after a ping", true, preContentRateLimitFailed, http.StatusTeapot, "upstream_error", "upstream_error"},
+		{"rate limit after a ping", true, preContentRateLimitFailed, 0, "rate_limit_error", "rate_limit_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 2)
+			sc := preContentFailoverScenario{
+				accounts: preContentAccounts(1),
+				ops:      service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+				respond: func(int) (*http.Response, error) {
+					if tc.pinged {
+						return preContentStallThenFail(tc.failed), nil
+					}
+					return preContentSSEResponse(io.NopCloser(strings.NewReader(tc.failed))), nil
+				},
+			}
+			if tc.ruleStatus != 0 {
+				sc.passthrough = newFailedFrameCodeRuleWithStatus("rate_limit_exceeded", tc.ruleStatus)
+			}
+
+			rec, _ := serveMessagesScenario(t, sc)
+
+			payload := rec.Body.String()
+			if tc.pinged {
+				_, data, found := strings.Cut(payload, "event: error\ndata: ")
+				require.True(t, found, payload)
+				payload = data
+			} else {
+				require.Equal(t, http.StatusBadGateway, rec.Code)
+			}
+			require.Equal(t, tc.wantType, gjson.Get(payload, "error.type").String(), rec.Body.String())
+			require.Len(t, opsErrorLogQueue, 1)
+			entry := (<-opsErrorLogQueue).entry
+			require.Equal(t, tc.opsType, entry.ErrorType)
+			require.Equal(t, "upstream", entry.ErrorPhase)
+		})
+	}
 }
 
 // A failover triggered by an HTTP status keeps the built-in exhaustion mapping:

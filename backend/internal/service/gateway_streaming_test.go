@@ -5,10 +5,12 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -297,6 +299,44 @@ func TestHandleStreamingResponse_StreamReadErrorAfterOutput_PassesThrough(t *tes
 	require.Contains(t, body, `"type":"error"`, "data 必须含 type:error 顶层字段（Anthropic 标准）")
 	require.Contains(t, body, `"stream_read_error"`, "error.type 必须为 stream_read_error")
 	require.Contains(t, body, "upstream stream disconnected", "error.message 必须包含具体根因，Claude Code 等客户端才能显示有效错误文案")
+}
+
+func TestHandleStreamingResponse_ErrorAfterPingOnlyIsAPIError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const ping = "data: {\"type\": \"ping\"}\n\n"
+	for _, tc := range []struct {
+		name    string
+		body    io.ReadCloser
+		message string
+	}{
+		{"read error", &streamReadCloser{payload: []byte(ping), err: io.ErrUnexpectedEOF}, "upstream stream disconnected: unexpected EOF"},
+		{"line over the limit", io.NopCloser(strings.NewReader("data: " + strings.Repeat("x", 128<<10))), "upstream SSE line exceeded 65536 bytes"},
+		{"idle", nil, "upstream stream idle for 1s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newMinimalGatewayService()
+			svc.cfg.Gateway.MaxLineSize = 64 << 10
+			if tc.body == nil {
+				svc.cfg.Gateway.StreamDataIntervalTimeout = 1
+				pr, pw := io.Pipe()
+				defer func() { _ = pw.Close() }()
+				tc.body = pr
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			_, err := c.Writer.WriteString(ping)
+			require.NoError(t, err)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: tc.body}
+
+			_, err = svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
+
+			require.Error(t, err)
+			_, data, found := strings.Cut(rec.Body.String(), "event: error\ndata: ")
+			require.True(t, found, rec.Body.String())
+			require.JSONEq(t, fmt.Sprintf(`{"type":"error","error":{"type":"api_error","message":%q}}`, tc.message), data)
+		})
+	}
 }
 
 // 默认 (*net.OpError).Error() 会拼接 Source/Addr 字段，泄露内部 IP/端口与上游

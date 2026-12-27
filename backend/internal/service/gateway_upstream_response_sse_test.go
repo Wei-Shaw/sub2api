@@ -43,6 +43,7 @@ func TestGatewayUpstreamErrorAfterKeepalive(t *testing.T) {
 		{"server error", 500, rejected, false, false, 502, "upstream_error", "Upstream service temporarily unavailable"},
 		{"default mapping", 422, rejected, false, false, 502, "upstream_error", "Upstream request failed"},
 		{"passthrough rule", 422, rejected, false, true, 418, "upstream_error", "Mapped error\nwith a quoted \"message\""},
+		{"passthrough rule with a server error", 422, rejected, false, true, 502, "upstream_error", "Mapped error"},
 		{"bad request rule", 400, rejected, false, true, 418, "upstream_error", "Mapped error\nwith a quoted \"message\""},
 		{"retries exhausted", 422, rejected, true, false, 502, "upstream_error", "Upstream request failed after retries"},
 		{"retries exhausted rule", 422, rejected, true, true, 418, "upstream_error", "Mapped error\nwith a quoted \"message\""},
@@ -107,7 +108,11 @@ func TestGatewayUpstreamErrorAfterKeepalive(t *testing.T) {
 					require.Equal(t, state.contentType, rec.Result().Header.Get("Content-Type"))
 					require.True(t, rec.Flushed)
 					payload := requireGatewayKeepaliveErrorEvent(t, rec.Body.String(), state.prefix)
-					require.Equal(t, tt.wantType, payload.Error.Type)
+					wantType := tt.wantType
+					if wantType == "upstream_error" && tt.wantStatus >= 500 {
+						wantType = "api_error"
+					}
+					require.Equal(t, wantType, payload.Error.Type)
 					require.Equal(t, tt.wantMsg, payload.Error.Message)
 					streamErr, ok := GetOpsStreamError(c)
 					require.True(t, ok, "HTTP 200 stream failures must remain visible to Ops")

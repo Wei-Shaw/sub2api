@@ -2139,11 +2139,13 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 	}
 	// A failed or error frame that triggered the failover no longer reaches the
 	// client in-band, so its error passthrough rule is applied here instead.
-	if status, errType, msg, ok := service.ApplyOpenAIStreamFailedFrameRule(c, failoverErr); ok {
-		h.anthropicStreamingAwareError(c, status, errType, msg, streamStarted)
-		return
+	status, errType, errMsg, matched := service.ApplyOpenAIStreamFailedFrameRule(c, failoverErr)
+	if !matched {
+		status, errType, errMsg = h.mapUpstreamError(failoverErr.StatusCode)
 	}
-	status, errType, errMsg := h.mapUpstreamError(failoverErr.StatusCode)
+	if streamStarted {
+		errType = service.AnthropicStreamErrorType(c, status, errType, errMsg)
+	}
 	h.anthropicStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 
