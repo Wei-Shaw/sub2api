@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -14,6 +17,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // usageLogInsertArgTypes must stay in the same order as:
@@ -95,6 +99,9 @@ const (
 	usageLogCreateBatchWindow   = 3 * time.Millisecond
 	usageLogCreateBatchQueueCap = 4096
 	usageLogCreateCancelWait    = 2 * time.Second
+	usageLogCreateRetryQueueCap = 32768
+	usageLogCreateRetryDelay    = 5 * time.Second
+	usageLogCreateRetryLimit    = 2 * time.Minute
 
 	usageLogBestEffortBatchMaxSize  = 256
 	usageLogBestEffortBatchWindow   = 20 * time.Millisecond
@@ -107,6 +114,9 @@ type usageLogCreateRequest struct {
 	prepared usageLogInsertPrepared
 	shared   *usageLogCreateShared
 	resultCh chan usageLogCreateResult
+
+	retryAt    time.Time
+	retryUntil time.Time
 }
 
 type usageLogCreateResult struct {
@@ -340,6 +350,7 @@ func (r *usageLogRepository) createBatched(ctx context.Context, log *service.Usa
 	select {
 	case r.createBatchCh <- req:
 	case <-ctx.Done():
+		r.queueCreateRetry(req, ctx.Err())
 		return false, service.MarkUsageLogCreateNotPersisted(ctx.Err())
 	}
 
@@ -348,6 +359,7 @@ func (r *usageLogRepository) createBatched(ctx context.Context, log *service.Usa
 		return res.inserted, res.err
 	case <-ctx.Done():
 		if req.shared != nil && req.shared.state.CompareAndSwap(usageLogCreateStateQueued, usageLogCreateStateCanceled) {
+			r.queueCreateRetry(req, ctx.Err())
 			return false, service.MarkUsageLogCreateNotPersisted(ctx.Err())
 		}
 		timer := time.NewTimer(usageLogCreateCancelWait)
@@ -369,7 +381,9 @@ func (r *usageLogRepository) ensureCreateBatcher() {
 	r.createBatchOnce.Do(func() {
 		if r.createBatchCh == nil {
 			r.createBatchCh = make(chan usageLogCreateRequest, usageLogCreateBatchQueueCap)
+			r.createRetryCh = make(chan usageLogCreateRequest, usageLogCreateRetryQueueCap)
 			go r.runCreateBatcher(r.db)
+			go r.runCreateRetrier(r.db)
 		}
 	})
 }
@@ -419,6 +433,69 @@ func (r *usageLogRepository) runCreateBatcher(db *sql.DB) {
 
 		r.flushCreateBatch(db, batch)
 	}
+}
+
+// The best-effort batch can still write a row after its caller gave up on it and called Create.
+func (r *usageLogRepository) writtenByBatch(req usageLogCreateRequest) bool {
+	key, ok := r.bestEffortRecentKey(req.prepared.requestID, req.log.APIKeyID)
+	if !ok {
+		return false
+	}
+	_, written := r.bestEffortRecent.Get(key)
+	return written
+}
+
+func (r *usageLogRepository) queueCreateRetry(req usageLogCreateRequest, err error) {
+	if r.writtenByBatch(req) {
+		return
+	}
+	if req.retryUntil.IsZero() {
+		req.retryUntil = time.Now().Add(usageLogCreateRetryLimit)
+	}
+	if isTransientUsageLogWriteError(err) && time.Now().Before(req.retryUntil) {
+		req.retryAt = time.Now().Add(usageLogCreateRetryDelay)
+		select {
+		case r.createRetryCh <- req:
+			return
+		default:
+		}
+	}
+	logger.LegacyPrintf("repository.usage_log", "usage log lost: request_id=%s api_key_id=%d err=%v", req.prepared.requestID, req.log.APIKeyID, err)
+}
+
+// One row at a time, in a batch a locked row makes the others fail too.
+func (r *usageLogRepository) runCreateRetrier(db *sql.DB) {
+	for req := range r.createRetryCh {
+		time.Sleep(time.Until(req.retryAt))
+		if r.writtenByBatch(req) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := execUsageLogInsertNoResult(ctx, db, req.prepared)
+		cancel()
+		if err != nil {
+			r.queueCreateRetry(req, err)
+		}
+	}
+}
+
+func isTransientUsageLogWriteError(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		switch pqErr.Code {
+		case "40001", "40P01", // serialization_failure, deadlock_detected
+			"53300",          // too_many_connections
+			"55P03",          // lock_not_available
+			"57014",          // query_canceled, also what lib/pq returns when ctx expires
+			"57P01", "57P02": // admin_shutdown, crash_shutdown
+			return true
+		}
+	}
+	return isTransientDatabaseInitializationError(err)
 }
 
 func (r *usageLogRepository) runBestEffortBatcher(db *sql.DB) {
@@ -559,6 +636,9 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 		fallbackCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		inserted, err := r.createSingle(fallbackCtx, db, req.log)
 		cancel()
+		if err != nil {
+			r.queueCreateRetry(req, err)
+		}
 		completeUsageLogCreateRequest(req, usageLogCreateResult{inserted: inserted, err: err})
 	}
 }

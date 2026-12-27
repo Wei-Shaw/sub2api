@@ -145,6 +145,7 @@ type usageLogRepository struct {
 
 	createBatchOnce     sync.Once
 	createBatchCh       chan usageLogCreateRequest
+	createRetryCh       chan usageLogCreateRequest
 	bestEffortBatchOnce sync.Once
 	bestEffortBatchCh   chan usageLogBestEffortRequest
 	bestEffortRecent    *gocache.Cache
