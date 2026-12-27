@@ -463,4 +463,54 @@ func TestOpenAIGatewayHandler_ImageGeneration400SafetyExcludedFromBanCount(t *te
 		require.Equal(t, "post_upstream", log.Mode)
 		require.Equal(t, 1, log.ViolationCount)
 	})
+
+	t.Run("aliased_upstream_image_model_200_refusal_stays_log_only_image_safety", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set(service.OpsUpstreamModelKey, "gpt-image-2")
+		body := []byte(`{"model":"custom-draw-alias","messages":[{"role":"user","content":"draw restricted"}]}`)
+
+		require.True(t, service.MarkOpenAIUpstreamSafetyEvent(
+			c,
+			http.StatusOK,
+			[]byte(`{"id":"chatcmpl-ref","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I cannot generate that image."},"finish_reason":"refusal"}]}`),
+			"req_alias_img_200_refusal",
+		))
+		h.recordOpenAISafetyIfMarked(c, apiKey, account, "custom-draw-alias", body)
+
+		require.Eventually(t, func() bool {
+			return len(modRepo.snapshot()) == 4
+		}, 2*time.Second, 10*time.Millisecond)
+
+		log := modRepo.snapshot()[3]
+		require.Equal(t, service.ContentModerationActionImageSafety, log.Action)
+		require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+		require.Zero(t, log.ViolationCount)
+		require.False(t, log.AutoBanned)
+	})
+
+	t.Run("delegated_failover_error_clears_openai_safety_mark_without_recording", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		service.MarkOpsOpenAISafety(c, service.OpenAISafetyMark{
+			UpstreamStatus: http.StatusBadRequest,
+			Code:           "content_policy_violation",
+			Category:       "openai_safety:content_policy",
+			Message:        "Rejected by intermediate relay",
+		})
+		gw := &GatewayHandler{openAIHandler: h}
+		gw.recordDelegatedCyberPolicyIfMarked(
+			c,
+			apiKey,
+			account,
+			nil,
+			"gpt-5.4",
+			true,
+			&service.UpstreamFailoverError{StatusCode: http.StatusForbidden},
+			[]byte(`{"model":"gpt-5.4","input":"hello"}`),
+			service.ChannelUsageFields{},
+		)
+		require.Nil(t, service.GetOpsOpenAISafety(c))
+		require.Len(t, modRepo.snapshot(), 4)
+	})
 }

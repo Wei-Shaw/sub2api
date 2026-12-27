@@ -155,10 +155,8 @@ func DetectClaudeSafeguardError(statusCode int, payload []byte) (hit bool, categ
 
 	msg := strings.TrimSpace(extractUpstreamErrorMessage(payload))
 	lowerMsg := strings.ToLower(msg)
-	for _, excluded := range claudeSafeguardExclusionMarkers {
-		if lowerMsg != "" && strings.Contains(lowerMsg, excluded) {
-			return false, "", ""
-		}
+	if isNonContentPolicyUpstreamError(lowerMsg) {
+		return false, "", ""
 	}
 
 	if bedrockFilter {
@@ -185,7 +183,7 @@ func DetectClaudeSafeguardError(statusCode int, payload []byte) (hit bool, categ
 		return true, ContentModerationActionClaudeSafeguard + ":content_filter", msg
 	case lowerCode == "content_policy_violation" ||
 		lowerType == "content_policy_violation" ||
-		lowerType == "policy_error" ||
+		(lowerType == "policy_error" && isPolicyErrorContentSafetyMessage(lowerMsg)) ||
 		lowerCode == "safeguard" ||
 		lowerCode == "safeguards" ||
 		lowerCode == "refusal" ||
@@ -471,6 +469,17 @@ func MarkNativeAnthropicRefusalOrSafety(c *gin.Context, platform string, payload
 	hit, category, msg := DetectClaudeRefusalPayload(payload)
 	if !hit {
 		return false
+	}
+	if hasImageGenerationSafetyModel(models...) {
+		MarkOpsOpenAISafety(c, OpenAISafetyMark{
+			UpstreamStatus: http.StatusOK,
+			ErrorType:      ContentModerationActionImageSafety,
+			Code:           "refusal",
+			Category:       ContentModerationActionImageSafety,
+			Message:        sanitizeUpstreamErrorMessage(msg),
+			Body:           sanitizeClaudeSafeguardBodyForMark(payload),
+		})
+		return true
 	}
 	hasClaudeStopDetails := gjson.GetBytes(payload, "stop_details").IsObject() ||
 		gjson.GetBytes(payload, "delta.stop_details").IsObject() ||

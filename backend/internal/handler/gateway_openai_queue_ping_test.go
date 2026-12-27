@@ -438,4 +438,38 @@ func TestHandleCCFailoverExhaustedAfterQueueHeartbeat(t *testing.T) {
 		(&GatewayHandler{}).handleCCFailoverExhausted(c, &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway}, true)
 		require.NotContains(t, w.Body.String(), `"error":`)
 	})
+
+	t.Run("queue heartbeat excluded from OpenAI keepalive adjusted written size and messages fallback", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		c.Header("Content-Type", "text/event-stream")
+		written, err := c.Writer.Write([]byte(SSEPingFormatClaude))
+		require.NoError(t, err)
+		recordGatewayStreamHeartbeat(c, written)
+
+		require.Equal(t, -1, service.OpenAICompactKeepaliveAdjustedWrittenSize(c))
+		require.True(t, gatewayStreamHasOnlyHeartbeats(c))
+
+		// OpenAI Messages fallback must still emit an SSE error event after queue heartbeat only.
+		h := &OpenAIGatewayHandler{}
+		require.True(t, h.ensureAnthropicErrorResponse(c, true))
+		require.Contains(t, w.Body.String(), "event: error\n")
+		require.Contains(t, w.Body.String(), `"Upstream request failed"`)
+	})
+
+	t.Run("responses failover exhausted emits response.failed after OpenAI keepalive only", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Header("Content-Type", "text/event-stream")
+		written, err := c.Writer.Write([]byte(": keepalive\n\n"))
+		require.NoError(t, err)
+		service.RecordOpenAIStreamKeepaliveBytes(c, written)
+
+		require.True(t, gatewayStreamHasOnlyHeartbeats(c))
+		(&GatewayHandler{}).handleResponsesFailoverExhausted(c, &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway}, true)
+		require.Contains(t, w.Body.String(), "event: response.failed\n")
+		require.Contains(t, w.Body.String(), "All available accounts exhausted")
+	})
 }
