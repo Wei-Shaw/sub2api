@@ -1260,7 +1260,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
-					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message, streamStarted)
 					return
 				}
 
@@ -2328,13 +2328,18 @@ func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, statu
 		// Stream already started, send error as SSE event then close
 		flusher, ok := c.Writer.(http.Flusher)
 		if ok {
-			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。
+			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。message 可以是管理员填的文字，
+			// 其中的控制字符 Quote 会写成 \x1b 这类非法 JSON，所以单独编码。
+			var messageJSON strings.Builder
+			encoder := json.NewEncoder(&messageJSON)
+			encoder.SetEscapeHTML(false)
+			_ = encoder.Encode(message)
 			errorCode := ""
 			if code != "" {
 				errorCode = `,"code":` + strconv.Quote(code)
 			}
-			errorEvent := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strconv.Quote(message) + `}}` + "\n\n"
-			if _, err := fmt.Fprint(c.Writer, errorEvent); err != nil {
+			errorData := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strings.TrimSuffix(messageJSON.String(), "\n") + `}}` + "\n\n"
+			if err := writeErrorEvent(c.Writer, errorData); err != nil {
 				_ = c.Error(err)
 			}
 			flusher.Flush()
@@ -2365,8 +2370,9 @@ func (h *GatewayHandler) ensureForwardErrorResponse(c *gin.Context, streamStarte
 	if c.Writer.Written() {
 		streamStarted = true
 	}
+	sizeBefore := c.Writer.Size()
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed", streamStarted)
-	return true
+	return c.Writer.Size() != sizeBefore
 }
 
 // gatewayForwardErrorAlreadyCommunicated reports whether a Forward implementation

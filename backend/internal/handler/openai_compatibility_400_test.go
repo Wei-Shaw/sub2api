@@ -563,7 +563,7 @@ func TestOpenAICompatibility400DisabledQueuePingBaseline(t *testing.T) {
 			h.concurrencyHelper = NewConcurrencyHelper(slots, SSEPingFormatComment, time.Millisecond)
 			c, _ := gin.CreateTestContext(rec)
 			setCompatibility400Auth(c)
-			want := `{"error":{"code":"unsupported_content_type","message":"Unsupported content type","param":"input[1].content","type":"invalid_request_error"}}`
+			var want string
 			if chat {
 				c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5.2","stream":true,"messages":[{"role":"user","content":"hello"}]}`))
 				h.ChatCompletions(c)
@@ -578,7 +578,17 @@ func TestOpenAICompatibility400DisabledQueuePingBaseline(t *testing.T) {
 			require.Equal(t, "text/event-stream", rec.Result().Header.Get("Content-Type"))
 			// The setting stays off, so this matches main: queue comments, then its error.
 			require.True(t, strings.HasPrefix(rec.Body.String(), string(SSEPingFormatComment)))
-			require.Equal(t, want, strings.TrimLeft(rec.Body.String(), ":\n"))
+			got := strings.TrimLeft(rec.Body.String(), ":\n")
+			if chat {
+				require.Equal(t, want, got)
+				return
+			}
+			// Responses ends a committed stream with a terminal response.failed event.
+			event, ok := strings.CutPrefix(got, "event: response.failed\ndata: ")
+			require.True(t, ok, got)
+			require.Equal(t, 1, strings.Count(got, "data: "))
+			require.Equal(t, "unsupported_content_type", gjson.Get(event, "response.error.code").String())
+			require.Equal(t, "Unsupported content type", gjson.Get(event, "response.error.message").String())
 		})
 	}
 }
