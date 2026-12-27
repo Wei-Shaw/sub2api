@@ -301,6 +301,17 @@ func TestConflictingFieldMultipartQuotedFilenameAndExtendedNameParam(t *testing.
 	require.Equal(t, "Content-Disposition", field)
 }
 
+func TestConflictingFieldMultipartExtendedNameUnicodeWhitespace(t *testing.T) {
+	for _, space := range []string{"\u00a0", "\u2003"} {
+		t.Run(fmt.Sprintf("%U", []rune(space)[0]), func(t *testing.T) {
+			contentType, body := rawMultipart("", "Content-Disposition: form-data; name=\"image\";"+space+"name*=UTF-8''file\r\n\r\nsynthetic")
+			field, conflict := ConflictingField(contentType, body)
+			require.True(t, conflict)
+			require.Equal(t, "Content-Disposition", field)
+		})
+	}
+}
+
 func BenchmarkConflictingField(b *testing.B) {
 	var sb strings.Builder
 	_, _ = sb.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":4096,"stream":true,"system":[{"type":"text","text":"sys"}],"tools":[`)

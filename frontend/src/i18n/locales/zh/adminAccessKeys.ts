@@ -98,6 +98,10 @@ export default {
       "label": "消耗 OpenAI 重置次数恢复额度",
       "category": "OpenAI"
     },
+    "claude_dresets_dread": {
+      "label": "查询 Claude 剩余重置次数（不消耗）",
+      "category": "Claude"
+    },
     "openai_dreferrals_dread": {
       "label": "查询 OpenAI 邀请资格与次数",
       "category": "OpenAI"
