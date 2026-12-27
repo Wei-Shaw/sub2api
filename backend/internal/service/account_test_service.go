@@ -215,14 +215,25 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 		}
 	}
 	// Codex discovery lists Responses drivers, not image_generation tool models.
-	// Add locally supported image choices only for OAuth accounts; keep the
-	// shared upstream catalog and API-key discovery authoritative.
+	// Add locally supported image choices for OAuth accounts.
 	if account != nil && account.IsOpenAIOAuthLike() {
 		seen := make(map[string]struct{}, len(payload.Data))
 		for _, model := range payload.Data {
 			seen[model.ID] = struct{}{}
 		}
 		payload.Data = append(payload.Data, openAIOAuthSupplementImageModels(account, seen)...)
+	}
+	// OpenAI-compatible API-key upstreams sometimes list only text models while
+	// still serving the GPT image models the account explicitly maps. Add back
+	// just those configured image entries; unlike OAuth manifests, an API-key
+	// upstream catalog stays authoritative for everything the account did not
+	// configure.
+	if account != nil && account.IsOpenAIApiKey() {
+		seen := make(map[string]struct{}, len(payload.Data))
+		for _, model := range payload.Data {
+			seen[model.ID] = struct{}{}
+		}
+		payload.Data = append(payload.Data, openAIAPIKeySupplementImageModels(account, seen)...)
 	}
 	return payload.Data, nil
 }
