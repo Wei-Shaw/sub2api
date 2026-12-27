@@ -180,7 +180,6 @@ func TestVideoUnsupportedAndOrdinary(t *testing.T) {
 		}
 	}
 	for _, body := range []string{
-		strings.ReplaceAll(requestBody, "server", "client"),
 		strings.Replace(requestBody, `"model"`, `"stream":true,"model"`, 1),
 		strings.Replace(requestBody, "input_text", "input_video_reference", 1),
 		strings.Replace(requestBody, "file-control", "", 1),
@@ -192,6 +191,37 @@ func TestVideoUnsupportedAndOrdinary(t *testing.T) {
 	} {
 		if _, matched, err := Reference([]byte(body)); !matched || err == nil {
 			t.Fatal(body)
+		}
+	}
+}
+
+func TestVideoClientExecutionIsNotHostedBridge(t *testing.T) {
+	clientBody := strings.ReplaceAll(requestBody, "server", "client")
+	for _, body := range []string{
+		clientBody,
+		strings.Replace(clientBody, `"model"`, `"previous_response_id":"resp_prev","stream":true,"model"`, 1),
+	} {
+		if id, matched, err := Reference([]byte(body)); matched || err != nil || id != "" {
+			t.Fatalf("Reference(client execution) = (%q, %v, %v), want not matched", id, matched, err)
+		}
+	}
+
+	// Mixed execution modes and a missing execution are not client-only
+	// requests and must keep the existing fail-closed validation.
+	lastClientExecution := strings.LastIndex(clientBody, `"execution":"client"`)
+	if lastClientExecution < 0 {
+		t.Fatal("client request fixture has no reference execution")
+	}
+	clientToolServerReference := clientBody[:lastClientExecution] + `"execution":"server"` +
+		clientBody[lastClientExecution+len(`"execution":"client"`):]
+	mixedBodies := []string{
+		strings.Replace(clientBody, `"execution":"client"`, `"execution":"server"`, 1),
+		clientToolServerReference,
+		strings.Replace(clientBody, `,"execution":"client"`, "", 1),
+	}
+	for _, body := range mixedBodies {
+		if _, matched, err := Reference([]byte(body)); !matched || err == nil {
+			t.Fatalf("Reference(mixed execution) = (matched=%v, err=%v), want matched=true err!=nil; body=%s", matched, err, body)
 		}
 	}
 }
