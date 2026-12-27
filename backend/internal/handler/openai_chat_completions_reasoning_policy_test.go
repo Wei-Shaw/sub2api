@@ -326,7 +326,7 @@ func TestResponsesParsedFieldsReasoningPolicy(t *testing.T) {
 				}}
 				fields := parseOpenAIResponsesIngressFields(body)
 				forwardBody, changed, err := applyOpenAIReasoningEffortPolicyForRequestWithFields(c, apiKey, body,
-					fields.Model, fields.ReasoningEffort, fields.ReasoningEffortTop, fields.OutputConfigEffort)
+					fields.Model, fields.ReasoningEffort, fields.ReasoningEffortTop, fields.OutputConfigEffort, fields.HasExperimentalPersistent)
 				if target == "deny" {
 					var denial *service.ReasoningEffortMappingDeniedError
 					require.ErrorAs(t, err, &denial)
@@ -365,7 +365,7 @@ func TestResponsesParsedFieldsReasoningPolicyOmittedEffort(t *testing.T) {
 			}}
 			fields := parseOpenAIResponsesIngressFields(body)
 			got, changed, err := applyOpenAIReasoningEffortPolicyForRequestWithFields(c, apiKey, body,
-				fields.Model, fields.ReasoningEffort, fields.ReasoningEffortTop, fields.OutputConfigEffort)
+				fields.Model, fields.ReasoningEffort, fields.ReasoningEffortTop, fields.OutputConfigEffort, fields.HasExperimentalPersistent)
 			require.NoError(t, err)
 			require.False(t, changed)
 			require.Equal(t, string(body), string(got))
@@ -399,7 +399,7 @@ func TestCNReasoningDiagnosticPreservesIngressToken(t *testing.T) {
 						apply = func(c *gin.Context, apiKey *service.APIKey, body []byte) ([]byte, bool, error) {
 							fields := parseOpenAIResponsesIngressFields(body)
 							return applyOpenAIReasoningEffortPolicyForRequestWithFields(c, apiKey, body,
-								fields.Model, fields.ReasoningEffort, fields.ReasoningEffortTop, fields.OutputConfigEffort)
+								fields.Model, fields.ReasoningEffort, fields.ReasoningEffortTop, fields.OutputConfigEffort, fields.HasExperimentalPersistent)
 						}
 					}
 					forwardBody, changed, err := apply(ginContext, apiKey, body)

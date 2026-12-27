@@ -3,6 +3,7 @@ package antigravity
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,20 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	isStream := action == "streamGenerateContent"
 	if isStream {
 		apiURL += "?alt=sse"
+		var compressed bytes.Buffer
+		// 图片等大请求体每次重试都会重新压缩，用 BestSpeed 控制 CPU 开销
+		writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+		if err != nil {
+			return nil, fmt.Errorf("创建流式请求体压缩器失败: %w", err)
+		}
+		if _, err := writer.Write(body); err != nil {
+			_ = writer.Close()
+			return nil, fmt.Errorf("压缩流式请求体失败: %w", err)
+		}
+		if err := writer.Close(); err != nil {
+			return nil, fmt.Errorf("完成流式请求体压缩失败: %w", err)
+		}
+		body = compressed.Bytes()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
@@ -44,10 +59,13 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 		return nil, err
 	}
 
-	// 基础 Headers（与 Antigravity-Manager 保持一致，只设置这 3 个）
+	// 基础 Headers（与 Antigravity-Manager 保持一致）
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("User-Agent", GetUserAgentForContext(ctx))
+	if isStream {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 
 	return req, nil
 }

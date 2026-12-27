@@ -766,7 +766,7 @@ func TestGeminiHandleNativeNonStreamingResponse_DebugDisabledDoesNotEmitHeaderLo
 		Body: io.NopCloser(strings.NewReader(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2}}`)),
 	}
 
-	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "", nil)
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 	require.False(t, logSink.ContainsMessage("[GeminiAPI]"), "debug 关闭时不应输出 Gemini 响应头日志")
@@ -1359,7 +1359,7 @@ func assertGeminiStreamUsage(t *testing.T, stream string, want ClaudeUsage) {
 	})
 	t.Run("Gemini native", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		result, err := svc.handleNativeStreamingResponse(newContext(rec), newResponse(), time.Now(), false, nil, "")
+		result, err := svc.handleNativeStreamingResponse(newContext(rec), newResponse(), time.Now(), false, nil, "", nil)
 		require.NoError(t, err)
 		require.Equal(t, &want, result.usage)
 		require.Equal(t, stream, rec.Body.String())

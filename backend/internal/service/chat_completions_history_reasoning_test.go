@@ -18,7 +18,20 @@ import (
 // Claude refuses (reasoning_extraction) when earlier assistant turns show
 // reasoning as visible text, so it must not reach a Claude upstream. The
 // decision follows the mapped model, not the model name the client sent.
+// /v1/responses accepts the same legacy messages shape, so both entries are covered.
 func TestForwardAsChatCompletions_HistoryReasoning(t *testing.T) {
+	testForwardHistoryReasoning(t, "/v1/chat/completions", (*GatewayService).ForwardAsChatCompletions)
+}
+
+func TestForwardAsResponses_LegacyMessagesHistoryReasoning(t *testing.T) {
+	testForwardHistoryReasoning(t, "/v1/responses", (*GatewayService).ForwardAsResponses)
+}
+
+func testForwardHistoryReasoning(
+	t *testing.T,
+	path string,
+	forward func(*GatewayService, context.Context, *gin.Context, *Account, []byte, *ParsedRequest) (*ForwardResult, error),
+) {
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
@@ -45,7 +58,7 @@ func TestForwardAsChatCompletions_HistoryReasoning(t *testing.T) {
 				{"role":"user","content":"what next?"}
 			],"tools":[{"type":"function","function":{"name":"terminal","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}]}`)
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 
 			upstream := &httpUpstreamRecorder{resp: &http.Response{
 				StatusCode: http.StatusBadRequest,
@@ -59,7 +72,7 @@ func TestForwardAsChatCompletions_HistoryReasoning(t *testing.T) {
 			account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: credentials}
 			svc := &GatewayService{cfg: &config.Config{}, httpUpstream: upstream}
 
-			_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, nil)
+			_, err := forward(svc, context.Background(), c, account, body, nil)
 			require.Error(t, err)
 			require.NotEmpty(t, upstream.lastBody)
 

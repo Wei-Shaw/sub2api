@@ -42,6 +42,7 @@ func TestConflictingFieldJSONReportsDuplicates(t *testing.T) {
 		{name: "output_config 大小写变体", body: `{"model":"m","output_config":{"effort":"low","EFFORT":"max"}}`, want: "output_config.EFFORT"},
 		{name: "嵌套 thinking.type", body: `{"model":"m","thinking":{"type":"disabled","budget_tokens":1024,"type":"enabled"}}`, want: "thinking.type"},
 		{name: "嵌套对象里的重复键", body: `{"model":"a","metadata":{"user_id":"1","user_id":"2"}}`, want: "metadata.user_id"},
+		{name: "metadata custom key duplicate", body: `{"metadata":{"batch":"one","batch":"two"}}`, want: "metadata.batch"},
 		{name: "数组元素里的重复键", body: `{"messages":[{"role":"user","content":"a"},{"role":"user","role":"assistant"}]}`, want: "messages[1].role"},
 		{name: "嵌套转义写法", body: `{"reasoning":{"effort":"low","\u0065ffort":"xhigh"}}`, want: "reasoning.effort"},
 		{name: "深层嵌套", body: `{"a":[[{"b":{"c":1,"c":2}}]]}`, want: "a[0][0].b.c"},
@@ -72,6 +73,7 @@ func TestConflictingFieldJSONAcceptsUnambiguousBodies(t *testing.T) {
 		{name: "相近但不同的字段名", body: `{"model":"a","models":"b","model_id":"c"}`},
 		{name: "兄弟对象里的同名键", body: `{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}]}`},
 		{name: "父子对象同名键", body: `{"model":"m","metadata":{"model":"other"}}`},
+		{name: "metadata custom key case", body: `{"model":"m","metadata":{"Batch":"one","batch":"two"}}`},
 		{name: "schema 属性大小写不同", body: `{"tools":[{"input_schema":{"type":"object","properties":{"id":{"type":"string"},"ID":{"type":"integer"}}}}]}`},
 		{name: "tool_use 参数大小写不同", body: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{"path":"a","Path":"b"}}]}]}`},
 		{name: "Gemini 函数参数与返回大小写不同", body: `{"contents":[{"parts":[{"functionCall":{"name":"f","args":{"k":1,"K":2}}},{"functionResponse":{"name":"f","response":{"v":1,"V":2}}}]}]}`},
@@ -276,6 +278,27 @@ func TestConflictingFieldMultipart(t *testing.T) {
 			require.False(t, conflict, got)
 		})
 	}
+}
+
+func TestConflictingFieldMultipartQuotedFilenameAndExtendedNameParam(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", "illustration; name* notes.png")
+	require.NoError(t, err)
+	_, err = part.Write([]byte("png-bytes"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	field, conflict := ConflictingField(writer.FormDataContentType(), body.Bytes())
+	require.False(t, conflict, "quoted filename containing '; name*' is not an extended field name: %s", field)
+
+	// A real extended name parameter outside quotes must still be rejected.
+	contentType, raw := rawMultipart("",
+		"Content-Disposition: form-data; name=\"file\"; filename=\"illustration; name* notes.png\"; name*=utf-8''model\r\n\r\npng-bytes",
+	)
+	field, conflict = ConflictingField(contentType, raw)
+	require.True(t, conflict)
+	require.Equal(t, "Content-Disposition", field)
 }
 
 func BenchmarkConflictingField(b *testing.B) {

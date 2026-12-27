@@ -179,7 +179,7 @@ func TestAntigravityCompatToolSchemaItemsMatchSelectedType(t *testing.T) {
 			upstream := &queuedHTTPUpstreamStub{
 				responses: []*http.Response{antigravityCompatSuccessResponse()},
 				onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-					forwarded, err = io.ReadAll(req.Body)
+					forwarded, err = readUpstreamRequestBody(req)
 					require.NoError(t, err)
 				},
 			}
@@ -290,7 +290,7 @@ func TestAntigravitySystemIdentityAcrossProtocols(t *testing.T) {
 						upstream := &queuedHTTPUpstreamStub{
 							responses: []*http.Response{antigravityCompatSuccessResponse()},
 							onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-								forwarded, err = io.ReadAll(req.Body)
+								forwarded, err = readUpstreamRequestBody(req)
 								require.NoError(t, err)
 							},
 						}
@@ -393,7 +393,7 @@ func TestAntigravitySystemIdentityMultipleBlocksForward(test *testing.T) {
 					upstream := &queuedHTTPUpstreamStub{
 						responses: []*http.Response{antigravityCompatSuccessResponse()},
 						onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-							forwarded, err = io.ReadAll(req.Body)
+							forwarded, err = readUpstreamRequestBody(req)
 							require.NoError(test, err)
 						},
 					}

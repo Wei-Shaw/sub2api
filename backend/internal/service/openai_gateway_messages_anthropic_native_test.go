@@ -589,3 +589,18 @@ func TestNativeAnthropicPassthroughLeavesOtherThinkingUntouched(t *testing.T) {
 		})
 	}
 }
+
+func TestForwardAsAnthropic_InspectedContextDoesNotFabricateEffortFromMappedModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"model":"gpt-5.4-max","max_tokens":32,"stream":false,"messages":[{"role":"user","content":"hi"}]}`)
+	ctx := MarkRequestedReasoningEffortInspected(context.Background())
+	upstream := &httpUpstreamRecorder{resp: nativeAnthropicBufferedResponse()}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+	ginContext := adaptiveProtocolTestContext("/v1/messages", body)
+	ginContext.Request = ginContext.Request.WithContext(ctx)
+
+	result, err := svc.ForwardAsAnthropic(ctx, ginContext, nativeAnthropicGLMTestAccount(), body, "", "")
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Nil(t, result.RequestedReasoningEffort)
+}
