@@ -339,6 +339,7 @@ type AnthropicDelta struct {
 
 // ResponsesRequest is the request body for POST /v1/responses.
 type ResponsesRequest struct {
+	chatInputAudio     map[int]map[int]string
 	PromptCacheOptions json.RawMessage     `json:"prompt_cache_options,omitempty"`
 	Model              string              `json:"model"`
 	Instructions       string              `json:"instructions,omitempty"`
@@ -810,6 +811,7 @@ type ResponsesStreamEvent struct {
 
 // ChatCompletionsRequest is the request body for POST /v1/chat/completions.
 type ChatCompletionsRequest struct {
+	ambiguousInputAudio bool
 	PromptCacheOptions  json.RawMessage    `json:"prompt_cache_options,omitempty"`
 	Model               string             `json:"model"`
 	Messages            []ChatMessage      `json:"messages"`
@@ -860,6 +862,7 @@ type ChatMessage struct {
 	Refusal          string           `json:"refusal,omitempty"`
 	ReasoningContent string           `json:"reasoning_content,omitempty"`
 	Reasoning        string           `json:"reasoning,omitempty"`
+	ReasoningDetails json.RawMessage  `json:"reasoning_details,omitempty"`
 	Name             string           `json:"name,omitempty"`
 	ToolCalls        []ChatToolCall   `json:"tool_calls,omitempty"`
 	ToolCallID       string           `json:"tool_call_id,omitempty"`
@@ -876,6 +879,7 @@ type ChatContentPart struct {
 	Text                  string          `json:"text,omitempty"`
 	ImageURL              *ChatImageURL   `json:"image_url,omitempty"`
 	File                  *ChatFile       `json:"file,omitempty"`
+	InputAudio            json.RawMessage `json:"input_audio,omitempty"`
 }
 
 // ChatImageURL contains the URL for an image content part.
@@ -1044,8 +1048,20 @@ type ChatDelta struct {
 	Refusal          *string          `json:"refusal,omitempty"`
 	ReasoningContent *string          `json:"reasoning_content,omitempty"`
 	Reasoning        *string          `json:"reasoning,omitempty"`
+	ReasoningDetails json.RawMessage  `json:"reasoning_details,omitempty"`
 	ToolCalls        []ChatToolCall   `json:"tool_calls,omitempty"`
 	Annotations      []ChatAnnotation `json:"annotations,omitempty"`
+}
+
+// ChatReasoningDetail is one OpenRouter-style reasoning_details entry. Chat
+// messages and deltas keep the field as raw JSON so a malformed value from a
+// client or upstream is ignored; this type is for entries this package writes
+// and for the lenient per-entry decode on replay.
+type ChatReasoningDetail struct {
+	Type   string `json:"type"`
+	Data   string `json:"data,omitempty"`
+	Format string `json:"format,omitempty"`
+	Index  int    `json:"index"`
 }
 
 func (m ChatMessage) reasoningText() string {

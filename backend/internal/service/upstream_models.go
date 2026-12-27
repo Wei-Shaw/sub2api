@@ -1739,7 +1739,14 @@ func normalizeCodexInputModalities(modalities []string) []string {
 	normalized := make([]string, 0, len(modalities))
 	for _, modality := range modalities {
 		modality = strings.ToLower(strings.TrimSpace(modality))
-		if modality != "text" && modality != "image" && modality != "audio" {
+		switch {
+		case modality == "text" || strings.HasPrefix(modality, "text/"):
+			modality = "text"
+		case modality == "image" || strings.HasPrefix(modality, "image/"):
+			modality = "image"
+		case modality == "audio" || strings.HasPrefix(modality, "audio/"):
+			modality = "audio"
+		default:
 			continue
 		}
 		if _, exists := seen[modality]; exists {

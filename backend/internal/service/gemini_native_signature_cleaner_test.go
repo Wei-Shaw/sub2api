@@ -73,3 +73,35 @@ func TestReplaceThoughtSignaturesRecursive_OnlyReplacesTargetField(t *testing.T)
 	require.Equal(t, antigravity.DummyThoughtSignature, nestedMap["thoughtSignature"])
 	require.Equal(t, "keep_nested_signature", nestedMap["signature"])
 }
+
+func TestGeminiNativeAllowsDummyThoughtSignature(t *testing.T) {
+	accountWith := func(platform, accType, from, to string) *Account {
+		acc := &Account{Platform: platform, Type: accType}
+		if from != "" {
+			acc.Credentials = map[string]any{"model_mapping": map[string]any{from: to}}
+		}
+		return acc
+	}
+
+	tests := []struct {
+		name    string
+		account *Account
+		model   string
+		want    bool
+	}{
+		{"antigravity direct claude", accountWith(PlatformAntigravity, AccountTypeOAuth, "", ""), "claude-opus-4-6-thinking", false},
+		{"antigravity alias to claude", accountWith(PlatformAntigravity, AccountTypeOAuth, "my-opus", "claude-opus-4-6-thinking"), "my-opus", false},
+		{"antigravity bare gemini alias to claude", accountWith(PlatformAntigravity, AccountTypeOAuth, "gemini-3.8-flash", "claude-opus-5-5-high"), "gemini-3.8-flash", false},
+		{"antigravity claude-named alias to gemini", accountWith(PlatformAntigravity, AccountTypeOAuth, "claude-alias", "gemini-3.1-pro-high"), "claude-alias", true},
+		{"antigravity native gemini", accountWith(PlatformAntigravity, AccountTypeOAuth, "", ""), "gemini-3.1-pro-preview", true},
+		{"antigravity apikey alias to claude", accountWith(PlatformAntigravity, AccountTypeAPIKey, "work-alias", "claude-sonnet-4-6"), "work-alias", false},
+		{"native gemini oauth", accountWith(PlatformGemini, AccountTypeOAuth, "", ""), "gemini-2.5-pro", true},
+		{"nil account claude fallback", nil, "claude-opus-4-6", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, GeminiNativeAllowsDummyThoughtSignature(tt.account, tt.model, nil))
+		})
+	}
+}

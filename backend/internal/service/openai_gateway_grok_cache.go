@@ -68,10 +68,10 @@ func resolveGrokCacheIdentity(c *gin.Context, body []byte, explicitKey, upstream
 	if apiKeyID <= 0 {
 		return ""
 	}
-	// /responses/compact rejects tool_choice and does not represent a normal
-	// conversation turn. Keep both cache identity and Free-tier routing
-	// augmentation out of this path.
-	if isOpenAIResponsesCompactPath(c) {
+	// Compact requests (/responses/compact and remote compaction v2) do not
+	// represent a normal conversation turn. Keep cache identity and Free-tier
+	// routing augmentation out of this path.
+	if isGrokCompactRequest(c, body) {
 		return ""
 	}
 
@@ -274,7 +274,7 @@ func grokClientToolCacheAccountPolicy(account *Account) (enabled, explicit bool)
 // signal prevents a generic Claude-compatible client (or the Chat bridge)
 // from silently opting into the mixed native/client tool route.
 func isGrokClaudeDesktopResponsesCacheRequest(c *gin.Context) bool {
-	if c == nil || c.Request == nil || c.Request.URL == nil || isOpenAIResponsesCompactPath(c) {
+	if c == nil || c.Request == nil || c.Request.URL == nil || isOpenAIResponsesCompactPath(c) || isOpenAINativeCompactionV2(c) {
 		return false
 	}
 	path := strings.TrimRight(strings.TrimSpace(c.Request.URL.Path), "/")
