@@ -1205,7 +1205,7 @@ export default {
 	  autoPauseThresholdHint: '留空或填 0 表示使用全局默认阈值（在运维设置中配置）；填具体值则覆盖全局默认。达到阈值后仅在调度时跳过账号，不修改 schedulable。',
 	  autoPause5hDisabled: '禁用 5h 自动暂停',
 	  autoPause7dDisabled: '禁用 7d 自动暂停',
-	  autoPauseDisabledHint: '开启后该账号永不进入自动暂停（即使全局默认阈值已配置）。',
+	  autoPauseDisabledHint: '开启后该账号不会因对应的 5h/7d 用量窗口自动暂停（同时作用于平台自动停调阈值和 OpenAI 配额自动暂停）；其他限流或错误仍可能触发临时不可调度。',
 	  claudeResetCredits: {
 	    count: '次数',
 	    countTooltipLoad: '点击查询 Claude 剩余重置次数（只读，不会消耗）',

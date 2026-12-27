@@ -699,7 +699,7 @@ func StripEmptyTextBlocks(body []byte) []byte {
 	}
 
 	var messages []any
-	if err := json.Unmarshal(sliceRawFromBody(body, msgsRes), &messages); err != nil {
+	if err := decodeOpenAIJSONUseNumber(sliceRawFromBody(body, msgsRes), &messages); err != nil {
 		return body
 	}
 
@@ -747,10 +747,23 @@ func validateClaude55Request(body []byte, model string) error {
 		return nil
 	}
 	if claude.Claude56ModelID(model) != "" {
-		for _, field := range []string{"temperature", "top_p", "top_k", "thinking.budget_tokens"} {
+		for _, field := range []string{"top_k", "thinking.budget_tokens"} {
 			if res := gjson.GetBytes(body, field); res.Exists() && res.Type != gjson.Null {
 				return fmt.Errorf("%s does not support %s; omit it", model, field)
 			}
+		}
+		// API version 2023-06-01 still accepts the default temperature or top_p.
+		temperature, topP := gjson.GetBytes(body, "temperature"), gjson.GetBytes(body, "top_p")
+		hasTemperature := temperature.Exists() && temperature.Type != gjson.Null
+		hasTopP := topP.Exists() && topP.Type != gjson.Null
+		if hasTemperature && (temperature.Type != gjson.Number || temperature.Float() != 1) {
+			return fmt.Errorf("%s does not support non-default temperature", model)
+		}
+		if hasTopP && (topP.Type != gjson.Number || topP.Float() != 0.99) {
+			return fmt.Errorf("%s does not support non-default top_p", model)
+		}
+		if hasTemperature && hasTopP {
+			return fmt.Errorf("%s does not allow temperature and top_p together; omit both", model)
 		}
 	}
 	isSonnet55 := claude.IsSonnet55(model)
@@ -931,7 +944,7 @@ func FilterThinkingBlocksForRetry(body []byte, mappedModel string) []byte {
 	}
 
 	var messages []any
-	if err := json.Unmarshal(sliceRawFromBody(body, msgsRes), &messages); err != nil {
+	if err := decodeOpenAIJSONUseNumber(sliceRawFromBody(body, msgsRes), &messages); err != nil {
 		return body
 	}
 
@@ -1424,7 +1437,7 @@ func FilterSignatureSensitiveBlocksForRetry(body []byte, mappedModel string) []b
 	}
 
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &req); err != nil {
 		return body
 	}
 
@@ -1715,7 +1728,7 @@ func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decid
 
 func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &req); err != nil {
 		return body
 	}
 

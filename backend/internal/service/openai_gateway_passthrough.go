@@ -138,6 +138,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestedModel := reqModel
+	compactModelRewritten := false
 	if isOpenAIResponsesCompactPath(c) {
 		compactMappedModel := s.resolveOpenAICompactFallbackModel(account, reqModel)
 		if compactMappedModel != "" && compactMappedModel != reqModel {
@@ -147,6 +148,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			}
 			body = nextBody
 			attemptImageIntentInvalidated = true
+			compactModelRewritten = true
 		}
 	}
 
@@ -264,7 +266,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		return nil, ceilingErr
 	} else if changed {
 		body = cappedBody
-		reasoningEffort = extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel)
+		reasoningEffort = ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel), body, policyModel)
+	} else if compactModelRewritten {
+		reasoningEffort = ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel), body, policyModel)
 	}
 	updatedBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, policyModel, body)
 	if policyErr != nil {
@@ -359,6 +363,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	accountBoundHistoryRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
@@ -411,6 +416,20 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					return nil, fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
 				}
 				continue
+			}
+			if !accountBoundHistoryRetryTried && isOpenAIAccountBoundHistoryError(resp.StatusCode, probeBody) {
+				accountBoundHistoryRetryTried = true
+				retryBody, retry, retryErr := buildOpenAISelfContainedRetryBody(body)
+				if retryErr != nil {
+					return nil, retryErr
+				}
+				if retry {
+					body = retryBody
+					rejectedFieldRetryState.remember(body)
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once without account-bound history (account: %s)", account.Name)
+					continue
+				}
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip passthrough account-bound history retry because the request is not self-contained without it (account: %s)", account.Name)
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
@@ -1097,6 +1116,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	reqModel, _, _ := extractOpenAIRequestMetaFromBody(requestBody)
 	cyberHit, cyberCode, cyberMsg := detectOpenAICyberPolicy(body)
 	safeguardHit := false
+	openAISafetyHit := false
 	if cyberHit {
 		MarkOpsCyberPolicy(c, CyberPolicyMark{
 			Code:           cyberCode,
@@ -1107,7 +1127,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	} else {
 		safeguardHit = MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, body, nil, reqModel)
 		if !safeguardHit {
-			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
+			openAISafetyHit = MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 		}
 	}
 
@@ -1124,8 +1144,8 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
 	// 错误体虽不会原样透传，运行态账号状态仍需更新，避免粘性路由继续复用
-	// 刚被限流的账号。cyber / safeguard 例外：不冷却账号。
-	if !cyberHit && !safeguardHit {
+	// 刚被限流的账号。cyber / safeguard / 内容安全拒绝例外：不冷却账号。
+	if !cyberHit && !safeguardHit && !openAISafetyHit {
 		canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
 		_ = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
 	}
@@ -1181,7 +1201,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	// （shouldFailoverOpenAIPassthroughResponse 已保证不切号），客户端需要其
 	// error.code/param/message 做明确处理（如丢弃失效加密思考块或触发自动压缩）；
 	// 在净化信封内仅保留标准字段并脱敏，不暴露上游额外字段与敏感头。
-	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) || isOpenAIAccountBoundHistoryError(resp.StatusCode, body) {
 		if resp.StatusCode == http.StatusBadRequest {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
@@ -1276,7 +1296,11 @@ type openaiNonStreamingResultPassthrough struct {
 
 const openAIStreamKeepaliveBytesKey = "openai_stream_keepalive_bytes"
 
-func recordOpenAIStreamKeepaliveBytes(c *gin.Context, written int) {
+// RecordOpenAIStreamKeepaliveBytes records SSE keepalive/heartbeat bytes written
+// to c before semantic model output (including handler queue-wait pings), so
+// OpenAICompactKeepaliveAdjustedWrittenSize excludes them when deciding whether
+// pre-output failover and fallback error delivery are still safe.
+func RecordOpenAIStreamKeepaliveBytes(c *gin.Context, written int) {
 	if c == nil || written <= 0 {
 		return
 	}
@@ -1285,6 +1309,10 @@ func recordOpenAIStreamKeepaliveBytes(c *gin.Context, written int) {
 		current, _ = value.(int)
 	}
 	c.Set(openAIStreamKeepaliveBytesKey, current+written)
+}
+
+func recordOpenAIStreamKeepaliveBytes(c *gin.Context, written int) {
+	RecordOpenAIStreamKeepaliveBytes(c, written)
 }
 
 func openAIStreamClientOutputStarted(c *gin.Context, localStarted bool) bool {
@@ -1710,7 +1738,7 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		}
 	}
 	switch {
-	case strings.Contains(combined, "rate_limit"):
+	case code == "usage_limit_reached", errType == "usage_limit_reached", strings.Contains(combined, "rate_limit"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "invalid_request"):
 		return http.StatusBadRequest
@@ -1877,6 +1905,97 @@ func applyOpenAIStreamFailedErrorPassthroughRule(
 		"upstream_error",
 		"Upstream request failed",
 	)
+}
+
+// openAIStreamFailedErrorPassthroughMessage 返回命中规则想要写给客户端的自定义文案。
+// 流内失败到达时若已向客户端输出过内容，HTTP 状态码与 SSE framing 都已提交，无法再
+// 回写 JSON 错误响应；此时只能替换终止帧里的文案，事件类型、错误码与 sequence_number
+// 必须保留（严格客户端依赖它们）。显式配置 passthrough_body=true 表示管理员要求透传
+// 上游原文，此时不做替换。这里只做规则匹配，不走 applyErrorPassthroughRuleDetailed，
+// 以免为已提交的失败重复打 skip_monitoring 标记（ops 上游错误事件已在判定前记录）。
+func openAIStreamFailedErrorPassthroughMessage(
+	c *gin.Context,
+	platform string,
+	payload []byte,
+	eventType string,
+) (string, bool) {
+	eventType = strings.TrimSpace(eventType)
+	if eventType != "error" && eventType != "response.failed" {
+		return "", false
+	}
+	if c == nil || len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return "", false
+	}
+	svc := getBoundErrorPassthroughService(c)
+	if svc == nil {
+		return "", false
+	}
+	failedMessage := extractOpenAISSEErrorMessage(payload)
+	ruleBody := openAIStreamFailedEventPassthroughBody(payload, failedMessage)
+	upstreamStatus := openAIStreamFailedEventSemanticStatus(payload, failedMessage)
+	rule := svc.MatchRule(platform, upstreamStatus, ruleBody)
+	if rule == nil || rule.PassthroughBody || rule.CustomMessage == nil {
+		return "", false
+	}
+	message := strings.TrimSpace(*rule.CustomMessage)
+	if message == "" {
+		return "", false
+	}
+	return message, true
+}
+
+// openAIStreamFailedErrorMessageObjectParents 是流内 error / response.failed 事件承载
+// 客户端可见文案的协议字段：response.failed 用 response.error.message，error 事件用
+// error.message。
+var openAIStreamFailedErrorMessageObjectParents = []string{"response.error", "error"}
+
+// openAIStreamFailedErrorMessageStringPaths 覆盖 OpenAI 兼容上游/中转的扁平写法：
+// error 直接是字符串、{"detail":"..."}，或只写顶层 message。
+var openAIStreamFailedErrorMessageStringPaths = []string{"response.error", "error", "detail", "message"}
+
+// rewriteOpenAIStreamFailedErrorMessage 替换事件里的客户端可见文案，事件类型、错误码
+// 与其余字段保持原样；所有已知文案字段都会替换（避免同一文案在嵌套与扁平字段中同时
+// 出现时留下副本），找不到已知字段时原样返回，避免破坏协议。
+func rewriteOpenAIStreamFailedErrorMessage(payload []byte, message string) ([]byte, bool) {
+	message = strings.TrimSpace(message)
+	if len(payload) == 0 || message == "" || !gjson.ValidBytes(payload) {
+		return payload, false
+	}
+	updated := payload
+	changed := false
+	for _, parent := range openAIStreamFailedErrorMessageObjectParents {
+		result := gjson.GetBytes(updated, parent)
+		if !result.Exists() || !result.IsObject() {
+			continue
+		}
+		if strings.TrimSpace(result.Get("message").String()) == message {
+			continue
+		}
+		next, err := sjson.SetBytes(updated, parent+".message", message)
+		if err != nil {
+			return payload, false
+		}
+		updated = next
+		changed = true
+	}
+	for _, path := range openAIStreamFailedErrorMessageStringPaths {
+		result := gjson.GetBytes(updated, path)
+		// 只在字段本来就是字符串时替换，null/对象/数组保持原类型：改写目标只是文案，
+		// 不能把客户端依赖的结构字段改成字符串。
+		if !result.Exists() || result.Type != gjson.String {
+			continue
+		}
+		if strings.TrimSpace(result.String()) == message {
+			continue
+		}
+		next, err := sjson.SetBytes(updated, path, message)
+		if err != nil {
+			return payload, false
+		}
+		updated = next
+		changed = true
+	}
+	return updated, changed
 }
 
 // OpenAIStreamFailedFrame is the in-stream failed or error frame behind a
@@ -2198,6 +2317,7 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 		classificationHeaders = nil
 	}
 	failoverErr := s.newOpenAIAccountFailoverErrorWithClassificationHeaders(account, statusCode, headers, classificationHeaders, payload, message, shouldDisable, retryableOnSameAccount)
+	failoverErr.streamUsageLimitReached = isOpenAIUsageLimitReachedError(payload)
 	if len(payload) > 0 && account != nil {
 		failoverErr.StreamFailedFrame = &OpenAIStreamFailedFrame{Platform: account.Platform, Payload: payload, Message: message}
 	}
@@ -2405,10 +2525,26 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				afterOutputFailureRecorded = true
 			}
 		}
+		// Stop the background keepalive goroutine before writing to the
+		// underlying ResponseWriter so EOF-synthesized frames cannot race beats.
+		stopKeepalive()
 		if clientDisconnected || !writePendingLines() {
 			return
 		}
-		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), bareErrorPayload, failedMessage)); err != nil {
+		// 合成帧是客户端最终看到的错误，命中规则时用自定义文案；code/type 仍取上游原值，
+		// 而 ops 记录与账号状态副作用已在上方用原始 payload 完成。cyber policy 帧与写
+		// 路径保持一致，不套用管理员文案。
+		failedSource := bareErrorPayload
+		if account != nil {
+			if hit, _, _ := detectOpenAICyberPolicy(bareErrorPayload); !hit {
+				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, bareErrorPayload, "error"); ok {
+					if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(bareErrorPayload, message); changed {
+						failedSource = rewritten
+					}
+				}
+			}
+		}
+		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), failedSource, failedMessage)); err != nil {
 			clientDisconnected = true
 			return
 		}
@@ -2496,7 +2632,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				logOpenAICapacityFailoverSuppressed(ctx, account, "passthrough_sse", upstreamRequestID, eventType)
 				capacityFailoverSuppressedLogged = true
 			}
-			if eventType == "response.incomplete" {
+			if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, dataBytes) {
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
 			}
 			cyberHit := false
@@ -2550,9 +2686,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 						}
 					}
 				}
+				safeguardHit := !cyberHit && isClaudeSafeguardForAccount(account, http.StatusOK, dataBytes, originalModel, mappedModel)
 				if !outputStarted {
 					shouldFailover := false
-					if !cyberHit {
+					if !cyberHit && !safeguardHit {
 						if eventType == "error" {
 							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
 						} else {
@@ -2565,21 +2702,18 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					}
 				}
 				if !cyberHit {
-					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
+					if !MarkClaudeSafeguardErrorForAccount(c, account, http.StatusOK, dataBytes, nil, originalModel, mappedModel) {
+						MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
+					}
 				}
 				if !outputStarted && !cyberHit && !sawBareError {
 					if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(c, account.Platform, dataBytes, failedMessage); matched {
 						// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 						// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 						s.recordOpenAIStreamUpstreamError(c, account, true, upstreamRequestID, "http_error", dataBytes, failedMessage)
+						stopKeepalive()
 						MarkResponseCommitted(c)
-						c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-						c.JSON(status, gin.H{
-							"error": gin.H{
-								"type":    errType,
-								"message": errMsg,
-							},
-						})
+						writeOpenAIJSONOrCommittedSSEError(c, status, errType, errMsg)
 						return resultWithUsage(), fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
 					}
 				}
@@ -2601,6 +2735,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				responseID = extractOpenAIResponseIDFromJSONBytes(dataBytes)
 			}
 			imageCounter.AddSSEData(dataBytes)
+			// 规则匹配必须用 sanitize 前的 payload：sanitize 会改写容量降载码与上下文
+			// 超限 type/code，改写后再匹配会与流前路径不一致。
+			ruleMatchPayload := dataBytes
+			if eventType != "error" && eventType != "response.failed" {
+				ruleMatchPayload = nil
+			}
 			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClient(
 				dataBytes,
 				eventType,
@@ -2609,6 +2749,17 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				dataBytes = sanitizedData
 				trimmedData = strings.TrimSpace(string(sanitizedData))
 				line = "data: " + string(sanitizedData)
+			}
+			if !cyberHit && account != nil && ruleMatchPayload != nil && openAIStreamClientOutputStarted(c, clientOutputStarted) {
+				// Passthrough 同样无法在已提交输出后改 HTTP 状态码；命中错误透传规则时
+				// 只改写终止帧文案，事件与错误码保持上游原样。
+				if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, ruleMatchPayload, eventType); ok {
+					if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(dataBytes, message); changed {
+						dataBytes = rewritten
+						trimmedData = strings.TrimSpace(string(rewritten))
+						line = "data: " + string(rewritten)
+					}
+				}
 			}
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
@@ -2708,6 +2859,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", err)
 		}
 		s.recordOpenAIProxyStreamDisconnect(account, err, upstreamRequestID)
+		s.recordOpenAIStreamReadErrorAfterOutput(c, account, true, upstreamRequestID, err)
 		logger.LegacyPrintf("service.openai_gateway",
 			"[OpenAI passthrough] 流读取异常中断: account=%d request_id=%s err=%v",
 			account.ID,
@@ -2851,7 +3003,9 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 	if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
 		parsedUsage := s.parseSSEUsageFromBody(bodyText)
 		if !markOpenAICyberPolicyEvent(c, terminalPayload, http.StatusOK, parsedUsage) {
-			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, terminalPayload, resp.Header.Get("x-request-id"))
+			if !MarkClaudeSafeguardErrorForAccount(c, account, http.StatusOK, terminalPayload, nil, originalModel, mappedModel) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, terminalPayload, resp.Header.Get("x-request-id"))
+			}
 		}
 		msg := extractOpenAISSEErrorMessage(terminalPayload)
 		if msg == "" {
@@ -2888,6 +3042,7 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 			}
 		}
 		finalResponse = supplementCompactionItemFromSSE(c, finalResponse, bodyText)
+		MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, finalResponse, resp.Header.Get("x-request-id"))
 		body = finalResponse
 		if originalModel != "" && mappedModel != "" && originalModel != mappedModel {
 			body = s.replaceModelInResponseBody(body, mappedModel, originalModel)

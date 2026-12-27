@@ -53,6 +53,9 @@ const (
 	claudeCodeSecurityMonitorPromptPrefix = "You are a security monitor for autonomous AI coding agents."
 	claudeCodeSecurityMonitorPromptMinLen = 10_000
 
+	claudeCodeBackgroundStatePromptPrefix = "A user kicked off a Claude Code agent to do a coding task and walked away."
+	claudeCodeBackgroundStatePromptMinLen = 8_000
+
 	// claudeCodeBillingHeaderPrefix 是 Claude Code 在 system 数组首块注入的计费归因块前缀。
 	// 大多数真实 CLI 请求（含部分无身份 prose 的子请求）会携带该块；不携带该块的
 	// 固定官方辅助请求由独立规则识别。该格式比身份 prose 更稳定。
@@ -200,6 +203,10 @@ func (v *ClaudeCodeValidator) hasClaudeCodeSystemPrompt(body map[string]any) boo
 		return true
 	}
 
+	if isClaudeCodeBackgroundStatePrompt(systemEntries) {
+		return true
+	}
+
 	// 检查每个 system entry
 	for _, entry := range systemEntries {
 		entryMap, ok := entry.(map[string]any)
@@ -278,6 +285,29 @@ func hasAllClaudeCodeSecurityMonitorMarkers(text string) bool {
 		}
 	}
 	return true
+}
+
+// isClaudeCodeBackgroundStatePrompt 识别后台会话的状态分类请求（实测 2.1.351，X-App: cli-bg）。
+// 该请求不带计费归因块，也没有身份 prose；提示词之后有时还跟一个补充规则块。
+func isClaudeCodeBackgroundStatePrompt(systemEntries []any) bool {
+	for _, raw := range systemEntries {
+		entry, ok := raw.(map[string]any)
+		if !ok || entry["type"] != "text" {
+			continue
+		}
+
+		text, _ := entry["text"].(string)
+		if len(text) >= claudeCodeBackgroundStatePromptMinLen &&
+			strings.HasPrefix(text, claudeCodeBackgroundStatePromptPrefix) &&
+			strings.Contains(text, "THE FOUR STATES") &&
+			strings.Contains(text, "THE HARD BOUNDARIES") &&
+			strings.Contains(text, "OTHER DISAMBIGUATION:") &&
+			strings.Contains(text, `"output.result"`) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // bestSimilarityScore 计算文本与所有 Claude Code 模板的最佳相似度

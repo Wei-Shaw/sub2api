@@ -75,6 +75,17 @@ func TestApplyWeChatPaymentResumeClaimsRejectsPaymentTypeMismatch(t *testing.T) 
 	}
 }
 
+func TestPublicOrderVerifyKeepsPaidDuringFulfillment(t *testing.T) {
+	paidAt := time.Now().UTC()
+	for _, status := range []string{service.OrderStatusPaid, service.OrderStatusRecharging, service.OrderStatusCompleted} {
+		order := &dbent.PaymentOrder{Status: status, PaidAt: &paidAt}
+		result := buildPublicOrderVerifyResult(order)
+		require.True(t, result.Paid, "payment receipt must survive transition to %s", status)
+		require.Equal(t, status, result.Status)
+	}
+	require.False(t, buildPublicOrderVerifyResult(&dbent.PaymentOrder{Status: service.OrderStatusPending}).Paid)
+}
+
 func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 	t.Parallel()
 

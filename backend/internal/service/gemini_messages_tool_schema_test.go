@@ -79,6 +79,103 @@ func TestCleanToolSchema_KeepsOnlyVertexSchemaFields(t *testing.T) {
 	}
 }
 
+func TestCleanToolSchema_FillsItemsForArraysMissingAnItemsSchema(t *testing.T) {
+	tests := []struct {
+		name   string
+		schema string
+		want   string
+	}{
+		{
+			name:   "missing items",
+			schema: `{"type":"array"}`,
+			want:   `{"type":"ARRAY","items":{"type":"STRING"}}`,
+		},
+		{
+			name:   "prefixItems only",
+			schema: `{"type":"array","prefixItems":[{"type":"string"},{"type":"string"},{}]}`,
+			want: `{"type":"ARRAY","items":{"type":"STRING"},` +
+				`"description":"[Constraint: prefixItems: [{\"type\":\"string\"},{\"type\":\"string\"},{}]]"}`,
+		},
+		{
+			name:   "array form items",
+			schema: `{"type":"array","items":[{"type":"string"},{"type":"integer"}]}`,
+			want: `{"type":"ARRAY","items":{"type":"STRING"},` +
+				`"description":"[Constraint: items: [{\"type\":\"string\"},{\"type\":\"integer\"}]]"}`,
+		},
+		{
+			name:   "empty items object",
+			schema: `{"type":"array","items":{}}`,
+			want:   `{"type":"ARRAY","items":{"type":"STRING"}}`,
+		},
+		{
+			name:   "nullable array type",
+			schema: `{"type":["array","null"]}`,
+			want:   `{"type":"ARRAY","items":{"type":"STRING"}}`,
+		},
+		{
+			name:   "existing items schema is preserved",
+			schema: `{"type":"array","items":{"type":"number"}}`,
+			want:   `{"type":"ARRAY","items":{"type":"NUMBER"}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var schema any
+			require.NoError(t, json.Unmarshal([]byte(tt.schema), &schema))
+			got, err := json.Marshal(cleanToolSchema(schema))
+			require.NoError(t, err)
+			require.JSONEq(t, tt.want, string(got))
+		})
+	}
+}
+
+func TestCleanToolSchema_FillsNestedArrayItemsForTupleToolParameters(t *testing.T) {
+	schema := `{
+		"type":"object",
+		"properties":{
+			"query":{
+				"type":"object",
+				"properties":{
+					"where":{
+						"type":"array",
+						"prefixItems":[{"type":"number"}],
+						"items":{
+							"type":"array",
+							"prefixItems":[{"type":"string"},{"type":"string"}]
+						}
+					}
+				}
+			}
+		}
+	}`
+
+	var decoded any
+	require.NoError(t, json.Unmarshal([]byte(schema), &decoded))
+	cleaned, ok := cleanToolSchema(decoded).(map[string]any)
+	require.True(t, ok)
+
+	properties := cleaned["properties"].(map[string]any)
+	query := properties["query"].(map[string]any)["properties"].(map[string]any)
+	where := query["where"].(map[string]any)
+	require.Equal(t, "ARRAY", where["type"])
+
+	// The reported failure was properties[query].properties[where].items.items:
+	// after prefixItems is dropped, both array levels still need an items schema.
+	whereItems, ok := where["items"].(map[string]any)
+	require.True(t, ok, "where.items must be an object schema")
+	require.Equal(t, "ARRAY", whereItems["type"])
+	whereItemsItems, ok := whereItems["items"].(map[string]any)
+	require.True(t, ok, "where.items.items must be an object schema")
+	require.Equal(t, "STRING", whereItemsItems["type"], "where.items.items must use the fallback schema")
+
+	for name, node := range map[string]any{"where": where, "where.items": whereItems} {
+		nodeSchema := node.(map[string]any)
+		require.NotContains(t, nodeSchema, "prefixItems")
+		require.Contains(t, nodeSchema["description"], "prefixItems", "%s should keep the dropped tuple constraint", name)
+	}
+}
+
 // requireOnlyVertexSchemaFields 断言 schema 每个节点只剩 Vertex Schema 字段。
 func requireOnlyVertexSchemaFields(t *testing.T, path string, node any) {
 	t.Helper()
