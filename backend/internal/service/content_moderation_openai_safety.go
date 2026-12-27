@@ -21,15 +21,16 @@ const (
 )
 
 var (
-	openAIContentFilterMarkerBytes       = []byte("content_filter")
-	openAIIncompleteMarkerBytes          = []byte("incomplete")
-	openAIErrorMarkerBytes               = []byte("error")
-	openAIFailedMarkerBytes              = []byte("failed")
-	openAIProhibitedContentMarkerBytes   = []byte("PROHIBITED_CONTENT")
-	openAISafetyUpperMarkerBytes         = []byte("SAFETY")
-	openAIBlocklistUpperMarkerBytes      = []byte("BLOCKLIST")
-	openAISpiiUpperMarkerBytes           = []byte("SPII")
-	openAIImageRecitationUpperMarkerByte = []byte("IMAGE_RECITATION")
+	openAIContentFilterMarkerBytes     = []byte("content_filter")
+	openAIIncompleteMarkerBytes        = []byte("incomplete")
+	openAIErrorMarkerBytes             = []byte("error")
+	openAIFailedMarkerBytes            = []byte("failed")
+	openAIProhibitedContentMarkerBytes = []byte("prohibited_content")
+	openAISafetyMarkerBytes            = []byte("safety")
+	openAIBlocklistMarkerBytes         = []byte("blocklist")
+	openAISpiiMarkerBytes              = []byte("spii")
+	openAIImageRecitationMarkerBytes   = []byte("image_recitation")
+	openAIImageSafetyMarkerBytes       = []byte("image_safety")
 )
 
 // OpenAISafetyMark carries upstream evidence for a non-cyber OpenAI model
@@ -159,17 +160,56 @@ func IsOpenAIRefusalStreamEvent(eventType string, payload []byte) bool {
 	}
 }
 
+// payloadHasNonEmptyOpenAIRefusal checks for "refusal" while skipping the
+// ubiquitous `"refusal":null` and `"refusal":""` fields emitted on every
+// ordinary Chat Completions SSE token chunk.
+func payloadHasNonEmptyOpenAIRefusal(payload []byte) bool {
+	offset := 0
+	for offset < len(payload) {
+		idx := bytes.Index(payload[offset:], claudeRefusalMarkerBytes)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		after := pos + len(claudeRefusalMarkerBytes)
+		// Check whether this occurrence is the JSON key `"refusal": null` or `"refusal": ""`.
+		if pos > 0 && payload[pos-1] == '"' && after < len(payload) && payload[after] == '"' {
+			p := after + 1
+			for p < len(payload) && (payload[p] == ' ' || payload[p] == '\t' || payload[p] == '\r' || payload[p] == '\n') {
+				p++
+			}
+			if p < len(payload) && payload[p] == ':' {
+				p++
+				for p < len(payload) && (payload[p] == ' ' || payload[p] == '\t' || payload[p] == '\r' || payload[p] == '\n') {
+					p++
+				}
+				if p+4 <= len(payload) && bytes.Equal(payload[p:p+4], []byte("null")) {
+					offset = p + 4
+					continue
+				}
+				if p+2 <= len(payload) && payload[p] == '"' && payload[p+1] == '"' {
+					offset = p + 2
+					continue
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func payloadHasOpenAI200SafetyMarker(payload []byte) bool {
 	return bytes.Contains(payload, openAIContentFilterMarkerBytes) ||
 		bytes.Contains(payload, openAIIncompleteMarkerBytes) ||
 		bytes.Contains(payload, openAIErrorMarkerBytes) ||
 		bytes.Contains(payload, openAIFailedMarkerBytes) ||
-		bytes.Contains(payload, claudeRefusalMarkerBytes) ||
-		bytes.Contains(payload, openAIProhibitedContentMarkerBytes) ||
-		bytes.Contains(payload, openAISafetyUpperMarkerBytes) ||
-		bytes.Contains(payload, openAIBlocklistUpperMarkerBytes) ||
-		bytes.Contains(payload, openAISpiiUpperMarkerBytes) ||
-		bytes.Contains(payload, openAIImageRecitationUpperMarkerByte)
+		payloadHasNonEmptyOpenAIRefusal(payload) ||
+		containsASCIIFold(payload, openAIProhibitedContentMarkerBytes) ||
+		containsASCIIFold(payload, openAISafetyMarkerBytes) ||
+		containsASCIIFold(payload, openAIBlocklistMarkerBytes) ||
+		containsASCIIFold(payload, openAISpiiMarkerBytes) ||
+		containsASCIIFold(payload, openAIImageRecitationMarkerBytes) ||
+		containsASCIIFold(payload, openAIImageSafetyMarkerBytes)
 }
 
 func extractResponsesMessageItemRefusal(item gjson.Result) (string, bool) {
@@ -392,6 +432,7 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 
 	lowerCode := strings.ToLower(rawCode)
 	lowerType := strings.ToLower(rawType)
+	lowerMsg := strings.ToLower(msg)
 
 	// Exact match for invalid_prompt so invalid_prompt_cache_key never matches.
 	switch {
@@ -399,13 +440,10 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		return true, rawType, firstNonEmpty(rawCode, "invalid_prompt"), ContentModerationActionOpenAISafety + ":invalid_prompt", msg
 	case lowerCode == "moderation_blocked":
 		return true, rawType, rawCode, ContentModerationActionOpenAISafety + ":moderation_blocked", msg
-	case lowerCode == "refusal" || lowerType == "refusal":
-		return true, rawType, "refusal", ContentModerationActionOpenAISafety + ":refusal", msg
 	case lowerCode == "content_filter" || lowerCode == "contentfilter" || strings.Contains(lowerCode, "content_filter"):
 		return true, rawType, rawCode, ContentModerationActionOpenAISafety + ":content_filter", msg
 	case lowerCode == "content_policy_violation" ||
 		lowerType == "content_policy_violation" ||
-		lowerType == "policy_error" ||
 		strings.Contains(lowerCode, "content_policy") ||
 		strings.Contains(lowerCode, "policy_violation") ||
 		strings.Contains(lowerCode, "safety_violation") ||
@@ -413,14 +451,24 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		return true, rawType, firstNonEmpty(rawCode, rawType), ContentModerationActionOpenAISafety + ":content_policy", msg
 	}
 
+	if rawParam != "" || isNonContentPolicyUpstreamError(lowerMsg) {
+		return false, "", "", "", ""
+	}
+
+	switch {
+	case lowerCode == "refusal" || lowerType == "refusal":
+		return true, rawType, "refusal", ContentModerationActionOpenAISafety + ":refusal", msg
+	case lowerType == "policy_error" && isPolicyErrorContentSafetyMessage(lowerMsg):
+		return true, rawType, firstNonEmpty(rawCode, rawType), ContentModerationActionOpenAISafety + ":content_policy", msg
+	}
+
 	// Conservative message fallback: only on 400 / response.failed / error without error.param.
-	if rawParam != "" || msg == "" {
+	if msg == "" {
 		return false, "", "", "", ""
 	}
 	if statusCode != http.StatusBadRequest && eventType != "response.failed" && eventType != "error" {
 		return false, "", "", "", ""
 	}
-	lowerMsg := strings.ToLower(msg)
 	for _, marker := range imageSafetyParameterErrorMarkers {
 		if strings.Contains(lowerMsg, marker) {
 			return false, "", "", "", ""
@@ -432,6 +480,78 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		}
 	}
 	return false, "", "", "", ""
+}
+
+var nonContentPolicyUpstreamErrorMarkers = []string{
+	"ip address",
+	"access policy",
+	"network policy",
+	"country, region, or territory not supported",
+	"unsupported_country_region_territory",
+	"region not supported",
+	"not available in your country",
+	"not available in your region",
+	"data retention policy",
+	"account policy",
+	"organization policy",
+}
+
+func isNonContentPolicyUpstreamError(lowerMsg string) bool {
+	if lowerMsg == "" {
+		return false
+	}
+	for _, marker := range claudeSafeguardExclusionMarkers {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	for _, marker := range nonContentPolicyUpstreamErrorMarkers {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+var policyErrorContentSafetyMarkers = []string{
+	"usage policy",
+	"acceptable use",
+	"content policy",
+	"content filter",
+	"content management",
+	"safety",
+	"safeguard",
+	"moderation",
+	"guardrail",
+	"harmful",
+	"prohibited content",
+	"illegal content",
+	"aup",
+}
+
+func isPolicyErrorContentSafetyMessage(lowerMsg string) bool {
+	if lowerMsg == "" {
+		return false
+	}
+	for _, marker := range openAISafetyRefusalMessageMarkers {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	for _, marker := range policyErrorContentSafetyMarkers {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOpenAIUpstreamSafetyRefusal reports whether an OpenAI/compatible HTTP error
+// payload is a deterministic request-scoped content safety rejection that must
+// neither punish the upstream account nor trigger cross-account failover.
+func isOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) bool {
+	hit, _, _, _, _ := DetectOpenAIUpstreamSafetyRefusal(statusCode, payload)
+	return hit
 }
 
 // MarkOpenAIUpstreamSafetyEvent detects and marks a non-cyber OpenAI upstream
@@ -491,6 +611,7 @@ func MarkOpenAIResponsesStructRefusal(c *gin.Context, resp *apicompat.ResponsesR
 // upstream safety rejection or structured refusal in the risk control center.
 type OpenAISafetyRecordInput struct {
 	LogOnly           bool // Trusted platform user: retain evidence without penalties or notifications.
+	IsImageModel      bool // Dedicated image-generation model (including mapped upstream model): always log-only image_safety.
 	IsImageGeneration bool // Explicit image-generation request: 400 safety rejections stay log-only image_safety.
 	RequestID         string
 	UserID            int64
@@ -526,6 +647,10 @@ func IsImageGenerationSafetyModel(model string) bool {
 	return strings.HasPrefix(m, "dall-e-") ||
 		strings.HasPrefix(m, "chatgpt-image-") ||
 		strings.HasPrefix(m, "imagen-") ||
+		m == "grok-imagine" ||
+		m == "grok-imagine-1" ||
+		m == "grok-imagine-edit" ||
+		strings.HasPrefix(m, "grok-imagine-image") ||
 		(strings.HasPrefix(m, "grok-") && strings.Contains(m, "-image"))
 }
 
@@ -536,7 +661,7 @@ func isImageSafetyOpenAIRecord(in OpenAISafetyRecordInput) bool {
 		strings.EqualFold(strings.TrimSpace(in.UpstreamCode), "image_generation_user_error") {
 		return true
 	}
-	if IsImageGenerationEndpoint(in.Endpoint) || IsImageGenerationSafetyModel(in.Model) {
+	if IsImageGenerationEndpoint(in.Endpoint) || IsImageGenerationSafetyModel(in.Model) || in.IsImageModel {
 		return true
 	}
 	return in.IsImageGeneration &&
