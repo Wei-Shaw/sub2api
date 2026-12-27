@@ -141,11 +141,15 @@ func TestGeminiNativeModelsMergesNativeUpstream(t *testing.T) {
 
 type geminiModelsUpstreamCounter struct {
 	service.HTTPUpstream
-	calls int
+	calls     int
+	byAccount map[int64]string
 }
 
-func (u *geminiModelsUpstreamCounter) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+func (u *geminiModelsUpstreamCounter) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
 	u.calls++
+	if body, ok := u.byAccount[accountID]; ok {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"models":[{"name":"gemini-4-argon-high"}]}`))}, nil
 }
 
@@ -362,4 +366,40 @@ func TestGeminiV1BetaListModels_PaginationQueryForwarding(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		require.JSONEq(t, upstream.body, rec.Body.String())
 	})
+}
+
+func TestGeminiNativeModelsMixedMappingsUseUnrestrictedSource(t *testing.T) {
+	// The first upstream also offers a tier that its local mapping omits.
+	mapped := service.Account{
+		ID: 1, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Priority: 1,
+		Credentials: map[string]any{"api_key": "a", "model_mapping": map[string]any{"gemini-4-carbon": "gemini-4-carbon"}},
+	}
+	unmapped := service.Account{
+		ID: 2, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Priority: 2,
+		Credentials: map[string]any{"api_key": "b"},
+	}
+	for _, tc := range []struct {
+		name     string
+		accounts []service.Account
+		calls    int
+	}{
+		{"mapped only", []service.Account{mapped}, 0},
+		{"mixed", []service.Account{mapped, unmapped}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGeminiDeclaredModelsFixture(t, tc.accounts)
+			f.upstream.byAccount = map[int64]string{
+				1: `{"models":[{"name":"models/gemini-4-carbon"},{"name":"models/gemini-4-carbon-high"}]}`,
+				2: `{"models":[{"name":"models/gemini-4-carbon"}]}`,
+			}
+			c, rec := f.context("/v1beta/models?pageSize=1000", "", service.GroupModelAllowlist{})
+			f.handler.GeminiV1BetaListModels(c)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, tc.calls, f.upstream.calls)
+			var got gemini.ModelsListResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			require.Len(t, got.Models, 1)
+			require.Equal(t, "models/gemini-4-carbon", got.Models[0].Name)
+		})
+	}
 }

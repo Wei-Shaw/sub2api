@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync/atomic"
 
 	coderws "github.com/coder/websocket"
@@ -157,6 +158,29 @@ func CloneResponsesWSBridgeReplayItems(items []json.RawMessage) []json.RawMessag
 		out[i] = bytes.Clone(item)
 	}
 	return out
+}
+
+// A normalized compaction_trigger is a one-turn command, not conversation
+// history. Consume it only after forwarding, never on the in-flight retry.
+// Both replay paths must resume from the same compacted window, including
+// any configuration updates that follow the encrypted compaction item.
+func openAIWSBridgeNextHistory(platform string, input, failover []json.RawMessage, result *OpenAIForwardResult) ([]json.RawMessage, []json.RawMessage) {
+	output := result.wsAccountFailoverReplayInput
+	if n := len(input); platform == PlatformOpenAI && n > 0 && gjson.GetBytes(input[n-1], "type").Str == openAICompactionTriggerItemType {
+		for i := len(output) - 1; i >= 0; i-- {
+			item := gjson.Parse(openAIWSPayloadStringView(output[i]))
+			if isResponsesCompactionItemType(item.Get("type").Str) && item.Get("encrypted_content").Str != "" {
+				window := slices.Clone(output[i:])
+				return window, window
+			}
+		}
+		// A missing compacted result must not discard the original context.
+		input = input[:n-1]
+		if m := len(failover); m > 0 && gjson.GetBytes(failover[m-1], "type").Str == openAICompactionTriggerItemType {
+			failover = failover[:m-1]
+		}
+	}
+	return combineOpenAIWSReplayItems(input, result.wsReplayInput), combineOpenAIWSReplayItems(failover, output)
 }
 
 const openAIWSLegacyBridgeHistoryPath = "openai_grok"

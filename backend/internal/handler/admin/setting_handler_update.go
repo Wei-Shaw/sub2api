@@ -30,6 +30,7 @@ type UpdateSettingsRequest struct {
 	PromoCodeEnabled                    bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                bool                         `json:"password_reset_enabled"`
 	FrontendURL                         string                       `json:"frontend_url"`
+	FrontendURLAllowlist                *[]string                    `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled               bool                         `json:"invitation_code_enabled"`
 	TotpEnabled                         bool                         `json:"totp_enabled"`             // TOTP 双因素认证
 	PasskeyEnabled                      *bool                        `json:"passkey_enabled"`          // Passkey 登录（省略=保持现值）
@@ -515,7 +516,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	// 两个安全开关的请求字段为指针：省略字段=保持现值，避免旧客户端/脚本
+	// totp_enabled 是值类型。省略时持久化层会跳过该键，审计也应使用原值，
+	// 避免将未提交的零值误报为关闭 TOTP。
+	if _, keep := omitted[service.SettingKeyTotpEnabled]; keep {
+		req.TotpEnabled = previousSettings.TotpEnabled
+	}
+
+	// 其余安全开关的请求字段为指针：省略字段=保持现值，避免旧客户端/脚本
 	// 用不含新字段的全量 payload 保存设置时把安全开关静默重置。
 	sessionBindingEnabled := previousSettings.SessionBindingEnabled
 	if req.SessionBindingEnabled != nil {
@@ -1264,6 +1271,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
+	frontendURLAllowlist := append([]string(nil), previousSettings.FrontendURLAllowlist...)
+	if req.FrontendURLAllowlist != nil {
+		normalizedAllowlist, err := config.NormalizeFrontendURLAllowlist(*req.FrontendURLAllowlist)
+		if err != nil {
+			response.BadRequest(c, "Frontend URL allowlist invalid: "+err.Error())
+			return
+		}
+		frontendURLAllowlist = normalizedAllowlist
+	} else {
+		omitted[service.SettingKeyFrontendURLAllowlist] = struct{}{}
+	}
 
 	// 自定义菜单项验证
 	const (
@@ -1533,6 +1551,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                    req.PromoCodeEnabled,
 		PasswordResetEnabled:                req.PasswordResetEnabled,
 		FrontendURL:                         req.FrontendURL,
+		FrontendURLAllowlist:                frontendURLAllowlist,
 		InvitationCodeEnabled:               req.InvitationCodeEnabled,
 		TotpEnabled:                         req.TotpEnabled,
 		PasskeyEnabled:                      passkeyEnabled,
@@ -2198,6 +2217,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       updatedSettings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   updatedSettings.PasswordResetEnabled,
 		FrontendURL:                                            updatedSettings.FrontendURL,
+		FrontendURLAllowlist:                                   updatedSettings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  updatedSettings.InvitationCodeEnabled,
 		TotpEnabled:                                            updatedSettings.TotpEnabled,
 		TotpEncryptionKeyConfigured:                            h.settingService.IsTotpEncryptionKeyConfigured(),

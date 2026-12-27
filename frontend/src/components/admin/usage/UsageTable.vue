@@ -401,7 +401,7 @@
             <div v-if="tokenTooltipData && tokenTooltipData.cache_ttl_overridden" class="flex items-center justify-between gap-4">
               <span class="text-gray-400 flex items-center gap-1.5">
                 {{ t('usage.cacheTtlOverriddenLabel') }}
-                <span class="inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-500/20 text-rose-400 ring-1 ring-inset ring-rose-500/30">R-{{ tokenTooltipData.cache_creation_1h_tokens > 0 ? '5m' : '1H' }}</span>
+                <span class="inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-500/20 text-rose-400 ring-1 ring-inset ring-rose-500/30">R-{{ tokenTooltipData.cache_creation_1h_tokens > 0 ? '1H' : '5m' }}</span>
               </span>
               <span class="font-medium text-rose-400">{{ tokenTooltipData.cache_creation_1h_tokens > 0 ? t('usage.cacheTtlOverridden1h') : t('usage.cacheTtlOverridden5m') }}</span>
             </div>
@@ -667,10 +667,26 @@ const normalizeModelVariant = (model: string): string => model
   .replace(/-\d{4}-\d{2}-\d{2}$/, '')
   .replace(/-\d{8}$/, '')
 
+const GEMINI_THINKING_TIER_SUFFIX = /-(minimal|low|medium|high|xhigh|max|tiered)$/
+
+const normalizeAuditModelName = (model: string): string => model.trim().toLowerCase().replace(/^models\//, '')
+
+// Antigravity reports the base Gemini model (gemini-4-neon) for tier IDs such as
+// gemini-4-neon-high. The backend no longer flags this pair; this keeps rows recorded
+// before that fix classified as a variant rather than a different model.
+const isGeminiThinkingTierBaseResponse = (sent: string, response: string): boolean => {
+  const sentName = normalizeAuditModelName(sent)
+  if (!sentName.startsWith('gemini-') || !GEMINI_THINKING_TIER_SUFFIX.test(sentName)) return false
+  const base = sentName.replace(GEMINI_THINKING_TIER_SUFFIX, '')
+  return base !== 'gemini' && base === normalizeAuditModelName(response)
+}
+
 const isLikelyModelVariant = (row: AdminUsageLog): boolean => {
   const sent = sentUpstreamModel(row)
   const response = row.upstream_response_model?.trim() || ''
-  return sent !== '' && response !== '' && normalizeModelVariant(sent) === normalizeModelVariant(response)
+  if (sent === '' || response === '') return false
+  return normalizeModelVariant(sent) === normalizeModelVariant(response) ||
+    isGeminiThinkingTierBaseResponse(sent, response)
 }
 
 const modelAuditTitle = (row: AdminUsageLog): string => [

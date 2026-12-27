@@ -107,10 +107,14 @@ type antigravityCompatScanEvent struct {
 }
 
 type antigravityCompatStreamSession struct {
+	c                           *gin.Context
+	model                       string
 	processor                   *antigravity.StreamingProcessor
 	adapter                     antigravityCompatStreamAdapter
 	writer                      *antigravityClientWriter
+	counters                    geminiUsageCounters
 	usage                       *ClaudeUsage
+	cumulativeUsage             *ClaudeUsage
 	pendingEvents               []apicompat.AnthropicStreamEvent
 	firstTokenMs                *int
 	startTime                   time.Time
@@ -132,6 +136,7 @@ func newAntigravityCompatStreamSession(
 	writer *antigravityClientWriter,
 ) *antigravityCompatStreamSession {
 	return &antigravityCompatStreamSession{
+		model:                       model,
 		processor:                   antigravity.NewStreamingProcessor(model),
 		adapter:                     adapter,
 		writer:                      writer,
@@ -142,6 +147,11 @@ func newAntigravityCompatStreamSession(
 }
 
 func (s *antigravityCompatStreamSession) consume(line string) {
+	if payload, ok := extractOpenAISSEDataLine(line); ok {
+		if observed := s.counters.observeEnvelope([]byte(payload)); observed != nil {
+			s.cumulativeUsage = observed
+		}
+	}
 	claudeEvents := s.processor.ProcessLine(strings.TrimRight(line, "\r\n"))
 	if len(claudeEvents) == 0 {
 		return
@@ -168,6 +178,12 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 	finalEvents, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
+	if s.cumulativeUsage != nil {
+		*s.usage = *s.cumulativeUsage
+	}
+	if s.c != nil && s.usage != nil {
+		UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
+	}
 	if !s.hasMeaningfulData() && !s.writer.Disconnected() {
 		if s.preContentKeepaliveSent {
 			s.adapter.WriteError(s.writer, "empty_stream")
@@ -182,6 +198,9 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 func (s *antigravityCompatStreamSession) collectResult(clientDisconnect bool) *antigravityStreamResult {
 	_, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
+	if s.cumulativeUsage != nil {
+		*s.usage = *s.cumulativeUsage
+	}
 	return s.result(clientDisconnect)
 }
 
@@ -214,11 +233,22 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	if event.Type == "" {
 		event.Type = eventType
 	}
+	if s.cumulativeUsage != nil && event.Type == "message_delta" && event.Usage != nil {
+		event.Usage.InputTokens = s.cumulativeUsage.InputTokens
+		event.Usage.OutputTokens = s.cumulativeUsage.OutputTokens
+		event.Usage.CacheReadInputTokens = s.cumulativeUsage.CacheReadInputTokens
+		event.Usage.CacheCreationInputTokens = s.cumulativeUsage.CacheCreationInputTokens
+	}
 	if event.Usage != nil {
 		mergeAnthropicUsage(s.usage, *event.Usage)
 	}
 	if event.Message != nil {
 		mergeAnthropicUsage(s.usage, event.Message.Usage)
+	}
+	if s.c != nil && isClaudeModelName(s.model) {
+		if MarkClaudeRefusalPayload(s.c, PlatformAntigravity, []byte(payload), s.usage) {
+			UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
+		}
 	}
 	s.emitOrBuffer(event)
 }
@@ -343,6 +373,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 		c.Status(http.StatusOK)
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
+	session.c = c
 	session.preContentKeepaliveSent = IsResponseCommitted(c) && c.Writer.Written()
 	session.preContentKeepaliveInterval = interval
 	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(resp.Body)

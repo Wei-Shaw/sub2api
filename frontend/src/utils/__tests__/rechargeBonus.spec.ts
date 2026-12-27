@@ -11,6 +11,7 @@ import {
   normalizeRechargeBonusMode,
   normalizeRechargeBonusTiers,
   quoteRechargeBonus,
+  roundRechargeAmount,
   sanitizeRechargeBonusTiersForSubmit,
 } from '../rechargeBonus'
 
@@ -108,6 +109,18 @@ describe('rechargeBonus helpers', () => {
     expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 100 }], 100, { mode: 'discount' })).toMatchObject({ percent: 0, payBase: 100, credited: 100 })
     // 未命中
     expect(quoteRechargeBonus(tiers, 50, { mode: 'discount' })).toMatchObject({ percent: 0, payBase: 50, credited: 50, bonus: 0 })
+  })
+
+  it('rounds half a cent away from zero like the backend decimal.Round', () => {
+    // 14.5 × 15% = 2.175 → 2.18 (backend calculateRechargeBonus)
+    expect(roundRechargeAmount((14.5 * 15) / 100)).toBe(2.18)
+    // 1.38 × 7.25 = 10.005 → 10.01 (backend calculateCreditedBalance)
+    expect(roundRechargeAmount(1.38 * 7.25)).toBe(10.01)
+    expect(roundRechargeAmount(-2.175)).toBe(-2.18)
+    // 2.65 × 90% = 2.385 → 2.39 (backend calculateDiscountedPayBase)
+    expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 10 }], 2.65, { mode: 'discount' }).payBase).toBe(2.39)
+    // 190 × (100 − 97.45)% = 4.845 → 4.85
+    expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 97.45 }], 190, { mode: 'discount' }).payBase).toBe(4.85)
   })
 
   it('normalizes mode and validates percent per mode', () => {

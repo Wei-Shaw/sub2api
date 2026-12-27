@@ -330,6 +330,28 @@ describe('API Client', () => {
   // --- 401 Token 刷新 ---
 
   describe('401 Token 刷新', () => {
+    it.each(['OPENAI_QUOTA_UPSTREAM_ERROR', 'OPENAI_QUOTA_RESET_UPSTREAM_ERROR'])(
+      '上游额度 401 (%s) 不刷新管理员会话，也不重试请求',
+      async (reason) => {
+        localStorage.setItem('auth_token', 'admin-token')
+        localStorage.setItem('refresh_token', 'admin-refresh')
+        const refresh = vi.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected refresh'))
+        const url = '/admin/openai/accounts/42/quota/refresh'
+        const data = { code: 401, reason, message: 'Token revoked', metadata: { account_error_id: '42' } }
+        const adapter = vi.fn().mockRejectedValue({
+          response: { status: 401, data, headers: {} },
+          config: { url, headers: {} }
+        })
+        apiClient.defaults.adapter = adapter
+
+        await expect(apiClient.post(url)).rejects.toMatchObject({ status: 401, ...data })
+        expect(adapter).toHaveBeenCalledTimes(1)
+        expect(refresh).not.toHaveBeenCalled()
+        expect(localStorage.getItem('auth_token')).toBe('admin-token')
+        expect(localStorage.getItem('refresh_token')).toBe('admin-refresh')
+      }
+    )
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token

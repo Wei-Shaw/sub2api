@@ -329,6 +329,62 @@ func TestAnthropicToChatCompletionsRequest_ReasoningEffortDefaultMedium(t *testi
 	require.Equal(t, "medium", out.ReasoningEffort)
 }
 
+func TestAnthropicToChatCompletionsRequest_ServerToolChoice(t *testing.T) {
+	for _, server := range []AnthropicTool{
+		{Type: "code_execution_20250522", Name: "code_execution"},
+		{Type: "code_execution_20250825", Name: "code_execution"},
+		{Type: "code_execution_20260120", Name: "code_execution"},
+		{Type: "code_execution_20260521", Name: "code_execution"},
+		{Type: "web_fetch_20250910", Name: "web_fetch"},
+		{Type: "web_fetch_20260209", Name: "web_fetch"},
+		{Type: "web_fetch_20260309", Name: "web_fetch"},
+		{Type: "web_fetch_20260318", Name: "web_fetch"},
+		{Type: "advisor_20260301", Name: "advisor"},
+		{Type: "tool_search_tool_regex_20251119", Name: "tool_search_tool_regex"},
+		{Type: "tool_search_tool_bm25_20251119", Name: "tool_search_tool_bm25"},
+	} {
+		t.Run(server.Type, func(t *testing.T) {
+			req := &AnthropicRequest{
+				Tools:      []AnthropicTool{server, {Name: "ping"}},
+				ToolChoice: json.RawMessage(`{"type":"tool","name":"` + server.Name + `"}`),
+			}
+			out, err := AnthropicToChatCompletionsRequest(req)
+			require.NoError(t, err)
+			require.Empty(t, out.ToolChoice)
+			require.Len(t, out.Tools, 1)
+			require.Equal(t, "ping", out.Tools[0].Function.Name)
+
+			req.Tools = []AnthropicTool{server}
+			req.ToolChoice = json.RawMessage(`{"type":"any"}`)
+			out, err = AnthropicToChatCompletionsRequest(req)
+			require.NoError(t, err)
+			require.Empty(t, out.Tools)
+			require.Empty(t, out.ToolChoice)
+		})
+	}
+}
+
+func TestAnthropicToChatCompletionsRequest_SchemalessClientTools(t *testing.T) {
+	req := &AnthropicRequest{
+		Tools: []AnthropicTool{
+			{Name: "code_execution"},
+			{Type: "computer_20250124", Name: "computer"},
+			{Type: "bash_20250124", Name: "bash"},
+			{Type: "text_editor_20250728", Name: "str_replace_based_edit_tool"},
+			{Type: "code_execution_custom", Name: "local"},
+		},
+		ToolChoice: json.RawMessage(`{"type":"tool","name":"code_execution"}`),
+	}
+	out, err := AnthropicToChatCompletionsRequest(req)
+	require.NoError(t, err)
+	require.Len(t, out.Tools, len(req.Tools))
+	for i, tool := range out.Tools {
+		require.Equal(t, req.Tools[i].Name, tool.Function.Name)
+		require.JSONEq(t, `{"type":"object","properties":{}}`, string(tool.Function.Parameters))
+	}
+	require.JSONEq(t, `{"type":"function","function":{"name":"code_execution"}}`, string(out.ToolChoice))
+}
+
 func TestAnthropicToChatCompletionsRequest_ServerToolDropped(t *testing.T) {
 	req := &AnthropicRequest{
 		Model:     "claude-sonnet-4-20250514",

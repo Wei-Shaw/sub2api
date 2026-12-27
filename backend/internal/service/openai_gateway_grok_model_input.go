@@ -129,6 +129,11 @@ func sanitizeGrokResponsesModelInput(body []byte) ([]byte, error) {
 			if content, exists := item["content"]; exists && content == nil {
 				delete(item, "content")
 			}
+			// xAI's ModelInput decoder requires summary on every reasoning item
+			// (e.g. Anthropic thinking blocks with signature convert without one).
+			if _, ok := item["summary"].([]any); !ok {
+				item["summary"] = []any{}
+			}
 		} else if itemType == "function_call" {
 			name := strings.TrimSpace(grokStringValue(item["name"]))
 			arguments := item["arguments"]

@@ -186,10 +186,22 @@ func openAIThresholdCandidates(account *Account, now time.Time) []*accountSchedu
 	if !openAICodexSnapshotIdentityTrusted(account) {
 		return nil
 	}
-	return []*accountSchedulingThresholdCandidate{
-		openAIThresholdCandidate(account.Extra, "5h", now),
-		openAIThresholdCandidate(account.Extra, "7d", now),
+	// Honor the per-account OpenAI auto-pause disable flags here as well: the flags
+	// are presented as "never auto-pause this window", so the platform scheduling
+	// threshold evaluator must not park the account on a disabled window. The
+	// OpenAI quota auto-pause path already checks the same flags.
+	candidates := make([]*accountSchedulingThresholdCandidate, 0, 2)
+	if !resolveAccountExtraBool(account.Extra, "auto_pause_5h_disabled") {
+		if candidate := openAIThresholdCandidate(account.Extra, "5h", now); candidate != nil {
+			candidates = append(candidates, candidate)
+		}
 	}
+	if !resolveAccountExtraBool(account.Extra, "auto_pause_7d_disabled") {
+		if candidate := openAIThresholdCandidate(account.Extra, "7d", now); candidate != nil {
+			candidates = append(candidates, candidate)
+		}
+	}
+	return candidates
 }
 
 func openAICodexSnapshotIdentityTrusted(account *Account) bool {
