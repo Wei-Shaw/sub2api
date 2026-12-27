@@ -60,7 +60,8 @@ func TestCalculateOpenAIRecordUsageCost_ZeroImageBilling(t *testing.T) {
 					Models: []string{model}, BillingMode: testCase.mode,
 					PerRequestPrice: f64p(3), InputPrice: f64p(3e-6), OutputPrice: f64p(15e-6),
 				}
-				cache := resolver.channelService.cache.Load().(*channelCache)
+				cache, ok := resolver.channelService.cache.Load().(*channelCache)
+				require.True(t, ok)
 				cache.pricingByGroupModel[channelModelKey{groupID: groupID, model: model}] = &pricing
 				group := &Group{
 					ID: groupID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
@@ -164,7 +165,8 @@ func TestCalculateOpenAIRecordUsageCost_ZeroImageGuardsAgainstUnmeasuredAndImage
 		Models: []string{model}, BillingMode: BillingModeImage,
 		PerRequestPrice: f64p(3), InputPrice: f64p(3e-6), OutputPrice: f64p(15e-6),
 	}
-	cache := resolver.channelService.cache.Load().(*channelCache)
+	cache, ok := resolver.channelService.cache.Load().(*channelCache)
+	require.True(t, ok)
 	cache.pricingByGroupModel[channelModelKey{groupID: groupID, model: model}] = &pricing
 	group := &Group{
 		ID: groupID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
@@ -284,5 +286,33 @@ func TestOpenAICompatResponsesPaths_CountImageGenerationOutputs(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, res.ImageCount)
 		require.Equal(t, []string{"1024x1024"}, res.ImageOutputSizes)
+	})
+
+	t.Run("messages_chat_fallback_marks_image_count_unmeasured", func(t *testing.T) {
+		cBuf, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cBuf.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		ccJSON := `{"id":"chatcmpl_1","object":"chat.completion","model":"gpt-image-2.5-sunburst","choices":[{"index":0,"message":{"role":"assistant","content":"![image](data:image/png;base64,iVBORw0KGgo=)"},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":25,"total_tokens":40}}`
+		respBuf := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req_cc_buf"}},
+			Body:       io.NopCloser(strings.NewReader(ccJSON)),
+		}
+		resBuf, err := svc.bufferChatCompletionsAsAnthropic(cBuf, respBuf, account, "gpt-image-2.5-sunburst", "gpt-image-2.5-sunburst", "gpt-image-2.5-sunburst", nil, nil, time.Now())
+		require.NoError(t, err)
+		require.True(t, resBuf.ImageCountUnmeasured)
+
+		cStream, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cStream.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		ccSSE := "data: {\"id\":\"chatcmpl_2\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-image-2.5-sunburst\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\n" +
+			"data: {\"id\":\"chatcmpl_2\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-image-2.5-sunburst\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n" +
+			"data: [DONE]\n\n"
+		respStream := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"req_cc_stream"}},
+			Body:       io.NopCloser(strings.NewReader(ccSSE)),
+		}
+		resStream, err := svc.streamChatCompletionsAsAnthropic(cStream, respStream, account, "gpt-image-2.5-sunburst", "gpt-image-2.5-sunburst", "gpt-image-2.5-sunburst", nil, nil, time.Now())
+		require.NoError(t, err)
+		require.True(t, resStream.ImageCountUnmeasured)
 	})
 }

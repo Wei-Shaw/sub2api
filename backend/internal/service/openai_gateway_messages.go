@@ -910,17 +910,6 @@ func (s *OpenAIGatewayService) sanitizeOpenAICompatClientErrorMessage(c *gin.Con
 	return clientMsg
 }
 
-func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
-	resp *http.Response,
-	c *gin.Context,
-	account *Account,
-	logPrefix string,
-	requestID string,
-) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, error) {
-	response, usage, acc, prior, eventType, rawPayload, _, err := s.readOpenAICompatBufferedTerminalWithImages(resp, c, account, logPrefix, requestID)
-	return response, usage, acc, prior, eventType, rawPayload, err
-}
-
 func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 	resp *http.Response,
 	c *gin.Context,

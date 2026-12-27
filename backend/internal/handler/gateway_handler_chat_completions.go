@@ -160,7 +160,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.chatCompletionsErrorResponse(c, status, code, message)
+		h.chatCompletionsStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
 
@@ -172,7 +172,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.chatCompletionsErrorResponse(c, status, code, message)
+		h.chatCompletionsStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
 	defer inflightRelease()
@@ -651,6 +651,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 // chatCompletionsErrorResponse writes an error in OpenAI Chat Completions format.
 func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int, errType, message string) {
+	if securityAuditStreamCommitted(c) {
+		h.handleStreamingAwareError(c, status, errType, message, true)
+		return
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,

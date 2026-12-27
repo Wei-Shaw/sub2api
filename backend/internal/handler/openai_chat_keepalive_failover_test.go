@@ -265,4 +265,41 @@ func TestCompositePoolMessagesAndResponsesKeepaliveFailover(t *testing.T) {
 		require.Contains(t, recRes.Body.String(), "event: response.failed")
 		require.Contains(t, recRes.Body.String(), `"No available accounts"`)
 	})
+
+	t.Run("error_responses_after_committed_slot_wait_ping_emit_sse_across_endpoints", func(t *testing.T) {
+		h := &GatewayHandler{}
+
+		// /v1/chat/completions direct chatCompletionsErrorResponse after user-slot ping
+		recCC := httptest.NewRecorder()
+		cCC, _ := gin.CreateTestContext(recCC)
+		cCC.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		cCC.Header("Content-Type", "text/event-stream")
+		_, _ = cCC.Writer.Write([]byte(":\n\n"))
+		h.chatCompletionsErrorResponse(cCC, http.StatusForbidden, "billing_error", "insufficient balance")
+		requireNoBareJSONLine(t, recCC.Body.String())
+		require.Contains(t, recCC.Body.String(), "event: error\n")
+		require.Contains(t, recCC.Body.String(), `"insufficient balance"`)
+
+		// /v1/responses direct responsesErrorResponse after user-slot ping
+		recRes := httptest.NewRecorder()
+		cRes, _ := gin.CreateTestContext(recRes)
+		cRes.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		cRes.Header("Content-Type", "text/event-stream")
+		_, _ = cRes.Writer.Write([]byte(":\n\n"))
+		h.responsesErrorResponse(cRes, http.StatusForbidden, "billing_error", "insufficient balance")
+		requireNoBareJSONLine(t, recRes.Body.String())
+		require.Contains(t, recRes.Body.String(), "event: response.failed\n")
+		require.Contains(t, recRes.Body.String(), `"insufficient balance"`)
+
+		// /v1/messages direct errorResponse after user-slot ping
+		recMsg := httptest.NewRecorder()
+		cMsg, _ := gin.CreateTestContext(recMsg)
+		cMsg.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		cMsg.Header("Content-Type", "text/event-stream")
+		_, _ = cMsg.Writer.Write([]byte("event: ping\ndata: {\"type\":\"ping\"}\n\n"))
+		h.errorResponse(cMsg, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch")
+		requireNoBareJSONLine(t, recMsg.Body.String())
+		require.Contains(t, recMsg.Body.String(), "event: error\n")
+		require.Contains(t, recMsg.Body.String(), `"This group does not allow /v1/messages dispatch"`)
+	})
 }
