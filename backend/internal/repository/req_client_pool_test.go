@@ -149,3 +149,50 @@ func TestGetSharedReqClient_ImpersonateUsesFirefoxFingerprint(t *testing.T) {
 	require.Contains(t, client.Headers.Get("User-Agent"), "Firefox/")
 	require.NotContains(t, client.Headers.Get("User-Agent"), "Chrome/")
 }
+
+func TestGetSharedReqClient_ResponseHeaderTimeoutSeparatesCache(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	base := reqClientOptions{
+		ProxyURL:    "http://proxy.local:8080",
+		Timeout:     30 * time.Second,
+		Impersonate: true,
+	}
+	clientDefault, err := getSharedReqClient(base)
+	require.NoError(t, err)
+	require.Zero(t, clientDefault.GetTransport().ResponseHeaderTimeout)
+
+	withHeaderTimeout := base
+	withHeaderTimeout.ResponseHeaderTimeout = 10 * time.Second
+	clientHeaderTimeout, err := getSharedReqClient(withHeaderTimeout)
+	require.NoError(t, err)
+	require.NotSame(t, clientDefault, clientHeaderTimeout)
+	require.Equal(t, 10*time.Second, clientHeaderTimeout.GetTransport().ResponseHeaderTimeout)
+	require.Equal(t, "http://proxy.local:8080|30s|true|false|10s", buildReqClientKey(withHeaderTimeout))
+}
+
+func TestGetSharedReqClient_DisableEnvProxySeparatesCache(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	base := reqClientOptions{
+		Timeout:     30 * time.Second,
+		Impersonate: true,
+	}
+	clientDefault, err := getSharedReqClient(base)
+	require.NoError(t, err)
+
+	noEnv := base
+	noEnv.DisableEnvProxy = true
+	clientNoEnv, err := getSharedReqClient(noEnv)
+	require.NoError(t, err)
+	require.NotSame(t, clientDefault, clientNoEnv)
+	require.Nil(t, clientNoEnv.GetTransport().Proxy)
+	require.Equal(t, "|30s|true|false|noenv", buildReqClientKey(noEnv))
+
+	// With an explicit ProxyURL, DisableEnvProxy is a no-op and shares the same key.
+	proxied := reqClientOptions{
+		ProxyURL:        "http://proxy.local:8080",
+		Timeout:         30 * time.Second,
+		Impersonate:     true,
+		DisableEnvProxy: true,
+	}
+	require.Equal(t, "http://proxy.local:8080|30s|true|false", buildReqClientKey(proxied))
+}
