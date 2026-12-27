@@ -106,6 +106,7 @@ func TestOpenAIGatewayHandlerImages_SafetySystemRejectionRecordedInRiskControl(t
 	log := repo.logSnapshot()[0]
 	require.Equal(t, service.ContentModerationActionImageSafety, log.Action)
 	require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+	require.Zero(t, log.ViolationCount)
 	require.True(t, log.Flagged)
 	require.Equal(t, "gateway-req-8992", log.RequestID, "must join with the ops error log, not the upstream request id")
 	require.Contains(t, log.Error, "upstream_request_id=upstream-req-1")
