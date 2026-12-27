@@ -230,6 +230,11 @@ type AnthropicUsage struct {
 	PromptTokensDetails   *AnthropicPromptTokensDetails `json:"prompt_tokens_details,omitempty"`
 	PromptCacheHitTokens  *int                          `json:"prompt_cache_hit_tokens,omitempty"`
 	PromptCacheMissTokens *int                          `json:"prompt_cache_miss_tokens,omitempty"`
+	// ServerToolUse carries DeepSeek's nested per-call billing counters
+	// (tool_search / tool_fetch / tool_image_search), kept as raw bytes so
+	// unknown provider shapes cannot break token decoding and the field is
+	// never re-serialized to clients (display counters are not tracked).
+	ServerToolUse json.RawMessage `json:"-"`
 
 	// Presence distinguishes explicit zero from missing/null; TTL details remain raw.
 	CacheCreationInputTokensPresent bool `json:"-"`
@@ -241,14 +246,16 @@ func (usage *AnthropicUsage) UnmarshalJSON(data []byte) error {
 	type usageAlias AnthropicUsage
 	var decoded struct {
 		usageAlias
-		CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
-		CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
-		CachedTokens             *int `json:"cached_tokens"`
+		CacheCreationInputTokens *int            `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     *int            `json:"cache_read_input_tokens"`
+		CachedTokens             *int            `json:"cached_tokens"`
+		ServerToolUse            json.RawMessage `json:"server_tool_use"`
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	*usage = AnthropicUsage(decoded.usageAlias)
+	usage.ServerToolUse = decoded.ServerToolUse
 	if decoded.CacheCreationInputTokens != nil {
 		usage.CacheCreationInputTokens = *decoded.CacheCreationInputTokens
 		usage.CacheCreationInputTokensPresent = true
