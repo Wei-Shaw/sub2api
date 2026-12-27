@@ -564,8 +564,11 @@ export default {
         subtitle: '按当前筛选与时间范围统计每个用户的 Token 用量',
         rowHint: '点击查看该用户的用量明细',
         userCount: '共 {count} 位用户',
+        columnSettings: '列设置',
+        usernameUnset: '未设置',
         columns: {
           user: '用户',
+          username: '用户名',
           requests: '请求数',
           inputTokens: '输入 Token',
           outputTokens: '输出 Token',

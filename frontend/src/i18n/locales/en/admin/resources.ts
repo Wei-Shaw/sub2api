@@ -567,8 +567,11 @@ export default {
         subtitle: 'Per-user token usage for the current filters and time range',
         rowHint: "Click to view this user's usage details",
         userCount: '{count} users',
+        columnSettings: 'Columns',
+        usernameUnset: 'Not set',
         columns: {
           user: 'User',
+          username: 'Username',
           requests: 'Requests',
           inputTokens: 'Input Tokens',
           outputTokens: 'Output Tokens',
