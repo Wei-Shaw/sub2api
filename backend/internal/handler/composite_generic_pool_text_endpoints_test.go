@@ -11,6 +11,7 @@ import (
 	"testing/iotest"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -413,5 +414,67 @@ func openAIResponsesOKResponse(model string, inputTokens, outputTokens int) *htt
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req-resp-pool"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+// 混合平台池中，受限池账号只服务 Codex 客户端；其他客户端改用不受限账号，无号可用时不访问上游。
+func TestCompositePoolCodexOnlyPoolAccount(t *testing.T) {
+	account := func(id int64, priority int, restricted bool) *service.Account {
+		a := poolKimiAccount(id, 41011, priority)
+		a.Platform = service.PlatformOpenAI
+		a.Credentials = map[string]any{
+			"api_key": fmt.Sprintf("key-%d", id), "base_url": "https://pool.example/v1",
+			"model_mapping": map[string]any{"my-model": "gpt-5.4"},
+		}
+		a.Extra = map[string]any{"openai_responses_supported": false}
+		if restricted {
+			a.Credentials["pool_mode"] = true
+			a.Extra["codex_cli_only"] = true
+		}
+		return a
+	}
+	for _, endpoint := range []struct {
+		path, body string
+		handle     func(*GatewayHandler, *gin.Context)
+	}{
+		{"/v1/messages", poolMessagesBody(), (*GatewayHandler).Messages},
+		{"/v1/responses", poolResponsesBody(), (*GatewayHandler).Responses},
+		{"/v1/chat/completions", poolChatCompletionsBody(), (*GatewayHandler).ChatCompletions},
+	} {
+		for _, tc := range []struct {
+			name, userAgent string
+			withOpen        bool
+			wantAccountID   int64
+		}{
+			{"codex uses restricted pool", "codex_cli_rs/0.144.0", true, 1},
+			{"other client uses open account", "curl/8.0", true, 2},
+			{"other client has no account", "curl/8.0", false, 0},
+		} {
+			t.Run(endpoint.path+" "+tc.name, func(t *testing.T) {
+				accounts := []*service.Account{account(1, 0, true)}
+				if tc.withOpen {
+					accounts = append(accounts, account(2, 5, false))
+				}
+				h := newCompositePoolMessagesHarness(t, accounts)
+				h.group.AllowMessagesDispatch = true
+				h.openAIUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
+					return chatCompletionsOKResponse("gpt-5.4", 11, 7)
+				}
+				c, rec := h.newRequest(t, endpoint.path, endpoint.body, service.PlatformAnthropic, service.PlatformOpenAI)
+				c.Request.Header.Set("User-Agent", tc.userAgent)
+				c.Request.Header.Set("X-Codex-Turn-Metadata", "test")
+				endpoint.handle(h.handler, c)
+
+				calls := h.openAIUpstream.snapshot()
+				if tc.wantAccountID == 0 {
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+					require.Empty(t, calls)
+					return
+				}
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Len(t, calls, 1)
+				require.Equal(t, tc.wantAccountID, calls[0].AccountID)
+			})
+		}
 	}
 }

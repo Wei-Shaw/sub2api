@@ -2664,14 +2664,27 @@ func webSearchEmulationPlatformEnabled(platform string) bool {
 	return false
 }
 
-// IsCodexCLIOnlyEnabled 返回 OpenAI OAuth 账号是否启用"仅允许 Codex 官方客户端"。
+// IsCodexCLIOnlyEnabled 返回 OpenAI OAuth 或 API Key 池账号是否启用"仅允许 Codex 官方客户端"。
 // 字段：accounts.extra.codex_cli_only。
 // 字段缺失或类型不正确时，按 false（关闭）处理。
 func (a *Account) IsCodexCLIOnlyEnabled() bool {
-	if a == nil || !a.IsOpenAIOAuth() || a.Extra == nil {
+	if a == nil || a.Platform != PlatformOpenAI || a.Extra == nil {
+		return false
+	}
+	if !a.IsOpenAIOAuth() && !(a.Type == AccountTypeAPIKey && a.IsPoolMode()) {
 		return false
 	}
 	enabled, ok := a.Extra["codex_cli_only"].(bool)
+	return ok && enabled
+}
+
+// IsNonCodexOnlyEnabled 返回 OpenAI API Key 池账号是否启用"仅允许非 Codex 客户端"。
+// 字段：accounts.extra.non_codex_only；与 codex_cli_only 同时开启时以后者为准。
+func (a *Account) IsNonCodexOnlyEnabled() bool {
+	if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || !a.IsPoolMode() || a.IsCodexCLIOnlyEnabled() {
+		return false
+	}
+	enabled, ok := a.Extra["non_codex_only"].(bool)
 	return ok && enabled
 }
 

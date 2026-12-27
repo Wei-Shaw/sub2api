@@ -338,6 +338,46 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each(['save', 'disable restriction', 'disable pool'])('edits a Codex-only pool: %s', async (action) => {
+    const account = buildAccount()
+    account.credentials.pool_mode = true
+    account.extra = { codex_cli_only: true, codex_cli_only_allow_app_server: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get('[data-testid="codex-cli-only-toggle"]').attributes('aria-pressed')).toBe('true')
+    if (action === 'disable restriction') {
+      await wrapper.get('[data-testid="codex-cli-only-toggle"]').trigger('click')
+    } else if (action === 'disable pool') {
+      await wrapper.get('[data-testid="pool-mode-toggle"]').trigger('click')
+      expect(wrapper.find('[data-testid="codex-cli-only-toggle"]').exists()).toBe(false)
+    }
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.extra.codex_cli_only).toBe(action === 'save')
+    expect(payload.extra.codex_cli_only_allow_app_server).toBe(action === 'save' ? true : undefined)
+    if (action === 'disable pool') expect(payload.credentials.pool_mode).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.each(['save', 'disable restriction', 'switch to Codex only', 'disable pool'])('edits a non-Codex-only pool: %s', async (action) => {
+    const account = buildAccount()
+    account.credentials.pool_mode = true
+    account.extra = { non_codex_only: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get('[data-testid="non-codex-only-toggle"]').attributes('aria-pressed')).toBe('true')
+    const toggle = { 'disable restriction': 'non-codex-only', 'switch to Codex only': 'codex-cli-only', 'disable pool': 'pool-mode' }[action]
+    if (toggle) await wrapper.get(`[data-testid="${toggle}-toggle"]`).trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.extra.non_codex_only).toBe(action === 'save')
+    expect(payload.extra.codex_cli_only).toBe(action === 'switch to Codex only' ? true : undefined)
+    wrapper.unmount()
+  })
+
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
     account.notes = 'local notes'

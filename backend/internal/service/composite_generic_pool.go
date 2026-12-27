@@ -40,6 +40,10 @@ func genericCompositePoolAllowsAccount(ctx context.Context, account *Account) bo
 	if compositePoolPlatformDenied(ctx, account.Platform) {
 		return false
 	}
+	// 委派 OpenAI 网关链的账号不经 OpenAI 调度资格门，池账号的 Codex 客户端限制在此过滤。
+	if !codexPoolAllowsRequest(ctx, account) {
+		return false
+	}
 	// 委派 OpenAI 网关链的 openai / grok 账号不经 OpenAI 调度资格门，沿用其配额自动暂停。
 	if paused, _ := shouldAutoPauseOpenAIAccountByQuota(ctx, account); paused {
 		return false
