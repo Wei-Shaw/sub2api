@@ -34,11 +34,12 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 	var contentText string
 	var refusalText string
 	var reasoningText string
+	var reasoningJoiner ReasoningJoiner
 	var toolCalls []ChatToolCall
 	var annotations []ChatAnnotation
 	textRuneOffset := 0
 
-	for _, item := range resp.Output {
+	for index, item := range resp.Output {
 		switch item.Type {
 		case "message":
 			for _, part := range item.Content {
@@ -81,7 +82,7 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 				},
 			})
 		case "reasoning":
-			reasoningText += responsesReasoningText(item)
+			reasoningText += responsesReasoningText(&reasoningJoiner, index, item)
 		case "web_search_call":
 			// silently consumed — results already incorporated into text output
 		}
@@ -156,6 +157,7 @@ type ResponsesEventToChatState struct {
 	OutputIndexToToolIndex map[int]int // Responses output_index → Chat tool_calls index
 	OutputIndexToArguments map[int]string
 	argumentBuffers        map[int]*strings.Builder
+	reasoningJoiner        ReasoningJoiner
 	IncludeUsage           bool
 	Usage                  *ChatUsage
 
@@ -188,6 +190,9 @@ func ResponsesEventToChatChunks(evt *ResponsesStreamEvent, state *ResponsesEvent
 	case "response.refusal.delta":
 		return resToChatHandleRefusalDelta(evt, state)
 	case "response.output_item.added":
+		if evt.OutputIndex == state.reasoningJoiner.item {
+			state.reasoningJoiner.item = -1 // the index now belongs to another item
+		}
 		return resToChatHandleOutputItemAdded(evt, state)
 	case "response.function_call_arguments.delta",
 		// custom/freeform 工具（如新版 apply_patch）的输入增量与 function_call 参数增量同形，
@@ -408,7 +413,7 @@ func resToChatHandleReasoningDelta(evt *ResponsesStreamEvent, state *ResponsesEv
 	if evt.Delta == "" {
 		return nil
 	}
-	reasoning := evt.Delta
+	reasoning := state.reasoningJoiner.Join(evt.OutputIndex, evt.SummaryIndex, evt.Delta)
 	return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{ReasoningContent: &reasoning})}
 }
 
