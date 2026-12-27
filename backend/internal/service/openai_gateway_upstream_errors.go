@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -266,6 +267,102 @@ func (s *OpenAIGatewayService) shouldFailoverUpstreamError(statusCode int) bool 
 		return true
 	default:
 		return statusCode >= 500
+	}
+}
+
+const OpenAIUnsupportedContentTypeReason GatewayFailureReason = "openai_unsupported_content_type"
+
+type openAI400FailoverRequestKey struct{}
+
+// WithOpenAI400FailoverRequest keeps the original client input for the allowlist.
+// Ingress normalization and protocol bridges can remove account-owned references.
+func (s *OpenAIGatewayService) WithOpenAI400FailoverRequest(ctx context.Context, account *Account, body []byte) context.Context {
+	if s.cfg == nil || !s.cfg.Gateway.FailoverOn400 || s.accountRepo == nil || account == nil || !account.IsOpenAIApiKey() || ctx == nil {
+		return ctx
+	}
+	if ctx.Value(openAI400FailoverRequestKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, openAI400FailoverRequestKey{}, body)
+}
+
+func shouldFailoverOnOpenAI400(body []byte) bool {
+	if !gjson.ValidBytes(body) {
+		return false
+	}
+	err := gjson.GetBytes(body, "error")
+	if err.Get("type").String() != "invalid_request_error" ||
+		!strings.EqualFold(strings.TrimSpace(err.Get("message").String()), "unsupported content type") {
+		return false
+	}
+	if hit, _, _ := detectOpenAICyberPolicy(body); hit || isOpenAIContextWindowError("", body) {
+		return false
+	}
+	// A more specific diagnostic (model, policy, context length, etc.) wins.
+	switch err.Get("code").String() {
+	case "", "invalid_request_error", "unsupported_content_type":
+		return true
+	default:
+		return false
+	}
+}
+
+// A relay may echo user text as error.param. Keep only protocol field names
+// and indexes in the compatibility error exposed to the client and ops.
+var openAI400ContentParamPath = regexp.MustCompile(`^(input|messages|content|tools)(\[[0-9]{1,9}\]|\.([0-9]{1,9}|content|type|text|image_url|url|file|file_id|file_url|file_data|filename|input_audio|format|data|input_image_mask))*$`)
+
+func (s *OpenAIGatewayService) failoverOpenAICompatibility400(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, passthrough bool) *UpstreamFailoverError {
+	if resp.StatusCode != http.StatusBadRequest || c == nil || c.Request == nil || c.Request.URL == nil || c.Writer == nil || ctx == nil {
+		return nil
+	}
+	requestBody, _ := ctx.Value(openAI400FailoverRequestKey{}).([]byte)
+	if len(requestBody) == 0 || !shouldFailoverOnOpenAI400(body) {
+		return nil
+	}
+	// Responses subpaths can carry an account-owned response ID in the URL.
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	chat := strings.HasSuffix(path, "/chat/completions")
+	if rawOpenAIResponsesRequestPathSuffix(c) != "" || (!chat && !strings.HasSuffix(path, "/responses")) {
+		return nil
+	}
+	// A queue or compact heartbeat commits the stream. Return a terminal
+	// error to the handler so neither the pool policy nor another account replays it.
+	committed := StopOpenAICompactSSEKeepaliveCommitted(c) || c.Writer.Written() || IsResponseCommitted(c)
+	action, kind := NextAccountStop, "http_error"
+	// Outbound requests copy every header value, so check all of them.
+	if !committed && len(c.Request.Header.Values(openAICodexTurnStateHeader)) == 0 && openAI400RequestCanReplay(requestBody, chat) {
+		action, kind = NextAccountRetry, "failover_on_400"
+	}
+
+	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
+	fields := openAIPassthroughErrorFields(account, body, openAIUpstreamClientErrorFallbackType,
+		extractUpstreamErrorMessage(body), openAIUpstreamClientErrorFallbackMessage)
+	if !openAI400ContentParamPath.MatchString(fields["param"]) {
+		delete(fields, "param")
+	}
+	clientBody, _ := json.Marshal(gin.H{"error": fields})
+	appendOpsUpstreamErrorWithRuleBody(c, OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		UpstreamStatusCode: resp.StatusCode,
+		Passthrough:        passthrough,
+		Kind:               kind,
+		Message:            fields["message"],
+		Stage:              string(GatewayFailureStageRequestCompatibility),
+		Scope:              string(GatewayFailureScopeRequest),
+		Reason:             string(OpenAIUnsupportedContentTypeReason),
+	}, body)
+	return &UpstreamFailoverError{
+		StatusCode:         resp.StatusCode,
+		ResponseBody:       body,
+		ClientResponseBody: clientBody,
+		Stage:              GatewayFailureStageRequestCompatibility,
+		Scope:              GatewayFailureScopeRequest,
+		Reason:             OpenAIUnsupportedContentTypeReason,
+		NextAccountAction:  action,
 	}
 }
 
