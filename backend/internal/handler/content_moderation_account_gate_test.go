@@ -235,7 +235,7 @@ func TestSecurityAuditErrors_StreamingCommittedEmitsSSEEventsInsteadOfRawJSON(t 
 	require.Contains(t, ccOut, ": ping\n\nevent: error\ndata: ")
 	require.Contains(t, ccOut, "content_policy_violation")
 
-	// 3. Anthropic /v1/messages 已发出 SSE 心跳后延迟拦截：输出 SSE data 帧而非裸 JSON。
+	// 3. Anthropic /v1/messages 已发出 SSE 心跳后延迟拦截：输出 event: error SSE 帧而非裸 JSON。
 	recAnth := httptest.NewRecorder()
 	cAnth, _ := gin.CreateTestContext(recAnth)
 	cAnth.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
@@ -246,6 +246,6 @@ func TestSecurityAuditErrors_StreamingCommittedEmitsSSEEventsInsteadOfRawJSON(t 
 
 	(&GatewayHandler{}).anthropicSecurityAuditError(cAnth, legacyBlock)
 	anthOut := recAnth.Body.String()
-	require.Contains(t, anthOut, ": ping\n\ndata: {\"type\":\"error\"")
+	require.Contains(t, anthOut, ": ping\n\nevent: error\ndata: {\"type\":\"error\"")
 	require.Contains(t, anthOut, "内容审计拦截测试")
 }

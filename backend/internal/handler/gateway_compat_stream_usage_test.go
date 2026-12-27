@@ -11,8 +11,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -175,6 +177,103 @@ func TestGatewayCompatibilityHandlers_StreamUsageRecordedOnceWithTerminalEvent(t
 				require.Len(t, run.usageRepo.created, 1)
 			})
 		}
+	}
+}
+
+// cutStreamUpstream answers with stream and then drops the connection.
+type cutStreamUpstream struct {
+	service.HTTPUpstream
+	stream string
+}
+
+func (u *cutStreamUpstream) Do(*http.Request, string, int64, int) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body: io.NopCloser(io.MultiReader(strings.NewReader(u.stream), iotest.ErrReader(io.ErrUnexpectedEOF))),
+	}, nil
+}
+
+func (u *cutStreamUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, concurrency)
+}
+
+func TestGatewayMessages_UpstreamCutAfterContentSendsOneErrorEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(9310)
+	group := &service.Group{ID: groupID, Hydrated: true, Platform: service.PlatformAnthropic, Status: service.StatusActive}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	settings := service.NewSettingService(&staticHandlerSettingRepo{}, cfg)
+	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingCache.Stop)
+
+	for _, tc := range []struct {
+		name      string
+		account   *service.Account
+		stream    string
+		wantError string
+	}{
+		{
+			name:      "Anthropic",
+			account:   &service.Account{Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}},
+			stream:    compatStreamUsagePartialStream,
+			wantError: "upstream stream disconnected: unexpected EOF",
+		},
+		{
+			name: "Anthropic passthrough",
+			account: &service.Account{
+				Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"},
+				Extra: map[string]any{"anthropic_passthrough": true},
+			},
+			stream:    compatStreamUsagePartialStream,
+			wantError: "Upstream request failed",
+		},
+		{
+			name: "Antigravity",
+			account: &service.Account{
+				Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth,
+				Credentials: map[string]any{"access_token": "test-token", "project_id": "test-project"},
+				Extra:       map[string]any{"mixed_scheduling": true},
+			},
+			stream:    `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}` + "\n\n",
+			wantError: "stream_read_error",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 2)
+			account := tc.account
+			account.ID, account.Status, account.Schedulable, account.Concurrency = 9311, service.StatusActive, true, 1
+			account.AccountGroups = []service.AccountGroup{{AccountID: account.ID, GroupID: groupID}}
+			upstream := &cutStreamUpstream{stream: tc.stream}
+			snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{account}}, nil, nil, nil, nil)
+			h := &GatewayHandler{
+				gatewayService: service.NewGatewayService(
+					nil, &fakeGroupRepo{group: group}, &compositePoolUsageLogRepo{}, nil, nil, nil, nil, nil, cfg,
+					snapshot, nil, service.NewBillingService(cfg, nil), nil, nil, nil, upstream,
+					service.NewDeferredService(nil, nil, 0), nil, nil, nil, nil, settings, nil, nil, nil, nil, nil, nil,
+				),
+				antigravityGatewayService: service.NewAntigravityGatewayService(nil, nil, snapshot, service.NewAntigravityTokenProvider(nil, nil, nil), nil, upstream, settings, nil),
+				billingCacheService:       billingCache, cfg: cfg, maxAccountSwitches: 1,
+				concurrencyHelper: NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0),
+			}
+			router := gin.New()
+			router.Use(OpsErrorLoggerMiddleware(service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)))
+			router.POST("/v1/messages", func(c *gin.Context) {
+				c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 9312, UserID: 9313, GroupID: &groupID, Group: group, User: &service.User{ID: 9313, Balance: 100}})
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9313})
+				h.Messages(c)
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hello"}]}`))
+			req = req.WithContext(context.WithValue(req.Context(), ctxkey.Group, group))
+			rec := httptest.NewRecorder()
+
+			router.ServeHTTP(rec, req)
+
+			_, failure, found := strings.Cut(rec.Body.String(), "event: error\n")
+			require.True(t, found, rec.Body.String())
+			require.Contains(t, failure, tc.wantError)
+			require.Equal(t, 1, strings.Count(failure, "data:"), "the handler must not append a fallback frame")
+			require.Equal(t, "Upstream request failed", (<-opsErrorLogQueue).entry.ErrorMessage)
+		})
 	}
 }
 

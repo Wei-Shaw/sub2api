@@ -358,10 +358,9 @@ func (h *GatewayHandler) recordGatewayOpenAISafetyIfMarked(
 		requestBody,
 	)
 	in := service.OpenAISafetyRecordInput{
-		LogOnly: h.gatewayCyberPolicyLogOnly(requestCtx, c, apiKey),
-		IsImageGeneration: service.IsExplicitImageGenerationIntent(inboundEndpoint, model, requestBody) ||
-			service.IsImageGenerationSafetyModel(model) ||
-			service.IsImageGenerationSafetyModel(upstreamModel),
+		LogOnly:           h.gatewayCyberPolicyLogOnly(requestCtx, c, apiKey),
+		IsImageModel:      service.IsImageGenerationSafetyModel(model) || service.IsImageGenerationSafetyModel(upstreamModel),
+		IsImageGeneration: service.IsExplicitImageGenerationIntent(inboundEndpoint, model, requestBody),
 		RequestID:         requestID,
 		Endpoint:          inboundEndpoint,
 		Model:             model,
