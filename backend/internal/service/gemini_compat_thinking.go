@@ -219,11 +219,11 @@ func isGeminiThoughtPart(part map[string]any) bool {
 }
 
 // dropClaudeHistoryThinkingBlocks 删除 Anthropic 请求历史消息里的 thinking/redacted_thinking 块，
-// 只含思考块的消息整条删除；与 convertClaudeMessagesToGeminiContents 的取舍一致，供签名降级
-// 重试在把思考块改写成正文之前使用。
+// 并剥离 tool_use 上携带的旧签名字段（保留结构化 tool_use/tool_result）；只含思考块的消息整条删除，
+// 与 convertClaudeMessagesToGeminiContents 的取舍一致，供签名降级重试在把思考块改写成正文之前使用。
 func dropClaudeHistoryThinkingBlocks(claudeBody []byte) []byte {
 	var req map[string]any
-	if err := json.Unmarshal(claudeBody, &req); err != nil {
+	if err := decodeOpenAIJSONUseNumber(claudeBody, &req); err != nil {
 		return claudeBody
 	}
 	messages, ok := req["messages"].([]any)
@@ -244,31 +244,43 @@ func dropClaudeHistoryThinkingBlocks(claudeBody []byte) []byte {
 			continue
 		}
 		filtered := make([]any, 0, len(blocks))
+		droppedThinking := false
+		msgChanged := false
 		for _, block := range blocks {
 			if bm, ok := block.(map[string]any); ok {
-				if bt, _ := bm["type"].(string); bt == "thinking" || bt == "redacted_thinking" {
+				switch bt, _ := bm["type"].(string); bt {
+				case "thinking", "redacted_thinking":
+					droppedThinking = true
+					msgChanged = true
 					continue
+				case "tool_use":
+					if cleaned, stripped := stripToolUseSignatures(bm); stripped {
+						block = cleaned
+						msgChanged = true
+					}
 				}
 			}
 			filtered = append(filtered, block)
 		}
-		if len(filtered) == len(blocks) {
+		if !msgChanged {
 			kept = append(kept, m)
 			continue
 		}
-		// 原消息是多块，转换器会过滤空白正文块；删掉思考块后同样过滤，避免剩下的单块空白正文被原样发出。
-		nonBlank := filtered[:0]
-		for _, block := range filtered {
-			if bm, ok := block.(map[string]any); ok {
-				if bt, _ := bm["type"].(string); bt == "text" {
-					if text, _ := bm["text"].(string); strings.TrimSpace(text) == "" {
-						continue
+		if droppedThinking {
+			// 原消息是多块，转换器会过滤空白正文块；删掉思考块后同样过滤，避免剩下的单块空白正文被原样发出。
+			nonBlank := filtered[:0]
+			for _, block := range filtered {
+				if bm, ok := block.(map[string]any); ok {
+					if bt, _ := bm["type"].(string); bt == "text" {
+						if text, _ := bm["text"].(string); strings.TrimSpace(text) == "" {
+							continue
+						}
 					}
 				}
+				nonBlank = append(nonBlank, block)
 			}
-			nonBlank = append(nonBlank, block)
+			filtered = nonBlank
 		}
-		filtered = nonBlank
 		changed = true
 		if len(filtered) == 0 {
 			continue

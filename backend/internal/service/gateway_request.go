@@ -26,9 +26,14 @@ var (
 	patternTypeThinkingSpaced   = []byte(`"type": "thinking"`)
 	patternTypeRedactedThinking = []byte(`"type":"redacted_thinking"`)
 	patternTypeRedactedSpaced   = []byte(`"type": "redacted_thinking"`)
+	patternTypeToolUse          = []byte(`"type":"tool_use"`)
+	patternTypeToolUseSpaced    = []byte(`"type": "tool_use"`)
 
-	patternThinkingField       = []byte(`"thinking":`)
-	patternThinkingFieldSpaced = []byte(`"thinking" :`)
+	patternThinkingField         = []byte(`"thinking":`)
+	patternThinkingFieldSpaced   = []byte(`"thinking" :`)
+	patternSignatureField        = []byte(`"signature"`)
+	patternThoughtSignatureSnake = []byte(`"thought_signature"`)
+	patternThoughtSignatureCamel = []byte(`"thoughtSignature"`)
 
 	patternEmptyContent       = []byte(`"content":[]`)
 	patternEmptyContentSpaced = []byte(`"content": []`)
@@ -876,6 +881,8 @@ func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
 //   - Disable top-level `thinking` (remove `thinking` field).
 //   - Convert `thinking` blocks to `text` blocks (preserve the thinking content).
 //   - Remove `redacted_thinking` blocks (cannot be converted to text).
+//   - Strip stale signature fields (`signature`, `thought_signature`, `thoughtSignature`)
+//     from `tool_use` blocks while keeping `tool_use` and `tool_result` structured.
 //   - Ensure no message ends up with empty content.
 //
 // mappedModel 用于按协议族分流：仅 anthropic-strict 执行上述变形；
@@ -909,8 +916,13 @@ func FilterThinkingBlocksForRetry(body []byte, mappedModel string) []byte {
 		bytes.Contains(body, patternEmptyTextSp1) ||
 		bytes.Contains(body, patternEmptyTextSp2)
 
+	hasToolSignature := (bytes.Contains(body, patternTypeToolUse) || bytes.Contains(body, patternTypeToolUseSpaced)) &&
+		(bytes.Contains(body, patternSignatureField) ||
+			bytes.Contains(body, patternThoughtSignatureSnake) ||
+			bytes.Contains(body, patternThoughtSignatureCamel))
+
 	// Fast path: nothing to process
-	if !hasThinkingContent && !hasEmptyContent && !hasEmptyTextBlock {
+	if !hasThinkingContent && !hasEmptyContent && !hasEmptyTextBlock && !hasToolSignature {
 		return body
 	}
 
@@ -929,7 +941,7 @@ func FilterThinkingBlocksForRetry(body []byte, mappedModel string) []byte {
 		bytes.Contains(body, patternTypeRedactedThinking) ||
 		bytes.Contains(body, patternTypeRedactedSpaced) ||
 		bytes.Contains(body, patternThinkingFieldSpaced)
-	if !hasEmptyContent && !hasEmptyTextBlock && !containsThinkingBlocks {
+	if !hasEmptyContent && !hasEmptyTextBlock && !containsThinkingBlocks && !hasToolSignature {
 		if topThinking := gjson.Get(jsonStr, "thinking"); topThinking.Exists() {
 			if claude.IsSonnet55(mappedModel) && topThinking.Get("type").String() == "between_tools" {
 				return body
@@ -1035,6 +1047,16 @@ func FilterThinkingBlocksForRetry(body []byte, mappedModel string) []byte {
 							newContent = append(newContent, map[string]any{"type": "text", "text": string(b)})
 						}
 					}
+					continue
+				}
+			}
+
+			// Keep tool_use structured, stripping only stale signature metadata.
+			if blockType == "tool_use" {
+				if cleaned, changed := stripToolUseSignatures(blockMap); changed {
+					modifiedThisMsg = true
+					ensureNewContent(bi)
+					newContent = append(newContent, cleaned)
 					continue
 				}
 			}
@@ -1405,199 +1427,21 @@ func anthropicMessageContentHasBody(content gjson.Result) bool {
 	}
 }
 
-// FilterSignatureSensitiveBlocksForRetry is a stronger retry filter for cases where upstream errors indicate
-// signature/thought_signature validation issues involving tool blocks.
-//
-// This performs everything in FilterThinkingBlocksForRetry, plus:
-//   - Convert `tool_use` blocks to text (name/id/input) so we stop sending structured tool calls.
-//   - Convert `tool_result` blocks to text so we keep tool results visible without tool semantics.
-//
-// Use this only when needed: converting tool blocks to text changes model behaviour and can increase the
-// risk of prompt injection (tool output becomes plain conversation text).
-//
-// mappedModel 同 FilterThinkingBlocksForRetry：仅 anthropic-strict 执行变形；
-// passback-required 与 unknown 都返回原 body，避免在不熟悉的上游上盲目变形。
-func FilterSignatureSensitiveBlocksForRetry(body []byte, mappedModel string) []byte {
-	if !ShouldApplyRetryFilters(mappedModel) {
-		return body
+func stripToolUseSignatures(block map[string]any) (map[string]any, bool) {
+	_, hasSig := block["signature"]
+	_, hasThoughtSigSnake := block["thought_signature"]
+	_, hasThoughtSigCamel := block["thoughtSignature"]
+	if !hasSig && !hasThoughtSigSnake && !hasThoughtSigCamel {
+		return block, false
 	}
-
-	// Fast path: only run when we see likely relevant constructs.
-	if !bytes.Contains(body, []byte(`"type":"thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type": "thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type":"redacted_thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type": "redacted_thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type":"tool_use"`)) &&
-		!bytes.Contains(body, []byte(`"type": "tool_use"`)) &&
-		!bytes.Contains(body, []byte(`"type":"tool_result"`)) &&
-		!bytes.Contains(body, []byte(`"type": "tool_result"`)) &&
-		!bytes.Contains(body, []byte(`"thinking":`)) &&
-		!bytes.Contains(body, []byte(`"thinking" :`)) {
-		return body
-	}
-
-	var req map[string]any
-	if err := decodeOpenAIJSONUseNumber(body, &req); err != nil {
-		return body
-	}
-
-	modified := false
-
-	// Disable top-level thinking for retry to avoid structural/signature constraints upstream.
-	if _, exists := req["thinking"]; exists {
-		delete(req, "thinking")
-		modified = true
-		// Remove context_management strategies that require thinking to be enabled
-		// (e.g. clear_thinking_20251015), otherwise upstream returns 400.
-		if cm, ok := req["context_management"].(map[string]any); ok {
-			if edits, ok := cm["edits"].([]any); ok {
-				filtered := make([]any, 0, len(edits))
-				for _, edit := range edits {
-					if editMap, ok := edit.(map[string]any); ok {
-						if editMap["type"] == "clear_thinking_20251015" {
-							continue
-						}
-					}
-					filtered = append(filtered, edit)
-				}
-				if len(filtered) != len(edits) {
-					if len(filtered) == 0 {
-						delete(cm, "edits")
-					} else {
-						cm["edits"] = filtered
-					}
-				}
-			}
-		}
-	}
-
-	messages, ok := req["messages"].([]any)
-	if !ok {
-		return body
-	}
-
-	newMessages := make([]any, 0, len(messages))
-
-	for _, msg := range messages {
-		msgMap, ok := msg.(map[string]any)
-		if !ok {
-			newMessages = append(newMessages, msg)
+	copyBlock := make(map[string]any, len(block))
+	for k, v := range block {
+		if k == "signature" || k == "thought_signature" || k == "thoughtSignature" {
 			continue
 		}
-
-		role, _ := msgMap["role"].(string)
-		content, ok := msgMap["content"].([]any)
-		if !ok {
-			newMessages = append(newMessages, msg)
-			continue
-		}
-
-		newContent := make([]any, 0, len(content))
-		modifiedThisMsg := false
-
-		for _, block := range content {
-			blockMap, ok := block.(map[string]any)
-			if !ok {
-				newContent = append(newContent, block)
-				continue
-			}
-
-			blockType, _ := blockMap["type"].(string)
-			switch blockType {
-			case "thinking":
-				modifiedThisMsg = true
-				thinkingText, _ := blockMap["thinking"].(string)
-				if thinkingText == "" {
-					continue
-				}
-				newContent = append(newContent, map[string]any{"type": "text", "text": thinkingText})
-				continue
-			case "redacted_thinking":
-				modifiedThisMsg = true
-				continue
-			case "tool_use":
-				modifiedThisMsg = true
-				name, _ := blockMap["name"].(string)
-				id, _ := blockMap["id"].(string)
-				input := blockMap["input"]
-				inputJSON, _ := json.Marshal(input)
-				text := "(tool_use)"
-				if name != "" {
-					text += " name=" + name
-				}
-				if id != "" {
-					text += " id=" + id
-				}
-				if len(inputJSON) > 0 && string(inputJSON) != "null" {
-					text += " input=" + string(inputJSON)
-				}
-				newContent = append(newContent, map[string]any{"type": "text", "text": text})
-				continue
-			case "tool_result":
-				modifiedThisMsg = true
-				toolUseID, _ := blockMap["tool_use_id"].(string)
-				isError, _ := blockMap["is_error"].(bool)
-				content := blockMap["content"]
-				contentJSON, _ := json.Marshal(content)
-				text := "(tool_result)"
-				if toolUseID != "" {
-					text += " tool_use_id=" + toolUseID
-				}
-				if isError {
-					text += " is_error=true"
-				}
-				if len(contentJSON) > 0 && string(contentJSON) != "null" {
-					text += "\n" + string(contentJSON)
-				}
-				newContent = append(newContent, map[string]any{"type": "text", "text": text})
-				continue
-			}
-
-			if blockType == "" {
-				if rawThinking, hasThinking := blockMap["thinking"]; hasThinking {
-					modifiedThisMsg = true
-					switch v := rawThinking.(type) {
-					case string:
-						if v != "" {
-							newContent = append(newContent, map[string]any{"type": "text", "text": v})
-						}
-					default:
-						if b, err := json.Marshal(v); err == nil && len(b) > 0 {
-							newContent = append(newContent, map[string]any{"type": "text", "text": string(b)})
-						}
-					}
-					continue
-				}
-			}
-
-			newContent = append(newContent, block)
-		}
-
-		if modifiedThisMsg {
-			modified = true
-			if len(newContent) == 0 {
-				placeholder := "(content removed)"
-				if role == "assistant" {
-					placeholder = "(assistant content removed)"
-				}
-				newContent = append(newContent, map[string]any{"type": "text", "text": placeholder})
-			}
-			msgMap["content"] = newContent
-		}
-
-		newMessages = append(newMessages, msgMap)
+		copyBlock[k] = v
 	}
-
-	if !modified {
-		return body
-	}
-
-	req["messages"] = newMessages
-	newBody, err := json.Marshal(req)
-	if err != nil {
-		return body
-	}
-	return newBody
+	return copyBlock, true
 }
 
 // filterThinkingBlocksInternal removes invalid thinking blocks from request

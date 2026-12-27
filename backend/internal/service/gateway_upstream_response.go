@@ -127,7 +127,7 @@ func (s *GatewayService) shouldRectifySignatureError(ctx context.Context, accoun
 }
 
 // isSignatureErrorPattern 仅做模式匹配，不检查开关。
-// 用于已进入重试流程后的二阶段检测（此时开关已在首次调用时验证过）。
+// 用于重试后仍返回 400 时的错误归类（开关已在首次调用时验证过）。
 func (s *GatewayService) isSignatureErrorPattern(ctx context.Context, account *Account, respBody []byte) bool {
 	if s.isThinkingBlockSignatureError(respBody) {
 		return true

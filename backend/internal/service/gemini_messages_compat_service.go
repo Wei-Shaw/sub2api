@@ -721,10 +721,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	var resp *http.Response
 	// checkedPolicy 是循环内对当前 resp 的错误策略检查结果，未检查时为 nil。
 	var checkedPolicy *ErrorPolicyResult
-	signatureRetryStage := 0
+	signatureRetries := 0
 	maxAttempts := s.geminiMaxAttemptsPerAccount()
-	// 签名降级重发不占用同号重试次数：每进入一个降级阶段，循环上限随之顺延一次。
-	for attempt := 1; attempt <= maxAttempts+signatureRetryStage; attempt++ {
+	// 签名重试不占用同号重试次数：触发一次签名重试时，循环上限随之顺延一次。
+	for attempt := 1; attempt <= maxAttempts+signatureRetries; attempt++ {
 		checkedPolicy = nil
 		upstreamReq, idHeader, err := buildReq(ctx)
 		if err != nil {
@@ -748,8 +748,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		}
 
 		// Special-case: signature/thought_signature validation errors are not transient, but may be fixed by
-		// downgrading Claude thinking/tool history to plain text (conservative two-stage retry).
-		if resp.StatusCode == http.StatusBadRequest && signatureRetryStage < 2 {
+		// stripping history thinking blocks and stale tool_use signatures while keeping tool blocks structured.
+		if resp.StatusCode == http.StatusBadRequest && signatureRetries < 1 {
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 
@@ -781,28 +781,16 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					Detail:             upstreamDetail,
 				})
 
-				var strippedClaudeBody []byte
-				stageName := ""
-				// 降级函数会把思考块改写成正文，Gemini 侧先删掉历史思考块再降级。
+				// 降级函数会把思考块改写成正文，Gemini 侧先删掉历史思考块并清理 tool_use 旧签名。
 				retrySourceBody := dropClaudeHistoryThinkingBlocks(originalClaudeBody)
 				// 路径说明：本处上游是 Gemini，但被剥离的 body 是 Anthropic 格式。传 originalModel
 				// （客户端原 Anthropic model）而非 mappedModel（上游 Gemini model），让剥离逻辑按
 				// 客户端请求的 Anthropic 子协议族判定（详见 ResolveThinkingProtocol 文档）。
-				switch signatureRetryStage {
-				case 0:
-					// Stage 1: disable thinking + thinking->text
-					strippedClaudeBody = FilterThinkingBlocksForRetry(retrySourceBody, originalModel)
-					stageName = "thinking-only"
-					signatureRetryStage = 1
-				default:
-					// Stage 2: additionally downgrade tool_use/tool_result blocks to text
-					strippedClaudeBody = FilterSignatureSensitiveBlocksForRetry(retrySourceBody, originalModel)
-					stageName = "thinking+tools"
-					signatureRetryStage = 2
-				}
+				strippedClaudeBody := FilterThinkingBlocksForRetry(retrySourceBody, originalModel)
+				signatureRetries = 1
 				retryGeminiReq, txErr := convertClaudeMessagesToGeminiRequest(strippedClaudeBody, mappedModel, true)
 				if txErr == nil {
-					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: detected signature-related 400, retrying with downgraded Claude blocks (%s)", account.ID, stageName)
+					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: detected signature-related 400, retrying with filtered Claude blocks", account.ID)
 					// 降级只改写历史块，思考参数沿用客户端原始请求。
 					geminiReq = applyGeminiCompatThinkingConfig(retryGeminiReq, originalClaudeBody, mappedModel, includeThoughts)
 					sleepGeminiBackoff(1)
@@ -843,7 +831,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				// Apply account-scoped 429 handling early so concurrent requests avoid a rate-limited account.
 				s.handleGeminiUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 			}
-			retryAttempt := attempt - signatureRetryStage
+			retryAttempt := attempt - signatureRetries
 			if retryAttempt < maxAttempts {
 				upstreamReqID := resp.Header.Get(requestIDHeader)
 				if upstreamReqID == "" {

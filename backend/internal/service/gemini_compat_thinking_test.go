@@ -322,11 +322,6 @@ func TestGeminiMessagesForward_SignatureRetryKeepsClientThinkingParams(t *testin
 			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":400,"message":"Function call is missing a thought_signature","status":"INVALID_ARGUMENT"}}`)),
 		},
 		{
-			StatusCode: http.StatusBadRequest,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":400,"message":"Function call is missing a thought_signature","status":"INVALID_ARGUMENT"}}`)),
-		},
-		{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 			Body:       io.NopCloser(strings.NewReader(okBody)),
@@ -335,7 +330,7 @@ func TestGeminiMessagesForward_SignatureRetryKeepsClientThinkingParams(t *testin
 	svc := &GeminiMessagesCompatService{httpUpstream: upstream, cfg: &config.Config{}}
 	body := []byte(`{"model":"claude-sonnet-4-5","stream":true,"max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"messages":[
 		{"role":"user","content":"hi"},
-		{"role":"assistant","content":[{"type":"thinking","thinking":"RETRY_THOUGHT","signature":""},{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"q":"x"}}]},
+		{"role":"assistant","content":[{"type":"thinking","thinking":"RETRY_THOUGHT","signature":""},{"type":"tool_use","id":"toolu_1","name":"lookup","signature":"stale_sig","input":{"q":"x"}}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"found"}]},
 		{"role":"assistant","content":[{"type":"thinking","thinking":"RETRY_ONLY_THOUGHT","signature":""}]},
 		{"role":"user","content":"next"},
@@ -351,12 +346,14 @@ func TestGeminiMessagesForward_SignatureRetryKeepsClientThinkingParams(t *testin
 	result, err := svc.Forward(context.Background(), c, account, body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Len(t, upstream.requestBodies, 3)
+	require.Len(t, upstream.requestBodies, 2)
 	for i, sent := range upstream.requestBodies {
 		require.NotContains(t, string(sent), "RETRY_THOUGHT", "request %d", i)
 		require.NotContains(t, string(sent), "RETRY_ONLY_THOUGHT", "request %d", i)
 		require.NotContains(t, string(sent), "RETRY_BLANK_THOUGHT", "request %d", i)
 		require.NotContains(t, string(sent), "RETRY_SPACE_THOUGHT", "request %d", i)
+		require.NotContains(t, string(sent), "(tool_use)", "request %d", i)
+		require.NotContains(t, string(sent), "(tool_result)", "request %d", i)
 		for j, content := range gjson.GetBytes(sent, "contents").Array() {
 			require.NotEmpty(t, content.Get("parts").Array(), "request %d contents[%d] has empty parts", i, j)
 			for k, part := range content.Get("parts").Array() {
@@ -369,5 +366,96 @@ func TestGeminiMessagesForward_SignatureRetryKeepsClientThinkingParams(t *testin
 		require.Equal(t, "low", cfg.Get("thinkingLevel").String(), "request %d: %s", i, cfg.Raw)
 		require.True(t, cfg.Get("includeThoughts").Bool(), "request %d: %s", i, cfg.Raw)
 	}
+	retrySent := string(upstream.requestBodies[1])
+	require.Contains(t, retrySent, `"functionCall"`)
+	require.Contains(t, retrySent, `"functionResponse"`)
+	require.NotContains(t, retrySent, `"stale_sig"`)
+	require.Contains(t, retrySent, `"skip_thought_signature_validator"`)
 	require.Equal(t, "low", optionalStringValue(result.ReasoningEffort))
+}
+
+func TestGeminiMessagesForward_SignatureRetryDoesNotDowngradeToolsOnRepeated400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sigErr := `{"error":{"code":400,"message":"Function call is missing a thought_signature","status":"INVALID_ARGUMENT"}}`
+	upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{
+		{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(sigErr)),
+		},
+		{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(sigErr)),
+		},
+	}}
+	svc := &GeminiMessagesCompatService{httpUpstream: upstream, cfg: &config.Config{}}
+	body := []byte(`{"model":"claude-sonnet-4-5","stream":true,"max_tokens":1024,"messages":[
+		{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","signature":"stale_sig","input":{"q":"x"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"found"}]}
+	]}`)
+	account := geminiCompatThinkingTestAccount()
+	account.Credentials["model_mapping"] = map[string]any{"claude-sonnet-4-5": "gemini-3.8-flash"}
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/messages", body)
+
+	_, err := svc.Forward(context.Background(), c, account, body)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Len(t, upstream.requestBodies, 2)
+	require.Contains(t, string(upstream.requestBodies[0]), `"stale_sig"`)
+	retrySent := string(upstream.requestBodies[1])
+	require.Contains(t, retrySent, `"functionCall"`)
+	require.Contains(t, retrySent, `"functionResponse"`)
+	require.NotContains(t, retrySent, "(tool_use)")
+	require.NotContains(t, retrySent, "(tool_result)")
+	require.NotContains(t, retrySent, `"stale_sig"`)
+	require.Contains(t, retrySent, `"skip_thought_signature_validator"`)
+}
+
+func TestDropClaudeHistoryThinkingBlocks_StripsToolUseSignaturesForNonClaudeModels(t *testing.T) {
+	body := []byte(`{"model":"gemini-3.8-flash","messages":[
+		{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","signature":"stale_sig","input":{"signature":"keep","order_id":1234567890123456789}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}
+	]}`)
+
+	cleaned := dropClaudeHistoryThinkingBlocks(body)
+	require.NotContains(t, string(cleaned), `"stale_sig"`)
+	require.Contains(t, string(cleaned), `"signature":"keep"`)
+	require.Contains(t, string(cleaned), "1234567890123456789")
+	require.Contains(t, string(cleaned), `"type":"tool_use"`)
+
+	// Also verify end-to-end when originalModel is non-anthropic-strict (FilterThinkingBlocksForRetry is skipped).
+	gin.SetMode(gin.TestMode)
+	okBody := "data: " + `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1}}` + "\n\n"
+	upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{
+		{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":400,"message":"Corrupted thought_signature","status":"INVALID_ARGUMENT"}}`)),
+		},
+		{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(okBody)),
+		},
+	}}
+	svc := &GeminiMessagesCompatService{httpUpstream: upstream, cfg: &config.Config{}}
+	streamBody := []byte(`{"model":"gemini-3.8-flash","stream":true,"max_tokens":1024,"messages":[
+		{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","signature":"stale_sig","input":{"q":"x"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}
+	]}`)
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/messages", streamBody)
+	_, err := svc.Forward(context.Background(), c, geminiCompatThinkingTestAccount(), streamBody)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Len(t, upstream.requestBodies, 2)
+	require.Contains(t, string(upstream.requestBodies[0]), `"stale_sig"`)
+	retrySent := string(upstream.requestBodies[1])
+	require.NotContains(t, retrySent, `"stale_sig"`)
+	require.Contains(t, retrySent, `"skip_thought_signature_validator"`)
+	require.Contains(t, retrySent, `"functionCall"`)
+	require.Contains(t, retrySent, `"functionResponse"`)
 }

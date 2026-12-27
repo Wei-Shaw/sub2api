@@ -58,9 +58,8 @@ func TestGeminiClaudeCompat_SignatureDowngradeDoesNotConsumeSameAccountRetries(t
 		return svc.Forward(context.Background(), c, geminiSameAccountRetryTestAccount(), body)
 	}
 
-	t.Run("both downgrade stages run without same-account retries", func(t *testing.T) {
+	t.Run("signature retry runs without same-account retries", func(t *testing.T) {
 		svc, upstream, _ := newGeminiSingleCheckService(
-			geminiSequenceUpstreamResponse{status: http.StatusBadRequest, body: geminiRetryTestSignatureBody},
 			geminiSequenceUpstreamResponse{status: http.StatusBadRequest, body: geminiRetryTestSignatureBody},
 			geminiSequenceUpstreamResponse{status: http.StatusOK, body: geminiRetryTestOKBody},
 		)
@@ -70,13 +69,12 @@ func TestGeminiClaudeCompat_SignatureDowngradeDoesNotConsumeSameAccountRetries(t
 
 		require.NoError(t, err)
 		require.NotNil(t, result)
-		require.Equal(t, 3, upstream.calls)
+		require.Equal(t, 2, upstream.calls)
 	})
 
-	t.Run("same-account retries are counted apart from downgrades", func(t *testing.T) {
+	t.Run("same-account retries are counted apart from signature retries", func(t *testing.T) {
 		svc, upstream, _ := newGeminiSingleCheckService(
 			geminiSequenceUpstreamResponse{status: http.StatusServiceUnavailable, body: geminiRetryTest503Body},
-			geminiSequenceUpstreamResponse{status: http.StatusBadRequest, body: geminiRetryTestSignatureBody},
 			geminiSequenceUpstreamResponse{status: http.StatusBadRequest, body: geminiRetryTestSignatureBody},
 			geminiSequenceUpstreamResponse{status: http.StatusServiceUnavailable, body: geminiRetryTest503Body},
 		)
@@ -87,6 +85,6 @@ func TestGeminiClaudeCompat_SignatureDowngradeDoesNotConsumeSameAccountRetries(t
 		var failoverErr *UpstreamFailoverError
 		require.True(t, errors.As(err, &failoverErr), "同号重试耗尽应换号，got %T: %v", err, err)
 		require.Equal(t, http.StatusServiceUnavailable, failoverErr.StatusCode)
-		require.Equal(t, 4, upstream.calls)
+		require.Equal(t, 3, upstream.calls)
 	})
 }
