@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,11 +224,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	anthropicState := apicompat.NewChatCompletionsToAnthropicStreamState(compositeClientModel(c.Request.Context(), originalModel))
 	clientDisconnected := false
 
-	// 与 responses 兄弟不同：客户端断开后仍继续做事件转换（喂 anthropicState），
-	// 仅跳过写出，保证 finalize 阶段的 usage 汇总不受断开影响。
-	emitChunk := func(chunk *apicompat.ChatCompletionsChunk) {
-		// CC chunk → Anthropic events (direct, single state machine)
-		anthropicEvents := apicompat.ChatCompletionsChunkToAnthropicEvents(chunk, anthropicState)
+	writeEvents := func(anthropicEvents []apicompat.AnthropicStreamEvent) {
 		if clientDisconnected {
 			return
 		}
@@ -247,8 +244,35 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		}
 	}
 
+	// Events are held until the first content_block_delta, so a read that
+	// breaks before any content can still fail over.
+	var held []apicompat.AnthropicStreamEvent
+	contentStarted := false
+	// 与 responses 兄弟不同：客户端断开后仍继续做事件转换（喂 anthropicState），
+	// 仅跳过写出，保证 finalize 阶段的 usage 汇总不受断开影响。
+	emitChunk := func(chunk *apicompat.ChatCompletionsChunk) {
+		// CC chunk → Anthropic events (direct, single state machine)
+		anthropicEvents := apicompat.ChatCompletionsChunkToAnthropicEvents(chunk, anthropicState)
+		if !contentStarted {
+			contentStarted = slices.ContainsFunc(anthropicEvents, func(event apicompat.AnthropicStreamEvent) bool {
+				return event.Type == "content_block_delta"
+			})
+			held = append(held, anthropicEvents...)
+			if !contentStarted {
+				return
+			}
+			anthropicEvents, held = held, nil
+		}
+		writeEvents(anthropicEvents)
+	}
+
 	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai messages chat fallback", requestID, startTime, emitChunk)
 	usage := scan.Usage
+
+	if !contentStarted && scan.upstreamReadBroke(c.Request.Context()) {
+		return nil, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, scan.Err, upstreamModel)
+	}
+	writeEvents(held)
 
 	if scan.Err != nil {
 		// Broken upstream read: skip finalization so no synthetic message_stop
