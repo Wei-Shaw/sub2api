@@ -1398,6 +1398,25 @@ describe('BulkEditAccountModal', () => {
     apiKeyWrapper.unmount()
   })
 
+  it('rejects malformed bulk rates and preserves the decimal comma on blur', async () => {
+    const wrapper = mountModal()
+    await wrapper.get('#bulk-edit-rate-multiplier-enabled').setValue(true)
+    const rate = wrapper.get('#bulk-edit-rate-multiplier')
+    const form = wrapper.get('#bulk-edit-account-form')
+    await rate.setValue('1,2.5')
+    await rate.trigger('blur')
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.billingRateMultiplierInvalid')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+    await rate.setValue('1,025')
+    await rate.trigger('blur')
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { rate_multiplier: 1.025 })
+    wrapper.unmount()
+  })
+
   it('allows clearing concurrency, priority, and rate multiplier with placeholder 1 and resolves defaults on submit', async () => {
     const wrapper = mountModal()
 

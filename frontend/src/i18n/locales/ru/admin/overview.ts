@@ -1115,6 +1115,11 @@ export default {
       "audioSttPerHour": "Цена STT за час (USD)",
       "pricePlaceholder": "необязательно"
     },
+    "geminiGroundingPricing": {
+      "title": "Поиск в Google для Gemini",
+      "description": "В нативном текстовом API Gemini 3 и более новых версий каждый уникальный поисковый запрос из ответа оплачивается отдельно. Чтобы не взимать плату за поиск, оставьте поле пустым или укажите 0.",
+      "price": "Цена за 1 000 поисковых запросов (USD)"
+    },
     "webSearchPricing": {
       "title": "Цены на веб-поиск Codex",
       "pricePerCall": "Цена за вызов поиска (USD)",

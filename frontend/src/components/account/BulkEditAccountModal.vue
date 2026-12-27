@@ -949,18 +949,16 @@
             />
           </div>
           <input
-            v-model.number="rateMultiplier"
+            v-model="rateMultiplier"
             id="bulk-edit-rate-multiplier"
-            type="number"
+            type="text"
             inputmode="decimal"
-            min="0"
-            step="0.01"
             placeholder="1"
             :disabled="!enableRateMultiplier"
             class="input"
             :class="!enableRateMultiplier && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-rate-multiplier-label"
-            @blur="rateMultiplier = normalizeNonNegativeNumberOnBlur(rateMultiplier)"
+
           />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
           <p
@@ -1712,6 +1710,13 @@ import {
 } from '@/utils/openaiWsMode'
 import type { OpenAIWSMode } from '@/utils/openaiWsMode'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { parseAccountRate } from '@/utils/decimalAmount'
+import {
+  normalizePositiveIntOnBlur,
+  resolveOptionalPositiveIntInput,
+  resolvePositiveIntInput,
+  type NumericInputValue
+} from '@/utils/numberInput'
 interface Props {
   show: boolean
   accountIds: number[]
@@ -1903,7 +1908,8 @@ const proxyId = ref<number | null>(null)
 const concurrency = ref<NumericInputValue>(null)
 const loadFactor = ref<NumericInputValue>(null)
 const priority = ref<NumericInputValue>(null)
-const rateMultiplier = ref<NumericInputValue>(null)
+const rateMultiplier = ref<number | string | null>(null)
+const resolvedRateMultiplier = computed(() => parseAccountRate(rateMultiplier.value))
 const resolvedConcurrency = computed(() => resolvePositiveIntInput(concurrency.value, 1))
 const status = ref<'active' | 'inactive'>('active')
 const groupIds = ref<number[]>([])
@@ -2203,7 +2209,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (enableRateMultiplier.value) {
-    updates.rate_multiplier = resolveNonNegativeNumberInput(rateMultiplier.value, 1)
+    updates.rate_multiplier = resolvedRateMultiplier.value
   }
 
   if (enableStatus.value) {
@@ -2550,6 +2556,11 @@ const handleSubmit = async () => {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
       return
     }
+  }
+
+  if (enableRateMultiplier.value && resolvedRateMultiplier.value === null) {
+    appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+    return
   }
 
   const built = buildUpdatePayload()

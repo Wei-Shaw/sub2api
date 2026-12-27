@@ -98,6 +98,10 @@ export default {
       "label": "Использовать сброс OpenAI для восстановления квоты",
       "category": "OpenAI"
     },
+    "claude_dresets_dread": {
+      "label": "Проверять число оставшихся сбросов квоты Claude, не расходуя их",
+      "category": "Claude"
+    },
     "openai_dreferrals_dread": {
       "label": "Читать статус участия в реферальной программе OpenAI и оставшиеся приглашения",
       "category": "OpenAI"

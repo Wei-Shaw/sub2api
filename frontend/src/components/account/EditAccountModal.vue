@@ -1983,7 +1983,7 @@
             class="input disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="account-rate-multiplier"
             :disabled="upstreamBillingRateSyncEnabled"
-            @blur="form.rate_multiplier = normalizeNonNegativeNumberOnBlur(form.rate_multiplier)"
+            placeholder="1"
           />
           <p class="input-hint">
             {{
@@ -3615,7 +3615,7 @@
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { parseDecimalAmount } from '@/utils/decimalAmount'
+import { parseAccountRate } from '@/utils/decimalAmount'
 
 import { adminAPI } from '@/api/admin'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
@@ -3652,9 +3652,8 @@ import {
 } from '@/components/account/openaiImageSizeTiers'
 import Toggle from '@/components/common/Toggle.vue'
 import {
-  normalizeNonNegativeNumberOnBlur,
   normalizePositiveIntOnBlur,
-  resolveNonNegativeNumberInput,
+
   resolveOptionalPositiveIntInput,
   resolvePositiveIntInput,
   type NumericInputValue
@@ -4850,9 +4849,9 @@ const form = reactive({
   name: '',
   notes: '',
   proxy_id: null as number | null,
-  concurrency: 1,
-  load_factor: null as number | null,
-  priority: 1,
+  concurrency: 1 as NumericInputValue,
+  load_factor: null as NumericInputValue,
+  priority: 1 as NumericInputValue,
   rate_multiplier: 1 as number | string,
   status: 'active' as 'active' | 'inactive' | 'error',
   group_ids: [] as number[],
@@ -6115,9 +6114,8 @@ const handleSubmit = async () => {
   if (props.account.type === 'apikey' && upstreamBillingRateSyncEnabled.value) {
     delete updatePayload.rate_multiplier
   } else {
-    const raw = form.rate_multiplier
-    const rate = parseDecimalAmount(raw, 'any')
-    if (rate === null || (typeof raw === 'string' && (raw.split(/[.,]/)[1]?.length ?? 0) > 3)) {
+    const rate = parseAccountRate(form.rate_multiplier)
+    if (rate === null) {
       appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
       return
     }
@@ -6134,7 +6132,7 @@ const handleSubmit = async () => {
     // 数值字段允许清空编辑（清空后展示淡色默认占位 1），提交时统一归一化
     updatePayload.concurrency = resolvePositiveIntInput(form.concurrency, 1)
     updatePayload.priority = resolvePositiveIntInput(form.priority, 1)
-    updatePayload.rate_multiplier = resolveNonNegativeNumberInput(form.rate_multiplier, 1)
+
     // load_factor: 空值/NaN/0/负数 时发送 0（后端约定 <= 0 = 清除）
     updatePayload.load_factor = resolveOptionalPositiveIntInput(form.load_factor) ?? 0
     updatePayload.auto_pause_on_expired = autoPauseOnExpired.value

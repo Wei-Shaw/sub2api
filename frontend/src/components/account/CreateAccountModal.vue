@@ -3438,6 +3438,7 @@
             v-model="rateMultiplierInput"
             type="text"
             inputmode="decimal"
+            placeholder="1"
             class="input"
           />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
@@ -4409,7 +4410,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { parseDecimalAmount } from '@/utils/decimalAmount'
+import { parseAccountRate } from '@/utils/decimalAmount'
 
 import {
   claudeModels,
@@ -4527,7 +4528,6 @@ import {
 } from '@/utils/openaiWsMode'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
 import {
-  normalizeNonNegativeNumberOnBlur,
   normalizePositiveIntOnBlur,
   resolveNonNegativeNumberInput,
   resolveOptionalPositiveIntInput,
@@ -6420,9 +6420,8 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 
 const handleSubmit = async () => {
   // All creation paths (including the next OAuth step) consume the numeric form value.
-  const raw = rateMultiplierInput.value
-  const rate = parseDecimalAmount(raw, 'any')
-  if (rate === null || (String(raw).split(/[.,]/)[1]?.length ?? 0) > 3) {
+  const rate = parseAccountRate(rateMultiplierInput.value)
+  if (rate === null) {
     appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
     return
   }

@@ -13,3 +13,10 @@ export function parseDecimalAmount(value: string | number | null, precision: 2 |
   if (!Number.isFinite(amount) || (amount === 0 && /[1-9]/.test(decimal))) return null
   return amount
 }
+
+// A cleared account rate uses the server default; a typed zero is free.
+export function parseAccountRate(value: string | number | null): number | null {
+  if (value === null || value === '') return 1
+  if (typeof value === 'string' && (value.split(/[.,]/)[1]?.length ?? 0) > 3) return null
+  return parseDecimalAmount(value, 'any')
+}

@@ -253,7 +253,11 @@ export default {
       "passwordResetHint": "Разрешить пользователям сбрасывать пароль по email",
       "frontendUrl": "URL фронтенда",
       "frontendUrlPlaceholder": "https://example.com",
-      "frontendUrlHint": "Используется для создания ссылок сброса пароля в письмах. Пример: https://example.com",
+      "frontendUrlHint": "По умолчанию Sub2API использует этот адрес в ссылках для сброса пароля.",
+      "frontendUrlAllowlist": "Дополнительные адреса для сброса пароля",
+      "frontendUrlAllowlistPlaceholder": "https://mirror.example.com\nhttps://alt.example.com",
+      "frontendUrlAllowlistHint": "Укажите по одному адресу HTTP или HTTPS в строке. Если источник запроса (Origin) совпадёт с одним из них, Sub2API подставит этот адрес в ссылку из письма вместо основного. Поле можно оставить пустым.",
+      "frontendUrlAllowlistInvalid": "Неверный адрес: {url}. Укажите полный URL с http:// или https:// без логина, пароля, параметров запроса и фрагмента (#).",
       "totp": "Двухфакторная аутентификация (2FA)",
       "totpHint": "Разрешить пользователям использовать приложения-аутентификаторы, такие как Google Authenticator",
       "totpKeyNotConfigured": "Сначала настройте TOTP_ENCRYPTION_KEY в переменных окружения. Сгенерируйте ключ командой: openssl rand -hex 32"
