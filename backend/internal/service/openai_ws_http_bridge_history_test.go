@@ -180,6 +180,96 @@ func bridgeHistoryTestCompleted(id string) string {
 	return fmt.Sprintf("data: {\"type\":\"response.completed\",\"response\":{\"id\":%q,\"output\":[]}}\n\n", id)
 }
 
+func TestOpenAIWSHTTPBridgeCompactionContinuation(t *testing.T) {
+	const compacted = `{"type":"compaction","id":"cmp_1","encrypted_content":"opaque"}`
+	const update = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
+	const next = `{"type":"message","role":"user","content":"next"}`
+	const trigger = `{"type":"compaction_trigger"}`
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		bridgeHistoryTestResponse(http.StatusOK, bridgeHistoryTestCompleted("resp_first")),
+		bridgeHistoryTestResponse(http.StatusOK, `data: {"type":"response.completed","response":{"id":"resp_compact","output":[`+compacted+`,`+update+`]}}`+"\n\n"),
+		bridgeHistoryTestResponse(http.StatusOK, bridgeHistoryTestCompleted("resp_next")),
+		bridgeHistoryTestResponse(http.StatusTooManyRequests, `{"error":{"message":"rate limited"}}`),
+	}}
+	cfg := newWSFailLoudTestConfig()
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	svc := &OpenAIGatewayService{
+		cfg: cfg, httpUpstream: upstream, cache: &stubGatewayCache{},
+		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(),
+	}
+	account := &Account{
+		ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+		Schedulable: true, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"},
+		Extra: map[string]any{
+			"openai_oauth_responses_websockets_v2_enabled": true,
+			"openai_oauth_responses_websockets_v2_mode":    OpenAIWSIngressModeHTTPBridge,
+		},
+	}
+	server, done := startWSIngressTestServer(t, svc, account)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer func() { _ = client.CloseNow() }()
+
+	send := func(parent, input string) {
+		t.Helper()
+		frame := fmt.Sprintf(`{"type":"response.create","model":"gpt-5.1","store":false,"previous_response_id":%q,"input":[%s]}`, parent, input)
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(frame)))
+	}
+	for _, turn := range []struct{ parent, input, id string }{
+		{"", `{"type":"message","role":"user","content":"first"}`, "resp_first"},
+		{"resp_first", trigger, "resp_compact"},
+		{"resp_compact", next, "resp_next"},
+	} {
+		send(turn.parent, turn.input)
+		_, event, err := client.Read(ctx)
+		require.NoError(t, err)
+		require.Equal(t, turn.id, gjson.GetBytes(event, "response.id").String())
+	}
+	// A fresh compaction must still work, including a retry on another account.
+	send("resp_next", trigger)
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		t.Fatal("waiting for bridge failover")
+	}
+	require.Len(t, upstream.bodies, 4)
+	require.Equal(t, "compaction_trigger", gjson.GetBytes(upstream.bodies[1], "input.1.type").String())
+	require.JSONEq(t, "["+compacted+","+update+","+next+"]", gjson.GetBytes(upstream.bodies[2], "input").Raw)
+	retry, ok := OpenAIWSCurrentTurnRetryPayload(err)
+	require.True(t, ok, "expected retry payload, got %v", err)
+	for _, body := range [][]byte{upstream.bodies[3], retry} {
+		require.JSONEq(t, "["+compacted+","+update+","+next+","+trigger+"]", gjson.GetBytes(body, "input").Raw)
+	}
+}
+
+func TestOpenAIWSHTTPBridgeCompactionHistory(t *testing.T) {
+	message := json.RawMessage(`{"type":"message","content":"compaction_trigger"}`)
+	trigger := json.RawMessage(`{"type":"compaction_trigger"}`)
+	assistant := json.RawMessage(`{"type":"message","role":"assistant","content":"prior"}`)
+	summary := json.RawMessage(`{"type":"compaction_summary","encrypted_content":"opaque"}`)
+	input := []json.RawMessage{message, trigger}
+	failover := []json.RawMessage{message, assistant, trigger}
+
+	// No compacted output: preserve the different histories without replaying the command.
+	normal, retry := openAIWSBridgeNextHistory(PlatformOpenAI, input, failover, &OpenAIForwardResult{})
+	require.Equal(t, []json.RawMessage{message}, normal)
+	require.Equal(t, []json.RawMessage{message, assistant}, retry)
+	require.Equal(t, trigger, input[1])
+	require.Equal(t, trigger, failover[2])
+
+	result := &OpenAIForwardResult{wsAccountFailoverReplayInput: []json.RawMessage{assistant, summary}}
+	normal, retry = openAIWSBridgeNextHistory(PlatformOpenAI, input, failover, result)
+	require.Equal(t, []json.RawMessage{summary}, normal)
+	require.Equal(t, normal, retry)
+
+	// Mentioning the command in message text must not change ordinary replay.
+	normal, retry = openAIWSBridgeNextHistory(PlatformOpenAI, input[:1], input[:1], result)
+	require.Equal(t, []json.RawMessage{message}, normal)
+	require.Equal(t, []json.RawMessage{message, assistant, summary}, retry)
+}
+
 func TestResponsesWSBridgeReplayUnionBytes(t *testing.T) {
 	shared := []json.RawMessage{json.RawMessage(`{"a":1}`), json.RawMessage(`{"b":2}`)}
 	require.Equal(t, ResponsesWSBridgeReplayItemsBytes(shared), ResponsesWSBridgeReplayUnionBytes(shared, shared))
