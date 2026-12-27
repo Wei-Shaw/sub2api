@@ -79,8 +79,9 @@ func deepseekToolsBillingResult(endpoint string, usage service.DeepseekToolsUsag
 		return nil
 	}
 	result := &service.OpenAIForwardResult{
-		RequestID: requestID,
-		Model:     "deepseek-tools-" + endpoint,
+		RequestID:            requestID,
+		Model:                "deepseek-tools-" + endpoint,
+		DeepseekToolsBilling: true,
 	}
 	if usage.Kind == service.DeepseekToolsUsagePerRequest {
 		// search/fetch 按次：复用 SearchCount → CalculateSearchCost 通道

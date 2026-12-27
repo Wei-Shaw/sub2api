@@ -329,6 +329,10 @@ type OpenAIForwardResult struct {
 	WebSearchCalls int
 	// SearchCount is Grok-native web_search / tool search call count (per 1k pricing).
 	SearchCount int
+	// DeepseekToolsBilling 标记该 result 由 DeepSeek 独立工具接口（search/fetch）
+	// 的落账回执构造，仅服务端内部设置，不来自任何客户端或上游输入。>0 次数的
+	// 纯工具请求据此走独立按次结算，避免与对话模型的 token/按次定价通道混淆。
+	DeepseekToolsBilling bool
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
 

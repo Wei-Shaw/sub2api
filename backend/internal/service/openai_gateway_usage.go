@@ -725,8 +725,11 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	// 若按对话模型走 token 定价会因无价可循整单归零、丢掉按次费；这里先于
 	// token 通道单独结算（同 WebSearchCalls 按次先例）。有 token 用量的对话内
 	// search 附加费仍走下方「token + search」合并通道，不受影响。
-	if result != nil && result.SearchCount > 0 && result.AudioUsage == nil && result.ImageCount == 0 &&
-		result.VideoCount == 0 && result.Usage.ServerToolUseCalls == 0 && tokens == (UsageTokens{}) {
+	// DeepseekToolsBilling 由 DeepSeek 独立工具 handler 构造回执时显式置真；
+	// 形状条件仅作内部保护，不再劫持普通对话请求的零 token search 场景。
+	if result != nil && result.DeepseekToolsBilling && result.SearchCount > 0 &&
+		result.AudioUsage == nil && result.ImageCount == 0 && result.VideoCount == 0 &&
+		result.Usage.ServerToolUseCalls == 0 && tokens == (UsageTokens{}) {
 		return s.billingService.CalculateSearchCost(result.SearchCount, groupSearchPricePer1kFromAPIKey(apiKey), webSearchMultiplier), nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
