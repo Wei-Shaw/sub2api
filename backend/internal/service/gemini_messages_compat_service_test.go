@@ -766,7 +766,7 @@ func TestGeminiHandleNativeNonStreamingResponse_DebugDisabledDoesNotEmitHeaderLo
 		Body: io.NopCloser(strings.NewReader(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2}}`)),
 	}
 
-	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "", nil)
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 	require.False(t, logSink.ContainsMessage("[GeminiAPI]"), "debug 关闭时不应输出 Gemini 响应头日志")
@@ -1254,6 +1254,16 @@ func TestExtractGeminiUsage(t *testing.T) {
 			wantUsage: &ClaudeUsage{ImageOutputTokens: 12},
 		},
 		{
+			name:      "mixed casing with an incomplete image detail",
+			input:     `{"usageMetadata":{"candidatesTokenCount":45,"candidatesTokensDetails":[{"modality":"IMAGE"},{"modality":" Image ","token_count":42}]}}`,
+			wantUsage: &ClaudeUsage{OutputTokens: 45, ImageOutputTokens: 42},
+		},
+		{
+			name:      "canonical zero counters take precedence over aliases",
+			input:     `{"usageMetadata":{"promptTokenCount":0,"prompt_token_count":79,"candidates_tokens_details":[{"modality":"IMAGE","tokenCount":0,"token_count":59}]},"usage_metadata":{"candidates_token_count":99}}`,
+			wantUsage: &ClaudeUsage{},
+		},
+		{
 			name:    "零值字段",
 			input:   `{"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"cachedContentTokenCount":0}}`,
 			wantNil: false,
@@ -1296,10 +1306,18 @@ func TestExtractGeminiUsage(t *testing.T) {
 	}
 }
 
+func TestGeminiStreamsRetainUsageAfterPartialMetadata(t *testing.T) {
+	const measured = `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":13,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":1,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":3}]}}` + "\n\n"
+	const update = `data: {"usage_metadata":{"candidates_token_count":9,"prompt_token_count":null}}` + "\n\n"
+	const corrected = `data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"cachedContentTokenCount":0,"thoughtsTokenCount":0}}` + "\n\n"
+	stream := measured + update + update + corrected + "data: [DONE]\n\n"
+	want := ClaudeUsage{InputTokens: 13, OutputTokens: 9, ImageOutputTokens: 3}
+	assertGeminiStreamUsage(t, stream, want)
+}
+
 func TestGeminiStreamsRetainUsageAfterEmptyMetadata(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	const model = "gemini-2.5-flash"
 	const measured = `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":13,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":1}}` + "\n\n"
 	want := ClaudeUsage{InputTokens: 10, OutputTokens: 5, CacheReadInputTokens: 3}
 
@@ -1309,42 +1327,48 @@ func TestGeminiStreamsRetainUsageAfterEmptyMetadata(t *testing.T) {
 	} {
 		t.Run(trailer.name, func(t *testing.T) {
 			stream := measured + "data: " + trailer.payload + "\n\ndata: [DONE]\n\n"
-			newResponse := func() *http.Response {
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(stream))}
-			}
-			newContext := func(rec *httptest.ResponseRecorder) *gin.Context {
-				c, _ := gin.CreateTestContext(rec)
-				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
-				return c
-			}
-			svc := &GeminiMessagesCompatService{}
-
-			t.Run("Chat Completions", func(t *testing.T) {
-				rec := httptest.NewRecorder()
-				result, err := svc.handleChatCompletionsStreamingResponseFromGemini(newContext(rec), newResponse(), time.Now(), model, false, true)
-				require.NoError(t, err)
-				require.Equal(t, &want, result.usage)
-				require.Contains(t, rec.Body.String(), "data: [DONE]")
-			})
-			t.Run("Messages", func(t *testing.T) {
-				result, err := svc.handleStreamingResponse(newContext(httptest.NewRecorder()), newResponse(), time.Now(), model)
-				require.NoError(t, err)
-				require.Equal(t, &want, result.usage)
-			})
-			t.Run("Gemini native", func(t *testing.T) {
-				rec := httptest.NewRecorder()
-				result, err := svc.handleNativeStreamingResponse(newContext(rec), newResponse(), time.Now(), false, nil, "")
-				require.NoError(t, err)
-				require.Equal(t, &want, result.usage)
-				require.Equal(t, stream, rec.Body.String())
-			})
-			t.Run("collected stream", func(t *testing.T) {
-				_, usage, err := collectGeminiSSE(nil, strings.NewReader(stream), false)
-				require.NoError(t, err)
-				require.Equal(t, &want, usage)
-			})
+			assertGeminiStreamUsage(t, stream, want)
 		})
 	}
+}
+
+func assertGeminiStreamUsage(t *testing.T, stream string, want ClaudeUsage) {
+	t.Helper()
+	const model = "gemini-2.5-flash"
+	newResponse := func() *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(stream))}
+	}
+	newContext := func(rec *httptest.ResponseRecorder) *gin.Context {
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		return c
+	}
+	svc := &GeminiMessagesCompatService{}
+
+	t.Run("Chat Completions", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		result, err := svc.handleChatCompletionsStreamingResponseFromGemini(newContext(rec), newResponse(), time.Now(), model, false, true)
+		require.NoError(t, err)
+		require.Equal(t, &want, result.usage)
+		require.Contains(t, rec.Body.String(), "data: [DONE]")
+	})
+	t.Run("Messages", func(t *testing.T) {
+		result, err := svc.handleStreamingResponse(newContext(httptest.NewRecorder()), newResponse(), time.Now(), model)
+		require.NoError(t, err)
+		require.Equal(t, &want, result.usage)
+	})
+	t.Run("Gemini native", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		result, err := svc.handleNativeStreamingResponse(newContext(rec), newResponse(), time.Now(), false, nil, "", nil)
+		require.NoError(t, err)
+		require.Equal(t, &want, result.usage)
+		require.Equal(t, stream, rec.Body.String())
+	})
+	t.Run("collected stream", func(t *testing.T) {
+		_, usage, err := collectGeminiSSE(nil, strings.NewReader(stream), false)
+		require.NoError(t, err)
+		require.Equal(t, &want, usage)
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -1631,4 +1655,52 @@ func parseAnthropicContentBlockEvents(t *testing.T, raw string) []anthropicConte
 		})
 	}
 	return events
+}
+
+func TestForwardNative_SkipsDummySignatureForClaude(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"contents":[
+		{"role":"user","parts":[{"text":"run tool"}]},
+		{"role":"model","parts":[
+			{"text":"plan","thought":true,"thoughtSignature":"real-sig"},
+			{"functionCall":{"id":"toolu_1","name":"read_file","args":{"path":"README.md"}}}
+		]},
+		{"role":"user","parts":[{"functionResponse":{"id":"toolu_1","name":"read_file","response":{"ok":true}}}]}
+	]}`)
+
+	for _, tc := range []struct {
+		name        string
+		mappedModel string
+		wantDummy   bool
+	}{
+		{"mapped to claude", "claude-opus-4-6-thinking", false},
+		{"mapped to gemini", "gemini-2.5-pro", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(writer)
+			c.Request = httptest.NewRequest(http.MethodPost, "/antigravity/v1beta/models/my-model:generateContent", bytes.NewReader(body))
+
+			upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`)),
+			}}}
+			svc := NewGeminiMessagesCompatService(nil, nil, nil, nil, nil, nil, upstream, nil, &config.Config{})
+			account := &Account{
+				ID: 14, Name: "apikey-relay", Platform: PlatformAntigravity, Type: AccountTypeAPIKey, Status: StatusActive,
+				Credentials: map[string]any{
+					"api_key":       "test-key",
+					"base_url":      "https://relay.example.test",
+					"model_mapping": map[string]any{"my-model": tc.mappedModel},
+				},
+			}
+
+			_, err := svc.ForwardNative(context.Background(), c, account, "my-model", "generateContent", false, body)
+			require.NoError(t, err)
+			require.Len(t, upstream.requestBodies, 1)
+			require.Equal(t, tc.wantDummy, strings.Contains(string(upstream.requestBodies[0]), geminiDummyThoughtSignature))
+			require.Contains(t, string(upstream.requestBodies[0]), `"thoughtSignature":"real-sig"`)
+		})
+	}
 }

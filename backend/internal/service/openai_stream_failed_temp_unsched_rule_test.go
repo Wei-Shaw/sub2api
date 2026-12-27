@@ -240,3 +240,19 @@ func TestOpenAIStreamFailedTempUnschedRule_StreamReaders(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIStreamFailedTempUnschedRule_DeterministicClient400DoesNotDisableAccount(t *testing.T) {
+	payload := []byte(`{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."}}}`)
+	svc, repo := newStreamFailedTempUnschedService()
+	account := streamFailedTempUnschedAccount(PlatformOpenAI,
+		streamFailedTempUnschedRule(http.StatusBadRequest, "json_object", TempUnschedScopeAccount),
+		streamFailedTempUnschedRule(http.StatusBadGateway, "json_object", TempUnschedScopeAccount))
+
+	status, handled := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload,
+		"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'.", nil, "gpt-5.4")
+
+	require.Equal(t, http.StatusBadGateway, status)
+	require.False(t, handled)
+	require.Zero(t, repo.tempCalls)
+	require.Empty(t, repo.modelScopes)
+}

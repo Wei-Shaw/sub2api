@@ -864,11 +864,6 @@ func notifyOpenAIAutoReset(accountID int64) {
 	}
 }
 
-// NotifyOpenAIAutoResetCredit 供额度查询入口发送轻量信号；不执行同步上游请求。
-func NotifyOpenAIAutoResetCredit(accountID int64) {
-	notifyOpenAIAutoReset(accountID)
-}
-
 // openAIAutoResetSchedulerNotifiedAt 记录调度热路径最近一次为某账号发出通知的时间。
 var openAIAutoResetSchedulerNotifiedAt sync.Map // accountID(int64) -> time.Time
 

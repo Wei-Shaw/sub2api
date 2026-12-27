@@ -90,6 +90,38 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_UsesAccountOverrideInR
 	require.Contains(t, payload["error_message"], "85.5% used >= 80%")
 }
 
+func TestRateLimitService_ApplyAccountSchedulingThreshold_RespectsAutoPause7dDisabled(t *testing.T) {
+	accountSchedulingThresholdsSF.Forget(SettingKeyAccountSchedulingThresholds)
+	accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{})
+
+	settingsRepo := newMockSettingRepo()
+	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"openai":90}`
+
+	accountRepo := &rateLimitAccountRepoStub{}
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
+
+	until := time.Now().UTC().Add(6 * time.Hour)
+	account := &Account{
+		ID:          1005,
+		Platform:    PlatformOpenAI,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			"codex_7d_used_percent":  98.0,
+			"codex_7d_reset_at":      until.Format(time.RFC3339),
+			"auto_pause_7d_disabled": true,
+		},
+	}
+
+	blocked := rl.ApplyAccountSchedulingThreshold(context.Background(), account)
+
+	require.False(t, blocked)
+	require.Zero(t, accountRepo.tempCalls)
+	require.Nil(t, account.TempUnschedulableUntil)
+	require.Empty(t, account.TempUnschedulableReason)
+}
+
 type fableSchedulingThresholdRepoStub struct {
 	rateLimitAccountRepoStub
 	modelCalls      int

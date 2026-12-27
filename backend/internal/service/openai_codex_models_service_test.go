@@ -317,6 +317,14 @@ func TestNewConfiguredCodexModelDescriptorUsesProviderMetadataAndSafeFallback(t 
 
 	claudeOpus5 := newConfiguredCodexModelDescriptor("claude-opus-5")
 	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, effortsFromConfiguredCodexLevels(claudeOpus5.SupportedReasoningLevels))
+	for id, name := range map[string]string{"claude-opus-5-6": "Claude Opus 5.6", "claude-sonnet-5-6": "Claude Sonnet 5.6"} {
+		model := newConfiguredCodexModelDescriptor(id)
+		require.Equal(t, name, model.DisplayName)
+		require.Equal(t, int64(1_000_000), model.ContextWindow)
+		require.NotNil(t, model.DefaultReasoningLevel)
+		require.Equal(t, "medium", *model.DefaultReasoningLevel)
+		require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, effortsFromConfiguredCodexLevels(model.SupportedReasoningLevels))
+	}
 	claudeSonnet55 := newConfiguredCodexModelDescriptor("anthropic/claude-sonnet-5-5")
 	require.Equal(t, "Claude Sonnet 5.5", claudeSonnet55.DisplayName)
 	require.Equal(t, int64(1_000_000), claudeSonnet55.ContextWindow)

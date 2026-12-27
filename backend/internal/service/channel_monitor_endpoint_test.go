@@ -50,6 +50,26 @@ func TestJoinMonitorURL_DoesNotMatchHostOrEncodedSlash(t *testing.T) {
 		joinURL("https://relay.example/tenant%2Fv1", "/v1/messages"))
 }
 
+func TestJoinMonitorURL_VersionSuffixBase(t *testing.T) {
+	// base 以版本段结尾（如火山方舟 /api/v3）：只追加去 /v1 前缀的相对路径。
+	require.Equal(t, "https://ark.example/api/v3/chat/completions",
+		joinURL("https://ark.example/api/v3", "/v1/chat/completions"))
+	require.Equal(t, "https://ark.example/api/v3/responses",
+		joinURL("https://ark.example/api/v3", "/v1/responses"))
+	require.Equal(t, "https://ark.example/api/v3beta/chat/completions",
+		joinURL("https://ark.example/api/v3beta", "/v1/chat/completions"))
+	// 非 /v1 前缀的路径保持原样拼接。
+	require.Equal(t, "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+		joinURL("https://open.bigmodel.cn/api/paas/v4", "/chat/completions"))
+	// 版本后缀去重 / trailing slash / 无版本段行为不变。
+	require.Equal(t, "https://api.openai.com/v1/chat/completions",
+		joinURL("https://api.openai.com/v1", "/v1/chat/completions"))
+	require.Equal(t, "https://ark.example/api/v3/chat/completions",
+		joinURL("https://ark.example/api/v3/", "/v1/chat/completions"))
+	require.Equal(t, "https://api.deepseek.com/v1/chat/completions",
+		joinURL("https://api.deepseek.com", "/v1/chat/completions"))
+}
+
 func TestNormalizeMonitorEndpoint_PreservesBasePath(t *testing.T) {
 	require.Equal(t, "https://api.deepseek.com/anthropic",
 		normalizeEndpoint("  https://api.deepseek.com/anthropic/  "))

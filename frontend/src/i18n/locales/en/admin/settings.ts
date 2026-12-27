@@ -209,6 +209,10 @@ export default {
         frontendUrl: 'Frontend URL',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: 'Used to generate password reset links in emails. Example: https://example.com',
+        frontendUrlAllowlist: 'Additional Frontend URLs (Allowlist)',
+        frontendUrlAllowlistPlaceholder: 'https://mirror.example.com\nhttps://alt.example.com',
+        frontendUrlAllowlistHint: 'Optional, one http(s) URL per line. When a password reset request Origin matches an allowlisted entry, that configured URL is used instead of the default Frontend URL.',
+        frontendUrlAllowlistInvalid: 'Invalid frontend allowlist URL: {url}. Use an absolute http(s) URL without userinfo, query string, or fragment.',
         totp: 'Two-Factor Authentication (2FA)',
         totpHint: 'Allow users to use authenticator apps like Google Authenticator',
         totpKeyNotConfigured:
@@ -1351,7 +1355,7 @@ export default {
     // Error Passthrough Rules
     errorPassthrough: {
       title: 'Error Passthrough Rules',
-      description: 'Configure how upstream errors are returned to clients',
+      description: 'Configure responses for upstream errors and Composite account selection failures',
       createRule: 'Create Rule',
       editRule: 'Edit Rule',
       deleteRule: 'Delete Rule',
@@ -1397,7 +1401,7 @@ export default {
         errorCodesHint: 'Separate multiple codes with commas',
         keywords: 'Keywords',
         keywordsPlaceholder: 'One keyword per line\ncontext limit\nmodel not supported',
-        keywordsHint: 'One keyword per line, case-insensitive',
+        keywordsHint: 'One keyword per line, case-insensitive. Use composite_no_available_accounts to limit this rule to 503 responses when a Composite group has no selectable account.',
         matchMode: 'Match Mode',
         platforms: 'Platforms',
         platformsHint: 'Leave empty to apply to all platforms',

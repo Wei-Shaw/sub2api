@@ -392,6 +392,7 @@ func TestChannelMonitorV2SQLTaxonomyContainsGoNeedles(t *testing.T) {
 		"max_tokens",
 		"invalid_request",
 		"model not supported",
+		"insufficient account balance",
 		"billing hard limit",
 		"no healthy upstream account",
 		"rate_limit",

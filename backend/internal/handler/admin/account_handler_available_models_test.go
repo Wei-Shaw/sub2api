@@ -572,35 +572,73 @@ func TestAccountHandlerSyncUpstreamModels_MetadataEnrichmentFailureReturnsWarnin
 	require.Equal(t, "upstream_model_metadata_incomplete", resp.Data.Warnings[0].Code)
 }
 
-func TestAccountHandlerGetAvailableModels_TypeSafeOnlyReturnsJev(t *testing.T) {
-	for _, credentials := range []map[string]any{
-		{"api_key": "ts-secret"},
-		{"api_key": "ts-secret", "model_mapping": map[string]any{"jev-latest": "jev-latest"}},
-	} {
-		svc := &availableModelsAdminService{
-			stubAdminService: newStubAdminService(),
-			account: service.Account{
-				ID:          46,
-				Name:        "typesafe",
-				Platform:    service.PlatformTypeSafe,
-				Type:        service.AccountTypeAPIKey,
-				Status:      service.StatusActive,
-				Credentials: credentials,
+func TestAccountHandlerGetAvailableModels_TypeSafe(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		credentials map[string]any
+		extra       map[string]any
+		want        []string
+	}{
+		{
+			name:        "empty mapping returns jev-latest",
+			credentials: map[string]any{"api_key": "ts-secret"},
+			want:        []string{"jev-latest"},
+		},
+		{
+			name: "mapping keys are public models sorted",
+			credentials: map[string]any{
+				"api_key": "ts-secret",
+				"model_mapping": map[string]any{
+					"jev-latest": "jev-latest",
+					"jev-1.16.0": "decision-model-preview",
+					"clef-2":     "upstream-clef",
+				},
 			},
-		}
-		router := setupAvailableModelsRouter(svc)
+			want: []string{"clef-2", "jev-1.16.0", "jev-latest"},
+		},
+		{
+			name:        "empty mapping uses extra allowed models sorted",
+			credentials: map[string]any{"api_key": "ts-secret"},
+			extra: map[string]any{
+				service.OllamaCloudAllowedModelsExtraKey: []any{"jev-1.16.0", "clef-2"},
+			},
+			want: []string{"clef-2", "jev-1.16.0"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &availableModelsAdminService{
+				stubAdminService: newStubAdminService(),
+				account: service.Account{
+					ID:          46,
+					Name:        "typesafe",
+					Platform:    service.PlatformTypeSafe,
+					Type:        service.AccountTypeAPIKey,
+					Status:      service.StatusActive,
+					Credentials: tc.credentials,
+					Extra:       tc.extra,
+				},
+			}
+			router := setupAvailableModelsRouter(svc)
 
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/46/models", nil))
-		require.Equal(t, http.StatusOK, rec.Code)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/46/models", nil))
+			require.Equal(t, http.StatusOK, rec.Code)
 
-		var resp struct {
-			Data []struct {
-				ID string `json:"id"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		require.Len(t, resp.Data, 1)
-		require.Equal(t, "jev-latest", resp.Data[0].ID)
+			var resp struct {
+				Data []struct {
+					ID          string `json:"id"`
+					Type        string `json:"type"`
+					DisplayName string `json:"display_name"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			ids := make([]string, 0, len(resp.Data))
+			for _, model := range resp.Data {
+				ids = append(ids, model.ID)
+				require.Equal(t, "model", model.Type)
+				require.Equal(t, model.ID, model.DisplayName)
+			}
+			require.Equal(t, tc.want, ids)
+		})
 	}
 }

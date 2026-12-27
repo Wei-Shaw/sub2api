@@ -2707,3 +2707,45 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     wrapper.unmount()
   })
 })
+
+describe('EditAccountModal typesafe regressions', () => {
+  beforeEach(() => {
+    resetPlatformCatalog()
+    authIsSimpleMode.value = true
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+  })
+
+  it('loads extra.allowed_models whitelist for typesafe accounts', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'typesafe',
+      type: 'apikey',
+      credentials: {
+        api_key: 'ts-secret',
+        base_url: 'https://api.typesafe.ai'
+      },
+      extra: {
+        allowed_models: ['jev-1.16.0', 'clef-2']
+      }
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('jev-1.16.0,clef-2')
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    const submitted = payload?.credentials
+    expect(submitted).toMatchObject({
+      base_url: 'https://api.typesafe.ai',
+      model_mapping: {
+        'jev-1.16.0': 'jev-1.16.0',
+        'clef-2': 'clef-2'
+      }
+    })
+    expect(payload?.extra?.allowed_models).toBeUndefined()
+    wrapper.unmount()
+  })
+})

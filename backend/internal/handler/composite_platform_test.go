@@ -1,9 +1,17 @@
 package handler
 
 import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -304,4 +312,152 @@ func TestClientRequestedModelUsesCompositePublicModel(t *testing.T) {
 	require.Equal(t, "public-alias", fields.OriginalModel)
 	require.Equal(t, "public-alias", fields.ChannelMappedModel)
 	require.Equal(t, "public-alias\u2192gpt-5", fields.ModelMappingChain)
+}
+
+type compositePassthroughUpstreamStub struct {
+	service.HTTPUpstream
+	resp *http.Response
+}
+
+func (u *compositePassthroughUpstreamStub) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	return u.resp, nil
+}
+
+func (u *compositePassthroughUpstreamStub) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func TestOpenAIResponsesHTTPPassthrough_CompositeRouteRecordsUpstreamModelAndMappingChain(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name           string
+		publicModel    string
+		upstreamModel  string
+		stream         bool
+		routeRewritten bool
+		wantChain      string
+	}{
+		{
+			name:           "composite_route_stream",
+			publicModel:    "gpt-6.2-astra",
+			upstreamModel:  "gpt-6.3-astra",
+			stream:         true,
+			routeRewritten: true,
+			wantChain:      "gpt-6.2-astra\u2192gpt-6.3-astra",
+		},
+		{
+			name:           "composite_route_non_stream",
+			publicModel:    "gpt-6.2-astra",
+			upstreamModel:  "gpt-6.3-astra",
+			stream:         false,
+			routeRewritten: true,
+			wantChain:      "gpt-6.2-astra\u2192gpt-6.3-astra",
+		},
+		{
+			name:           "direct_passthrough_stream",
+			publicModel:    "gpt-6.2-sol",
+			upstreamModel:  "gpt-6.2-sol",
+			stream:         true,
+			routeRewritten: false,
+			wantChain:      "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sse := strings.Join([]string{
+				`event: response.completed`,
+				fmt.Sprintf(`data: {"type":"response.completed","response":{"id":"resp_%s","model":"%s","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":4}}}`, tc.name, tc.upstreamModel),
+				``,
+				``,
+			}, "\n")
+			upstream := &compositePassthroughUpstreamStub{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_" + tc.name}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}}
+			account := service.Account{
+				ID:          77,
+				Name:        "openai-oauth-pass",
+				Platform:    service.PlatformOpenAI,
+				Type:        service.AccountTypeOAuth,
+				Status:      service.StatusActive,
+				Schedulable: true,
+				Concurrency: 1,
+				Credentials: map[string]any{
+					"access_token":       "oauth-token",
+					"chatgpt_account_id": "chatgpt-acc",
+				},
+				Extra: map[string]any{"openai_passthrough": true},
+			}
+			usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
+			billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billing.Stop)
+			gateway := service.NewOpenAIGatewayService(
+				&openAIWSUsageHandlerAccountRepoStub{account: account}, usageRepo, nil, nil, nil, nil, nil, cfg,
+				nil, nil, service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{},
+				nil, nil, nil, nil, nil, nil, nil,
+			)
+			h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
+				service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+
+			groupID := int64(28)
+			body := fmt.Sprintf(`{"model":"%s","stream":%t,"instructions":"test","input":[{"type":"text","text":"hi"}]}`, tc.upstreamModel, tc.stream)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader([]byte(body)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", "codex_cli_rs/0.177.3")
+			if tc.routeRewritten {
+				req = req.WithContext(service.WithCompositeRouteDecision(req.Context(), service.CompositeRouteDecision{
+					Matched:        true,
+					Source:         service.CompositeRouteSourceExplicit,
+					PublicModel:    tc.publicModel,
+					TargetPlatform: service.PlatformOpenAI,
+					UpstreamModel:  tc.upstreamModel,
+				}))
+			}
+			c.Request = req
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+				ID:      101,
+				GroupID: &groupID,
+				Group: &service.Group{
+					ID:       groupID,
+					Platform: service.PlatformComposite,
+				},
+				User: &service.User{ID: 202},
+			})
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 202})
+
+			h.Responses(c)
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Len(t, usageRepo.created, 1)
+			usageLog := <-usageRepo.created
+			require.Equal(t, tc.publicModel, usageLog.RequestedModel)
+			require.Equal(t, tc.upstreamModel, usageLog.Model)
+			require.NotNil(t, usageLog.UpstreamModel)
+			require.Equal(t, tc.upstreamModel, *usageLog.UpstreamModel)
+			require.NotNil(t, usageLog.UpstreamResponseModel)
+			require.Equal(t, tc.upstreamModel, *usageLog.UpstreamResponseModel)
+			require.NotNil(t, usageLog.UpstreamModelMismatch)
+			require.False(t, *usageLog.UpstreamModelMismatch)
+
+			adminLog := dto.UsageLogFromServiceAdmin(usageLog)
+			require.Equal(t, tc.publicModel, adminLog.Model)
+			require.NotNil(t, adminLog.UpstreamModel)
+			require.Equal(t, tc.upstreamModel, *adminLog.UpstreamModel)
+			if tc.wantChain == "" {
+				require.Nil(t, usageLog.ModelMappingChain)
+				require.Nil(t, adminLog.ModelMappingChain)
+			} else {
+				require.NotNil(t, usageLog.ModelMappingChain)
+				require.Equal(t, tc.wantChain, *usageLog.ModelMappingChain)
+				require.NotNil(t, adminLog.ModelMappingChain)
+				require.Equal(t, tc.wantChain, *adminLog.ModelMappingChain)
+			}
+		})
+	}
 }

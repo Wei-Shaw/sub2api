@@ -202,6 +202,21 @@ describe('admin UsageView route filters', () => {
     vi.useRealTimers()
   })
 
+  it('marks the fast list total as a lower bound and clears it on the last page', async () => {
+    list.mockResolvedValueOnce({ items: [], total: 21, pages: 2, total_is_lower_bound: true })
+      .mockResolvedValueOnce({ items: [], total: 37, pages: 2 })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    const pagination = wrapper.getComponent({ name: 'Pagination' })
+    expect(pagination.props('totalIsLowerBound')).toBe(true)
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ exact_total: false }), expect.anything())
+
+    pagination.vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(pagination.props('total')).toBe(37)
+    expect(pagination.props('totalIsLowerBound')).toBe(false)
+  })
+
   it('shows the routed user while applying user_id to usage requests', async () => {
     routeQuery.user_id = '42'
     getById.mockResolvedValue({ id: 42, email: 'route-user@test.com' })
@@ -865,6 +880,50 @@ describe('admin UsageView Excel export', () => {
 		expect(rows.map(row => costColumns.map(column => row[column]))).toEqual([
 			[0.001, 0, 0.020, 0.120, 0, 0],
 			[0, 0.003, 0, 0, 0.002, 0.004],
+		])
+	})
+
+	it('writes compressed xlsx output with buffer mode to avoid binary-string array conversion', async () => {
+		const wrapper = mountRouteFilteredUsageView()
+		await (wrapper.vm as any).exportToExcel()
+		await flushPromises()
+
+		expect(xlsxWrite).toHaveBeenCalledWith(expect.anything(), {
+			bookType: 'xlsx',
+			type: 'buffer',
+			compression: true,
+		})
+		expect(saveAs).toHaveBeenCalledTimes(1)
+		const [blob, filename] = saveAs.mock.calls[0]
+		expect(blob).toBeInstanceOf(Blob)
+		expect((blob as Blob).type).toBe(
+			'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+		)
+		expect(filename).toMatch(/^usage_.*_to_.*\.xlsx$/)
+	})
+
+	it('produces a readable ZIP-compressed xlsx payload with SheetJS buffer output', async () => {
+		const actualXLSX = await vi.importActual<typeof import('xlsx')>('xlsx')
+		const ws = actualXLSX.utils.aoa_to_sheet([
+			['Time', 'Model'],
+			['2026-12-24T00:00:00Z', 'gpt-5.6-sol'],
+		])
+		const wb = actualXLSX.utils.book_new()
+		actualXLSX.utils.book_append_sheet(wb, ws, 'Usage')
+
+		const output = actualXLSX.write(wb, {
+			bookType: 'xlsx',
+			type: 'buffer',
+			compression: true,
+		})
+
+		expect(ArrayBuffer.isView(output)).toBe(true)
+		expect(Array.from(output.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04])
+		expect(Array.from(output.slice(8, 10))).toEqual([0x08, 0x00])
+		const parsed = actualXLSX.read(output, { type: 'array' })
+		expect(actualXLSX.utils.sheet_to_json(parsed.Sheets.Usage, { header: 1 })).toEqual([
+			['Time', 'Model'],
+			['2026-12-24T00:00:00Z', 'gpt-5.6-sol'],
 		])
 	})
 })

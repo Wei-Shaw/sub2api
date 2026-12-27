@@ -145,6 +145,18 @@ func newTestService(rules []*model.ErrorPassthroughRule) *ErrorPassthroughServic
 	return svc
 }
 
+func TestMatchRuleDoesNotUseCompositeAccountSelectionRulesForUpstream(t *testing.T) {
+	dedicated := &model.ErrorPassthroughRule{
+		ID: 1, Enabled: true, ErrorCodes: []int{503}, MatchMode: model.MatchModeAny,
+		Keywords: []string{"composite_no_available_accounts"},
+	}
+	upstream := &model.ErrorPassthroughRule{
+		ID: 2, Enabled: true, ErrorCodes: []int{503}, MatchMode: model.MatchModeAll,
+	}
+	svc := newTestService([]*model.ErrorPassthroughRule{dedicated, upstream})
+	require.Same(t, upstream, svc.MatchRule(PlatformZhipu, 503, []byte("upstream overloaded")))
+}
+
 // newCachedRuleForTest 从 model.ErrorPassthroughRule 创建 cachedPassthroughRule（测试用）
 func newCachedRuleForTest(rule *model.ErrorPassthroughRule) *cachedPassthroughRule {
 	cr := &cachedPassthroughRule{ErrorPassthroughRule: rule}

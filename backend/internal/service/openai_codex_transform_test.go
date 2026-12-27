@@ -1860,6 +1860,7 @@ func TestApplyCodexOAuthTransform_StripsChatGPTInternalUnsupportedFields(t *test
 		"stream_options":         map[string]any{"include_usage": true},
 		"truncation":             "auto",
 		"stop_sequences":         []any{"END"},
+		"max_tool_calls":         1,
 		"input": []any{
 			map[string]any{"role": "user", "content": "hi"},
 		},

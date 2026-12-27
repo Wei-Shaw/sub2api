@@ -213,17 +213,22 @@ func (h *SystemHandler) RestartService(c *gin.Context) {
 			release("", succeeded)
 		}()
 
-		// Schedule service restart in background after sending response
-		// This ensures the client receives the success response before the service restarts
+		// Schedule service restart in background after sending response.
+		// Under the process-level blue-green supervisor, this triggers a zero-downtime
+		// worker reload while keeping the current worker serving until the new worker is READY.
 		go func() {
-			// Wait a moment to ensure the response is sent
-			time.Sleep(500 * time.Millisecond)
+			if sysutil.HasSupervisorReload() {
+				time.Sleep(100 * time.Millisecond)
+			} else {
+				time.Sleep(500 * time.Millisecond)
+			}
 			sysutil.RestartServiceAsync()
 		}()
 		succeeded = true
 		return gin.H{
 			"message":      "Service restart initiated",
 			"operation_id": lock.OperationID(),
+			"boot_id":      sysutil.BootID(),
 		}, nil
 	})
 }

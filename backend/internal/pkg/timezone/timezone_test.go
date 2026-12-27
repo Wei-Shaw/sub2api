@@ -1,6 +1,8 @@
 package timezone
 
 import (
+	"go/parser"
+	"go/token"
 	"testing"
 	"time"
 )
@@ -125,15 +127,33 @@ func TestTruncateVsStartOfDay(t *testing.T) {
 
 func TestDSTAwareness(t *testing.T) {
 	// Test with a timezone that has DST (America/New_York)
-	err := Init("America/New_York")
-	if err != nil {
-		t.Skipf("America/New_York timezone not available: %v", err)
+	if err := Init("America/New_York"); err != nil {
+		t.Fatalf("America/New_York timezone must be available via embedded time/tzdata: %v", err)
 	}
+	t.Cleanup(func() { _ = Init("UTC") })
 
 	// Just verify it doesn't crash
 	_ = Today()
 	_ = Now()
 	_ = StartOfDay(Now())
+}
+
+func TestEmbeddedTZDataImportPresent(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "timezone.go", nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatalf("parse timezone.go: %v", err)
+	}
+	found := false
+	for _, imp := range file.Imports {
+		if imp.Path != nil && imp.Path.Value == `"time/tzdata"` {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal(`timezone.go must import _ "time/tzdata" so minimal Linux distros/containers without /usr/share/zoneinfo can boot`)
+	}
 }
 
 func TestStartOfWeek_Boundaries(t *testing.T) {

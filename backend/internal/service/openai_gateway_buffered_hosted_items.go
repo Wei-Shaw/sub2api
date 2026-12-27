@@ -38,9 +38,9 @@ func (p *openAICompatPartText) at(index int64) string {
 	return ""
 }
 
-// unclaimed joins, in part order, the text of the parts from index from on that
+// unclaimed returns, in part order, the text of the parts from index from on that
 // are not in claimed.
-func (p *openAICompatPartText) unclaimed(claimed map[int64]bool, from int64) string {
+func (p *openAICompatPartText) unclaimed(claimed map[int64]bool, from int64) []string {
 	indexes := make([]int64, 0, len(p.parts))
 	for index := range p.parts {
 		if index >= from && !claimed[index] {
@@ -48,11 +48,11 @@ func (p *openAICompatPartText) unclaimed(claimed map[int64]bool, from int64) str
 		}
 	}
 	sort.Slice(indexes, func(i, j int) bool { return indexes[i] < indexes[j] })
-	var text strings.Builder
-	for _, index := range indexes {
-		_, _ = text.WriteString(p.parts[index].String())
+	texts := make([]string, len(indexes))
+	for i, index := range indexes {
+		texts[i] = p.parts[index].String()
 	}
-	return text.String()
+	return texts
 }
 
 // openAICompatOutputSlot is everything the upstream stream said about one output
@@ -68,6 +68,7 @@ type openAICompatOutputSlot struct {
 	added         *apicompat.ResponsesOutput
 	done          *apicompat.ResponsesOutput
 	reasoning     strings.Builder
+	joiner        apicompat.ReasoningJoiner
 	summaryText   openAICompatPartText
 	reasoningText openAICompatPartText
 	text          openAICompatPartText
@@ -115,13 +116,14 @@ func (o *openAICompatOutputSlots) Observe(payload []byte) {
 	case "response.reasoning_summary_text.delta":
 		if delta := gjson.GetBytes(payload, "delta").String(); delta != "" {
 			slot := o.slot(payload, "reasoning", gjson.GetBytes(payload, "item_id").String(), "", false, true)
-			_, _ = slot.reasoning.WriteString(delta)
-			slot.summaryText.write(gjson.GetBytes(payload, "summary_index").Int(), delta)
+			index := gjson.GetBytes(payload, "summary_index").Int()
+			_, _ = slot.reasoning.WriteString(slot.joiner.Join(0, int(index), delta))
+			slot.summaryText.write(index, delta)
 		}
 	case "response.reasoning_text.delta":
 		if delta := gjson.GetBytes(payload, "delta").String(); delta != "" {
 			slot := o.slot(payload, "reasoning", gjson.GetBytes(payload, "item_id").String(), "", false, true)
-			_, _ = slot.reasoning.WriteString(delta)
+			_, _ = slot.reasoning.WriteString(slot.joiner.Join(0, 0, delta))
 			slot.reasoningText.write(gjson.GetBytes(payload, "content_index").Int(), delta)
 		}
 	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
@@ -353,7 +355,7 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 					}
 				}
 			}
-			if rest := s.summaryText.unclaimed(claimed, int64(len(item.Summary))); rest != "" {
+			for _, rest := range s.summaryText.unclaimed(claimed, int64(len(item.Summary))) {
 				item.Summary = append(item.Summary, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
 			}
 		default:
@@ -367,7 +369,7 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 					}
 				}
 			}
-			if rest := s.reasoningText.unclaimed(claimed, int64(len(item.Content))); rest != "" {
+			for _, rest := range s.reasoningText.unclaimed(claimed, int64(len(item.Content))) {
 				item.Content = append(item.Content, apicompat.ResponsesContentPart{Type: "reasoning_text", Text: rest})
 			}
 		}
@@ -426,7 +428,7 @@ func completeContentParts(content []apicompat.ResponsesContentPart, deltas *open
 	if !present {
 		from = math.MinInt64
 	}
-	return deltas.unclaimed(claimed, from)
+	return strings.Join(deltas.unclaimed(claimed, from), "")
 }
 
 // buildToolCall returns the function_call or custom_tool_call item of the slot,

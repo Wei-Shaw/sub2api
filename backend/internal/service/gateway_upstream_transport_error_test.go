@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
 
 type transportTempUnschedRepoStub struct {
@@ -127,35 +128,34 @@ func TestHandleUpstreamTransportError_AttributesEventTimeProxy(t *testing.T) {
 	}
 }
 
-// TestHandleUpstreamTransportError_PersistentEvictsAccount pins the contract
-// for durable faults (dead endpoint / DNS / proxy credentials): fail over AND
-// temporarily unschedule the account for the transport cooldown.
 func TestHandleUpstreamTransportError_PersistentEvictsAccount(t *testing.T) {
-	repo := &transportTempUnschedRepoStub{}
-	s := &GatewayService{accountRepo: repo}
-	c := newTransportErrorTestGin(t)
-	account := &Account{ID: 149, Name: "acc", Platform: PlatformAnthropic}
+	for _, tc := range []struct {
+		name        string
+		accountType string
+		message     string
+		cooldown    time.Duration
+	}{
+		{"anthropic_refused", AccountTypeAPIKey, "SOCKS5 connect: dial tcp proxy:1080: connect: connection refused", 30 * time.Second},
+		{"bedrock_dns", AccountTypeBedrock, "lookup proxy: no such host", 30 * time.Second},
+		{"proxy_auth", AccountTypeAPIKey, "proxy authentication required", 10 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &transportTempUnschedRepoStub{}
+			s := &GatewayService{accountRepo: repo}
+			c := newTransportErrorTestGin(t)
+			account := &Account{ID: 149, Name: "acc", Platform: PlatformAnthropic, Type: tc.accountType}
 
-	before := time.Now()
-	err := s.handleUpstreamTransportError(context.Background(), c, account,
-		errors.New(`dial tcp 1.2.3.4:443: connect: connection refused`), OpsUpstreamErrorEvent{})
+			before := time.Now()
+			err := s.handleUpstreamTransportError(context.Background(), c, account, errors.New(tc.message), OpsUpstreamErrorEvent{})
+			after := time.Now()
 
-	var failoverErr *UpstreamFailoverError
-	if !errors.As(err, &failoverErr) {
-		t.Fatalf("expected *UpstreamFailoverError, got %T: %v", err, err)
-	}
-	if repo.calls != 1 {
-		t.Fatalf("SetTempUnschedulable called %d times for a persistent error, want 1", repo.calls)
-	}
-	if repo.lastID != account.ID {
-		t.Fatalf("unscheduled account = %d, want %d", repo.lastID, account.ID)
-	}
-	wantUntil := before.Add(gatewayTransportErrorTempUnschedDuration)
-	if repo.lastUntil.Before(wantUntil.Add(-time.Minute)) || repo.lastUntil.After(wantUntil.Add(time.Minute)) {
-		t.Fatalf("until = %v, want ~%v", repo.lastUntil, wantUntil)
-	}
-	if !strings.HasPrefix(repo.lastReason, "upstream transport error (proxy/network): ") {
-		t.Fatalf("reason = %q, want transport-error prefix", repo.lastReason)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Equal(t, 1, repo.calls)
+			require.Equal(t, account.ID, repo.lastID)
+			require.WithinRange(t, repo.lastUntil, before.Add(tc.cooldown), after.Add(tc.cooldown))
+			require.True(t, strings.HasPrefix(repo.lastReason, "upstream transport error (proxy/network): "))
+		})
 	}
 }
 
