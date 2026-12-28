@@ -482,21 +482,22 @@ func openAIAPIKeySupplementImageModels(account *Account, seen map[string]struct{
 		seen = make(map[string]struct{})
 	}
 	publicIDs := make([]string, 0, len(mapping))
-	for publicID := range mapping {
+	for rawKey := range mapping {
+		publicID := strings.TrimSpace(rawKey)
+		if publicID == "" || strings.Contains(publicID, "*") {
+			continue
+		}
 		publicIDs = append(publicIDs, publicID)
 	}
 	sort.Strings(publicIDs)
 	supplemented := make([]openai.Model, 0, len(publicIDs))
 	for _, publicID := range publicIDs {
-		if strings.Contains(publicID, "*") {
-			continue
-		}
 		if _, exists := seen[publicID]; exists {
 			continue
 		}
 		target := publicID
 		if !passthrough {
-			target = account.GetMappedModel(publicID)
+			target = strings.TrimSpace(account.GetMappedModel(publicID))
 		}
 		if !IsGPTImageGenerationModel(target) || !account.IsModelSupported(publicID) {
 			continue
