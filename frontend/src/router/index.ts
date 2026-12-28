@@ -450,6 +450,17 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/sessions',
+    name: 'AdminSessions',
+    component: () => import('@/views/admin/sessions/SessionView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Session history',
+      titleKey: 'admin.sessions.title'
+    }
+  },
+  {
     path: '/admin/audit-logs',
     name: 'AdminAuditLogs',
     component: () => import('@/views/admin/AuditLogView.vue'),

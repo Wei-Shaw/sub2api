@@ -595,6 +595,8 @@ const OrderIcon = {
     )
 }
 
+const SessionIcon = { render: () => h(Icon, { name: 'chatBubble' }) }
+
 const OrderListIcon = {
   render: () =>
     h(
@@ -851,6 +853,7 @@ const adminNavItems = computed((): NavItem[] => {
       ],
     },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
+    { path: '/admin/sessions', label: t('nav.sessions'), icon: SessionIcon },
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
   ]
 
