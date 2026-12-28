@@ -875,7 +875,7 @@ func (r *userRepository) filterUsersByAttributes(ctx context.Context, attrs map[
 	argIndex := 1
 	for attrID, value := range attrs {
 		clauses = append(clauses, fmt.Sprintf("(attribute_id = $%d AND value ILIKE $%d)", argIndex, argIndex+1))
-		args = append(args, attrID, "%"+value+"%")
+		args = append(args, attrID, "%"+escapeLikePattern(value)+"%")
 		argIndex += 2
 	}
 

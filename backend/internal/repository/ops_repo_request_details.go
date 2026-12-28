@@ -61,7 +61,7 @@ func (r *opsRepository) ListRequestDetails(ctx context.Context, filter *service.
 			addCondition(fmt.Sprintf("request_id = $%d", len(args)+1), requestID)
 		}
 		if q := strings.TrimSpace(filter.Query); q != "" {
-			like := "%" + strings.ToLower(q) + "%"
+			like := "%" + escapeLikePattern(strings.ToLower(q)) + "%"
 			startIdx := len(args) + 1
 			addCondition(
 				fmt.Sprintf("(LOWER(COALESCE(request_id,'')) LIKE $%d OR LOWER(COALESCE(model,'')) LIKE $%d OR LOWER(COALESCE(message,'')) LIKE $%d)",
