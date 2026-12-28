@@ -11,6 +11,8 @@ import {
 } from 'vue'
 import { sessionsAPI, type TrafficPage, type RequestDetail } from '@/api/admin/sessions'
 import type { Row, Tab } from './history'
+import { useSessionStream, type Changes } from './useSessionStream'
+import { mergeTraffic, trafficLimit } from './traffic'
 
 const defaults = () => ({
   hours: 24,
@@ -41,7 +43,10 @@ export function useTraffic() {
   const detailError = ref(false)
   let listTask: AbortController | undefined
   let detailTask: AbortController | undefined
-  let timer: ReturnType<typeof setInterval>
+  let detailAgain = false
+  let queued: Changes[] = []
+  let syncAgain = false
+  let refreshTask: ReturnType<typeof setTimeout> | undefined
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   let active = false
 
@@ -53,9 +58,14 @@ export function useTraffic() {
   function cancelDetail() {
     detailTask?.abort()
     detailTask = undefined
+    detailAgain = false
   }
   async function open(id: string, background = false) {
-    if (!active || (background && detailTask)) return
+    if (!active) return
+    if (background && detailTask) {
+      detailAgain = true
+      return
+    }
     cancelDetail()
     if (!background) {
       current.value = id
@@ -75,18 +85,67 @@ export function useTraffic() {
     } catch {
       if (!task.signal.aborted) detailError.value = true
     } finally {
-      if (detailTask === task) detailTask = undefined
+      if (detailTask === task) {
+        detailTask = undefined
+        if (detailAgain && active && realtime.value && !document.hidden)
+          void open(current.value, true)
+      }
     }
+  }
+  function requestSnapshot() {
+    if (refreshTask || searchTimer) return
+    refreshTask = setTimeout(() => {
+      refreshTask = undefined
+      if (!active || !realtime.value || document.hidden || cursors.value.length) return
+      if (listTask) syncAgain = true
+      else void reload(true)
+    }, 150)
+  }
+  function apply(change: Changes) {
+    if (!page.value || !active || !realtime.value || document.hidden || cursors.value.length) return
+    const id = current.value
+    if (id && (change.progress?.includes(id) || change.rows?.some((r) => r.id === id))) {
+      void open(id, true)
+    }
+    if (change.removed?.includes(id)) void open('')
+    if (change.progress?.length) {
+      const ids = new Set(change.progress)
+      const now = Date.now()
+      page.value = {
+        ...page.value,
+        items: page.value.items.map((row) =>
+          row.live && ids.has(row.id)
+            ? { ...row, duration_ms: Math.max(row.duration_ms, now - Date.parse(row.started)) }
+            : row
+        )
+      }
+    }
+    if (!change.rows?.length && !change.removed?.length) return
+    // Search includes private message previews which never cross this socket.
+    if (filters.q) requestSnapshot()
+    else page.value = mergeTraffic(page.value, change, filters)
+  }
+  function receive(change: Changes) {
+    if (searchTimer || !active || cursors.value.length) return
+    if (listTask) {
+      if (change.reset || queued.length >= 64) syncAgain = true
+      else if (!syncAgain) queued.push(change)
+    } else if (change.reset || failed.value || !page.value) void reload(true)
+    else apply(change)
   }
   async function reload(background = false) {
     if (!active || (background && (listTask || searchTimer))) return
     cancelList()
+    clearTimeout(refreshTask)
+    refreshTask = undefined
+    syncAgain = false
+    queued = []
     const task = new AbortController()
     listTask = task
     loading.value = !background
     try {
       const next = await sessionsAPI.traffic(
-        { ...filters, before: cursors.value.at(-1) || '', limit: 100 },
+        { ...filters, before: cursors.value.at(-1) || '', limit: trafficLimit },
         task.signal
       )
       if (task.signal.aborted) return
@@ -105,10 +164,14 @@ export function useTraffic() {
       if (listTask === task) {
         listTask = undefined
         loading.value = false
+        if (syncAgain) requestSnapshot()
+        else if (!failed.value) for (const change of queued) apply(change)
+        queued = []
       }
     }
   }
   function navigate(direction: 'latest' | 'older' | 'newer') {
+    const fromHistory = cursors.value.length > 0
     if (direction === 'older') {
       if (!page.value?.next) return
       cursors.value.push(page.value.next)
@@ -116,13 +179,16 @@ export function useTraffic() {
     else cursors.value = []
     void open('')
     page.value = undefined
-    void reload()
+    if (!fromHistory || cursors.value.length || !realtime.value) void reload()
   }
   function reset() {
     Object.assign(filters, defaults())
   }
   function schedule() {
     clearTimeout(searchTimer)
+    clearTimeout(refreshTask)
+    refreshTask = undefined
+    queued = []
     searchTimer = undefined
     cancelList()
     cursors.value = []
@@ -146,49 +212,49 @@ export function useTraffic() {
       void reload()
     }
   )
-  watch(realtime, (on) => {
-    if (on) void reload()
-  })
-
-  function refreshVisible() {
-    if (active && !document.hidden && realtime.value && !cursors.value.length) void reload(true)
-  }
   function stop() {
     active = false
     clearTimeout(searchTimer)
+    clearTimeout(refreshTask)
+    refreshTask = undefined
+    queued = []
     searchTimer = undefined
     cancelList()
     cancelDetail()
   }
   onMounted(() => {
     active = true
-    void reload()
     void sessionsAPI
       .users()
       .then((v) => {
         users.value = v
       })
       .catch(() => {})
-    timer = setInterval(refreshVisible, 2000)
-    document.addEventListener('visibilitychange', refreshVisible)
   })
   onDeactivated(stop)
   onActivated(() => {
     if (active) return
     active = true
-    if (!page.value || (realtime.value && !cursors.value.length)) void reload()
-    else if (current.value && !detail.value) void open(current.value)
+    if (!realtime.value || cursors.value.length) {
+      if (!page.value) void reload()
+      else if (current.value && !detail.value) void open(current.value)
+    }
   })
-  onBeforeUnmount(() => {
-    stop()
-    clearInterval(timer)
-    document.removeEventListener('visibilitychange', refreshVisible)
-  })
+  onBeforeUnmount(stop)
+  const { connection, reconnect } = useSessionStream(
+    () => realtime.value && !cursors.value.length,
+    () => {
+      if (!searchTimer) void reload()
+    },
+    receive
+  )
   return {
     filters,
     changed,
     cursors,
     realtime,
+    connection,
+    reconnect,
     page,
     users,
     items,

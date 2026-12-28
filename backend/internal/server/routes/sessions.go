@@ -19,6 +19,7 @@ func registerSessionRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	g.Use(requireSessionAdmin)
 	g.GET("", s.List)
 	g.GET("/traffic", s.Traffic)
+	g.GET("/ws", s.Watch)
 	g.GET("/users", s.Users)
 	g.GET("/history/:session", s.History)
 	g.GET("/requests/:id", s.Detail)

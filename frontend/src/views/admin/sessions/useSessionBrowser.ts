@@ -17,6 +17,7 @@ import {
   type SessionPage
 } from '@/api/admin/sessions'
 import { groupHistory, mergeRows, type Tab } from './history'
+import { useSessionStream, type Changes } from './useSessionStream'
 
 export function useSessionBrowser() {
   const query = reactive({ hours: 24, user_id: 0, client: '', q: '', live: false, limit: 200 })
@@ -49,10 +50,12 @@ export function useSessionBrowser() {
   let disposed = false
   let inactive = false
   let debounce: ReturnType<typeof setTimeout>
-  let clock: ReturnType<typeof setInterval>
-  let ticks = 0
+  let refreshTask: ReturnType<typeof setTimeout> | undefined
+  const again = new Set<Job>()
+  let refreshHistory = false
 
   function cancel(job: Job) {
+    again.delete(job)
     pending[job]?.abort()
     delete pending[job]
     busy[job] = false
@@ -65,7 +68,11 @@ export function useSessionBrowser() {
     apply: (v: T) => void,
     background = false
   ) {
-    if (disposed || inactive || (background && pending[job])) return
+    if (disposed || inactive) return
+    if (background && pending[job]) {
+      again.add(job)
+      return
+    }
     cancel(job)
     const token = new AbortController()
     pending[job] = token
@@ -79,6 +86,11 @@ export function useSessionBrowser() {
       if (pending[job] === token) {
         delete pending[job]
         busy[job] = false
+        if (again.delete(job) && realtime.value && !inactive && !document.hidden) {
+          if (job === 'list') void loadList(true)
+          if (job === 'history') void loadHistory(false, true)
+          if (job === 'detail') void loadDetail(true)
+        }
       }
     }
   }
@@ -161,11 +173,14 @@ export function useSessionBrowser() {
       (signal) => sessionsAPI.list({ ...query }, signal),
       (value) => {
         const prior = session.value
+        const changed = refreshHistory
+        refreshHistory = false
         page.value = value
         if (!sessionID.value) return
         if (!session.value) {
           chooseSession('')
         } else if (
+          changed ||
           !prior ||
           prior.latest !== session.value.latest ||
           prior.requests !== session.value.requests ||
@@ -238,11 +253,25 @@ export function useSessionBrowser() {
   watch(auxiliary, (show) => {
     if (!show && requestID.value && !selected.value) chooseRequest('')
   })
-  watch(realtime, (on) => {
-    if (on) refresh()
-  })
+  function receive(change: Changes) {
+    if (change.progress?.includes(requestID.value)) void loadDetail(true)
+    if (!change.reset && !change.rows?.length && !change.removed?.length) return
+    if (
+      sessionID.value &&
+      (change.reset ||
+        change.removed?.length ||
+        change.rows?.some((row) => row.session === sessionID.value))
+    )
+      refreshHistory = true
+    // Session previews remain on the HTTP API. Collapse bursts into one
+    // query and keep a trailing refresh if a request is already pending.
+    if (refreshTask) return
+    refreshTask = setTimeout(() => {
+      refreshTask = undefined
+      if (!disposed && !inactive && realtime.value && !document.hidden) void loadList(true)
+    }, 150)
+  }
   onMounted(() => {
-    void loadList()
     void sessionsAPI
       .users()
       .then((v) => {
@@ -250,34 +279,36 @@ export function useSessionBrowser() {
       })
       .catch(() => {})
     window.addEventListener('keydown', onKey)
-    clock = setInterval(() => {
-      if (inactive || !realtime.value || document.hidden) return
-      if (++ticks % 2 === 0) void loadList(true)
-      if (session.value?.live || history.value.some((r) => r.live)) void loadHistory(false, true)
-    }, 1500)
   })
   onDeactivated(() => {
     inactive = true
+    clearTimeout(refreshTask)
+    refreshTask = undefined
     clearTimeout(debounce)
     for (const job of ['list', 'history', 'detail'] as const) cancel(job)
   })
   onActivated(() => {
     if (!inactive) return
     inactive = false
-    if (realtime.value || !page.value) refresh()
-    else if (requestID.value && !detail.value) void loadDetail()
+    if (!realtime.value) {
+      if (!page.value) refresh()
+      else if (requestID.value && !detail.value) void loadDetail()
+    }
   })
   onBeforeUnmount(() => {
     disposed = true
     for (const job of ['list', 'history', 'detail'] as const) cancel(job)
-    clearInterval(clock)
+    clearTimeout(refreshTask)
     clearTimeout(debounce)
     window.removeEventListener('keydown', onKey)
   })
+  const { connection, reconnect } = useSessionStream(() => realtime.value, refresh, receive)
   return {
     query,
     mode,
     realtime,
+    connection,
+    reconnect,
     auxiliary,
     page,
     users,

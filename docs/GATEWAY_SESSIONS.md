@@ -25,12 +25,14 @@ The corresponding environment variables are `GATEWAY_SESSION_RECORDING_ENABLED`,
 
 ## Inspecting a request
 
-- **All traffic** starts with the last 24 hours across users, clients, models and recorded groups. It includes auxiliary calls and failures. New and in-flight requests refresh every two seconds on the latest page. Older pages stay in place. There are 100 completed requests per page, with live requests pinned above them on the first page.
+- **All traffic** starts with the last 24 hours across users, clients, models and recorded groups. It includes auxiliary calls and failures. The latest page receives new, in-flight and completed requests over WebSocket. Older pages stay in place. There are 100 completed requests per page, with live requests pinned above them on the first page.
 - Select a row to open its packet details. Filter by time, user, client, active requests or text in the summary. Search matches requested and upstream models. The list shows the recording scope and retention period. Pausing refresh or hiding auxiliary calls changes only the display.
 - In **Session history**, select a session, a question and a request. Use ↑ and ↓ to navigate requests, or switch to Conversation and select a message or tool. Older requests load in pages of 500.
 - Received shows the inbound request. Sent compares headers and normalized JSON for each upstream attempt. Returned shows the upstream response, including streamed events and any reasoning summary the provider returned. Tools matches call IDs against the next non-auxiliary request in the same session and agent. An absent result can mean it has not arrived or was omitted.
 - Double-click a body to enlarge it. Copy Raw and Copy curl use captured, decoded, redacted data. Review anything copied before sharing or replaying it. A curl example cannot reproduce a stateful WebSocket conversation.
-- Live mode refreshes the session list every three seconds and an active conversation about every 1.5 seconds. In-flight captures are local to the serving process. Finished records are shared through PostgreSQL.
+- Live mode opens `/api/v1/admin/sessions/ws` and loads a snapshot after the connection is ready. Metadata updates change rows in place. The conversation view, active text searches and selected live details fetch data over HTTP when events arrive. Neither list polls while idle.
+- Pausing, viewing older traffic or hiding the tab disconnects the feed. Reopening the latest page or reconnecting loads a fresh snapshot. Retries use backoff. After eight failed retries, choose **Retry**. Recording continues independently.
+- Reverse proxies must pass WebSocket upgrades, the original host, Origin and the admin subprotocol. Do not log `Sec-WebSocket-Protocol`, which carries a login token. Use TLS outside a trusted network. Live events are local to the serving process. Completed records are shared through PostgreSQL.
 - Sessions are scoped to user, API key, group and client. Without a recognized session identifier, requests for that key and client are grouped by the server's calendar day. Client, agent, question and auxiliary classifications are heuristic.
 
 ## Storage and access
@@ -68,12 +70,14 @@ The matrix shows the eleven largest models plus Other. Expand rows for details, 
 
 ## 排查请求
 
-- 「全部流量」默认显示近 24 小时内录制的所有用户、客户端、模型和分组的请求，包含失败和辅助请求。每页显示 100 条已完成的请求。首页每 2 秒刷新一次，进行中的请求置顶。翻到历史页后列表保持不动。
+- 「全部流量」默认显示近 24 小时内录制的所有用户、客户端、模型和分组的请求，包含失败和辅助请求。每页显示 100 条已完成的请求。首页通过 WebSocket 接收新请求、进度和完成事件，进行中的请求置顶。翻到历史页后列表保持不动。
 - 点击任意一条请求查看收发详情。可按时间、用户、客户端和进行状态筛选，搜索请求模型、实际模型、请求 ID 和摘要等。列表上方会显示录制范围和保留期限。暂停刷新和隐藏辅助请求只影响当前显示。
 - 在「会话记录」的「分级」视图依次选择会话、提问、请求，使用 ↑ ↓ 切换请求。「对话」可以直接选择提问、回复或工具。每次加载 500 条历史请求。
 - 「收到」显示客户端请求。「发出」按每次上游尝试比较请求头和格式统一后的 JSON。「返回」展示上游响应、流式事件和提供方返回的思考摘要。「工具」按调用 ID 在同一会话、同一代理的下一个非辅助请求中查找执行结果。结果可能尚未返回或未被记录。
 - 双击正文可以放大。「复制 Raw」与「复制 curl」使用已解码、脱敏的记录。分享或重放前请先检查内容。单条 curl 命令无法重放有状态的 WebSocket 会话。
-- 会话列表每 3 秒刷新，进行中的会话约每 1.5 秒刷新。实时数据只在处理请求的实例上可见，已完成的记录通过 PostgreSQL 共享。
+- 开启实时模式后，页面连接 `/api/v1/admin/sessions/ws` 并加载当前列表。新请求和状态变化直接更新对应行。会话视图、正文搜索和选中的流式请求详情在收到相关事件后按需通过 HTTP 读取，空闲时列表不轮询。
+- 暂停、查看流量历史页或隐藏标签页会断开推送连接。回到最新页或重新连接后自动补齐列表。重试间隔逐渐延长，连续 8 次重试失败后可点「重试」。后台录制不受影响。
+- 反向代理需支持 WebSocket 升级，保留原始 Host、Origin 和管理端子协议。`Sec-WebSocket-Protocol` 携带登录凭证，请勿将其写入日志。跨不可信网络访问时请使用 TLS。推送只覆盖当前实例，已完成的记录通过 PostgreSQL 共享。
 - 按用户、密钥、分组和客户端隔离会话。未识别到会话标识时，同一密钥和客户端按服务器自然日归组。客户端、提问、辅助请求和子代理的分类均为推断。
 
 ## 存储和权限

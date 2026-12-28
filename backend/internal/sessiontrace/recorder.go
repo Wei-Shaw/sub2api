@@ -21,6 +21,9 @@ type Cipher interface {
 }
 
 type Recorder struct {
+	watchMu   sync.Mutex
+	watchers  atomic.Int32
+	subs      map[*Subscription]struct{}
 	db        *sql.DB
 	options   config.SessionRecordingConfig
 	cipher    Cipher
@@ -52,6 +55,7 @@ func (r *Recorder) Shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	if !r.closed {
 		r.closed = true
+		r.closeSubscriptions()
 		r.cancel()
 		close(r.queue)
 	}
@@ -69,9 +73,11 @@ func (r *Recorder) register(t *capture) bool {
 	defer r.mu.Unlock()
 	if r.closed || len(r.active) >= maxActive {
 		r.dropped.Add(1)
+		r.notify(change{})
 		return false
 	}
 	r.active[t.id] = t
+	r.notify(change{id: t.id})
 	return true
 }
 
@@ -88,6 +94,7 @@ func (r *Recorder) submit(t *capture) {
 	r.mu.RUnlock()
 	r.dropped.Add(1)
 	r.release(t)
+	r.notify(change{id: t.id, removed: true})
 }
 
 func (r *Recorder) release(t *capture) {
@@ -136,7 +143,11 @@ func (r *Recorder) run(parent context.Context) {
 }
 
 func (r *Recorder) process(t *capture, enc *zstd.Encoder) {
-	defer r.release(t)
+	update := change{id: t.id, removed: true}
+	defer func() {
+		r.release(t)
+		r.notify(update)
+	}()
 	// A malformed diagnostic payload must never terminate the gateway. Avoid
 	// logging errors that may contain a header, a SQL argument or user input.
 	defer func() {
@@ -154,6 +165,12 @@ func (r *Recorder) process(t *capture, enc *zstd.Encoder) {
 	if err := r.save(ctx, &d, enc); err != nil {
 		if r.dropped.Add(1)%100 == 1 {
 			slog.Warn("gateway session recording persistence failed")
+		}
+	} else {
+		update.removed = false
+		if r.watchers.Load() > 0 {
+			row := trafficRow(d.Summary)
+			update.saved = &row
 		}
 	}
 }
@@ -173,7 +190,11 @@ func (r *Recorder) maintain(parent context.Context) {
 		if err != nil {
 			return
 		}
-		if n, _ := res.RowsAffected(); n < 2000 {
+		n, _ := res.RowsAffected()
+		if n > 0 {
+			r.notify(change{})
+		}
+		if n < 2000 {
 			break
 		}
 	}
@@ -202,6 +223,7 @@ func (r *Recorder) save(ctx context.Context, d *Detail, enc *zstd.Encoder) error
 		size = len(*payload)
 	}
 	s.NoBody = payload == nil
+	d.Summary.NoBody = s.NoBody
 	meta, err := json.Marshal(s)
 	if err != nil {
 		return err

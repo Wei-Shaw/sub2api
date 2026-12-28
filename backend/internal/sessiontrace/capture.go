@@ -50,6 +50,7 @@ type capture struct {
 	attempts       []*attempt
 	bytes          int64
 	liveSummary    *Summary
+	lastProgress   time.Time
 }
 
 type buffer struct {
@@ -178,11 +179,19 @@ func (t *capture) append(b *buffer, data []byte, a *attempt, err error) {
 			a.failed = true
 		}
 	}
+	if b == &t.in && (err == io.EOF || b.message.Size == 0) {
+		t.recorder.notify(change{id: t.id})
+	}
 	if len(data) == 0 {
 		return
 	}
 	if b == &t.in {
 		t.liveSummary = nil
+	} else if a != nil && t.recorder.watchers.Load() > 0 && a.last.Sub(t.lastProgress) >= 500*time.Millisecond {
+		// Only selected, streaming details need a progress hint. No timer or
+		// payload copy when the upstream is idle or nobody is listening.
+		t.lastProgress = a.last
+		t.recorder.notify(change{id: t.id, progress: true})
 	}
 	b.message.Size += int64(len(data))
 	if b.message.Omitted != "" || b.message.Truncated {
@@ -273,6 +282,7 @@ func (t *capture) begin(account int64, req *http.Request) *attempt {
 	a := &attempt{account: account, start: time.Now(), sent: buffer{message: t.scrub.request(req)}}
 	t.liveSummary = nil
 	t.attempts = append(t.attempts, a)
+	t.recorder.notify(change{id: t.id})
 	return a
 }
 

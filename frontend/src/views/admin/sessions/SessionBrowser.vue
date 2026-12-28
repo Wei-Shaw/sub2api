@@ -55,9 +55,17 @@
     </button>
     <span class="muted ml-auto hidden 2xl:inline">{{ tr('keys') }}</span>
     <button class="btn btn-secondary btn-sm" :aria-pressed="realtime" @click="realtime = !realtime">
-      <span class="live-dot" :class="{ 'opacity-30': !realtime }" />{{
-        tr(realtime ? 'live' : 'paused')
-      }}
+      <span
+        class="live-dot"
+        :class="{ 'opacity-30': !realtime, '!bg-amber-500': realtime && connection !== 'live' }"
+      />{{ tr(realtime ? connection : 'paused') }}
+    </button>
+    <button
+      v-if="realtime && connection === 'disconnected'"
+      class="btn btn-ghost btn-sm"
+      @click="reconnect"
+    >
+      {{ tr('retry') }}
     </button>
   </div>
   <div
@@ -347,6 +355,8 @@ const {
   query,
   mode,
   realtime,
+  connection,
+  reconnect,
   auxiliary,
   page,
   users,

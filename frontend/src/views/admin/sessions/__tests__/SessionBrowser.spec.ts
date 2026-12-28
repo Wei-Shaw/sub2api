@@ -160,6 +160,44 @@ const global = () => ({
     })
   ]
 })
+class FakeSocket {
+  static sockets: FakeSocket[] = []
+  onmessage?: (event: { data: string }) => void
+  onclose?: (event: { code: number }) => void
+  onopen?: () => void
+  closed = false
+  constructor(
+    public url: string,
+    public protocols: string[]
+  ) {
+    FakeSocket.sockets.push(this)
+    queueMicrotask(() => {
+      if (!this.closed) {
+        this.onopen?.()
+        this.sendEvent({ type: 'ready' })
+      }
+    })
+  }
+  sendEvent(payload: object) {
+    this.onmessage?.({ data: JSON.stringify(payload) })
+  }
+  close(code = 1000) {
+    if (this.closed) return
+    this.closed = true
+    this.onclose?.({ code })
+  }
+}
+const socket = () => FakeSocket.sockets.at(-1)!
+const pushed = (id: string, extra: Partial<RequestRow> = {}) =>
+  request(id, {
+    started: new Date().toISOString(),
+    live: true,
+    group_id: 42,
+    user_id: 1,
+    key_id: 8,
+    client: 'Codex',
+    ...extra
+  })
 let wrapper: VueWrapper
 async function render() {
   wrapper = mount(SessionBrowser, { global: global(), attachTo: document.body })
@@ -179,6 +217,9 @@ async function select() {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  localStorage.setItem('auth_token', 'test.admin.jwt')
+  FakeSocket.sockets = []
+  vi.stubGlobal('WebSocket', FakeSocket)
   vi.mocked(sessionsAPI.list).mockResolvedValue(page)
   vi.mocked(sessionsAPI.traffic).mockResolvedValue({
     enabled: true,
@@ -196,8 +237,188 @@ afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
   vi.useRealTimers()
+  vi.unstubAllGlobals()
+  localStorage.clear()
 })
 describe('admin session inspector', () => {
+  it('updates visible rows by WebSocket without polling and closes on pause or page change', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    wrapper = mount(SessionView, { global: global(), attachTo: document.body })
+    await flushPromises()
+    expect(FakeSocket.sockets).toHaveLength(1)
+    const stream = socket()
+    expect(new URL(stream.url).pathname).toBe('/api/v1/admin/sessions/ws')
+    expect(stream.url).not.toContain('test.admin.jwt')
+    expect(stream.protocols).toEqual(['sub2api-admin', 'jwt.test.admin.jwt'])
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(1)
+    const row = pushed('1', { model: 'fresh-from-socket' })
+    stream.sendEvent({ type: 'changes', rows: [row], dropped: 0 })
+    await flushPromises()
+    expect(wrapper.get('.traffic-row').text()).toContain('fresh-from-socket')
+    expect(wrapper.get('.traffic-row').text()).toContain('进行中')
+    expect(sessionsAPI.detail).not.toHaveBeenCalled()
+    await wrapper.get('.traffic-row').trigger('click')
+    await flushPromises()
+    stream.sendEvent({ type: 'changes', progress: ['other'], dropped: 0 })
+    expect(sessionsAPI.detail).toHaveBeenCalledTimes(1)
+    stream.sendEvent({ type: 'changes', progress: ['1'], dropped: 0 })
+    await flushPromises()
+    expect(sessionsAPI.detail).toHaveBeenCalledTimes(2)
+    stream.sendEvent({
+      type: 'changes',
+      rows: [{ ...row, live: false, failed: true, status: 503 }],
+      dropped: 0
+    })
+    await flushPromises()
+    expect(wrapper.findAll('.traffic-row')).toHaveLength(1)
+    expect(wrapper.get('.traffic-row').text()).toContain('503')
+    expect(sessionsAPI.detail).toHaveBeenCalledTimes(3)
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(1)
+    await click('实时')
+    expect(stream.closed).toBe(true)
+    stream.sendEvent({ type: 'changes', rows: [pushed('2', { model: 'stale' })] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('stale')
+    await click('已暂停')
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(2)
+    const resumed = socket()
+    expect(resumed).not.toBe(stream)
+    await click('会话记录')
+    expect(resumed.closed).toBe(true)
+    expect(FakeSocket.sockets.filter((s) => !s.closed)).toHaveLength(1)
+  })
+
+  it('reconciles traffic pushed during the snapshot and resyncs after reconnect with a fresh token', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    let resolve!: (x: Awaited<ReturnType<typeof sessionsAPI.traffic>>) => void
+    vi.mocked(sessionsAPI.traffic).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done
+        })
+    )
+    wrapper = mount(SessionView, { global: global(), attachTo: document.body })
+    await flushPromises()
+    const row = pushed('1', { model: 'first' })
+    const ws = socket()
+    ws.sendEvent({
+      type: 'changes',
+      rows: [{ ...row, live: false, status: 200, model: 'latest' }],
+      dropped: 0
+    })
+    const snapshot = {
+      enabled: true,
+      all_groups: true,
+      retention_days: 7,
+      items: [row],
+      next: '',
+      dropped: 0
+    }
+    resolve(snapshot)
+    await flushPromises()
+    expect(wrapper.get('.traffic-row').text()).toContain('latest')
+    expect(wrapper.get('.traffic-row').text()).toContain('200')
+    vi.mocked(sessionsAPI.traffic).mockResolvedValue({
+      ...snapshot,
+      items: [pushed('5', { model: 'recovered' })]
+    })
+    ws.close(1006)
+    localStorage.setItem('auth_token', 'renewed')
+    await vi.advanceTimersByTimeAsync(1800)
+    await flushPromises()
+    expect(socket().protocols).toContain('jwt.renewed')
+    expect(wrapper.text()).toContain('recovered')
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(2)
+    const resumed = socket()
+    resumed.sendEvent({ type: 'changes', reset: true, dropped: 1 })
+    await flushPromises()
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(3)
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    try {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(resumed.closed).toBe(true)
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(sessionsAPI.traffic).toHaveBeenCalledTimes(3)
+    } finally {
+      Reflect.deleteProperty(document, 'hidden')
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(4)
+  })
+
+  it('bounds handshake failures without HTTP polling, then allows reconnecting manually', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const working = FakeSocket
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        constructor() {
+          throw new Error('socket unavailable')
+        }
+      }
+    )
+    wrapper = mount(SessionView, { global: global(), attachTo: document.body })
+    await vi.advanceTimersByTimeAsync(180000)
+    await flushPromises()
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('连接已断开')
+    vi.stubGlobal('WebSocket', working)
+    await click('重试')
+    expect(wrapper.text()).toContain('实时')
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(2)
+    expect(FakeSocket.sockets.filter((s) => !s.closed)).toHaveLength(1)
+  })
+
+  it('keeps history stable and does not reconnect after deactivation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const data = {
+      enabled: true,
+      all_groups: true,
+      retention_days: 7,
+      dropped: 0,
+      items: [pushed('1', { model: 'static-choice' })],
+      next: 'cursor-1'
+    }
+    vi.mocked(sessionsAPI.traffic).mockResolvedValue(data)
+    wrapper = mount(SessionView, { global: global(), attachTo: document.body })
+    await flushPromises()
+    const old = socket()
+    await click('更早')
+    expect(old.closed).toBeTruthy()
+    old.sendEvent({ type: 'changes', rows: [pushed('2', { model: 'late-arrival' })] })
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(wrapper.text()).not.toContain('late-arrival')
+    expect(FakeSocket.sockets).toHaveLength(1)
+    await click('回到最新')
+    const current = socket()
+    expect(current).not.toBe(old)
+    current.close(1006)
+    await click('模型用量')
+    await vi.dynamicImportSettled()
+    await vi.advanceTimersByTimeAsync(25000)
+    expect(FakeSocket.sockets).toHaveLength(2)
+  })
+
+  it('keeps the elapsed time moving on progress without reloading the list', async () => {
+    wrapper = mount(SessionView, { global: global(), attachTo: document.body })
+    await flushPromises()
+    const row = pushed('1', {
+      model: 'long',
+      started: new Date(Date.now() - 12000).toISOString(),
+      duration_ms: 0
+    })
+    socket().sendEvent({ type: 'changes', rows: [row], dropped: 0 })
+    await flushPromises()
+    const initial = wrapper.get('.traffic-usage').text()
+    socket().sendEvent({ type: 'changes', progress: ['1'], dropped: 0 })
+    await flushPromises()
+    expect(wrapper.get('.traffic-usage').text()).not.toBe(initial)
+    expect(sessionsAPI.traffic).toHaveBeenCalledTimes(1)
+  })
+
   it('opens every model together and shows auxiliary, active and failed requests before selecting a session', async () => {
     const items = [
       request('1', {
@@ -402,7 +623,7 @@ describe('admin session inspector', () => {
     expect(wrapper.get('.request-list .selected').text()).toContain('demo.md')
     expect(vi.mocked(sessionsAPI.detail).mock.lastCall?.[0]).toBe('4')
   })
-  it('debounces search and pauses polling', async () => {
+  it('debounces search and refreshes only on WebSocket events while visible', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     await render()
     const input = wrapper.get('input[type=search]')
@@ -416,6 +637,11 @@ describe('admin session inspector', () => {
     expect(sessionsAPI.list).toHaveBeenCalledTimes(2)
     await click('已暂停')
     await vi.advanceTimersByTimeAsync(3100)
+    expect(sessionsAPI.list).toHaveBeenCalledTimes(3)
+    socket().sendEvent({ type: 'changes', rows: [pushed('1')], dropped: 0 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(sessionsAPI.list).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(15000)
     expect(sessionsAPI.list).toHaveBeenCalledTimes(4)
   })
   it('never applies a slower result from a previous selection', async () => {

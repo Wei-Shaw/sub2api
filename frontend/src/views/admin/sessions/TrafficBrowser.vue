@@ -58,9 +58,17 @@
       :aria-pressed="realtime"
       @click="realtime = !realtime"
     >
-      <span class="live-dot" :class="{ 'opacity-30': !realtime }" />{{
-        tr(realtime ? 'live' : 'paused')
-      }}
+      <span
+        class="live-dot"
+        :class="{ 'opacity-30': !realtime, '!bg-amber-500': realtime && connection !== 'live' }"
+      />{{ tr(realtime ? connection : 'paused') }}
+    </button>
+    <button
+      v-if="realtime && connection === 'disconnected'"
+      class="btn btn-ghost btn-sm"
+      @click="reconnect"
+    >
+      {{ tr('retry') }}
     </button>
   </div>
   <div v-if="failed" role="alert" class="mb-3 flex items-center gap-2 text-sm text-red-600">
@@ -241,6 +249,8 @@ const {
   changed,
   cursors,
   realtime,
+  connection,
+  reconnect,
   page,
   users,
   items,
