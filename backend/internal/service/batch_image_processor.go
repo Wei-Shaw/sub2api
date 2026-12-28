@@ -674,9 +674,6 @@ func batchImageOptionalStringPtr(v string) *string {
 }
 
 func truncateBatchImageMessage(message string, limit int) string {
-	message = strings.TrimSpace(message)
-	if limit <= 0 || len(message) <= limit {
-		return message
-	}
-	return message[:limit]
+	// 不能切断多字节字符：PostgreSQL 会拒绝非法 UTF-8，任务状态就写不进去。
+	return truncateUTF8(strings.TrimSpace(message), limit)
 }

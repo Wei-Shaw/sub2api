@@ -1406,10 +1406,7 @@ func sanitizeBatchImageMetadata(in map[string]string) map[string]string {
 		if key == "" || len(key) > 64 {
 			continue
 		}
-		value := strings.TrimSpace(in[k])
-		if len(value) > 256 {
-			value = value[:256]
-		}
+		value := truncateUTF8(strings.TrimSpace(in[k]), 256)
 		out[key] = value
 		if len(out) >= 20 {
 			break
@@ -1426,10 +1423,7 @@ func sanitizeBatchImagePublicMessage(message string) string {
 			break
 		}
 	}
-	if len(message) > maxBatchImagePublicErrorChars {
-		message = message[:maxBatchImagePublicErrorChars]
-	}
-	return message
+	return truncateUTF8(message, maxBatchImagePublicErrorChars)
 }
 
 func batchImageUnixPtr(t *time.Time) *int64 {
