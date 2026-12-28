@@ -60,6 +60,30 @@ func (h *SessionHandler) List(c *gin.Context) {
 	response.Success(c, data)
 }
 
+// Traffic returns per-request metadata. Only Detail opens packet bodies and audits the view.
+func (h *SessionHandler) Traffic(c *gin.Context) {
+	uid, err := strconv.ParseInt(c.DefaultQuery("user_id", "0"), 10, 64)
+	before, client, search := c.Query("before"), c.Query("client"), strings.TrimSpace(c.Query("q"))
+	if err != nil || uid < 0 || (before != "" && uuid.Validate(before) != nil) ||
+		len(search) > 512 || len(client) > 64 || strings.ContainsRune(search+client, 0) ||
+		!utf8.ValidString(search+client) {
+		response.BadRequest(c, "Invalid traffic query")
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	if limit <= 0 {
+		limit = 100
+	}
+	data, err := h.Recorder.Traffic(c.Request.Context(), sessiontrace.Query{
+		Since: sessionSince(c), UserID: uid, Client: client, Search: search, Live: c.Query("live") == "true", Limit: min(limit, 200),
+	}, before, c.Query("hide_auxiliary") == "true")
+	if err != nil {
+		response.InternalError(c, "Unable to query model traffic")
+		return
+	}
+	response.Success(c, data)
+}
+
 func (h *SessionHandler) Users(c *gin.Context) {
 	data, err := h.Recorder.Users(c.Request.Context())
 	if err != nil {

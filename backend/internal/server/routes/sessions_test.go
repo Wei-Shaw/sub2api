@@ -3,6 +3,7 @@ package routes
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -38,7 +39,7 @@ func TestSessionAdminAllowsJWTButRejectsMalformedInput(t *testing.T) {
 		c.Next()
 	})
 	registerSessionRoutes(group, &handler.Handlers{Admin: &handler.AdminHandlers{Sessions: &admin.SessionHandler{}}})
-	for _, path := range []string{"/requests/bad", "/history/bad", "/usage?from=2025-01-01&to=2026-01-01", "/usage?from=bad"} {
+	for _, path := range []string{"/traffic?before=not-a-uuid", "/traffic?user_id=oops", "/traffic?client=" + strings.Repeat("x", 65), "/requests/bad", "/history/bad", "/usage?from=2025-01-01&to=2026-01-01", "/usage?from=bad"} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/sessions"+path, nil))
 		require.Equal(t, http.StatusBadRequest, w.Code)

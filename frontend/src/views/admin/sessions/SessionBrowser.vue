@@ -205,7 +205,11 @@
                 item.prompt || tr(item.index ? 'earlierPrompt' : 'priorPrompt')
               }}</span>
               <span class="muted mt-1.5 block leading-5"
-                >{{ tr('requests', { n: item.main }) }}
+                >{{
+                  tr('requests', {
+                    n: auxiliary ? item.items.length : item.items.filter((r) => !r.auxiliary).length
+                  })
+                }}
                 <template v-if="item.tools"> · {{ tr('calls', { n: item.tools }) }}</template>
                 <template v-if="item.agents.size">
                   · {{ tr('agents', { n: item.agents.size }) }}</template

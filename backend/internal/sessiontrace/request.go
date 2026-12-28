@@ -155,6 +155,11 @@ func classify(s *Summary, id Identity, in Message) {
 	}
 	s.Incremental = root.Get("previous_response_id").String() != "" || root.Get("response.previous_response_id").String() != ""
 	s.MessageCount, s.Prompt = prompt(conversation(root))
+	if s.Prompt == "" && s.MessageCount == 0 {
+		if text := root.Get("prompt"); text.Type == gjson.String {
+			s.MessageCount, s.Prompt = 1, humanText(text.String())
+		}
+	}
 	s.Prompt = clip(s.Prompt, 4096)
 	maxTokens := root.Get("max_tokens").Int()
 	s.Auxiliary = (kind != "" && kind != "turn") || strings.Contains(in.URL, "/compact") || strings.Contains(in.URL, "/count_tokens") ||

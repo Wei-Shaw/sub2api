@@ -26,13 +26,14 @@ const (
 type contextKey struct{}
 
 type connection struct {
-	mu       sync.Mutex
-	recorder *Recorder
-	identity Identity
-	in       Message
-	scrub    scrubber
-	ws       bool
-	pending  []*capture
+	mu          sync.Mutex
+	recorder    *Recorder
+	identity    Identity
+	in          Message
+	scrub       scrubber
+	ws          bool
+	pending     []*capture
+	startedTurn bool
 }
 
 type capture struct {
@@ -40,6 +41,7 @@ type capture struct {
 	recorder       *Recorder
 	id             string
 	identity       Identity
+	routing        Routing
 	started, ended time.Time
 	status         int
 	ws             bool
@@ -72,32 +74,44 @@ func (r *Recorder) EnabledFor(groupID int64) bool {
 
 // Track only wraps the existing reader. Request size limits, cancellation,
 // streaming, GetBody, and body ownership remain with the caller.
-func (r *Recorder) Track(req *http.Request, id Identity) (*http.Request, func(int)) {
+func (r *Recorder) Track(req *http.Request, id Identity) (*http.Request, func(int, ...Routing)) {
 	if !r.EnabledFor(id.GroupID) || id.KeyID <= 0 || id.UserID <= 0 {
 		return req, nil
 	}
 	ws := strings.EqualFold(req.Header.Get("Upgrade"), "websocket")
-	if !ws && (req.Method != http.MethodPost || req.Body == nil || strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "multipart/")) {
+	if !id.MetadataOnly && !ws && (req.Method != http.MethodPost || req.Body == nil || strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "multipart/")) {
 		return req, nil
 	}
 	c := &connection{recorder: r, identity: id, ws: ws}
 	c.in = c.scrub.request(req)
-	if !ws {
+	if !ws || id.MetadataOnly {
 		t := c.start()
 		if t == nil {
 			return req, nil
 		}
-		req.Body = &observer{ReadCloser: req.Body, observe: func(data []byte, err error) { t.append(&t.in, data, nil, err) }}
+		if !id.MetadataOnly {
+			req.Body = &observer{ReadCloser: req.Body, observe: func(data []byte, err error) { t.append(&t.in, data, nil, err) }}
+		}
 	}
-	out := req.WithContext(context.WithValue(req.Context(), contextKey{}, c))
-	return out, func(code int) {
+	out := req
+	// A metadata-only call must not install an observer on either side of the gateway.
+	if !id.MetadataOnly {
+		out = req.WithContext(context.WithValue(req.Context(), contextKey{}, c))
+	}
+	return out, func(code int, route ...Routing) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		// Failed upgrades have no client frame to start the normal per-turn
+		// capture. Show one metadata row without duplicating completed turns.
+		if c.ws && !id.MetadataOnly && !c.startedTurn && code >= 400 {
+			c.identity.MetadataOnly = true
+			c.start()
+		}
 		for _, t := range c.pending {
-			if c.ws && code < 400 {
+			if c.ws && !id.MetadataOnly && code < 400 {
 				code = http.StatusBadGateway
 			}
-			t.finish(code)
+			t.finish(code, route...)
 		}
 		c.pending = nil
 	}
@@ -199,7 +213,7 @@ func (t *capture) append(b *buffer, data []byte, a *attempt, err error) {
 	b.data = append(b.data, data[:n]...)
 }
 
-func (t *capture) finish(status int) {
+func (t *capture) finish(status int, route ...Routing) {
 	t.mu.Lock()
 	if !t.ended.IsZero() {
 		t.mu.Unlock()
@@ -207,6 +221,9 @@ func (t *capture) finish(status int) {
 	}
 	t.ended = time.Now()
 	t.status = status
+	if len(route) > 0 {
+		t.routing = route[0]
+	}
 	t.mu.Unlock()
 	t.recorder.submit(t)
 }
@@ -300,6 +317,7 @@ func BeginTurn(ctx context.Context, payload []byte) {
 	if len(c.pending) >= 8 {
 		return
 	}
+	c.startedTurn = true
 	t := c.start()
 	if t != nil {
 		t.append(&t.in, payload, nil, nil)

@@ -9,8 +9,16 @@ import (
 
 // Identity contains no API key material and is copied before the request ends.
 type Identity struct {
+	Route                             string // Static gateway route pattern; never the raw URL or query.
+	MetadataOnly                      bool
 	UserID, KeyID, GroupID            int64
 	User, KeyName, Session, RequestID string
+}
+
+// Routing is supplied by the gateway after the handler resolves the model.
+type Routing struct {
+	Model, UpstreamModel string
+	AccountID            int64
 }
 
 type Message struct {
@@ -66,6 +74,7 @@ type Reply struct {
 // Summary is bounded independently of the original payload. It is enough to
 // build both the conversation and the four-level tree without fetching bodies.
 type Summary struct {
+	Route           string    `json:"route,omitempty"`
 	ID              string    `json:"id"`
 	RequestID       string    `json:"request_id,omitempty"`
 	Session         string    `json:"session"`

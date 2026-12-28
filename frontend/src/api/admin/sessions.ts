@@ -72,6 +72,31 @@ export interface RequestRow {
   no_body: boolean
 }
 
+// Packet payloads and message text stay behind the audited detail endpoint.
+export type TrafficRow = Omit<
+  RequestRow,
+  | 'prompt'
+  | 'answer'
+  | 'answer_truncated'
+  | 'message_count'
+  | 'incremental'
+  | 'tools'
+  | 'first_byte_ms'
+  | 'cached'
+  | 'label'
+  | 'client_session'
+> & {
+  route?: string
+}
+export interface TrafficPage {
+  enabled: boolean
+  all_groups: boolean
+  retention_days: number
+  dropped: number
+  items: TrafficRow[]
+  next: string
+}
+
 export interface Packet {
   method?: string
   url?: string
@@ -162,6 +187,10 @@ async function get<T>(path: string, params?: object, signal?: AbortSignal): Prom
 }
 
 export const sessionsAPI = {
+  traffic: (
+    params: SessionQuery & { before: string; hide_auxiliary: boolean },
+    signal?: AbortSignal
+  ) => get<TrafficPage>('/traffic', params, signal),
   list: (params: SessionQuery, signal?: AbortSignal) => get<SessionPage>('', params, signal),
   users: () => get<{ id: number; name: string }[]>('/users'),
   history: (id: string, hours: number, before?: string, signal?: AbortSignal) =>

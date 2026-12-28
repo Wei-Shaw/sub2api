@@ -146,7 +146,7 @@ func (r *Recorder) process(t *capture, enc *zstd.Encoder) {
 		}
 	}()
 	d := t.snapshot(true)
-	if d.Summary.Model == "" {
+	if d.Summary.Model == "" && d.Summary.Route == "" && !d.Summary.Failed {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -189,7 +189,7 @@ func (r *Recorder) save(ctx context.Context, d *Detail, enc *zstd.Encoder) error
 	s := d.Summary
 	var payload *string
 	limit := int64(r.options.MaxStorageMB) << 20
-	if enc != nil && r.cipher != nil && (limit == 0 || r.stored.Load() < limit) {
+	if d.Packets != nil && enc != nil && r.cipher != nil && (limit == 0 || r.stored.Load() < limit) {
 		if raw, err := json.Marshal(d.Packets); err == nil && len(raw) <= 64<<20 {
 			compressed := enc.EncodeAll(raw, nil)
 			if sealed, sealErr := r.cipher.Encrypt(string(compressed)); sealErr == nil && (limit == 0 || r.stored.Load()+int64(len(sealed)) <= limit) {

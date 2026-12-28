@@ -74,7 +74,7 @@ func (r *Recorder) live(since time.Time) []Summary {
 	summaries := make([]Summary, 0, len(active))
 	for _, t := range active {
 		s := t.snapshot(false).Summary
-		if s.Live && s.Model != "" {
+		if s.Live && (s.Model != "" || s.Route != "") {
 			summaries = append(summaries, s)
 		}
 	}

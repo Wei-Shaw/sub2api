@@ -18,6 +18,7 @@ func registerSessionRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	g := admin.Group("/sessions")
 	g.Use(requireSessionAdmin)
 	g.GET("", s.List)
+	g.GET("/traffic", s.Traffic)
 	g.GET("/users", s.Users)
 	g.GET("/history/:session", s.History)
 	g.GET("/requests/:id", s.Detail)
@@ -57,24 +58,41 @@ func captureGatewaySession(h *handler.Handlers) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		// Only model-bearing requests survive the parser. Do not observe
-		// uploads, binary media, control-plane GETs or audio sidebands.
+		// Only authenticated inference routes belong here. File management and
+		// discovery are control-plane requests. Media streams expose routing
+		// metadata without retaining upload bytes or real-time audio.
 		path := c.FullPath()
-		if (c.Request.Method != http.MethodPost && !strings.HasSuffix(path, "/responses")) ||
-			strings.HasSuffix(path, "/files") || strings.HasSuffix(path, "/custom-voices") ||
-			strings.HasSuffix(path, "/live") || strings.HasSuffix(path, "/realtime/calls") {
+		ws := strings.EqualFold(c.GetHeader("Upgrade"), "websocket")
+		responses := strings.HasSuffix(path, "/responses")
+		sideband := strings.HasSuffix(path, "/realtime") || strings.HasSuffix(path, "/:call_id")
+		inferRequest := c.Request.Method == http.MethodPost || (ws && (responses || sideband))
+		if !inferRequest ||
+			strings.HasSuffix(path, "/files") || strings.Contains(path, "/custom-voices") ||
+			strings.HasSuffix(path, "/cancel") {
 			c.Next()
 			return
 		}
+		media := strings.ToLower(strings.TrimSpace(c.ContentType()))
+		metadataOnly := sideband || strings.HasSuffix(path, "/live") || strings.HasSuffix(path, "/realtime/calls") ||
+			strings.HasPrefix(media, "multipart/") || strings.HasPrefix(media, "audio/") || strings.HasPrefix(media, "image/") ||
+			strings.HasPrefix(media, "video/") || media == "application/octet-stream" || media == "application/sdp" || c.Request.Body == nil
 		name := key.User.Username
 		if name == "" {
 			name = key.User.Email
 		}
 		id, _ := c.Request.Context().Value(ctxkey.ClientRequestID).(string)
-		req, end := recorder.Track(c.Request, sessiontrace.Identity{UserID: key.UserID, KeyID: key.ID, GroupID: groupID, KeyName: key.Name, User: name, RequestID: id, Session: service.ExtractClientSessionID(c)})
+		req, end := recorder.Track(c.Request, sessiontrace.Identity{
+			UserID: key.UserID, KeyID: key.ID, GroupID: groupID, KeyName: key.Name, User: name, RequestID: id,
+			Session: service.ExtractClientSessionID(c), Route: path, MetadataOnly: metadataOnly,
+		})
 		if end != nil {
 			c.Request = req
-			defer func() { end(c.Writer.Status()) }()
+			defer func() {
+				end(c.Writer.Status(), sessiontrace.Routing{
+					Model: c.GetString("ops_model"), UpstreamModel: c.GetString(service.OpsUpstreamModelKey),
+					AccountID: c.GetInt64("ops_account_id"),
+				})
+			}()
 		}
 		c.Next()
 	}

@@ -26,6 +26,7 @@ func (t *capture) snapshot(full bool) Detail {
 		return Detail{Summary: s}
 	}
 	start, end := t.started, t.ended
+	routing := t.routing
 	in := t.in
 	values := append([]string(nil), t.scrub.values...)
 	attempts := make([]attempt, len(t.attempts))
@@ -34,7 +35,7 @@ func (t *capture) snapshot(full bool) Detail {
 	}
 	code := t.status
 	t.mu.Unlock()
-	s := Summary{ID: t.id, Started: start, Live: end.IsZero(), Status: code, WebSocket: t.ws,
+	s := Summary{ID: t.id, Route: t.identity.Route, Started: start, Live: end.IsZero(), Status: code, WebSocket: t.ws,
 		UserID: t.identity.UserID, KeyID: t.identity.KeyID, GroupID: t.identity.GroupID, Attempts: len(attempts), Tools: []Tool{}}
 	if end.IsZero() {
 		end = time.Now()
@@ -53,6 +54,13 @@ func (t *capture) snapshot(full bool) Detail {
 		s.Model = clip(cleanText(r, gjson.GetBytes(in.data, "model").String()), 256)
 	}
 	s.Failed = code >= 400
+	s.Model = first(s.Model, clip(cleanText(r, routing.Model), 256))
+	s.UpstreamModel = clip(cleanText(r, routing.UpstreamModel), 256)
+	s.AccountID = routing.AccountID
+	if id.MetadataOnly || (!s.Live && s.Model == "" && len(attempts) == 0) {
+		s.NoBody = true
+		return Detail{Summary: s}
+	}
 	if !full {
 		if len(attempts) > 0 {
 			s.AccountID = attempts[len(attempts)-1].account
@@ -85,7 +93,7 @@ func (t *capture) snapshot(full bool) Detail {
 		d.Replies = append(d.Replies, reply)
 		if i == len(attempts)-1 {
 			s.AccountID = a.account
-			s.UpstreamModel = clip(first(gjson.Get(x.Sent.Body, "model").String(), fromPath(x.Sent.URL), reply.Model), 256)
+			s.UpstreamModel = clip(first(gjson.Get(x.Sent.Body, "model").String(), fromPath(x.Sent.URL), reply.Model, s.UpstreamModel), 256)
 			s.Model = first(s.Model, s.UpstreamModel)
 			s.FirstByteMS = x.FirstByteMS
 			s.Input, s.Cached, s.Output = reply.Input, reply.Cached, reply.Output

@@ -2,7 +2,7 @@
 
 [中文说明](#会话记录和模型用量)
 
-Open **Admin → Session history** (`/admin/sessions`) with an administrator login. The two tabs have separate data sources. Model usage works without recording conversations.
+Open **Admin → Session history** (`/admin/sessions`) with an administrator login. The default **All traffic** tab and **Session history** use the recorder. **Model usage** works without recording conversations.
 
 ## Before enabling recording
 
@@ -10,7 +10,7 @@ Recording is **off by default**. Enable it only for traffic you are authorized t
 
 1. Verify that all replicas share the same persistent `totp.encryption_key` (`TOTP_ENCRYPTION_KEY`, 32 bytes encoded as 64 hexadecimal characters). Preserve the existing key. Changing it can also make existing two-factor authentication secrets unreadable.
 2. Add the following section under the existing `gateway` key in [config.yaml](../deploy/config.example.yaml). Replace `12` and `34` with the groups approved for capture. Restart the service.
-3. Send a test request from an approved group. Check both the session list and the received and returned packets. Use another group to check the exclusion.
+3. Send a test request from an approved group. Check both the session list and the received and returned packets. For a restricted group list, use another group to check the exclusion.
 
 ```yaml
 gateway:
@@ -21,19 +21,21 @@ gateway:
     max_storage_mb: 1024
 ```
 
-The corresponding environment variables are `GATEWAY_SESSION_RECORDING_ENABLED`, `GATEWAY_SESSION_RECORDING_GROUP_IDS` (comma-separated), `GATEWAY_SESSION_RECORDING_RETENTION_DAYS` and `GATEWAY_SESSION_RECORDING_MAX_STORAGE_MB`. An empty group list includes **all groups**. Group selection uses the authenticated key's group before routing. Set `enabled` to `false` and restart to stop new recordings.
+The corresponding environment variables are `GATEWAY_SESSION_RECORDING_ENABLED`, `GATEWAY_SESSION_RECORDING_GROUP_IDS` (comma-separated), `GATEWAY_SESSION_RECORDING_RETENTION_DAYS` and `GATEWAY_SESSION_RECORDING_MAX_STORAGE_MB`. An empty list (`group_ids: []`) includes **all current and future groups**. Recording continues when the page is closed or live refresh is paused. Group selection uses the authenticated key's group before routing. Set `enabled` to `false` and restart to stop new recordings.
 
 ## Inspecting a request
 
-- Filter by time, user, client, active requests or text in the session summary. Select a session, a question and a request. Use ↑ and ↓ to navigate requests, or switch to Conversation and select a message or tool. Auxiliary calls are initially hidden. Older requests load in pages of 500.
+- **All traffic** starts with the last 24 hours across users, clients, models and recorded groups. It includes auxiliary calls and failures. New and in-flight requests refresh every two seconds on the latest page. Older pages stay in place. There are 100 completed requests per page, with live requests pinned above them on the first page.
+- Select a row to open its packet details. Filter by time, user, client, active requests or text in the summary. Search matches requested and upstream models. The list shows the recording scope and retention period. Pausing refresh or hiding auxiliary calls changes only the display.
+- In **Session history**, select a session, a question and a request. Use ↑ and ↓ to navigate requests, or switch to Conversation and select a message or tool. Older requests load in pages of 500.
 - Received shows the inbound request. Sent compares headers and normalized JSON for each upstream attempt. Returned shows the upstream response, including streamed events and any reasoning summary the provider returned. Tools matches call IDs against the next non-auxiliary request in the same session and agent. An absent result can mean it has not arrived or was omitted.
 - Double-click a body to enlarge it. Copy Raw and Copy curl use captured, decoded, redacted data. Review anything copied before sharing or replaying it. A curl example cannot reproduce a stateful WebSocket conversation.
-- Live mode refreshes the list every three seconds and an active conversation about every 1.5 seconds. In-flight captures are local to the serving process. Finished records are shared through PostgreSQL.
+- Live mode refreshes the session list every three seconds and an active conversation about every 1.5 seconds. In-flight captures are local to the serving process. Finished records are shared through PostgreSQL.
 - Sessions are scoped to user, API key, group and client. Without a recognized session identifier, requests for that key and client are grouped by the server's calendar day. Client, agent, question and auxiliary classifications are heuristic.
 
 ## Storage and access
 
-The recorder observes authenticated, model-bearing gateway requests, including HTTP streaming and individual Responses WebSocket turns. It sees data as the gateway reads it. Multipart uploads, unmapped transports, unread response bytes and asynchronous job internals may be absent. There is no separate network proxy.
+The recorder observes authenticated inference requests passing through this gateway, including HTTP streaming and individual Responses WebSocket turns. Failures before model resolution can appear with only a route and status. Multipart requests, binary media uploads and live audio sessions retain metadata only. Model discovery and file management are excluded. Unread response bytes, unmapped transports and internal work by asynchronous jobs may be absent. Recording does not recover past requests.
 
 - Credentials in known headers and query parameters are masked. The scrubber also checks common secret fields, token patterns and known credential echoes. It cannot reliably find every secret embedded in free text.
 - The **searchable summary is plaintext** in PostgreSQL. It includes user and key names, model, client/session identifiers, prompt and reply previews and tool summaries. Packet details are compressed with zstd and encrypted with the application secret encryptor. Identical inbound and sent bodies share one copy.
@@ -52,29 +54,31 @@ The matrix shows the eleven largest models plus Other. Expand rows for details, 
 
 # 会话记录和模型用量
 
-用管理员账号登录，在侧栏打开「会话记录」（`/admin/sessions`）。「模型用量」独立读取现有用量和错误日志，即使关闭会话记录也可使用。
+用管理员账号登录，在侧栏打开「会话记录」（`/admin/sessions`）。默认打开「全部流量」，可切换到「会话记录」查看对话。「模型用量」独立读取现有用量和错误日志，即使关闭会话记录也可使用。
 
 ## 启用前
 
 会话记录**默认关闭**。仅对获准检查的流量启用，先告知用户并征得同意。对话、代码、附件、工具参数和结果都可能包含敏感信息。请限制数据库、备份和可能记录搜索词的访问日志的读取范围。
 
 1. 确认各实例使用同一个持久化的 `TOTP_ENCRYPTION_KEY`（`totp.encryption_key`，32 字节，64 个十六进制字符）。请保留现有密钥，更换它也可能导致历史双因素认证密钥无法读取。
-2. 参考上面的 YAML 示例，在现有 `gateway` 节点下增加 `session_recording`，将 `group_ids` 改成已获授权的分组 ID，重启服务。**空列表表示所有分组**。按路由前通过认证的 API Key 所属分组判断。
-3. 使用授权分组发一条测试请求，在列表和详情中确认收发内容，再验证其他分组的请求不会被记录。停用时将 `enabled` 设为 `false` 并重启。
+2. 参考上面的 YAML 示例，在现有 `gateway` 节点下增加 `session_recording`，将 `group_ids` 改成已获授权的分组 ID，重启服务。`group_ids: []` 表示**现有和以后新增的所有分组**。关闭页面或暂停刷新后仍会持续录制。按路由前通过认证的 API Key 所属分组判断。
+3. 使用授权分组发一条测试请求，在列表和详情中确认收发内容，若只允许部分分组录制，再验证其他分组的请求不会被记录。停用时将 `enabled` 设为 `false` 并重启。
 
 也可以设置 `GATEWAY_SESSION_RECORDING_ENABLED`、`GATEWAY_SESSION_RECORDING_GROUP_IDS`（英文逗号分隔）、`GATEWAY_SESSION_RECORDING_RETENTION_DAYS`、`GATEWAY_SESSION_RECORDING_MAX_STORAGE_MB`。
 
 ## 排查请求
 
-- 在「分级」中依次选择会话、提问、请求，使用 ↑ ↓ 切换请求。「对话」可以直接选择提问、回复或工具。辅助请求默认隐藏，每次加载 500 条历史请求。搜索范围为摘要中的提问、回复预览、工具摘要、模型和会话标识等。
+- 「全部流量」默认显示近 24 小时内录制的所有用户、客户端、模型和分组的请求，包含失败和辅助请求。每页显示 100 条已完成的请求。首页每 2 秒刷新一次，进行中的请求置顶。翻到历史页后列表保持不动。
+- 点击任意一条请求查看收发详情。可按时间、用户、客户端和进行状态筛选，搜索请求模型、实际模型、请求 ID 和摘要等。列表上方会显示录制范围和保留期限。暂停刷新和隐藏辅助请求只影响当前显示。
+- 在「会话记录」的「分级」视图依次选择会话、提问、请求，使用 ↑ ↓ 切换请求。「对话」可以直接选择提问、回复或工具。每次加载 500 条历史请求。
 - 「收到」显示客户端请求。「发出」按每次上游尝试比较请求头和格式统一后的 JSON。「返回」展示上游响应、流式事件和提供方返回的思考摘要。「工具」按调用 ID 在同一会话、同一代理的下一个非辅助请求中查找执行结果。结果可能尚未返回或未被记录。
 - 双击正文可以放大。「复制 Raw」与「复制 curl」使用已解码、脱敏的记录。分享或重放前请先检查内容。单条 curl 命令无法重放有状态的 WebSocket 会话。
-- 列表每 3 秒刷新，进行中的会话约每 1.5 秒刷新。实时数据只在处理请求的实例上可见，已完成的记录通过 PostgreSQL 共享。
+- 会话列表每 3 秒刷新，进行中的会话约每 1.5 秒刷新。实时数据只在处理请求的实例上可见，已完成的记录通过 PostgreSQL 共享。
 - 按用户、密钥、分组和客户端隔离会话。未识别到会话标识时，同一密钥和客户端按服务器自然日归组。客户端、提问、辅助请求和子代理的分类均为推断。
 
 ## 存储和权限
 
-- 记录经过认证、带模型的网关请求，支持 HTTP 流式响应和逐轮 Responses WebSocket。只记录网关实际读写的数据，可能缺少 multipart 上传、未接入的传输路径、未读完的响应及异步任务内部请求。
+- 记录经过本机网关认证的推理请求，支持 HTTP 流式响应和逐轮 Responses WebSocket。解析模型前就失败的请求可能只显示路由和状态。multipart、二进制媒体上传和实时音频仅记录元数据。模型列表及文件管理不在录制范围内。仅记录网关实际读写的数据，可能缺少未接入的传输路径、未读完的响应及异步任务内部请求。无法补录启用前的历史请求。
 - 已知凭据头、敏感查询参数、常见密钥格式和部分敏感字段会被遮盖。自由文本里的敏感信息仍可能保留。**可搜索的摘要以明文存入 PostgreSQL**，包括用户与密钥名称、客户端和会话标识、模型、提问和回复预览、工具摘要。收发详情经 zstd 压缩后使用应用的密钥加密，收发正文相同时只存一份。
 - 默认保留 7 天，0 表示永不过期。写入时确定到期时间。关闭记录或修改保留期不会重写旧数据。过期记录即时排除，后台每 5 分钟清理一次，停用后仍会清理。
 - `max_storage_mb` 是全表加密正文的软上限，默认 1024 MiB，0 表示不限。达到上限后只存摘要。实例定期校准已用空间，并发写入时可能暂时超出。摘要、索引、数据库开销和备份不计入，请另行监控磁盘。

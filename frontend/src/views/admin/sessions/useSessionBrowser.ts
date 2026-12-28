@@ -22,7 +22,7 @@ export function useSessionBrowser() {
   const query = reactive({ hours: 24, user_id: 0, client: '', q: '', live: false, limit: 200 })
   const mode = useStorage<'tree' | 'chat'>('sub2api.sessions.mode', 'tree')
   const realtime = ref(true)
-  const auxiliary = ref(false)
+  const auxiliary = ref(true)
   const page = shallowRef<SessionPage>()
   const users = shallowRef<{ id: number; name: string }[]>([])
   const sessionID = ref('')
