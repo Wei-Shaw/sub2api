@@ -44,6 +44,7 @@ func TestRecordCyberPolicyEventLogOnlyPreservesEvidenceWithoutSideEffects(t *tes
 		&contentModerationTestSettingRepo{values: map[string]string{SettingKeyRiskControlEnabled: "true"}},
 		repo, nil, nil, nil, nil, nil, &EmailService{},
 	)
+	t.Cleanup(svc.Stop)
 	// An unconfigured email service must never be invoked in log-only mode.
 	svc.RecordCyberPolicyEvent(context.Background(), CyberPolicyRecordInput{
 		LogOnly: true, UserID: 12, UserEmail: "test@example.com", Model: "gpt-5",

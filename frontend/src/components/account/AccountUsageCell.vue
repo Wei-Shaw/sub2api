@@ -170,7 +170,11 @@
           refresh button is rendered via the pre-actions slot so the user sees a
           single row of related buttons instead of two stacked rows.
         -->
-        <OpenAIQuotaResetCell :account="account" @account-updated="handleQuotaResetAccountUpdated">
+        <OpenAIQuotaResetCell
+          :account="account"
+          @account-updated="handleQuotaResetAccountUpdated"
+          @account-error="emit('account-error', $event)"
+        >
           <template #pre-actions>
             <button
               type="button"
@@ -216,12 +220,18 @@
           :account="account"
           class="mt-1"
           @account-updated="handleQuotaResetAccountUpdated"
+          @account-error="emit('account-error', $event)"
         />
       </div>
     </template>
 
     <!-- Antigravity OAuth accounts: fetch usage from API -->
     <template v-else-if="account.platform === 'antigravity' && account.type === 'oauth'">
+      <div v-if="todayStats" class="mb-1 text-[10px] text-gray-500 dark:text-gray-400">
+        {{ formatKeyRequests }} req · {{ formatKeyTokens }} ·
+        <span :title="t('usage.accountBilled')">A ${{ formatKeyCost }}</span>
+        <span v-if="todayStats.user_cost != null" :title="t('usage.userBilled')"> · U ${{ formatKeyUserCost }}</span>
+      </div>
       <!-- 账户类型徽章 -->
       <div v-if="antigravityTierLabel" class="mb-1 flex items-center gap-1">
         <span
@@ -287,14 +297,14 @@
         </div>
       </div>
 
-      <!-- Needs reauth (401) -->
+      <!-- Confirmed reauthorization requirement -->
       <div v-else-if="needsReauth" class="space-y-1">
         <span class="inline-block rounded px-1.5 py-0.5 text-[10px] font-medium bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300">
           {{ t('admin.accounts.needsReauth') }}
         </span>
       </div>
 
-      <!-- Degraded error (non-403, non-401) -->
+      <!-- Quota fetch status -->
       <div v-else-if="usageInfo?.error" class="space-y-1">
         <span class="inline-block rounded px-1.5 py-0.5 text-[10px] font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
           {{ usageErrorLabel }}
@@ -339,6 +349,7 @@
           v-if="antigravity3ProUsageFromAPI !== null"
           :label="t('admin.accounts.usageWindow.gemini3Pro')"
           :utilization="antigravity3ProUsageFromAPI.utilization"
+          precise-percent
           :resets-at="antigravity3ProUsageFromAPI.resetTime"
           color="indigo"
         />
@@ -348,6 +359,7 @@
           v-if="antigravity3FlashUsageFromAPI !== null"
           :label="t('admin.accounts.usageWindow.gemini3Flash')"
           :utilization="antigravity3FlashUsageFromAPI.utilization"
+          precise-percent
           :resets-at="antigravity3FlashUsageFromAPI.resetTime"
           color="emerald"
         />
@@ -357,6 +369,7 @@
           v-if="antigravity3ImageUsageFromAPI !== null"
           :label="t('admin.accounts.usageWindow.gemini3Image')"
           :utilization="antigravity3ImageUsageFromAPI.utilization"
+          precise-percent
           :resets-at="antigravity3ImageUsageFromAPI.resetTime"
           color="purple"
         />
@@ -366,6 +379,7 @@
           v-if="antigravityClaudeUsageFromAPI !== null"
           :label="t('admin.accounts.usageWindow.claude')"
           :utilization="antigravityClaudeUsageFromAPI.utilization"
+          precise-percent
           :resets-at="antigravityClaudeUsageFromAPI.resetTime"
           color="amber"
         />
@@ -690,8 +704,11 @@
     <AccountQuotaInfo v-if="account.platform === 'gemini' && !isGeminiThirdPartyApiKey" :account="account" />
     <!-- Key/Bedrock accounts: show today stats + optional quota bars -->
     <div v-else class="space-y-1">
+      <!-- 按 state 存在与否挂载（不再要求 eligible）：ollama_cloud 本体平台
+           不合格时后端也下发 state（带 eligible_reason），cell 负责展示可解释
+           提示；legacy 宿主平台仍是仅 eligible 下发，行为不变。 -->
       <OllamaCloudUsageCell
-        v-if="account.ollama_cloud_usage?.eligible"
+        v-if="account.ollama_cloud_usage"
         :account="account"
         @updated="handleOllamaCloudUsageUpdated"
       />
@@ -760,7 +777,7 @@
 
       <!-- No data at all -->
       <div
-        v-if="!todayStats && !todayStatsLoading && !hasApiKeyQuota && !account.ollama_cloud_usage?.eligible && !account.opencode_go_usage?.eligible"
+        v-if="!todayStats && !todayStatsLoading && !hasApiKeyQuota && !account.ollama_cloud_usage && !account.opencode_go_usage?.eligible"
         class="text-xs text-gray-400"
       >-</div>
     </div>
@@ -820,6 +837,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'account-updated': [account: Account]
+  'account-error': [failure: { id: number; message: string }]
   'usage-loaded': [usage: AccountUsageInfo]
 }>()
 
@@ -864,6 +882,10 @@ const showUsageWindows = computed(() => {
   // Gemini: we can always compute local usage windows from DB logs (simulated quotas).
   // 第三方上游 API Key 没有模拟配额，按普通 Key 账号展示今日统计与额度进度条。
   if (props.account.platform === 'gemini') return !isGeminiThirdPartyApiKey.value
+  // Ollama Cloud（apikey）：不进本根分支——由下方 apikey 根分支渲染
+  // OllamaCloudUsageCell（数据随账号 payload 下发 + 专用刷新端点，还带
+  // today-stats 行）。eligibility 由后端下发的 ollama_cloud_usage.eligible 决定。
+  if (props.account.platform === 'ollama_cloud' && props.account.type === 'apikey') return false
   // 多协议 API Key 供应商：apikey 账号也有滚动用量窗口（coding plan / 订阅）或余额，
   // 由 CNProviderQuotaCell / CNProviderBalanceCell 自行探测与展示。
   if (isMultiProtocolApiKeyPlatform(props.account.platform)) {
@@ -888,6 +910,9 @@ const shouldFetchUsage = computed(() => {
   if (props.account.platform === 'openai') {
     return props.account.type === 'oauth'
   }
+  // ollama_cloud 与 CN 平台同构：/usage API 对 apikey 账号一律拒绝（后端只
+  // 支持 oauth/setup-token 查询）；Ollama Cloud 用量数据随账号 payload 下发、
+  // 由 OllamaCloudUsageCell 专用刷新端点更新——不拉取通用 /usage。
   return false
 })
 
@@ -1509,12 +1534,14 @@ const isForbidden = computed(() => !!usageInfo.value?.is_forbidden)
 const forbiddenType = computed(() => usageInfo.value?.forbidden_type || 'forbidden')
 const validationURL = computed(() => usageInfo.value?.validation_url || '')
 
-// 需要重新授权（401）
+// 已确认需要重新授权
 const needsReauth = computed(() => !!usageInfo.value?.needs_reauth)
 
-// 降级错误标签（rate_limited / network_error）
+// 配额查询错误标签
 const usageErrorLabel = computed(() => {
   const code = usageInfo.value?.error_code
+  if (code === 'access_token_expired') return t('admin.accounts.accessTokenExpired')
+  if (code === 'unauthenticated') return t('admin.accounts.usageAuthenticationFailed')
   if (code === 'rate_limited') return t('admin.accounts.rateLimited')
   return t('admin.accounts.usageError')
 })
@@ -1843,7 +1870,7 @@ watch(usageRefreshKey, (nextKey, prevKey) => {
   if (!shouldFetchUsage.value) return
 
   if (isBatchManaged.value) {
-    requestParentBatchUsage(props.account.platform === 'openai' ? { force: true } : undefined)
+    requestParentBatchUsage()
     return
   }
 

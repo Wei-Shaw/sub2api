@@ -16,7 +16,10 @@ import (
 	"go.uber.org/zap"
 )
 
-const systemOneOnlyPlatformMessage = "TypeSafe models are only available through POST /v1/systemone"
+const (
+	systemOneOnlyPlatformMessage     = "TypeSafe models are only available through POST /v1/systemone"
+	systemOneGroupUnavailableMessage = "System One is only available for System One-capable groups"
+)
 
 // rejectSystemOneOnlyPlatform stops TypeSafe traffic from entering a non System
 // One protocol chain. TypeSafe accounts only speak the native System One
@@ -35,7 +38,19 @@ func rejectSystemOneOnlyPlatform(c *gin.Context, apiKey *service.APIKey, writeEr
 	return true
 }
 
-// SystemOne proxies TypeSafe's native, non-streaming System One protocol.
+// systemOneGroupAllowed 报告分组是否允许走原生 System One 协议：
+// 非 composite 分组直接看平台能力，composite 分组要求解析出的目标平台在能力清单内。
+func systemOneGroupAllowed(c *gin.Context, apiKey *service.APIKey, model string) bool {
+	if apiKey == nil || apiKey.Group == nil {
+		return false
+	}
+	if apiKey.Group.Platform == service.PlatformComposite {
+		return compositeTargetPlatformAllowed(c, apiKey, model, service.SystemOneCapablePlatforms()...)
+	}
+	return service.PlatformSupportsSystemOne(apiKey.Group.Platform)
+}
+
+// SystemOne proxies the native, non-streaming System One protocol.
 func (h *GatewayHandler) SystemOne(c *gin.Context) {
 	requestStart := time.Now()
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
@@ -69,9 +84,8 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		return
 	}
 	ensureCompositeTargetPlatform(c, apiKey, model)
-	if apiKey.Group.Platform != service.PlatformTypeSafe &&
-		(apiKey.Group.Platform != service.PlatformComposite || !compositeTargetPlatformAllowed(c, apiKey, model, service.PlatformTypeSafe)) {
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "System One is only available for TypeSafe and compatible Composite groups")
+	if !systemOneGroupAllowed(c, apiKey, model) {
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", systemOneGroupUnavailableMessage)
 		return
 	}
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolTypeSafeSystemOne, model, body); decision != nil && !decision.AllowNextStage {
@@ -136,7 +150,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, model, model, service.PlatformTypeSafe)
+				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, model, model, effectiveAPIKeyPlatform(c, apiKey))
 				cls = classifySelectionFailureError(err, cls)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -153,7 +167,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				return
 			default:
 				if fs.LastFailoverErr != nil {
-					h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformTypeSafe, false)
+					h.handleFailoverExhausted(c, fs.LastFailoverErr, effectiveAPIKeyPlatform(c, apiKey), false)
 				} else {
 					h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, false)
 				}
@@ -161,6 +175,9 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
+			return
+		}
 
 		accountRelease := selection.ReleaseFunc
 		if !selection.Acquired {
@@ -197,13 +214,18 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		service.SetOpsUpstreamModel(c, model)
 
 		forwardStart := time.Now()
-		result, forwardErr := h.gatewayService.ForwardSystemOne(c.Request.Context(), c, account, body)
+		result, forwardErr := h.gatewayService.ForwardSystemOne(c.Request.Context(), c, account, body, model)
 		if accountRelease != nil {
 			accountRelease()
 		}
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if forwardErr != nil {
+			var pricingErr *service.SystemOnePricingError
+			if errors.As(forwardErr, &pricingErr) {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", pricingErr.Error())
+				return
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(forwardErr, &failoverErr) {
 				switch fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr) {
@@ -215,7 +237,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 					)
 					continue
 				case FailoverExhausted:
-					h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformTypeSafe, false)
+					h.handleFailoverExhausted(c, fs.LastFailoverErr, account.Platform, false)
 					return
 				case FailoverCanceled:
 					failoverClientGone(c)
@@ -231,15 +253,15 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				if !service.IsSystemOneRequestErrorStatus(status) {
 					status = http.StatusBadGateway
 				}
-				h.errorResponse(c, status, "upstream_error", "TypeSafe rejected the request")
+				h.errorResponse(c, status, "upstream_error", "System One rejected the request")
 				return
 			}
 			reqLog.Warn("systemone.forward_failed", zap.Int64("account_id", account.ID), zap.Error(forwardErr))
 			if errors.Is(forwardErr, typesafe.ErrSystemOneResponseTooLarge) {
-				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "TypeSafe response exceeds the gateway size limit")
+				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "System One response exceeds the gateway size limit")
 				return
 			}
-			h.errorResponse(c, http.StatusBadGateway, "upstream_error", "TypeSafe upstream request failed")
+			h.errorResponse(c, http.StatusBadGateway, "upstream_error", "System One upstream request failed")
 			return
 		}
 

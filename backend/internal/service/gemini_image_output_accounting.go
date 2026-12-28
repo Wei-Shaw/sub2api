@@ -89,33 +89,54 @@ func resolveGeminiImageCount(c *gin.Context, originalModel, mappedModel string) 
 	return 0
 }
 
-// countGeminiImageOutputs 统计一段 Gemini 响应 JSON 里的图片 part。
-// 同时识别 inlineData、fileData 及 SDK/中转使用的 snake_case 字段。
+// countGeminiImageOutputs 统计一段 Gemini 响应 JSON 里的可计费图片产出数。
+// 同时识别 inlineData、fileData 及 snake_case 字段，跳过 thought=true 的思考中间帧。
+// 当同一 candidate 同时返回 SVG（image/svg+xml）与压平位图预览时按 max(raster, svg) 计数，
+// 避免 SVG+PNG 预览被双倍计费，同时保证纯 SVG 输出与多层位图输出准确计数。
 func countGeminiImageOutputs(payload []byte) int {
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return 0
 	}
 	count := 0
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
+		rasterCount := 0
+		svgCount := 0
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if geminiPartIsImage(part) {
-				count++
+			if part.Get("thought").Bool() {
+				return true
+			}
+			switch geminiPartImageKind(part) {
+			case geminiImagePartRaster:
+				rasterCount++
+			case geminiImagePartSVG:
+				svgCount++
 			}
 			return true
 		})
+		count += max(rasterCount, svgCount)
 		return true
 	})
 	return count
 }
 
-func geminiPartIsImage(part gjson.Result) bool {
+type geminiImagePartKind uint8
+
+const (
+	geminiImagePartNone geminiImagePartKind = iota
+	geminiImagePartRaster
+	geminiImagePartSVG
+)
+
+func geminiPartImageKind(part gjson.Result) geminiImagePartKind {
 	for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
 		image := part.Get(key)
 		mimeType := image.Get("mimeType")
 		if !mimeType.Exists() {
 			mimeType = image.Get("mime_type")
 		}
-		if !isGeminiInlineImageMIMEType(strings.ToLower(strings.TrimSpace(mimeType.String()))) {
+		normalizedMIME := strings.ToLower(strings.TrimSpace(mimeType.String()))
+		kind := geminiImageKindForMIME(normalizedMIME)
+		if kind == geminiImagePartNone {
 			continue
 		}
 		data := image.Get("data")
@@ -127,8 +148,18 @@ func geminiPartIsImage(part gjson.Result) bool {
 		}
 		// 只认带有实际数据或 URI 的图片 part；同一个 part 最多计费一次。
 		if data.Type == gjson.String && strings.TrimSpace(data.String()) != "" {
-			return true
+			return kind
 		}
 	}
-	return false
+	return geminiImagePartNone
+}
+
+func geminiImageKindForMIME(mimeType string) geminiImagePartKind {
+	if isGeminiInlineImageMIMEType(mimeType) {
+		return geminiImagePartRaster
+	}
+	if mimeType == "image/svg+xml" {
+		return geminiImagePartSVG
+	}
+	return geminiImagePartNone
 }

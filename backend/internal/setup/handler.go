@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -17,7 +18,10 @@ import (
 )
 
 // installMutex prevents concurrent installation attempts (TOCTOU protection)
-var installMutex sync.Mutex
+var (
+	installMutex        sync.Mutex
+	setupRestartPending atomic.Bool
+)
 
 // RegisterRoutes registers setup wizard routes
 func RegisterRoutes(r *gin.Engine) {
@@ -43,8 +47,18 @@ type SetupStatus struct {
 	Step       string `json:"step"`
 }
 
-// getStatus returns the current setup status
+// getStatus returns the current setup status.
+// While the setup server has finished writing .installed and is waiting for the
+// main worker to finish booting and take over the listener, keep NeedsSetup=true
+// so the frontend setup wizard does not redirect to /login prematurely.
 func getStatus(c *gin.Context) {
+	if setupRestartPending.Load() {
+		response.Success(c, SetupStatus{
+			NeedsSetup: true,
+			Step:       "restarting",
+		})
+		return
+	}
 	response.Success(c, SetupStatus{
 		NeedsSetup: NeedsSetup(),
 		Step:       "welcome",
@@ -362,12 +376,16 @@ func install(c *gin.Context) {
 		response.Error(c, http.StatusInternalServerError, "Installation failed: "+err.Error())
 		return
 	}
+	setupRestartPending.Store(true)
 
 	// Schedule service restart in background after sending response
 	// This ensures the client receives the success response before the service restarts
 	go func() {
-		// Wait a moment to ensure the response is sent
-		time.Sleep(500 * time.Millisecond)
+		if sysutil.HasSupervisorReload() {
+			time.Sleep(100 * time.Millisecond)
+		} else {
+			time.Sleep(500 * time.Millisecond)
+		}
 		sysutil.RestartServiceAsync()
 	}()
 

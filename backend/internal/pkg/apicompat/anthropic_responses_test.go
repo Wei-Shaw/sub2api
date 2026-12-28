@@ -3,6 +3,8 @@ package apicompat
 import (
 	"encoding/base64"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1319,6 +1321,51 @@ func TestAnthropicToResponses_OutputConfigWithoutEffort(t *testing.T) {
 // tool_choice conversion tests
 // ---------------------------------------------------------------------------
 
+func TestAnthropicToResponses_ServerTools(t *testing.T) {
+	for _, typ := range []string{
+		"code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
+		"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
+		"advisor_20260301", "tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119",
+	} {
+		server := AnthropicTool{Type: typ, Name: typ[:strings.LastIndexByte(typ, '_')]}
+		choice, err := json.Marshal(map[string]string{"type": "tool", "name": server.Name})
+		require.NoError(t, err)
+		for i := 0; i <= 3; i++ {
+			tools := []AnthropicTool{{Name: "Read"}, {Type: "web_search_20250305", Name: "web_search"}, {Type: "computer_20250124", Name: "computer"}}
+			tools = slices.Insert(tools, i, server)
+			out, err := AnthropicToResponses(&AnthropicRequest{Tools: tools, ToolChoice: choice})
+			require.NoError(t, err)
+			require.Len(t, out.Tools, 3, "%s at %d", typ, i)
+			require.Equal(t, "Read", out.Tools[0].Name)
+			require.Equal(t, ResponsesTool{Type: "web_search"}, out.Tools[1])
+			require.Equal(t, "computer", out.Tools[2].Name)
+			require.Empty(t, out.ToolChoice)
+		}
+	}
+}
+
+func TestAnthropicToResponses_ServerToolChoice(t *testing.T) {
+	advisor := AnthropicTool{Type: "advisor_20260301", Name: "advisor"}
+	for _, tc := range []struct{ choice, want string }{
+		{`{"type":"auto"}`, `"auto"`},
+		{`{"type":"any"}`, `"required"`},
+		{`{"type":"none"}`, `"none"`},
+		{`{"type":"tool","name":"Read"}`, `{"name":"Read","type":"function"}`},
+		{`{"type":"tool","name":"other"}`, `{"name":"other","type":"function"}`},
+		{`{"type":"future"}`, `{"type":"future"}`},
+	} {
+		req := &AnthropicRequest{Tools: []AnthropicTool{advisor}, ToolChoice: json.RawMessage(tc.choice)}
+		out, err := AnthropicToResponses(req)
+		require.NoError(t, err)
+		require.Nil(t, out.Tools)
+		require.Nil(t, out.ToolChoice)
+		req.Tools = append(req.Tools, AnthropicTool{Name: "Read"})
+		out, err = AnthropicToResponses(req)
+		require.NoError(t, err)
+		require.JSONEq(t, tc.want, string(out.ToolChoice))
+	}
+}
+
 func TestAnthropicToResponses_ToolChoiceAuto(t *testing.T) {
 	req := &AnthropicRequest{
 		Model:      "gpt-5.2",
@@ -1903,9 +1950,15 @@ func TestOpus55ResponsesAdaptiveThinkingAndToolChoice(t *testing.T) {
 	require.Equal(t, "enabled", old.Thinking.Type)
 }
 
-func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
+func TestClaudeSignedThinkingResponsesRoundTrip(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) { testSignedThinkingResponsesRoundTrip(t, model) })
+	}
+}
+
+func testSignedThinkingResponsesRoundTrip(t *testing.T, model string) {
 	block := AnthropicContentBlock{Type: "thinking", Thinking: "", Signature: "upstream-signed-block"}
-	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: "claude-opus-5-5", Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
+	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: model, Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
 	require.Len(t, response.Output, 2)
 	require.NotEmpty(t, response.Output[0].EncryptedContent)
 	raw, err := json.Marshal(response.Output)
@@ -1915,7 +1968,7 @@ func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
 	items = append(items, ResponsesInputItem{Type: "function_call_output", CallID: response.Output[1].CallID, Output: "ok"})
 	raw, err = json.Marshal(items)
 	require.NoError(t, err)
-	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-opus-5-5", Input: raw})
+	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: model, Input: raw})
 	require.NoError(t, err)
 	require.Len(t, converted.Messages, 2)
 	var blocks []AnthropicContentBlock
@@ -2101,5 +2154,36 @@ func TestGPT61SolCacheOptionsAndBreakpointsSurviveChatBridge(t *testing.T) {
 		require.Equal(t, effort, out.Reasoning.Effort)
 		require.JSONEq(t, `{"ttl":"30m","mode":"explicit"}`, string(out.PromptCacheOptions))
 		require.Contains(t, string(out.Input), "prompt_cache_breakpoint")
+	}
+}
+
+func TestClaude56ResponsesAdaptiveThinking(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		req := &ResponsesRequest{Model: model, Input: json.RawMessage(`"hello"`)}
+		out, err := ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, "adaptive", out.Thinking.Type)
+		require.Equal(t, "medium", out.OutputConfig.Effort)
+		req.Reasoning = &ResponsesReasoning{Effort: "none"}
+		_, err = ResponsesToAnthropicRequest(req)
+		require.Error(t, err)
+		req.Reasoning = nil
+		temp, topP := 1.0, 0.99
+		req.Temperature = &temp
+		_, err = ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		req.TopP = &topP
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "together")
+		req.Temperature = nil
+		_, err = ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		topP = 1
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "top_p")
+		temp, req.TopP = 0.5, nil
+		req.Temperature = &temp
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "temperature")
 	}
 }

@@ -176,6 +176,10 @@ var providerAdapters = map[string]providerAdapter{
 	MonitorProviderZhipu:    providerZhipuChatAdapter,
 	MonitorProviderDeepseek: providerDeepseekChatAdapter,
 	MonitorProviderMiniMax:  providerMiniMaxChatAdapter,
+	// ollama_cloud：官方 OpenAI 兼容 Chat Completions（/v1/chat/completions），
+	// 与国产 3 家同构；api_mode 仍只支持 chat_completions（responses 探活
+	// 仅 openai，见 validateAPIMode）。
+	MonitorProviderOllamaCloud: providerOllamaCloudChatAdapter,
 	MonitorProviderAnthropic: {
 		buildPath: func(string) string { return providerAnthropicPath },
 		buildBody: func(model, prompt string) ([]byte, error) {
@@ -229,6 +233,9 @@ var providerDeepseekChatAdapter = newOpenAICompatibleChatAdapter(providerOpenAIP
 
 //nolint:gochecknoglobals // 适配器表是只读静态数据，初始化后不变更。
 var providerMiniMaxChatAdapter = newOpenAICompatibleChatAdapter(providerOpenAIPath)
+
+//nolint:gochecknoglobals // 适配器表是只读静态数据，初始化后不变更。
+var providerOllamaCloudChatAdapter = newOpenAICompatibleChatAdapter(providerOpenAIPath)
 
 func newOpenAICompatibleChatAdapter(path string) providerAdapter {
 	return providerAdapter{
@@ -463,6 +470,8 @@ var bodyMergeKeyDenyList = map[string]map[string]bool{
 	MonitorProviderZhipu:    {"model": true, "messages": true, "stream": true},
 	MonitorProviderDeepseek: {"model": true, "messages": true, "stream": true},
 	MonitorProviderMiniMax:  {"model": true, "messages": true, "stream": true},
+	// ollama_cloud 同为 OpenAI Chat Completions 同构。
+	MonitorProviderOllamaCloud: {"model": true, "messages": true, "stream": true},
 }
 
 func checkAPIMode(opts *CheckOptions) string {
@@ -484,7 +493,8 @@ func bodyMergeDenyKey(provider, apiMode string) string {
 func isOpenAICompatibleChatProvider(provider string) bool {
 	switch provider {
 	case MonitorProviderOpenAI, MonitorProviderGrok,
-		MonitorProviderKimi, MonitorProviderZhipu, MonitorProviderDeepseek, MonitorProviderMiniMax:
+		MonitorProviderKimi, MonitorProviderZhipu, MonitorProviderDeepseek, MonitorProviderMiniMax,
+		MonitorProviderOllamaCloud:
 		return true
 	default:
 		return false
@@ -599,6 +609,16 @@ func joinURL(base, path string) string {
 		for end := strings.LastIndex(path, "/"); end > 0; end = strings.LastIndex(path[:end], "/") {
 			if strings.HasSuffix(basePath, path[:end]) {
 				return base + path[end:]
+			}
+		}
+		// base 以版本段结尾（如火山方舟 "/api/v3"）：与网关的 buildOpenAIEndpointURL
+		// 对齐，只追加去掉 "/v1" 前缀的相对路径，避免拼出 "…/api/v3/v1/chat/completions"。
+		// 仅对 OpenAI 协议路径生效，anthropic 的 "/v1/messages" 不适用（其 base 里的
+		// 版本假象段如 "/v10" 必须原样保留）。
+		if openAIBaseURLHasVersionSuffix(basePath) &&
+			(path == providerOpenAIPath || path == providerOpenAIResponsesPath) {
+			if rel := strings.TrimPrefix(path, "/v1"); rel != path {
+				return base + rel
 			}
 		}
 	}

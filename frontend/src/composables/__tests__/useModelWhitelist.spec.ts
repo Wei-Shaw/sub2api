@@ -4,10 +4,80 @@ vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn()
 }))
 
-import { buildModelMappingObject, getModelsByPlatform, getPresetMappingsByPlatform, splitModelMappingObject } from '../useModelWhitelist'
+import { buildModelMappingObject, claudeModels, getModelsByPlatform, getPresetMappingsByPlatform, splitModelMappingObject } from '../useModelWhitelist'
 import { BUILTIN_PLATFORM_CATALOG, resetPlatformCatalog, setPlatformCatalog } from '@/constants/platformCatalog'
 
 describe('useModelWhitelist', () => {
+  it('Kimi model options include the API Platform and Coding Plan IDs', () => {
+    for (const platform of ['kimi', 'moonshot']) {
+      const models = getModelsByPlatform(platform)
+      expect(models).toContain('k3.1-pro')
+      expect(models).toContain('k3.1-pro-highspeed')
+      expect(models).toContain('kimi-k3.1-pro')
+      expect(models).toContain('kimi-k3.1-pro-highspeed')
+      expect(models).toContain('kimi-k3')
+      expect(models).toEqual(expect.arrayContaining([
+        'kimi-k2.7-code', 'kimi-k2.7-code-highspeed', 'kimi-k2.6', 'kimi-for-coding-highspeed'
+      ]))
+      expect(models).not.toContain('k3.1')
+    }
+  })
+
+  it('lists Zhipu vision models and current GLM-5 models by API ID', () => {
+    expect(getModelsByPlatform('zhipu')).toEqual(expect.arrayContaining([
+      'glm-4.5v', 'glm-4.6v', 'glm-4.6v-flash', 'glm-4.6v-flashx',
+      'glm-5.3-flashx', 'glm-5.3-flashx-legal', 'glm-5.4'
+    ]))
+  })
+
+  it('lists both MiniMax M4 models with the official capitalization', () => {
+    expect(getModelsByPlatform('minimax')).toEqual(expect.arrayContaining([
+      'MiniMax-M4', 'MiniMax-M4-Highspeed'
+    ]))
+  })
+
+  // ollama_cloud 与后端同源静态表（backend/internal/service/ollama_cloud_models.go
+  // DefaultOllamaCloudModelIDs()，/v1/models 实测目录）——集合必须与后端一致，
+  // 两侧各有测试钉住（对侧：ollama_cloud_models_test.go），改任一侧须同步另一侧。
+  const ollamaCloudBackendCatalog = [
+    'nemotron-3-super',
+    'glm-5.3',
+    'gpt-oss:120b',
+    'glm-5.3-flash',
+    'kimi-k2.6',
+    'kimi-k3',
+    'deepseek-v4.1-flash',
+    'minimax-m2.7',
+    'mistral-large-3:675b',
+    'glm-5.1',
+    'glm-5.2',
+    'gpt-oss:20b',
+    'qwen3.5:397b',
+    'kimi-k2.7-code',
+    'nemotron-3-nano:30b',
+    'minimax-m3',
+    'gemma4:31b',
+    'nemotron-3-ultra',
+    'deepseek-v4-flash:0731',
+    'deepseek-v4-pro:0813'
+  ]
+
+  it('ollama_cloud 模型列表与后端 DefaultOllamaCloudModelIDs 同一集合', () => {
+    const models = getModelsByPlatform('ollama_cloud')
+
+    expect(models).toEqual(ollamaCloudBackendCatalog)
+  })
+
+  it('ollama_cloud 模型列表不是 Claude 列表且不含 claude 模型', () => {
+    const models = getModelsByPlatform('ollama_cloud')
+
+    expect(models).not.toBe(claudeModels)
+    expect(models).not.toEqual(claudeModels)
+    for (const model of models) {
+      expect(model).not.toContain('claude')
+    }
+  })
+
   it('平台清单中没有内置模型列表的多协议供应商不预填白名单', () => {
     setPlatformCatalog({
       ...BUILTIN_PLATFORM_CATALOG,
@@ -46,6 +116,7 @@ describe('useModelWhitelist', () => {
     expect(models).toContain('gpt-5.6')
     expect(models).toContain('gpt-6')
     expect(models).toContain('gpt-6-astra')
+    expect(models).toContain('gpt-6.3-astra')
     expect(models).toContain('gpt-6.2-sol')
     expect(models).toContain('gpt-6.2-astra')
     expect(models).toContain('gpt-6.1-sol')
@@ -58,6 +129,7 @@ describe('useModelWhitelist', () => {
 
   it('openai 预设映射包含 GPT-6 别名和 Astra', () => {
     expect(getPresetMappingsByPlatform('openai')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'GPT-6.3 Astra', from: 'gpt-6.3-astra', to: 'gpt-6.3-astra' }),
       expect.objectContaining({ label: 'GPT-6.2 Sol', from: 'gpt-6.2-sol', to: 'gpt-6.2-sol' }),
       expect.objectContaining({ label: 'GPT-6.2 Astra', from: 'gpt-6.2-astra', to: 'gpt-6.2-astra' }),
       expect.objectContaining({ label: 'GPT-6.1 Sol', from: 'gpt-6.1-sol', to: 'gpt-6.1-sol' }),
@@ -116,6 +188,20 @@ describe('useModelWhitelist', () => {
     ]))
     expect(getModelsByPlatform('antigravity')).not.toContain(model)
     expect(getPresetMappingsByPlatform('antigravity').some(mapping => mapping.from === model)).toBe(false)
+  })
+
+  it.each([
+    ['claude-opus-5-6', 'Opus 5.6', 'global.anthropic.claude-opus-5-6'],
+    ['claude-sonnet-5-6', 'Sonnet 5.6', 'global.anthropic.claude-sonnet-5-6']
+  ])('preserves %s in Anthropic whitelists and Anthropic/Bedrock presets', (model, label, bedrockModel) => {
+    const models = getModelsByPlatform('anthropic')
+    expect(buildModelMappingObject('whitelist', models, [])?.[model]).toBe(model)
+    expect(getPresetMappingsByPlatform('anthropic')).toContainEqual(
+      expect.objectContaining({ label, from: model, to: model })
+    )
+    expect(getPresetMappingsByPlatform('bedrock')).toContainEqual(
+      expect.objectContaining({ label, from: model, to: bedrockModel })
+    )
   })
 
   it('Claude Sonnet 5.5 预设使用各平台的官方模型 ID', () => {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -589,57 +590,37 @@ func TestCleanToolSchema_NormalizesConstAndExamplesAtNestedSchemaNodes(t *testin
 	require.NotContains(t, secondBranch, "examples")
 }
 
-func TestCleanToolSchema_TraversesRetainedSchemaValuedKeywords(t *testing.T) {
+func TestCleanToolSchema_DropsNonVertexSchemaValuedKeywordsIntoDescription(t *testing.T) {
 	schema := map[string]any{
 		"type": "object",
 		"additionalItems": map[string]any{
-			"type":     "string",
-			"const":    "additional",
-			"examples": []any{"additional example"},
+			"type":  "string",
+			"const": "additional",
 		},
 		"unevaluatedItems": map[string]any{
-			"type":     "string",
-			"const":    "unevaluated item",
-			"examples": []any{"item example"},
+			"type":  "string",
+			"const": "unevaluated item",
 		},
 		"unevaluatedProperties": map[string]any{
-			"type":     "string",
-			"const":    "unevaluated property",
-			"examples": []any{"property example"},
+			"type":  "string",
+			"const": "unevaluated property",
 		},
 		"dependencies": map[string]any{
-			"schema dependency": map[string]any{
-				"type":     "string",
-				"const":    "dependency",
-				"examples": []any{"dependency example"},
-			},
 			"required dependency": []any{"first", "second"},
 		},
 	}
 
 	cleaned, ok := cleanToolSchema(schema).(map[string]any)
 	require.True(t, ok)
-	expectedEnums := map[string][]any{
-		"additionalItems":       {"additional"},
-		"unevaluatedItems":      {"unevaluated item"},
-		"unevaluatedProperties": {"unevaluated property"},
+	for _, keyword := range []string{"additionalItems", "unevaluatedItems", "unevaluatedProperties", "dependencies"} {
+		require.NotContains(t, cleaned, keyword)
 	}
-	for keyword, expectedEnum := range expectedEnums {
-		child, ok := cleaned[keyword].(map[string]any)
-		require.True(t, ok)
-		require.Equal(t, expectedEnum, child["enum"])
-		require.NotContains(t, child, "const")
-		require.NotContains(t, child, "examples")
-	}
-
-	dependencies, ok := cleaned["dependencies"].(map[string]any)
-	require.True(t, ok)
-	dependencySchema, ok := dependencies["schema dependency"].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, []any{"dependency"}, dependencySchema["enum"])
-	require.NotContains(t, dependencySchema, "const")
-	require.NotContains(t, dependencySchema, "examples")
-	require.Equal(t, []any{"first", "second"}, dependencies["required dependency"])
+	require.Equal(t,
+		`[Constraint: additionalItems: {"const":"additional","type":"string"}, `+
+			`dependencies: {"required dependency":["first","second"]}, `+
+			`unevaluatedItems: {"const":"unevaluated item","type":"string"}, `+
+			`unevaluatedProperties: {"const":"unevaluated property","type":"string"}]`,
+		cleaned["description"])
 }
 
 func TestCleanToolSchema_IntersectsStringConstWithEnum(t *testing.T) {
@@ -699,7 +680,7 @@ func TestCleanToolSchema_DropsNonStringConstAndRetainsExistingTypeAndEnum(t *tes
 	require.Equal(t, []any{"8"}, cleaned["enum"])
 }
 
-func TestCleanToolSchema_PreservesNestedOneOfCombinator(t *testing.T) {
+func TestCleanToolSchema_MapsNestedOneOfToAnyOf(t *testing.T) {
 	schema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -718,12 +699,13 @@ func TestCleanToolSchema_PreservesNestedOneOfCombinator(t *testing.T) {
 	require.True(t, ok)
 	valueSchema, ok := properties["value"].(map[string]any)
 	require.True(t, ok)
-	oneOf, ok := valueSchema["oneOf"].([]any)
+	require.NotContains(t, valueSchema, "oneOf")
+	anyOf, ok := valueSchema["anyOf"].([]any)
 	require.True(t, ok)
-	require.Len(t, oneOf, 2)
-	firstBranch, ok := oneOf[0].(map[string]any)
+	require.Len(t, anyOf, 2)
+	firstBranch, ok := anyOf[0].(map[string]any)
 	require.True(t, ok)
-	secondBranch, ok := oneOf[1].(map[string]any)
+	secondBranch, ok := anyOf[1].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, []any{"a"}, firstBranch["enum"])
 	require.Equal(t, []any{"b"}, secondBranch["enum"])
@@ -784,7 +766,7 @@ func TestGeminiHandleNativeNonStreamingResponse_DebugDisabledDoesNotEmitHeaderLo
 		Body: io.NopCloser(strings.NewReader(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2}}`)),
 	}
 
-	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "", nil)
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 	require.False(t, logSink.ContainsMessage("[GeminiAPI]"), "debug 关闭时不应输出 Gemini 响应头日志")
@@ -871,6 +853,65 @@ func TestGeminiMessagesCompatServiceForward_NormalizesWebSearchToolForAIStudio(t
 	require.False(t, hasCamel)
 	_, hasFuncDecl := searchTool["functionDeclarations"]
 	require.False(t, hasFuncDecl)
+}
+
+func TestConvertClaudeMessagesToGeminiGenerateContent_BillingHeader(t *testing.T) {
+	const header = "x-anthropic-billing-header: cch=abc;"
+	text := func(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
+	chat, err := chatCompletionsToResponses(nil, &apicompat.ChatCompletionsRequest{
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: json.RawMessage(fmt.Sprintf("%q", header))},
+			{Role: "developer", Content: json.RawMessage(`"chat context"`)},
+		},
+	})
+	require.NoError(t, err)
+	responses := &apicompat.ResponsesRequest{
+		Instructions: header,
+		Input:        json.RawMessage(`[{"role":"developer","content":"extra context"}]`),
+	}
+	mergedSystem := func(req *apicompat.ResponsesRequest) json.RawMessage {
+		converted, err := apicompat.ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		return converted.System
+	}
+
+	for _, tc := range []struct {
+		name   string
+		system any
+		want   string
+	}{
+		{"header string", header, ""},
+		{"header block only", []any{text(header)}, ""},
+		{"mixed blocks", []any{text(header), text("first "), text(header), text(" second"), text(header)}, "first \n second"},
+		{"chat system and developer", mergedSystem(chat), "chat context"},
+		{"responses instructions and developer", mergedSystem(responses), "extra context"},
+		{"multiline block", []any{text("first "), text(header + "\r\n second\n\nthird")}, "first \n second\n\nthird"},
+		{"later header line", "keep\n" + header, "keep\n" + header},
+		{"plain string", " plain ", "plain"},
+		{"leading space", " " + header, header},
+		{"different case", []any{text("X-anthropic-billing-header: value")}, "X-anthropic-billing-header: value"},
+		{"missing separator space", "x-anthropic-billing-header:value", "x-anthropic-billing-header:value"},
+		{"embedded header", []any{text("see " + header), nil, text(" "), text("last")}, "see " + header + "\nlast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"system":   tc.system,
+				"messages": []any{map[string]any{"role": "user", "content": header}},
+			})
+			require.NoError(t, err)
+			out, err := convertClaudeMessagesToGeminiGenerateContent(body, "gemini-2.5-flash")
+			require.NoError(t, err)
+
+			var req map[string]any
+			require.NoError(t, json.Unmarshal(out, &req))
+			require.Equal(t, []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": header}}}}, req["contents"])
+			if tc.want == "" {
+				require.NotContains(t, req, "systemInstruction")
+			} else {
+				require.Equal(t, map[string]any{"parts": []any{map[string]any{"text": tc.want}}}, req["systemInstruction"])
+			}
+		})
+	}
 }
 
 func TestConvertClaudeMessagesToGeminiGenerateContent_AddsThoughtSignatureForToolUse(t *testing.T) {
@@ -1193,16 +1234,34 @@ func TestExtractGeminiUsage(t *testing.T) {
 			wantNil: true,
 		},
 		{
-			// gjson 对 null 返回 Exists()=true，因此函数不会返回 nil，
-			// 而是返回全零的 ClaudeUsage。
-			name:    "null usageMetadata — gjson Exists 为 true",
+			name:    "null usageMetadata",
 			input:   `{"usageMetadata":null}`,
-			wantNil: false,
-			wantUsage: &ClaudeUsage{
-				InputTokens:          0,
-				OutputTokens:         0,
-				CacheReadInputTokens: 0,
-			},
+			wantNil: true,
+		},
+		{
+			name:    "空 usageMetadata",
+			input:   `{"usageMetadata":{}}`,
+			wantNil: true,
+		},
+		{
+			name:    "只有 null 字段和辅助元数据",
+			input:   `{"usageMetadata":{"promptTokenCount":null,"trafficType":"ON_DEMAND","candidatesTokensDetails":[]}}`,
+			wantNil: true,
+		},
+		{
+			name:      "只有图片 Token 明细",
+			input:     `{"usageMetadata":{"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":12}]}}`,
+			wantUsage: &ClaudeUsage{ImageOutputTokens: 12},
+		},
+		{
+			name:      "mixed casing with an incomplete image detail",
+			input:     `{"usageMetadata":{"candidatesTokenCount":45,"candidatesTokensDetails":[{"modality":"IMAGE"},{"modality":" Image ","token_count":42}]}}`,
+			wantUsage: &ClaudeUsage{OutputTokens: 45, ImageOutputTokens: 42},
+		},
+		{
+			name:      "canonical zero counters take precedence over aliases",
+			input:     `{"usageMetadata":{"promptTokenCount":0,"prompt_token_count":79,"candidates_tokens_details":[{"modality":"IMAGE","tokenCount":0,"token_count":59}]},"usage_metadata":{"candidates_token_count":99}}`,
+			wantUsage: &ClaudeUsage{},
 		},
 		{
 			name:    "零值字段",
@@ -1237,6 +1296,7 @@ func TestExtractGeminiUsage(t *testing.T) {
 			if got.CacheReadInputTokens != tt.wantUsage.CacheReadInputTokens {
 				t.Errorf("CacheReadInputTokens: 期望 %d，实际 %d", tt.wantUsage.CacheReadInputTokens, got.CacheReadInputTokens)
 			}
+			require.Equal(t, tt.wantUsage.ImageOutputTokens, got.ImageOutputTokens)
 			// Gemini usageMetadata 只有 cachedContentTokenCount（缓存命中），没有缓存写入
 			// 的 token 类别：cache_creation_input_tokens 恒为 0，计费侧不会产生缓存创建分项。
 			if got.CacheCreationInputTokens != 0 {
@@ -1244,6 +1304,71 @@ func TestExtractGeminiUsage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGeminiStreamsRetainUsageAfterPartialMetadata(t *testing.T) {
+	const measured = `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":13,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":1,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":3}]}}` + "\n\n"
+	const update = `data: {"usage_metadata":{"candidates_token_count":9,"prompt_token_count":null}}` + "\n\n"
+	const corrected = `data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"cachedContentTokenCount":0,"thoughtsTokenCount":0}}` + "\n\n"
+	stream := measured + update + update + corrected + "data: [DONE]\n\n"
+	want := ClaudeUsage{InputTokens: 13, OutputTokens: 9, ImageOutputTokens: 3}
+	assertGeminiStreamUsage(t, stream, want)
+}
+
+func TestGeminiStreamsRetainUsageAfterEmptyMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const measured = `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":13,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":1}}` + "\n\n"
+	want := ClaudeUsage{InputTokens: 10, OutputTokens: 5, CacheReadInputTokens: 3}
+
+	for _, trailer := range []struct{ name, payload string }{
+		{"empty object", `{"usageMetadata":{}}`},
+		{"null", `{"usageMetadata":null}`},
+	} {
+		t.Run(trailer.name, func(t *testing.T) {
+			stream := measured + "data: " + trailer.payload + "\n\ndata: [DONE]\n\n"
+			assertGeminiStreamUsage(t, stream, want)
+		})
+	}
+}
+
+func assertGeminiStreamUsage(t *testing.T, stream string, want ClaudeUsage) {
+	t.Helper()
+	const model = "gemini-2.5-flash"
+	newResponse := func() *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(stream))}
+	}
+	newContext := func(rec *httptest.ResponseRecorder) *gin.Context {
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		return c
+	}
+	svc := &GeminiMessagesCompatService{}
+
+	t.Run("Chat Completions", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		result, err := svc.handleChatCompletionsStreamingResponseFromGemini(newContext(rec), newResponse(), time.Now(), model, false, true)
+		require.NoError(t, err)
+		require.Equal(t, &want, result.usage)
+		require.Contains(t, rec.Body.String(), "data: [DONE]")
+	})
+	t.Run("Messages", func(t *testing.T) {
+		result, err := svc.handleStreamingResponse(newContext(httptest.NewRecorder()), newResponse(), time.Now(), model)
+		require.NoError(t, err)
+		require.Equal(t, &want, result.usage)
+	})
+	t.Run("Gemini native", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		result, err := svc.handleNativeStreamingResponse(newContext(rec), newResponse(), time.Now(), false, nil, "", nil)
+		require.NoError(t, err)
+		require.Equal(t, &want, result.usage)
+		require.Equal(t, stream, rec.Body.String())
+	})
+	t.Run("collected stream", func(t *testing.T) {
+		_, usage, err := collectGeminiSSE(nil, strings.NewReader(stream), false)
+		require.NoError(t, err)
+		require.Equal(t, &want, usage)
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -1530,4 +1655,52 @@ func parseAnthropicContentBlockEvents(t *testing.T, raw string) []anthropicConte
 		})
 	}
 	return events
+}
+
+func TestForwardNative_SkipsDummySignatureForClaude(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"contents":[
+		{"role":"user","parts":[{"text":"run tool"}]},
+		{"role":"model","parts":[
+			{"text":"plan","thought":true,"thoughtSignature":"real-sig"},
+			{"functionCall":{"id":"toolu_1","name":"read_file","args":{"path":"README.md"}}}
+		]},
+		{"role":"user","parts":[{"functionResponse":{"id":"toolu_1","name":"read_file","response":{"ok":true}}}]}
+	]}`)
+
+	for _, tc := range []struct {
+		name        string
+		mappedModel string
+		wantDummy   bool
+	}{
+		{"mapped to claude", "claude-opus-4-6-thinking", false},
+		{"mapped to gemini", "gemini-2.5-pro", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(writer)
+			c.Request = httptest.NewRequest(http.MethodPost, "/antigravity/v1beta/models/my-model:generateContent", bytes.NewReader(body))
+
+			upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`)),
+			}}}
+			svc := NewGeminiMessagesCompatService(nil, nil, nil, nil, nil, nil, upstream, nil, &config.Config{})
+			account := &Account{
+				ID: 14, Name: "apikey-relay", Platform: PlatformAntigravity, Type: AccountTypeAPIKey, Status: StatusActive,
+				Credentials: map[string]any{
+					"api_key":       "test-key",
+					"base_url":      "https://relay.example.test",
+					"model_mapping": map[string]any{"my-model": tc.mappedModel},
+				},
+			}
+
+			_, err := svc.ForwardNative(context.Background(), c, account, "my-model", "generateContent", false, body)
+			require.NoError(t, err)
+			require.Len(t, upstream.requestBodies, 1)
+			require.Equal(t, tc.wantDummy, strings.Contains(string(upstream.requestBodies[0]), geminiDummyThoughtSignature))
+			require.Contains(t, string(upstream.requestBodies[0]), `"thoughtSignature":"real-sig"`)
+		})
+	}
 }

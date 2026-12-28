@@ -49,7 +49,11 @@ image_storage:
   public_base_url: ""              # set to return public_base_url/key直链; empty → presigned URL
   presign_expiry_hours: 24         # presigned link TTL when public_base_url is empty
   max_download_bytes: 33554432     # cap when re-hosting an upstream image URL (32MB)
+
+image_task_result_ttl_seconds: 86400 # terminal task result retention; also accepts IMAGE_TASK_RESULT_TTL_SECONDS
 ```
+
+`image_task_result_ttl_seconds` controls how long a completed or failed task remains in Redis after it reaches a terminal state. It defaults to 24 hours; non-positive values use the default. It does not change the processing-task retention or the image execution timeout. The same duration is used for Redis expiration and the returned `expires_at`.
 
 When a task completes, each generated image is uploaded to the bucket and the result is rewritten to a compact form: `data[].url` points at the stored object (a permanent `public_base_url/key` link, or a time-limited presigned URL) and `b64_json` is removed. Only this small JSON is stored in Redis. If an upload fails, the task is marked `failed` rather than persisting the raw base64.
 

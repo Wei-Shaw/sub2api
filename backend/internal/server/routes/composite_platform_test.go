@@ -201,7 +201,18 @@ func TestCompositeTargetPlatformMiddlewareRejectsOnlyOAuthAmbiguousOwnership(t *
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := service.NewCompositeRouteResolver(nil)
 			resolver.SetModelOwnershipResolver(func(context.Context, int64, string) (service.CompositeModelOwnership, error) {
-				return service.CompositeModelOwnership{Ambiguous: true, OpenAIGatewayOAuthClaimed: tc.oauthClaimed}, nil
+				if tc.oauthClaimed {
+					// 遗留 Ambiguous 形态（无候选池）：含 OpenAI 网关族 OAuth 声明方时
+					// 入口必须拒绝，不能落到默认 Anthropic handler 后再按模型名猜平台。
+					return service.CompositeModelOwnership{Ambiguous: true, OpenAIGatewayOAuthClaimed: true}, nil
+				}
+				// composite 归属模型下 API Key 跨平台歧义是稳定候选池（Matched=true +
+				// CandidatePlatforms），由统一 OpenAI 兼容选择器解析平台，入口放行且
+				// 不在此解析单平台。
+				return service.CompositeModelOwnership{
+					Matched:            true,
+					CandidatePlatforms: []string{service.PlatformDeepseek, service.PlatformOpenAI},
+				}, nil
 			})
 			router := gin.New()
 			router.Use(gin.HandlerFunc(servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
@@ -413,6 +424,102 @@ func TestCompositeLiveRouteDispatchesBySessionModelNotTopLevelAlias(t *testing.T
 
 	router.ServeHTTP(w, req)
 
+	require.Equal(t, http.StatusNoContent, w.Code)
+}
+
+func TestCompositeGeminiTargetPlatformMiddlewareIgnoresForeignWildcardAndNarrowsAntigravityPool(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	runCase := func(t *testing.T, ownership service.CompositeModelOwnership, wantPlatform string) {
+		t.Helper()
+		resolver := service.NewCompositeRouteResolver(nil)
+		resolver.SetModelOwnershipResolver(func(context.Context, int64, string) (service.CompositeModelOwnership, error) {
+			return ownership, nil
+		})
+		router := gin.New()
+		router.Use(gin.HandlerFunc(servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			groupID := int64(1)
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+			})
+			c.Next()
+		})))
+		router.Use(compositeGeminiTargetPlatformMiddleware(resolver))
+		router.POST("/v1beta/models/*modelAction", func(c *gin.Context) {
+			platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+			require.True(t, ok)
+			require.Equal(t, wantPlatform, platform)
+			if source, hasSource := service.CompositeRouteSourceFromContext(c.Request.Context()); hasSource {
+				require.Equal(t, service.CompositeRouteSourceAccount, source,
+					"pool narrowed to single target must downgrade source to account_model so claim tier stays enforced")
+			}
+			c.Status(http.StatusNoContent)
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNoContent, w.Code)
+	}
+
+	t.Run("foreign_wildcard_does_not_override_gemini_v1beta_default", func(t *testing.T) {
+		runCase(t, service.CompositeModelOwnership{
+			Matched:               true,
+			TargetPlatform:        service.PlatformDeepseek,
+			RequiredClaimStrength: service.CompositeClaimWildcard,
+		}, service.PlatformGemini)
+	})
+
+	t.Run("antigravity_plus_openai_pool_narrows_to_antigravity", func(t *testing.T) {
+		runCase(t, service.CompositeModelOwnership{
+			Matched:               true,
+			CandidatePlatforms:    []string{service.PlatformAntigravity, service.PlatformOpenAI},
+			RequiredClaimStrength: service.CompositeClaimExplicit,
+		}, service.PlatformAntigravity)
+	})
+}
+
+func TestCompositeGeminiMiddlewareResolvesInteractionsBodyModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(77)
+	resolver := service.NewCompositeRouteResolver(compositeRouteRepoStub{
+		routes: []service.CompositeModelRoute{
+			{
+				GroupID:        groupID,
+				PublicModel:    "nb3-alias",
+				TargetPlatform: service.PlatformGemini,
+				UpstreamModel:  "gemini-nano-banana-3",
+				Enabled:        true,
+			},
+		},
+	})
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("api_key", &service.APIKey{
+			ID:      1,
+			GroupID: &groupID,
+			Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+		})
+		c.Next()
+	})
+	router.Use(compositeGeminiTargetPlatformMiddleware(resolver))
+	router.POST("/v1beta/interactions", func(c *gin.Context) {
+		platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.Equal(t, service.PlatformGemini, platform)
+		upstreamModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.Equal(t, "gemini-nano-banana-3", upstreamModel)
+		c.Status(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(`{"model":"models/nb3-alias","input":"draw"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
 	require.Equal(t, http.StatusNoContent, w.Code)
 }
 

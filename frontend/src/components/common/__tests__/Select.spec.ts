@@ -217,3 +217,73 @@ describe('Select remote search', () => {
     expect(labels).toEqual(['Alpha account'])
   })
 })
+
+describe('Select creatable and value search', () => {
+  it('renders search input and creates custom option even when options list is empty', async () => {
+    const wrapper = mount(Select, {
+      props: {
+        modelValue: '',
+        options: [],
+        creatable: true,
+        creatablePrefix: 'Use model',
+        valueKey: 'id',
+        labelKey: 'display_name',
+      },
+    })
+    unmountWrapper = () => wrapper.unmount()
+
+    await wrapper.get('button').trigger('click')
+    await nextTick()
+
+    const dropdown = document.body.querySelector<HTMLElement>('.select-dropdown-portal')
+    expect(dropdown).not.toBeNull()
+    const input = dropdown!.querySelector<HTMLInputElement>('.select-search-input')
+    expect(input).not.toBeNull()
+
+    input!.value = 'gpt-image-2.6-sunburst'
+    input!.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    const option = dropdown!.querySelector<HTMLElement>('.select-option')
+    expect(option).not.toBeNull()
+    expect(option!.textContent).toContain('Use model "gpt-image-2.6-sunburst"')
+
+    option!.click()
+    await nextTick()
+
+    expect(wrapper.emitted('update:modelValue')).toEqual([['gpt-image-2.6-sunburst']])
+  })
+
+  it('matches string option values when display labels use spaces', async () => {
+    const wrapper = mount(Select, {
+      props: {
+        modelValue: '',
+        searchable: true,
+        creatable: true,
+        creatablePrefix: 'Use model',
+        valueKey: 'id',
+        labelKey: 'display_name',
+        options: [
+          { id: 'gpt-image-2.6-sunburst', display_name: 'GPT Image 2.6 Sunburst' },
+          { id: 'gpt-5.6-sol', display_name: 'GPT-5.6 Sol' },
+        ],
+      },
+    })
+    unmountWrapper = () => wrapper.unmount()
+
+    await wrapper.get('button').trigger('click')
+    await nextTick()
+
+    const dropdown = document.body.querySelector<HTMLElement>('.select-dropdown-portal')!
+    const input = dropdown.querySelector<HTMLInputElement>('.select-search-input')!
+    input.value = 'gpt-image-2.6-sunburst'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    const labels = [...dropdown.querySelectorAll('.select-option-label')].map((el) => el.textContent)
+    expect(labels).toEqual([
+      'Use model "gpt-image-2.6-sunburst"',
+      'GPT Image 2.6 Sunburst',
+    ])
+  })
+})

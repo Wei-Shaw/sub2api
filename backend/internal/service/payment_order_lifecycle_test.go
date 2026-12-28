@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ type paymentOrderLifecycleQueryProvider struct {
 	cancelCalls       int
 	responses         []*payment.QueryOrderResponse
 	resp              *payment.QueryOrderResponse
+	queryErr          error
 }
 
 type paymentOrderLifecycleRedeemRepo struct {
@@ -59,6 +61,9 @@ func (p *paymentOrderLifecycleQueryProvider) CreatePayment(context.Context, paym
 func (p *paymentOrderLifecycleQueryProvider) QueryOrder(_ context.Context, tradeNo string) (*payment.QueryOrderResponse, error) {
 	p.lastQueryTradeNo = tradeNo
 	p.queryCalls++
+	if p.queryErr != nil {
+		return nil, p.queryErr
+	}
 	if len(p.responses) > 0 {
 		resp := p.responses[0]
 		if len(p.responses) > 1 {
@@ -722,6 +727,122 @@ func TestReconcilePendingPaymentOrdersQueriesAlipayOrder(t *testing.T) {
 	require.Equal(t, order.OutTradeNo, provider.lastQueryTradeNo)
 }
 
+func TestReconcilePendingPaymentOrders_OneCentOffsetFulfillsAndMismatchDoesNotCountRecovered(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("reconcile-tolerance@example.com").
+		SetPasswordHash("hash").
+		SetUsername("reconcile-tolerance-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Order 1: expected 20.00, upstream paid 20.01 (exact 1-cent float boundary #9521) -> fulfills.
+	orderOK, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(20).
+		SetPayAmount(20.00).
+		SetFeeRate(0).
+		SetRechargeCode("WXPAY-2001").
+		SetOutTradeNo("sub2_wxpay_2001").
+		SetPaymentType(payment.TypeWxpay).
+		SetPaymentTradeNo("").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPending).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Order 2: expected 20.00, upstream paid 15.00 (true mismatch) -> must NOT count as recovered,
+	// and CancelOrder must NOT cancel an order that upstream reports as paid.
+	orderMismatch, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(20).
+		SetPayAmount(20.00).
+		SetFeeRate(0).
+		SetRechargeCode("ALIPAY-MISMATCH").
+		SetOutTradeNo("sub2_alipay_mismatch").
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPending).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	userRepo := &mockUserRepo{
+		getByIDUser: &User{ID: user.ID, Email: user.Email, Username: user.Username, Balance: 0},
+	}
+	userRepo.updateBalanceFn = func(ctx context.Context, id int64, amount float64) error {
+		userRepo.getByIDUser.Balance += amount
+		return nil
+	}
+	redeemRepo := &paymentOrderLifecycleRedeemRepo{
+		codesByCode: map[string]*RedeemCode{
+			orderOK.RechargeCode:       {ID: 101, Code: orderOK.RechargeCode, Type: RedeemTypeBalance, Value: 20, Status: StatusUnused},
+			orderMismatch.RechargeCode: {ID: 102, Code: orderMismatch.RechargeCode, Type: RedeemTypeBalance, Value: 20, Status: StatusUnused},
+		},
+	}
+	redeemService := NewRedeemService(redeemRepo, userRepo, nil, nil, nil, client, nil, nil)
+
+	registry := payment.NewRegistry()
+	wxProvider := &paymentOrderLifecycleQueryProvider{
+		key: payment.TypeWxpay,
+		resp: &payment.QueryOrderResponse{
+			TradeNo: "wx-trade-2001",
+			Status:  payment.ProviderStatusPaid,
+			Amount:  20.01,
+		},
+	}
+	alipayProvider := &paymentOrderLifecycleQueryProvider{
+		key: payment.TypeAlipay,
+		resp: &payment.QueryOrderResponse{
+			TradeNo: "ali-trade-mismatch",
+			Status:  payment.ProviderStatusPaid,
+			Amount:  15.00,
+		},
+	}
+	registry.Register(wxProvider)
+	registry.Register(alipayProvider)
+
+	svc := &PaymentService{
+		entClient:       client,
+		registry:        registry,
+		redeemService:   redeemService,
+		userRepo:        userRepo,
+		providersLoaded: true,
+	}
+
+	recovered, err := svc.ReconcilePendingPaymentOrders(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, recovered, "only fulfilled order should count as recovered")
+
+	reloadedOK, err := client.PaymentOrder.Get(ctx, orderOK.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloadedOK.Status)
+	require.Equal(t, 20.0, userRepo.getByIDUser.Balance)
+
+	reloadedMismatch, err := client.PaymentOrder.Get(ctx, orderMismatch.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloadedMismatch.Status)
+
+	cancelOutcome, err := svc.CancelOrder(ctx, orderMismatch.ID, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, checkPaidResultAlreadyPaid, cancelOutcome)
+	reloadedAfterCancel, err := client.PaymentOrder.Get(ctx, orderMismatch.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloadedAfterCancel.Status)
+}
+
 func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsForAlipay(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
@@ -863,4 +984,61 @@ func newPaymentOrderLifecycleTestClient(t *testing.T) *dbent.Client {
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// Reproduces a production incident: the upstream status query failed with
+// "connection reset by peer" right at expiry, and the order was expired
+// without knowing whether it had been paid.
+func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("expire-query-failed@example.com").
+		SetPasswordHash("hash").
+		SetUsername("expire-query-failed-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	createOrder := func(outTradeNo string, expiresAt time.Time) *dbent.PaymentOrder {
+		order, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetAmount(100).
+			SetPayAmount(100).
+			SetFeeRate(0).
+			SetRechargeCode("RC-" + outTradeNo).
+			SetOutTradeNo(outTradeNo).
+			SetPaymentType(payment.TypeAlipay).
+			SetPaymentTradeNo("").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusPending).
+			SetExpiresAt(expiresAt).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("api.example.com").
+			Save(ctx)
+		require.NoError(t, err)
+		return order
+	}
+	justTimedOut := createOrder("sub2_expire_query_failed_recent", time.Now().Add(-time.Minute))
+	longTimedOut := createOrder("sub2_expire_query_failed_old", time.Now().Add(-paymentExpiryQueryRetryWindow-time.Minute))
+
+	registry := payment.NewRegistry()
+	provider := &paymentOrderLifecycleQueryProvider{queryErr: errors.New("read: connection reset by peer")}
+	registry.Register(provider)
+	svc := &PaymentService{entClient: client, registry: registry, providersLoaded: true}
+
+	expired, err := svc.ExpireTimedOutOrders(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, expired)
+	require.Zero(t, provider.cancelCalls, "an order whose upstream status is unknown must not be closed upstream")
+
+	reloaded, err := client.PaymentOrder.Get(ctx, justTimedOut.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloaded.Status, "a failed upstream query must not expire the order")
+
+	reloaded, err = client.PaymentOrder.Get(ctx, longTimedOut.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusExpired, reloaded.Status, "after the retry window the order expires anyway")
 }

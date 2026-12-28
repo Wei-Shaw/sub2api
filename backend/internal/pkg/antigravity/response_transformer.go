@@ -13,8 +13,68 @@ import (
 
 var ErrMalformedFunctionCall = errors.New("upstream returned MALFORMED_FUNCTION_CALL")
 
+// ErrInvalidOutputWithoutContent 表示上游以模型产出无效的结束原因结束，且没有 text 或 tool_use 内容，客户端应重试。
+var ErrInvalidOutputWithoutContent = errors.New("upstream finished with an invalid-output reason and no content")
+
+// refusalFinishReasons 是内容被过滤的结束原因，对应 Claude 的 refusal。
+var refusalFinishReasons = map[string]bool{
+	"SAFETY":             true,
+	"PROHIBITED_CONTENT": true,
+	"SPII":               true,
+	"BLOCKLIST":          true,
+	"IMAGE_SAFETY":       true,
+	"RECITATION":         true,
+}
+
+// invalidOutputFinishReasons 是模型产出的调用或响应无效的结束原因。
+var invalidOutputFinishReasons = map[string]bool{
+	"MALFORMED_FUNCTION_CALL": true,
+	"UNEXPECTED_TOOL_CALL":    true,
+	"TOO_MANY_TOOL_CALLS":     true,
+	"MALFORMED_RESPONSE":      true,
+}
+
+// hasVisibleContent 判断响应里是否有 text 或 tool_use 块（思考块不算）。
+func hasVisibleContent(blocks []ClaudeContentItem) bool {
+	for _, block := range blocks {
+		if block.Type == "text" || block.Type == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeStopReason 把 Gemini finishReason 映射为 Claude stop_reason。
+func claudeStopReason(finishReason string, usedTool bool) string {
+	switch {
+	case refusalFinishReasons[finishReason]:
+		return "refusal"
+	case usedTool:
+		return "tool_use"
+	case finishReason == "MAX_TOKENS":
+		return "max_tokens"
+	default:
+		return "end_turn"
+	}
+}
+
+// ResponseTransformOptions 调整 Gemini→Claude 非流式转换的输出；零值不改变输出。
+type ResponseTransformOptions struct {
+	// ThinkingSignaturePrefix 加在 thinking 块签名前；tool_use 的签名不加。
+	ThinkingSignaturePrefix string
+	// DropTextSignatures 丢弃 text part 上的签名，不再输出只为承载它的空 thinking 块。
+	// Vertex 只强制校验 functionCall part 的签名，见
+	// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
+	DropTextSignatures bool
+}
+
 // TransformGeminiToClaude 将 Gemini 响应转换为 Claude 格式（非流式）
 func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *ClaudeUsage, error) {
+	return TransformGeminiToClaudeWithOptions(geminiResp, originalModel, ResponseTransformOptions{})
+}
+
+// TransformGeminiToClaudeWithOptions 同 TransformGeminiToClaude，按 opts 调整输出。
+func TransformGeminiToClaudeWithOptions(geminiResp []byte, originalModel string, opts ResponseTransformOptions) ([]byte, *ClaudeUsage, error) {
 	// 解包 v1internal 响应
 	var v1Resp V1InternalResponse
 	if err := json.Unmarshal(geminiResp, &v1Resp); err != nil {
@@ -37,13 +97,25 @@ func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *
 		v1Resp.ModelVersion = directResp.ModelVersion
 	}
 
-	if len(v1Resp.Response.Candidates) > 0 && v1Resp.Response.Candidates[0].FinishReason == "MALFORMED_FUNCTION_CALL" {
-		return nil, nil, ErrMalformedFunctionCall
-	}
-
 	// 使用处理器转换
 	processor := NewNonStreamingProcessor()
+	processor.dropTextSignatures = opts.DropTextSignatures
 	claudeResp := processor.Process(&v1Resp.Response, v1Resp.ResponseID, originalModel)
+	if len(v1Resp.Response.Candidates) > 0 && !hasVisibleContent(claudeResp.Content) {
+		switch finishReason := v1Resp.Response.Candidates[0].FinishReason; {
+		case finishReason == "MALFORMED_FUNCTION_CALL":
+			return nil, nil, ErrMalformedFunctionCall
+		case invalidOutputFinishReasons[finishReason]:
+			return nil, nil, fmt.Errorf("%w: %s", ErrInvalidOutputWithoutContent, finishReason)
+		}
+	}
+	if opts.ThinkingSignaturePrefix != "" {
+		for i := range claudeResp.Content {
+			if block := &claudeResp.Content[i]; block.Type == "thinking" && block.Signature != "" {
+				block.Signature = opts.ThinkingSignaturePrefix + block.Signature
+			}
+		}
+	}
 
 	// 序列化
 	respBytes, err := json.Marshal(claudeResp)
@@ -62,6 +134,8 @@ type NonStreamingProcessor struct {
 	thinkingSignature string
 	trailingSignature string
 	hasToolCall       bool
+	// dropTextSignatures 见 ResponseTransformOptions.DropTextSignatures。
+	dropTextSignatures bool
 }
 
 // NewNonStreamingProcessor 创建非流式响应处理器
@@ -134,11 +208,16 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 			toolID = fmt.Sprintf("%s-%s", part.FunctionCall.Name, generateRandomID())
 		}
 
+		// 无参调用也要带 input 字段：Anthropic 的 tool_use 块要求 input 是对象。
+		input := part.FunctionCall.Args
+		if input == nil {
+			input = map[string]any{}
+		}
 		item := ClaudeContentItem{
 			Type:  "tool_use",
 			ID:    toolID,
 			Name:  part.FunctionCall.Name,
-			Input: part.FunctionCall.Args,
+			Input: input,
 		}
 
 		if signature != "" {
@@ -171,6 +250,9 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 				p.thinkingSignature = signature
 			}
 		} else {
+			if p.dropTextSignatures {
+				signature = ""
+			}
 			// 普通 Text
 			if part.Text == "" {
 				// 空 text 带签名 - 暂存
@@ -276,11 +358,9 @@ func (p *NonStreamingProcessor) buildResponse(geminiResp *GeminiResponse, respon
 		}
 	}
 
-	stopReason := "end_turn"
-	if p.hasToolCall {
-		stopReason = "tool_use"
-	} else if finishReason == "MAX_TOKENS" {
-		stopReason = "max_tokens"
+	stopReason := claudeStopReason(finishReason, p.hasToolCall)
+	if geminiResp.promptBlocked() {
+		stopReason = "refusal"
 	}
 
 	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，

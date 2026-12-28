@@ -20,14 +20,24 @@ import (
 
 // Cancel rate limit configuration constants.
 const (
-	rateLimitUnitDay           = "day"
-	rateLimitUnitMinute        = "minute"
-	rateLimitUnitHour          = "hour"
-	rateLimitModeFixed         = "fixed"
-	checkPaidResultAlreadyPaid = "already_paid"
-	checkPaidResultCancelled   = "cancelled"
+	rateLimitUnitDay               = "day"
+	rateLimitUnitMinute            = "minute"
+	rateLimitUnitHour              = "hour"
+	rateLimitModeFixed             = "fixed"
+	checkPaidResultAlreadyPaid     = "already_paid"
+	checkPaidResultPaidUnfulfilled = "paid_unfulfilled"
+	checkPaidResultCancelled       = "cancelled"
+	// checkPaidResultQueryFailed means the upstream status is unknown: the
+	// order may already be paid, so expiry must not close it yet.
+	checkPaidResultQueryFailed = "query_failed"
 
 	pendingPaymentReconcileLimit = 20
+
+	// paymentExpiryQueryRetryWindow bounds how long the expiry job keeps a
+	// timed-out order pending while the upstream status query keeps failing.
+	// After it the order expires anyway; a late success webhook still
+	// recovers it.
+	paymentExpiryQueryRetryWindow = time.Hour
 )
 
 type checkPaidOptions struct {
@@ -123,8 +133,13 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 
 func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
-		if s.checkPaid(ctx, o) == checkPaidResultAlreadyPaid {
+		switch s.checkPaid(ctx, o) {
+		case checkPaidResultAlreadyPaid, checkPaidResultPaidUnfulfilled:
 			return checkPaidResultAlreadyPaid, nil
+		case checkPaidResultQueryFailed:
+			if fs == OrderStatusExpired && time.Since(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
+				return checkPaidResultQueryFailed, nil
+			}
 		}
 	}
 	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending)).SetStatus(fs).Save(ctx)
@@ -163,7 +178,7 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 	finishProviderCall()
 	if err != nil {
 		slog.Warn("query upstream failed", "orderID", o.ID, "error", err)
-		return ""
+		return checkPaidResultQueryFailed
 	}
 	if resp.Status == payment.ProviderStatusPaid {
 		if !isValidProviderAmount(resp.Amount) {
@@ -194,7 +209,9 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		}
 		if err := s.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
 			slog.Error("fulfillment failed during checkPaid", "orderID", o.ID, "error", err)
-			// Still return already_paid — order was paid, fulfillment can be retried
+			// Upstream confirmed payment so callers must not cancel or expire the order,
+			// while reconciliation must not count an unfulfilled order as recovered.
+			return checkPaidResultPaidUnfulfilled
 		}
 		return checkPaidResultAlreadyPaid
 	}
@@ -292,7 +309,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 	// Only verify orders that are still pending or recently expired
 	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, o)
-		if result == checkPaidResultAlreadyPaid {
+		if result == checkPaidResultAlreadyPaid || result == checkPaidResultPaidUnfulfilled {
 			// Reload order to get updated status
 			o, err = s.entClient.PaymentOrder.Get(ctx, o.ID)
 			if err != nil {
@@ -389,6 +406,10 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 		outcome, _ := s.cancelCore(ctx, o, OrderStatusExpired, "system", "order expired")
 		if outcome == checkPaidResultAlreadyPaid {
 			slog.Info("order was paid during expiry", "orderID", o.ID)
+			continue
+		}
+		if outcome == checkPaidResultQueryFailed {
+			slog.Warn("upstream query failed, keeping order pending for the next expiry run", "orderID", o.ID)
 			continue
 		}
 		if outcome != "" {

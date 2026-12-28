@@ -129,7 +129,7 @@ func (s *AntigravityOAuthService) ExchangeCode(ctx context.Context, input *Antig
 	s.sessionStore.Delete(input.SessionID)
 
 	// 计算过期时间（减去 5 分钟安全窗口）
-	expiresAt := time.Now().Unix() + tokenResp.ExpiresIn - 300
+	expiresAt := time.Now().Unix() + tokenResp.ExpiresIn - int64(antigravityOAuthExpirySkew/time.Second)
 
 	result := &AntigravityTokenInfo{
 		AccessToken:  tokenResp.AccessToken,
@@ -166,6 +166,8 @@ func (s *AntigravityOAuthService) ExchangeCode(ctx context.Context, input *Antig
 	return result, nil
 }
 
+const antigravityOAuthExpirySkew = 5 * time.Minute
+
 // RefreshToken 刷新 token
 func (s *AntigravityOAuthService) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*AntigravityTokenInfo, error) {
 	var lastErr error
@@ -176,7 +178,9 @@ func (s *AntigravityOAuthService) RefreshToken(ctx context.Context, refreshToken
 			if backoff > 30*time.Second {
 				backoff = 30 * time.Second
 			}
-			time.Sleep(backoff)
+			if err := waitOAuthRetry(ctx, backoff); err != nil {
+				return nil, fmt.Errorf("wait before token refresh retry: %w", err)
+			}
 		}
 
 		client, err := antigravity.NewClient(proxyURL)
@@ -186,7 +190,7 @@ func (s *AntigravityOAuthService) RefreshToken(ctx context.Context, refreshToken
 		tokenResp, err := client.RefreshToken(ctx, refreshToken)
 		if err == nil {
 			now := time.Now()
-			expiresAt := now.Unix() + tokenResp.ExpiresIn - 300
+			expiresAt := now.Unix() + tokenResp.ExpiresIn - int64(antigravityOAuthExpirySkew/time.Second)
 			fmt.Printf("[AntigravityOAuth] Token refreshed: expires_in=%d, expires_at=%d (%s)\n",
 				tokenResp.ExpiresIn, expiresAt, time.Unix(expiresAt, 0).Format("2006-01-02 15:04:05"))
 			return &AntigravityTokenInfo{
@@ -344,7 +348,9 @@ func (s *AntigravityOAuthService) loadProjectIDWithRetry(ctx context.Context, ac
 			if backoff > 8*time.Second {
 				backoff = 8 * time.Second
 			}
-			time.Sleep(backoff)
+			if err := waitOAuthRetry(ctx, backoff); err != nil {
+				return nil, fmt.Errorf("wait before project lookup retry: %w", err)
+			}
 		}
 
 		client, err := antigravity.NewClient(proxyURL)

@@ -94,6 +94,7 @@ const sourceGroup = {
   image_price_1k: null,
   image_price_2k: null,
   image_price_4k: null,
+  image_price_8k: null,
   video_rate_independent: false,
   video_rate_multiplier: 1,
   video_price_480p: null,
@@ -263,7 +264,10 @@ describe("GroupsView Codex manifest binding", () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="codex-manifest-value"]').text()).toBe(
-      JSON.stringify(sourceGroup.codex_models_manifest_config),
+      JSON.stringify({
+        ...sourceGroup.codex_models_manifest_config,
+        keep_hidden_auto_modes: false,
+      }),
     );
 
     await wrapper.get('[data-testid="codex-manifest-enable"]').trigger("click");
@@ -281,6 +285,7 @@ describe("GroupsView Codex manifest binding", () => {
         enabled: true,
         account_ids: [17],
         fallback_to_scheduler: false,
+        keep_hidden_auto_modes: false,
       }),
     );
 

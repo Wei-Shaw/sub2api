@@ -8,7 +8,7 @@ var temperatureRejectingFamilies = []string{
 }
 
 func RejectsTemperature(model string) bool {
-	if IsOpus55(model) || IsFable52(model) || IsMythos52(model) {
+	if Claude56ModelID(model) != "" || IsOpus55(model) || IsFable52(model) || IsMythos52(model) {
 		return true
 	}
 	id := normalizeEffortModelID(model)

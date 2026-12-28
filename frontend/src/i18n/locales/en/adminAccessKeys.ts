@@ -98,6 +98,10 @@ export default {
       "label": "Use an OpenAI reset to restore quota",
       "category": "OpenAI"
     },
+    "claude_dresets_dread": {
+      "label": "Read remaining Claude resets (never uses one)",
+      "category": "Claude"
+    },
     "openai_dreferrals_dread": {
       "label": "Read OpenAI referral eligibility and remaining invitations",
       "category": "OpenAI"

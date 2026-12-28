@@ -468,7 +468,12 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) 
 	if c == nil || accountID <= 0 {
 		return
 	}
+	// 尝试级元数据随账号切换重置：Handler 在账号 failover 间复用同一个 Gin
+	// context，上一账号的实际出站端点/模型不得泄漏到下一账号的失败日志。
 	service.ClearOpsUpstreamModel(c)
+	service.ClearOpsUpstreamEndpoint(c)
+	service.ClearActualOpenAIUpstreamEndpoint(c)
+	service.SetOpsLocalErrorType(c, "", "")
 	c.Set(opsAccountIDKey, accountID)
 	if c.Request != nil {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountID, accountID)
@@ -542,6 +547,7 @@ type opsCaptureWriterState struct {
 	sseCapturing   bool
 	terminalError  parsedOpsError
 	terminalFound  bool
+	errorEvent     sseErrorEvent
 	ctx            *gin.Context
 }
 
@@ -590,6 +596,7 @@ func acquireOpsCaptureWriterFromPool(pool opsCaptureWriterStatePool, rw gin.Resp
 	state.sseCapturing = false
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
+	state.errorEvent = sseErrorEvent{}
 	state.ctx = nil
 	generation := state.generation
 	state.mu.Unlock()
@@ -834,7 +841,80 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 	return rw.WriteString(s)
 }
 
+func (w *opsCaptureWriter) SetReadDeadline(deadline time.Time) error {
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return errors.New("response writer released")
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	return http.NewResponseController(rw).SetReadDeadline(deadline)
+}
+
+func (w *opsCaptureWriter) SetWriteDeadline(deadline time.Time) error {
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return errors.New("response writer released")
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	return http.NewResponseController(rw).SetWriteDeadline(deadline)
+}
+
 var _ gin.ResponseWriter = (*opsCaptureWriter)(nil)
+
+// writeErrorEvent sends data as an SSE event named error, unless the client already got one.
+// Ops captures data as it was given in both cases, so it records the same failure.
+func writeErrorEvent(writer gin.ResponseWriter, data string) error {
+	w, ok := writer.(*opsCaptureWriter)
+	if !ok {
+		_, err := writer.WriteString("event: error\n" + data)
+		return err
+	}
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return nil
+	}
+	sent := state.errorEvent.sent
+	state.captureResponseChunk([]byte(data), rw.Status())
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	if sent {
+		return nil
+	}
+	_, err := rw.WriteString("event: error\n" + data)
+	return err
+}
+
+// sseErrorEvent reads a stream like the Anthropic SDKs: the event name loses one space after
+// the colon and nothing else, and the event is out only once a blank line ends it.
+type sseErrorEvent struct {
+	line  []byte
+	cr    bool
+	named bool
+	sent  bool
+}
+
+func (e *sseErrorEvent) follow(chunk []byte) {
+	for _, b := range chunk {
+		crlf := e.cr && b == '\n'
+		e.cr = b == '\r'
+		switch {
+		case crlf:
+		case b != '\n' && b != '\r':
+			if len(e.line) <= len("event: error") {
+				e.line = append(e.line, b)
+			}
+		case len(e.line) == 0:
+			e.sent = e.sent || e.named
+		default:
+			if name, ok := bytes.CutPrefix(e.line, []byte("event:")); ok {
+				e.named = string(bytes.TrimPrefix(name, []byte{' '})) == "error"
+			}
+			e.line = e.line[:0]
+		}
+	}
+}
 
 func isOpsTerminalSSEFrame(frame []byte) bool {
 	eventType, payload := parseOpsSSEFrameEnvelope(frame)
@@ -917,6 +997,7 @@ func (state *opsCaptureWriterState) captureResponseChunk(chunk []byte, status in
 		return
 	}
 	if state.sseCapturing {
+		state.errorEvent.follow(chunk)
 		state.appendTerminalProbe(chunk)
 		state.appendCapturedResponse(chunk)
 		return
@@ -928,6 +1009,7 @@ func (state *opsCaptureWriterState) captureResponseChunk(chunk []byte, status in
 		!mayContainOpsTerminalSSE(chunk) {
 		return
 	}
+	state.errorEvent.follow(chunk)
 	for i, b := range chunk {
 		if state.skipLF {
 			state.skipLF = false
@@ -1120,6 +1202,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		if status < 400 {
 			if parsed.StreamFailure {
 				status = inferStreamFailureStatus(c, parsed)
+				if service.IsOpsRequestScopedError(c) && status >= http.StatusInternalServerError {
+					status = http.StatusBadRequest
+				}
 			} else {
 				// A marked in-band error is a visible request failure even though its
 				// wire status is already 200. Otherwise retain recovered attempts as a
@@ -1183,12 +1268,18 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			}
 		}
 
-		// Google 格式错误体没有 type 字段：按网关回写时登记的错误类型补齐。
-		if errType, code := service.OpsLocalErrorType(c); errType != "" && !parsed.StreamFailure &&
-			(parsed.ErrorType == "" || parsed.ErrorType == "api_error") {
-			parsed.ErrorType = errType
-			if code != "" {
-				parsed.Code = code
+		// Google 格式错误体没有 type 字段，或请求级客户端失败携带非标准类型：按网关回写时登记的错误类型补齐。
+		if errType, code := service.OpsLocalErrorType(c); errType != "" {
+			if service.IsOpsRequestScopedError(c) && (parsed.StreamFailure || !isKnownOpsErrorType(parsed.ErrorType) || parsed.ErrorType == "api_error") {
+				parsed.ErrorType = errType
+				if code != "" && parsed.Code == "" {
+					parsed.Code = code
+				}
+			} else if !parsed.StreamFailure && (parsed.ErrorType == "" || parsed.ErrorType == "api_error") {
+				parsed.ErrorType = errType
+				if code != "" {
+					parsed.Code = code
+				}
 			}
 		}
 		normalizedType := normalizeOpsErrorType(parsed.ErrorType, parsed.Code)
@@ -2051,6 +2142,10 @@ func inferResponsesFailedOpsErrorType(code string) string {
 		return "service_unavailable_error"
 	case "authentication_failed":
 		return "authentication_error"
+	case service.OpenAIUpstreamStreamReadErrorCode,
+		service.OpenAIUpstreamHTTP2StreamErrorCode,
+		service.OpenAIUpstreamStreamTruncatedCode:
+		return "upstream_error"
 	default:
 		return ""
 	}
@@ -2163,6 +2258,10 @@ func normalizeOpsErrorType(errType string, code string) string {
 		return "billing_error"
 	case opsCodeUsageLimitExceeded, opsCodeSubscriptionNotFound, opsCodeSubscriptionInvalid:
 		return "subscription_error"
+	case service.OpenAIUpstreamStreamReadErrorCode,
+		service.OpenAIUpstreamHTTP2StreamErrorCode,
+		service.OpenAIUpstreamStreamTruncatedCode:
+		return "upstream_error"
 	default:
 		return "api_error"
 	}

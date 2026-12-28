@@ -87,7 +87,7 @@ func (c *Coordinator) checkBlocking(ctx context.Context, req Request) Decision {
 }
 
 func (c *Coordinator) checkLegacy(ctx context.Context, req Request) (*LegacyDecision, error) {
-	if c.legacy == nil {
+	if c.legacy == nil || req.SkipLegacy {
 		return nil, nil
 	}
 	return c.legacy.Check(ctx, req)

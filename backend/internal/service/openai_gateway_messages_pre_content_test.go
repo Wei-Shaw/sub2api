@@ -3,6 +3,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -68,14 +69,94 @@ func TestForwardAsAnthropic_PreContentMissingTerminalFailsOver(t *testing.T) {
 	require.False(t, c.Writer.Written())
 }
 
-func TestForwardAsAnthropic_PreContentReadErrorDoesNotFailOver(t *testing.T) {
-	reader := &errAfterReader{data: strings.NewReader(preContentCreatedFrame), err: io.ErrUnexpectedEOF}
-	rec, _, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(reader))
+func TestForwardAsAnthropic_PreContentReadErrorFailsOver(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		keepalive int
+		code      string
+	}{
+		{"http2 reset", errStreamReadFailoverHTTP2, 0, OpenAIUpstreamHTTP2StreamErrorCode},
+		{"http2 reset, keepalive loop", errStreamReadFailoverHTTP2, 30, OpenAIUpstreamHTTP2StreamErrorCode},
+		{"unexpected EOF", io.ErrUnexpectedEOF, 0, OpenAIUpstreamStreamReadErrorCode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := rawChatCompletionsTestConfig()
+			cfg.Gateway.StreamKeepaliveInterval = tc.keepalive
+			rec, c, err := forwardPreContent(t, cfg, nil, &errTailReader{data: []byte(preContentCreatedFrame), err: tc.err})
 
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Equal(t, tc.code, failoverErr.StreamReadErrorCode)
+			require.Empty(t, rec.Body.String())
+			require.False(t, c.Writer.Written())
+		})
+	}
+}
+
+func TestForwardAsAnthropic_PreContentReadErrorAfterPingFailsOver(t *testing.T) {
+	cfg := rawChatCompletionsTestConfig()
+	cfg.Gateway.StreamKeepaliveInterval = 1
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(pw, preContentCreatedFrame)
+		time.Sleep(1300 * time.Millisecond)
+		_ = pw.CloseWithError(errStreamReadFailoverHTTP2)
+	}()
+	rec, _, err := forwardPreContent(t, cfg, nil, pr)
+
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr), "a read error never fails over: %v", err)
-	require.Contains(t, rec.Body.String(), "message_start")
+	require.ErrorAs(t, err, &failoverErr)
+	require.Regexp(t, `^(event: ping\ndata: \{"type":"ping"\}\n\n)+$`, rec.Body.String())
+}
+
+func TestForwardAsAnthropic_PreContentReadErrorAfterFailedPingDoesNotFailOver(t *testing.T) {
+	cfg := rawChatCompletionsTestConfig()
+	cfg.Gateway.StreamKeepaliveInterval = 1
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(pw, preContentCreatedFrame)
+		time.Sleep(1300 * time.Millisecond)
+		_ = pw.CloseWithError(errStreamReadFailoverHTTP2)
+	}()
+	_, c, body := newPreContentContext()
+	c.Writer = &failingGinWriter{ResponseWriter: c.Writer}
+	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: &httpUpstreamRecorder{resp: newStreamReadFailoverResponse(pr)}}
+	result, err := svc.ForwardAsAnthropic(context.Background(), c, rawChatCompletionsTestAccount(), body, "", "")
+
+	require.ErrorIs(t, err, errStreamReadFailoverHTTP2)
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr))
+	require.NotNil(t, result)
+	require.True(t, result.ClientDisconnect)
+	require.Empty(t, streamReadFailoverEvents(c))
+}
+
+func TestForwardAsAnthropic_PreContentReadErrorDoesNotFailOverOnClientCancelOrLineLimit(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+	}{
+		{"client cancel", canceled, errStreamReadFailoverHTTP2},
+		{"local line limit", context.Background(), bufio.ErrTooLong},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, c, body := newPreContentContext()
+			c.Request = c.Request.WithContext(tc.ctx)
+			upstream := &httpUpstreamRecorder{resp: newStreamReadFailoverResponse(&errTailReader{data: []byte(preContentCreatedFrame), err: tc.err})}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			_, err := svc.ForwardAsAnthropic(context.Background(), c, rawChatCompletionsTestAccount(), body, "", "")
+
+			require.ErrorIs(t, err, tc.err)
+			var failoverErr *UpstreamFailoverError
+			require.False(t, errors.As(err, &failoverErr))
+			require.Empty(t, streamReadFailoverEvents(c))
+			require.Contains(t, rec.Body.String(), "message_start")
+		})
+	}
 }
 
 func TestForwardAsAnthropic_PreContentPingKeepsFailover(t *testing.T) {
@@ -114,6 +195,67 @@ func TestForwardAsAnthropic_ContentReleasedNeverFailsOver(t *testing.T) {
 	text := strings.Index(body, `"text":"partial"`)
 	errEvt := strings.Index(body, "event: error")
 	require.True(t, start >= 0 && text > start && errEvt > text, "body order: %q", body)
+}
+
+func TestForwardAsAnthropic_InterruptedAfterContent(t *testing.T) {
+	const partial = preContentCreatedFrame + `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	for _, tc := range []struct {
+		name, tail string
+		readErr    error
+		keepalive  int
+	}{
+		{"eof", "", io.EOF, 0},
+		{"eof_with_keepalive", "", io.EOF, 15},
+		{"done_without_terminal", "data: [DONE]\n\n", io.EOF, 0},
+		{"done_with_keepalive", "data: [DONE]\n\n", io.EOF, 15},
+		{"read_error", "", io.ErrUnexpectedEOF, 0},
+		{"read_error_with_keepalive", "", io.ErrUnexpectedEOF, 15},
+		{"upstream_canceled", "", context.Canceled, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := rawChatCompletionsTestConfig()
+			cfg.Gateway.StreamKeepaliveInterval = tc.keepalive
+			rec, _, err := forwardPreContent(t, cfg, nil, &errTailReader{data: []byte(partial + tc.tail), err: tc.readErr})
+			if tc.readErr == io.EOF {
+				require.ErrorContains(t, err, "missing terminal event")
+			} else {
+				require.ErrorIs(t, err, tc.readErr)
+			}
+			var failoverErr *UpstreamFailoverError
+			require.False(t, errors.As(err, &failoverErr))
+			require.Equal(t, http.StatusOK, rec.Code)
+			before, last, ok := strings.Cut(rec.Body.String(), "\n\nevent: error\ndata: ")
+			require.True(t, ok)
+			require.Contains(t, before, `"text":"partial"`)
+			require.NotContains(t, before, "event: message_stop")
+			require.True(t, strings.HasSuffix(last, "\n\n"))
+			require.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"Upstream stream interrupted"}}`, last)
+		})
+	}
+}
+
+func TestForwardAsAnthropic_InterruptedAfterClientCancel(t *testing.T) {
+	_, _, body := newPreContentContext()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writer := &cancelOnFirstWriteResponseWriter{cancel: cancel}
+	c, _ := gin.CreateTestContext(writer)
+	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", bytes.NewReader(body))
+	stream := preContentCreatedFrame + `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       &errTailReader{data: []byte(stream), err: io.ErrUnexpectedEOF},
+	}}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+	_, err := svc.ForwardAsAnthropic(ctx, c, rawChatCompletionsTestAccount(), body, "", "")
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Contains(t, writer.body.String(), `"text":"partial"`)
+	require.NotContains(t, writer.body.String(), "event: error")
+	require.Zero(t, c.GetInt(OpsUpstreamStatusCodeKey))
+	events, _ := c.Get(OpsUpstreamErrorsKey)
+	require.Empty(t, events)
 }
 
 func TestForwardAsAnthropic_TerminalBeforeContentReleasesPrelude(t *testing.T) {

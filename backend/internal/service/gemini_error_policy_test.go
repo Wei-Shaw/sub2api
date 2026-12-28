@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -784,6 +785,74 @@ func TestHandleGeminiUpstreamError_VertexMessageRetryHintUsesParsedDelay(t *test
 	require.Equal(t, 1, repo.rateLimitCalls)
 	require.Equal(t, int64(607), repo.lastRateLimitID)
 	require.WithinDuration(t, before.Add(5*time.Second), repo.lastRateLimitReset, 2*time.Second)
+}
+
+func TestHandleGeminiUpstreamError_APIKeySubsecondRetryHint(t *testing.T) {
+	tests := []struct {
+		name   string
+		body   string
+		offset time.Duration
+		wait   time.Duration
+	}{
+		{
+			name: "fractional_milliseconds",
+			body: `{"error":{"message":"Quota exceeded. Please retry in 736.228256ms."}}`,
+			wait: time.Second,
+		},
+		{
+			name:   "deadline_crosses_second_boundary",
+			body:   `{"error":{"message":"Please retry in 999ms."}}`,
+			offset: 999 * time.Millisecond,
+			wait:   1001 * time.Millisecond,
+		},
+		{
+			name:   "deadline_on_second_boundary",
+			body:   `{"error":{"message":"Please retry in 999ms."}}`,
+			offset: time.Millisecond,
+			wait:   999 * time.Millisecond,
+		},
+		{
+			name: "zero_retry_info_does_not_mask_hint",
+			body: `{"error":{"message":"Please retry in 736.228256ms.","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0s"}]}}`,
+			wait: time.Second,
+		},
+		{
+			name: "positive_retry_info_takes_priority",
+			body: `{"error":{"message":"Please retry in 736.228256ms.","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3.5s"}]}}`,
+			wait: 4 * time.Second,
+		},
+		{
+			name: "daily_quota_takes_priority",
+			body: `{"error":{"message":"Quota exceeded for requests per day. Please retry in 736.228256ms."}}`,
+		},
+		{
+			name: "zero_delay_is_not_a_positive_hint",
+			body: `{"error":{"message":"Please retry in 0ms.","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0s"}]}}`,
+		},
+		{
+			name: "invalid_unit",
+			body: `{"error":{"message":"Please retry in 736.228256msec."}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				repo := &rateLimit429AccountRepoStub{}
+				svc := &GeminiMessagesCompatService{accountRepo: repo}
+				account := &Account{ID: 608, Platform: PlatformGemini, Type: AccountTypeAPIKey}
+				time.Sleep(tt.offset)
+				want := time.Now().Add(tt.wait)
+				if tt.wait == 0 {
+					want = time.Unix(*nextGeminiDailyResetUnix(), 0)
+				}
+
+				svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, []byte(tt.body))
+
+				require.Equal(t, account.ID, repo.lastRateLimitID)
+				require.Equal(t, want.UnixNano(), repo.lastRateLimitReset.UnixNano())
+			})
+		})
+	}
 }
 
 // API Key（AI Studio）无法解析重置时间时仍冷却到 PST 午夜，行为保持不变。

@@ -43,6 +43,12 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if isStagedFilesUploadRoute(c) {
+			// /v1/files 由内存暂存器直接流式校验单次 file 与 purpose 字段，
+			// 不在中间件层预读整个 multipart 请求体。
+			c.Next()
+			return
+		}
 
 		body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
 		if err != nil {

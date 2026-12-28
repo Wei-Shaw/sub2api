@@ -7,13 +7,11 @@ import (
 )
 
 func (s *GatewayService) ExpandAnthropicLongContextModels(ctx context.Context, group *Group, models []string) []string {
-	var accounts []Account
-	var err error
+	var groupID *int64
 	if group != nil {
-		accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, group.ID)
-	} else {
-		accounts, err = s.accountRepo.ListSchedulable(ctx)
+		groupID = &group.ID
 	}
+	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
 	if err != nil {
 		return models
 	}
