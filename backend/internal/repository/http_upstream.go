@@ -217,6 +217,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 
 	// 执行请求（按配置对上游 JSON 请求体做 gzip 压缩）
 	client := s.httpClientForUpstreamRequest(entry.client, req)
+	client = httpClientWithClosedIdleResend(client)
 	client = s.httpClientWithGzip(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
@@ -279,6 +280,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	}
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
+	client = httpClientWithClosedIdleResend(client)
 	client = s.httpClientWithGzip(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
@@ -320,6 +322,48 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 	decompressResponseBody(resp)
 	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	return resp, nil
+}
+
+// maxClosedIdleResends is above one because an upstream that is draining closes
+// many pooled connections at once, and a resend can take another of them.
+const maxClosedIdleResends = 3
+
+// closedIdleResendTransport sends a request again when net/http finds that the
+// server had closed the pooled connection before any of the request was written
+// to it. net/http does this itself for idempotent requests only. Marking a POST
+// idempotent with an Idempotency-Key header would also make net/http repeat it
+// after a reset, when the server may already have processed it.
+type closedIdleResendTransport struct {
+	base http.RoundTripper
+}
+
+// httpClientWithClosedIdleResend goes under the wrappers that send requests of
+// their own, so that each of those requests is covered too.
+func httpClientWithClosedIdleResend(client *http.Client) *http.Client {
+	clone := *client
+	clone.Transport = &closedIdleResendTransport{base: client.Transport}
+	return &clone
+}
+
+func (t *closedIdleResendTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	for range maxClosedIdleResends {
+		// net/http does not export this error.
+		if err == nil || err.Error() != "http: server closed idle connection" ||
+			(req.Body != nil && req.Body != http.NoBody && req.GetBody == nil) {
+			break
+		}
+		resend := req.WithContext(req.Context())
+		if req.GetBody != nil {
+			body, bodyErr := req.GetBody()
+			if bodyErr != nil {
+				break
+			}
+			resend.Body = body
+		}
+		resp, err = t.base.RoundTrip(resend)
+	}
+	return resp, err
 }
 
 type cancelOnCloseBody struct {
