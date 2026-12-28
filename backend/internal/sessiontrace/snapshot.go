@@ -81,7 +81,7 @@ func (t *capture) snapshot(full bool) Detail {
 		remaining -= len(x.Sent.Body)
 		x.Returned = a.received.decode(r, min(bodyLimit, remaining))
 		remaining -= len(x.Returned.Body)
-		reply := parseReply(x.Returned.Body)
+		reply := x.finalizeReply()
 		d.Replies = append(d.Replies, reply)
 		if i == len(attempts)-1 {
 			s.AccountID = a.account
@@ -94,7 +94,7 @@ func (t *capture) snapshot(full bool) Detail {
 			for _, v := range reply.Tools {
 				s.Tools = append(s.Tools, Tool{ID: v.ID, Name: v.Name, Preview: v.Preview})
 			}
-			s.Failed = s.Failed || x.Failed || x.Returned.Status >= 400 || reply.Stop == "failed" || reply.Stop == "error"
+			s.Failed = s.Failed || x.Failed
 		}
 		if x.Sent.Body != "" && x.Sent.Body == p.Received.Body {
 			x.Sent.Unchanged = true

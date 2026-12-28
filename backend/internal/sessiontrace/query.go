@@ -248,8 +248,8 @@ func (r *Recorder) Detail(ctx context.Context, id string) (Detail, error) {
 		d.Packets = p
 		d.Replies = []Reply{}
 		if p != nil {
-			for _, a := range p.Attempts {
-				d.Replies = append(d.Replies, parseReply(a.Returned.Body))
+			for i := range p.Attempts {
+				d.Replies = append(d.Replies, p.Attempts[i].finalizeReply())
 			}
 		}
 	}

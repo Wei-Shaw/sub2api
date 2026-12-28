@@ -32,7 +32,8 @@ data: {"usage":{"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":2},"
 		{"gemini", `{"candidates":[{"content":{"parts":[{"thought":true,"text":"summary"},{"text":"hi"},{"functionCall":{"id":"a","name":"read","args":{"path":"f"}}}]}}],"usageMetadata":{"promptTokenCount":12,"cachedContentTokenCount":2,"candidatesTokenCount":1}}`, 10, 2, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			reply := parseReply(tt.raw)
+			x := Exchange{Returned: Message{Body: tt.raw}}
+			reply := x.finalizeReply()
 			require.Equal(t, "hi", reply.Text)
 			require.Equal(t, "summary", reply.Thinking)
 			require.Equal(t, tt.in, reply.Input)

@@ -17,6 +17,8 @@ type replyBuilder struct {
 	text, thinking strings.Builder
 	tools          map[string]*toolParts
 	order          []string
+	completed      bool
+	failed         bool
 }
 
 func (b *replyBuilder) call(index, id, name, value string, delta bool) {
@@ -145,8 +147,11 @@ func (b *replyBuilder) snapshot(r gjson.Result) {
 		b.Stop = first(get(candidate, "finishReason"), b.Stop)
 		candidate.Get("content.parts").ForEach(func(k, p gjson.Result) bool { b.block(k.String(), p); return true })
 	}
-	if err := get(r, "error.message"); err != "" && b.text.Len() == 0 {
-		_, _ = b.text.WriteString(err)
+	if err := get(r, "error.message"); err != "" {
+		if b.text.Len() == 0 {
+			_, _ = b.text.WriteString(err)
+		}
+		b.failed = true
 		b.Stop = "error"
 	}
 }
@@ -193,14 +198,30 @@ func (b *replyBuilder) event(v gjson.Result) {
 				b.Encrypted = true
 			}
 		}
-	case "response.completed", "response.done", "response.incomplete", "response.failed", "response.created":
+	case "response.completed", "response.done":
+		b.snapshot(v.Get("response"))
+		b.completed = gjson.Valid(v.Raw)
+	case "message_stop":
+		b.completed = gjson.Valid(v.Raw)
+	case "response.failed", "response.cancelled", "response.canceled":
+		b.failed = true
+		b.snapshot(v.Get("response"))
+	case "error":
+		b.failed = true
+		b.snapshot(v)
+	case "response.incomplete", "response.created":
 		b.snapshot(v.Get("response"))
 	default:
 		b.snapshot(v)
+		if get(v, "choices.0.finish_reason") != "" {
+			b.completed = gjson.Valid(v.Raw)
+		}
 	}
 }
 
-func parseReply(raw string) Reply {
+// finalizeReply applies the same outcome rules to new and stored attempts.
+func (x *Exchange) finalizeReply() Reply {
+	raw := x.Returned.Body
 	var b replyBuilder
 	if root := gjson.Parse(strings.TrimSpace(raw)); root.IsObject() {
 		b.event(root)
@@ -231,5 +252,15 @@ func parseReply(raw string) Reply {
 	}
 	b.Model = clip(b.Model, 256)
 	b.Stop = clip(b.Stop, 128)
+	// An SSE scanner may already be reading again when the gateway closes
+	// the body after a terminal event. Only a complete success can override
+	// that late read error. Keep explicit errors and interrupted streams.
+	status := x.Returned.Status
+	switch {
+	case status >= 400 || b.failed || b.Stop == "failed" || b.Stop == "error" || b.Stop == "cancelled" || b.Stop == "canceled":
+		x.Failed = true
+	case b.completed && b.Events > 0 && status >= 200 && status < 300 && !x.Returned.Truncated:
+		x.Failed = false
+	}
 	return b.Reply
 }

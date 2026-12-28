@@ -227,3 +227,52 @@ func TestCapturePressureDoesNotDelayGateway(t *testing.T) {
 	require.Zero(t, r.inUse.Load())
 	require.Equal(t, int64(1), r.dropped.Load())
 }
+
+func TestStreamCompletionAndReadErrors(t *testing.T) {
+	const partial = `data: {"type":"response.output_text.delta","delta":"ok"}` + "\n\n"
+	const completed = `data: {"type":"response.completed","response":{"status":"completed"}}` + "\n\n"
+	const failed = `data: {"type":"response.failed","response":{"status":"failed"}}` + "\n\n"
+	const streamError = `data: {"type":"error","error":{"message":"interrupted"}}` + "\n\n"
+	for _, tt := range []struct {
+		name, stream                 string
+		readErr                      error
+		upstream, downstream         int
+		attemptFailed, requestFailed bool
+	}{
+		{"closed after completion", partial + completed, http.ErrBodyReadAfterClose, 200, 200, false, false},
+		{"cancelled after completion", partial + completed, context.Canceled, 200, 200, false, false},
+		{"terminal without status", `data: {"type":"response.done","response":{}}` + "\n\n", io.ErrUnexpectedEOF, 200, 200, false, false},
+		{"message stop", `data: {"type":"message_stop"}` + "\n\n", context.Canceled, 200, 200, false, false},
+		{"chat completion", `data: {"choices":[{"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n", http.ErrBodyReadAfterClose, 200, 200, false, false},
+		{"closed before completion", partial, http.ErrBodyReadAfterClose, 200, 200, true, true},
+		{"incomplete event", partial + `data: {"type":"response.completed","response":`, io.ErrUnexpectedEOF, 200, 200, true, true},
+		{"failed event", partial + failed, io.EOF, 200, 200, true, true},
+		{"error after partial text", partial + streamError, io.EOF, 200, 200, true, true},
+		{"error followed by done", partial + streamError + completed, context.Canceled, 200, 200, true, true},
+		{"upstream error", completed, context.Canceled, 503, 503, true, true},
+		{"downstream error", completed, context.Canceled, 200, 502, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := inMemoryRecorder()
+			req := httptest.NewRequest(http.MethodPost, "http://example.test/v1/messages", strings.NewReader(`{"model":"example"}`))
+			req, end := r.Track(req, Identity{UserID: 1, KeyID: 2})
+			_, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			tape := conn(req.Context()).current()
+			attempt := tape.begin(1, req)
+			attempt.received.message.Status = tt.upstream
+			tape.append(&attempt.received, []byte(tt.stream), attempt, nil)
+			// The scanner may read again while the handler closes the body
+			// after an SSE terminal event. The recorder must see both reads.
+			tape.append(&attempt.received, nil, attempt, tt.readErr)
+			end(tt.downstream)
+			done := <-r.queue
+			defer r.release(done)
+			d := done.snapshot(true)
+			require.Len(t, d.Packets.Attempts, 1)
+			require.Equal(t, tt.attemptFailed, d.Packets.Attempts[0].Failed, "attempt")
+			require.Equal(t, tt.requestFailed, d.Summary.Failed, "summary")
+			require.Equal(t, tt.stream, d.Packets.Attempts[0].Returned.Body)
+		})
+	}
+}
