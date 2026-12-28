@@ -987,3 +987,109 @@ func TestUpstreamRefusals_UnifiedAutoBanPolicyAcrossOpenAIAndClaude(t *testing.T
 	require.True(t, logs[5].AutoBanned)
 	require.Equal(t, StatusDisabled, userRepo.user.Status)
 }
+
+func TestPolicyErrorAndSafetyExclusions_AvoidFalsePositives(t *testing.T) {
+	t.Run("non_content_policy_errors_do_not_trigger_openai_or_claude_safety", func(t *testing.T) {
+		nonSafetyPayloads := []struct {
+			name    string
+			status  int
+			payload string
+		}{
+			{
+				name:    "ip_access_policy_403",
+				status:  http.StatusForbidden,
+				payload: `{"error":{"type":"policy_error","message":"IP address is blocked by organization access policy."}}`,
+			},
+			{
+				name:    "data_retention_policy_400",
+				status:  http.StatusBadRequest,
+				payload: `{"error":{"type":"policy_error","message":"Request rejected by data retention policy."}}`,
+			},
+			{
+				name:    "policy_error_with_param",
+				status:  http.StatusBadRequest,
+				payload: `{"error":{"type":"policy_error","param":"model","message":"Model access restricted by usage policy."}}`,
+			},
+			{
+				name:    "org_disabled_policy_error",
+				status:  http.StatusForbidden,
+				payload: `{"error":{"type":"policy_error","message":"Your organization has been disabled."}}`,
+			},
+		}
+		for _, tc := range nonSafetyPayloads {
+			t.Run(tc.name, func(t *testing.T) {
+				hitOpenAI, _, _, _, _ := DetectOpenAIUpstreamSafetyRefusal(tc.status, []byte(tc.payload))
+				require.False(t, hitOpenAI, "OpenAI detector must not classify %s as content safety", tc.name)
+				hitClaude, _, _ := DetectClaudeSafeguardError(tc.status, []byte(tc.payload))
+				require.False(t, hitClaude, "Claude detector must not classify %s as safeguard", tc.name)
+			})
+		}
+	})
+
+	t.Run("content_safety_policy_error_still_matches", func(t *testing.T) {
+		payload := []byte(`{"error":{"type":"policy_error","message":"Request blocked by content policy for harmful content."}}`)
+		hitOpenAI, _, _, catOpenAI, _ := DetectOpenAIUpstreamSafetyRefusal(http.StatusBadRequest, payload)
+		require.True(t, hitOpenAI)
+		require.Equal(t, "openai_safety:content_policy", catOpenAI)
+
+		hitClaude, _, _ := DetectClaudeSafeguardError(http.StatusBadRequest, payload)
+		require.True(t, hitClaude)
+	})
+}
+
+func TestImageSafetyExemptions_CaseInsensitiveMarkersGrokImagineAndNativeAnthropic(t *testing.T) {
+	t.Run("payloadHasOpenAI200SafetyMarker_skips_null_refusal_and_matches_lowercase_image_safety", func(t *testing.T) {
+		normalChunk := []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hello","refusal":null},"finish_reason":null}]}`)
+		require.False(t, payloadHasOpenAI200SafetyMarker(normalChunk))
+
+		emptyRefusalChunk := []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hello","refusal":""},"finish_reason":null}]}`)
+		require.False(t, payloadHasOpenAI200SafetyMarker(emptyRefusalChunk))
+
+		realRefusalChunk := []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"refusal":"Sorry"},"finish_reason":null}]}`)
+		require.True(t, payloadHasOpenAI200SafetyMarker(realRefusalChunk))
+
+		lowercaseImgSafety := []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"image_safety"}]}`)
+		require.True(t, payloadHasOpenAI200SafetyMarker(lowercaseImgSafety))
+		hit, errType, code, cat, _ := DetectOpenAIUpstreamSafetyRefusal(http.StatusOK, lowercaseImgSafety)
+		require.True(t, hit)
+		require.Equal(t, ContentModerationActionImageSafety, errType)
+		require.Equal(t, "image_safety", code)
+		require.Equal(t, ContentModerationActionImageSafety, cat)
+
+		lowercaseImgRecitation := []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"image_recitation"}]}`)
+		require.True(t, payloadHasOpenAI200SafetyMarker(lowercaseImgRecitation))
+		hit, _, _, cat, _ = DetectOpenAIUpstreamSafetyRefusal(http.StatusOK, lowercaseImgRecitation)
+		require.True(t, hit)
+		require.Equal(t, ContentModerationActionImageSafety, cat)
+	})
+
+	t.Run("grok_imagine_aliases_recognized_as_image_models_without_matching_video", func(t *testing.T) {
+		require.True(t, IsImageGenerationSafetyModel("grok-imagine"))
+		require.True(t, IsImageGenerationSafetyModel("grok-imagine-1"))
+		require.True(t, IsImageGenerationSafetyModel("grok-imagine-edit"))
+		require.True(t, IsImageGenerationSafetyModel("grok-imagine-image-2.0"))
+		require.False(t, IsImageGenerationSafetyModel("grok-imagine-video"))
+		require.False(t, IsImageGenerationSafetyModel("grok-imagine-video-1.5"))
+	})
+
+	t.Run("mark_native_anthropic_refusal_routes_image_models_to_image_safety", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		payload := []byte(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"general_harms","explanation":"Image prompt declined."}}}`)
+		require.True(t, MarkNativeAnthropicRefusalOrSafety(c, PlatformAnthropic, payload, &ClaudeUsage{InputTokens: 10}, "custom-alias", "gemini-2.5-flash-image"))
+		require.Nil(t, GetOpsCyberPolicy(c), "image model refusal must not set cyber/safeguard ban mark")
+		mark := GetOpsOpenAISafety(c)
+		require.NotNil(t, mark)
+		require.Equal(t, ContentModerationActionImageSafety, mark.Category)
+		require.Equal(t, ContentModerationActionImageSafety, mark.ErrorType)
+	})
+
+	t.Run("openai_403_content_safety_does_not_failover_or_punish_account", func(t *testing.T) {
+		svc := &OpenAIGatewayService{}
+		account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		safety403 := []byte(`{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Your request was rejected by our safety system."}}`)
+		require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(account, http.StatusForbidden, "Your request was rejected by our safety system.", safety403))
+
+		auth403 := []byte(`{"error":{"type":"permission_error","code":"insufficient_permissions","message":"API key does not have access."}}`)
+		require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(account, http.StatusForbidden, "API key does not have access.", auth403))
+	})
+}

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -189,12 +191,12 @@ func TestCompositePoolDelegatedNativeSearchCyberFallbackBilling(t *testing.T) {
 			service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{Message: "blocked", UpstreamStatus: http.StatusOK})
 			result := &service.OpenAIForwardResult{Model: "gpt-5.4", NativeWebSearchCalls: 1}
 			fields := clientRequestedUsageFields(c, mapping, result.Model, "")
-			h.handler.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, nil, result.Model, true, body, fields, result)
+			h.handler.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, nil, result.Model, true, nil, body, fields, result)
 			h.handler.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
 				Result: result, ForwardErrored: true, APIKey: apiKey, Account: account,
 				QuotaPlatform: service.PlatformOpenAI, ChannelUsageFields: fields,
 			})
-			h.handler.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, nil, result.Model, true, body, fields, result)
+			h.handler.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, nil, result.Model, true, nil, body, fields, result)
 			require.Eventually(t, func() bool { return len(h.usageRepo.snapshot()) > 0 }, time.Second, time.Millisecond)
 			logs := h.usageRepo.snapshot()
 			require.Len(t, logs, 1)
@@ -209,4 +211,48 @@ func TestCompositePoolDelegatedNativeSearchCyberFallbackBilling(t *testing.T) {
 			require.Never(t, func() bool { return len(h.usageRepo.snapshot()) != 1 }, 20*time.Millisecond, time.Millisecond)
 		})
 	}
+}
+
+func TestCompositePoolDelegatedNativeSearchPreservesOpenAISafetyOnSuppressedFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modRepo := &captureModerationRepo{}
+	cmSvc := service.NewContentModerationService(
+		&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyRiskControlEnabled: "true"}},
+		modRepo, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(cmSvc.Stop)
+
+	gw := &GatewayHandler{openAIHandler: &OpenAIGatewayHandler{contentModerationService: cmSvc}}
+	key := &service.APIKey{
+		ID:     32,
+		UserID: 106,
+		Name:   "search-safety-key",
+		User:   &service.User{ID: 106, Email: "search-safety@example.com"},
+	}
+	account := &service.Account{ID: 9, Platform: service.PlatformOpenAI}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	service.MarkOpsOpenAISafety(c, service.OpenAISafetyMark{
+		UpstreamStatus: http.StatusOK,
+		Code:           "content_policy_violation",
+		Category:       "openai_safety:refusal",
+		Message:        "Refused after search",
+	})
+
+	result := &service.OpenAIForwardResult{Model: "gpt-5.4", NativeWebSearchCalls: 1}
+	gw.recordDelegatedCyberPolicyIfMarked(
+		c,
+		key,
+		account,
+		nil,
+		"gpt-5.4",
+		true,
+		&service.UpstreamFailoverError{StatusCode: http.StatusBadGateway},
+		[]byte(`{"model":"gpt-5.4","input":"hello"}`),
+		service.ChannelUsageFields{},
+		result,
+	)
+	require.NotNil(t, service.GetOpsOpenAISafety(c))
+	require.Eventually(t, func() bool { return len(modRepo.snapshot()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, service.ContentModerationActionOpenAISafety, modRepo.snapshot()[0].Action)
 }

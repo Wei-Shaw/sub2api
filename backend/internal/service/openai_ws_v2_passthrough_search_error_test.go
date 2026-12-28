@@ -258,3 +258,137 @@ func testPassthroughNativeSearchExitSettlement(t *testing.T, cause error, settle
 	}
 	require.Empty(t, callbacks)
 }
+
+func TestPassthroughNativeSearchPreservesUnsettledImageOutputs(t *testing.T) {
+	t.Run("zero_turn_graceful_exit_keeps_image_and_search", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		controlCtx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(context.Canceled)
+		upstream := newStagedPassthroughConn()
+		cfg := passthroughLifecycleConfig()
+		cfg.Gateway.OpenAIFirstOutputTimeoutSeconds = 10
+		cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 10
+		cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 10
+		svc := newPassthroughLifecycleService(cfg, upstream)
+		type callback struct {
+			turn   int
+			result *OpenAIForwardResult
+			err    error
+		}
+		callbacks := make(chan callback, 2)
+		server, serverErr := startPassthroughLifecycleServerWithHooks(t, controlCtx, svc, passthroughLifecycleAccount(), func(*gin.Context) *OpenAIWSIngressHooks {
+			return &OpenAIWSIngressHooks{AfterTurn: func(turn int, result *OpenAIForwardResult, err error) {
+				callbacks <- callback{turn, result, err}
+			}}
+		})
+		defer server.Close()
+		client := dialPassthroughLifecycleClientWithPayload(t, server, `{"type":"response.create","model":"gpt-5.4","stream":true}`)
+		defer func() { _ = client.CloseNow() }()
+		send := func(payload string) {
+			t.Helper()
+			upstream.Send(payload)
+			_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
+			require.NoError(t, err)
+		}
+		requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+		send(`{"type":"response.created","response":{"id":"resp_zero_turn"}}`)
+		send(`{"type":"response.web_search_call.completed","item_id":"ws_zero"}`)
+		send(`{"type":"response.output_item.done","item":{"type":"image_generation_call","id":"ig_zero","status":"completed","size":"1024x1024","result":"aW1nMA=="}}`)
+		require.NoError(t, client.Close(coderws.StatusNormalClosure, "done"))
+		select {
+		case err := <-serverErr:
+			require.NoError(t, err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("passthrough did not exit")
+		}
+		select {
+		case got := <-callbacks:
+			require.NoError(t, got.err)
+			require.Equal(t, 1, got.turn)
+			require.NotNil(t, got.result)
+			require.Equal(t, 1, got.result.NativeWebSearchCalls)
+			require.Equal(t, 1, got.result.ImageCount)
+			require.Equal(t, []string{"1024x1024"}, got.result.ImageOutputSizes)
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing AfterTurn callback")
+		}
+		require.Empty(t, callbacks)
+	})
+
+	t.Run("later_turn_abnormal_close_isolates_unsettled_turn_images", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		controlCtx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(context.Canceled)
+		upstream := newStagedPassthroughConn()
+		svc := newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream)
+		type callback struct {
+			turn   int
+			result *OpenAIForwardResult
+			err    error
+		}
+		callbacks := make(chan callback, 3)
+		server, serverErr := startPassthroughLifecycleServerWithHooks(t, controlCtx, svc, passthroughLifecycleAccount(), func(*gin.Context) *OpenAIWSIngressHooks {
+			return &OpenAIWSIngressHooks{AfterTurn: func(turn int, result *OpenAIForwardResult, err error) {
+				callbacks <- callback{turn, result, err}
+			}}
+		})
+		defer server.Close()
+		client := dialPassthroughLifecycleClientWithPayload(t, server, `{"type":"response.create","model":"gpt-5.4","stream":true}`)
+		defer func() { _ = client.CloseNow() }()
+		send := func(payload string) {
+			t.Helper()
+			upstream.Send(payload)
+			_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
+			require.NoError(t, err)
+		}
+		takeCallback := func() callback {
+			t.Helper()
+			select {
+			case got := <-callbacks:
+				return got
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing AfterTurn callback")
+				return callback{}
+			}
+		}
+		requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+		send(`{"type":"response.created","response":{"id":"resp_turn1"}}`)
+		send(`{"type":"response.web_search_call.completed","item_id":"ws_1"}`)
+		send(`{"type":"response.output_item.done","item":{"type":"image_generation_call","id":"ig_1","status":"completed","size":"1024x1024","result":"aW1nMQ=="}}`)
+		send(`{"type":"response.completed","response":{"id":"resp_turn1","usage":{"input_tokens":10,"output_tokens":5}}}`)
+		first := takeCallback()
+		require.NoError(t, first.err)
+		require.Equal(t, 1, first.turn)
+		require.Equal(t, 1, first.result.NativeWebSearchCalls)
+		require.Equal(t, 1, first.result.ImageCount)
+		require.Equal(t, []string{"1024x1024"}, first.result.ImageOutputSizes)
+
+		writeCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+		err := client.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.4","input":"turn 2"}`))
+		stop()
+		require.NoError(t, err)
+		requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+		send(`{"type":"response.created","response":{"id":"resp_turn2"}}`)
+		send(`{"type":"response.web_search_call.completed","item_id":"ws_2"}`)
+		send(`{"type":"response.output_item.done","item":{"type":"image_generation_call","id":"ig_2","status":"completed","size":"1536x1024","result":"aW1nMg=="}}`)
+		upstreamErr := errors.New("upstream abnormal close turn 2")
+		upstream.Fail(upstreamErr)
+		_, readErr := readPassthroughLifecycleFrame(t, client, 3*time.Second)
+		require.Error(t, readErr)
+
+		second := takeCallback()
+		require.Equal(t, 2, second.turn)
+		require.ErrorIs(t, second.err, upstreamErr)
+		require.NotNil(t, second.result)
+		require.Equal(t, 1, second.result.NativeWebSearchCalls)
+		require.Equal(t, 1, second.result.ImageCount)
+		require.Equal(t, []string{"1536x1024"}, second.result.ImageOutputSizes)
+		select {
+		case err := <-serverErr:
+			require.Same(t, second.err, err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("passthrough did not exit")
+		}
+		require.Empty(t, callbacks)
+	})
+}
