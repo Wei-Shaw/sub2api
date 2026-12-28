@@ -17,7 +17,7 @@ func TestRewriteMessageCacheControl_KeepsClient1hSystemBreakpoint(t *testing.T) 
 	repo := &gatewayTTLSettingRepo{data: map[string]string{
 		SettingKeyRewriteMessageCacheControl: "true",
 	}}
-	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{})
+	resetGatewayForwardingSettingsCacheForTest(t)
 	svc := &GatewayService{settingService: NewSettingService(repo, &config.Config{})}
 	run := func(ttl string, turns string) gjson.Result {
 		body := []byte(fmt.Sprintf(`{"model":"claude-sonnet-5-6","tools":[{"name":"a","input_schema":{}}],"system":[{"type":"text","text":"rules","cache_control":{"type":"ephemeral"%s}}],"messages":[%s]}`, ttl, turns))
