@@ -350,3 +350,13 @@ func TestGatewayHandlers_UpstreamRateLimitEventBeforeOutputReturns429(t *testing
 		})
 	}
 }
+
+func TestGatewayMessages_UpstreamAPIErrorEventBeforeOutputIsNotReportedAsForbidden(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstreamError := "event: error\n" + `data: {"type":"error","error":{"type":"api_error","message":"Internal server error"}}` + "\n\n"
+
+	run := runCompatStreamUsageHandler(t, "messages", upstreamError, true)
+
+	require.Equal(t, http.StatusBadGateway, run.rec.Code)
+	require.Contains(t, run.rec.Body.String(), "Upstream service temporarily unavailable")
+}

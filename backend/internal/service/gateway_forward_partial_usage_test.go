@@ -407,16 +407,27 @@ func TestGatewayService_Forward_PreOutputSSERateLimitErrorAppliesTempUnschedulab
 	require.Empty(t, repo.rateLimitResets, "a matching rule replaces the account-level cooldown")
 }
 
+func TestGatewayService_Forward_PreOutputSSEAPIErrorUses502WithoutAccountSideEffects(t *testing.T) {
+	repo := &gatewayForwardErrorPolicyRepoStub{}
+	failoverErr, written := forwardSSEErrorForTest(t, repo, newAnthropicOAuthAccountForPartialUsageTest(), nil,
+		"event: error\ndata: "+`{"type":"error","error":{"type":"api_error","message":"Internal server error"}}`+"\n\n")
+
+	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	require.Empty(t, written, "pre-output api_error must remain eligible for account failover")
+	require.Equal(t, &gatewayForwardErrorPolicyRepoStub{}, repo, "account state must not change by default")
+}
+
 func TestGatewayService_Forward_SSEErrorKeeps403WithoutAccountSideEffects(t *testing.T) {
 	errorFrame := func(errType string) string {
 		return "event: error\ndata: " + `{"type":"error","error":{"type":"` + errType + `","message":"failed"}}` + "\n\n"
 	}
 	tests := map[string]string{
 		"rate limit after output": sseMessageStartFrame + errorFrame("rate_limit_error"),
+		"api error after output":  sseMessageStartFrame + errorFrame("api_error"),
 	}
 	for _, errType := range []string{
-		"api_error", "authentication_error", "billing_error", "invalid_request_error",
-		"not_found_error", "permission_error", "request_too_large", "timeout_error",
+		"authentication_error", "billing_error", "invalid_request_error", "not_found_error",
+		"permission_error", "request_too_large", "timeout_error",
 	} {
 		tests[errType+" before output"] = errorFrame(errType)
 	}
