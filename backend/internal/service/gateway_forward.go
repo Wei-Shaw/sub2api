@@ -1123,19 +1123,25 @@ func (s *GatewayService) isStickyAccountUpstreamRestricted(ctx context.Context, 
 }
 
 // sseStreamErrorEventFailover 把上游 HTTP 200 + SSE 流体内的 event:error 帧转为
-// UpstreamFailoverError：尚未向客户端写出内容且错误类型为 overloaded_error 时按 529
-// 处理并触发账号侧副作用，其余按 403；同时登记 stream_error 运维记录。
+// UpstreamFailoverError：尚未向客户端写出内容时，overloaded_error 按 529、
+// rate_limit_error 按 429 处理并触发账号侧副作用，其余按 403 且不触碰账号状态
+// （401/402/403 的副作用可能永久停用账号，不能仅凭流内错误帧触发）；
+// 同时登记 stream_error 运维记录。
 func (s *GatewayService) sseStreamErrorEventFailover(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, rawData, model string, outputStarted bool) *UpstreamFailoverError {
 	body := []byte(rawData)
 	semanticStatus := http.StatusForbidden
-	if !outputStarted && gjson.GetBytes(body, "error.type").String() == "overloaded_error" {
-		semanticStatus = 529
-		syntheticResp := &http.Response{
-			StatusCode: semanticStatus,
-			Header:     resp.Header.Clone(),
-			Body:       io.NopCloser(bytes.NewReader(body)),
+	if !outputStarted {
+		switch gjson.GetBytes(body, "error.type").String() {
+		case "overloaded_error":
+			semanticStatus = 529
+		case "rate_limit_error":
+			semanticStatus = http.StatusTooManyRequests
 		}
-		s.handleFailoverSideEffects(ctx, syntheticResp, account, model)
+	}
+	if semanticStatus != http.StatusForbidden {
+		// 与透传路径共用：不传外层 HTTP 200 的响应头。其中的 5h/7d 重置时间描述的是
+		// 正常窗口，handle429 会据此把账号冷却数小时；空响应头走可配置的秒级兜底。
+		s.applyAnthropicPassthroughStreamErrorSideEffects(ctx, c, account, semanticStatus, body, model, true)
 	}
 
 	upstreamMsg := sanitizeUpstreamErrorMessage(

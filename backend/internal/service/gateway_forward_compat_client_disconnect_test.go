@@ -510,6 +510,7 @@ func TestForwardAsCompatStreaming_UpstreamErrorEventFailsOver(t *testing.T) {
 			wantStatus int
 		}{
 			{name: "before_output", stream: beforeOutput, wantStatus: 529},
+			{name: "rate_limit_before_output", stream: strings.ReplaceAll(beforeOutput, "overloaded_error", "rate_limit_error"), wantStatus: http.StatusTooManyRequests},
 			{name: "after_output", stream: anthropicStreamWithInBandError("Overloaded", ""), wantStatus: http.StatusForbidden},
 		} {
 			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
