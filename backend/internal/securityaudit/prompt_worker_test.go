@@ -305,6 +305,11 @@ func TestEnqueuerSkipsOffOutOfScopeAndNoText(t *testing.T) {
 			return cfg
 		}(), req: asyncRequest()},
 		{name: "no user text", cfg: asyncConfig(), req: Request{Protocol: "openai_chat_completions", Body: []byte(`{"messages":[{"role":"function","content":"not audited"}]}`)}},
+		{name: "async latest user only skips non-user context", cfg: func() ActiveConfig {
+			cfg := asyncConfig()
+			cfg.AsyncLatestUserOnly = true
+			return cfg
+		}(), req: Request{Protocol: "openai_responses", Body: []byte(`{"instructions":"sys","input":[{"type":"message","role":"developer","content":"dev"}]}`)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -314,6 +319,26 @@ func TestEnqueuerSkipsOffOutOfScopeAndNoText(t *testing.T) {
 			require.Zero(t, repo.createdSnapshot.MessageCount)
 		})
 	}
+}
+
+func TestEnqueuerAsyncLatestUserOnlyStoresOnlyLatestUserMessage(t *testing.T) {
+	cfg := asyncConfig()
+	cfg.AsyncLatestUserOnly = true
+	repo := &fakeJobRepository{createJob: &Job{ID: 77}}
+	payload := &fakePayloadStore{values: map[int64]string{}}
+	req := Request{
+		Protocol: "openai_responses",
+		Body: []byte(`{"instructions":"system instructions","input":[
+			{"type":"message","role":"developer","content":[{"type":"input_text","text":"developer note"}]},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"earlier user"}]},
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"prior output"}]},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"latest user only"}]}
+		]}`),
+	}
+
+	require.NoError(t, NewEnqueuer(&fakeConfigStore{cfg: cfg, active: true}, repo, payload).Enqueue(context.Background(), req))
+	require.Equal(t, 1, repo.createdSnapshot.MessageCount)
+	require.Equal(t, "latest user only", payload.values[77])
 }
 
 func TestEnqueuerRecordsAcceptedDroppedAndSkippedMetrics(t *testing.T) {
