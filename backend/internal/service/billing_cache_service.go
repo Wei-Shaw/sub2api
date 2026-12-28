@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -1025,6 +1026,11 @@ func (s *BillingCacheService) balanceBelowEligibilityThreshold(balance float64) 
 func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userID int64) error {
 	balance, err := s.GetUserBalance(ctx, userID)
 	if err != nil {
+		// 客户端已断开时读取失败只是请求 ctx 被取消，不是计费服务故障：不计入熔断。
+		if errors.Is(ctx.Err(), context.Canceled) {
+			s.circuitBreaker.OnAbandoned()
+			return context.Canceled
+		}
 		if s.circuitBreaker != nil {
 			s.circuitBreaker.OnFailure(err)
 		}
@@ -1047,6 +1053,11 @@ func (s *BillingCacheService) checkSubscriptionEligibility(ctx context.Context, 
 	// 获取订阅缓存数据
 	subData, err := s.GetSubscriptionStatus(ctx, userID, group.ID)
 	if err != nil {
+		// 客户端已断开时读取失败只是请求 ctx 被取消，不是计费服务故障：不计入熔断。
+		if errors.Is(ctx.Err(), context.Canceled) {
+			s.circuitBreaker.OnAbandoned()
+			return context.Canceled
+		}
 		if s.circuitBreaker != nil {
 			s.circuitBreaker.OnFailure(err)
 		}
@@ -1176,6 +1187,19 @@ func (b *billingCircuitBreaker) OnFailure(err error) {
 			b.halfOpenRemaining = 0
 			logger.LegacyPrintf("service.billing_cache", "ALERT: billing circuit breaker opened after %d failures: %v", b.failures, err)
 		}
+	}
+}
+
+// OnAbandoned 归还没有得出结论的半开探测名额，否则名额耗尽后熔断器停在半开状态无法恢复。
+func (b *billingCircuitBreaker) OnAbandoned() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.state == billingCircuitHalfOpen {
+		b.halfOpenRemaining = min(b.halfOpenRemaining+1, b.halfOpenRequests)
 	}
 }
 
