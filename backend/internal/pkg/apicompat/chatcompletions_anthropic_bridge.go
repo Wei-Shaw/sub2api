@@ -435,8 +435,8 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 
 		if len(resp.Choices) > 0 {
 			choice := resp.Choices[0]
-			out.Content = chatMessageToAnthropicBlocks(choice.Message)
-			out.StopReason = AnthropicStopReasonPtr(chatFinishReasonToAnthropicStopReason(choice.FinishReason, out.Content))
+			out.Content = chatMessageToAnthropicBlocks(choice.Message, choice.FinishReason)
+			out.StopReason = AnthropicStopReasonPtr(chatFinishReasonToAnthropicStopReason(choice.FinishReason, containsAnthropicToolUseBlock(out.Content), choice.Message.Refusal != ""))
 			// "length" → "max_tokens" is handled by chatFinishReasonToAnthropicStopReason;
 			// Anthropic conveys max-tokens via stop_reason only, no incomplete_details field.
 		}
@@ -452,7 +452,7 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 	// double-conversion path still reports a completed turn ("end_turn"), and
 	// stop_reason null/"" is invalid for completed non-stream responses.
 	if AnthropicStopReasonString(out.StopReason) == "" {
-		out.StopReason = AnthropicStopReasonPtr(chatFinishReasonToAnthropicStopReason("", out.Content))
+		out.StopReason = AnthropicStopReasonPtr(chatFinishReasonToAnthropicStopReason("", containsAnthropicToolUseBlock(out.Content), false))
 	}
 	// The double-conversion path generates a response id when the upstream
 	// omits one (ChatCompletionsResponseToResponses); clients treat it as required.
@@ -464,10 +464,10 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 }
 
 // chatMessageToAnthropicBlocks converts a Chat Completions message into
-// Anthropic content blocks. Reasoning content → thinking block; text content →
-// text block; tool_calls → tool_use blocks. Mirrors chatMessageToResponsesOutput
-// + the reasoning→thinking mapping in ResponsesToAnthropic.
-func chatMessageToAnthropicBlocks(message ChatMessage) []AnthropicContentBlock {
+// Anthropic content blocks. Reasoning content → thinking block; text content and
+// refusal → text blocks; tool_calls → tool_use blocks. Mirrors
+// chatMessageToResponsesOutput + the mappings in ResponsesToAnthropic.
+func chatMessageToAnthropicBlocks(message ChatMessage, finishReason string) []AnthropicContentBlock {
 	var blocks []AnthropicContentBlock
 	reasoning := message.reasoningText()
 
@@ -479,13 +479,17 @@ func chatMessageToAnthropicBlocks(message ChatMessage) []AnthropicContentBlock {
 	}
 
 	text := chatMessageContentText(message.Content)
+	refused := message.Refusal != "" || finishReason == "content_filter"
 	// DeepSeek reasoning-only fallback: when there is no text and no tool calls,
 	// surface the reasoning content as visible text so the turn isn't empty.
-	if text == "" && strings.TrimSpace(reasoning) != "" && len(message.ToolCalls) == 0 {
+	if text == "" && !refused && strings.TrimSpace(reasoning) != "" && len(message.ToolCalls) == 0 {
 		text = reasoning
 	}
-	if text != "" || len(message.ToolCalls) == 0 {
+	if text != "" || (!refused && len(message.ToolCalls) == 0) {
 		blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: text})
+	}
+	if message.Refusal != "" {
+		blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: message.Refusal})
 	}
 
 	for _, toolCall := range message.ToolCalls {
@@ -507,22 +511,21 @@ func chatMessageToAnthropicBlocks(message ChatMessage) []AnthropicContentBlock {
 // chatFinishReasonToAnthropicStopReason maps Chat Completions finish_reason to
 // Anthropic stop_reason.
 //
-//	"length"     → "max_tokens"
-//	"tool_calls" → "tool_use"
-//	other        → "end_turn" (or "tool_use" if tool_use blocks present)
+//	"length"         → "max_tokens"
+//	"content_filter" → "refusal" (as does refusal text with any reason but "length")
+//	"tool_calls"     → "tool_use"
+//	other            → "end_turn" (or "tool_use" if there are tool calls)
 //
-// "stop", "content_filter", and unknown reasons all map to a completed response
-// in the double-conversion path, which then derives stop_reason from the blocks.
-func chatFinishReasonToAnthropicStopReason(reason string, blocks []AnthropicContentBlock) string {
-	switch reason {
-	case "length":
+// The order matches responsesStatusToAnthropicStopReason.
+func chatFinishReasonToAnthropicStopReason(reason string, hasToolCall, refused bool) string {
+	switch {
+	case reason == "length":
 		return "max_tokens"
-	case "tool_calls":
+	case reason == "content_filter" || refused:
+		return "refusal"
+	case reason == "tool_calls" || hasToolCall:
 		return "tool_use"
 	default:
-		if containsAnthropicToolUseBlock(blocks) {
-			return "tool_use"
-		}
 		return "end_turn"
 	}
 }
@@ -574,6 +577,11 @@ type ChatCompletionsToAnthropicStreamState struct {
 	CurrentToolName     string
 	CurrentToolHadDelta bool
 	HasToolCall         bool
+	refused             bool
+	// Refusal text that arrived after a tool call started, sent at finalize: a
+	// text block would close the tool_use block while its arguments may still
+	// be streaming.
+	heldRefusal strings.Builder
 
 	// Tool calls keyed by the upstream tool_call index. The Anthropic block
 	// index is assigned when the tool block is announced (content_block_start),
@@ -668,6 +676,16 @@ func ChatCompletionsChunkToAnthropicEvents(
 			})...)
 		}
 
+		// Messages has no refusal block: the refusal is text plus stop_reason.
+		if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
+			state.refused = true
+			if state.HasToolCall {
+				_, _ = state.heldRefusal.WriteString(*choice.Delta.Refusal)
+			} else {
+				events = append(events, ccAnthropicRefusal(state, *choice.Delta.Refusal)...)
+			}
+		}
+
 		// Tool calls → tool_use blocks.
 		for _, toolCall := range choice.Delta.ToolCalls {
 			events = append(events, closeCCAnthropicBlockIfOpen(state, "thinking")...)
@@ -711,9 +729,12 @@ func FinalizeChatCompletionsAnthropicStream(state *ChatCompletionsToAnthropicStr
 		}
 	}
 
+	if state.heldRefusal.Len() > 0 {
+		events = append(events, ccAnthropicRefusal(state, state.heldRefusal.String())...)
+	}
 	events = append(events, closeCCAnthropicBlock(state)...)
 
-	stopReason := ccFinishReasonToAnthropicStopReason(state.FinishReason, state.HasToolCall)
+	stopReason := chatFinishReasonToAnthropicStopReason(state.FinishReason, state.HasToolCall, state.refused)
 
 	events = append(events,
 		AnthropicStreamEvent{
@@ -916,6 +937,16 @@ func ccAnthropicDelta(state *ChatCompletionsToAnthropicStreamState, delta *Anthr
 	}}
 }
 
+// ccAnthropicRefusal emits refusal text on the current text block, opening one
+// if needed.
+func ccAnthropicRefusal(state *ChatCompletionsToAnthropicStreamState, refusal string) []AnthropicStreamEvent {
+	events := ensureCCAnthropicTextBlock(state)
+	return append(events, ccAnthropicDelta(state, &AnthropicDelta{
+		Type: "text_delta",
+		Text: refusal,
+	})...)
+}
+
 // closeCCAnthropicBlockIfOpen closes the current block only if it matches the
 // given type (used to close a thinking block before opening text/tool).
 func closeCCAnthropicBlockIfOpen(state *ChatCompletionsToAnthropicStreamState, blockType string) []AnthropicStreamEvent {
@@ -954,25 +985,4 @@ func closeCCAnthropicBlock(state *ChatCompletionsToAnthropicStreamState) []Anthr
 		Type:  "content_block_stop",
 		Index: &idx,
 	})
-}
-
-// ccFinishReasonToAnthropicStopReason maps a Chat Completions finish_reason
-// (captured during streaming) to an Anthropic stop_reason for message_delta.
-func ccFinishReasonToAnthropicStopReason(reason string, hasToolCall bool) string {
-	switch reason {
-	case "length":
-		return "max_tokens"
-	case "tool_calls":
-		return "tool_use"
-	case "stop":
-		if hasToolCall {
-			return "tool_use"
-		}
-		return "end_turn"
-	default:
-		if hasToolCall {
-			return "tool_use"
-		}
-		return "end_turn"
-	}
 }
