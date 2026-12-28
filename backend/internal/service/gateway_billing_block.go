@@ -106,3 +106,27 @@ func buildBillingAttributionText(body []byte, cliVersion string) (string, error)
 		cliVersion, fp,
 	), nil
 }
+
+// 后台状态分类请求没有身份 prose，归因块是请求体里唯一的 Claude Code 标记。客户端设了
+// CLAUDE_CODE_ATTRIBUTION_HEADER=0 时归因块被省掉，订阅账号会以 429 拒绝。
+func ensureBackgroundStateBillingBlock(body []byte, clientUserAgent string) []byte {
+	system := gjson.GetBytes(body, "system")
+	entries, _ := system.Value().([]any)
+	if !isClaudeCodeBackgroundStatePrompt(entries) || systemHasBillingAttributionBlock(body) {
+		return body
+	}
+	text, err := buildBillingAttributionText(body, ExtractCLIVersion(clientUserAgent))
+	if err != nil {
+		return body
+	}
+	block, err := marshalAnthropicSystemTextBlockWithCacheControl(text, nil)
+	if err != nil {
+		return body
+	}
+	items := [][]byte{block}
+	for _, item := range system.Array() {
+		items = append(items, []byte(item.Raw))
+	}
+	out, _ := setJSONRawBytes(body, "system", buildJSONArrayRaw(items))
+	return out
+}

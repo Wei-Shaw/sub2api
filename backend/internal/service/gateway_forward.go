@@ -258,6 +258,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 	shouldMimicClaudeCode := account.IsOAuth() && !isClaudeCode
 
+	if account.IsOAuth() && isClaudeCode && bytes.Contains(body, []byte(claudeCodeBackgroundStatePromptPrefix)) {
+		if err := replaceBody(ensureBackgroundStateBillingBlock(body, clientUserAgent)); err != nil {
+			return nil, err
+		}
+	}
+
 	if shouldMimicClaudeCode {
 		// 与 Parrot 对齐：OAuth 账号无条件重写 system（即使客户端已发了 Claude Code
 		// 风格的 system prompt）。原因：第三方工具（opencode 等）会发 "You are Claude
