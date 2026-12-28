@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
+	"github.com/Wei-Shaw/sub2api/internal/sessiontrace"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -998,6 +999,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if !ok {
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
+	if sessiontrace.Tracking(ctx) {
+		upstreamFrameConn = &recordingFrameConn{FrameConn: upstreamFrameConn, ctx: ctx, account: account.ID, url: wsURL, headers: headers, handshake: handshakeHeaders}
+	}
 	relayUpstreamFrameConn := &openAIWSPassthroughFirstOutputFrameConn{
 		inner:             upstreamFrameConn,
 		activeReadTimeout: s.openAIWSPassthroughIdleTimeout(),
@@ -1072,6 +1076,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			acceptedTurn := false
 			if isResponseCreate {
 				responseCreateAt = time.Now()
+				sessiontrace.BeginTurn(ctx, payload)
 				if !turnLifecycle.beginResponseCreate(clientFrameConn.markTurnStarted) {
 					err := errors.New("overlapping response.create is not supported")
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/sessiontrace"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -342,7 +343,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
+	var recordedAttempt *sessiontrace.Frame
+	if sessiontrace.Tracking(ctx) {
+		recordedAttempt = sessiontrace.SendFrame(ctx, account.ID, wsURL, wsHeaders, lease.HandshakeHeaders(), payload)
+	}
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
+		recordedAttempt.Receive(nil, err)
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",
@@ -557,6 +563,7 @@ readLoop:
 				}
 			}
 		}
+		recordedAttempt.Receive(message, readErr)
 		markClientRequestCanceled()
 		if readErr == nil && !json.Valid(message) {
 			eventType, _, _ := parseOpenAIWSEventEnvelope(message)

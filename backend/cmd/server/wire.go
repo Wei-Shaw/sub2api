@@ -205,6 +205,7 @@ func provideCleanup(
 		openAIAutoReset,
 		promptAudit,
 		pluginManager,
+		nil,
 	).Cleanup
 }
 
@@ -261,6 +262,7 @@ func provideAppLifecycle(
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
+	adminHandlers *handler.AdminHandlers,
 ) *AppLifecycle {
 	type cleanupStep struct {
 		name string
@@ -484,6 +486,12 @@ func provideAppLifecycle(
 				{"OpsRuntimeSettingsRefresh", func() error {
 					if opsService != nil {
 						opsService.StopRuntimeSettingsRefresh()
+					}
+					return nil
+				}},
+				{"SessionRecording", func() error {
+					if adminHandlers != nil && adminHandlers.Sessions != nil {
+						return adminHandlers.Sessions.Recorder.Shutdown(ctx)
 					}
 					return nil
 				}},
