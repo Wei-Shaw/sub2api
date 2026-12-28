@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/tidwall/gjson"
@@ -96,8 +97,27 @@ func (s *GatewayService) rewriteMessageCacheControlIfEnabled(ctx context.Context
 	if s == nil || !s.isRewriteMessageCacheControlEnabled(ctx) {
 		return body
 	}
+	keep1h := movedSystemInstructionsUse1h(body)
 	body = stripMessageCacheControl(body)
-	return addMessageCacheBreakpoints(body)
+	body = addMessageCacheBreakpoints(body)
+	if keep1h {
+		if next, err := sjson.SetRawBytes(body, "messages.0.content.0.cache_control", []byte(`{"type":"ephemeral","ttl":"1h"}`)); err == nil {
+			body = next
+		}
+	}
+	return body
+}
+
+// movedSystemInstructionsUse1h reports whether the client asked for a 1h
+// breakpoint on its system prompt, which the mimic path moved into messages[0].
+// That boundary does not shift between turns, so rewriting message breakpoints
+// must not drop it. A 5m choice is still replaced as before.
+func movedSystemInstructionsUse1h(body []byte) bool {
+	first := gjson.GetBytes(body, "messages.0")
+	block := first.Get("content.0")
+	return first.Get("role").String() == "user" &&
+		strings.HasPrefix(block.Get("text").String(), movedSystemInstructionsPrefix) &&
+		block.Get("cache_control.ttl").String() == cacheTTLTarget1h
 }
 
 func (s *GatewayService) isRewriteMessageCacheControlEnabled(ctx context.Context) bool {

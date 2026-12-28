@@ -910,6 +910,10 @@ func extractSystemTextAndCacheControl(system any) (string, any) {
 	}
 }
 
+// movedSystemInstructionsPrefix opens the user message that carries the client's
+// own system prompt after the mimic path moved it into messages.
+const movedSystemInstructionsPrefix = "[System Instructions]\n"
+
 func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expansionPrompt string, blocksConfig string) []byte {
 	system = normalizeSystemParam(system)
 	expansionPrompt = defaultClaudeOAuthExpansionPrompt(expansionPrompt)
@@ -950,7 +954,7 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 	if originalSystemText != "" && originalSystemText != ccPromptTrimmed && !hasClaudeCodePrefix(originalSystemText) {
 		instructionBlock := map[string]any{
 			"type": "text",
-			"text": "[System Instructions]\n" + originalSystemText,
+			"text": movedSystemInstructionsPrefix + originalSystemText,
 		}
 		if originalSystemCacheControl != nil {
 			instructionBlock["cache_control"] = originalSystemCacheControl
