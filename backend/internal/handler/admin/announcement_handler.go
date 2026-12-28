@@ -51,12 +51,9 @@ type UpdateAnnouncementRequest struct {
 func (h *AnnouncementHandler) List(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
 	status := strings.TrimSpace(c.Query("status"))
-	search := strings.TrimSpace(c.Query("search"))
+	search := pagination.NormalizeSearch(c.Query("search"), 200)
 	sortBy := c.DefaultQuery("sort_by", "created_at")
 	sortOrder := c.DefaultQuery("sort_order", "desc")
-	if len(search) > 200 {
-		search = search[:200]
-	}
 
 	params := pagination.PaginationParams{
 		Page:      page,
@@ -236,10 +233,7 @@ func (h *AnnouncementHandler) ListReadStatus(c *gin.Context) {
 		SortBy:    c.DefaultQuery("sort_by", "email"),
 		SortOrder: c.DefaultQuery("sort_order", "asc"),
 	}
-	search := strings.TrimSpace(c.Query("search"))
-	if len(search) > 200 {
-		search = search[:200]
-	}
+	search := pagination.NormalizeSearch(c.Query("search"), 200)
 
 	items, paginationResult, err := h.announcementService.ListUserReadStatus(
 		c.Request.Context(),

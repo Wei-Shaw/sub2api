@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/handler/quotaview"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -126,12 +127,7 @@ type BindUserAuthIdentityChannelRequest struct {
 func (h *UserHandler) List(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
 
-	search := c.Query("search")
-	// 标准化和验证 search 参数
-	search = strings.TrimSpace(search)
-	if runes := []rune(search); len(runes) > 100 {
-		search = string(runes[:100])
-	}
+	search := pagination.NormalizeSearch(c.Query("search"), 100)
 
 	filters := service.UserListFilters{
 		Status:     c.Query("status"),
