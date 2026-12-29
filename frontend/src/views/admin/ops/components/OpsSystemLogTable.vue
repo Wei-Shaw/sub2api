@@ -359,11 +359,15 @@ const resetFilters = () => {
   fetchLogs()
 }
 
-watch(() => props.platformFilter, (v) => {
-  if (v && !filters.platform) {
-    filters.platform = v
-    page.value = 1
-    fetchLogs()
+watch(() => props.platformFilter, (next, prev) => {
+  const normalizedPrev = prev || ''
+  const normalizedNext = next || ''
+  if (!filters.platform || filters.platform === normalizedPrev) {
+    if (filters.platform !== normalizedNext) {
+      filters.platform = normalizedNext
+      page.value = 1
+      fetchLogs()
+    }
   }
 })
 

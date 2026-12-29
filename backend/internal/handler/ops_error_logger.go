@@ -2231,13 +2231,10 @@ func lastConcreteUpstreamEventPlatform(events []*service.OpsUpstreamErrorEvent) 
 }
 
 func resolveOpsPlatform(ctx context.Context, apiKey *service.APIKey, fallback string) string {
-	if platform, ok := service.ResolvedTargetPlatformFromContext(ctx); ok && platform != service.PlatformComposite {
-		return platform
-	}
-	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform != "" {
-		if apiKey.Group.Platform != service.PlatformComposite {
-			return apiKey.Group.Platform
-		}
+	if isCompositeGroupAPIKey(apiKey) {
+		// For composite groups, prefer the concrete selected account platform so
+		// DB error attribution stays aligned with usage_logs and ops error SQL
+		// (including composite fixed routes served via mixed-scheduling accounts).
 		if ctx != nil {
 			if platform, ok := ctx.Value(ctxkey.Platform).(string); ok {
 				if p := strings.TrimSpace(platform); p != "" && p != service.PlatformComposite {
@@ -2245,6 +2242,15 @@ func resolveOpsPlatform(ctx context.Context, apiKey *service.APIKey, fallback st
 				}
 			}
 		}
+		if platform, ok := service.ResolvedTargetPlatformFromContext(ctx); ok && platform != service.PlatformComposite {
+			return platform
+		}
+		return apiKey.Group.Platform
+	}
+	if platform, ok := service.ResolvedTargetPlatformFromContext(ctx); ok && platform != service.PlatformComposite {
+		return platform
+	}
+	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform != "" {
 		return apiKey.Group.Platform
 	}
 	if ctx != nil {

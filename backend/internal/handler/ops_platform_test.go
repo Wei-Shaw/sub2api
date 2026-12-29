@@ -27,6 +27,14 @@ func TestResolveOpsPlatformCompositePoolUsesSelectedAccountPlatform(t *testing.T
 	require.Equal(t, service.PlatformDeepseek, resolveOpsPlatform(ctx, apiKey, service.PlatformOpenAI))
 }
 
+func TestResolveOpsPlatformCompositeFixedRoutePrefersSelectedAccountOverTarget(t *testing.T) {
+	apiKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformComposite}}
+	ctx := service.WithResolvedTargetPlatform(context.Background(), service.PlatformAnthropic)
+	ctx = context.WithValue(ctx, ctxkey.Platform, service.PlatformAntigravity)
+
+	require.Equal(t, service.PlatformAntigravity, resolveOpsPlatform(ctx, apiKey, service.PlatformOpenAI))
+}
+
 func TestResolveOpsPlatformNonCompositeGroupKeepsGroupPlatformOverSelectedAccount(t *testing.T) {
 	apiKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformAnthropic}}
 	ctx := context.WithValue(context.Background(), ctxkey.Platform, service.PlatformAntigravity)

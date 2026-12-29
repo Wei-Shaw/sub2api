@@ -246,7 +246,7 @@ func (r *opsRepository) getDashboardOverviewPreaggregated(ctx context.Context, f
 	// composite traffic under platform='composite'. Fall back to raw queries in
 	// auto mode until those hours are re-aggregated or roll off.
 	if strings.TrimSpace(filter.Platform) != "" {
-		if legacy, err := r.hasLegacyCompositeHourlyMetrics(ctx, aggFullStart, aggFullEnd); err == nil && legacy {
+		if legacy, err := r.hasLegacyCompositeHourlyMetrics(ctx, aggFullStart, aggFullEnd, filter.GroupID); err == nil && legacy {
 			return nil, service.ErrOpsPreaggregatedNotPopulated
 		}
 	}
@@ -753,11 +753,29 @@ func (r *opsRepository) rawOpsDataExists(ctx context.Context, filter *service.Op
 	}
 }
 
-func (r *opsRepository) hasLegacyCompositeHourlyMetrics(ctx context.Context, start, end time.Time) (bool, error) {
+func (r *opsRepository) hasLegacyCompositeHourlyMetrics(ctx context.Context, start, end time.Time, groupID *int64) (bool, error) {
 	if r == nil || r.db == nil || !start.Before(end) {
 		return false, nil
 	}
-	const q = `
+	var (
+		q    string
+		args []any
+	)
+	if groupID != nil && *groupID > 0 {
+		q = `
+SELECT EXISTS(
+  SELECT 1
+  FROM ops_metrics_hourly
+  WHERE bucket_start >= $1
+    AND bucket_start < $2
+    AND platform = 'composite'
+    AND group_id = $3
+    AND success_count > 0
+  LIMIT 1
+)`
+		args = []any{start.UTC(), end.UTC(), *groupID}
+	} else {
+		q = `
 SELECT EXISTS(
   SELECT 1
   FROM ops_metrics_hourly
@@ -768,8 +786,10 @@ SELECT EXISTS(
     AND success_count > 0
   LIMIT 1
 )`
+		args = []any{start.UTC(), end.UTC()}
+	}
 	var exists bool
-	if err := r.db.QueryRowContext(ctx, q, start.UTC(), end.UTC()).Scan(&exists); err != nil {
+	if err := r.db.QueryRowContext(ctx, q, args...).Scan(&exists); err != nil {
 		return false, err
 	}
 	return exists, nil

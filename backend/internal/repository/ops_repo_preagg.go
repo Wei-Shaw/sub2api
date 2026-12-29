@@ -369,8 +369,8 @@ ON CONFLICT (bucket_date, COALESCE(platform, ''), COALESCE(group_id, 0)) DO UPDA
 		ctx,
 		`DELETE FROM ops_metrics_daily
 WHERE platform = 'composite'
-  AND bucket_date >= ($1 AT TIME ZONE 'UTC')::date
-  AND bucket_date <= (($2 - INTERVAL '1 microsecond') AT TIME ZONE 'UTC')::date`,
+  AND bucket_date >= ($1::timestamptz AT TIME ZONE 'UTC')::date
+  AND bucket_date <= (($2::timestamptz - INTERVAL '1 microsecond') AT TIME ZONE 'UTC')::date`,
 		start,
 		end,
 	); err != nil {

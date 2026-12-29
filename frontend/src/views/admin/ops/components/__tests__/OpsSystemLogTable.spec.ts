@@ -155,6 +155,44 @@ describe('OpsSystemLogTable host support', () => {
   ])('defines the Host translation for %s', (_name, locale) => {
     expect(locale.admin.ops.systemLogs.host).toBe('Host')
   })
+
+  it('syncs global platform filter changes including switching and clearing unless manually overridden', async () => {
+    const wrapper = mount(OpsSystemLogTable, {
+      props: { platformFilter: '' },
+      global: {
+        stubs: {
+          Select: SelectStub,
+          Pagination: PaginationStub,
+        },
+      },
+    })
+    await flushPromises()
+    mockListSystemLogs.mockClear()
+
+    await wrapper.setProps({ platformFilter: 'deepseek' })
+    await flushPromises()
+    expect(mockListSystemLogs).toHaveBeenLastCalledWith(expect.objectContaining({ platform: 'deepseek' }))
+
+    await wrapper.setProps({ platformFilter: 'openai' })
+    await flushPromises()
+    expect(mockListSystemLogs).toHaveBeenLastCalledWith(expect.objectContaining({ platform: 'openai' }))
+
+    await wrapper.setProps({ platformFilter: '' })
+    await flushPromises()
+    expect(mockListSystemLogs.mock.calls.at(-1)?.[0]).not.toHaveProperty('platform')
+
+    // Manual override in local platform input should not be clobbered by subsequent prop changes.
+    const platformLabel = wrapper.findAll('label').find((label) => label.text().includes('admin.ops.systemLogs.platform'))
+    expect(platformLabel).toBeDefined()
+    await platformLabel!.find('input').setValue('anthropic')
+    mockListSystemLogs.mockClear()
+
+    await wrapper.setProps({ platformFilter: 'gemini' })
+    await flushPromises()
+    expect(mockListSystemLogs).not.toHaveBeenCalled()
+    expect((platformLabel!.find('input').element as HTMLInputElement).value).toBe('anthropic')
+    wrapper.unmount()
+  })
 })
 
 

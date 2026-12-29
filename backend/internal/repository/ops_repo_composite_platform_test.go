@@ -171,6 +171,25 @@ func TestOpsRepositoryUpsertHourlyMetricsClearsStaleCompositeRowsAndResolvesConc
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestOpsRepositoryUpsertDailyMetricsExplicitlyCastsTimestamptzParams(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &opsRepository{db: db}
+	start := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)DELETE FROM ops_metrics_daily\s+WHERE platform = 'composite'\s+AND bucket_date >= \(\$1::timestamptz AT TIME ZONE 'UTC'\)::date\s+AND bucket_date <= \(\(\$2::timestamptz - INTERVAL '1 microsecond'\) AT TIME ZONE 'UTC'\)::date`).
+		WithArgs(start, end).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)INSERT INTO ops_metrics_daily`).
+		WithArgs(start, end).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectCommit()
+
+	require.NoError(t, repo.UpsertDailyMetrics(context.Background(), start, end))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestOpsRepositoryPreaggFallsBackWhenLegacyCompositeHourlyRowsExist(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &opsRepository{db: db}
@@ -185,6 +204,29 @@ func TestOpsRepositoryPreaggFallsBackWhenLegacyCompositeHourlyRowsExist(t *testi
 		StartTime: start,
 		EndTime:   end,
 		Platform:  "deepseek",
+		QueryMode: service.OpsQueryModeAuto,
+	})
+	require.Nil(t, overview)
+	require.ErrorIs(t, err, service.ErrOpsPreaggregatedNotPopulated)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestOpsRepositoryPreaggLegacyCheckScopesByGroupID(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &opsRepository{db: db}
+	start := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	end := start.Add(6 * time.Hour)
+	groupID := int64(42)
+
+	mock.ExpectQuery(`(?s)FROM ops_metrics_hourly\s+WHERE bucket_start >= \$1\s+AND bucket_start < \$2\s+AND platform = 'composite'\s+AND group_id = \$3\s+AND success_count > 0`).
+		WithArgs(start, end, groupID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+	overview, err := repo.getDashboardOverviewPreaggregated(context.Background(), &service.OpsDashboardFilter{
+		StartTime: start,
+		EndTime:   end,
+		Platform:  "deepseek",
+		GroupID:   &groupID,
 		QueryMode: service.OpsQueryModeAuto,
 	})
 	require.Nil(t, overview)
