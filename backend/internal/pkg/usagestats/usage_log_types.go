@@ -290,6 +290,8 @@ type UsageLogFilters struct {
 	ExactTotal bool
 	// RollingRange selects exact trend boundaries, never the legacy calendar aggregates.
 	RollingRange bool `json:"-"`
+	// RollingHourlyFresh is set only after DashboardService checks the watermark.
+	RollingHourlyFresh bool `json:"-"`
 }
 
 // UsageStats represents usage statistics

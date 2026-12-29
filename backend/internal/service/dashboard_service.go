@@ -137,6 +137,13 @@ func (s *DashboardService) GetUsageTrendWithUsageFilters(ctx context.Context, st
 		GetUsageTrendWithUsageFilters(context.Context, time.Time, time.Time, string, usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error)
 	}
 	if repo, ok := s.usageRepo.(usageTrendWithFiltersRepo); ok {
+		if filters.RollingRange {
+			var err error
+			filters.RollingHourlyFresh, err = s.rollingHourlyFresh(ctx, startTime, endTime, granularity, filters)
+			if err != nil {
+				return nil, err
+			}
+		}
 		trend, err := repo.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, filters)
 		if err != nil {
 			return nil, fmt.Errorf("get usage trend with usage filters: %w", err)
@@ -147,6 +154,28 @@ func (s *DashboardService) GetUsageTrendWithUsageFilters(ctx context.Context, st
 		return nil, errors.New("usage repository does not support rolling trends")
 	}
 	return s.GetUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType)
+}
+
+// Historical cutoffs cannot prove coverage after retention or backfills.
+// A watermark read can span a minute, so check the current cutoff twice.
+func (s *DashboardService) rollingHourlyFresh(ctx context.Context, start, end time.Time, granularity string, filters usagestats.UsageLogFilters) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if !s.aggEnabled || s.aggRepo == nil || !end.Equal(time.Now().Truncate(time.Minute)) {
+		return false, nil
+	}
+	_, last, ok := filters.RollingTrendHours(start, end, granularity)
+	if !ok {
+		return false, nil
+	}
+	watermark, err := s.aggRepo.GetAggregationWatermark(ctx)
+	if err != nil || ctx.Err() != nil {
+		return false, usagestats.TrendQueryInterruption(ctx, err)
+	}
+	now := time.Now()
+	return end.Equal(now.Truncate(time.Minute)) && !watermark.After(now) &&
+		!watermark.Before(last) && !s.isAggregationStale(watermark, now), nil
 }
 
 func (s *DashboardService) GetModelStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8) ([]usagestats.ModelStat, error) {

@@ -305,7 +305,18 @@ func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !filters.RollingRange && filters.CanPreaggregateTrend(granularity) {
+	if filters.RollingRange && filters.RollingHourlyFresh {
+		if first, last, ok := filters.RollingTrendHours(startTime, endTime, granularity); ok {
+			stamp, args := trendTimestamp("bucket_start", startTime, endTime, true, []any{startTime, first, last, endTime})
+			trend, err := r.queryUsageTrend(ctx, rollingTrendSQL(granularity, stamp), args...)
+			if interrupted := usagestats.TrendQueryInterruption(ctx, err); interrupted != nil {
+				return nil, interrupted
+			}
+			if err == nil && len(trend) > 0 {
+				return trend, nil
+			}
+		}
+	} else if !filters.RollingRange && filters.CanPreaggregateTrend(granularity) {
 		aggregated, aggregatedErr := r.getUsageTrendFromAggregates(ctx, startTime, endTime, granularity)
 		if aggregatedErr == nil && len(aggregated) > 0 {
 			return aggregated, nil
@@ -349,6 +360,56 @@ func (r *usageLogRepository) queryUsageTrend(ctx context.Context, query string, 
 	}()
 
 	return scanTrendRows(rows)
+}
+
+// Each edge is contained in one label. Aggregate before formatting to avoid
+// TO_CHAR per log, and keep costs numeric until the final scan. No middle rows
+// means no result (even with busy edges), triggering a full raw retry. Probe
+// only missing hours for logs to distinguish idle hours from incomplete backfill.
+func rollingTrendSQL(granularity, stamp string) string {
+	return fmt.Sprintf(`
+		WITH full_hours AS (
+			SELECT bucket_start, total_requests, input_tokens, output_tokens,
+			       cache_creation_tokens, cache_read_tokens, total_cost, actual_cost
+			FROM usage_dashboard_hourly
+			WHERE bucket_start >= $2 AND bucket_start < $3
+		), parts AS (
+			SELECT * FROM full_hours
+			UNION ALL
+			SELECT $1::timestamptz, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+			       SUM(cache_creation_tokens), SUM(cache_read_tokens), SUM(total_cost), SUM(actual_cost)
+			FROM usage_logs
+			WHERE $1 < $2 AND created_at >= $1 AND created_at < $2
+			HAVING COUNT(*) > 0
+			UNION ALL
+			SELECT $3::timestamptz, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+			       SUM(cache_creation_tokens), SUM(cache_read_tokens), SUM(total_cost), SUM(actual_cost)
+			FROM usage_logs
+			WHERE $3 < $4 AND created_at >= $3 AND created_at < $4
+			HAVING COUNT(*) > 0
+		)
+		SELECT TO_CHAR(%s, '%s') AS date,
+		       SUM(total_requests), SUM(input_tokens), SUM(output_tokens),
+		       SUM(cache_creation_tokens), SUM(cache_read_tokens),
+		       SUM(input_tokens) + SUM(output_tokens) + SUM(cache_creation_tokens) + SUM(cache_read_tokens),
+		       SUM(total_cost), SUM(actual_cost)
+		FROM parts
+		WHERE EXISTS (SELECT 1 FROM full_hours)
+		  AND EXTRACT(TIMEZONE FROM $1::timestamptz) = EXTRACT(TIMEZONE FROM $4::timestamptz)
+		  AND MOD(EXTRACT(TIMEZONE FROM $1::timestamptz)::int, 3600) = 0
+		  AND NOT EXISTS (SELECT 1 FROM full_hours WHERE bucket_start <> date_trunc('hour', bucket_start))
+		  AND NOT EXISTS (
+			SELECT 1 FROM (
+				SELECT generate_series($2::timestamptz, $3::timestamptz - interval '1 hour', interval '1 hour') AS hour_start
+				EXCEPT SELECT bucket_start FROM full_hours
+			) missing
+			WHERE EXISTS (
+				SELECT 1 FROM usage_logs
+				WHERE created_at >= missing.hour_start AND created_at < missing.hour_start + interval '1 hour'
+			)
+		  )
+		GROUP BY date ORDER BY date ASC
+	`, stamp, safeDateFormat(granularity))
 }
 
 func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, startTime, endTime time.Time, granularity string) (results []TrendDataPoint, err error) {
