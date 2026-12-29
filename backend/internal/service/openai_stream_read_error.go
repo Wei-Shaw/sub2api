@@ -62,9 +62,9 @@ func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.
 }
 
 // isOpenAIUpstreamStreamReadFailure additionally excludes the local line-size
-// limit, which another account cannot fix.
+// limit and requests rejected in the stream, which another account cannot fix.
 func isOpenAIUpstreamStreamReadFailure(err error, contexts ...context.Context) bool {
-	return !errors.Is(err, bufio.ErrTooLong) && shouldClassifyOpenAIUpstreamStreamReadError(err, contexts...)
+	return !errors.Is(err, bufio.ErrTooLong) && openAIChatStreamRejection(err) == nil && shouldClassifyOpenAIUpstreamStreamReadError(err, contexts...)
 }
 
 // recordOpenAIStreamReadErrorAfterOutput records an upstream read failure that

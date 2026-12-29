@@ -297,6 +297,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	})
 
 	if scan.Err != nil {
+		if !clientDisconnected && c.Request.Context().Err() == nil {
+			s.failChatStreamAsResponses(c, account, state, scan.Err)
+		}
 		return &OpenAIForwardResult{
 			RequestID:                     requestID,
 			UpstreamHeaders:               resp.Header,
@@ -316,6 +319,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
 	}
 	if err := state.ValidateToolCallArguments(); err != nil {
+		if !clientDisconnected && c.Request.Context().Err() == nil {
+			s.failChatStreamAsResponses(c, account, state, err)
+		}
 		return &OpenAIForwardResult{
 			RequestID:                     requestID,
 			UpstreamHeaders:               resp.Header,

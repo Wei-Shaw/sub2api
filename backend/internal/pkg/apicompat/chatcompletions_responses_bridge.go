@@ -1617,6 +1617,7 @@ type ChatCompletionsToResponsesStreamState struct {
 	ServiceTier    string // upstream Chat chunk service_tier, echoed on response events
 	SequenceNumber int
 	CreatedSent    bool
+	CreatedID      string // response.id sent in response.created
 	CompletedSent  bool
 
 	// nextOutputIndex assigns sequential output_index values to items as they
@@ -1984,6 +1985,7 @@ func ensureChatToResponsesCreated(state *ChatCompletionsToResponsesStreamState) 
 		return nil
 	}
 	state.CreatedSent = true
+	state.CreatedID = state.ResponseID
 	return []ResponsesStreamEvent{chatToResponsesEvent(state, "response.created", &ResponsesStreamEvent{
 		Response: &ResponsesResponse{
 			ID:          state.ResponseID,
