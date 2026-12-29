@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -184,7 +185,7 @@ func writeEmulatedWebSearch(
 	slog.Info("web search emulation: executing search",
 		"account_id", account.ID, "account_name", account.Name, "query", query)
 
-	resp, providerName, err := doWebSearch(ctx, account, query)
+	resp, providerName, err := doWebSearch(ctx, webSearchRequest(account, query, body))
 	if err != nil {
 		// Proxy unavailable → trigger account switch via UpstreamFailoverError
 		if errors.Is(err, websearch.ErrProxyUnavailable) {
@@ -209,20 +210,44 @@ func writeEmulatedWebSearch(
 	return writeWebSearchNonStreamResponse(c, query, resp, model, startTime)
 }
 
-func doWebSearch(ctx context.Context, account *Account, query string) (*websearch.SearchResponse, string, error) {
-	proxyURL := resolveAccountProxyURL(account)
+func doWebSearch(ctx context.Context, req websearch.SearchRequest) (*websearch.SearchResponse, string, error) {
 	mgr := getWebSearchManager()
 	if mgr == nil {
 		return nil, "", fmt.Errorf("web search emulation: manager not initialized")
 	}
-	resp, providerName, err := mgr.SearchWithBestProvider(ctx, websearch.SearchRequest{
-		Query: query, MaxResults: webSearchDefaultMaxResults, ProxyURL: proxyURL,
-	})
+	resp, providerName, err := mgr.SearchWithBestProvider(ctx, req)
 	if err != nil {
 		slog.Error("web search emulation: search failed", "error", err)
 		return nil, "", fmt.Errorf("web search emulation: %w", err)
 	}
 	return resp, providerName, nil
+}
+
+func webSearchRequest(account *Account, query string, body []byte) websearch.SearchRequest {
+	tool := gjson.GetBytes(body, "tools.0")
+	return websearch.SearchRequest{
+		Query: query, MaxResults: webSearchDefaultMaxResults, ProxyURL: resolveAccountProxyURL(account),
+		AllowedDomains: webSearchDomains(tool.Get("allowed_domains")),
+		BlockedDomains: webSearchDomains(tool.Get("blocked_domains")),
+	}
+}
+
+var webSearchScheme = regexp.MustCompile(`(?i)^https?://`)
+
+// webSearchDomains cuts the scheme and "*.", as a host covers its subdomains, and drops the entries without a host.
+func webSearchDomains(list gjson.Result) []string {
+	var domains []string
+	for _, value := range list.Array() {
+		entry := webSearchScheme.ReplaceAllString(strings.TrimSpace(value.String()), "")
+		host, path, _ := strings.Cut(entry, "/")
+		if host = strings.ToLower(strings.Trim(host, "*.")); path != "" && host != "" {
+			host += "/" + path
+		}
+		if host != "" {
+			domains = append(domains, host)
+		}
+	}
+	return domains
 }
 
 func resolveAccountProxyURL(account *Account) string {

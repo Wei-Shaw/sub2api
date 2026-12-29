@@ -37,11 +37,17 @@ func (t *TavilyProvider) Search(ctx context.Context, req SearchRequest) (*Search
 	if maxResults <= 0 {
 		maxResults = defaultMaxResults
 	}
+	if req.limitsDomains() {
+		maxResults = 20
+	}
 
 	payload := tavilyRequest{
 		Query:       req.Query,
 		MaxResults:  maxResults,
 		SearchDepth: tavilySearchDepthBasic,
+
+		IncludeDomains: cutEntries(req.AllowedDomains, "/", 300),
+		ExcludeDomains: req.blockedHosts(150),
 	}
 
 	bodyBytes, err := json.Marshal(payload)
@@ -93,6 +99,9 @@ type tavilyRequest struct {
 	Query       string `json:"query"`
 	MaxResults  int    `json:"max_results"`
 	SearchDepth string `json:"search_depth"`
+
+	IncludeDomains []string `json:"include_domains,omitempty"`
+	ExcludeDomains []string `json:"exclude_domains,omitempty"`
 }
 
 type tavilyResponse struct {

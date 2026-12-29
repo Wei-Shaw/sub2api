@@ -41,13 +41,13 @@ func (b *BraveProvider) Search(ctx context.Context, req SearchRequest) (*SearchR
 	if count <= 0 {
 		count = defaultMaxResults
 	}
-	if count > braveMaxCount {
+	if count > braveMaxCount || req.limitsDomains() {
 		count = braveMaxCount
 	}
 
 	u := *braveSearchURL // copy the pre-parsed URL
 	q := u.Query()
-	q.Set("q", req.Query)
+	q.Set("q", req.siteQuery("/", "NOT "))
 	q.Set("count", strconv.Itoa(count))
 	u.RawQuery = q.Encode()
 

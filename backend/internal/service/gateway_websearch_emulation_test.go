@@ -5,12 +5,18 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/websearch"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // --- isOnlyWebSearchToolInBody ---
@@ -145,6 +151,54 @@ func TestBuildTextSummary_WithResults(t *testing.T) {
 func TestBuildTextSummary_NoResults(t *testing.T) {
 	summary := buildTextSummary("test", nil)
 	require.Contains(t, summary, "No search results found for: test")
+}
+
+// --- webSearchRequest ---
+
+func TestWebSearchRequest(t *testing.T) {
+	for _, tt := range []struct {
+		name, options string
+		want          websearch.SearchRequest
+	}{
+		{"no options", ``, websearch.SearchRequest{}},
+		{"empty options", `,"allowed_domains":[],"blocked_domains":[""," ","https://"]`, websearch.SearchRequest{}},
+		{"null options", `,"allowed_domains":null,"blocked_domains":null`, websearch.SearchRequest{}},
+		{"allowed", `,"allowed_domains":[" example.com","https://example.org/","example.net/docs/*","*.example.edu"]`, websearch.SearchRequest{AllowedDomains: []string{"example.com", "example.org", "example.net/docs/*", "example.edu"}}},
+		{"scheme, case and dot", `,"allowed_domains":["HTTPS://Example.com./Docs/","web.archive.org/web/*/https://example.com/"]`, websearch.SearchRequest{AllowedDomains: []string{"example.com/Docs/", "web.archive.org/web/*/https://example.com/"}}},
+		{"blocked", `,"blocked_domains":["example.com"]`, websearch.SearchRequest{BlockedDomains: []string{"example.com"}}},
+		{"both", `,"allowed_domains":["a.com"],"blocked_domains":["x.a.com"]`, websearch.SearchRequest{AllowedDomains: []string{"a.com"}, BlockedDomains: []string{"x.a.com"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.want.Query, tt.want.MaxResults = "q", webSearchDefaultMaxResults
+			body := []byte(`{"tools":[{"type":"web_search_20250305","name":"web_search"` + tt.options + `}]}`)
+			require.Equal(t, tt.want, webSearchRequest(&Account{}, "q", body))
+		})
+	}
+}
+
+func TestWriteEmulatedWebSearchAppliesDomainLists(t *testing.T) {
+	var sent []byte
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sent, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
+			`{"results":[{"url":"https://other.test/1"},{"url":"https://go.dev/blog/1"},{"url":"https://go.dev/doc/2"}]}`))}, nil
+	})}
+	previous := getWebSearchManager()
+	t.Cleanup(func() { SetWebSearchManager(previous) })
+	SetWebSearchManager(websearch.NewManagerWithClientForTest([]websearch.ProviderConfig{{Type: websearch.ProviderTypeTavily, APIKey: "k"}}, client))
+
+	body := []byte(`{"messages":[{"role":"user","content":"q"}],"tools":[{"type":"web_search_20250305","name":"web_search","allowed_domains":["go.dev/doc"],"blocked_domains":["x.go.dev"]}]}`)
+	for _, stream := range []bool{true, false} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		_, err := writeEmulatedWebSearch(context.Background(), c, &Account{}, body, "claude-opus-5-6", stream)
+		require.NoError(t, err)
+		require.JSONEq(t, `["go.dev"]`, gjson.GetBytes(sent, "include_domains").Raw)
+		require.JSONEq(t, `["x.go.dev"]`, gjson.GetBytes(sent, "exclude_domains").Raw)
+		require.Contains(t, rec.Body.String(), "https://go.dev/doc/2")
+		require.NotContains(t, rec.Body.String(), "https://go.dev/blog/1")
+		require.NotContains(t, rec.Body.String(), "https://other.test/1")
+	}
 }
 
 // --- shouldEmulateWebSearch ---
