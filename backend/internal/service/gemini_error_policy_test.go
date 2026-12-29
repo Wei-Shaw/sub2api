@@ -855,6 +855,139 @@ func TestHandleGeminiUpstreamError_APIKeySubsecondRetryHint(t *testing.T) {
 	}
 }
 
+// AI Studio 的 429 写明是每分钟限额或按花费计的滚动限额时短冷却；写着每日限额、月度花费上限或认不出限额的仍冷却到 PST 午夜。
+func TestHandleGeminiUpstreamError_AIStudioShortWindowLimits(t *testing.T) {
+	const quotaExceeded = "You exceeded your current quota, please check your plan and billing details."
+	accounts := map[string]*Account{
+		"api_key": {ID: 609, Platform: PlatformGemini, Type: AccountTypeAPIKey},
+		"oauth":   {ID: 610, Platform: PlatformGemini, Type: AccountTypeOAuth, Credentials: map[string]any{"oauth_type": "ai_studio"}},
+	}
+	tests := []struct {
+		name string
+		body string
+		wait time.Duration
+	}{
+		{
+			name: "per_minute_in_message",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count, limit: 2000000, description: Generate content input tokens per minute limit exceeded on Tier 1.","status":"RESOURCE_EXHAUSTED"}}`,
+			wait: time.Minute,
+		},
+		{
+			name: "per_minute_quota_id_with_zero_retry_info",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0s"}]}}`,
+			wait: time.Minute,
+		},
+		{
+			name: "per_minute_array_wrapped",
+			body: `[{"error":{"code":429,"message":"` + quotaExceeded + `","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateContentPaidTierInputTokensPerModelPerMinute"}]}]}}]`,
+			wait: time.Minute,
+		},
+		{
+			name: "spend_based",
+			body: `{"error":{"code":429,"message":"You exceeded your spend-based rate limit. Please reduce the rate of your requests or wait before retrying. For more information, head to: https://ai.google.dev/gemini-api/docs/rate-limits#spend-rate-limits","status":"RESOURCE_EXHAUSTED"}}`,
+			wait: time.Minute,
+		},
+		{
+			name: "hint_with_minutes",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `\nPlease retry in 1m2.5s.","status":"RESOURCE_EXHAUSTED"}}`,
+			wait: 63 * time.Second,
+		},
+		{
+			name: "hint_with_minutes_array_wrapped",
+			body: `[{"error":{"code":429,"message":"` + quotaExceeded + `\nPlease retry in 1m2.5s.","status":"RESOURCE_EXHAUSTED"}}]`,
+			wait: 63 * time.Second,
+		},
+		{
+			name: "hint_with_hours",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `\nPlease retry in 1h2m3s.","status":"RESOURCE_EXHAUSTED"}}`,
+			wait: time.Hour + 2*time.Minute + 3*time.Second,
+		},
+		{
+			name: "hint_before_per_minute",
+			body: `{"error":{"code":429,"message":"Generate content requests per minute limit exceeded on Tier 1.\nPlease retry in 2m0.5s.","status":"RESOURCE_EXHAUSTED"}}`,
+			wait: 2*time.Minute + time.Second,
+		},
+		{
+			name: "delay_in_details_array_wrapped",
+			body: `[{"error":{"code":429,"message":"` + quotaExceeded + `","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"39s"}]}}]`,
+			wait: 39 * time.Second,
+		},
+		{
+			name: "zero_delay_before_retry_info",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","metadata":{"quotaResetDelay":"0s"}},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"39s"}]}}`,
+			wait: 39 * time.Second,
+		},
+		{
+			name: "zero_hint_with_per_minute",
+			body: `{"error":{"code":429,"message":"Generate content requests per minute limit exceeded on Tier 1.\nPlease retry in 0s.","status":"RESOURCE_EXHAUSTED"}}`,
+			wait: time.Minute,
+		},
+		{
+			name: "per_day_quota_id_with_delay_in_details",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `\nPlease retry in 13.4s.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"13s"}]}}`,
+			wait: 13 * time.Second,
+		},
+		{
+			name: "per_day_quota_id_with_hint_in_message",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-2.5-flash-preview-image\nPlease retry in 856.559356ms.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests","quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"},{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests","quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"},{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_input_token_count","quotaId":"GenerateContentInputTokensPerModelPerMinute-FreeTier"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0s"}]}}`,
+			wait: time.Second,
+		},
+		{
+			name: "per_day_in_plain_text_with_hint",
+			body: "Quota exceeded for requests per day. Please retry in 736.228256ms.",
+		},
+		{
+			name: "per_day_and_per_minute_quota_ids",
+			body: `{"error":{"code":429,"message":"` + quotaExceeded + `","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"},{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`,
+		},
+		{
+			name: "monthly_spending_cap",
+			body: `{"error":{"code":429,"message":"Your project is temporarily rate-limited to prevent exceeding its monthly spending cap. Please raise your project spend cap or wait before retrying.","status":"RESOURCE_EXHAUSTED"}}`,
+		},
+	}
+	for _, tt := range tests {
+		for accountName, account := range accounts {
+			t.Run(tt.name+"/"+accountName, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					repo := &rateLimit429AccountRepoStub{}
+					svc := &GeminiMessagesCompatService{accountRepo: repo}
+					want := time.Now().Add(tt.wait)
+					if tt.wait == 0 {
+						want = time.Unix(*nextGeminiDailyResetUnix(), 0)
+					}
+
+					svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, []byte(tt.body))
+
+					require.Equal(t, account.ID, repo.lastRateLimitID)
+					require.Equal(t, want.UnixNano(), repo.lastRateLimitReset.UnixNano())
+				})
+			})
+		}
+	}
+}
+
+// 猜的一分钟只能延长冷却，不能盖掉先前明确给出的更长时间。
+func TestHandleGeminiUpstreamError_AIStudioGuessedCooldownDoesNotShorten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := &Account{ID: 611, Platform: PlatformGemini, Type: AccountTypeAPIKey}
+		svc := &GeminiMessagesCompatService{accountRepo: &usageLimitStateRepo{account: account}}
+		perMinute := []byte(`{"error":{"code":429,"message":"Generate content requests per minute limit exceeded on Tier 1."}}`)
+		handle := func(body []byte) {
+			svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, body)
+		}
+
+		handle(perMinute)
+		require.Equal(t, time.Now().Add(time.Minute).Unix(), account.RateLimitResetAt.Unix())
+
+		handle([]byte(`{"error":{"code":429,"message":"Please retry in 1h2m3s."}}`))
+		later := time.Now().Add(time.Hour + 2*time.Minute + 3*time.Second).Unix()
+		require.Equal(t, later, account.RateLimitResetAt.Unix())
+
+		handle(perMinute)
+		require.Equal(t, later, account.RateLimitResetAt.Unix())
+	})
+}
+
 // API Key（AI Studio）无法解析重置时间时仍冷却到 PST 午夜，行为保持不变。
 func TestHandleGeminiUpstreamError_APIKeyFallbackStillPSTMidnight(t *testing.T) {
 	repo := &rateLimit429AccountRepoStub{}
