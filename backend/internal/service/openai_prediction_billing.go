@@ -172,8 +172,15 @@ func (cfg *predictionConfig) matches(text string) bool {
 	if !unambiguousObject(suggestion) || len(suggestion.Map()) != 1 {
 		return false
 	}
-	if suggestion.Get("type").Str == "string" {
+	typ := suggestion.Get("type")
+	if typ.Str == "string" {
 		return true
+	}
+	// Desktop 6710's Zod serializer emits a JSON Schema type union for
+	// string().trim().nullable() instead of the older anyOf representation.
+	if typ.IsArray() {
+		types := typ.Array()
+		return len(types) == 2 && types[0].Str == "string" && types[1].Str == "null"
 	}
 	variants := suggestion.Get("anyOf")
 	if !variants.IsArray() || len(variants.Array()) != 2 {
