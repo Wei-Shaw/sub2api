@@ -48,6 +48,61 @@ func newRunnerForTest(svc monitorRunnerSvc) *ChannelMonitorRunner {
 	return newChannelMonitorRunner(svc, nil)
 }
 
+type startupMonitorSvc struct {
+	stubMonitorSvc
+	loads        atomic.Int32
+	retryStarted chan struct{}
+}
+
+func (s *startupMonitorSvc) ListEnabledMonitors(ctx context.Context) ([]*ChannelMonitor, error) {
+	if s.loads.Add(1) == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	if s.retryStarted != nil {
+		close(s.retryStarted)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.enabled, nil
+}
+
+func TestStart_RetryPreservesConcurrentChanges(t *testing.T) {
+	t.Parallel()
+	svc := &startupMonitorSvc{}
+	for id := int64(1); id <= 3; id++ {
+		svc.enabled = append(svc.enabled, &ChannelMonitor{ID: id, Enabled: true, IntervalSeconds: 15})
+	}
+	r := newRunnerForTest(svc)
+	defer r.Stop()
+	r.Start()
+	r.Start()
+	r.Schedule(&ChannelMonitor{ID: 2, Enabled: true, IntervalSeconds: 120})
+	updated := runnerTaskPtr(r, 2)
+	r.Unschedule(3)
+	waitFor(t, 8*time.Second, "restored monitor checked", func() bool { return svc.runCount.Load() >= 2 })
+	if runnerTaskCount(r) != 2 || runnerTaskPtr(r, 1) == nil || runnerTaskPtr(r, 2) != updated || runnerTaskPtr(r, 3) != nil {
+		t.Fatal("retry must restore only the untouched monitor")
+	}
+	waitFor(t, 18*time.Second, "periodic check after recovery", func() bool { return svc.runCount.Load() >= 3 })
+	if svc.loads.Load() != 2 || svc.runCount.Load() != 3 {
+		t.Fatalf("expected loading to stop and periodic checks to continue: loads=%d checks=%d", svc.loads.Load(), svc.runCount.Load())
+	}
+}
+
+func TestStart_StopCancelsRetry(t *testing.T) {
+	t.Parallel()
+	svc := &startupMonitorSvc{retryStarted: make(chan struct{})}
+	r := newRunnerForTest(svc)
+	defer r.Stop()
+	r.Start()
+	select {
+	case <-svc.retryStarted:
+		stoppedWithin(t, r, time.Second)
+	case <-time.After(8 * time.Second):
+		t.Fatal("retry did not start")
+	}
+}
+
 // 等待 condition 在 timeout 内变 true，否则 t.Fatalf。轮询 5ms 一次。
 func waitFor(t *testing.T, timeout time.Duration, msg string, cond func() bool) {
 	t.Helper()
