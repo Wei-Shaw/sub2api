@@ -1053,6 +1053,12 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 
 	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
-	writeError(c, clientStatus, errType, upstreamMsg)
+	clientMsg := upstreamMsg
+	if account.Platform == PlatformGrok && strings.TrimSpace(extractUpstreamErrorMessage(body)) == "" {
+		if exceeded, ok := detectGrokContextLengthExceeded(resp.StatusCode, body); ok {
+			clientMsg = exceeded.Message
+		}
+	}
+	writeError(c, clientStatus, errType, clientMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }
