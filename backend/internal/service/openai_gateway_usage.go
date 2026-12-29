@@ -44,6 +44,11 @@ type OpenAIRecordUsageInput struct {
 	// Responses handler from stream=true + compaction_trigger. It never stores
 	// the request payload and does not replace the transport request type.
 	NativeCompactionV2 bool
+	// ComposerPrediction marks Codex composer prediction requests
+	// (thread_source/turn_trigger == "composer_predictions"). When
+	// gateway.free_codex_composer_predictions is enabled, usage and total_cost
+	// are still recorded while actual_cost is forced to 0.
+	ComposerPrediction bool
 	ChannelUsageFields
 }
 
@@ -620,6 +625,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			tokens, result.TurnUsages, cost.TotalCost, pricingAt,
 			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1,
 		)
+	}
+
+	if input.ComposerPrediction && s.cfg != nil && s.cfg.Gateway.FreeCodexComposerPredictions && cost != nil {
+		cost.ActualCost = 0
+		usageLog.ActualCost = 0
 	}
 
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)

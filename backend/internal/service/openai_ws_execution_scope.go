@@ -29,6 +29,8 @@ const (
 	openAIWSRequestKindTurn       = "turn"
 	openAIWSRequestKindPrewarm    = "prewarm"
 	openAIWSRequestKindCompaction = "compaction"
+
+	openAICodexComposerPredictionsTag = "composer_predictions"
 )
 
 // resolveOpenAIWSClientThreadID 提取 codex 客户端的线程标识。codex 多智能体会话里
@@ -59,8 +61,10 @@ func resolveOpenAIWSClientThreadID(c *gin.Context, body []byte) string {
 
 // codexTurnMetadata 是 x-codex-turn-metadata JSON 里执行作用域用到的字段。
 type codexTurnMetadata struct {
-	ThreadID    string `json:"thread_id"`
-	RequestKind string `json:"request_kind"`
+	ThreadID     string `json:"thread_id"`
+	RequestKind  string `json:"request_kind"`
+	ThreadSource string `json:"thread_source"`
+	TurnTrigger  string `json:"turn_trigger"`
 }
 
 func parseCodexTurnMetadata(raw string) (codexTurnMetadata, bool) {
@@ -74,7 +78,34 @@ func parseCodexTurnMetadata(raw string) (codexTurnMetadata, bool) {
 	}
 	metadata.ThreadID = strings.TrimSpace(metadata.ThreadID)
 	metadata.RequestKind = strings.ToLower(strings.TrimSpace(metadata.RequestKind))
+	metadata.ThreadSource = strings.ToLower(strings.TrimSpace(metadata.ThreadSource))
+	metadata.TurnTrigger = strings.ToLower(strings.TrimSpace(metadata.TurnTrigger))
 	return metadata, true
+}
+
+func isComposerPredictionTurnMetadata(raw string) bool {
+	meta, ok := parseCodexTurnMetadata(raw)
+	if !ok {
+		return false
+	}
+	return meta.ThreadSource == openAICodexComposerPredictionsTag || meta.TurnTrigger == openAICodexComposerPredictionsTag
+}
+
+// IsCodexComposerPredictionRequest reports whether the request carries Codex
+// composer prediction metadata in either the HTTP x-codex-turn-metadata header
+// or the JSON client_metadata["x-codex-turn-metadata"] field (used by WS turns).
+func IsCodexComposerPredictionRequest(c *gin.Context, body []byte) bool {
+	if c != nil && c.Request != nil {
+		if isComposerPredictionTurnMetadata(c.GetHeader(openAIWSTurnMetadataHeader)) {
+			return true
+		}
+	}
+	if len(body) > 0 {
+		if isComposerPredictionTurnMetadata(gjson.GetBytes(body, "client_metadata."+openAIWSTurnMetadataHeader).String()) {
+			return true
+		}
+	}
+	return false
 }
 
 func codexTurnMetadataThreadID(raw string) string {
