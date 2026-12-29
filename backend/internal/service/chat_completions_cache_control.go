@@ -16,11 +16,11 @@ func isClaudeAnthropicModel(model string) bool {
 
 // applyChatCompletionsAnthropicAutoCache configures top-level automatic prompt
 // caching on an Anthropic Messages request converted from OpenAI Chat
-// Completions for Anthropic API-key upstreams serving Claude models.
+// Completions or Responses for Anthropic API-key upstreams serving Claude models.
 //
 // OAuth/SetupToken accounts follow the Claude Code mimicry breakpoint pipeline,
 // and non-API-key upstreams (such as Vertex or Bedrock) or non-Claude models
-// are left untouched. If the incoming Chat Completions payload explicitly sets
+// are left untouched. If the incoming payload explicitly sets
 // top-level cache_control to null or false, automatic injection is skipped; if
 // it supplies an ephemeral cache_control object, that object (including its
 // trimmed ttl) is preserved.
