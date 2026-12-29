@@ -2,6 +2,8 @@
  * Core Type Definitions for Sub2API Frontend
  */
 
+import type { UsagePeriod } from '@/utils/usagePeriods'
+
 // ==================== Common Types ====================
 
 export interface SelectOption {
@@ -2290,11 +2292,16 @@ export interface UserErrorRequestDetail extends UserErrorRequest {
   upstream_status_code?: number
 }
 
-export interface UserErrorListParams {
-  page?: number
-  page_size?: number
+export interface UsageRangeParams {
   start_date?: string
   end_date?: string
+  period?: UsagePeriod
+  as_of?: string
+}
+
+export interface UserErrorListParams extends UsageRangeParams {
+  page?: number
+  page_size?: number
   timezone?: string
   model?: string
   status_code?: number
@@ -2305,7 +2312,7 @@ export interface UserErrorListParams {
   sort_order?: 'asc' | 'desc'
 }
 
-export interface UsageQueryParams {
+export interface UsageQueryParams extends UsageRangeParams {
   page?: number
   page_size?: number
   api_key_id?: number
@@ -2318,8 +2325,6 @@ export interface UsageQueryParams {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
   billing_mode?: string | null
-  start_date?: string
-  end_date?: string
   timezone?: string
   sort_by?: string
   sort_order?: 'asc' | 'desc'

@@ -274,12 +274,11 @@
                   >{{ t('admin.dashboard.timeRange') }}:</span
                 >
                 <DateRangePicker
-                  v-model:start-date="startDate"
-                  v-model:end-date="endDate"
+                  v-bind="pickerProps"
                   @change="onDateRangeChange"
                 />
               </div>
-              <button @click="loadDashboardStats" :disabled="chartsLoading" class="btn btn-secondary">
+              <button @click="refreshDashboard" :disabled="chartsLoading" class="btn btn-secondary">
                 {{ t('common.refresh') }}
               </button>
               <div class="ml-auto flex items-center gap-2">
@@ -309,8 +308,9 @@
               :loading="chartsLoading"
               :ranking-loading="rankingLoading"
               :ranking-error="rankingError"
-              :start-date="startDate"
-              :end-date="endDate"
+              :start-date="rangeParams.start_date"
+              :end-date="rangeParams.end_date"
+              :filters="rangeParams"
               @ranking-click="goToUserUsage"
             />
             <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
@@ -348,7 +348,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -370,6 +370,7 @@ import Select from '@/components/common/Select.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { useUsageRange, type UsageRangeSelection } from '@/composables/useUsageRange'
 
 import {
   Chart as ChartJS,
@@ -418,25 +419,18 @@ let usersTrendLoadSeq = 0
 let rankingLoadSeq = 0
 const rankingLimit = 12
 
-// Helper function to format date in local timezone
-const formatLocalDate = (date: Date): string => {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
+const { pickerProps, rangeKey, rangeParams, granularity, select, refresh } = useUsageRange()
 
-const getLast24HoursRangeDates = (): { start: string; end: string } => {
-  const end = new Date()
-  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return {
-    start: formatLocalDate(start),
-    end: formatLocalDate(end)
-  }
-}
-
-// Date range
-const granularity = ref<'day' | 'hour'>('hour')
-const defaultRange = getLast24HoursRangeDates()
-const startDate = ref(defaultRange.start)
-const endDate = ref(defaultRange.end)
+// The global stats cards are independent of the selected chart window.
+watch(rangeKey, () => {
+  trendData.value = []
+  modelStats.value = []
+  userTrend.value = []
+  rankingItems.value = []
+  rankingTotalActualCost.value = 0
+  rankingTotalRequests.value = 0
+  rankingTotalTokens.value = 0
+}, { flush: 'sync' })
 
 // Granularity options for Select component
 const granularityOptions = computed(() => [
@@ -627,30 +621,14 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
     path: '/admin/usage',
     query: {
       user_id: String(item.user_id),
-      start_date: startDate.value,
-      end_date: endDate.value
+      ...rangeParams.value
     }
   })
 }
 
 // Date range change handler
-const onDateRangeChange = (range: {
-  startDate: string
-  endDate: string
-  preset: string | null
-}) => {
-  // Auto-select granularity based on date range
-  const start = new Date(range.startDate)
-  const end = new Date(range.endDate)
-  const daysDiff = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
-
-  // If range is 1 day, use hourly granularity
-  if (daysDiff <= 1) {
-    granularity.value = 'hour'
-  } else {
-    granularity.value = 'day'
-  }
-
+const onDateRangeChange = (range: UsageRangeSelection) => {
+  select(range)
   loadChartData()
 }
 
@@ -663,8 +641,7 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
   chartsLoading.value = true
   try {
     const response = await adminAPI.dashboard.getSnapshotV2({
-      start_date: startDate.value,
-      end_date: endDate.value,
+      ...rangeParams.value,
       granularity: granularity.value,
       include_stats: includeStats,
       include_trend: true,
@@ -702,8 +679,7 @@ const loadUsersTrend = async () => {
   userTrendLoading.value = true
   try {
     const response = await adminAPI.dashboard.getUserUsageTrend({
-      start_date: startDate.value,
-      end_date: endDate.value,
+      ...rangeParams.value,
       granularity: granularity.value,
       limit: 12,
       metric: userTrendMetric.value
@@ -727,8 +703,7 @@ const loadUserSpendingRanking = async () => {
   rankingError.value = false
   try {
     const response = await adminAPI.dashboard.getUserSpendingRanking({
-      start_date: startDate.value,
-      end_date: endDate.value,
+      ...rangeParams.value,
       limit: rankingLimit
     })
     if (currentSeq !== rankingLoadSeq) return
@@ -749,6 +724,11 @@ const loadUserSpendingRanking = async () => {
       rankingLoading.value = false
     }
   }
+}
+
+const refreshDashboard = () => {
+  refresh()
+  return loadDashboardStats()
 }
 
 const loadDashboardStats = async () => {

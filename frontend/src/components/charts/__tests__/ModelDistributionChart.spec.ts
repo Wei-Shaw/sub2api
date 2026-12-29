@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 import ModelDistributionChart from '../ModelDistributionChart.vue'
 
@@ -40,6 +40,9 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+const { getUserBreakdown } = vi.hoisted(() => ({ getUserBreakdown: vi.fn() }))
+vi.mock('@/api/admin/dashboard', () => ({ getUserBreakdown }))
+
 vi.mock('vue-chartjs', () => ({
   Doughnut: {
     props: ['data'],
@@ -72,6 +75,26 @@ describe('ModelDistributionChart', () => {
       actual_cost: 1.4,
     },
   ]
+
+  it('discards late user rows when the same model is reopened in a new window', async () => {
+    const user = { user_id: 1, requests: 1, total_tokens: 10, actual_cost: 1, account_cost: 1, cost: 1 }
+    let finishOld!: (value: object) => void
+    const promise = new Promise<object>((resolve) => { finishOld = resolve })
+    getUserBreakdown.mockReturnValueOnce(promise)
+      .mockResolvedValueOnce({ users: [{ ...user, email: 'current@example.test' }] })
+    const wrapper = mount(ModelDistributionChart, {
+      props: { modelStats, filters: { period: '24h', as_of: '2026-08-01T00:01:00Z' } },
+    })
+    await wrapper.get('tbody tr').trigger('click')
+    await wrapper.setProps({ filters: { period: '24h', as_of: '2026-08-01T00:02:00Z' } })
+    await wrapper.get('tbody tr').trigger('click')
+    await flushPromises()
+    finishOld({ users: [{ ...user, email: 'old@example.test' }] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('current@example.test')
+    expect(wrapper.text()).not.toContain('old@example.test')
+    wrapper.unmount()
+  })
 
   it('uses total_tokens and token ordering by default', () => {
     const wrapper = mount(ModelDistributionChart, {

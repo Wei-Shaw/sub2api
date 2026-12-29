@@ -1,9 +1,6 @@
 <template>
   <div class="card">
-    <div class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700">
-      <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('dashboard.recentUsage') }}</h2>
-      <span class="badge badge-gray">{{ t('dashboard.last7Days') }}</span>
-    </div>
+    <h2 class="border-b border-gray-100 px-6 py-4 text-lg font-semibold text-gray-900 dark:border-dark-700 dark:text-white">{{ t('dashboard.recentUsage') }}</h2>
     <div class="p-6">
       <div v-if="loading" class="flex items-center justify-center py-12">
         <LoadingSpinner size="lg" />
@@ -31,7 +28,7 @@
           </div>
         </div>
 
-        <router-link to="/usage" class="flex items-center justify-center gap-2 py-3 text-sm font-medium text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300">
+        <router-link :to="{ path: '/usage', query: { ...range } }" class="flex items-center justify-center gap-2 py-3 text-sm font-medium text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300">
           {{ t('dashboard.viewAllUsage') }}
           <Icon name="arrowRight" size="sm" />
         </router-link>
@@ -46,11 +43,12 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
-import type { UsageLog } from '@/types'
+import type { UsageLog, UsageRangeParams } from '@/types'
 
 defineProps<{
   data: UsageLog[]
   loading: boolean
+  range: UsageRangeParams
 }>()
 const { t } = useI18n()
 const formatCost = (c: number) => c.toFixed(4)
