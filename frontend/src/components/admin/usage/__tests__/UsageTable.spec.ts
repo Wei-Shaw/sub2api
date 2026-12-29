@@ -74,6 +74,7 @@ const messages: Record<string, string> = {
   'usage.imageUnitPrice': 'Per-image price',
   'usage.imageTotalPrice': 'Image total price',
   'usage.stream': 'Stream',
+  'usage.composerPrediction': 'Prediction',
   'usage.sync': 'Sync',
   'usage.nativeCompactionV2': 'Compaction',
   'admin.usage.billingModeToken': 'Token',
@@ -292,6 +293,13 @@ describe('admin UsageTable tooltip', () => {
           },
           {
             ...baseImageRow,
+            request_id: 'req-composer',
+            request_type: 'composer_prediction',
+            stream: true,
+            openai_ws_mode: true,
+          },
+          {
+            ...baseImageRow,
             request_id: 'req-historical-sync',
             request_type: 'sync',
             stream: false,
@@ -312,9 +320,11 @@ describe('admin UsageTable tooltip', () => {
     })
 
     const requestBadges = wrapper.findAll('[data-testid="request-type-badge"]')
-    expect(requestBadges).toHaveLength(2)
+    expect(requestBadges).toHaveLength(3)
     expect(requestBadges[0].text()).toBe('Stream')
-    expect(requestBadges[1].text()).toBe('Sync')
+    expect(requestBadges[1].text()).toBe('Prediction')
+    expect(requestBadges[1].classes()).toContain('bg-cyan-100')
+    expect(requestBadges[2].text()).toBe('Sync')
     expect(wrapper.findAll('[data-testid="native-compaction-badge"]')).toHaveLength(1)
     expect(wrapper.get('[data-testid="native-compaction-badge"]').text()).toBe('Compaction')
   })

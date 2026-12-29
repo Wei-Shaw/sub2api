@@ -1137,12 +1137,6 @@ type GatewayConfig struct {
 	// CodexImageGenerationBridgeEnabled: 是否为 Codex `/v1/responses` 自动注入 image_generation 工具和桥接指令。
 	// 默认关闭，避免纯文本 Codex 请求被意外改写；显式携带 image_generation 工具的请求仍按分组能力转发。
 	CodexImageGenerationBridgeEnabled bool `mapstructure:"codex_image_generation_bridge_enabled"`
-	// FreeCodexComposerPredictions: when enabled, Codex composer prediction requests
-	// (identified by thread_source or turn_trigger == "composer_predictions" in
-	// x-codex-turn-metadata) still record token usage and total_cost, but set
-	// actual_cost to 0 so users are not billed. Disabled by default because the
-	// header/metadata can be spoofed by untrusted clients.
-	FreeCodexComposerPredictions bool `mapstructure:"free_codex_composer_predictions"`
 	// CodexVideoReadBridgeEnabled: 是否启用 OpenAI 进程内内存 MP4 暂存（/v1/files）与 `/v1/responses` video_read 服务端桥接。
 	// 默认关闭（需显式开启）；对直连 OpenAI OAuth 生效，OpenAI API Key 账号需在账号级显式开启 `extra.codex_video_read_bridge=true`。
 	// 暂存文件仅驻留当前实例内存（不落盘、不写入 Redis），多副本部署需在网关/负载均衡层按 Authorization 头保持副本亲和。
@@ -2625,7 +2619,6 @@ func setDefaults() {
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
 	viper.SetDefault("gateway.codex_image_generation_bridge_enabled", false)
-	viper.SetDefault("gateway.free_codex_composer_predictions", false)
 	viper.SetDefault("gateway.codex_video_read_bridge_enabled", false)
 	viper.SetDefault("gateway.openai_passthrough_allow_timeout_headers", false)
 	viper.SetDefault("gateway.openai_compact_model", "gpt-5.5")

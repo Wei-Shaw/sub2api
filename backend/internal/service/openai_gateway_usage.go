@@ -46,7 +46,7 @@ type OpenAIRecordUsageInput struct {
 	NativeCompactionV2 bool
 	// ComposerPrediction marks Codex composer prediction requests
 	// (thread_source/turn_trigger == "composer_predictions"). When
-	// gateway.free_codex_composer_predictions is enabled, usage and total_cost
+	// free_codex_composer_predictions is enabled, usage and total_cost
 	// are still recorded while actual_cost is forced to 0.
 	ComposerPrediction bool
 	ChannelUsageFields
@@ -577,6 +577,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	usageLog.Stream = result.Stream
 	if input.CyberBlocked {
 		usageLog.RequestType = RequestTypeCyberBlocked
+	} else if input.ComposerPrediction {
+		usageLog.RequestType = RequestTypeComposerPrediction
 	}
 	usageLog.OpenAIWSMode = result.OpenAIWSMode
 	usageLog.DurationMs = &durationMs
@@ -627,7 +629,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		)
 	}
 
-	if input.ComposerPrediction && s.cfg != nil && s.cfg.Gateway.FreeCodexComposerPredictions && cost != nil {
+	if input.ComposerPrediction && cost != nil && s.settingService.GetFreeCodexComposerPredictions(ctx) {
 		cost.ActualCost = 0
 		usageLog.ActualCost = 0
 	}

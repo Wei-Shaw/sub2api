@@ -614,6 +614,9 @@ export default {
         codexFpMatchPlaceholder: '匹配，变体用 / 分隔（如 session-id / session_id 或 x-codex-）',
         codexFpRequired: '必须',
         codexFingerprintNoRequiredWarn: '未勾选任何「必须」信号——引擎指纹门当前不生效，等于放行所有通过身份/版本的候选。如需启用校验，请至少勾选一条信号。',
+        freeCodexComposerPredictions: 'Codex 输入预测免扣费',
+        freeCodexComposerPredictionsDesc: '默认关闭。开启后，输入预测请求仍统计 Token、原始费用和账号成本，但不扣用户余额、订阅额度或 API Key 配额。',
+        freeCodexComposerPredictionsWarning: '客户端可伪造请求头或请求体中的预测标记以规避扣费。仅建议在自用或所有客户端均可信时开启。',
         codexAllowAppServer: 'Codex app-server',
         codexAllowAppServerDesc:
           '放行内嵌 Codex 引擎、经 app-server 协议接入的第三方客户端（如 Claude Code 的 codex 插件）。默认关闭；开启后此类客户端通过引擎指纹门（下方信号列表）即放行，关闭则仅放行官方客户端与白名单。',

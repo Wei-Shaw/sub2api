@@ -677,6 +677,7 @@ export interface SystemSettings {
   codex_cli_only_blacklist: string;
   codex_cli_only_whitelist: string;
   codex_cli_only_allow_app_server_clients: boolean;
+  free_codex_composer_predictions: boolean;
   codex_cli_only_engine_fingerprint_signals: string;
   web_search_emulation_enabled?: boolean;
 
@@ -1004,6 +1005,7 @@ export interface UpdateSettingsRequest {
   codex_cli_only_blacklist?: string;
   codex_cli_only_whitelist?: string;
   codex_cli_only_allow_app_server_clients?: boolean;
+  free_codex_composer_predictions?: boolean;
   codex_cli_only_engine_fingerprint_signals?: string;
   // Payment configuration
   payment_enabled?: boolean;

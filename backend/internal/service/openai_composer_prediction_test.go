@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
@@ -34,54 +36,91 @@ func TestIsCodexComposerPredictionRequest(t *testing.T) {
 	require.False(t, IsCodexComposerPredictionRequest(nil, nil))
 }
 
+func TestRequestTypeComposerPrediction(t *testing.T) {
+	rt, err := ParseUsageRequestType(" COMPOSER_PREDICTION ")
+	require.NoError(t, err)
+	require.Equal(t, RequestTypeComposerPrediction, rt)
+	require.Equal(t, rt, RequestTypeFromInt16(6))
+	require.True(t, rt.IsValid())
+	require.Equal(t, "composer_prediction", rt.String())
+	log := &UsageLog{RequestType: rt, Stream: true, OpenAIWSMode: true}
+	log.SyncRequestTypeAndLegacyFields()
+	require.Equal(t, rt, log.EffectiveRequestType())
+	require.True(t, log.Stream)
+	require.True(t, log.OpenAIWSMode)
+}
+
 func TestOpenAIGatewayServiceRecordUsage_ComposerPredictionFreeBilling(t *testing.T) {
-	usage := OpenAIUsage{InputTokens: 2000, OutputTokens: 120}
-
-	t.Run("default disabled bills normally", func(t *testing.T) {
-		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
-		userRepo := &openAIRecordUsageUserRepoStub{}
-		subRepo := &openAIRecordUsageSubRepoStub{}
-		svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
-		svc.cfg.Gateway.FreeCodexComposerPredictions = false
-
-		err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-			Result:             &OpenAIForwardResult{RequestID: "rid-cp-off", Model: "gpt-5.1", Usage: usage, Stream: true},
-			APIKey:             &APIKey{ID: 2, User: &User{ID: 1}},
-			User:               &User{ID: 1},
-			Account:            &Account{ID: 3, Platform: PlatformOpenAI},
-			ComposerPrediction: true,
+	for _, tc := range []struct {
+		name                                         string
+		enabled, prediction, subscription, cyber, ws bool
+		wantType                                     RequestType
+		free                                         bool
+	}{
+		{name: "disabled HTTP", prediction: true, wantType: RequestTypeComposerPrediction},
+		{name: "disabled WS", prediction: true, ws: true, wantType: RequestTypeComposerPrediction},
+		{name: "enabled balance", enabled: true, prediction: true, ws: true, wantType: RequestTypeComposerPrediction, free: true},
+		{name: "enabled subscription", enabled: true, prediction: true, subscription: true, wantType: RequestTypeComposerPrediction, free: true},
+		{name: "normal WS", enabled: true, ws: true, wantType: RequestTypeWSV2},
+		{name: "cyber takes priority", prediction: true, cyber: true, wantType: RequestTypeCyberBlocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			subRepo := &openAIRecordUsageSubRepoStub{}
+			quota := &openAIRecordUsageAPIKeyQuotaStub{}
+			svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+			svc.settingService = NewSettingService(&codexPolicyMigrationRepoStub{values: map[string]string{
+				SettingKeyFreeCodexComposerPredictions: strconv.FormatBool(tc.enabled),
+			}}, &config.Config{})
+			group := &Group{ID: 4, Platform: PlatformOpenAI, RateMultiplier: 1}
+			cache := newEmptyChannelCache()
+			cache.channelByGroupID[group.ID] = &Channel{ID: 1, Status: StatusActive, ApplyPricingToAccountStats: true}
+			cache.groupPlatform[group.ID] = group.Platform
+			cache.loadedAt = time.Now()
+			svc.channelService = &ChannelService{}
+			svc.channelService.cache.Store(cache)
+			svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
+			user := &User{ID: 1}
+			input := &OpenAIRecordUsageInput{
+				Result:             &OpenAIForwardResult{RequestID: "rid-cp", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 2000, OutputTokens: 120}, Stream: true, OpenAIWSMode: tc.ws},
+				APIKey:             &APIKey{ID: 2, User: user, GroupID: &group.ID, Group: group, Quota: 100, RateLimit5h: 10},
+				APIKeyService:      quota,
+				User:               user,
+				Account:            &Account{ID: 3, Platform: PlatformOpenAI},
+				ComposerPrediction: tc.prediction,
+				CyberBlocked:       tc.cyber,
+			}
+			if tc.subscription {
+				group.SubscriptionType = SubscriptionTypeSubscription
+				input.Subscription = &UserSubscription{ID: 5}
+			}
+			require.NoError(t, svc.RecordUsage(context.Background(), input))
+			log := usageRepo.lastLog
+			require.NotNil(t, log)
+			require.Equal(t, tc.wantType, log.EffectiveRequestType())
+			require.Equal(t, tc.ws, log.OpenAIWSMode)
+			require.Equal(t, 2000, log.InputTokens)
+			require.Equal(t, 120, log.OutputTokens)
+			require.Positive(t, log.TotalCost)
+			require.NotNil(t, log.AccountStatsCost)
+			require.Equal(t, log.TotalCost, *log.AccountStatsCost)
+			if tc.subscription {
+				require.Equal(t, BillingTypeSubscription, log.BillingType)
+			}
+			if tc.free {
+				require.Zero(t, log.ActualCost)
+				require.Zero(t, userRepo.deductCalls)
+				require.Zero(t, subRepo.incrementCalls)
+				require.Zero(t, quota.quotaCalls)
+				require.Zero(t, quota.rateLimitCalls)
+			} else {
+				require.Positive(t, log.ActualCost)
+				require.Equal(t, 1, userRepo.deductCalls)
+				require.Equal(t, log.ActualCost, userRepo.lastAmount)
+				require.Equal(t, 1, quota.quotaCalls)
+				require.Equal(t, 1, quota.rateLimitCalls)
+			}
 		})
-		require.NoError(t, err)
-		require.NotNil(t, usageRepo.lastLog)
-		require.Greater(t, usageRepo.lastLog.TotalCost, 0.0)
-		require.Greater(t, usageRepo.lastLog.ActualCost, 0.0)
-		require.Equal(t, 1, userRepo.deductCalls)
-		require.Greater(t, userRepo.lastAmount, 0.0)
-	})
-
-	t.Run("enabled zeros actual_cost while keeping tokens and total_cost", func(t *testing.T) {
-		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
-		userRepo := &openAIRecordUsageUserRepoStub{}
-		subRepo := &openAIRecordUsageSubRepoStub{}
-		svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
-		svc.cfg = &config.Config{
-			Default: config.DefaultConfig{RateMultiplier: 1.0},
-			Gateway: config.GatewayConfig{FreeCodexComposerPredictions: true},
-		}
-
-		err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-			Result:             &OpenAIForwardResult{RequestID: "rid-cp-on", Model: "gpt-5.1", Usage: usage, Stream: true},
-			APIKey:             &APIKey{ID: 2, User: &User{ID: 1}},
-			User:               &User{ID: 1},
-			Account:            &Account{ID: 3, Platform: PlatformOpenAI},
-			ComposerPrediction: true,
-		})
-		require.NoError(t, err)
-		require.NotNil(t, usageRepo.lastLog)
-		require.Equal(t, 2000, usageRepo.lastLog.InputTokens)
-		require.Equal(t, 120, usageRepo.lastLog.OutputTokens)
-		require.Greater(t, usageRepo.lastLog.TotalCost, 0.0)
-		require.Zero(t, usageRepo.lastLog.ActualCost)
-		require.Zero(t, userRepo.lastAmount)
-	})
+	}
 }

@@ -17,6 +17,7 @@ const messages: Record<string, string> = {
   'usage.type': 'Type',
   'admin.usage.allTypes': 'All Types',
   'usage.ws': 'WS',
+  'usage.composerPrediction': 'Prediction',
   'usage.stream': 'Stream',
   'usage.sync': 'Sync',
   'usage.compactionFilter': 'Request Kind',
@@ -264,8 +265,8 @@ describe('UsageFilters — model options come from prop (no dup request)', () =>
   })
 })
 
-describe('UsageFilters — native compaction filter', () => {
-  it('offers only All/Compaction and emits the independent boolean filter', async () => {
+describe('UsageFilters — request type and native compaction filters', () => {
+  it('allows filtering predictions and compaction independently', async () => {
     const SelectStub = {
       name: 'Select',
       props: ['modelValue', 'options'],
@@ -284,6 +285,15 @@ describe('UsageFilters — native compaction filter', () => {
       },
       global: { stubs: { Select: SelectStub, Teleport: true } },
     })
+
+    const requestSelect = wrapper.findAllComponents(SelectStub).find((select: any) =>
+      (select.props('options') as Array<{ value: unknown }>).some((option) => option.value === 'ws_v2')
+    )
+    expect(requestSelect!.props('options')).toContainEqual({ value: 'composer_prediction', label: 'Prediction' })
+    requestSelect!.vm.$emit('update:modelValue', 'composer_prediction')
+    requestSelect!.vm.$emit('change')
+    await wrapper.vm.$nextTick()
+    expect(filters.request_type).toBe('composer_prediction')
 
     const compactionSelect = wrapper.findAllComponents(SelectStub).find((select: any) =>
       (select.props('options') as Array<{ value: unknown }>).some((option) => option.value === true)

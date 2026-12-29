@@ -228,6 +228,7 @@ type SystemSettings struct {
 	CodexCLIOnlyBlacklist                string `json:"codex_cli_only_blacklist"`
 	CodexCLIOnlyWhitelist                string `json:"codex_cli_only_whitelist"`
 	CodexCLIOnlyAllowAppServerClients    bool   `json:"codex_cli_only_allow_app_server_clients"`
+	FreeCodexComposerPredictions         bool   `json:"free_codex_composer_predictions"`
 	CodexCLIOnlyEngineFingerprintSignals string `json:"codex_cli_only_engine_fingerprint_signals"`
 
 	// Web Search Emulation

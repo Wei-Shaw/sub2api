@@ -412,6 +412,7 @@ export default {
     allCompactionTypes: 'All Requests',
     compactionOnly: 'Compaction Only',
     cyber: 'Cyber',
+    composerPrediction: 'Prediction',
     live: 'Live',
     unknown: 'Unknown',
     in: 'In',

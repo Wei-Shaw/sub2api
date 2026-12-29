@@ -49,6 +49,16 @@ func TestUsageLogFromService_PreservesNativeCompactionAndStream(t *testing.T) {
 	require.True(t, adminDTO.NativeCompactionV2)
 }
 
+func TestUsageLogFromService_ComposerPrediction(t *testing.T) {
+	log := &service.UsageLog{RequestType: service.RequestTypeComposerPrediction, Stream: true, OpenAIWSMode: true}
+	user := UsageLogFromService(log)
+	admin := UsageLogFromServiceAdmin(log)
+	require.Equal(t, "composer_prediction", user.RequestType)
+	require.Equal(t, "composer_prediction", admin.RequestType)
+	require.True(t, user.Stream)
+	require.True(t, admin.OpenAIWSMode)
+}
+
 func TestUsageLogFromService_PrefersRequestTypeForLegacyFields(t *testing.T) {
 	t.Parallel()
 

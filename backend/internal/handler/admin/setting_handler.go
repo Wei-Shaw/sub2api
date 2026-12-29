@@ -313,6 +313,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		CodexCLIOnlyBlacklist:                                  settings.CodexCLIOnlyBlacklist,
 		CodexCLIOnlyWhitelist:                                  settings.CodexCLIOnlyWhitelist,
 		CodexCLIOnlyAllowAppServerClients:                      settings.CodexCLIOnlyAllowAppServerClients,
+		FreeCodexComposerPredictions:                           settings.FreeCodexComposerPredictions,
 		CodexCLIOnlyEngineFingerprintSignals:                   settings.CodexCLIOnlyEngineFingerprintSignals,
 		WebSearchEmulationEnabled:                              settings.WebSearchEmulationEnabled,
 		PaymentVisibleMethodAlipaySource:                       settings.PaymentVisibleMethodAlipaySource,

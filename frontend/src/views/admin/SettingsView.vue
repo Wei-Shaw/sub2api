@@ -4724,6 +4724,21 @@
                     {{ t("admin.settings.gatewayForwarding.codexAddRow") }}
                   </button>
                 </div>
+
+                <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+                  <div>
+                    <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.gatewayForwarding.freeCodexComposerPredictions") }}
+                    </label>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.gatewayForwarding.freeCodexComposerPredictionsDesc") }}
+                    </p>
+                    <p class="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                      {{ t("admin.settings.gatewayForwarding.freeCodexComposerPredictionsWarning") }}
+                    </p>
+                  </div>
+                  <Toggle v-model="form.free_codex_composer_predictions" />
+                </div>
             </div>
           </div>
 
@@ -10034,6 +10049,7 @@ const form = reactive<SettingsForm>({
   codex_cli_only_blacklist: "",
   codex_cli_only_whitelist: "",
   codex_cli_only_allow_app_server_clients: false,
+  free_codex_composer_predictions: false,
   codex_cli_only_engine_fingerprint_signals: "",
   // 余额、订阅到期与账号限额通知
   balance_low_notify_enabled: false,
@@ -11777,6 +11793,7 @@ async function saveSettings() {
       max_codex_version: form.max_codex_version?.trim() || "",
       codex_cli_only_allow_app_server_clients:
         form.codex_cli_only_allow_app_server_clients,
+      free_codex_composer_predictions: form.free_codex_composer_predictions,
       codex_cli_only_engine_fingerprint_signals: serializeFingerprintRowsToJSON(
         codexFingerprintRows.value,
       ),
