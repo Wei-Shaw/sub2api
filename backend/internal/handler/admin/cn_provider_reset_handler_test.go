@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -165,4 +167,86 @@ func TestCNProviderHandler_ListResetCards(t *testing.T) {
 		require.Equal(t, service.ZhipuResetErrRejected, gjson.Get(w.Body.String(), "reason").String())
 		require.Contains(t, gjson.Get(w.Body.String(), "message").String(), "service busy")
 	})
+}
+
+type zhipuQuotaReadAutoResetRepo struct {
+	service.AccountRepository
+	evaluations atomic.Int32
+}
+
+func (r *zhipuQuotaReadAutoResetRepo) GetByID(context.Context, int64) (*service.Account, error) {
+	r.evaluations.Add(1)
+	return nil, nil
+}
+
+func TestCNProviderHandler_ZhipuReadsDoNotScheduleAutoRedemption(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name     string
+		route    string
+		path     string
+		response string
+	}{
+		{
+			name:     "QueryQuota",
+			route:    "/admin/cn-providers/accounts/:id/quota",
+			path:     "/admin/cn-providers/accounts/81/quota",
+			response: zhipuResetHandlerQuota,
+		},
+		{
+			name:     "ListResetCards",
+			route:    "/admin/cn-providers/accounts/:id/reset-quota",
+			path:     "/admin/cn-providers/accounts/81/reset-quota",
+			response: zhipuResetHandlerList,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				workerRepo := &zhipuQuotaReadAutoResetRepo{}
+				worker := service.NewZhipuQuotaAutoResetService(workerRepo, &service.CNProviderQuotaService{}, &service.IdempotencyCoordinator{}, nil, nil)
+				worker.Start()
+				defer worker.Stop()
+
+				account := &service.Account{
+					ID:          81,
+					Platform:    service.PlatformZhipu,
+					Type:        service.AccountTypeAPIKey,
+					Status:      service.StatusActive,
+					Schedulable: true,
+					Credentials: map[string]any{"api_key": "sk-test", "account_mode": service.AccountModeCoding},
+					Extra:       map[string]any{service.ZhipuAutoResetEnabledExtraKey: true},
+				}
+				upstream := &zhipuResetHandlerUpstream{responses: []string{tc.response}}
+				h := NewCNProviderHandler(service.NewCNProviderQuotaService(&zhipuResetHandlerRepo{account: account}, nil, upstream, nil), nil)
+				router := gin.New()
+				if tc.name == "QueryQuota" {
+					router.GET(tc.route, h.QueryQuota)
+				} else {
+					router.GET(tc.route, h.ListResetCards)
+				}
+
+				req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				require.Equal(t, 1, upstream.requests)
+				data := gjson.Get(w.Body.String(), "data")
+				require.True(t, data.Get("persisted").Bool())
+				if tc.name == "QueryQuota" {
+					require.Equal(t, service.PlatformZhipu, data.Get("provider").String())
+					require.True(t, data.Get("success").Bool())
+				} else {
+					require.Equal(t, int64(301), data.Get("week_cards.0.record_id").Int())
+				}
+
+				synctest.Wait()
+				require.Zero(t, workerRepo.evaluations.Load(), "a read endpoint must not enqueue automatic reset evaluation")
+
+				worker.Notify(81)
+				synctest.Wait()
+				require.EqualValues(t, 1, workerRepo.evaluations.Load(), "the background worker is still active")
+			})
+		})
+	}
 }

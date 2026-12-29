@@ -899,8 +899,8 @@ func clearZhipuAutoResetNotifier(service *ZhipuQuotaAutoResetService) {
 	zhipuAutoResetNotifierRegistry.Unlock()
 }
 
-// NotifyZhipuAutoReset signals the background worker without performing
-// synchronous upstream calls on request or admin paths.
+// NotifyZhipuAutoReset signals the background worker from account-lifecycle,
+// periodic-probe, or fair-use paths without performing synchronous upstream calls.
 func NotifyZhipuAutoReset(accountID int64) {
 	zhipuAutoResetNotifierRegistry.RLock()
 	service := zhipuAutoResetNotifierRegistry.service

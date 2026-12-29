@@ -225,16 +225,16 @@ func (s *CNProviderQuotaService) ListZhipuResetCards(ctx context.Context, accoun
 // Concurrent requests for the same account, reset type, and record ID are coalesced via singleflight.
 // Execution runs on a background context so client disconnects cannot skip post-processing.
 func (s *CNProviderQuotaService) UseZhipuResetCard(ctx context.Context, accountID int64, req ZhipuResetCardUseRequest) (*ZhipuResetCardUseResult, error) {
-	return s.useZhipuResetCardWithRequestID(ctx, accountID, req.ResetType, req.RecordID, "")
+	return s.useZhipuResetCardWithRequestID(ctx, accountID, req.ResetType, req.RecordID, "", false)
 }
 
 // UseZhipuResetCardTargeted redeems a specific reset card with a caller-supplied
 // deterministic requestId for automatic reset idempotency.
 func (s *CNProviderQuotaService) UseZhipuResetCardTargeted(ctx context.Context, accountID int64, resetType string, recordID int64, requestID string) (*ZhipuResetCardUseResult, error) {
-	return s.useZhipuResetCardWithRequestID(ctx, accountID, resetType, recordID, strings.TrimSpace(requestID))
+	return s.useZhipuResetCardWithRequestID(ctx, accountID, resetType, recordID, strings.TrimSpace(requestID), true)
 }
 
-func (s *CNProviderQuotaService) useZhipuResetCardWithRequestID(ctx context.Context, accountID int64, rawResetType string, recordID int64, requestID string) (*ZhipuResetCardUseResult, error) {
+func (s *CNProviderQuotaService) useZhipuResetCardWithRequestID(ctx context.Context, accountID int64, rawResetType string, recordID int64, requestID string, targeted bool) (*ZhipuResetCardUseResult, error) {
 	if s == nil || s.accountRepo == nil || s.httpUpstream == nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "CN_QUOTA_NOT_CONFIGURED", "cn provider quota service is not configured")
 	}
@@ -256,7 +256,7 @@ func (s *CNProviderQuotaService) useZhipuResetCardWithRequestID(ctx context.Cont
 	key := fmt.Sprintf("zhipu_reset_use:%d:%s:%d", account.ID, resetType, recordID)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
 		useCtx, cancelUse := context.WithTimeout(context.Background(), zhipuResetUseFlightTimeout)
-		result, err := s.useZhipuResetCard(useCtx, account, resetType, recordID, requestID)
+		result, err := s.useZhipuResetCard(useCtx, account, resetType, recordID, requestID, targeted)
 		cancelUse()
 		if err != nil || result == nil || !result.Success {
 			return result, err
@@ -290,7 +290,7 @@ func (s *CNProviderQuotaService) useZhipuResetCardWithRequestID(ctx context.Cont
 	}
 }
 
-func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account *Account, resetType string, recordID int64, requestID string) (*ZhipuResetCardUseResult, error) {
+func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account *Account, resetType string, recordID int64, requestID string, targeted bool) (*ZhipuResetCardUseResult, error) {
 	result := &ZhipuResetCardUseResult{
 		Provider:  PlatformZhipu,
 		ResetType: resetType,
@@ -338,6 +338,20 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 	})
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "CN_QUOTA_REQUEST_BUILD_FAILED", "build request body: %v", err)
+	}
+	if targeted {
+		// Recheck automatic opt-in, account status, and fair-use pause after the
+		// pre-use card list request and immediately before POST /use.
+		latest, err := s.accountRepo.GetByID(ctx, account.ID)
+		if err != nil {
+			return nil, fmt.Errorf("recheck automatic reset configuration: %w", err)
+		}
+		if latest == nil || !ResolveZhipuAutoResetConfig(latest).Enabled || !latest.IsActive() || !latest.Schedulable {
+			return nil, infraerrors.Conflict("ZHIPU_AUTO_RESET_DISABLED", "automatic reset card is no longer enabled for this account")
+		}
+		if isZhipuFairUsePaused(latest, time.Now()) {
+			return nil, infraerrors.Conflict("ZHIPU_FAIR_USE_1313", "automatic reset card is paused due to fair-use restriction")
+		}
 	}
 	status, body, failure, err := s.doZhipuResetRequest(ctx, account, http.MethodPost, zhipuResetUsePath, payload)
 	if err != nil {
