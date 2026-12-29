@@ -474,6 +474,10 @@ func lookupPricingAcrossPlatforms(cache *channelCache, groupID int64, groupPlatf
 			return pricing
 		}
 	}
+	// 思考档位名（gemini-4-neon-xhigh、claude-opus-5-5-high）没有自己的条目时用基础模型的条目，与价格表一致
+	if base := normalizeAntigravityClaudeTierAlias(normalizeGeminiThinkingTierAlias(modelLower)); base != modelLower {
+		return lookupPricingAcrossPlatforms(cache, groupID, groupPlatform, base)
+	}
 	return nil
 }
 

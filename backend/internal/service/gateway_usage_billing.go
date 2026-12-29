@@ -1307,6 +1307,9 @@ func compositeAliasHasExplicitChannelPrice(resolved *ResolvedPricing, model stri
 	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
 		appendTarget(stripped)
 	}
+	for _, target := range targets {
+		appendTarget(normalizeAntigravityClaudeTierAlias(normalizeGeminiThinkingTierAlias(target)))
+	}
 	for _, pattern := range chPricing.Models {
 		p := normalizeChannelPricingModelName(pattern)
 		if p == "" || p == "*" {
