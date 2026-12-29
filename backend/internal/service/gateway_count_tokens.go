@@ -135,7 +135,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	// 提供 /v1/messages/count_tokens：与 OpenAI 族链 ForwardCountTokensAsAnthropic 同口径
 	// 本地估算，不发上游（跨族账号池会把这类账号交给本链，转发只会常态 404）。
 	if account.IsMultiProtocolAPIKey() {
-		estimated, err := estimateAnthropicCountTokensLocally(body)
+		estimated, err := estimateAnthropicCountTokensLocally(body, account.Platform)
 		if err != nil {
 			s.countTokensError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 			return fmt.Errorf("count_tokens: estimate input tokens locally: %w", err)

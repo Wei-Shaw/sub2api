@@ -209,8 +209,8 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, op
 	if len(req.Tools) > 0 || len(req.Functions) > 0 {
 		out.Tools = convertChatToolsToResponses(req.Tools, req.Functions)
 	}
-	if hasChatWebSearchOptions(req.WebSearchOptions) && !hasResponsesWebSearchTool(out.Tools) {
-		out.Tools = append(out.Tools, ResponsesTool{Type: "web_search"})
+	if hasChatWebSearchOptions(req.WebSearchOptions) {
+		out.Tools = addChatWebSearch(out.Tools, req.WebSearchOptions)
 	}
 
 	// tool_choice: strings and Responses-shaped objects pass through; a named
@@ -722,7 +722,14 @@ func convertChatToolsToResponses(tools []ChatTool, functions []ChatFunction) []R
 		}
 		if strings.HasPrefix(toolType, "web_search") || toolType == "google_search" || toolType == "code_execution" {
 			if strings.HasPrefix(toolType, "web_search") || toolType == "google_search" {
-				out = append(out, ResponsesTool{Type: "web_search"})
+				allowed, blocked := t.AllowedDomains, t.BlockedDomains
+				if t.Filters != nil && len(t.Filters.AllowedDomains) > 0 {
+					allowed = t.Filters.AllowedDomains
+				}
+				if t.Filters != nil && len(t.Filters.BlockedDomains) > 0 {
+					blocked = t.Filters.BlockedDomains
+				}
+				out = append(out, responsesWebSearchTool(allowed, blocked, t.UserLocation))
 			} else {
 				out = append(out, ResponsesTool{Type: toolType})
 			}
@@ -759,16 +766,6 @@ func convertChatToolsToResponses(tools []ChatTool, functions []ChatFunction) []R
 func hasChatWebSearchOptions(raw json.RawMessage) bool {
 	trimmed := strings.TrimSpace(string(raw))
 	return len(trimmed) > 0 && trimmed != "null" && strings.HasPrefix(trimmed, "{")
-}
-
-func hasResponsesWebSearchTool(tools []ResponsesTool) bool {
-	for _, t := range tools {
-		toolType := strings.ToLower(strings.TrimSpace(t.Type))
-		if strings.HasPrefix(toolType, "web_search") || toolType == "google_search" {
-			return true
-		}
-	}
-	return false
 }
 
 func defaultStrictFalse(src *bool) *bool {

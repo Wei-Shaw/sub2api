@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -321,6 +322,10 @@ func buildOpenAIAlphaSearchResponsesWebSearchBody(alphaBody []byte, model string
 		if err := json.Unmarshal([]byte(userLocation.Raw), &loc); err == nil && len(loc) > 0 {
 			tool["user_location"] = loc
 		}
+	}
+	var filters *apicompat.WebSearchFilters
+	if json.Unmarshal([]byte(gjson.GetBytes(alphaBody, "settings.filters").Raw), &filters) == nil && filters.BareDomains() != nil {
+		tool["filters"] = filters.BareDomains()
 	}
 	payload := map[string]any{
 		"model":  model,

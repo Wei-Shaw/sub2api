@@ -129,6 +129,11 @@ type AnthropicTool struct {
 	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
 	// DeferLoading marks a tool Claude Code reveals through ToolSearch.
 	DeferLoading bool `json:"defer_loading,omitempty"`
+
+	// type=web_search_*
+	AllowedDomains []string        `json:"allowed_domains,omitempty"`
+	BlockedDomains []string        `json:"blocked_domains,omitempty"`
+	UserLocation   json.RawMessage `json:"user_location,omitempty"`
 }
 
 // AnthropicCacheControl 对应 Anthropic API 的 cache_control 字段。
@@ -467,6 +472,10 @@ type ResponsesTool struct {
 	Strict      *bool           `json:"strict,omitempty"`
 	// type=tool_search: "client" means the caller executes the search.
 	Execution string `json:"execution,omitempty"`
+
+	// type=web_search
+	Filters      *WebSearchFilters `json:"filters,omitempty"`
+	UserLocation json.RawMessage   `json:"user_location,omitempty"`
 
 	// type=namespace 的子工具列表（tools 与 children 二选一，语义相同）。
 	Tools    []ResponsesTool `json:"tools,omitempty"`
@@ -907,6 +916,12 @@ type ChatTool struct {
 	ToDate                   string   `json:"to_date,omitempty"`
 	EnableImageUnderstanding *bool    `json:"enable_image_understanding,omitempty"`
 	EnableVideoUnderstanding *bool    `json:"enable_video_understanding,omitempty"`
+
+	// type=web_search*, in the Responses and the Anthropic shape
+	Filters        *WebSearchFilters `json:"filters,omitempty"`
+	AllowedDomains []string          `json:"allowed_domains,omitempty"`
+	BlockedDomains []string          `json:"blocked_domains,omitempty"`
+	UserLocation   json.RawMessage   `json:"user_location,omitempty"`
 }
 
 // ChatFunction describes a function tool definition.

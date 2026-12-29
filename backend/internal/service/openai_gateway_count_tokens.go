@@ -217,12 +217,12 @@ func writeOpenAIResponsesInputTokensError(c *gin.Context, status int, errType, m
 // locally. Grok does not expose a compatible token-counting endpoint, so this
 // path deliberately avoids account selection, credentials, and upstream calls.
 func EstimateGrokCountTokens(body []byte) (int, error) {
-	return estimateAnthropicCountTokensLocally(body)
+	return estimateAnthropicCountTokensLocally(body, PlatformGrok)
 }
 
 // estimateAnthropicCountTokensLocally 走 Anthropic→Responses→tiktoken 链本地估算
 // count_tokens，不发任何上游请求（上游无兼容端点的平台使用）。
-func estimateAnthropicCountTokensLocally(body []byte) (int, error) {
+func estimateAnthropicCountTokensLocally(body []byte, platform string) (int, error) {
 	var anthropicReq apicompat.AnthropicRequest
 	if err := json.Unmarshal(body, &anthropicReq); err != nil {
 		return 0, fmt.Errorf("parse anthropic count_tokens request: %w", err)
@@ -235,6 +235,7 @@ func estimateAnthropicCountTokensLocally(body []byte) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("convert anthropic request to responses: %w", err)
 	}
+	fitWebSearchTools(platform, responsesReq.Tools)
 
 	estimated, err := estimateOpenAIInputTokens(openAIInputTokensCountRequest{
 		Model:        anthropicReq.Model,
@@ -278,7 +279,7 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	// Grok 无 input_tokens 端点且 GetOpenAIBaseURL 为空：composite 兼容族账号池
 	// 可选中 grok 账号，若放行会把 xAI 凭据发往 api.openai.com。
 	if account.IsMultiProtocolAPIKey() || account.IsGrok() {
-		estimated, err := estimateAnthropicCountTokensLocally(body)
+		estimated, err := estimateAnthropicCountTokensLocally(body, account.Platform)
 		if err != nil {
 			writeAnthropicCountTokensError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 			return fmt.Errorf("count_tokens: estimate input tokens locally: %w", err)
@@ -420,6 +421,7 @@ func prepareOpenAIInputTokensCountRequest(
 	if err != nil {
 		return nil, fmt.Errorf("convert anthropic request to responses: %w", err)
 	}
+	fitWebSearchTools(account.Platform, responsesReq.Tools)
 
 	return &openAIInputTokensCountPrepared{
 		Request: openAIInputTokensCountRequest{

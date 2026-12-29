@@ -780,10 +780,7 @@ func convertResponsesToAnthropicTools(tools []ResponsesTool) []AnthropicTool {
 	for _, t := range tools {
 		switch {
 		case strings.HasPrefix(t.Type, "web_search"), t.Type == "google_search":
-			out = append(out, AnthropicTool{
-				Type: "web_search_20250305",
-				Name: "web_search",
-			})
+			out = append(out, anthropicWebSearchTool(t))
 		case t.Type == "function":
 			out = append(out, AnthropicTool{
 				Name:        t.Name,

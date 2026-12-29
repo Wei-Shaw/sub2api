@@ -247,6 +247,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	if account.Platform == PlatformOpenAI {
 		apicompat.IncludeWebSearchSources(responsesReq)
 	}
+	fitWebSearchTools(account.Platform, responsesReq.Tools)
 
 	// 4. Marshal Responses request body, then apply the ChatGPT/Codex transform.
 	responsesBody, err := json.Marshal(responsesReq)
