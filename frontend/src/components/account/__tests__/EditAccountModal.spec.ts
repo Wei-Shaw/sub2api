@@ -338,6 +338,40 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each([false, true])('only sends an empty schedule when explicitly cleared: %s', async (clear) => {
+    const account = { ...buildAccount(), unavailable_windows: [{ days: [4], start: '00:00', end: '00:00' }] }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    if (clear) {
+      await wrapper.findAll('button').find(button => button.text() === 'admin.accounts.unavailableWindows.remove')!.trigger('click')
+    }
+    await wrapper.get('#edit-account-form').trigger('submit')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][1].unavailable_windows).toEqual(clear ? [] : undefined)
+    wrapper.unmount()
+  })
+
+  it('loads the upstream schedule and saves changes made in the account editor', async () => {
+    const account = {
+      ...buildAccount(),
+      unavailable_windows: [{ days: [1], start: '22:00', end: '02:00' }]
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const window = wrapper.findAll('fieldset').find(field => field.attributes('aria-label') === 'admin.accounts.unavailableWindows.windowLabel')!
+    const sunday = window.findAll('button').find(button => button.text() === 'admin.accounts.unavailableWindows.day7')!
+    expect((window.get('input[type="time"]').element as HTMLInputElement).value).toBe('22:00')
+    await sunday.trigger('click')
+    expect(sunday.attributes('aria-pressed')).toBe('true')
+    await wrapper.get('#edit-account-form').trigger('submit')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledWith(account.id, expect.objectContaining({
+      unavailable_windows: [{ days: [1, 7], start: '22:00', end: '02:00' }]
+    }))
+    wrapper.unmount()
+  })
+
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
     account.notes = 'local notes'

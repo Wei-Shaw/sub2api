@@ -406,6 +406,7 @@ type UpdateGroupInput struct {
 }
 
 type CreateAccountInput struct {
+	UnavailableWindows []AccountUnavailableWindow
 	ProxyMode          string // 受限写入在验权后选择代理。
 	Name               string
 	Notes              *string
@@ -440,6 +441,7 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
+	UnavailableWindows    *[]AccountUnavailableWindow
 	ProxyMode             string // 受限写入在验权后选择代理。
 	Name                  string
 	Notes                 *string

@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/proxy"
 	"github.com/Wei-Shaw/sub2api/ent/usagelog"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
 // AccountCreate is the builder for creating a Account entity.
@@ -108,6 +109,12 @@ func (_c *AccountCreate) SetCredentials(v map[string]interface{}) *AccountCreate
 // SetExtra sets the "extra" field.
 func (_c *AccountCreate) SetExtra(v map[string]interface{}) *AccountCreate {
 	_c.mutation.SetExtra(v)
+	return _c
+}
+
+// SetUnavailableWindows sets the "unavailable_windows" field.
+func (_c *AccountCreate) SetUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountCreate {
+	_c.mutation.SetUnavailableWindows(v)
 	return _c
 }
 
@@ -553,6 +560,10 @@ func (_c *AccountCreate) defaults() error {
 		v := account.DefaultExtra()
 		_c.mutation.SetExtra(v)
 	}
+	if _, ok := _c.mutation.UnavailableWindows(); !ok {
+		v := account.DefaultUnavailableWindows
+		_c.mutation.SetUnavailableWindows(v)
+	}
 	if _, ok := _c.mutation.Concurrency(); !ok {
 		v := account.DefaultConcurrency
 		_c.mutation.SetConcurrency(v)
@@ -621,6 +632,9 @@ func (_c *AccountCreate) check() error {
 	}
 	if _, ok := _c.mutation.Extra(); !ok {
 		return &ValidationError{Name: "extra", err: errors.New(`ent: missing required field "Account.extra"`)}
+	}
+	if _, ok := _c.mutation.UnavailableWindows(); !ok {
+		return &ValidationError{Name: "unavailable_windows", err: errors.New(`ent: missing required field "Account.unavailable_windows"`)}
 	}
 	if _, ok := _c.mutation.Concurrency(); !ok {
 		return &ValidationError{Name: "concurrency", err: errors.New(`ent: missing required field "Account.concurrency"`)}
@@ -720,6 +734,10 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Extra(); ok {
 		_spec.SetField(account.FieldExtra, field.TypeJSON, value)
 		_node.Extra = value
+	}
+	if value, ok := _c.mutation.UnavailableWindows(); ok {
+		_spec.SetField(account.FieldUnavailableWindows, field.TypeJSON, value)
+		_node.UnavailableWindows = value
 	}
 	if value, ok := _c.mutation.ProxyFallbackOriginID(); ok {
 		_spec.SetField(account.FieldProxyFallbackOriginID, field.TypeInt64, value)
@@ -1044,6 +1062,18 @@ func (u *AccountUpsert) SetExtra(v map[string]interface{}) *AccountUpsert {
 // UpdateExtra sets the "extra" field to the value that was provided on create.
 func (u *AccountUpsert) UpdateExtra() *AccountUpsert {
 	u.SetExcluded(account.FieldExtra)
+	return u
+}
+
+// SetUnavailableWindows sets the "unavailable_windows" field.
+func (u *AccountUpsert) SetUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountUpsert {
+	u.Set(account.FieldUnavailableWindows, v)
+	return u
+}
+
+// UpdateUnavailableWindows sets the "unavailable_windows" field to the value that was provided on create.
+func (u *AccountUpsert) UpdateUnavailableWindows() *AccountUpsert {
+	u.SetExcluded(account.FieldUnavailableWindows)
 	return u
 }
 
@@ -1599,6 +1629,20 @@ func (u *AccountUpsertOne) SetExtra(v map[string]interface{}) *AccountUpsertOne 
 func (u *AccountUpsertOne) UpdateExtra() *AccountUpsertOne {
 	return u.Update(func(s *AccountUpsert) {
 		s.UpdateExtra()
+	})
+}
+
+// SetUnavailableWindows sets the "unavailable_windows" field.
+func (u *AccountUpsertOne) SetUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetUnavailableWindows(v)
+	})
+}
+
+// UpdateUnavailableWindows sets the "unavailable_windows" field to the value that was provided on create.
+func (u *AccountUpsertOne) UpdateUnavailableWindows() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateUnavailableWindows()
 	})
 }
 
@@ -2384,6 +2428,20 @@ func (u *AccountUpsertBulk) SetExtra(v map[string]interface{}) *AccountUpsertBul
 func (u *AccountUpsertBulk) UpdateExtra() *AccountUpsertBulk {
 	return u.Update(func(s *AccountUpsert) {
 		s.UpdateExtra()
+	})
+}
+
+// SetUnavailableWindows sets the "unavailable_windows" field.
+func (u *AccountUpsertBulk) SetUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetUnavailableWindows(v)
+	})
+}
+
+// UpdateUnavailableWindows sets the "unavailable_windows" field to the value that was provided on create.
+func (u *AccountUpsertBulk) UpdateUnavailableWindows() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateUnavailableWindows()
 	})
 }
 

@@ -1281,7 +1281,14 @@ export interface GrokModelDiagnostics {
   mappings: GrokModelDiagnosticItem[]
 }
 
+export interface AccountUnavailableWindow {
+  days: number[]
+  start: string
+  end: string
+}
+
 export interface Account {
+  unavailable_windows?: AccountUnavailableWindow[]
   id: number
   name: string
   notes?: string | null
@@ -1625,6 +1632,7 @@ export interface OpenAIResponsesState {
 }
 
 export interface CreateAccountRequest {
+  unavailable_windows?: AccountUnavailableWindow[]
   name: string
   notes?: string | null
   platform: AccountPlatform
@@ -1645,6 +1653,7 @@ export interface CreateAccountRequest {
 }
 
 export interface UpdateAccountRequest {
+  unavailable_windows?: AccountUnavailableWindow[]
   name?: string
   notes?: string | null
   type?: AccountType
@@ -1775,6 +1784,7 @@ export interface AdminDataImportResult {
 }
 
 export interface CodexSessionImportRequest {
+  unavailable_windows?: AccountUnavailableWindow[]
   content?: string
   contents?: string[]
   name?: string
@@ -1795,6 +1805,7 @@ export interface CodexSessionImportRequest {
 }
 
 export interface OpenAICodexPATCreateRequest {
+  unavailable_windows?: AccountUnavailableWindow[]
   access_token: string
   name?: string
   notes?: string | null

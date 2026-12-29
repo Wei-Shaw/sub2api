@@ -85,6 +85,9 @@ func (Account) Fields() []ent.Field {
 		field.JSON("extra", map[string]any{}).
 			Default(func() map[string]any { return map[string]any{} }).
 			SchemaType(map[string]string{dialect.Postgres: "jsonb"}),
+		field.JSON("unavailable_windows", []domain.AccountUnavailableWindow{}).
+			Default([]domain.AccountUnavailableWindow{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}),
 
 		// proxy_id: 关联的代理配置 ID（可选）
 		// 用于需要通过特定代理访问 API 的场景

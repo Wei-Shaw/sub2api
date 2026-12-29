@@ -151,6 +151,7 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		SetType(account.Type).
 		SetCredentials(normalizeJSONMap(account.Credentials)).
 		SetExtra(normalizeJSONMap(account.Extra)).
+		SetUnavailableWindows(append([]service.AccountUnavailableWindow{}, account.UnavailableWindows...)).
 		SetConcurrency(account.Concurrency).
 		SetPriority(account.Priority).
 		SetStatus(account.Status).
@@ -510,6 +511,7 @@ func (r *accountRepository) updateAccount(
 		}
 	}
 
+	account.UnavailableWindows = updated.UnavailableWindows
 	account.UpdatedAt = updated.UpdatedAt
 	// 普通账号编辑（如 model_mapping / credentials）也需要立即刷新单账号快照，
 	// 否则网关在 outbox worker 延迟或异常时仍可能读到旧配置。
@@ -548,6 +550,9 @@ func (r *accountRepository) updateLockedAccount(
 		SetSchedulable(schedulable).
 		SetAutoPauseOnExpired(account.AutoPauseOnExpired)
 
+	if settings.SetUnavailableWindows {
+		builder.SetUnavailableWindows(account.UnavailableWindows)
+	}
 	if settings.SetName {
 		builder.SetName(account.Name)
 	}
@@ -3872,6 +3877,7 @@ func accountEntityToService(m *dbent.Account) *service.Account {
 		CreatedAt:               m.CreatedAt,
 		UpdatedAt:               m.UpdatedAt,
 		Schedulable:             m.Schedulable,
+		UnavailableWindows:      m.UnavailableWindows,
 		RateLimitedAt:           m.RateLimitedAt,
 		RateLimitResetAt:        m.RateLimitResetAt,
 		OverloadUntil:           m.OverloadUntil,

@@ -212,6 +212,8 @@ type AdminGroup struct {
 }
 
 type Account struct {
+	UnavailableWindows []service.AccountUnavailableWindow `json:"unavailable_windows,omitempty"`
+
 	ID       int64   `json:"id"`
 	Name     string  `json:"name"`
 	Notes    *string `json:"notes"`
@@ -368,7 +370,8 @@ type AccountListItem struct {
 	CreatedAt               time.Time  `json:"created_at"`
 	UpdatedAt               time.Time  `json:"updated_at"`
 
-	Schedulable bool `json:"schedulable"`
+	Schedulable        bool                               `json:"schedulable"`
+	UnavailableWindows []service.AccountUnavailableWindow `json:"unavailable_windows,omitempty"`
 
 	RateLimitedAt    *time.Time `json:"rate_limited_at"`
 	RateLimitResetAt *time.Time `json:"rate_limit_reset_at"`

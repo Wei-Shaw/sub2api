@@ -81,6 +81,8 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
+      <AccountUnavailableWindowsField v-model="unavailableWindows" />
+
       <!-- Platform Selection - Segmented Control Style -->
       <div>
         <label class="input-label">{{ t('admin.accounts.platform') }}</label>
@@ -4406,6 +4408,9 @@
 </template>
 
 <script setup lang="ts">
+import AccountUnavailableWindowsField from './AccountUnavailableWindowsField.vue'
+import { hasInvalidAccountUnavailableWindows } from './accountAvailability'
+import type { AccountUnavailableWindow } from '@/types'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -5430,6 +5435,8 @@ const tempUnschedPresets = computed(() => [
   }
 ])
 
+const unavailableWindows = ref<AccountUnavailableWindow[]>([])
+
 const form = reactive({
   name: '',
   notes: '',
@@ -5943,6 +5950,9 @@ const openMixedChannelDialog = (opts: {
   showMixedChannelWarning.value = true
 }
 
+const createAccountWithSchedule = (payload: CreateAccountRequest) =>
+  adminAPI.accounts.create({ ...payload, unavailable_windows: unavailableWindows.value })
+
 const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccountRequest => {
   if (needsMixedChannelCheck(payload.platform) && antigravityMixedChannelConfirmed.value) {
     return {
@@ -5988,7 +5998,7 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
   submitting.value = true
   try {
-    const account = await adminAPI.accounts.create(withAntigravityConfirmFlag(payload))
+    const account = await createAccountWithSchedule(withAntigravityConfirmFlag(payload))
     const modelMapping = payload.credentials.model_mapping
     const hasConcreteMappedTarget = payload.type === 'apikey' &&
       typeof modelMapping === 'object' &&
@@ -6044,6 +6054,7 @@ const resetForm = () => {
   step.value = 1
   form.name = ''
   form.notes = ''
+  unavailableWindows.value = []
   form.platform = 'anthropic'
   form.type = 'oauth'
   form.credentials = {}
@@ -6415,6 +6426,11 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  if (hasInvalidAccountUnavailableWindows(unavailableWindows.value)) {
+    appStore.showError(t('admin.accounts.unavailableWindows.invalid'))
+    return
+  }
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {
@@ -6903,7 +6919,7 @@ const handleGrokValidateRT = async (refreshTokenInput: string) => {
           return
         }
 
-        await adminAPI.accounts.create({
+        await createAccountWithSchedule({
           name: accountName,
           notes: form.notes,
           platform: 'grok',
@@ -7080,7 +7096,7 @@ const handleGrokAuthorizePassword = async (emailPasswordInput: string) => {
           return
         }
 
-        await adminAPI.accounts.create({
+        await createAccountWithSchedule({
           name: accountName,
           notes: form.notes,
           platform: 'grok',
@@ -7179,7 +7195,7 @@ const handleOpenAIExchange = async (authCode: string) => {
     }
 
     if (shouldCreateOpenAI) {
-      await adminAPI.accounts.create({
+      await createAccountWithSchedule({
         name: form.name,
         notes: form.notes,
         platform: 'openai',
@@ -7289,6 +7305,7 @@ const handleOpenAIImportCodexSession = async (content: string) => {
     const extra = buildOpenAICodexImportExtra()
     const result = await adminAPI.accounts.importCodexSession({
       content: trimmed,
+      unavailable_windows: unavailableWindows.value.length ? unavailableWindows.value : undefined,
       name: form.name,
       notes: form.notes || null,
       proxy_id: form.proxy_id,
@@ -7367,6 +7384,7 @@ const handleOpenAIImportCodexPAT = async (accessToken: string) => {
     const extra = buildOpenAICodexImportExtra()
     await adminAPI.accounts.createOpenAICodexPAT({
       access_token: trimmed,
+      unavailable_windows: unavailableWindows.value,
       name: form.name,
       notes: form.notes || null,
       proxy_id: form.proxy_id,
@@ -7460,7 +7478,7 @@ const handleOpenAIBatchRT = async (refreshTokenInput: string, clientId?: string)
         const accountName = refreshTokens.length > 1 ? `${baseName} #${i + 1}` : baseName
 
         if (shouldCreateOpenAI) {
-          await adminAPI.accounts.create({
+          await createAccountWithSchedule({
             name: accountName,
             notes: form.notes,
             platform: 'openai',
@@ -7574,7 +7592,7 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
         })
-        await adminAPI.accounts.create(createPayload)
+        await createAccountWithSchedule(createPayload)
         successCount++
       } catch (error: any) {
         failedCount++
@@ -7939,7 +7957,7 @@ const handleCookieAuth = async (sessionKey: string) => {
           credentials.temp_unschedulable_rules = tempUnschedPayload
         }
 
-        await adminAPI.accounts.create({
+        await createAccountWithSchedule({
           name: accountName,
           notes: form.notes,
           platform: form.platform,

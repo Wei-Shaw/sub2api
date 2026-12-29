@@ -141,7 +141,7 @@ type AccountDuplicateRepository interface {
 type AccountBillingSettingsUpdate struct {
 	ProbeEnabled, RateSyncEnabled, GroupSyncEnabled *bool
 	RateMultiplier                                  *float64
-	SetName, SetNotes                               bool
+	SetName, SetNotes, SetUnavailableWindows        bool
 }
 
 type AccountBillingSettingsRepository interface {

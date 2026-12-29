@@ -1,5 +1,10 @@
 <template>
-  <div class="flex items-center gap-2">
+  <div class="flex flex-wrap items-center gap-2">
+    <div v-if="scheduleClosure" class="flex flex-col items-start gap-1" data-testid="account-schedule-status">
+      <span class="badge badge-warning text-xs">{{ t('admin.accounts.status.scheduleUnavailable') }}</span>
+      <span class="whitespace-nowrap text-[11px] text-gray-500 dark:text-gray-400">{{ scheduleRecoveryText }}</span>
+    </div>
+
     <!-- Rate Limit Display (429) - Two-line layout -->
     <div v-if="!hasError && isRateLimited" class="flex flex-col items-center gap-1">
       <span class="badge text-xs badge-warning">{{ t('admin.accounts.status.rateLimited') }}</span>
@@ -27,7 +32,7 @@
           {{ tempUnschedRecoveryText }}
         </span>
       </div>
-      <span v-else :class="['badge text-xs', statusClass]">
+      <span v-else-if="!scheduleClosure || statusClass !== 'badge-success'" :class="['badge text-xs', statusClass]">
         {{ statusText }}
       </span>
     </template>
@@ -164,16 +169,30 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import type { Account } from '@/types'
 import { formatCountdown, formatDateTime, formatDateTimeToMinute, formatCountdownWithSuffix, formatTime } from '@/utils/format'
+import { currentAccountClosure, formatAccountScheduleResume } from './accountAvailability'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   account: Account
+  scheduleNow?: number
 }>()
 
 const emit = defineEmits<{
   (e: 'show-temp-unsched', account: Account): void
 }>()
+
+const scheduleClosure = computed(() =>
+  currentAccountClosure(props.account.unavailable_windows, props.scheduleNow ?? Date.now())
+)
+const scheduleRecoveryText = computed(() => {
+  const resumesAt = scheduleClosure.value?.resumesAt
+  if (resumesAt === undefined) return ''
+  if (resumesAt === null) return t('admin.accounts.status.scheduleNoResume')
+  return t('admin.accounts.status.scheduleResumes', {
+    time: formatAccountScheduleResume(resumesAt, props.scheduleNow ?? Date.now(), locale.value)
+  })
+})
 
 // Computed: is rate limited (429)
 const isRateLimited = computed(() => {
