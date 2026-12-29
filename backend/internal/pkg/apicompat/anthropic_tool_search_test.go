@@ -179,7 +179,7 @@ func TestApplyNativeToolSearch_ResultTextRidesInFollowingUserMessage(t *testing.
 		name, result, trailing, wantText, wantUser string
 		wantTools                                  int
 	}{
-		{"error", `"is_error":true,"content":"<tool_use_error>InputValidationError</tool_use_error>"`, "", "<tool_use_error>InputValidationError</tool_use_error>", "", 0},
+		{"error", `"is_error":true,"content":"<tool_use_error>InputValidationError</tool_use_error>"`, "", "is_error=true\n<tool_use_error>InputValidationError</tool_use_error>", "", 0},
 		{"no match string", `"content":"No matching deferred tools found"`, "", "No matching deferred tools found", "", 0},
 		{"text with reference", `"content":[{"type":"text","text":"found one"},{"type":"tool_reference","tool_name":"WebFetch"}]`, "", "found one", "", 1},
 		{"separate part ahead of following text", `"content":"No matching deferred tools found"`, `,{"type":"text","text":"retry"}`, "No matching deferred tools found", "retry", 0},
