@@ -276,7 +276,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				nil,
 			)
 		}
-		requestedReasoningEffort := CanonicalRequestedReasoningEffort(normalized, strings.TrimSpace(values[1].String()))
 		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, hooks); policyErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 		} else {
@@ -421,6 +420,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		upstreamModel := normalizeOpenAIModelForUpstream(account, account.GetMappedModel(requestModel))
+		requestedReasoningEffort := ResolveRequestedReasoningEffort(trimmed, originalModel, upstreamModel)
 		if modelMissing || upstreamModel != originalModel {
 			next, setErr := applyPayloadMutation(normalized, "model", upstreamModel)
 			if setErr != nil {
@@ -876,21 +876,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			} else {
 				// turnReplayInput/turnAccountFailoverInput 可能共享同一头数组（转移自
 				// bridgeCurrentItems），保存历史必须经 combine 新建头，禁止就地 append。
-				bridgeReplayInput = turnReplayInput
-				bridgeReplayInputExists = turnReplayInputExists
-				if result.wsReplayInputExists {
-					bridgeReplayInput = combineOpenAIWSReplayItems(bridgeReplayInput, result.wsReplayInput)
-					bridgeReplayInputExists = true
-				}
-				bridgeAccountFailoverInput = turnAccountFailoverInput
-				bridgeAccountFailoverInputExists = turnAccountFailoverInputExists
-				if len(result.wsAccountFailoverReplayInput) > 0 {
-					bridgeAccountFailoverInput = combineOpenAIWSReplayItems(
-						bridgeAccountFailoverInput,
-						result.wsAccountFailoverReplayInput,
-					)
-					bridgeAccountFailoverInputExists = true
-				}
+				bridgeReplayInput, bridgeAccountFailoverInput = openAIWSBridgeNextHistory(
+					account.Platform, turnReplayInput, turnAccountFailoverInput, result,
+				)
+				bridgeReplayInputExists = turnReplayInputExists || result.wsReplayInputExists
+				bridgeAccountFailoverInputExists = turnAccountFailoverInputExists || len(result.wsAccountFailoverReplayInput) > 0
 				if !history.resize(ResponsesWSBridgeReplayUnionBytes(bridgeReplayInput, bridgeAccountFailoverInput)) {
 					// 保存的历史超出可用预算时整体丢弃，保证持有预算始终覆盖已保留的历史；
 					// 后续续接回合将按 historyLost 以 1013 要求客户端重发完整输入。
@@ -1241,6 +1231,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			case "response.incomplete":
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+			default:
+				if IsOpenAIRefusalStreamEvent(eventType, upstreamMessage) {
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+				}
 			}
 			terminateOnRelayedError := false
 			if eventType == "error" {

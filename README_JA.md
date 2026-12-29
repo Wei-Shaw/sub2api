@@ -184,6 +184,11 @@
 <td><a href="https://modelgo.ai/?utm_source=sub2api&utm_medium=sponsorship&utm_content=readme&campaign_id=sub2api&ad_group_id=readme">ModelGo</a> は、オールインワンの AI モデル統合プラットフォームです。1 つの API キーで Claude、GPT、Gemini、DeepSeek などの人気モデルに加え、画像・音声・動画の最新マルチモーダルモデルを利用できます。OpenAI と Anthropic の両 API に互換対応し、Claude Code、Codex、Cursor などのツールとシームレスに連携します。稼働率 99.99%、24 時間 365 日の技術サポートを提供。API 呼び出しごとの費用を確認でき、ダッシュボードで利用状況を可視化し、予算と利用上限も管理できます。🎁 新規登録で最新の DeepSeek V4.1 Flash 1214 モデルが 50% オフ、さらに初回チャージで最大 25 ドル分のボーナスを獲得できます！</td>
 </tr>
 
+<tr>
+<td width="180"><a href="https://apione.ai/?source=sub2api"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
+<td><a href="https://apione.ai/?source=sub2api">APIONE</a> 様、本プロジェクトへのご支援ありがとうございます！モデルの水増し、プロンプトインジェクション、上流の不安定さにお悩みではありませんか？APIONE は水増しゼロ・インジェクションゼロを徹底し、Claude、GPT、Gemini などの主要モデルに対応、Claude Code や Codex といった AI コーディングツールとも互換性があります。各 API 中継サービスによる上流としての接続も大歓迎です。専用の代理店価格を提供しており、大口のご利用でさらにお得になります！</td>
+</tr>
+
 </table>
 
 </details>

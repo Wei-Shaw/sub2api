@@ -130,7 +130,10 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 				}
-				if strings.Contains(strings.ToLower(ev.err.Error()), bedrockContentFilterMarker) {
+				lowerStreamErr := strings.ToLower(ev.err.Error())
+				if strings.Contains(lowerStreamErr, bedrockContentFilterMarker) ||
+					strings.Contains(lowerStreamErr, "guardrail intervened") ||
+					strings.Contains(lowerStreamErr, "blocked by guardrail") {
 					errText := sanitizeUpstreamErrorMessage(ev.err.Error())
 					MarkOpsCyberPolicy(c, CyberPolicyMark{
 						Code:           ContentModerationActionClaudeSafeguard,
@@ -164,10 +167,14 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 
 			// 解析 SSE 事件数据提取 usage
 			parseSSEUsagePassthrough(string(sseData), usage)
-			MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), sseData, usage)
 
 			// 确定 SSE event type
 			eventType := gjson.GetBytes(sseData, "type").String()
+			if strings.EqualFold(strings.TrimSpace(eventType), "error") {
+				MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, sseData, usage)
+			} else {
+				MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), sseData, usage)
+			}
 
 			// 写入标准 SSE 格式
 			if !clientDisconnected {

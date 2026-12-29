@@ -1645,6 +1645,75 @@ func TestValidateServerFrontendURL(t *testing.T) {
 	}
 }
 
+func TestValidateServerFrontendURLAllowlist(t *testing.T) {
+	resetViperWithJWTSecret(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+
+	cfg.Server.FrontendURLAllowlist = []string{
+		" https://mirror.example.com/ ",
+		"https://mirror.example.com",
+		"https://alt.example.com:8443/portal/",
+		"http://[::1]:3000/",
+	}
+	require.NoError(t, cfg.Validate())
+	require.Equal(t, []string{
+		"https://mirror.example.com",
+		"https://alt.example.com:8443/portal",
+		"http://[::1]:3000",
+	}, cfg.Server.FrontendURLAllowlist)
+
+	invalidCases := []struct {
+		name  string
+		entry string
+	}{
+		{name: "empty", entry: ""},
+		{name: "whitespace", entry: "   "},
+		{name: "relative", entry: "/relative"},
+		{name: "ftp scheme", entry: "ftp://mirror.example.com"},
+		{name: "javascript scheme", entry: "javascript:alert(1)"},
+		{name: "missing host", entry: "https://"},
+		{name: "empty hostname with port", entry: "https://:443"},
+		{name: "trailing colon", entry: "https://mirror.example.com:"},
+		{name: "invalid port", entry: "https://mirror.example.com:99999"},
+		{name: "wildcard host", entry: "https://*.example.com"},
+		{name: "userinfo", entry: "https://user:pass@mirror.example.com"},
+		{name: "empty userinfo", entry: "https://@mirror.example.com"},
+		{name: "query", entry: "https://mirror.example.com?utm=1"},
+		{name: "empty query", entry: "https://mirror.example.com?"},
+		{name: "fragment", entry: "https://mirror.example.com#section"},
+		{name: "empty fragment", entry: "https://mirror.example.com#"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.Server.FrontendURLAllowlist = []string{tc.entry}
+			require.Error(t, cfg.Validate(), "expected error for %q", tc.entry)
+		})
+	}
+}
+
+func TestLoadServerFrontendURLAllowlistFromEnvironment(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("SERVER_FRONTEND_URL_ALLOWLIST", " https://a.example.com/ , https://a.example.com , https://b.example.com/app/ ")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"https://a.example.com",
+		"https://b.example.com/app",
+	}, cfg.Server.FrontendURLAllowlist)
+
+	resetViperWithJWTSecret(t)
+	viper.Set("server.frontend_url_allowlist", []string{"https://yaml.example.com"})
+	t.Setenv("SERVER_FRONTEND_URL_ALLOWLIST", "")
+
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Server.FrontendURLAllowlist)
+}
+
 func TestValidateFrontendRedirectURL(t *testing.T) {
 	if err := ValidateFrontendRedirectURL("/auth/callback"); err != nil {
 		t.Fatalf("ValidateFrontendRedirectURL relative error: %v", err)
