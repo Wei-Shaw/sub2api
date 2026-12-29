@@ -34,9 +34,9 @@ func TestCodexPredictionDesktopSchema(t *testing.T) {
 // Reduced thread/sample capture. The fork has its own thread ID and a
 // prewarm handshake, but uses the parent's session-id and prompt_cache_key.
 func TestCodexPredictionDesktopWS(t *testing.T) {
-	const handshake = `{"request_kind":"prewarm","thread_id":"fork","session_id":"fork"}`
+	const handshake = `{"request_kind":"prewarm","thread_id":"fork","session_id":"fork","thread_source":"composer_predictions"}`
 	const metadata = `{"request_kind":"turn","history_initialization":"warm_fork","thread_id":"fork","session_id":"fork","forked_from_thread_id":"parent","thread_source":"composer_predictions","turn_trigger":"composer_predictions","prediction_source_thread_id":"parent","prediction_source_turn_id":"turn","prediction_trigger":"live"}`
-	const prewarm = `{"type":"response.create","model":"gpt-5.1","generate":false,"input":[],"prompt_cache_key":"parent","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"prewarm\"}"}}`
+	prewarm := fmt.Sprintf(`{"type":"response.create","model":"gpt-5.1","generate":false,"input":[],"prompt_cache_key":"parent","client_metadata":{"x-codex-turn-metadata":%q}}`, handshake)
 	const frame = `{"type":"response.create","model":"gpt-5.1","stream":true,"store":false,"prompt_cache_key":"parent",
 		"client_metadata":{"thread_id":"fork","session_id":"fork","x-codex-turn-metadata":%q},
 		"input":[
@@ -69,6 +69,9 @@ func TestCodexPredictionDesktopWS(t *testing.T) {
 			Account: account, APIKey: &APIKey{GroupID: &group}, ComposerPrediction: InspectCodexPrediction(c, []byte(payload)),
 		})
 	}
+	// The partial handshake marker labels even the empty warmup, but
+	// cannot authorize a waiver without a full per-frame source and prompt.
+	require.True(t, InspectCodexPrediction(c, []byte(prewarm)).marked)
 	require.False(t, waived(prewarm))
 	require.False(t, waived(fmt.Sprintf(frame, metadata, "custom")))
 	require.False(t, waived(fmt.Sprintf(frame, strings.Replace(metadata, "prediction_source_turn_id", "other", 1), desktopPredictionPrompt)))
