@@ -2247,11 +2247,11 @@ func resolveOpsPlatform(ctx context.Context, apiKey *service.APIKey, fallback st
 		}
 		return apiKey.Group.Platform
 	}
-	if platform, ok := service.ResolvedTargetPlatformFromContext(ctx); ok && platform != service.PlatformComposite {
-		return platform
-	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform != "" {
 		return apiKey.Group.Platform
+	}
+	if platform, ok := service.ResolvedTargetPlatformFromContext(ctx); ok && platform != service.PlatformComposite {
+		return platform
 	}
 	if ctx != nil {
 		if platform, ok := ctx.Value(ctxkey.Platform).(string); ok {

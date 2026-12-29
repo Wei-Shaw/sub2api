@@ -181,16 +181,36 @@ describe('OpsSystemLogTable host support', () => {
     await flushPromises()
     expect(mockListSystemLogs.mock.calls.at(-1)?.[0]).not.toHaveProperty('platform')
 
-    // Manual override in local platform input should not be clobbered by subsequent prop changes.
+    // Manual override in local platform input should not be clobbered even if global platform later matches it or changes again.
     const platformLabel = wrapper.findAll('label').find((label) => label.text().includes('admin.ops.systemLogs.platform'))
     expect(platformLabel).toBeDefined()
-    await platformLabel!.find('input').setValue('anthropic')
+    const platformInput = platformLabel!.find('input')
+    await platformInput.setValue('openai')
     mockListSystemLogs.mockClear()
 
+    await wrapper.setProps({ platformFilter: 'openai' })
     await wrapper.setProps({ platformFilter: 'gemini' })
     await flushPromises()
     expect(mockListSystemLogs).not.toHaveBeenCalled()
-    expect((platformLabel!.find('input').element as HTMLInputElement).value).toBe('anthropic')
+    expect((platformInput.element as HTMLInputElement).value).toBe('openai')
+
+    // Manually clearing the local platform input should also persist across subsequent global switches.
+    await platformInput.setValue('')
+    await wrapper.setProps({ platformFilter: 'kimi' })
+    await wrapper.setProps({ platformFilter: 'deepseek' })
+    await flushPromises()
+    expect(mockListSystemLogs).not.toHaveBeenCalled()
+    expect((platformInput.element as HTMLInputElement).value).toBe('')
+
+    // Resetting filters restores syncing with the global platform filter.
+    const resetButton = wrapper.findAll('button').find((button) => button.text() === 'common.reset')
+    expect(resetButton).toBeDefined()
+    await resetButton!.trigger('click')
+    await flushPromises()
+    expect((platformInput.element as HTMLInputElement).value).toBe('deepseek')
+    await wrapper.setProps({ platformFilter: 'anthropic' })
+    await flushPromises()
+    expect(mockListSystemLogs).toHaveBeenLastCalledWith(expect.objectContaining({ platform: 'anthropic' }))
     wrapper.unmount()
   })
 })

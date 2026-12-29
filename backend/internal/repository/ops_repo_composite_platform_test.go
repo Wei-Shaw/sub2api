@@ -70,7 +70,7 @@ func TestOpsRepositoryListErrorLogsJoinsGroupAndAccountForPlatformCount(t *testi
 		WithArgs("deepseek").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 
-	mock.ExpectQuery(`(?s)COALESCE\(` + effectiveExpr + `, ''\).*FROM ops_error_logs e\s+LEFT JOIN accounts a ON e\.account_id = a\.id\s+LEFT JOIN groups g ON e\.group_id = g\.id.*` + effectiveExpr + ` = \$1.*LIMIT \$2 OFFSET \$3`).
+	mock.ExpectQuery(`(?s)COALESCE\(`+effectiveExpr+`, ''\).*FROM ops_error_logs e\s+LEFT JOIN accounts a ON e\.account_id = a\.id\s+LEFT JOIN groups g ON e\.group_id = g\.id.*`+effectiveExpr+` = \$1.*LIMIT \$2 OFFSET \$3`).
 		WithArgs("deepseek", 20, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "created_at", "error_phase", "error_type", "error_owner", "error_source", "severity",
@@ -101,7 +101,7 @@ func TestOpsRepositoryGetThroughputTopGroupsIncludesCompositeGroups(t *testing.T
 	usageExpr := regexp.QuoteMeta(usageLogEffectivePlatformExpr)
 	errExpr := regexp.QuoteMeta(opsErrorEffectivePlatformExpr("e", "g", "a"))
 
-	mock.ExpectQuery(`(?s)FROM usage_logs ul\s+JOIN groups g ON g\.id = ul\.group_id\s+LEFT JOIN accounts a ON a\.id = ul\.account_id.*AND ` + usageExpr + ` = \$3.*FROM ops_error_logs e\s+LEFT JOIN groups g ON g\.id = e\.group_id\s+LEFT JOIN accounts a ON a\.id = e\.account_id.*AND ` + errExpr + ` = \$3`).
+	mock.ExpectQuery(`(?s)FROM usage_logs ul\s+JOIN groups g ON g\.id = ul\.group_id\s+LEFT JOIN accounts a ON a\.id = ul\.account_id.*AND `+usageExpr+` = \$3.*FROM ops_error_logs e\s+LEFT JOIN groups g ON g\.id = e\.group_id\s+LEFT JOIN accounts a ON a\.id = e\.account_id.*AND `+errExpr+` = \$3`).
 		WithArgs(start, end, "deepseek", 10).
 		WillReturnRows(sqlmock.NewRows([]string{"group_id", "group_name", "request_count", "token_consumed"}).
 			AddRow(int64(7), "Composite Pool", int64(42), int64(12000)))
@@ -125,10 +125,10 @@ func TestOpsRepositoryListRequestDetailsResolvesCompositePlatform(t *testing.T) 
 	errExpr := regexp.QuoteMeta(opsErrorEffectivePlatformExpr("o", "g", "a"))
 	ctePattern := `(?s)COALESCE\(NULLIF\(` + usageExpr + `, ''\), ''\) AS platform.*UNION ALL.*COALESCE\(` + errExpr + `, ''\) AS platform`
 
-	mock.ExpectQuery(ctePattern + `.*SELECT COUNT\(1\) FROM combined WHERE platform = \$3`).
+	mock.ExpectQuery(ctePattern+`.*SELECT COUNT\(1\) FROM combined WHERE platform = \$3`).
 		WithArgs(start, end, "deepseek").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
-	mock.ExpectQuery(ctePattern + `.*WHERE platform = \$3.*LIMIT \$4 OFFSET \$5`).
+	mock.ExpectQuery(ctePattern+`.*WHERE platform = \$3.*LIMIT \$4 OFFSET \$5`).
 		WithArgs(start, end, "deepseek", 10, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"kind", "created_at", "request_id", "platform", "model", "duration_ms", "first_token_ms",
@@ -162,7 +162,7 @@ func TestOpsRepositoryUpsertHourlyMetricsClearsStaleCompositeRowsAndResolvesConc
 	mock.ExpectExec(`DELETE FROM ops_metrics_hourly WHERE bucket_start >= \$1 AND bucket_start < \$2 AND platform = 'composite'`).
 		WithArgs(start, end).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)WITH usage_base AS .*` + usageExpr + `.*FROM usage_logs ul\s+LEFT JOIN groups g ON g\.id = ul\.group_id\s+LEFT JOIN accounts a ON a\.id = ul\.account_id.*HAVING GROUPING\(group_id\) = 1 OR group_id IS NOT NULL.*error_base AS .*` + errExpr + `.*FROM ops_error_logs e\s+LEFT JOIN groups g ON g\.id = e\.group_id\s+LEFT JOIN accounts a ON a\.id = e\.account_id`).
+	mock.ExpectExec(`(?s)WITH usage_base AS .*`+usageExpr+`.*FROM usage_logs ul\s+LEFT JOIN groups g ON g\.id = ul\.group_id\s+LEFT JOIN accounts a ON a\.id = ul\.account_id.*HAVING GROUPING\(group_id\) = 1 OR group_id IS NOT NULL.*error_base AS .*`+errExpr+`.*FROM ops_error_logs e\s+LEFT JOIN groups g ON g\.id = e\.group_id\s+LEFT JOIN accounts a ON a\.id = e\.account_id`).
 		WithArgs(start, end).
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectCommit()

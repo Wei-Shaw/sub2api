@@ -42,6 +42,13 @@ func TestResolveOpsPlatformNonCompositeGroupKeepsGroupPlatformOverSelectedAccoun
 	require.Equal(t, service.PlatformAnthropic, resolveOpsPlatform(ctx, apiKey, service.PlatformOpenAI))
 }
 
+func TestResolveOpsPlatformNonCompositeGroupKeepsGroupPlatformOverResolvedTarget(t *testing.T) {
+	apiKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformAnthropic}}
+	ctx := service.WithResolvedTargetPlatform(context.Background(), service.PlatformOpenAI)
+
+	require.Equal(t, service.PlatformAnthropic, resolveOpsPlatform(ctx, apiKey, service.PlatformOpenAI))
+}
+
 func TestResolveOpsPlatformCompositePreRoutingFallsBackToComposite(t *testing.T) {
 	apiKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformComposite}}
 
