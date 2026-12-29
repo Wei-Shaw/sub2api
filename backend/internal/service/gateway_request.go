@@ -863,6 +863,41 @@ func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
 	return filterThinkingBlocksInternal(body, isClaude55SignedThinkingModel(mappedModel))
 }
 
+// filterToolUseSignatures applies stripToolUseSignatures to requests for a Claude model.
+func filterToolUseSignatures(body []byte, mappedModel string) []byte {
+	if !ShouldPreFilterThinkingBlocks(mappedModel) && !isClaudeAnthropicModel(mappedModel) {
+		return body
+	}
+	return stripToolUseSignatures(body)
+}
+
+// stripToolUseSignatures drops the signature key from tool_use blocks. Antigravity and Vertex Gemini
+// replies carry a functionCall's thoughtSignature there, and Anthropic rejects the key with 400.
+func stripToolUseSignatures(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"signature"`)) && !JSONMayEscapePlainASCII(body) {
+		return body
+	}
+	var edits []jsonSpanEdit
+	parseRawJSONView(body).Get("messages").ForEach(func(_, message gjson.Result) bool {
+		message.Get("content").ForEach(func(_, block gjson.Result) bool {
+			if block.Get("type").String() != "tool_use" || !block.Get("signature").Exists() {
+				return true
+			}
+			if cleaned, err := sjson.Delete(block.Raw, "signature"); err == nil {
+				if edit, ok := newJSONSpanEdit(block, cleaned); ok {
+					edits = append(edits, edit)
+				}
+			}
+			return true
+		})
+		return true
+	})
+	if out, ok := applyJSONSpanEdits(body, edits); ok {
+		return out
+	}
+	return body
+}
+
 // FilterThinkingBlocksForRetry strips thinking-related constructs for retry scenarios.
 //
 // Why:
