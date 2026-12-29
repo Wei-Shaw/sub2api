@@ -23,6 +23,10 @@ type userUsageFilters struct {
 	EndTime   time.Time
 }
 
+func (p *userUsageFilters) dashboardResponse(data gin.H) gin.H {
+	return dto.WithUsageDates(data, p.StartTime, p.EndTime, p.Filters.RollingRange)
+}
+
 type userModelStat struct {
 	Model               string  `json:"model"`
 	Requests            int64   `json:"requests"`
@@ -192,32 +196,15 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 
 	userTZ := c.Query("timezone")
 	now := timezone.NowInUserLocation(userTZ)
-	var startTime, endTime time.Time
-	var startPtr, endPtr *time.Time
-	startDateStr := strings.TrimSpace(c.Query("start_date"))
-	endDateStr := strings.TrimSpace(c.Query("end_date"))
-
-	if startDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return nil, false
-		}
-		startTime = t
-		startPtr = &startTime
-	}
-	if endDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return nil, false
-		}
-		endTime = t.AddDate(0, 0, 1)
-		endPtr = &endTime
+	startPtr, endPtr, rolling, err := usagestats.ExplicitRange(c.GetQuery, now, usagestats.TrimDates)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return nil, false
 	}
 
 	if requireRange {
 		if startPtr == nil {
+			var startTime time.Time
 			switch c.DefaultQuery("period", "") {
 			case "today":
 				startTime = timezone.StartOfDayInUserLocation(now, userTZ)
@@ -231,6 +218,7 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			startPtr = &startTime
 		}
 		if endPtr == nil {
+			var endTime time.Time
 			if strings.TrimSpace(c.Query("period")) != "" {
 				endTime = now
 			} else {
@@ -254,6 +242,7 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			BillingMode:        billingMode,
 			StartTime:          startPtr,
 			EndTime:            endPtr,
+			RollingRange:       rolling,
 		},
 		StartTime: derefTime(startPtr),
 		EndTime:   derefTime(endPtr),
@@ -289,7 +278,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	response.Paginated(c, h.userUsageLogs(c, records), result.Total, page, pageSize)
+	response.Success(c, dto.UsagePage{
+		PaginatedData: response.NewPaginatedData(h.userUsageLogs(c, records), result.Total, page, pageSize),
+		UsageBounds:   dto.UsageBoundsFromFilters(&parsed.Filters),
+	})
 }
 
 // ListErrors handles listing the current user's failed requests (redacted).
@@ -316,29 +308,19 @@ func (h *UsageHandler) ListErrors(c *gin.Context) {
 		pageSize = 100
 	}
 
-	filter := &service.OpsErrorLogFilter{Page: page, PageSize: pageSize}
-
-	// Date range (half-open [start, end)), reuse usage-list semantics.
-	userTZ := c.Query("timezone")
-	if startDateStr := c.Query("start_date"); startDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return
-		}
-		filter.StartTime = &t
+	now := timezone.NowInUserLocation(c.Query("timezone"))
+	start, end, _, err := usagestats.ExplicitRange(c.GetQuery, now, usagestats.OpenDates)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
 	}
-	if endDateStr := c.Query("end_date"); endDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return
-		}
-		t = t.AddDate(0, 0, 1)
-		filter.EndTime = &t
+	filter := &service.OpsErrorLogFilter{
+		Page:      page,
+		PageSize:  pageSize,
+		StartTime: start,
+		EndTime:   end,
+		Model:     strings.TrimSpace(c.Query("model")),
 	}
-
-	filter.Model = strings.TrimSpace(c.Query("model"))
 
 	if k := strings.TrimSpace(c.Query("api_key_id")); k != "" {
 		n, err := strconv.ParseInt(k, 10, 64)
@@ -456,7 +438,10 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	stats.UpstreamEndpoints = nil
 	stats.EndpointPaths = nil
 
-	response.Success(c, stats)
+	response.Success(c, dto.UsageStatsResponse{
+		UsageStats:  stats,
+		UsageBounds: dto.UsageBoundsFromFilters(&parsed.Filters),
+	})
 }
 
 const (
@@ -515,12 +500,10 @@ func (h *UsageHandler) DashboardTrend(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{
+	response.Success(c, parsed.dashboardResponse(gin.H{
 		"trend":       trend,
-		"start_date":  parsed.StartTime.Format("2006-01-02"),
-		"end_date":    parsed.EndTime.Add(-24 * time.Hour).Format("2006-01-02"),
 		"granularity": granularity,
-	})
+	}))
 }
 
 // DashboardModels handles getting user model usage statistics
@@ -543,11 +526,9 @@ func (h *UsageHandler) DashboardModels(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{
-		"models":     userModelStatsFromUsageStats(stats),
-		"start_date": parsed.StartTime.Format("2006-01-02"),
-		"end_date":   parsed.EndTime.Add(-24 * time.Hour).Format("2006-01-02"),
-	})
+	response.Success(c, parsed.dashboardResponse(gin.H{
+		"models": userModelStatsFromUsageStats(stats),
+	}))
 }
 
 // DashboardSnapshotV2 returns usage-page chart data scoped to the current user.
@@ -575,12 +556,10 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 		return
 	}
 
-	resp := gin.H{
+	resp := parsed.dashboardResponse(gin.H{
 		"generated_at": time.Now().UTC().Format(time.RFC3339),
-		"start_date":   parsed.StartTime.Format("2006-01-02"),
-		"end_date":     parsed.EndTime.Add(-24 * time.Hour).Format("2006-01-02"),
 		"granularity":  granularity,
-	}
+	})
 
 	if includeTrend {
 		trend, err := h.usageService.GetUsageTrendWithFilters(c.Request.Context(), parsed.StartTime, parsed.EndTime, granularity, parsed.Filters)

@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,28 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestSnapshotCache_SweepsUnrevisitedWindows(t *testing.T) {
+	cache := newSnapshotCache(time.Minute)
+	cache.items["previous"] = snapshotCacheEntry{ExpiresAt: time.Now().Add(-time.Minute)}
+	cache.items["active"] = snapshotCacheEntry{ExpiresAt: time.Now().Add(time.Minute)}
+	cache.Set("next", 42)
+	require.NotContains(t, cache.items, "previous")
+	require.Contains(t, cache.items, "active")
+	require.Contains(t, cache.items, "next")
+}
+
+func TestSnapshotCache_RetainsLiveEntriesBeyond4096(t *testing.T) {
+	cache := newSnapshotCache(time.Minute)
+	for i := range 4097 {
+		cache.Set(strconv.Itoa(i), i)
+	}
+	for _, i := range []int{0, 4096} {
+		entry, hit := cache.Get(strconv.Itoa(i))
+		require.True(t, hit, "missing live entry %d", i)
+		require.Equal(t, i, entry.Payload)
+	}
+}
 
 func TestSnapshotCache_SetAndGet(t *testing.T) {
 	c := newSnapshotCache(5 * time.Second)

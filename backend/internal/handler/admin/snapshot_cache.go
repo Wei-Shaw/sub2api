@@ -18,10 +18,11 @@ type snapshotCacheEntry struct {
 }
 
 type snapshotCache struct {
-	mu    sync.RWMutex
-	ttl   time.Duration
-	items map[string]snapshotCacheEntry
-	sf    singleflight.Group
+	mu        sync.RWMutex
+	ttl       time.Duration
+	items     map[string]snapshotCacheEntry
+	nextSweep time.Time
+	sf        singleflight.Group
 }
 
 type snapshotCacheLoadResult struct {
@@ -53,7 +54,9 @@ func (c *snapshotCache) Get(key string) (snapshotCacheEntry, bool) {
 	}
 	if now.After(entry.ExpiresAt) {
 		c.mu.Lock()
-		delete(c.items, key)
+		if now.After(c.items[key].ExpiresAt) {
+			delete(c.items, key)
+		}
 		c.mu.Unlock()
 		return snapshotCacheEntry{}, false
 	}
@@ -65,14 +68,25 @@ func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {
 		return snapshotCacheEntry{}
 	}
 	entry := snapshotCacheEntry{
-		ETag:      buildETagFromAny(payload),
-		Payload:   payload,
-		ExpiresAt: time.Now().Add(c.ttl),
+		ETag:    buildETagFromAny(payload),
+		Payload: payload,
 	}
+	now := time.Now()
+	entry.ExpiresAt = now.Add(c.ttl)
 	if key == "" {
 		return entry
 	}
 	c.mu.Lock()
+	// Rolling cutoffs produce keys that may never be read again. Reclaim them
+	// on writes, at most once per TTL.
+	if !now.Before(c.nextSweep) {
+		for k, v := range c.items {
+			if !now.Before(v.ExpiresAt) {
+				delete(c.items, k)
+			}
+		}
+		c.nextSweep = entry.ExpiresAt
+	}
 	c.items[key] = entry
 	c.mu.Unlock()
 	return entry
