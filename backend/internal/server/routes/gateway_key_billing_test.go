@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -21,6 +22,8 @@ type keyBillingRouteAPIKeyRepo struct {
 	service.APIKeyRepository
 	apiKey *service.APIKey
 }
+
+func (*keyBillingRouteAPIKeyRepo) UpdateLastUsed(context.Context, int64, time.Time) error { return nil }
 
 func (r *keyBillingRouteAPIKeyRepo) GetByKeyForAuth(_ context.Context, key string) (*service.APIKey, error) {
 	if r.apiKey == nil || key != r.apiKey.Key {

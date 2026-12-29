@@ -54,15 +54,22 @@ func TestOpenAIGatewayServiceRecordUsage_ComposerPredictionFreeBilling(t *testin
 	for _, tc := range []struct {
 		name                                         string
 		enabled, prediction, subscription, cyber, ws bool
+		candidate                                    string
+		apiKey, stale, cold                          bool
 		wantType                                     RequestType
 		free                                         bool
 	}{
-		{name: "disabled HTTP", prediction: true, wantType: RequestTypeComposerPrediction},
-		{name: "disabled WS", prediction: true, ws: true, wantType: RequestTypeComposerPrediction},
-		{name: "enabled balance", enabled: true, prediction: true, ws: true, wantType: RequestTypeComposerPrediction, free: true},
-		{name: "enabled subscription", enabled: true, prediction: true, subscription: true, wantType: RequestTypeComposerPrediction, free: true},
+		{name: "disabled HTTP", prediction: true, candidate: "official", wantType: RequestTypeComposerPrediction},
+		{name: "disabled WS", prediction: true, candidate: "official", ws: true, wantType: RequestTypeComposerPrediction},
+		{name: "enabled balance", enabled: true, prediction: true, candidate: "official", ws: true, wantType: RequestTypeComposerPrediction, free: true},
+		{name: "enabled subscription", enabled: true, prediction: true, candidate: "official", subscription: true, wantType: RequestTypeComposerPrediction, free: true},
+		{name: "label only", enabled: true, prediction: true, wantType: RequestTypeComposerPrediction},
+		{name: "non-OAuth account", enabled: true, prediction: true, candidate: "official", apiKey: true, wantType: RequestTypeComposerPrediction},
+		{name: "custom prompt", enabled: true, prediction: true, candidate: "custom", wantType: RequestTypeComposerPrediction},
+		{name: "stale prompt", enabled: true, prediction: true, candidate: "official", stale: true, wantType: RequestTypeComposerPrediction},
+		{name: "cold fetch failure", enabled: true, prediction: true, candidate: "official", cold: true, wantType: RequestTypeComposerPrediction},
 		{name: "normal WS", enabled: true, ws: true, wantType: RequestTypeWSV2},
-		{name: "cyber takes priority", prediction: true, cyber: true, wantType: RequestTypeCyberBlocked},
+		{name: "cyber takes priority", prediction: true, candidate: "official", cyber: true, wantType: RequestTypeCyberBlocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -87,9 +94,19 @@ func TestOpenAIGatewayServiceRecordUsage_ComposerPredictionFreeBilling(t *testin
 				APIKey:             &APIKey{ID: 2, User: user, GroupID: &group.ID, Group: group, Quota: 100, RateLimit5h: 10},
 				APIKeyService:      quota,
 				User:               user,
-				Account:            &Account{ID: 3, Platform: PlatformOpenAI},
-				ComposerPrediction: tc.prediction,
+				Account:            &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+				ComposerPrediction: CodexPrediction{marked: tc.prediction, candidate: tc.candidate},
 				CyberBlocked:       tc.cyber,
+			}
+			if tc.apiKey {
+				input.Account.Type = AccountTypeAPIKey
+			}
+			entry := predictionEntry{config: &predictionConfig{Prompt: "official", fetched: time.Now()}, retryAt: time.Now().Add(time.Minute)}
+			if tc.stale {
+				entry.err = errPredictionConfig
+			}
+			if !tc.cold {
+				svc.predictions.store(group.ID, entry)
 			}
 			if tc.subscription {
 				group.SubscriptionType = SubscriptionTypeSubscription

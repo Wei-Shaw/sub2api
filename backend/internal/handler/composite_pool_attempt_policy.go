@@ -433,7 +433,7 @@ type delegatedOpenAIUsage struct {
 	RequestPayloadHash string
 	ChannelUsageFields service.ChannelUsageFields
 	LogComponent       string
-	ComposerPrediction bool
+	ComposerPrediction service.CodexPrediction
 }
 
 func isUpstreamFailoverError(err error) bool {

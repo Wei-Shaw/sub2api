@@ -4733,6 +4733,9 @@
                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                       {{ t("admin.settings.gatewayForwarding.freeCodexComposerPredictionsDesc") }}
                     </p>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.gatewayForwarding.freeCodexComposerPredictionsRequirements") }}
+                    </p>
                     <p class="mt-1 text-xs text-amber-700 dark:text-amber-400">
                       {{ t("admin.settings.gatewayForwarding.freeCodexComposerPredictionsWarning") }}
                     </p>
