@@ -544,6 +544,88 @@ func TestSchedulerMetadataPayload_KeepsOpenAIAutoResetCreditFields(t *testing.T)
 	require.Equal(t, checkedAt, state["checked_at"])
 }
 
+func TestSchedulerMetadataPayload_KeepsZhipuAutoResetFields(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	checkedAt := now.Format(time.RFC3339)
+	reset5h := now.Add(2 * time.Hour).Format(time.RFC3339)
+	reset7d := now.Add(72 * time.Hour).Format(time.RFC3339)
+	account := service.Account{
+		ID:          41,
+		Platform:    service.PlatformZhipu,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"account_mode": service.AccountModeCoding,
+			"base_url":     "https://open.bigmodel.cn/api/coding/paas/v4",
+		},
+		Extra: map[string]any{
+			"zhipu_5h_used_percent":                   95.0,
+			"zhipu_5h_reset_at":                       reset5h,
+			"zhipu_weekly_used_percent":               30.0,
+			"zhipu_weekly_reset_at":                   reset7d,
+			"zhipu_week_reset_count":                  1,
+			"zhipu_5h_reset_count":                    1,
+			"zhipu_week_reset_expire_at":              now.Add(48 * time.Hour).Format(time.RFC3339),
+			"zhipu_5h_reset_expire_at":                now.Add(24 * time.Hour).Format(time.RFC3339),
+			"zhipu_reset_cards_updated_at":            checkedAt,
+			service.ZhipuAutoResetEnabledExtraKey:     true,
+			service.ZhipuAutoReset5hThresholdExtraKey: 1.0,
+			service.ZhipuAutoReset7dThresholdExtraKey: 1.0,
+			service.ZhipuAutoReset5hDisabledExtraKey:  false,
+			service.ZhipuAutoReset7dDisabledExtraKey:  false,
+			service.ZhipuAutoResetStateExtraKey: map[string]any{
+				"status":              service.ZhipuAutoResetStatusAvailable,
+				"week_available":      1,
+				"five_hour_available": 1,
+				"checked_at":          checkedAt,
+			},
+		},
+	}
+
+	_, metaPayload, err := marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	var cached service.Account
+	require.NoError(t, json.Unmarshal(metaPayload, &cached))
+
+	cfg := service.ResolveZhipuAutoResetConfig(&cached)
+	require.True(t, cfg.Enabled)
+	require.Equal(t, 1.0, cfg.Threshold5h)
+	require.Equal(t, 1.0, cfg.Threshold7d)
+	require.False(t, cfg.Disabled5h)
+	require.False(t, cfg.Disabled7d)
+
+	// Defers pause at 90% when a fresh non-expired matching 5h card exists.
+	require.False(t, service.EvaluateAccountSchedulingThreshold(&cached, map[string]int{service.PlatformZhipu: 90}, now).ShouldPause)
+
+	// Pauses when compact 5h card count drops to 0 even if state still says 1.
+	account.Extra["zhipu_5h_reset_count"] = 0
+	_, metaPayload, err = marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	var zeroCountCached service.Account
+	require.NoError(t, json.Unmarshal(metaPayload, &zeroCountCached))
+	require.True(t, service.EvaluateAccountSchedulingThreshold(&zeroCountCached, map[string]int{service.PlatformZhipu: 90}, now).ShouldPause)
+
+	// Pauses when earliest card expiry has passed.
+	account.Extra["zhipu_5h_reset_count"] = 1
+	account.Extra["zhipu_5h_reset_expire_at"] = now.Add(-time.Minute).Format(time.RFC3339)
+	_, metaPayload, err = marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	var expiredCached service.Account
+	require.NoError(t, json.Unmarshal(metaPayload, &expiredCached))
+	require.True(t, service.EvaluateAccountSchedulingThreshold(&expiredCached, map[string]int{service.PlatformZhipu: 90}, now).ShouldPause)
+
+	// Pauses when fair-use 1313 timestamp survives projection.
+	account.Extra["zhipu_5h_reset_expire_at"] = now.Add(24 * time.Hour).Format(time.RFC3339)
+	account.Extra[service.ZhipuFairUseLimitedAtExtraKey] = now.Add(-time.Hour).Format(time.RFC3339)
+	_, metaPayload, err = marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	var pausedCached service.Account
+	require.NoError(t, json.Unmarshal(metaPayload, &pausedCached))
+	require.Contains(t, pausedCached.Extra, service.ZhipuFairUseLimitedAtExtraKey)
+	require.True(t, service.EvaluateAccountSchedulingThreshold(&pausedCached, map[string]int{service.PlatformZhipu: 90}, now).ShouldPause)
+}
+
 func TestBuildSchedulerMetadataAccount_KeepsQuotaStateForCachedAccounts(t *testing.T) {
 	now := time.Now().UTC()
 	activeStart := now.Add(-time.Hour).Format(time.RFC3339)

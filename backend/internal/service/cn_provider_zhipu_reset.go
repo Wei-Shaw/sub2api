@@ -8,9 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -57,16 +59,20 @@ const (
 	// Separate budget for post-redemption quota probe and account recovery so
 	// a slow use phase cannot skip recovery of an already-consumed card.
 	zhipuResetPostProcessTimeout = cnQuotaUpstreamTimeout + 15*time.Second
+	// Wait budget for acquiring the per-account reset lock.
+	zhipuResetUseLockTimeout = 30 * time.Second
 
 	// Extra snapshot key suffixes (prefixed with "zhipu_").
-	zhipuExtraSuffixWeekResetAvailable = "week_reset_available"
-	zhipuExtraSuffixWeekResetExpireAt  = "week_reset_expire_at"
-	zhipuExtraSuffixWeekResetCount     = "week_reset_count"
-	zhipuExtraSuffix5hResetAvailable   = "5h_reset_available"
-	zhipuExtraSuffix5hResetExpireAt    = "5h_reset_expire_at"
-	zhipuExtraSuffix5hResetCount       = "5h_reset_count"
-	zhipuExtraSuffixResetCardsUpdated  = "reset_cards_updated_at"
-	zhipuExtraSuffixResetCardsSnapshot = "reset_cards_snapshot"
+	zhipuExtraSuffixWeekResetAvailable       = "week_reset_available"
+	zhipuExtraSuffixWeekResetExpireAt        = "week_reset_expire_at"
+	zhipuExtraSuffixWeekResetCount           = "week_reset_count"
+	zhipuExtraSuffix5hResetAvailable         = "5h_reset_available"
+	zhipuExtraSuffix5hResetExpireAt          = "5h_reset_expire_at"
+	zhipuExtraSuffix5hResetCount             = "5h_reset_count"
+	zhipuExtraSuffixResetCardsUpdated        = "reset_cards_updated_at"
+	zhipuExtraSuffixResetCardsSnapshot       = "reset_cards_snapshot"
+	zhipuExtraSuffixResetCardsLastUsedAt     = "reset_cards_last_used_at"
+	zhipuExtraSuffixResetCardsRefreshPending = "reset_cards_refresh_pending"
 )
 
 // Machine-readable error codes for Zhipu reset card operations.
@@ -141,6 +147,8 @@ type ZhipuResetCardUseResult struct {
 	AccountStateRecovered bool                        `json:"account_state_recovered"`
 	Probe                 *CNProviderQuotaProbeResult `json:"probe,omitempty"`
 	WarningCode           string                      `json:"warning_code,omitempty"`
+	// PreSendFailure marks failures proven to occur before POST /use was sent.
+	PreSendFailure bool `json:"-"`
 }
 
 // ZhipuResetAccountRecoverer is the minimal RateLimitService dependency for post-reset recovery.
@@ -192,7 +200,7 @@ func (s *CNProviderQuotaService) ListZhipuResetCards(ctx context.Context, accoun
 	if err := validateZhipuResetAccount(account); err != nil {
 		return nil, err
 	}
-	key := "zhipu_reset_cards:" + strconv.FormatInt(account.ID, 10)
+	key := "zhipu_reset_cards:" + strconv.FormatInt(account.ID, 10) + ":" + strconv.FormatUint(s.zhipuRedemptionGeneration(account.ID), 10)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
 		listCtx, cancel := context.WithTimeout(context.Background(), cnQuotaUpstreamTimeout+5*time.Second)
 		defer cancel()
@@ -220,9 +228,238 @@ func (s *CNProviderQuotaService) ListZhipuResetCards(ctx context.Context, accoun
 	}
 }
 
+type zhipuResetUseAccountLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+type zhipuResetPostStatus struct {
+	persistMu         sync.Mutex
+	redemptionGen     uint64
+	usedAt            time.Time
+	refreshPending    bool
+	usagePersistedGen uint64
+	usagePersistedAt  time.Time
+}
+
+// Lock ordering invariant: zhipuResetUseLocks[accountID] -> st.persistMu -> s.zhipuResetUseMu.
+// Never acquire st.persistMu while holding s.zhipuResetUseMu.
+func (s *CNProviderQuotaService) getOrCreateZhipuPostStatus(accountID int64) *zhipuResetPostStatus {
+	s.zhipuResetUseMu.Lock()
+	defer s.zhipuResetUseMu.Unlock()
+	if s.zhipuLastResetStatus == nil {
+		s.zhipuLastResetStatus = make(map[int64]*zhipuResetPostStatus)
+	}
+	st := s.zhipuLastResetStatus[accountID]
+	if st == nil {
+		st = &zhipuResetPostStatus{}
+		s.zhipuLastResetStatus[accountID] = st
+	}
+	return st
+}
+
+func (s *CNProviderQuotaService) zhipuRedemptionGeneration(accountID int64) uint64 {
+	s.zhipuResetUseMu.Lock()
+	defer s.zhipuResetUseMu.Unlock()
+	st := s.zhipuLastResetStatus[accountID]
+	if st == nil {
+		return 0
+	}
+	return st.redemptionGen
+}
+
+func (s *CNProviderQuotaService) advanceZhipuRedemptionGeneration(accountID int64, usedAt time.Time) uint64 {
+	st := s.getOrCreateZhipuPostStatus(accountID)
+	st.persistMu.Lock()
+	defer st.persistMu.Unlock()
+	s.zhipuResetUseMu.Lock()
+	defer s.zhipuResetUseMu.Unlock()
+	st.redemptionGen++
+	st.usedAt = usedAt
+	st.refreshPending = true
+	return st.redemptionGen
+}
+
+func (s *CNProviderQuotaService) markZhipuPostSendRefreshPending(ctx context.Context, accountID int64, usedAt time.Time) {
+	st := s.getOrCreateZhipuPostStatus(accountID)
+	st.persistMu.Lock()
+	defer st.persistMu.Unlock()
+	s.zhipuResetUseMu.Lock()
+	st.usedAt = usedAt
+	st.refreshPending = true
+	s.zhipuResetUseMu.Unlock()
+
+	persistCtx, cancel := zhipuAutoResetPersistContext(ctx)
+	defer cancel()
+	updates := map[string]any{
+		cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsLastUsedAt):     usedAt.UTC().Format(time.RFC3339Nano),
+		cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending): true,
+	}
+	if err := s.accountRepo.UpdateExtra(persistCtx, accountID, updates); err != nil {
+		slog.Warn("zhipu_reset_cards_persist_failed", "account_id", accountID, "error", err)
+	}
+}
+
+func (s *CNProviderQuotaService) persistZhipuExtraIfGenerationUnchanged(
+	ctx context.Context,
+	accountID int64,
+	startGen uint64,
+	updates map[string]any,
+	markUsagePersisted bool,
+	persistedAt time.Time,
+) (persisted bool, skipped bool, err error) {
+	st := s.getOrCreateZhipuPostStatus(accountID)
+	st.persistMu.Lock()
+	defer st.persistMu.Unlock()
+
+	s.zhipuResetUseMu.Lock()
+	currGen := st.redemptionGen
+	s.zhipuResetUseMu.Unlock()
+	if currGen != startGen {
+		return false, true, nil
+	}
+	if err := s.accountRepo.UpdateExtra(ctx, accountID, updates); err != nil {
+		return false, false, err
+	}
+	if markUsagePersisted {
+		s.zhipuResetUseMu.Lock()
+		if st.redemptionGen == startGen {
+			st.usagePersistedGen = startGen
+			if persistedAt.After(st.usagePersistedAt) {
+				st.usagePersistedAt = persistedAt
+			}
+			st.refreshPending = false
+		}
+		s.zhipuResetUseMu.Unlock()
+	}
+	return true, false, nil
+}
+
+func (s *CNProviderQuotaService) recordZhipuResetPostProcess(accountID int64, expectedGen uint64, usedAt time.Time, refreshOK bool) {
+	st := s.getOrCreateZhipuPostStatus(accountID)
+	st.persistMu.Lock()
+	defer st.persistMu.Unlock()
+	s.zhipuResetUseMu.Lock()
+	defer s.zhipuResetUseMu.Unlock()
+	if expectedGen != 0 && st.redemptionGen != expectedGen {
+		return
+	}
+	st.usedAt = usedAt
+	st.refreshPending = !refreshOK
+	if refreshOK {
+		st.usagePersistedGen = st.redemptionGen
+		if !usedAt.Before(st.usagePersistedAt) {
+			st.usagePersistedAt = usedAt
+		}
+	}
+}
+
+func (s *CNProviderQuotaService) isZhipuPostResetQuotaStaleInMemory(accountID int64) bool {
+	s.zhipuResetUseMu.Lock()
+	defer s.zhipuResetUseMu.Unlock()
+	st := s.zhipuLastResetStatus[accountID]
+	if st == nil || st.redemptionGen == 0 {
+		return false
+	}
+	return st.refreshPending || st.usagePersistedGen < st.redemptionGen
+}
+
+func (s *CNProviderQuotaService) acquireZhipuResetUseLock(ctx context.Context, accountID int64) (func(), error) {
+	s.zhipuResetUseMu.Lock()
+	if s.zhipuResetUseLocks == nil {
+		s.zhipuResetUseLocks = make(map[int64]*zhipuResetUseAccountLock)
+	}
+	entry := s.zhipuResetUseLocks[accountID]
+	if entry == nil {
+		entry = &zhipuResetUseAccountLock{sem: make(chan struct{}, 1)}
+		s.zhipuResetUseLocks[accountID] = entry
+	}
+	entry.refs++
+	s.zhipuResetUseMu.Unlock()
+
+	releaseRef := func() {
+		s.zhipuResetUseMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && s.zhipuResetUseLocks[accountID] == entry {
+			delete(s.zhipuResetUseLocks, accountID)
+		}
+		s.zhipuResetUseMu.Unlock()
+	}
+
+	select {
+	case entry.sem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				<-entry.sem
+				releaseRef()
+			})
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
+}
+
+func (s *CNProviderQuotaService) checkZhipuTargetedPreconditions(ctx context.Context, accountID int64, resetType string) error {
+	latest, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil {
+		return fmt.Errorf("recheck automatic reset configuration: %w", err)
+	}
+	if latest == nil || !ResolveZhipuAutoResetConfig(latest).Enabled || !latest.IsActive() || !latest.Schedulable {
+		return infraerrors.Conflict("ZHIPU_AUTO_RESET_DISABLED", "automatic reset card is no longer enabled for this account")
+	}
+	now := time.Now().UTC()
+	if isZhipuFairUsePaused(latest, now) {
+		return infraerrors.Conflict("ZHIPU_FAIR_USE_1313", "automatic reset card is paused due to fair-use restriction")
+	}
+	if s.isZhipuPostResetQuotaStaleInMemory(accountID) {
+		return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_STALE", "quota snapshot has not refreshed after the latest reset card redemption")
+	}
+	if resolveAccountExtraBool(latest.Extra, cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending)) {
+		return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_STALE", "quota snapshot refresh is pending after the latest reset card redemption")
+	}
+	rawUsageUpdated, hasUsageUpdated := latest.Extra[cnExtraKey(PlatformZhipu, cnExtraSuffixUsageUpdated)]
+	if !hasUsageUpdated || rawUsageUpdated == nil {
+		return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_STALE", "quota snapshot timestamp is missing")
+	}
+	usageUpdatedAt, err := parseTime(fmt.Sprint(rawUsageUpdated))
+	if err != nil || now.Sub(usageUpdatedAt) >= zhipuAutoResetSnapshotTTL {
+		return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_STALE", "quota snapshot is stale")
+	}
+	if rawLastUsed, ok := latest.Extra[cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsLastUsedAt)]; ok && rawLastUsed != nil {
+		if lastUsedAt, parseErr := parseTime(fmt.Sprint(rawLastUsed)); parseErr == nil {
+			// Compare at second precision because cnQuotaExtraUpdates formats RFC3339 seconds.
+			if usageUpdatedAt.Before(lastUsedAt.Truncate(time.Second)) {
+				return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_STALE", "quota snapshot predates the latest reset card redemption")
+			}
+		}
+	}
+	config := ResolveZhipuAutoResetConfig(latest)
+	assessment := assessZhipuAutoResetExtra(latest.Extra, config)
+	switch resetType {
+	case ZhipuResetTypeFiveHour:
+		if config.Disabled5h || (assessment.has5h && assessment.utilization5h < config.Threshold5h) {
+			return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_RECOVERED", "5h quota is already below automatic reset threshold")
+		}
+		if !assessment.has5h {
+			return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_STALE", "5h quota window is missing from the latest snapshot")
+		}
+	case ZhipuResetTypeWeek:
+		if config.Disabled7d || (assessment.has7d && assessment.utilization7d < config.Threshold7d) {
+			return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_RECOVERED", "weekly quota is already below automatic reset threshold")
+		}
+		if !assessment.has7d {
+			return infraerrors.Conflict("ZHIPU_AUTO_RESET_QUOTA_STALE", "weekly quota window is missing from the latest snapshot")
+		}
+	}
+	return nil
+}
+
 // UseZhipuResetCard redeems one reset card for a personal or team Zhipu Coding Plan account.
 // Flow: validate -> list -> select card -> POST use -> refresh list -> forced quota probe -> recover state.
-// Concurrent requests for the same account, reset type, and record ID are coalesced via singleflight.
+// Concurrent requests with the same account, reset type, and record ID coalesce via singleflight,
+// while a per-account lock serializes distinct redemptions across manual and automatic callers.
 // Execution runs on a background context so client disconnects cannot skip post-processing.
 func (s *CNProviderQuotaService) UseZhipuResetCard(ctx context.Context, accountID int64, req ZhipuResetCardUseRequest) (*ZhipuResetCardUseResult, error) {
 	return s.useZhipuResetCardWithRequestID(ctx, accountID, req.ResetType, req.RecordID, "", false)
@@ -255,15 +492,27 @@ func (s *CNProviderQuotaService) useZhipuResetCardWithRequestID(ctx context.Cont
 
 	key := fmt.Sprintf("zhipu_reset_use:%d:%s:%d", account.ID, resetType, recordID)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
+		lockCtx, cancelLock := context.WithTimeout(context.Background(), zhipuResetUseLockTimeout)
+		unlock, lockErr := s.acquireZhipuResetUseLock(lockCtx, account.ID)
+		cancelLock()
+		if lockErr != nil {
+			return nil, infraerrors.New(http.StatusGatewayTimeout, "CN_QUOTA_RESET_LOCK_TIMEOUT", "timed out waiting for account reset lock")
+		}
+		defer unlock()
+
 		useCtx, cancelUse := context.WithTimeout(context.Background(), zhipuResetUseFlightTimeout)
 		result, err := s.useZhipuResetCard(useCtx, account, resetType, recordID, requestID, targeted)
 		cancelUse()
 		if err != nil || result == nil || !result.Success {
 			return result, err
 		}
+		useGen := s.zhipuRedemptionGeneration(account.ID)
+		usedAt := time.Now().UTC()
 		postCtx, cancelPost := context.WithTimeout(context.Background(), zhipuResetPostProcessTimeout)
 		defer cancelPost()
 		post := runZhipuResetCardPostProcess(postCtx, account.ID, s, s.zhipuResetRecoverer)
+		refreshOK := post.Probe != nil && post.Probe.Success && post.Probe.Persisted
+		s.recordZhipuResetPostProcess(account.ID, useGen, usedAt, refreshOK)
 		result.AccountStateRecovered = post.AccountStateRecovered
 		result.Probe = post.Probe
 		result.WarningCode = post.WarningCode
@@ -306,11 +555,18 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 		return result, nil
 	}
 
+	if targeted {
+		if err := s.checkZhipuTargetedPreconditions(ctx, account.ID, resetType); err != nil {
+			return nil, err
+		}
+	}
+
 	before, failure, err := s.listAndPersistZhipuResetCards(ctx, account)
 	if err != nil {
 		return nil, err
 	}
 	if failure != nil {
+		result.PreSendFailure = true
 		return fail(failure)
 	}
 	result.Cards = before
@@ -319,6 +575,7 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 
 	card, failure := selectZhipuResetCard(before, resetType, recordID)
 	if failure != nil {
+		result.PreSendFailure = true
 		return fail(failure)
 	}
 	result.RecordID = card.RecordID
@@ -340,22 +597,35 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "CN_QUOTA_REQUEST_BUILD_FAILED", "build request body: %v", err)
 	}
 	if targeted {
-		// Recheck automatic opt-in, account status, and fair-use pause after the
-		// pre-use card list request and immediately before POST /use.
-		latest, err := s.accountRepo.GetByID(ctx, account.ID)
-		if err != nil {
-			return nil, fmt.Errorf("recheck automatic reset configuration: %w", err)
-		}
-		if latest == nil || !ResolveZhipuAutoResetConfig(latest).Enabled || !latest.IsActive() || !latest.Schedulable {
-			return nil, infraerrors.Conflict("ZHIPU_AUTO_RESET_DISABLED", "automatic reset card is no longer enabled for this account")
-		}
-		if isZhipuFairUsePaused(latest, time.Now()) {
-			return nil, infraerrors.Conflict("ZHIPU_FAIR_USE_1313", "automatic reset card is paused due to fair-use restriction")
+		// Recheck automatic opt-in, account status, fair-use pause, and quota
+		// thresholds after the pre-use card list request and immediately before POST /use.
+		if err := s.checkZhipuTargetedPreconditions(ctx, account.ID, resetType); err != nil {
+			return nil, err
 		}
 	}
 	status, body, failure, err := s.doZhipuResetRequest(ctx, account, http.MethodPost, zhipuResetUsePath, payload)
 	if err != nil {
 		return nil, err
+	}
+	if targeted && isZhipuFairUseErrorBody(body) {
+		nowUTC := time.Now().UTC()
+		st := s.getOrCreateZhipuPostStatus(account.ID)
+		st.persistMu.Lock()
+		s.zhipuResetUseMu.Lock()
+		st.usedAt = nowUTC
+		st.refreshPending = true
+		s.zhipuResetUseMu.Unlock()
+		persistCtx, cancel := zhipuAutoResetPersistContext(ctx)
+		if persistErr := s.accountRepo.UpdateExtra(persistCtx, account.ID, map[string]any{
+			ZhipuFairUseLimitedAtExtraKey:                                       nowUTC.Format(time.RFC3339),
+			cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsLastUsedAt):     nowUTC.Format(time.RFC3339Nano),
+			cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending): true,
+		}); persistErr != nil {
+			slog.Warn("zhipu_fair_use_mark_failed", "account_id", account.ID, "error", persistErr)
+		}
+		cancel()
+		st.persistMu.Unlock()
+		return nil, infraerrors.Conflict("ZHIPU_FAIR_USE_1313", "automatic reset card is paused due to fair-use restriction")
 	}
 	result.StatusCode = status
 	if failure == nil {
@@ -376,6 +646,10 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 	}
 
 	if failure != nil {
+		// Install both in-memory and persisted pending-refresh guards before unlocking
+		// so a queued automatic redemption cannot fire against a stale snapshot after an
+		// ambiguous POST /use outcome (for example, a timeout that succeeded upstream).
+		s.markZhipuPostSendRefreshPending(ctx, account.ID, time.Now().UTC())
 		slog.Warn("zhipu_reset_card_use_failed",
 			"account_id", account.ID, "reset_type", resetType, "record_id", card.RecordID,
 			"status", status, "error_code", failure.Code)
@@ -384,18 +658,31 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 
 	result.Success = true
 	result.StatusCode = status
+	usedAt := time.Now().UTC()
+	lastUsedStamp := usedAt.Format(time.RFC3339Nano)
+	useGen := s.zhipuRedemptionGeneration(account.ID)
+	persistCtx, cancelPersist := zhipuAutoResetPersistContext(ctx)
+	defer cancelPersist()
 	if refreshErr != nil || refreshFailure != nil {
 		// Fall back to removing the consumed card from the pre-use list so the UI
 		// does not keep showing an already-redeemed card.
-		derived := zhipuResetCardsWithout(before, resetType, card.RecordID, time.Now().UTC())
-		if err := s.accountRepo.UpdateExtra(ctx, account.ID, zhipuResetCardsExtraUpdates(derived)); err != nil {
+		derived := zhipuResetCardsWithout(before, resetType, card.RecordID, usedAt)
+		updates := zhipuResetCardsExtraUpdates(derived)
+		updates[cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsLastUsedAt)] = lastUsedStamp
+		updates[cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending)] = true
+		if persisted, _, err := s.persistZhipuExtraIfGenerationUnchanged(persistCtx, account.ID, useGen, updates, false, time.Time{}); err != nil {
 			slog.Warn("zhipu_reset_cards_persist_failed", "account_id", account.ID, "error", err)
-		} else {
+		} else if persisted {
 			derived.Persisted = true
 		}
 		result.Cards = derived
 		result.WeekResetsLeft = len(derived.WeekCards)
 		result.FiveHourResetsLeft = len(derived.FiveHourCards)
+	} else if _, _, err := s.persistZhipuExtraIfGenerationUnchanged(persistCtx, account.ID, useGen, map[string]any{
+		cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsLastUsedAt):     lastUsedStamp,
+		cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending): true,
+	}, false, time.Time{}); err != nil {
+		slog.Warn("zhipu_reset_cards_persist_failed", "account_id", account.ID, "error", err)
 	}
 	slog.Info("zhipu_reset_card_used",
 		"account_id", account.ID, "target_type", targetType, "reset_type", resetType, "record_id", card.RecordID,
@@ -404,19 +691,33 @@ func (s *CNProviderQuotaService) useZhipuResetCard(ctx context.Context, account 
 }
 
 func (s *CNProviderQuotaService) listAndPersistZhipuResetCards(ctx context.Context, account *Account) (*ZhipuResetCards, *zhipuResetFailure, error) {
+	startGen := s.zhipuRedemptionGeneration(account.ID)
 	targetType, _, _ := zhipuResetTargetAndHeaders(account)
 	status, body, failure, err := s.doZhipuResetRequest(ctx, account, http.MethodGet, zhipuResetListPathPrefix+targetType, nil)
-	if err != nil || failure != nil {
-		return nil, failure, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if isZhipuFairUseErrorBody(body) {
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), zhipuAutoResetPersistTimeout)
+		defer cancel()
+		if persistErr := s.accountRepo.UpdateExtra(persistCtx, account.ID, map[string]any{
+			ZhipuFairUseLimitedAtExtraKey: time.Now().UTC().Format(time.RFC3339),
+		}); persistErr != nil {
+			slog.Warn("zhipu_fair_use_mark_failed", "account_id", account.ID, "error", persistErr)
+		}
+		return nil, nil, infraerrors.Conflict("ZHIPU_FAIR_USE_1313", "automatic reset card is paused due to fair-use restriction")
+	}
+	if failure != nil {
+		return nil, failure, nil
 	}
 	cards, failure := parseZhipuResetCards(body, time.Now().UTC())
 	if failure != nil {
 		failure.StatusCode = status
 		return nil, failure, nil
 	}
-	if err := s.accountRepo.UpdateExtra(ctx, account.ID, zhipuResetCardsExtraUpdates(cards)); err != nil {
+	if persisted, _, err := s.persistZhipuExtraIfGenerationUnchanged(ctx, account.ID, startGen, zhipuResetCardsExtraUpdates(cards), false, time.Time{}); err != nil {
 		slog.Warn("zhipu_reset_cards_persist_failed", "account_id", account.ID, "error", err)
-	} else {
+	} else if persisted {
 		cards.Persisted = true
 	}
 	return cards, nil, nil
@@ -455,6 +756,15 @@ func (s *CNProviderQuotaService) doZhipuResetRequest(ctx context.Context, accoun
 	}
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
+	if method == http.MethodPost && path == zhipuResetUsePath {
+		// Advance generation before sending POST /use (fencing reads started before
+		// the request) and again on completion/error (fencing reads started while
+		// POST /use was in flight, before post-use refreshes or pending guards run).
+		s.advanceZhipuRedemptionGeneration(account.ID, time.Now().UTC())
+		defer func() {
+			s.advanceZhipuRedemptionGeneration(account.ID, time.Now().UTC())
+		}()
+	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, maxInt(account.Concurrency, 1))
 	if err != nil {
 		return 0, nil, &zhipuResetFailure{
@@ -762,16 +1072,58 @@ func zhipuResetWindow(resetType string) string {
 	return "weekly"
 }
 
+func isZhipuOfficialChinaBaseURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "bigmodel.cn" || strings.HasSuffix(host, ".bigmodel.cn")
+}
+
+func validateZhipuConfiguredURLs(account *Account) error {
+	check := func(raw string) error {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || isZhipuOfficialChinaBaseURL(trimmed) {
+			return nil
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.Contains(lower, "z.ai") || strings.Contains(lower, "bigmodel.cn") {
+			return infraerrors.New(http.StatusBadRequest, ZhipuResetErrRegionUnsupported, "reset cards are only supported for zhipu accounts on open.bigmodel.cn")
+		}
+		return infraerrors.New(http.StatusBadRequest, ZhipuResetErrUnsupported, "reset cards are only supported for zhipu GLM coding plan accounts")
+	}
+	if err := check(account.GetCredential("base_url")); err != nil {
+		return err
+	}
+	if err := check(account.GetAnthropicProtocolBaseURL()); err != nil {
+		return err
+	}
+	if baseURLs, ok := account.Credentials["api_base_urls"].(map[string]any); ok {
+		for _, raw := range baseURLs {
+			if urlStr, ok := raw.(string); ok {
+				if err := check(urlStr); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // validateZhipuResetAccount enforces Zhipu Coding Plan on open.bigmodel.cn.
 // Both personal and team plans are permitted.
 func validateZhipuResetAccount(account *Account) error {
 	if err := validateCodingPlanAccount(account); err != nil {
 		return err
 	}
-	if account.GetCodingPlanProvider() != PlatformZhipu {
+	if account.Platform != PlatformZhipu || account.GetCodingPlanProvider() != PlatformZhipu {
 		return infraerrors.New(http.StatusBadRequest, ZhipuResetErrUnsupported, "reset cards are only supported for zhipu GLM coding plan accounts")
 	}
-	if zhipuQuotaHost(account.GetOpenAIBaseURL()) != zhipuResetSupportedHost {
+	if err := validateZhipuConfiguredURLs(account); err != nil {
+		return err
+	}
+	if !isZhipuOfficialChinaBaseURL(account.GetOpenAIBaseURL()) {
 		return infraerrors.New(http.StatusBadRequest, ZhipuResetErrRegionUnsupported, "reset cards are only supported for zhipu accounts on open.bigmodel.cn")
 	}
 	return nil
@@ -787,7 +1139,7 @@ func (s *CNProviderQuotaService) RefreshUsageAfterReset(ctx context.Context, acc
 	if err != nil {
 		return nil, err
 	}
-	key := "cn_quota_post_reset:" + strconv.FormatInt(account.ID, 10)
+	key := "cn_quota_post_reset:" + strconv.FormatInt(account.ID, 10) + ":" + strconv.FormatUint(s.zhipuRedemptionGeneration(account.ID), 10)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
 		probeCtx, cancel := context.WithTimeout(context.Background(), cnQuotaUpstreamTimeout+5*time.Second)
 		defer cancel()

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -651,7 +652,15 @@ func TestZhipuResetCards_RejectsUnsupportedRequests(t *testing.T) {
 		useOnly bool
 	}{
 		{name: "kimi coding plan", account: kimi, reason: ZhipuResetErrUnsupported},
+		{name: "kimi with bigmodel url", account: withCredential(kimi, "base_url", "https://open.bigmodel.cn/api/coding/paas/v4"), reason: ZhipuResetErrUnsupported},
 		{name: "zhipu behind a custom relay", account: withCredential(zhipuResetAccount(61), "base_url", "https://relay.example.com/v1"), reason: ZhipuResetErrUnsupported},
+		{name: "zhipu adaptive custom anthropic relay", account: func() *Account {
+			acc := zhipuResetAccount(69)
+			acc.Credentials["api_protocol"] = APIProtocolAdaptive
+			acc.Credentials["api_base_urls"] = map[string]any{APIProtocolAnthropic: "https://relay.example.com/anthropic"}
+			return acc
+		}(), reason: ZhipuResetErrUnsupported},
+		{name: "zhipu path spoofed relay", account: withCredential(zhipuResetAccount(68), "base_url", "https://evil.example.com/open.bigmodel.cn/v4"), reason: ZhipuResetErrRegionUnsupported},
 		{name: "zhipu international site", account: withCredential(zhipuResetAccount(62), "base_url", "https://api.z.ai/api/coding/paas/v4"), reason: ZhipuResetErrRegionUnsupported},
 		{name: "zhipu payg", account: withCredential(zhipuResetAccount(64), "account_mode", AccountModePayG), reason: "CN_QUOTA_NOT_CODING_PLAN"},
 		{name: "unknown reset type", account: zhipuResetAccount(65), req: ZhipuResetCardUseRequest{ResetType: "MONTH"}, reason: ZhipuResetErrInvalidType, useOnly: true},
@@ -747,4 +756,818 @@ func TestRunZhipuResetCardPostProcess(t *testing.T) {
 			require.Equal(t, tc.wantWarning, result.WarningCode)
 		})
 	}
+}
+
+type zhipuStateSyncRepo struct {
+	AccountRepository
+	mu      sync.Mutex
+	account *Account
+}
+
+func (r *zhipuStateSyncRepo) GetByID(context.Context, int64) (*Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *r.account
+	cp.Extra = cloneOpenAIAutoResetExtra(r.account.Extra)
+	return &cp, nil
+}
+
+func (r *zhipuStateSyncRepo) UpdateExtra(_ context.Context, _ int64, updates map[string]any) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.account.Extra == nil {
+		r.account.Extra = make(map[string]any)
+	}
+	for k, v := range updates {
+		r.account.Extra[k] = v
+	}
+	return nil
+}
+
+type zhipuConcurrencyTrackingUpstream struct {
+	*zhipuResetUpstream
+	activeUse atomic.Int32
+	maxUse    atomic.Int32
+}
+
+func (u *zhipuConcurrencyTrackingUpstream) Do(req *http.Request, proxyURL string, accountID int64, concurrency int) (*http.Response, error) {
+	if strings.Contains(req.URL.String(), "/customer-package-reset/use") {
+		cur := u.activeUse.Add(1)
+		for {
+			prev := u.maxUse.Load()
+			if cur <= prev || u.maxUse.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer u.activeUse.Add(-1)
+	}
+	return u.zhipuResetUpstream.Do(req, proxyURL, accountID, concurrency)
+}
+
+func (u *zhipuConcurrencyTrackingUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, concurrency)
+}
+
+func TestZhipuResetCards_PerAccountSerialization(t *testing.T) {
+	t.Run("auto 5h serialized behind manual week aborts after quota recovers", func(t *testing.T) {
+		acc := newTestZhipuCodingAccount(701, map[string]any{
+			ZhipuAutoResetEnabledExtraKey:     true,
+			ZhipuAutoReset5hThresholdExtraKey: 1.0,
+			ZhipuAutoReset7dThresholdExtraKey: 1.0,
+			"zhipu_usage_updated_at":          time.Now().UTC().Format(time.RFC3339),
+			"zhipu_5h_used_percent":           100.0,
+			"zhipu_weekly_used_percent":       100.0,
+		})
+		repo := &zhipuStateSyncRepo{account: acc}
+		release := make(chan struct{})
+		arrived := make(chan struct{})
+		upstream := &zhipuConcurrencyTrackingUpstream{
+			zhipuResetUpstream: &zhipuResetUpstream{
+				responses: []zhipuResetResponse{
+					zhipuOK(zhipuResetListBody),
+					{status: http.StatusOK, body: zhipuResetUseOKBody, hold: release, arrived: arrived},
+					zhipuOK(zhipuResetListAfterWeekUse),
+					zhipuOK(zhipuResetQuotaBody),
+				},
+			},
+		}
+		svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+		svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+		manualResCh := make(chan *ZhipuResetCardUseResult, 1)
+		manualErrCh := make(chan error, 1)
+		go func() {
+			res, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+			manualResCh <- res
+			manualErrCh <- err
+		}()
+		<-arrived
+
+		autoErrCh := make(chan error, 1)
+		go func() {
+			_, err := svc.UseZhipuResetCardTargeted(t.Context(), acc.ID, ZhipuResetTypeFiveHour, 401, "req-auto-5h")
+			autoErrCh <- err
+		}()
+		time.Sleep(40 * time.Millisecond)
+		close(release)
+
+		require.NoError(t, <-manualErrCh)
+		manualRes := <-manualResCh
+		require.True(t, manualRes.Success)
+		require.Equal(t, ZhipuResetTypeWeek, manualRes.ResetType)
+
+		autoErr := <-autoErrCh
+		require.Error(t, autoErr)
+		require.Equal(t, "ZHIPU_AUTO_RESET_QUOTA_RECOVERED", infraerrors.Reason(autoErr))
+		require.Equal(t, 1, upstream.countPath("/customer-package-reset/use"))
+	})
+
+	t.Run("concurrent manual week and five hour serialize without cross-returning results", func(t *testing.T) {
+		acc := zhipuResetAccount(702)
+		repo := &zhipuStateSyncRepo{account: acc}
+		release := make(chan struct{})
+		arrived := make(chan struct{})
+		upstream := &zhipuConcurrencyTrackingUpstream{
+			zhipuResetUpstream: &zhipuResetUpstream{
+				responses: []zhipuResetResponse{
+					zhipuOK(zhipuResetListBody),
+					{status: http.StatusOK, body: zhipuResetUseOKBody, hold: release, arrived: arrived},
+					zhipuOK(zhipuResetListAfterWeekUse),
+					zhipuOK(zhipuResetQuotaBody),
+					zhipuOK(zhipuResetListAfterWeekUse),
+					zhipuOK(zhipuResetUseOKBody),
+					zhipuOK(zhipuResetListAfterFiveHourUse),
+					zhipuOK(zhipuResetQuotaBody),
+				},
+			},
+		}
+		svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+		svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+		weekCh := make(chan *ZhipuResetCardUseResult, 1)
+		fiveCh := make(chan *ZhipuResetCardUseResult, 1)
+		errCh := make(chan error, 2)
+		go func() {
+			res, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+			weekCh <- res
+			errCh <- err
+		}()
+		<-arrived
+		go func() {
+			res, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeFiveHour})
+			fiveCh <- res
+			errCh <- err
+		}()
+		time.Sleep(40 * time.Millisecond)
+		close(release)
+
+		require.NoError(t, <-errCh)
+		require.NoError(t, <-errCh)
+		weekRes := <-weekCh
+		fiveRes := <-fiveCh
+		require.Equal(t, ZhipuResetTypeWeek, weekRes.ResetType)
+		require.Equal(t, ZhipuResetTypeFiveHour, fiveRes.ResetType)
+		require.Equal(t, int32(1), upstream.maxUse.Load())
+		require.Equal(t, 2, upstream.countPath("/customer-package-reset/use"))
+	})
+
+	t.Run("identical concurrent manual week requests coalesce to one use call", func(t *testing.T) {
+		acc := zhipuResetAccount(703)
+		repo := &zhipuStateSyncRepo{account: acc}
+		release := make(chan struct{})
+		arrived := make(chan struct{})
+		upstream := &zhipuConcurrencyTrackingUpstream{
+			zhipuResetUpstream: &zhipuResetUpstream{
+				responses: []zhipuResetResponse{
+					zhipuOK(zhipuResetListBody),
+					{status: http.StatusOK, body: zhipuResetUseOKBody, hold: release, arrived: arrived},
+					zhipuOK(zhipuResetListAfterWeekUse),
+					zhipuOK(zhipuResetQuotaBody),
+				},
+			},
+		}
+		svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+		svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		errCh := make(chan error, 2)
+		go func() {
+			defer wg.Done()
+			_, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+			errCh <- err
+		}()
+		<-arrived
+		go func() {
+			defer wg.Done()
+			_, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+			errCh <- err
+		}()
+		time.Sleep(40 * time.Millisecond)
+		close(release)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			require.NoError(t, err)
+		}
+		require.Equal(t, 1, upstream.countPath("/customer-package-reset/use"))
+	})
+}
+
+func TestZhipuResetCards_TargetedUseReturns1313AndMarksFairUse(t *testing.T) {
+	acc := newTestZhipuCodingAccount(704, map[string]any{
+		ZhipuAutoResetEnabledExtraKey: true,
+		"zhipu_usage_updated_at":      time.Now().UTC().Format(time.RFC3339),
+		"zhipu_weekly_used_percent":   100.0,
+	})
+	repo := &zhipuStateSyncRepo{account: acc}
+	upstream := &zhipuResetUpstream{
+		responses: []zhipuResetResponse{
+			zhipuOK(zhipuResetListBody),
+			{status: http.StatusTooManyRequests, body: `{"error":{"code":"1313","message":"fair use limit"}}`},
+		},
+	}
+	svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+	_, err := svc.UseZhipuResetCardTargeted(t.Context(), acc.ID, ZhipuResetTypeWeek, 301, "req-1313")
+	require.Error(t, err)
+	require.Equal(t, "ZHIPU_FAIR_USE_1313", infraerrors.Reason(err))
+	repo.mu.Lock()
+	raw := repo.account.Extra[ZhipuFairUseLimitedAtExtraKey]
+	repo.mu.Unlock()
+	require.NotEmpty(t, raw)
+}
+
+func TestZhipuResetCards_PostResetStaleQuotaBlocksAutoFiveHour(t *testing.T) {
+	cases := []struct {
+		name      string
+		quotaResp zhipuResetResponse
+	}{
+		{
+			name:      "failed post-reset quota refresh blocks queued auto 5h",
+			quotaResp: zhipuResetResponse{status: http.StatusBadGateway, body: `bad gateway`},
+		},
+		{
+			name:      "post-reset quota omitting 5h window blocks queued auto 5h",
+			quotaResp: zhipuOK(`{"success":true,"data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":6,"percentage":0,"nextResetTime":1790500000000}]}}`),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			acc := newTestZhipuCodingAccount(705, map[string]any{
+				ZhipuAutoResetEnabledExtraKey:     true,
+				ZhipuAutoReset5hThresholdExtraKey: 1.0,
+				ZhipuAutoReset7dThresholdExtraKey: 1.0,
+				"zhipu_usage_updated_at":          time.Now().UTC().Format(time.RFC3339),
+				"zhipu_5h_used_percent":           100.0,
+				"zhipu_weekly_used_percent":       100.0,
+			})
+			repo := &zhipuStateSyncRepo{account: acc}
+			release := make(chan struct{})
+			arrived := make(chan struct{})
+			upstream := &zhipuConcurrencyTrackingUpstream{
+				zhipuResetUpstream: &zhipuResetUpstream{
+					responses: []zhipuResetResponse{
+						zhipuOK(zhipuResetListBody),
+						{status: http.StatusOK, body: zhipuResetUseOKBody, hold: release, arrived: arrived},
+						zhipuOK(zhipuResetListAfterWeekUse),
+						tc.quotaResp,
+					},
+				},
+			}
+			svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+			svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+			manualErrCh := make(chan error, 1)
+			go func() {
+				_, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+				manualErrCh <- err
+			}()
+			<-arrived
+
+			autoErrCh := make(chan error, 1)
+			go func() {
+				_, err := svc.UseZhipuResetCardTargeted(t.Context(), acc.ID, ZhipuResetTypeFiveHour, 401, "req-auto-5h-stale")
+				autoErrCh <- err
+			}()
+			time.Sleep(40 * time.Millisecond)
+			close(release)
+
+			require.NoError(t, <-manualErrCh)
+			autoErr := <-autoErrCh
+			require.Error(t, autoErr)
+			require.Equal(t, "ZHIPU_AUTO_RESET_QUOTA_STALE", infraerrors.Reason(autoErr))
+			require.Equal(t, 1, upstream.countPath("/customer-package-reset/use"))
+		})
+	}
+}
+
+func TestZhipuResetCards_PreSendFailureAndList1313(t *testing.T) {
+	t.Run("select failure marks PreSendFailure true while POST use failure marks false", func(t *testing.T) {
+		f1 := newZhipuResetFixture(zhipuResetAccount(706), zhipuOK(zhipuResetListBody))
+		res1, err := f1.svc.UseZhipuResetCard(t.Context(), 706, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek, RecordID: 300})
+		require.NoError(t, err)
+		require.False(t, res1.Success)
+		require.True(t, res1.PreSendFailure)
+
+		f2 := newZhipuResetFixture(zhipuResetAccount(707),
+			zhipuOK(zhipuResetListBody),
+			zhipuResetResponse{status: http.StatusInternalServerError, body: `boom`},
+			zhipuOK(zhipuResetListBody),
+		)
+		res2, err := f2.svc.UseZhipuResetCard(t.Context(), 707, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek, RecordID: 301})
+		require.NoError(t, err)
+		require.False(t, res2.Success)
+		require.False(t, res2.PreSendFailure)
+	})
+
+	t.Run("ListZhipuResetCards 1313 persists timestamp and returns ZHIPU_FAIR_USE_1313", func(t *testing.T) {
+		acc := zhipuResetAccount(708)
+		repo := &zhipuStateSyncRepo{account: acc}
+		upstream := &zhipuResetUpstream{
+			responses: []zhipuResetResponse{
+				{status: http.StatusTooManyRequests, body: `{"error":{"code":"1313","message":"fair use limit"}}`},
+			},
+		}
+		svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+		_, err := svc.ListZhipuResetCards(t.Context(), acc.ID)
+		require.Error(t, err)
+		require.Equal(t, "ZHIPU_FAIR_USE_1313", infraerrors.Reason(err))
+		repo.mu.Lock()
+		raw := repo.account.Extra[ZhipuFairUseLimitedAtExtraKey]
+		repo.mu.Unlock()
+		require.NotEmpty(t, raw)
+	})
+}
+
+type zhipuRoutedUpstream struct {
+	mu      sync.Mutex
+	handler func(req *http.Request) (*http.Response, error)
+	counts  map[string]int
+}
+
+func (u *zhipuRoutedUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	u.mu.Lock()
+	if u.counts == nil {
+		u.counts = make(map[string]int)
+	}
+	u.counts[req.URL.Path]++
+	u.mu.Unlock()
+	return u.handler(req)
+}
+
+func (u *zhipuRoutedUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, concurrency)
+}
+
+func (u *zhipuRoutedUpstream) countPath(path string) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.counts[path]
+}
+
+func zhipuHTTPResp(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     make(http.Header),
+	}
+}
+
+func TestZhipuResetCards_ReversedProbeCompletionFenced(t *testing.T) {
+	const zhipuFullQuotaBody = `{"success":true,"data":{"level":"pro","limits":[
+		{"type":"TOKENS_LIMIT","unit":3,"percentage":100,"nextResetTime":1790000000000},
+		{"type":"TOKENS_LIMIT","unit":6,"percentage":100,"nextResetTime":1790500000000}
+	]}}`
+
+	cases := []struct {
+		name             string
+		postResetQuota   *http.Response
+		wantPendingGuard bool
+		wantAutoReason   string
+		want5hPercent    float64
+	}{
+		{
+			name:             "late 100 percent probe cannot overwrite post-reset 0 percent refresh",
+			postResetQuota:   zhipuHTTPResp(http.StatusOK, zhipuResetQuotaBody),
+			wantPendingGuard: false,
+			wantAutoReason:   "ZHIPU_AUTO_RESET_QUOTA_RECOVERED",
+			want5hPercent:    0,
+		},
+		{
+			name:             "late 100 percent probe cannot clear pending guard after failed post-reset refresh",
+			postResetQuota:   zhipuHTTPResp(http.StatusBadGateway, `bad gateway`),
+			wantPendingGuard: true,
+			wantAutoReason:   "ZHIPU_AUTO_RESET_QUOTA_STALE",
+			want5hPercent:    100,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			acc := newTestZhipuCodingAccount(710, map[string]any{
+				ZhipuAutoResetEnabledExtraKey:     true,
+				ZhipuAutoReset5hThresholdExtraKey: 1.0,
+				ZhipuAutoReset7dThresholdExtraKey: 1.0,
+				"zhipu_usage_updated_at":          now.Format(time.RFC3339),
+				"zhipu_5h_used_percent":           100.0,
+				"zhipu_weekly_used_percent":       100.0,
+			})
+			repo := &zhipuStateSyncRepo{account: acc}
+			probe1Arrived := make(chan struct{})
+			probe1Release := make(chan struct{})
+			var quotaCalls atomic.Int32
+			var listCalls atomic.Int32
+			upstream := &zhipuRoutedUpstream{
+				handler: func(req *http.Request) (*http.Response, error) {
+					switch {
+					case strings.Contains(req.URL.Path, "/api/monitor/usage/quota/limit"):
+						if quotaCalls.Add(1) == 1 {
+							close(probe1Arrived)
+							<-probe1Release
+							return zhipuHTTPResp(http.StatusOK, zhipuFullQuotaBody), nil
+						}
+						resp := *tc.postResetQuota
+						bodyBytes, _ := io.ReadAll(resp.Body)
+						resp.Body = io.NopCloser(strings.NewReader(string(bodyBytes)))
+						return &resp, nil
+					case strings.Contains(req.URL.Path, "/customer-package-reset/list"):
+						if listCalls.Add(1) == 1 {
+							return zhipuHTTPResp(http.StatusOK, zhipuResetListBody), nil
+						}
+						return zhipuHTTPResp(http.StatusOK, zhipuResetListAfterWeekUse), nil
+					case strings.Contains(req.URL.Path, "/customer-package-reset/use"):
+						return zhipuHTTPResp(http.StatusOK, zhipuResetUseOKBody), nil
+					default:
+						return nil, errors.New("unexpected path: " + req.URL.Path)
+					}
+				},
+			}
+			svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+			svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+			probe1Ch := make(chan *CNProviderQuotaProbeResult, 1)
+			probe1ErrCh := make(chan error, 1)
+			go func() {
+				res, err := svc.QueryUsage(t.Context(), acc.ID)
+				probe1Ch <- res
+				probe1ErrCh <- err
+			}()
+			<-probe1Arrived
+
+			// Manual WEEK redemption runs and completes while probe1 is still in flight.
+			manualRes, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+			require.NoError(t, err)
+			require.True(t, manualRes.Success)
+
+			// Late probe1 completes after manual WEEK advanced the redemption generation.
+			close(probe1Release)
+			require.NoError(t, <-probe1ErrCh)
+			probe1 := <-probe1Ch
+			require.NotNil(t, probe1)
+			require.False(t, probe1.Persisted)
+
+			repo.mu.Lock()
+			gotPending := resolveAccountExtraBool(repo.account.Extra, cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending))
+			got5h, _ := resolveAccountExtraNumber(repo.account.Extra, cnExtraKey(PlatformZhipu, cnExtraSuffix5hUsed))
+			repo.mu.Unlock()
+			require.Equal(t, tc.wantPendingGuard, gotPending)
+			require.Equal(t, tc.want5hPercent, got5h)
+
+			_, autoErr := svc.UseZhipuResetCardTargeted(t.Context(), acc.ID, ZhipuResetTypeFiveHour, 401, "req-auto-5h-fenced")
+			require.Error(t, autoErr)
+			require.Equal(t, tc.wantAutoReason, infraerrors.Reason(autoErr))
+			require.Equal(t, 1, upstream.countPath("/api/biz/customer-package-reset/use"))
+		})
+	}
+}
+
+func TestZhipuResetCards_AmbiguousManualUseInstallsPendingGuardBeforeUnlock(t *testing.T) {
+	now := time.Now().UTC()
+	acc := newTestZhipuCodingAccount(711, map[string]any{
+		ZhipuAutoResetEnabledExtraKey:     true,
+		ZhipuAutoReset5hThresholdExtraKey: 1.0,
+		ZhipuAutoReset7dThresholdExtraKey: 1.0,
+		"zhipu_usage_updated_at":          now.Format(time.RFC3339),
+		"zhipu_5h_used_percent":           100.0,
+		"zhipu_weekly_used_percent":       100.0,
+	})
+	repo := &zhipuStateSyncRepo{account: acc}
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	upstream := &zhipuConcurrencyTrackingUpstream{
+		zhipuResetUpstream: &zhipuResetUpstream{
+			responses: []zhipuResetResponse{
+				zhipuOK(zhipuResetListBody),
+				{err: errors.New("i/o timeout"), hold: release, arrived: arrived},
+				zhipuOK(zhipuResetListAfterWeekUse),
+			},
+		},
+	}
+	svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+	svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+	manualResCh := make(chan *ZhipuResetCardUseResult, 1)
+	manualErrCh := make(chan error, 1)
+	go func() {
+		res, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+		manualResCh <- res
+		manualErrCh <- err
+	}()
+	<-arrived
+
+	autoErrCh := make(chan error, 1)
+	go func() {
+		_, err := svc.UseZhipuResetCardTargeted(t.Context(), acc.ID, ZhipuResetTypeFiveHour, 401, "req-auto-5h-timeout")
+		autoErrCh <- err
+	}()
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+
+	require.NoError(t, <-manualErrCh)
+	manualRes := <-manualResCh
+	require.False(t, manualRes.Success)
+	require.Equal(t, ZhipuResetErrRequestFailed, manualRes.ErrorCode)
+
+	autoErr := <-autoErrCh
+	require.Error(t, autoErr)
+	require.Equal(t, "ZHIPU_AUTO_RESET_QUOTA_STALE", infraerrors.Reason(autoErr))
+	require.Equal(t, 1, upstream.countPath("/customer-package-reset/use"))
+
+	repo.mu.Lock()
+	pending := resolveAccountExtraBool(repo.account.Extra, cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending))
+	repo.mu.Unlock()
+	require.True(t, pending)
+}
+
+func TestZhipuResetCards_DelayedListDoesNotOverwriteZeroCount(t *testing.T) {
+	const oneWeekCardList = `{"code":200,"success":true,"data":{
+		"weekResets":[{"recordId":301,"grantType":"PACKAGE_GIFT","expireTime":"2026-10-05 23:59:59","available":true}],
+		"fiveHourResets":[]
+	}}`
+	const zeroWeekCardList = `{"code":200,"success":true,"data":{
+		"weekResets":[{"recordId":301,"grantType":"PACKAGE_GIFT","expireTime":"2026-10-05 23:59:59","available":false}],
+		"fiveHourResets":[]
+	}}`
+
+	acc := zhipuResetAccount(712)
+	repo := &zhipuStateSyncRepo{account: acc}
+	list1Arrived := make(chan struct{})
+	list1Release := make(chan struct{})
+	var listCalls atomic.Int32
+	upstream := &zhipuRoutedUpstream{
+		handler: func(req *http.Request) (*http.Response, error) {
+			switch {
+			case strings.Contains(req.URL.Path, "/customer-package-reset/list"):
+				switch listCalls.Add(1) {
+				case 1:
+					close(list1Arrived)
+					<-list1Release
+					return zhipuHTTPResp(http.StatusOK, oneWeekCardList), nil
+				case 2:
+					return zhipuHTTPResp(http.StatusOK, oneWeekCardList), nil
+				default:
+					return zhipuHTTPResp(http.StatusOK, zeroWeekCardList), nil
+				}
+			case strings.Contains(req.URL.Path, "/customer-package-reset/use"):
+				return zhipuHTTPResp(http.StatusOK, zhipuResetUseOKBody), nil
+			case strings.Contains(req.URL.Path, "/api/monitor/usage/quota/limit"):
+				return zhipuHTTPResp(http.StatusOK, zhipuResetQuotaBody), nil
+			default:
+				return nil, errors.New("unexpected path: " + req.URL.Path)
+			}
+		},
+	}
+	svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+	svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+	list1Ch := make(chan *ZhipuResetCards, 1)
+	list1ErrCh := make(chan error, 1)
+	go func() {
+		cards, err := svc.ListZhipuResetCards(t.Context(), acc.ID)
+		list1Ch <- cards
+		list1ErrCh <- err
+	}()
+	<-list1Arrived
+
+	// Consume the final weekly card while list1 is still in flight.
+	res, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	require.Equal(t, 0, res.WeekResetsLeft)
+
+	// Release delayed list1 and confirm it cannot overwrite count=0 back to 1.
+	close(list1Release)
+	require.NoError(t, <-list1ErrCh)
+	list1 := <-list1Ch
+	require.NotNil(t, list1)
+	require.False(t, list1.Persisted)
+
+	repo.mu.Lock()
+	count, ok := resolveAccountExtraNumber(repo.account.Extra, cnExtraKey(PlatformZhipu, zhipuExtraSuffixWeekResetCount))
+	repo.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, 0.0, count)
+}
+
+func TestZhipuResetCards_InFlightUseOverlappingProbeFenced(t *testing.T) {
+	const zhipuHigh5hQuotaBody = `{"success":true,"data":{"level":"pro","limits":[
+		{"type":"TOKENS_LIMIT","unit":3,"percentage":100,"nextResetTime":1790000000000},
+		{"type":"TOKENS_LIMIT","unit":6,"percentage":10,"nextResetTime":1790500000000}
+	]}}`
+
+	cases := []struct {
+		name             string
+		useErr           error
+		postResetQuota   *http.Response
+		wantUseSuccess   bool
+		wantUseCode      string
+		wantPendingGuard bool
+		wantAutoReason   string
+		want5hPercent    float64
+	}{
+		{
+			name:             "overlapping probe started during POST use cannot overwrite post-reset 0 percent refresh",
+			postResetQuota:   zhipuHTTPResp(http.StatusOK, zhipuResetQuotaBody),
+			wantUseSuccess:   true,
+			wantPendingGuard: false,
+			wantAutoReason:   "ZHIPU_AUTO_RESET_QUOTA_RECOVERED",
+			want5hPercent:    0,
+		},
+		{
+			name:             "overlapping probe started during timed-out POST use cannot clear pending guard",
+			useErr:           errors.New("i/o timeout"),
+			wantUseSuccess:   false,
+			wantUseCode:      ZhipuResetErrRequestFailed,
+			wantPendingGuard: true,
+			wantAutoReason:   "ZHIPU_AUTO_RESET_QUOTA_STALE",
+			want5hPercent:    100,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			acc := newTestZhipuCodingAccount(713, map[string]any{
+				ZhipuAutoResetEnabledExtraKey:     true,
+				ZhipuAutoReset5hThresholdExtraKey: 1.0,
+				ZhipuAutoReset7dThresholdExtraKey: 1.0,
+				"zhipu_usage_updated_at":          now.Format(time.RFC3339),
+				"zhipu_5h_used_percent":           100.0,
+				"zhipu_weekly_used_percent":       10.0,
+			})
+			repo := &zhipuStateSyncRepo{account: acc}
+			useArrived := make(chan struct{})
+			useRelease := make(chan struct{})
+			probeMidArrived := make(chan struct{})
+			probeMidRelease := make(chan struct{})
+			var quotaCalls atomic.Int32
+			var listCalls atomic.Int32
+			upstream := &zhipuRoutedUpstream{
+				handler: func(req *http.Request) (*http.Response, error) {
+					switch {
+					case strings.Contains(req.URL.Path, "/customer-package-reset/list"):
+						if listCalls.Add(1) == 1 {
+							return zhipuHTTPResp(http.StatusOK, zhipuResetListBody), nil
+						}
+						return zhipuHTTPResp(http.StatusOK, zhipuResetListAfterWeekUse), nil
+					case strings.Contains(req.URL.Path, "/customer-package-reset/use"):
+						close(useArrived)
+						<-useRelease
+						if tc.useErr != nil {
+							return nil, tc.useErr
+						}
+						return zhipuHTTPResp(http.StatusOK, zhipuResetUseOKBody), nil
+					case strings.Contains(req.URL.Path, "/api/monitor/usage/quota/limit"):
+						if quotaCalls.Add(1) == 1 {
+							close(probeMidArrived)
+							<-probeMidRelease
+							return zhipuHTTPResp(http.StatusOK, zhipuHigh5hQuotaBody), nil
+						}
+						resp := *tc.postResetQuota
+						bodyBytes, _ := io.ReadAll(resp.Body)
+						resp.Body = io.NopCloser(strings.NewReader(string(bodyBytes)))
+						return &resp, nil
+					default:
+						return nil, errors.New("unexpected path: " + req.URL.Path)
+					}
+				},
+			}
+			svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+			svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+			manualResCh := make(chan *ZhipuResetCardUseResult, 1)
+			manualErrCh := make(chan error, 1)
+			go func() {
+				res, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+				manualResCh <- res
+				manualErrCh <- err
+			}()
+			<-useArrived
+
+			// Start quota GET while POST /use is in flight so it captures the in-flight generation.
+			probeMidCh := make(chan *CNProviderQuotaProbeResult, 1)
+			probeMidErrCh := make(chan error, 1)
+			go func() {
+				res, err := svc.QueryUsage(t.Context(), acc.ID)
+				probeMidCh <- res
+				probeMidErrCh <- err
+			}()
+			<-probeMidArrived
+
+			// Release POST /use so completion bumps generation again before post-use refresh or pending guard.
+			close(useRelease)
+			require.NoError(t, <-manualErrCh)
+			manualRes := <-manualResCh
+			require.Equal(t, tc.wantUseSuccess, manualRes.Success)
+			if tc.wantUseCode != "" {
+				require.Equal(t, tc.wantUseCode, manualRes.ErrorCode)
+			}
+
+			// Release overlapping probe after WEEK finished (or timed out with pending guard installed).
+			close(probeMidRelease)
+			require.NoError(t, <-probeMidErrCh)
+			probeMid := <-probeMidCh
+			require.NotNil(t, probeMid)
+			require.False(t, probeMid.Persisted)
+
+			repo.mu.Lock()
+			gotPending := resolveAccountExtraBool(repo.account.Extra, cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending))
+			got5h, _ := resolveAccountExtraNumber(repo.account.Extra, cnExtraKey(PlatformZhipu, cnExtraSuffix5hUsed))
+			repo.mu.Unlock()
+			require.Equal(t, tc.wantPendingGuard, gotPending)
+			require.Equal(t, tc.want5hPercent, got5h)
+
+			_, autoErr := svc.UseZhipuResetCardTargeted(t.Context(), acc.ID, ZhipuResetTypeFiveHour, 401, "req-auto-5h-mid-fenced")
+			require.Error(t, autoErr)
+			require.Equal(t, tc.wantAutoReason, infraerrors.Reason(autoErr))
+			require.Equal(t, 1, upstream.countPath("/api/biz/customer-package-reset/use"))
+		})
+	}
+}
+
+func TestZhipuResetCards_InFlightUseOverlappingListFenced(t *testing.T) {
+	const oneWeekCardList = `{"code":200,"success":true,"data":{
+		"weekResets":[{"recordId":301,"grantType":"PACKAGE_GIFT","expireTime":"2026-10-05 23:59:59","available":true}],
+		"fiveHourResets":[]
+	}}`
+	const zeroWeekCardList = `{"code":200,"success":true,"data":{
+		"weekResets":[{"recordId":301,"grantType":"PACKAGE_GIFT","expireTime":"2026-10-05 23:59:59","available":false}],
+		"fiveHourResets":[]
+	}}`
+
+	acc := zhipuResetAccount(714)
+	repo := &zhipuStateSyncRepo{account: acc}
+	useArrived := make(chan struct{})
+	useRelease := make(chan struct{})
+	listMidArrived := make(chan struct{})
+	listMidRelease := make(chan struct{})
+	var listCalls atomic.Int32
+	upstream := &zhipuRoutedUpstream{
+		handler: func(req *http.Request) (*http.Response, error) {
+			switch {
+			case strings.Contains(req.URL.Path, "/customer-package-reset/list"):
+				switch listCalls.Add(1) {
+				case 1:
+					return zhipuHTTPResp(http.StatusOK, oneWeekCardList), nil
+				case 2:
+					close(listMidArrived)
+					<-listMidRelease
+					return zhipuHTTPResp(http.StatusOK, oneWeekCardList), nil
+				default:
+					return zhipuHTTPResp(http.StatusOK, zeroWeekCardList), nil
+				}
+			case strings.Contains(req.URL.Path, "/customer-package-reset/use"):
+				close(useArrived)
+				<-useRelease
+				return zhipuHTTPResp(http.StatusOK, zhipuResetUseOKBody), nil
+			case strings.Contains(req.URL.Path, "/api/monitor/usage/quota/limit"):
+				return zhipuHTTPResp(http.StatusOK, zhipuResetQuotaBody), nil
+			default:
+				return nil, errors.New("unexpected path: " + req.URL.Path)
+			}
+		},
+	}
+	svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+	svc.SetZhipuResetRecoverer(&zhipuResetRecorder{events: &zhipuResetEvents{}})
+
+	manualResCh := make(chan *ZhipuResetCardUseResult, 1)
+	manualErrCh := make(chan error, 1)
+	go func() {
+		res, err := svc.UseZhipuResetCard(t.Context(), acc.ID, ZhipuResetCardUseRequest{ResetType: ZhipuResetTypeWeek})
+		manualResCh <- res
+		manualErrCh <- err
+	}()
+	<-useArrived
+
+	// Start ListZhipuResetCards while POST /use is in flight so it captures the in-flight generation.
+	listMidCh := make(chan *ZhipuResetCards, 1)
+	listMidErrCh := make(chan error, 1)
+	go func() {
+		cards, err := svc.ListZhipuResetCards(t.Context(), acc.ID)
+		listMidCh <- cards
+		listMidErrCh <- err
+	}()
+	<-listMidArrived
+
+	// Release POST /use so completion bumps generation again and post-use list persists count=0.
+	close(useRelease)
+	require.NoError(t, <-manualErrCh)
+	manualRes := <-manualResCh
+	require.True(t, manualRes.Success)
+	require.Equal(t, 0, manualRes.WeekResetsLeft)
+
+	// Release overlapping list and confirm it cannot overwrite count=0 back to 1.
+	close(listMidRelease)
+	require.NoError(t, <-listMidErrCh)
+	listMid := <-listMidCh
+	require.NotNil(t, listMid)
+	require.False(t, listMid.Persisted)
+
+	repo.mu.Lock()
+	count, ok := resolveAccountExtraNumber(repo.account.Extra, cnExtraKey(PlatformZhipu, zhipuExtraSuffixWeekResetCount))
+	repo.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, 0.0, count)
 }

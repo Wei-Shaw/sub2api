@@ -199,7 +199,7 @@ export default {
           condition7d: 'Trigger on 7d window',
           threshold5h: '5h auto-reset threshold (%)',
           threshold7d: '7d auto-reset threshold (%)',
-          thresholdHint: 'Each selected window is evaluated independently (0.1–100, default 100). At least one window must be selected when enabled.',
+          thresholdHint: 'Each selected window is evaluated independently (0.1–100, default 100). At least one window must be selected when enabled. When a matching reset card is available, the account continues scheduling past a lower scheduling pause threshold until the auto-reset threshold is reached.',
           conditionRequired: 'Select at least one window (5h or 7d) when automatic reset cards are enabled.',
           thresholdInvalid: 'Automatic reset card thresholds must be between 0.1% and 100%.',
           status: {

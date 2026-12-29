@@ -378,6 +378,9 @@ func (s *RateLimitService) applyCNProviderReactive429(
 	// 2) 智谱 Coding Plan 额度耗尽（1308/1310）文案自带重置时刻：直接冷却到该时刻，
 	// 解析失败或写库失败时回退到下面的快照冷却。
 	if s.cooldownZhipuQuotaToStatedReset(ctx, account, responseBody) {
+		if isZhipuQuotaExhausted429Body(responseBody) {
+			NotifyZhipuAutoResetForceProbe(account.ID)
+		}
 		return true
 	}
 	// 3) 频率型 429（"速率限制"/"请求频率"）：与滚动窗口额度无关，交给默认 429
@@ -399,6 +402,9 @@ func (s *RateLimitService) applyCNProviderReactive429(
 	// cnProviderQuotaSnapshotReset：429 多由 5h 窗口触发，取较早点避免过度停调）。
 	if account.IsCodingPlan() &&
 		s.cooldownCNProviderToQuotaSnapshotReset(ctx, account, "429", "cn_coding_plan_rate_limited") != nil {
+		if account.IsZhipu() && isZhipuQuotaExhausted429Body(responseBody) {
+			NotifyZhipuAutoResetForceProbe(account.ID)
+		}
 		return true
 	}
 	return false

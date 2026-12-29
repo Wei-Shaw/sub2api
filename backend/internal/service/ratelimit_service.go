@@ -177,6 +177,9 @@ func (s *RateLimitService) ApplyAccountSchedulingThreshold(ctx context.Context, 
 		s.applyAnthropicFableSchedulingThreshold(ctx, account, thresholds, now)
 		return false
 	}
+	if decision.Platform == PlatformZhipu && ResolveZhipuAutoResetConfig(account).Enabled && !isZhipuFairUsePaused(account, now) {
+		notifyZhipuAutoResetFromScheduler(account.ID)
+	}
 
 	reason := BuildDetailedAccountSchedulingThresholdReason(AccountSchedulingThresholdReasonInput{
 		Platform:         decision.Platform,
@@ -1376,6 +1379,9 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 
 		// 其他平台：没有重置时间，使用可配置的秒级默认回避，避免误伤长时间不可调度。
 		s.apply429FallbackRateLimit(ctx, account, "no_reset_time")
+		if account.IsZhipu() && account.IsCodingPlan() && isZhipuQuotaExhausted429Body(responseBody) {
+			NotifyZhipuAutoResetForceProbe(account.ID)
+		}
 		return
 	}
 

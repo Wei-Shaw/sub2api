@@ -64,33 +64,15 @@ func isZhipuAutoResetAccount(account *Account) bool {
 	return account != nil && !account.IsShadow() && account.Type == AccountTypeAPIKey && validateZhipuResetAccount(account) == nil
 }
 
-func accountBaseURLFromCredentials(credentials map[string]any) string {
-	if len(credentials) == 0 {
-		return ""
-	}
-	protocol, _ := credentials["api_protocol"].(string)
-	if strings.TrimSpace(protocol) == APIProtocolAdaptive {
-		if baseURLs, ok := credentials["api_base_urls"].(map[string]any); ok {
-			if raw, ok := baseURLs[APIProtocolChatCompletions].(string); ok && strings.TrimSpace(raw) != "" {
-				return strings.TrimSpace(raw)
-			}
-		}
-	}
-	if raw, ok := credentials["base_url"].(string); ok {
-		return strings.TrimSpace(raw)
-	}
-	return ""
-}
-
 func isZhipuAutoResetEligible(platform, accountType string, isShadow bool, credentials map[string]any) bool {
-	if platform != PlatformZhipu || accountType != AccountTypeAPIKey || isShadow {
+	if isShadow {
 		return false
 	}
-	mode, _ := credentials["account_mode"].(string)
-	if strings.TrimSpace(mode) != AccountModeCoding {
-		return false
-	}
-	return zhipuQuotaHost(accountBaseURLFromCredentials(credentials)) == zhipuResetSupportedHost
+	return isZhipuAutoResetAccount(&Account{
+		Platform:    platform,
+		Type:        accountType,
+		Credentials: credentials,
+	})
 }
 
 // normalizeZhipuAutoResetExtra validates admin-supplied auto-reset keys and

@@ -27,9 +27,17 @@ const (
 	zhipuAutoResetQueueCapacity = 512
 	zhipuAutoResetAttemptTTL    = 8 * 24 * time.Hour
 	zhipuAutoResetLeaderLockKey = "jobs:zhipu-auto-reset-card"
-	// Backoff for transient upstream read failures so repeated notifications do not
-	// hammer Zhipu's quota or card-list endpoints. Redemption retries stay immediate.
-	zhipuAutoResetQueryFailureRetryAfter = time.Minute
+	// Backoff durations for failed evaluations (all strictly greater than the
+	// 1-minute scan interval so RFC3339 second truncation cannot trigger spin loops).
+	zhipuAutoResetQueryFailureRetryAfter    = 2 * time.Minute
+	zhipuAutoResetRedeemFailureRetryAfter   = 3 * time.Minute
+	zhipuAutoResetTerminalFailureRetryAfter = zhipuAutoResetSnapshotTTL
+	zhipuAutoResetSchedulerNotifyCooldown   = 30 * time.Second
+	zhipuAutoResetWorkerTimeout             = 150 * time.Second
+	zhipuAutoResetIdempotencyExecTimeout    = 115 * time.Second
+	zhipuAutoResetProcessingTTL             = 2 * time.Minute
+	zhipuAutoResetInFlightRetryAfter        = 2 * time.Minute
+	zhipuAutoResetPersistTimeout            = 10 * time.Second
 )
 
 const (
@@ -45,16 +53,20 @@ const (
 // ZhipuAutoResetState is the redacted runtime state returned to the admin UI.
 // Attempt* fields store irreversible fingerprints only, never raw card IDs.
 type ZhipuAutoResetState struct {
-	Status            string `json:"status"`
-	TriggerWindow     string `json:"trigger_window,omitempty"`
-	SelectedResetType string `json:"selected_reset_type,omitempty"`
-	WeekAvailable     int    `json:"week_available"`
-	FiveHourAvailable int    `json:"five_hour_available"`
-	CheckedAt         string `json:"checked_at,omitempty"`
-	LastResultAt      string `json:"last_result_at,omitempty"`
-	ErrorCode         string `json:"error_code,omitempty"`
-	AttemptCycleHash  string `json:"attempt_cycle_hash,omitempty"`
-	AttemptCardHash   string `json:"attempt_card_hash,omitempty"`
+	Status                  string `json:"status"`
+	TriggerWindow           string `json:"trigger_window,omitempty"`
+	SelectedResetType       string `json:"selected_reset_type,omitempty"`
+	WeekAvailable           int    `json:"week_available"`
+	FiveHourAvailable       int    `json:"five_hour_available"`
+	CheckedAt               string `json:"checked_at,omitempty"`
+	LastResultAt            string `json:"last_result_at,omitempty"`
+	ErrorCode               string `json:"error_code,omitempty"`
+	AttemptCycleHash        string `json:"attempt_cycle_hash,omitempty"`
+	AttemptCardHash         string `json:"attempt_card_hash,omitempty"`
+	AttemptResetType        string `json:"attempt_reset_type,omitempty"`
+	AttemptResetAt          string `json:"attempt_reset_at,omitempty"`
+	CheckedRateLimitResetAt string `json:"checked_rate_limit_reset_at,omitempty"`
+	FairUseLimitedAt        string `json:"fair_use_limited_at,omitempty"`
 }
 
 type zhipuAutoResetQuota interface {
@@ -73,14 +85,15 @@ type ZhipuQuotaAutoResetService struct {
 	audit       *AuditLogService
 	leaderLock  LeaderLockCache
 
-	ctx     context.Context
-	cancel  context.CancelFunc
-	queue   chan int64
-	pending sync.Map
-	owner   string
-	start   sync.Once
-	stop    sync.Once
-	wg      sync.WaitGroup
+	ctx        context.Context
+	cancel     context.CancelFunc
+	queue      chan int64
+	pending    sync.Map
+	forceProbe sync.Map
+	owner      string
+	start      sync.Once
+	stop       sync.Once
+	wg         sync.WaitGroup
 }
 
 func NewZhipuQuotaAutoResetService(
@@ -162,6 +175,16 @@ func (s *ZhipuQuotaAutoResetService) Notify(accountID int64) {
 	}
 }
 
+// NotifyForceProbe marks an account as needing a fresh quota probe even when
+// cached usage is still within TTL, then enqueues it for evaluation.
+func (s *ZhipuQuotaAutoResetService) NotifyForceProbe(accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.forceProbe.Store(accountID, struct{}{})
+	s.Notify(accountID)
+}
+
 func (s *ZhipuQuotaAutoResetService) runWorker() {
 	defer s.wg.Done()
 	for {
@@ -169,12 +192,15 @@ func (s *ZhipuQuotaAutoResetService) runWorker() {
 		case <-s.ctx.Done():
 			return
 		case accountID := <-s.queue:
-			ctx, cancel := context.WithTimeout(s.ctx, 50*time.Second)
+			ctx, cancel := context.WithTimeout(s.ctx, zhipuAutoResetWorkerTimeout)
 			if err := s.evaluateAccount(ctx, accountID); err != nil && !errors.Is(err, context.Canceled) {
 				slog.Warn("zhipu_auto_reset_evaluate_failed", "account_id", accountID, "error_code", infraerrors.Reason(err))
 			}
 			cancel()
 			s.pending.Delete(accountID)
+			if _, forceAgain := s.forceProbe.Load(accountID); forceAgain {
+				s.Notify(accountID)
+			}
 		}
 	}
 }
@@ -209,22 +235,24 @@ func (s *ZhipuQuotaAutoResetService) scanEnabledAccounts(ctx context.Context) {
 	if release != nil {
 		defer release()
 	}
-	for page := 1; ; page++ {
-		accounts, pageInfo, err := s.accountRepo.ListWithFilters(ctx, pagination.PaginationParams{
-			Page: page, PageSize: zhipuAutoResetBatchSize,
-		}, PlatformZhipu, AccountTypeAPIKey, StatusActive, "", 0, "")
-		if err != nil {
-			slog.Warn("zhipu_auto_reset_scan_failed", "page", page, "error", err)
-			return
-		}
-		for i := range accounts {
-			account := &accounts[i]
-			if account.Schedulable && ResolveZhipuAutoResetConfig(account).Enabled {
-				s.Notify(account.ID)
+	for _, statusFilter := range []string{StatusActive, "rate_limited", "temp_unschedulable"} {
+		for page := 1; ; page++ {
+			accounts, pageInfo, err := s.accountRepo.ListWithFilters(ctx, pagination.PaginationParams{
+				Page: page, PageSize: zhipuAutoResetBatchSize,
+			}, PlatformZhipu, AccountTypeAPIKey, statusFilter, "", 0, "")
+			if err != nil {
+				slog.Warn("zhipu_auto_reset_scan_failed", "status", statusFilter, "page", page, "error", err)
+				return
 			}
-		}
-		if len(accounts) < zhipuAutoResetBatchSize || pageInfo == nil || page >= pageInfo.Pages {
-			return
+			for i := range accounts {
+				account := &accounts[i]
+				if account.IsActive() && account.Schedulable && ResolveZhipuAutoResetConfig(account).Enabled {
+					s.Notify(account.ID)
+				}
+			}
+			if len(accounts) < zhipuAutoResetBatchSize || pageInfo == nil || page >= pageInfo.Pages {
+				break
+			}
 		}
 	}
 }
@@ -265,15 +293,17 @@ type zhipuAutoResetAssessment struct {
 }
 
 type zhipuAutoResetConsumeResult struct {
-	Success      bool   `json:"success"`
-	ErrorCode    string `json:"error_code,omitempty"`
-	WeekLeft     int    `json:"week_left"`
-	FiveHourLeft int    `json:"five_hour_left"`
-	Recovered    bool   `json:"recovered"`
-	WarningCode  string `json:"warning_code,omitempty"`
+	Success        bool   `json:"success"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	WeekLeft       int    `json:"week_left"`
+	FiveHourLeft   int    `json:"five_hour_left"`
+	Recovered      bool   `json:"recovered"`
+	WarningCode    string `json:"warning_code,omitempty"`
+	BelowThreshold bool   `json:"below_threshold,omitempty"`
 }
 
 func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accountID int64) error {
+	_, forceProbe := s.forceProbe.LoadAndDelete(accountID)
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil || account == nil {
 		return err
@@ -289,38 +319,63 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 	now := time.Now()
 	state := zhipuAutoResetStateFromExtra(account.Extra)
 	if isZhipuFairUsePaused(account, now) {
-		return s.pauseForFairUse(ctx, accountID, state, now)
+		return s.pauseForFairUse(ctx, accountID, state, zhipuFairUseEpisodeKey(account), now)
 	}
 
+	activeRLKey := activeRateLimitResetKey(account, now)
 	cached := assessZhipuAutoResetExtra(account.Extra, config)
-	needsQuery := state == nil ||
+	needsQuery := forceProbe ||
+		state == nil ||
 		state.Status == ZhipuAutoResetStatusPausedRisk ||
 		zhipuAutoResetSnapshotStale(account.Extra, now) ||
+		zhipuAutoResetRateLimitNeedsProbe(account, state, now) ||
 		(cached.resetReached && !zhipuAutoResetNoCreditConfirmed(state, cached.selectedResetType, now))
-	if needsQuery && zhipuAutoResetQueryFailureBackoffActive(state, now) {
+	if needsQuery && (zhipuAutoResetFailureBackoffActive(state, now) || zhipuAutoResetInFlightBackoffActive(state, now)) {
 		needsQuery = false
 	}
 	if !needsQuery {
-		if !cached.resetReached && state != nil && (state.TriggerWindow != "" || state.SelectedResetType != "" || state.ErrorCode != "") {
-			next := &ZhipuAutoResetState{
-				Status:            zhipuIdleStatus(state.WeekAvailable, state.FiveHourAvailable),
-				WeekAvailable:     state.WeekAvailable,
-				FiveHourAvailable: state.FiveHourAvailable,
-				CheckedAt:         now.UTC().Format(time.RFC3339),
+		if !cached.resetReached && state != nil &&
+			(state.Status == ZhipuAutoResetStatusFailed || state.TriggerWindow != "" || state.SelectedResetType != "" || state.ErrorCode != "" || state.AttemptCycleHash != "" || state.AttemptCardHash != "") {
+			switch state.Status {
+			case ZhipuAutoResetStatusAvailable, ZhipuAutoResetStatusNoCredit, ZhipuAutoResetStatusSuccess:
+				next := &ZhipuAutoResetState{
+					Status:                  zhipuIdleStatus(state.WeekAvailable, state.FiveHourAvailable),
+					WeekAvailable:           state.WeekAvailable,
+					FiveHourAvailable:       state.FiveHourAvailable,
+					CheckedAt:               now.UTC().Format(time.RFC3339),
+					CheckedRateLimitResetAt: activeRLKey,
+				}
+				if !zhipuAutoResetAttemptResolved(state, cached, config) {
+					copyZhipuAutoResetAttempt(next, state)
+				}
+				if zhipuAutoResetIdleStateUnchanged(state, next) {
+					return nil
+				}
+				return s.persistState(ctx, accountID, next)
+			case ZhipuAutoResetStatusFailed:
+				if zhipuUsageSnapshotNewerThanState(account.Extra, state) && zhipuAutoResetAttemptResolved(state, cached, config) {
+					next := &ZhipuAutoResetState{
+						Status:                  zhipuIdleStatus(state.WeekAvailable, state.FiveHourAvailable),
+						WeekAvailable:           state.WeekAvailable,
+						FiveHourAvailable:       state.FiveHourAvailable,
+						CheckedAt:               now.UTC().Format(time.RFC3339),
+						CheckedRateLimitResetAt: activeRLKey,
+					}
+					return s.persistState(ctx, accountID, next)
+				}
 			}
-			copyZhipuAutoResetAttempt(next, state)
-			return s.persistState(ctx, accountID, next)
 		}
 		return nil
 	}
 
 	checking := &ZhipuAutoResetState{
-		Status:            ZhipuAutoResetStatusChecking,
-		TriggerWindow:     cached.triggerWindow,
-		SelectedResetType: cached.selectedResetType,
-		WeekAvailable:     zhipuStateWeekAvailable(state),
-		FiveHourAvailable: zhipuStateFiveHourAvailable(state),
-		CheckedAt:         now.UTC().Format(time.RFC3339),
+		Status:                  ZhipuAutoResetStatusChecking,
+		TriggerWindow:           cached.triggerWindow,
+		SelectedResetType:       cached.selectedResetType,
+		WeekAvailable:           zhipuStateWeekAvailable(state),
+		FiveHourAvailable:       zhipuStateFiveHourAvailable(state),
+		CheckedAt:               now.UTC().Format(time.RFC3339),
+		CheckedRateLimitResetAt: activeRLKey,
 	}
 	copyZhipuAutoResetAttempt(checking, state)
 	if err := s.persistState(ctx, accountID, checking); err != nil {
@@ -332,9 +387,19 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 		return s.failState(ctx, accountID, checking, "ZHIPU_AUTO_RESET_QUERY_FAILED", err)
 	}
 	cards, err := s.quota.ListZhipuResetCards(ctx, accountID)
-	if err != nil || cards == nil {
+	if err != nil {
+		if infraerrors.Reason(err) == "ZHIPU_FAIR_USE_1313" {
+			return s.pauseForFairUse(ctx, accountID, checking, s.resolveFairUseEpisodeKey(ctx, accountID, account), time.Now())
+		}
 		return s.failState(ctx, accountID, checking, "ZHIPU_AUTO_RESET_CARD_LIST_FAILED", err)
 	}
+	if cards == nil {
+		return s.failState(ctx, accountID, checking, "ZHIPU_AUTO_RESET_CARD_LIST_FAILED", nil)
+	}
+
+	weekAvailable := len(cards.WeekCards)
+	fiveHourAvailable := len(cards.FiveHourCards)
+	checkedAt := time.Now().UTC().Format(time.RFC3339)
 
 	// Re-read the account so disabling auto-reset or recording a 1313 event during
 	// probing cancels any redemption before POST /use is sent.
@@ -342,33 +407,77 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 	if err != nil || account == nil {
 		return err
 	}
-	if !account.IsActive() || !account.Schedulable || !isZhipuAutoResetAccount(account) {
+	latestState := zhipuAutoResetStateFromExtra(account.Extra)
+	attemptState := latestState
+	if !hasZhipuAutoResetAttempt(attemptState) {
+		attemptState = state
+	}
+	if key := activeRateLimitResetKey(account, time.Now()); key != "" {
+		activeRLKey = key
+	} else {
+		activeRLKey = ""
+	}
+	if !isZhipuAutoResetAccount(account) {
+		if latestState != nil && (latestState.Status == ZhipuAutoResetStatusChecking || latestState.Status == ZhipuAutoResetStatusResetting) {
+			return s.clearState(ctx, accountID)
+		}
 		return nil
 	}
 	config = ResolveZhipuAutoResetConfig(account)
-	if !config.Enabled {
-		return nil
+	if !account.IsActive() || !account.Schedulable || !config.Enabled {
+		return s.finalizeWithoutRedeem(ctx, accountID, latestState, attemptState, weekAvailable, fiveHourAvailable, checkedAt, activeRLKey, false)
 	}
 	if isZhipuFairUsePaused(account, time.Now()) {
-		return s.pauseForFairUse(ctx, accountID, &ZhipuAutoResetState{
-			WeekAvailable:     len(cards.WeekCards),
-			FiveHourAvailable: len(cards.FiveHourCards),
-		}, time.Now())
+		fairUsePrev := &ZhipuAutoResetState{
+			Status:            ZhipuAutoResetStatusChecking,
+			WeekAvailable:     weekAvailable,
+			FiveHourAvailable: fiveHourAvailable,
+		}
+		if latestState != nil {
+			fairUsePrev.Status = latestState.Status
+			fairUsePrev.ErrorCode = latestState.ErrorCode
+			fairUsePrev.FairUseLimitedAt = latestState.FairUseLimitedAt
+		}
+		copyZhipuAutoResetAttempt(fairUsePrev, attemptState)
+		return s.pauseForFairUse(ctx, accountID, fairUsePrev, zhipuFairUseEpisodeKey(account), time.Now())
+	}
+	if latestState != nil && latestState.Status == ZhipuAutoResetStatusSuccess && latestState.LastResultAt != "" {
+		if lastResultAt, parseErr := time.Parse(time.RFC3339, latestState.LastResultAt); parseErr == nil && !lastResultAt.Before(now.Truncate(time.Second)) {
+			return nil
+		}
 	}
 
-	weekAvailable := len(cards.WeekCards)
-	fiveHourAvailable := len(cards.FiveHourCards)
-	checkedAt := time.Now().UTC().Format(time.RFC3339)
 	assessment := assessZhipuAutoResetProbe(probe, config)
 	if !assessment.resetReached {
 		next := &ZhipuAutoResetState{
-			Status:            zhipuIdleStatus(weekAvailable, fiveHourAvailable),
-			WeekAvailable:     weekAvailable,
-			FiveHourAvailable: fiveHourAvailable,
-			CheckedAt:         checkedAt,
+			Status:                  zhipuIdleStatus(weekAvailable, fiveHourAvailable),
+			WeekAvailable:           weekAvailable,
+			FiveHourAvailable:       fiveHourAvailable,
+			CheckedAt:               checkedAt,
+			CheckedRateLimitResetAt: activeRLKey,
 		}
-		copyZhipuAutoResetAttempt(next, state)
+		if !zhipuAutoResetAttemptResolved(attemptState, assessment, config) {
+			copyZhipuAutoResetAttempt(next, attemptState)
+		}
 		return s.persistState(ctx, accountID, next)
+	}
+
+	freshCycleHash := shortZhipuAutoResetHash(zhipuAutoResetCycleSeed(assessment.selectedResetType, assessment.resetAt5h, assessment.resetAt7d))
+	if hasZhipuAutoResetAttempt(attemptState) && !zhipuAutoResetAttemptResolved(attemptState, assessment, config) {
+		pinnedType := zhipuAttemptResetType(attemptState)
+		if (pinnedType != "" && pinnedType != assessment.selectedResetType) ||
+			(pinnedType == "" && attemptState.AttemptCycleHash != freshCycleHash) {
+			blocked := &ZhipuAutoResetState{
+				TriggerWindow:           assessment.triggerWindow,
+				SelectedResetType:       pinnedType,
+				WeekAvailable:           weekAvailable,
+				FiveHourAvailable:       fiveHourAvailable,
+				CheckedAt:               checkedAt,
+				CheckedRateLimitResetAt: activeRLKey,
+			}
+			copyZhipuAutoResetAttempt(blocked, attemptState)
+			return s.failState(ctx, accountID, blocked, "ZHIPU_AUTO_RESET_PINNED_TYPE_UNRESOLVED", nil)
+		}
 	}
 
 	// Weekly reset also resets the 5h window:
@@ -382,34 +491,42 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 	}
 	if len(pool) == 0 {
 		noCredit := &ZhipuAutoResetState{
-			Status:            ZhipuAutoResetStatusNoCredit,
-			TriggerWindow:     assessment.triggerWindow,
-			SelectedResetType: assessment.selectedResetType,
-			WeekAvailable:     weekAvailable,
-			FiveHourAvailable: fiveHourAvailable,
-			CheckedAt:         checkedAt,
-			LastResultAt:      checkedAt,
-			ErrorCode:         noCardErrCode,
+			Status:                  ZhipuAutoResetStatusNoCredit,
+			TriggerWindow:           assessment.triggerWindow,
+			SelectedResetType:       assessment.selectedResetType,
+			WeekAvailable:           weekAvailable,
+			FiveHourAvailable:       fiveHourAvailable,
+			CheckedAt:               checkedAt,
+			LastResultAt:            checkedAt,
+			ErrorCode:               noCardErrCode,
+			CheckedRateLimitResetAt: activeRLKey,
 		}
-		copyZhipuAutoResetAttempt(noCredit, state)
+		copyZhipuAutoResetAttempt(noCredit, attemptState)
 		s.recordAudit(accountID, assessment, weekAvailable, fiveHourAvailable, "no_credit", noCardErrCode)
 		return s.persistState(ctx, accountID, noCredit)
 	}
 
-	cycleSeed := fmt.Sprintf("5h:%s|7d:%s|type:%s", assessment.resetAt5h, assessment.resetAt7d, assessment.selectedResetType)
-	cycleHash := shortZhipuAutoResetHash(cycleSeed)
-	candidate, selectErr := selectZhipuAutoResetCandidate(pool, assessment.selectedResetType, state, cycleHash)
+	currentResetAt := assessment.resetAt5h
+	if assessment.selectedResetType == ZhipuResetTypeWeek {
+		currentResetAt = assessment.resetAt7d
+	}
+	cycleHash := freshCycleHash
+	attemptResetAt := currentResetAt
+	if zhipuAutoResetActiveAttemptPin(attemptState, assessment.selectedResetType, currentResetAt, freshCycleHash) {
+		cycleHash = attemptState.AttemptCycleHash
+		attemptResetAt = attemptState.AttemptResetAt
+	}
+	candidate, selectErr := selectZhipuAutoResetCandidate(pool, assessment.selectedResetType, attemptState, cycleHash)
 	if selectErr != nil {
 		failed := &ZhipuAutoResetState{
-			TriggerWindow:     assessment.triggerWindow,
-			SelectedResetType: assessment.selectedResetType,
-			WeekAvailable:     weekAvailable,
-			FiveHourAvailable: fiveHourAvailable,
-			CheckedAt:         checkedAt,
-			AttemptCycleHash:  cycleHash,
+			TriggerWindow:           assessment.triggerWindow,
+			SelectedResetType:       assessment.selectedResetType,
+			WeekAvailable:           weekAvailable,
+			FiveHourAvailable:       fiveHourAvailable,
+			CheckedAt:               checkedAt,
+			CheckedRateLimitResetAt: activeRLKey,
 		}
-		copyZhipuAutoResetAttempt(failed, state)
-		failed.AttemptCycleHash = cycleHash
+		copyZhipuAutoResetAttempt(failed, attemptState)
 		return s.failState(ctx, accountID, failed, infraerrors.Reason(selectErr), selectErr)
 	}
 
@@ -418,14 +535,17 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 	redeemRequestID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(stableKey)).String()
 
 	resetting := &ZhipuAutoResetState{
-		Status:            ZhipuAutoResetStatusResetting,
-		TriggerWindow:     assessment.triggerWindow,
-		SelectedResetType: assessment.selectedResetType,
-		WeekAvailable:     weekAvailable,
-		FiveHourAvailable: fiveHourAvailable,
-		CheckedAt:         checkedAt,
-		AttemptCycleHash:  cycleHash,
-		AttemptCardHash:   cardHash,
+		Status:                  ZhipuAutoResetStatusResetting,
+		TriggerWindow:           assessment.triggerWindow,
+		SelectedResetType:       assessment.selectedResetType,
+		WeekAvailable:           weekAvailable,
+		FiveHourAvailable:       fiveHourAvailable,
+		CheckedAt:               checkedAt,
+		AttemptCycleHash:        cycleHash,
+		AttemptCardHash:         cardHash,
+		AttemptResetType:        assessment.selectedResetType,
+		AttemptResetAt:          attemptResetAt,
+		CheckedRateLimitResetAt: activeRLKey,
 	}
 	if err := s.persistState(ctx, accountID, resetting); err != nil {
 		return err
@@ -433,43 +553,81 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 
 	// Final gate immediately before executing the irreversible redemption.
 	account, err = s.accountRepo.GetByID(ctx, accountID)
-	if err != nil || account == nil || !account.IsActive() || !account.Schedulable || !ResolveZhipuAutoResetConfig(account).Enabled {
+	if err != nil || account == nil {
 		return err
 	}
+	if key := activeRateLimitResetKey(account, time.Now()); key != "" {
+		activeRLKey = key
+	} else {
+		activeRLKey = ""
+	}
+	preResetState := &ZhipuAutoResetState{
+		Status:                  ZhipuAutoResetStatusResetting,
+		WeekAvailable:           weekAvailable,
+		FiveHourAvailable:       fiveHourAvailable,
+		CheckedAt:               checkedAt,
+		CheckedRateLimitResetAt: activeRLKey,
+	}
+	copyZhipuAutoResetAttempt(preResetState, attemptState)
+	if !isZhipuAutoResetAccount(account) {
+		return s.clearState(ctx, accountID)
+	}
+	config = ResolveZhipuAutoResetConfig(account)
+	if !account.IsActive() || !account.Schedulable || !config.Enabled {
+		return s.finalizeWithoutRedeem(ctx, accountID, zhipuAutoResetStateFromExtra(account.Extra), attemptState, weekAvailable, fiveHourAvailable, checkedAt, activeRLKey, true)
+	}
 	if isZhipuFairUsePaused(account, time.Now()) {
-		return s.pauseForFairUse(ctx, accountID, resetting, time.Now())
+		return s.pauseForFairUse(ctx, accountID, preResetState, zhipuFairUseEpisodeKey(account), time.Now())
 	}
 
+	var lastUseResult *ZhipuResetCardUseResult
+	var preSendFailure bool
 	result, err := s.idempotency.Execute(ctx, IdempotencyExecuteOptions{
-		Scope:          "zhipu_auto_reset_card",
-		ActorScope:     fmt.Sprintf("account:%d", accountID),
-		Method:         http.MethodPost,
-		Route:          "/system/zhipu/reset-card/auto",
-		IdempotencyKey: stableKey,
-		Payload: map[string]any{
-			"account_id": accountID,
-			"reset_type": assessment.selectedResetType,
-			"card_hash":  cardHash,
-			"cycle_hash": cycleHash,
-		},
-		TTL:        zhipuAutoResetAttemptTTL,
-		RequireKey: true,
+		Scope:            "zhipu_auto_reset_card",
+		ActorScope:       fmt.Sprintf("account:%d", accountID),
+		Method:           http.MethodPost,
+		Route:            "/system/zhipu/reset-card/auto",
+		IdempotencyKey:   stableKey,
+		Payload:          map[string]any{"account_id": accountID, "reset_type": assessment.selectedResetType, "card_hash": cardHash, "cycle_hash": cycleHash},
+		TTL:              zhipuAutoResetAttemptTTL,
+		ProcessingTTL:    zhipuAutoResetProcessingTTL,
+		ExecutionTimeout: zhipuAutoResetIdempotencyExecTimeout,
+		RequireKey:       true,
 	}, func(execCtx context.Context) (any, error) {
 		resetResult, resetErr := s.quota.UseZhipuResetCardTargeted(execCtx, accountID, assessment.selectedResetType, candidate.RecordID, redeemRequestID)
 		if resetErr != nil {
+			switch infraerrors.Reason(resetErr) {
+			case "CN_QUOTA_RESET_LOCK_TIMEOUT", "CN_QUOTA_NO_APIKEY", "CN_QUOTA_URL_REJECTED",
+				"ZHIPU_AUTO_RESET_QUOTA_STALE", "ZHIPU_AUTO_RESET_QUOTA_RECOVERED", "ZHIPU_AUTO_RESET_DISABLED":
+				preSendFailure = true
+			}
 			return nil, resetErr
 		}
 		if resetResult == nil {
 			return nil, infraerrors.InternalServer("ZHIPU_AUTO_RESET_EMPTY_RESULT", "automatic reset returned an empty result")
 		}
+		lastUseResult = resetResult
+		if !resetResult.Success {
+			preSendFailure = resetResult.PreSendFailure
+			return nil, zhipuAutoResetUseFailureError(resetResult)
+		}
+		belowThreshold := resetResult.AccountStateRecovered && resetResult.WarningCode == ""
+		if resetResult.Probe != nil {
+			postAssessment := assessZhipuAutoResetProbe(resetResult.Probe, config)
+			if assessment.selectedResetType == ZhipuResetTypeWeek {
+				belowThreshold = resetResult.Probe.Success && postAssessment.has7d && postAssessment.utilization7d < config.Threshold7d
+			} else {
+				belowThreshold = resetResult.Probe.Success && postAssessment.has5h && postAssessment.utilization5h < config.Threshold5h
+			}
+		}
 		// Persist only redacted outcome fields in the idempotency table.
 		return zhipuAutoResetConsumeResult{
-			Success:      resetResult.Success,
-			ErrorCode:    resetResult.ErrorCode,
-			WeekLeft:     resetResult.WeekResetsLeft,
-			FiveHourLeft: resetResult.FiveHourResetsLeft,
-			Recovered:    resetResult.AccountStateRecovered,
-			WarningCode:  resetResult.WarningCode,
+			Success:        true,
+			WeekLeft:       resetResult.WeekResetsLeft,
+			FiveHourLeft:   resetResult.FiveHourResetsLeft,
+			Recovered:      resetResult.AccountStateRecovered,
+			WarningCode:    resetResult.WarningCode,
+			BelowThreshold: belowThreshold,
 		}, nil
 	})
 	if err != nil {
@@ -477,28 +635,105 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 		if reason == infraerrors.Reason(ErrIdempotencyInProgress) || reason == infraerrors.Reason(ErrIdempotencyRetryBackoff) {
 			return nil
 		}
-		s.recordAudit(accountID, assessment, weekAvailable, fiveHourAvailable, "failed", reason)
-		return s.failState(ctx, accountID, resetting, reason, err)
+		if reason == "ZHIPU_FAIR_USE_1313" {
+			return s.pauseForFairUse(ctx, accountID, preResetState, s.resolveFairUseEpisodeKey(ctx, accountID, account), time.Now())
+		}
+		if reason == "ZHIPU_AUTO_RESET_DISABLED" {
+			readCtx, cancel := zhipuAutoResetPersistContext(ctx)
+			latest, _ := s.accountRepo.GetByID(readCtx, accountID)
+			cancel()
+			if latest != nil && !isZhipuAutoResetAccount(latest) {
+				return s.clearState(ctx, accountID)
+			}
+			var latestExtra map[string]any
+			if latest != nil {
+				latestExtra = latest.Extra
+			}
+			nowStr := time.Now().UTC().Format(time.RFC3339)
+			return s.finalizeWithoutRedeem(ctx, accountID, zhipuAutoResetStateFromExtra(latestExtra), attemptState, weekAvailable, fiveHourAvailable, nowStr, activeRLKey, true)
+		}
+		if reason == "ZHIPU_AUTO_RESET_QUOTA_STALE" {
+			nowStr := time.Now().UTC().Format(time.RFC3339)
+			return s.finalizeWithoutRedeem(ctx, accountID, preResetState, attemptState, weekAvailable, fiveHourAvailable, nowStr, activeRLKey, true)
+		}
+		if reason == "ZHIPU_AUTO_RESET_QUOTA_RECOVERED" {
+			readCtx, cancel := zhipuAutoResetPersistContext(ctx)
+			latest, _ := s.accountRepo.GetByID(readCtx, accountID)
+			cancel()
+			doneAt := time.Now().UTC().Format(time.RFC3339)
+			next := &ZhipuAutoResetState{
+				Status:                  zhipuIdleStatus(weekAvailable, fiveHourAvailable),
+				WeekAvailable:           weekAvailable,
+				FiveHourAvailable:       fiveHourAvailable,
+				CheckedAt:               doneAt,
+				CheckedRateLimitResetAt: activeRLKey,
+			}
+			if latest == nil || !zhipuAutoResetAttemptResolved(attemptState, assessZhipuAutoResetExtra(latest.Extra, config), config) {
+				copyZhipuAutoResetAttempt(next, attemptState)
+			}
+			return s.persistState(ctx, accountID, next)
+		}
+		if reason == ZhipuResetErrNoCard {
+			weekLeft, fiveHourLeft := weekAvailable, fiveHourAvailable
+			if lastUseResult != nil && lastUseResult.Cards != nil {
+				weekLeft = lastUseResult.WeekResetsLeft
+				fiveHourLeft = lastUseResult.FiveHourResetsLeft
+			} else if assessment.selectedResetType == ZhipuResetTypeWeek {
+				weekLeft = 0
+			} else {
+				fiveHourLeft = 0
+			}
+			doneAt := time.Now().UTC().Format(time.RFC3339)
+			noCredit := &ZhipuAutoResetState{
+				Status:                  ZhipuAutoResetStatusNoCredit,
+				TriggerWindow:           assessment.triggerWindow,
+				SelectedResetType:       assessment.selectedResetType,
+				WeekAvailable:           weekLeft,
+				FiveHourAvailable:       fiveHourLeft,
+				CheckedAt:               doneAt,
+				LastResultAt:            doneAt,
+				ErrorCode:               noCardErrCode,
+				CheckedRateLimitResetAt: activeRLKey,
+			}
+			if preSendFailure {
+				copyZhipuAutoResetAttempt(noCredit, attemptState)
+			} else {
+				noCredit.AttemptCycleHash = cycleHash
+				noCredit.AttemptCardHash = cardHash
+				noCredit.AttemptResetType = assessment.selectedResetType
+				noCredit.AttemptResetAt = attemptResetAt
+			}
+			s.recordAudit(accountID, assessment, weekLeft, fiveHourLeft, "no_credit", noCardErrCode)
+			return s.persistState(ctx, accountID, noCredit)
+		}
+		weekLeft, fiveHourLeft := weekAvailable, fiveHourAvailable
+		if lastUseResult != nil && lastUseResult.Cards != nil {
+			weekLeft = lastUseResult.WeekResetsLeft
+			fiveHourLeft = lastUseResult.FiveHourResetsLeft
+		}
+		failedAt := time.Now().UTC().Format(time.RFC3339)
+		failedState := &ZhipuAutoResetState{
+			TriggerWindow:           assessment.triggerWindow,
+			SelectedResetType:       assessment.selectedResetType,
+			WeekAvailable:           weekLeft,
+			FiveHourAvailable:       fiveHourLeft,
+			CheckedAt:               failedAt,
+			CheckedRateLimitResetAt: activeRLKey,
+		}
+		if preSendFailure {
+			copyZhipuAutoResetAttempt(failedState, attemptState)
+		} else {
+			failedState.AttemptCycleHash = cycleHash
+			failedState.AttemptCardHash = cardHash
+			failedState.AttemptResetType = assessment.selectedResetType
+			failedState.AttemptResetAt = attemptResetAt
+		}
+		s.recordAudit(accountID, assessment, weekLeft, fiveHourLeft, "failed", reason)
+		return s.failState(ctx, accountID, failedState, reason, err)
 	}
 
 	consume := decodeZhipuAutoResetConsumeResult(result.Data)
 	doneAt := time.Now().UTC().Format(time.RFC3339)
-	if consume.ErrorCode == ZhipuResetErrNoCard {
-		noCredit := &ZhipuAutoResetState{
-			Status:            ZhipuAutoResetStatusNoCredit,
-			TriggerWindow:     assessment.triggerWindow,
-			SelectedResetType: assessment.selectedResetType,
-			WeekAvailable:     consume.WeekLeft,
-			FiveHourAvailable: consume.FiveHourLeft,
-			CheckedAt:         doneAt,
-			LastResultAt:      doneAt,
-			ErrorCode:         noCardErrCode,
-			AttemptCycleHash:  cycleHash,
-			AttemptCardHash:   cardHash,
-		}
-		s.recordAudit(accountID, assessment, consume.WeekLeft, consume.FiveHourLeft, "no_credit", noCardErrCode)
-		return s.persistState(ctx, accountID, noCredit)
-	}
 	if !consume.Success {
 		errCode := consume.ErrorCode
 		if errCode == "" {
@@ -506,13 +741,16 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 		}
 		s.recordAudit(accountID, assessment, consume.WeekLeft, consume.FiveHourLeft, "failed", errCode)
 		return s.failState(ctx, accountID, &ZhipuAutoResetState{
-			TriggerWindow:     assessment.triggerWindow,
-			SelectedResetType: assessment.selectedResetType,
-			WeekAvailable:     consume.WeekLeft,
-			FiveHourAvailable: consume.FiveHourLeft,
-			CheckedAt:         doneAt,
-			AttemptCycleHash:  cycleHash,
-			AttemptCardHash:   cardHash,
+			TriggerWindow:           assessment.triggerWindow,
+			SelectedResetType:       assessment.selectedResetType,
+			WeekAvailable:           consume.WeekLeft,
+			FiveHourAvailable:       consume.FiveHourLeft,
+			CheckedAt:               doneAt,
+			AttemptCycleHash:        cycleHash,
+			AttemptCardHash:         cardHash,
+			AttemptResetType:        assessment.selectedResetType,
+			AttemptResetAt:          attemptResetAt,
+			CheckedRateLimitResetAt: activeRLKey,
 		}, errCode, nil)
 	}
 	if !consume.Recovered || consume.WarningCode != "" {
@@ -522,26 +760,34 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 		}
 		s.recordAudit(accountID, assessment, consume.WeekLeft, consume.FiveHourLeft, "recovery_failed", errCode)
 		return s.failState(ctx, accountID, &ZhipuAutoResetState{
-			TriggerWindow:     assessment.triggerWindow,
-			SelectedResetType: assessment.selectedResetType,
-			WeekAvailable:     consume.WeekLeft,
-			FiveHourAvailable: consume.FiveHourLeft,
-			CheckedAt:         doneAt,
-			AttemptCycleHash:  cycleHash,
-			AttemptCardHash:   cardHash,
+			TriggerWindow:           assessment.triggerWindow,
+			SelectedResetType:       assessment.selectedResetType,
+			WeekAvailable:           consume.WeekLeft,
+			FiveHourAvailable:       consume.FiveHourLeft,
+			CheckedAt:               doneAt,
+			AttemptCycleHash:        cycleHash,
+			AttemptCardHash:         cardHash,
+			AttemptResetType:        assessment.selectedResetType,
+			AttemptResetAt:          attemptResetAt,
+			CheckedRateLimitResetAt: activeRLKey,
 		}, errCode, nil)
 	}
 
 	success := &ZhipuAutoResetState{
-		Status:            ZhipuAutoResetStatusSuccess,
-		TriggerWindow:     assessment.triggerWindow,
-		SelectedResetType: assessment.selectedResetType,
-		WeekAvailable:     consume.WeekLeft,
-		FiveHourAvailable: consume.FiveHourLeft,
-		CheckedAt:         doneAt,
-		LastResultAt:      doneAt,
-		AttemptCycleHash:  cycleHash,
-		AttemptCardHash:   cardHash,
+		Status:                  ZhipuAutoResetStatusSuccess,
+		TriggerWindow:           assessment.triggerWindow,
+		SelectedResetType:       assessment.selectedResetType,
+		WeekAvailable:           consume.WeekLeft,
+		FiveHourAvailable:       consume.FiveHourLeft,
+		CheckedAt:               doneAt,
+		LastResultAt:            doneAt,
+		CheckedRateLimitResetAt: activeRLKey,
+	}
+	if !consume.BelowThreshold {
+		success.AttemptCycleHash = cycleHash
+		success.AttemptCardHash = cardHash
+		success.AttemptResetType = assessment.selectedResetType
+		success.AttemptResetAt = attemptResetAt
 	}
 	if err := s.persistState(ctx, accountID, success); err != nil {
 		return err
@@ -557,9 +803,19 @@ func (s *ZhipuQuotaAutoResetService) evaluateAccount(ctx context.Context, accoun
 	return nil
 }
 
-func (s *ZhipuQuotaAutoResetService) pauseForFairUse(ctx context.Context, accountID int64, previous *ZhipuAutoResetState, now time.Time) error {
-	wasPaused := previous != nil && previous.Status == ZhipuAutoResetStatusPausedRisk
+func (s *ZhipuQuotaAutoResetService) pauseForFairUse(ctx context.Context, accountID int64, previous *ZhipuAutoResetState, episodeKey string, now time.Time) error {
+	episodeKey = strings.TrimSpace(episodeKey)
+	if previous != nil &&
+		previous.Status == ZhipuAutoResetStatusPausedRisk &&
+		previous.ErrorCode == "ZHIPU_FAIR_USE_1313" &&
+		episodeKey != "" &&
+		previous.FairUseLimitedAt == episodeKey {
+		return nil
+	}
 	nowStr := now.UTC().Format(time.RFC3339)
+	if episodeKey == "" {
+		episodeKey = nowStr
+	}
 	paused := &ZhipuAutoResetState{
 		Status:            ZhipuAutoResetStatusPausedRisk,
 		WeekAvailable:     zhipuStateWeekAvailable(previous),
@@ -567,16 +823,225 @@ func (s *ZhipuQuotaAutoResetService) pauseForFairUse(ctx context.Context, accoun
 		CheckedAt:         nowStr,
 		LastResultAt:      nowStr,
 		ErrorCode:         "ZHIPU_FAIR_USE_1313",
+		FairUseLimitedAt:  episodeKey,
 	}
 	copyZhipuAutoResetAttempt(paused, previous)
 	if err := s.persistState(ctx, accountID, paused); err != nil {
 		return err
 	}
-	if !wasPaused {
-		s.recordAudit(accountID, zhipuAutoResetAssessment{}, paused.WeekAvailable, paused.FiveHourAvailable, "paused_risk", paused.ErrorCode)
-		slog.Warn("zhipu_auto_reset_paused_fair_use", "account_id", accountID, "error_code", paused.ErrorCode)
-	}
+	s.recordAudit(accountID, zhipuAutoResetAssessment{}, paused.WeekAvailable, paused.FiveHourAvailable, "paused_risk", paused.ErrorCode)
+	slog.Warn("zhipu_auto_reset_paused_fair_use", "account_id", accountID, "error_code", paused.ErrorCode)
 	return nil
+}
+
+func zhipuFairUseEpisodeKey(account *Account) string {
+	if account == nil {
+		return ""
+	}
+	if account.Extra != nil {
+		if raw, ok := account.Extra[ZhipuFairUseLimitedAtExtraKey].(string); ok && strings.TrimSpace(raw) != "" {
+			return strings.TrimSpace(raw)
+		}
+	}
+	if account.TempUnschedulableUntil != nil && strings.Contains(account.TempUnschedulableReason, "1313") {
+		return "temp:" + account.TempUnschedulableUntil.UTC().Format(time.RFC3339)
+	}
+	if account.RateLimitResetAt != nil && strings.Contains(account.ErrorMessage, "1313") {
+		return "rl:" + account.RateLimitResetAt.UTC().Format(time.RFC3339)
+	}
+	return ""
+}
+
+func (s *ZhipuQuotaAutoResetService) resolveFairUseEpisodeKey(ctx context.Context, accountID int64, fallback *Account) string {
+	readCtx, cancel := zhipuAutoResetPersistContext(ctx)
+	latest, err := s.accountRepo.GetByID(readCtx, accountID)
+	cancel()
+	if err == nil && latest != nil {
+		if key := zhipuFairUseEpisodeKey(latest); key != "" {
+			return key
+		}
+	}
+	return zhipuFairUseEpisodeKey(fallback)
+}
+
+func zhipuAutoResetPersistContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), zhipuAutoResetPersistTimeout)
+}
+
+func (s *ZhipuQuotaAutoResetService) clearState(ctx context.Context, accountID int64) error {
+	persistCtx, cancel := zhipuAutoResetPersistContext(ctx)
+	defer cancel()
+	return s.accountRepo.UpdateExtra(persistCtx, accountID, map[string]any{ZhipuAutoResetStateExtraKey: nil})
+}
+
+func hasZhipuAutoResetAttempt(state *ZhipuAutoResetState) bool {
+	return state != nil && state.AttemptCycleHash != "" && state.AttemptCardHash != ""
+}
+
+func zhipuAttemptResetType(state *ZhipuAutoResetState) string {
+	if state == nil {
+		return ""
+	}
+	if state.AttemptResetType != "" {
+		return state.AttemptResetType
+	}
+	return state.SelectedResetType
+}
+
+func zhipuResetTimestampAdvanced(prevRaw, currRaw string) bool {
+	prev := strings.TrimSpace(prevRaw)
+	curr := strings.TrimSpace(currRaw)
+	if prev == "" || curr == "" {
+		return false
+	}
+	prevTS, prevErr := parseSchedulingTime(prev)
+	currTS, currErr := parseSchedulingTime(curr)
+	if prevErr == nil && currErr == nil {
+		return currTS.After(prevTS)
+	}
+	return curr != prev
+}
+
+func zhipuAutoResetAttemptResolved(attempt *ZhipuAutoResetState, assessment zhipuAutoResetAssessment, config ZhipuAutoResetConfig) bool {
+	if !hasZhipuAutoResetAttempt(attempt) {
+		return true
+	}
+	switch zhipuAttemptResetType(attempt) {
+	case ZhipuResetTypeWeek:
+		if !assessment.has7d {
+			return false
+		}
+		return assessment.utilization7d < config.Threshold7d || zhipuResetTimestampAdvanced(attempt.AttemptResetAt, assessment.resetAt7d)
+	case ZhipuResetTypeFiveHour:
+		if !assessment.has5h {
+			return false
+		}
+		return assessment.utilization5h < config.Threshold5h || zhipuResetTimestampAdvanced(attempt.AttemptResetAt, assessment.resetAt5h)
+	default:
+		return assessment.has5h && assessment.utilization5h < config.Threshold5h && assessment.has7d && assessment.utilization7d < config.Threshold7d
+	}
+}
+
+func zhipuAutoResetActiveAttemptPin(attempt *ZhipuAutoResetState, selectedResetType, currentResetAt, freshCycleHash string) bool {
+	if !hasZhipuAutoResetAttempt(attempt) {
+		return false
+	}
+	if attempt.AttemptCycleHash == freshCycleHash {
+		return true
+	}
+	if zhipuAttemptResetType(attempt) != selectedResetType {
+		return false
+	}
+	if strings.TrimSpace(attempt.AttemptResetAt) == "" || strings.TrimSpace(currentResetAt) == "" {
+		return true
+	}
+	return !zhipuResetTimestampAdvanced(attempt.AttemptResetAt, currentResetAt)
+}
+
+func zhipuAutoResetInFlightBackoffActive(state *ZhipuAutoResetState, now time.Time) bool {
+	if state == nil || state.Status != ZhipuAutoResetStatusResetting {
+		return false
+	}
+	tsRaw := state.CheckedAt
+	if tsRaw == "" {
+		tsRaw = state.LastResultAt
+	}
+	startedAt, err := time.Parse(time.RFC3339, tsRaw)
+	if err != nil {
+		return false
+	}
+	elapsed := now.Sub(startedAt)
+	return elapsed >= 0 && elapsed < zhipuAutoResetInFlightRetryAfter
+}
+
+func (s *ZhipuQuotaAutoResetService) finalizeWithoutRedeem(
+	ctx context.Context,
+	accountID int64,
+	latestState *ZhipuAutoResetState,
+	priorAttemptState *ZhipuAutoResetState,
+	weekAvailable int,
+	fiveHourAvailable int,
+	checkedAt string,
+	activeRateLimitKey string,
+	overwriteResetting bool,
+) error {
+	if latestState != nil {
+		if latestState.Status == ZhipuAutoResetStatusSuccess || latestState.Status == ZhipuAutoResetStatusPausedRisk {
+			return nil
+		}
+		if !overwriteResetting && latestState.Status == ZhipuAutoResetStatusResetting {
+			return nil
+		}
+	}
+	next := &ZhipuAutoResetState{
+		Status:                  zhipuIdleStatus(weekAvailable, fiveHourAvailable),
+		WeekAvailable:           weekAvailable,
+		FiveHourAvailable:       fiveHourAvailable,
+		CheckedAt:               checkedAt,
+		CheckedRateLimitResetAt: activeRateLimitKey,
+	}
+	copyZhipuAutoResetAttempt(next, priorAttemptState)
+	return s.persistState(ctx, accountID, next)
+}
+
+func zhipuAutoResetCycleSeed(resetType, resetAt5h, resetAt7d string) string {
+	if resetType == ZhipuResetTypeFiveHour {
+		return fmt.Sprintf("type:%s|reset:%s", ZhipuResetTypeFiveHour, strings.TrimSpace(resetAt5h))
+	}
+	return fmt.Sprintf("type:%s|reset:%s", ZhipuResetTypeWeek, strings.TrimSpace(resetAt7d))
+}
+
+func zhipuAutoResetUseFailureError(res *ZhipuResetCardUseResult) error {
+	code := strings.TrimSpace(res.ErrorCode)
+	if code == "" {
+		code = "ZHIPU_AUTO_RESET_FAILED"
+	}
+	msg := strings.TrimSpace(res.Error)
+	if msg == "" {
+		msg = "automatic reset card redemption failed"
+	}
+	status := http.StatusConflict
+	switch code {
+	case ZhipuResetErrRequestFailed, ZhipuResetErrInvalidResponse:
+		status = http.StatusBadGateway
+	case ZhipuResetErrUpstream:
+		if res.StatusCode >= 400 {
+			status = mapUpstreamStatus(res.StatusCode)
+		} else {
+			status = http.StatusBadGateway
+		}
+	case ZhipuResetErrAuthFailed:
+		if res.StatusCode == http.StatusForbidden {
+			status = http.StatusForbidden
+		} else {
+			status = http.StatusUnauthorized
+		}
+	}
+	return infraerrors.New(status, code, msg)
+}
+
+func activeRateLimitResetKey(account *Account, now time.Time) string {
+	if account == nil || account.RateLimitResetAt == nil || !account.RateLimitResetAt.After(now) {
+		return ""
+	}
+	return account.RateLimitResetAt.UTC().Format(time.RFC3339)
+}
+
+func zhipuAutoResetRateLimitNeedsProbe(account *Account, state *ZhipuAutoResetState, now time.Time) bool {
+	resetKey := activeRateLimitResetKey(account, now)
+	if resetKey == "" {
+		return false
+	}
+	if state == nil {
+		return true
+	}
+	if state.CheckedRateLimitResetAt == resetKey && !zhipuAutoResetStateStale(state, now) {
+		return false
+	}
+	return true
 }
 
 func assessZhipuAutoResetExtra(extra map[string]any, config ZhipuAutoResetConfig) zhipuAutoResetAssessment {
@@ -760,21 +1225,36 @@ func zhipuAutoResetNoCreditConfirmed(state *ZhipuAutoResetState, selectedResetTy
 		!zhipuAutoResetStateStale(state, now)
 }
 
-func zhipuAutoResetQueryFailureBackoffActive(state *ZhipuAutoResetState, now time.Time) bool {
+func zhipuAutoResetFailureRetryAfter(errorCode string) time.Duration {
+	switch errorCode {
+	case "ZHIPU_AUTO_RESET_QUERY_FAILED", "ZHIPU_AUTO_RESET_CARD_LIST_FAILED":
+		return zhipuAutoResetQueryFailureRetryAfter
+	case ZhipuResetErrAuthFailed,
+		ZhipuResetErrRejected,
+		"ZHIPU_AUTO_RESET_ORIGINAL_CARD_UNAVAILABLE",
+		"ZHIPU_AUTO_RESET_CARD_ID_MISSING",
+		ZhipuResetWarningAccountRecoveryFailed,
+		ZhipuResetWarningQuotaRefreshFailed:
+		return zhipuAutoResetTerminalFailureRetryAfter
+	default:
+		return zhipuAutoResetRedeemFailureRetryAfter
+	}
+}
+
+func zhipuAutoResetFailureBackoffActive(state *ZhipuAutoResetState, now time.Time) bool {
 	if state == nil || state.Status != ZhipuAutoResetStatusFailed {
 		return false
 	}
-	switch state.ErrorCode {
-	case "ZHIPU_AUTO_RESET_QUERY_FAILED", "ZHIPU_AUTO_RESET_CARD_LIST_FAILED":
-	default:
-		return false
+	tsRaw := state.LastResultAt
+	if tsRaw == "" {
+		tsRaw = state.CheckedAt
 	}
-	failedAt, err := time.Parse(time.RFC3339, state.LastResultAt)
+	failedAt, err := time.Parse(time.RFC3339, tsRaw)
 	if err != nil {
 		return false
 	}
 	elapsed := now.Sub(failedAt)
-	return elapsed >= 0 && elapsed < zhipuAutoResetQueryFailureRetryAfter
+	return elapsed >= 0 && elapsed < zhipuAutoResetFailureRetryAfter(state.ErrorCode)
 }
 
 func zhipuAutoResetStateStale(state *ZhipuAutoResetState, now time.Time) bool {
@@ -799,19 +1279,66 @@ func zhipuStateFiveHourAvailable(state *ZhipuAutoResetState) int {
 	return state.FiveHourAvailable
 }
 
+func zhipuAutoResetIdleStateUnchanged(prev, next *ZhipuAutoResetState) bool {
+	if prev == nil || next == nil {
+		return prev == next
+	}
+	return prev.Status == next.Status &&
+		prev.TriggerWindow == next.TriggerWindow &&
+		prev.SelectedResetType == next.SelectedResetType &&
+		prev.WeekAvailable == next.WeekAvailable &&
+		prev.FiveHourAvailable == next.FiveHourAvailable &&
+		prev.ErrorCode == next.ErrorCode &&
+		prev.AttemptCycleHash == next.AttemptCycleHash &&
+		prev.AttemptCardHash == next.AttemptCardHash &&
+		prev.AttemptResetType == next.AttemptResetType &&
+		prev.AttemptResetAt == next.AttemptResetAt &&
+		prev.CheckedRateLimitResetAt == next.CheckedRateLimitResetAt
+}
+
+func zhipuUsageSnapshotNewerThanState(extra map[string]any, state *ZhipuAutoResetState) bool {
+	if len(extra) == 0 || state == nil {
+		return false
+	}
+	rawUsage, ok := extra[cnExtraKey(PlatformZhipu, cnExtraSuffixUsageUpdated)]
+	if !ok || rawUsage == nil {
+		return false
+	}
+	usageUpdatedAt, err := parseTime(fmt.Sprint(rawUsage))
+	if err != nil {
+		return false
+	}
+	stateRaw := state.LastResultAt
+	if stateRaw == "" {
+		stateRaw = state.CheckedAt
+	}
+	if stateRaw == "" {
+		return false
+	}
+	stateAt, err := parseTime(stateRaw)
+	if err != nil {
+		return false
+	}
+	return usageUpdatedAt.After(stateAt)
+}
+
 func copyZhipuAutoResetAttempt(target, source *ZhipuAutoResetState) {
 	if target == nil || source == nil {
 		return
 	}
 	target.AttemptCycleHash = source.AttemptCycleHash
 	target.AttemptCardHash = source.AttemptCardHash
+	target.AttemptResetType = source.AttemptResetType
+	target.AttemptResetAt = source.AttemptResetAt
 }
 
 func (s *ZhipuQuotaAutoResetService) persistState(ctx context.Context, accountID int64, state *ZhipuAutoResetState) error {
 	if state == nil {
 		return nil
 	}
-	return s.accountRepo.UpdateExtra(ctx, accountID, map[string]any{ZhipuAutoResetStateExtraKey: state})
+	persistCtx, cancel := zhipuAutoResetPersistContext(ctx)
+	defer cancel()
+	return s.accountRepo.UpdateExtra(persistCtx, accountID, map[string]any{ZhipuAutoResetStateExtraKey: state})
 }
 
 func (s *ZhipuQuotaAutoResetService) failState(ctx context.Context, accountID int64, state *ZhipuAutoResetState, code string, cause error) error {
@@ -900,7 +1427,7 @@ func clearZhipuAutoResetNotifier(service *ZhipuQuotaAutoResetService) {
 }
 
 // NotifyZhipuAutoReset signals the background worker from account-lifecycle,
-// periodic-probe, or fair-use paths without performing synchronous upstream calls.
+// periodic-probe, quota-exhaustion, or fair-use paths without performing synchronous upstream calls.
 func NotifyZhipuAutoReset(accountID int64) {
 	zhipuAutoResetNotifierRegistry.RLock()
 	service := zhipuAutoResetNotifierRegistry.service
@@ -908,4 +1435,38 @@ func NotifyZhipuAutoReset(accountID int64) {
 	if service != nil {
 		service.Notify(accountID)
 	}
+}
+
+// NotifyZhipuAutoResetForceProbe signals the background worker and marks the
+// account for a fresh quota probe even if cached usage is still within TTL.
+func NotifyZhipuAutoResetForceProbe(accountID int64) {
+	zhipuAutoResetNotifierRegistry.RLock()
+	service := zhipuAutoResetNotifierRegistry.service
+	zhipuAutoResetNotifierRegistry.RUnlock()
+	if service != nil {
+		service.NotifyForceProbe(accountID)
+	}
+}
+
+var zhipuAutoResetSchedulerNotifiedAt sync.Map
+
+func notifyZhipuAutoResetFromScheduler(accountID int64) {
+	notifyZhipuAutoResetFromSchedulerAt(accountID, time.Now())
+}
+
+func notifyZhipuAutoResetFromSchedulerAt(accountID int64, now time.Time) bool {
+	if accountID <= 0 {
+		return false
+	}
+	if last, ok := zhipuAutoResetSchedulerNotifiedAt.Load(accountID); ok {
+		if lastAt, ok := last.(time.Time); ok {
+			elapsed := now.Sub(lastAt)
+			if elapsed >= 0 && elapsed < zhipuAutoResetSchedulerNotifyCooldown {
+				return false
+			}
+		}
+	}
+	zhipuAutoResetSchedulerNotifiedAt.Store(accountID, now)
+	NotifyZhipuAutoReset(accountID)
+	return true
 }

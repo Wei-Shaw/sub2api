@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -58,8 +59,14 @@ func EvaluateAccountSchedulingThreshold(account *Account, thresholds map[string]
 		winner = pickLatestResetSchedulingCandidate(anthropicThresholdCandidates(account), threshold, now)
 	case PlatformGrok:
 		winner = pickLatestResetSchedulingCandidate(grokThresholdCandidates(account), threshold, now)
-	case PlatformKimi, PlatformZhipu, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode:
+	case PlatformKimi, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode:
 		winner = pickLatestResetSchedulingCandidate(cnProviderThresholdCandidates(account, decision.Platform), threshold, now)
+	case PlatformZhipu:
+		winner = pickLatestResetSchedulingCandidate(
+			filterZhipuAutoResetDeferredCandidates(account, cnProviderThresholdCandidates(account, decision.Platform), now),
+			threshold,
+			now,
+		)
 	case PlatformOllamaCloud:
 		winner = pickLatestResetSchedulingCandidate(ollamaCloudThresholdCandidates(account), threshold, now)
 	default:
@@ -375,6 +382,115 @@ func cnProviderThresholdCandidates(account *Account, provider string) []*account
 		candidates = append(candidates, cnThresholdCandidate(account.Extra, provider, "monthly"))
 	}
 	return candidates
+}
+
+func filterZhipuAutoResetDeferredCandidates(account *Account, candidates []*accountSchedulingThresholdCandidate, now time.Time) []*accountSchedulingThresholdCandidate {
+	if len(candidates) == 0 {
+		return nil
+	}
+	filtered := make([]*accountSchedulingThresholdCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate != nil && zhipuAutoResetDefersWindowPause(account, candidate.window, candidate.usedPercent, now) {
+			continue
+		}
+		filtered = append(filtered, candidate)
+	}
+	return filtered
+}
+
+func zhipuAutoResetDefersWindowPause(account *Account, window string, usedPercent float64, now time.Time) bool {
+	config := ResolveZhipuAutoResetConfig(account)
+	if !config.Enabled || isZhipuFairUsePaused(account, now) {
+		return false
+	}
+	utilization := usedPercent / 100
+	var countSuffix, expireSuffix, resetType string
+	switch window {
+	case "5h":
+		if config.Disabled5h || utilization >= config.Threshold5h {
+			return false
+		}
+		countSuffix = zhipuExtraSuffix5hResetCount
+		expireSuffix = zhipuExtraSuffix5hResetExpireAt
+		resetType = ZhipuResetTypeFiveHour
+	case "weekly":
+		if config.Disabled7d || utilization >= config.Threshold7d {
+			return false
+		}
+		countSuffix = zhipuExtraSuffixWeekResetCount
+		expireSuffix = zhipuExtraSuffixWeekResetExpireAt
+		resetType = ZhipuResetTypeWeek
+	default:
+		return false
+	}
+
+	rawUpdated, ok := account.Extra[cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsUpdated)]
+	if !ok || rawUpdated == nil {
+		return false
+	}
+	updatedAt, err := parseTime(fmt.Sprint(rawUpdated))
+	if err != nil || now.Sub(updatedAt) >= zhipuAutoResetSnapshotTTL {
+		return false
+	}
+	count, ok := resolveAccountExtraNumber(account.Extra, cnExtraKey(PlatformZhipu, countSuffix))
+	if !ok || count < 1 {
+		return false
+	}
+	if rawExpire, ok := account.Extra[cnExtraKey(PlatformZhipu, expireSuffix)].(string); ok && strings.TrimSpace(rawExpire) != "" {
+		if expireAt, valid := parseZhipuResetExpireTime(rawExpire); valid && !expireAt.After(now) {
+			return false
+		}
+	}
+
+	if state := zhipuAutoResetStateFromExtra(account.Extra); state != nil {
+		switch state.Status {
+		case ZhipuAutoResetStatusPausedRisk:
+			return false
+		case ZhipuAutoResetStatusNoCredit:
+			if !zhipuAutoResetStateStale(state, now) && (state.SelectedResetType == "" || state.SelectedResetType == resetType) {
+				return false
+			}
+		case ZhipuAutoResetStatusFailed:
+			if !zhipuAutoResetStateStale(state, now) {
+				return false
+			}
+		}
+		if state.Status != ZhipuAutoResetStatusChecking && !zhipuAutoResetStateStale(state, now) {
+			matchingCount := state.WeekAvailable
+			if resetType == ZhipuResetTypeFiveHour {
+				matchingCount = state.FiveHourAvailable
+			}
+			if matchingCount <= 0 {
+				if stateTime, ok := zhipuAutoResetStateTimestamp(state); ok && !stateTime.Before(updatedAt) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func zhipuAutoResetStateTimestamp(state *ZhipuAutoResetState) (time.Time, bool) {
+	if state == nil {
+		return time.Time{}, false
+	}
+	var latest time.Time
+	var ok bool
+	for _, raw := range []string{state.LastResultAt, state.CheckedAt} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		ts, err := parseTime(raw)
+		if err != nil {
+			continue
+		}
+		if !ok || ts.After(latest) {
+			latest = ts
+			ok = true
+		}
+	}
+	return latest, ok
 }
 
 // cnQuotaHasMonthlyWindow 报告供应商的额度快照是否含月度窗口（OpenCode Go、
