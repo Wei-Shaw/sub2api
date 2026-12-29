@@ -144,8 +144,9 @@ const groupRows = computed((): SummaryRow[] => {
       const conc = concStats[gid] || {}
       const avail = availStats[gid] || {}
 
-      // 只显示匹配的平台
-      if (props.platformFilter && conc.platform !== props.platformFilter && avail.platform !== props.platformFilter) {
+      // 只显示匹配的平台（composite 分组可承载多平台账号，后端已按 platformFilter 筛选账号）
+      const matchesPlatform = (platform?: string) => platform === props.platformFilter || platform === 'composite'
+      if (props.platformFilter && !matchesPlatform(conc.platform) && !matchesPlatform(avail.platform)) {
         return null
       }
 

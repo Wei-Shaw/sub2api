@@ -1363,9 +1363,11 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			if apiKey.GroupID != nil {
 				entry.GroupID = apiKey.GroupID
 			}
-			// Prefer group platform if present (more stable than inferring from path).
-			if apiKey.Group != nil && apiKey.Group.Platform != "" {
-				entry.Platform = apiKey.Group.Platform
+		}
+		if isCompositeGroupAPIKey(apiKey) && (entry.Platform == "" || entry.Platform == service.PlatformComposite) {
+			if p := lastConcreteUpstreamEventPlatform(entry.UpstreamErrors); p != "" {
+				entry.Platform = p
+				entry.UpstreamEndpoint = GetUpstreamEndpoint(c, entry.Platform)
 			}
 		}
 
@@ -1408,12 +1410,16 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		lastStatus = *entry.UpstreamStatusCode
 	}
 	lastStage := ""
+	lastEventPlatform := ""
 	for i := len(entry.UpstreamErrors) - 1; i >= 0; i-- {
 		if event := entry.UpstreamErrors[i]; event != nil {
 			lastStage = event.Stage
 			if event.AccountID > 0 {
 				accountID := event.AccountID
 				entry.AccountID = &accountID
+			}
+			if p := strings.TrimSpace(event.Platform); p != "" && p != service.PlatformComposite {
+				lastEventPlatform = p
 			}
 			break
 		}
@@ -1473,6 +1479,9 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		requestContext = c.Request.Context()
 	}
 	entry.Platform = resolveOpsPlatform(requestContext, apiKey, fallbackPlatform)
+	if lastEventPlatform != "" && isCompositeGroupAPIKey(apiKey) {
+		entry.Platform = lastEventPlatform
+	}
 	entry.UpstreamEndpoint = GetUpstreamEndpoint(c, entry.Platform)
 	if apiKey != nil {
 		entry.APIKeyID = &apiKey.ID
@@ -1482,9 +1491,6 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		}
 		if apiKey.GroupID != nil {
 			entry.GroupID = apiKey.GroupID
-		}
-		if apiKey.Group != nil && apiKey.Group.Platform != "" {
-			entry.Platform = apiKey.Group.Platform
 		}
 	}
 	if clientIP := strings.TrimSpace(ip.GetClientIP(c)); clientIP != "" {
@@ -1660,6 +1666,12 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	}
 	if streamErr.Turn > 0 && !streamErr.RequestScoped {
 		applyOpsStreamErrorSnapshot(entry, streamErr)
+		if isCompositeGroupAPIKey(apiKey) {
+			if p := lastConcreteUpstreamEventPlatform(streamErr.UpstreamErrors); p != "" {
+				entry.Platform = p
+				entry.UpstreamEndpoint = GetUpstreamEndpoint(c, entry.Platform)
+			}
+		}
 	}
 
 	if apiKey != nil {
@@ -1671,8 +1683,11 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		if apiKey.GroupID != nil {
 			entry.GroupID = apiKey.GroupID
 		}
-		if apiKey.Group != nil && apiKey.Group.Platform != "" {
-			entry.Platform = apiKey.Group.Platform
+	}
+	if isCompositeGroupAPIKey(apiKey) && (entry.Platform == "" || entry.Platform == service.PlatformComposite) {
+		if p := lastConcreteUpstreamEventPlatform(entry.UpstreamErrors); p != "" {
+			entry.Platform = p
+			entry.UpstreamEndpoint = GetUpstreamEndpoint(c, entry.Platform)
 		}
 	}
 
@@ -2200,12 +2215,44 @@ func getOpsAPIKey(c *gin.Context) *service.APIKey {
 	return nil
 }
 
+func isCompositeGroupAPIKey(apiKey *service.APIKey) bool {
+	return apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite
+}
+
+func lastConcreteUpstreamEventPlatform(events []*service.OpsUpstreamErrorEvent) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		if event := events[i]; event != nil {
+			if p := strings.TrimSpace(event.Platform); p != "" && p != service.PlatformComposite {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 func resolveOpsPlatform(ctx context.Context, apiKey *service.APIKey, fallback string) string {
-	if platform, ok := service.ResolvedTargetPlatformFromContext(ctx); ok {
+	if platform, ok := service.ResolvedTargetPlatformFromContext(ctx); ok && platform != service.PlatformComposite {
 		return platform
 	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform != "" {
+		if apiKey.Group.Platform != service.PlatformComposite {
+			return apiKey.Group.Platform
+		}
+		if ctx != nil {
+			if platform, ok := ctx.Value(ctxkey.Platform).(string); ok {
+				if p := strings.TrimSpace(platform); p != "" && p != service.PlatformComposite {
+					return p
+				}
+			}
+		}
 		return apiKey.Group.Platform
+	}
+	if ctx != nil {
+		if platform, ok := ctx.Value(ctxkey.Platform).(string); ok {
+			if p := strings.TrimSpace(platform); p != "" && p != service.PlatformComposite {
+				return p
+			}
+		}
 	}
 	return fallback
 }

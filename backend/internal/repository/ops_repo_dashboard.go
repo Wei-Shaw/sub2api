@@ -242,6 +242,14 @@ func (r *opsRepository) getDashboardOverviewPreaggregated(ctx context.Context, f
 	}
 
 	// 1) Pre-aggregated stable segment.
+	// Legacy hourly rows computed before composite platform resolution bucketed
+	// composite traffic under platform='composite'. Fall back to raw queries in
+	// auto mode until those hours are re-aggregated or roll off.
+	if strings.TrimSpace(filter.Platform) != "" {
+		if legacy, err := r.hasLegacyCompositeHourlyMetrics(ctx, aggFullStart, aggFullEnd); err == nil && legacy {
+			return nil, service.ErrOpsPreaggregatedNotPopulated
+		}
+	}
 	preaggRows, err := r.listHourlyMetricsRows(ctx, filter, aggFullStart, aggFullEnd)
 	if err != nil {
 		return nil, err
@@ -735,14 +743,36 @@ func (r *opsRepository) rawOpsDataExists(ctx context.Context, filter *service.Op
 	}
 
 	{
-		where, args, _ := buildErrorWhere(filter, start, end, 1)
-		q := `SELECT EXISTS(SELECT 1 FROM ops_error_logs ` + where + ` LIMIT 1)`
+		join, where, args, _ := buildErrorWhere(filter, start, end, 1)
+		q := `SELECT EXISTS(SELECT 1 FROM ops_error_logs e ` + join + ` ` + where + ` LIMIT 1)`
 		var exists bool
 		if err := r.db.QueryRowContext(ctx, q, args...).Scan(&exists); err != nil {
 			return false, err
 		}
 		return exists, nil
 	}
+}
+
+func (r *opsRepository) hasLegacyCompositeHourlyMetrics(ctx context.Context, start, end time.Time) (bool, error) {
+	if r == nil || r.db == nil || !start.Before(end) {
+		return false, nil
+	}
+	const q = `
+SELECT EXISTS(
+  SELECT 1
+  FROM ops_metrics_hourly
+  WHERE bucket_start >= $1
+    AND bucket_start < $2
+    AND platform = 'composite'
+    AND group_id IS NULL
+    AND success_count > 0
+  LIMIT 1
+)`
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, q, start.UTC(), end.UTC()).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 type opsPercentileSegment struct {
@@ -921,17 +951,18 @@ func (r *opsRepository) queryErrorCounts(ctx context.Context, filter *service.Op
 	upstream529 int64,
 	err error,
 ) {
-	where, args, _ := buildErrorWhere(filter, start, end, 1)
+	join, where, args, _ := buildErrorWhere(filter, start, end, 1)
 
 	q := `
 SELECT
-  COALESCE(COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 400), 0) AS error_total,
-  COALESCE(COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 400 AND is_business_limited), 0) AS business_limited,
-  COALESCE(COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 400 AND NOT is_business_limited), 0) AS error_sla,
-  COALESCE(COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND COALESCE(upstream_status_code, status_code, 0) NOT IN (429, 529)), 0) AS upstream_excl,
-  COALESCE(COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND COALESCE(upstream_status_code, status_code, 0) = 429), 0) AS upstream_429,
-  COALESCE(COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND COALESCE(upstream_status_code, status_code, 0) = 529), 0) AS upstream_529
-FROM ops_error_logs
+  COALESCE(COUNT(*) FILTER (WHERE COALESCE(e.status_code, 0) >= 400), 0) AS error_total,
+  COALESCE(COUNT(*) FILTER (WHERE COALESCE(e.status_code, 0) >= 400 AND e.is_business_limited), 0) AS business_limited,
+  COALESCE(COUNT(*) FILTER (WHERE COALESCE(e.status_code, 0) >= 400 AND NOT e.is_business_limited), 0) AS error_sla,
+  COALESCE(COUNT(*) FILTER (WHERE e.error_owner = 'provider' AND NOT e.is_business_limited AND COALESCE(e.upstream_status_code, e.status_code, 0) NOT IN (429, 529)), 0) AS upstream_excl,
+  COALESCE(COUNT(*) FILTER (WHERE e.error_owner = 'provider' AND NOT e.is_business_limited AND COALESCE(e.upstream_status_code, e.status_code, 0) = 429), 0) AS upstream_429,
+  COALESCE(COUNT(*) FILTER (WHERE e.error_owner = 'provider' AND NOT e.is_business_limited AND COALESCE(e.upstream_status_code, e.status_code, 0) = 529), 0) AS upstream_529
+FROM ops_error_logs e
+` + join + `
 ` + where
 
 	if err := r.db.QueryRowContext(ctx, q, args...).Scan(
@@ -966,7 +997,7 @@ func (r *opsRepository) queryCurrentRates(ctx context.Context, filter *service.O
 
 func (r *opsRepository) queryPeakRates(ctx context.Context, filter *service.OpsDashboardFilter, start, end time.Time) (qpsPeak float64, tpsPeak float64, err error) {
 	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
-	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
+	errorJoin, errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
 
 	q := `
 WITH usage_buckets AS (
@@ -980,10 +1011,11 @@ WITH usage_buckets AS (
   GROUP BY 1
 ),
 error_buckets AS (
-  SELECT date_trunc('minute', created_at) AS bucket, COUNT(*) AS err_cnt
-  FROM ops_error_logs
+  SELECT date_trunc('minute', e.created_at) AS bucket, COUNT(*) AS err_cnt
+  FROM ops_error_logs e
+  ` + errorJoin + `
   ` + errorWhere + `
-    AND COALESCE(status_code, 0) >= 400
+    AND COALESCE(e.status_code, 0) >= 400
   GROUP BY 1
 ),
 combined AS (
@@ -1017,6 +1049,23 @@ func isQueryTimeoutErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
 }
 
+// opsErrorEffectivePlatformExpr resolves the concrete platform of an ops_error_logs row.
+// Composite groups are a routing layer, so errors recorded under a composite group
+// (including historical rows persisted with platform='composite') resolve to the
+// selected account's concrete platform when available, falling back to any concrete
+// non-composite platform stored on the error row itself.
+func opsErrorEffectivePlatformExpr(errAlias, groupAlias, accountAlias string) string {
+	ep := errAlias + ".platform"
+	gp := groupAlias + ".platform"
+	ap := accountAlias + ".platform"
+	return fmt.Sprintf(
+		"CASE WHEN %s = 'composite' OR LOWER(COALESCE(%s, '')) = 'composite' "+
+			"THEN COALESCE(NULLIF(LOWER(TRIM(%s)), ''), NULLIF(NULLIF(LOWER(TRIM(%s)), ''), 'composite'), NULLIF(LOWER(TRIM(%s)), '')) "+
+			"ELSE COALESCE(NULLIF(LOWER(TRIM(%s)), ''), NULLIF(LOWER(TRIM(%s)), ''), NULLIF(LOWER(TRIM(%s)), '')) END",
+		gp, ep, ap, ep, ep, ep, gp, ap,
+	)
+}
+
 func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, startIndex int) (join string, where string, args []any, nextIndex int) {
 	platform := ""
 	groupID := (*int64)(nil)
@@ -1042,11 +1091,12 @@ func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, s
 		idx++
 	}
 	if platform != "" {
-		// Prefer group.platform when available; fall back to account.platform so we don't
-		// drop rows where group_id is NULL.
+		// Resolve composite groups to the concrete upstream account platform while
+		// preserving group.platform precedence for non-composite groups and falling
+		// back to account.platform when group_id is NULL.
 		join = "LEFT JOIN groups g ON g.id = ul.group_id LEFT JOIN accounts a ON a.id = ul.account_id"
 		args = append(args, platform)
-		clauses = append(clauses, fmt.Sprintf("COALESCE(NULLIF(g.platform,''), a.platform) = $%d", idx))
+		clauses = append(clauses, fmt.Sprintf("%s = $%d", usageLogEffectivePlatformExpr, idx))
 		idx++
 	}
 
@@ -1054,7 +1104,7 @@ func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, s
 	return join, where, args, idx
 }
 
-func buildErrorWhere(filter *service.OpsDashboardFilter, start, end time.Time, startIndex int) (where string, args []any, nextIndex int) {
+func buildErrorWhere(filter *service.OpsDashboardFilter, start, end time.Time, startIndex int) (join string, where string, args []any, nextIndex int) {
 	platform := ""
 	groupID := (*int64)(nil)
 	if filter != nil {
@@ -1067,27 +1117,28 @@ func buildErrorWhere(filter *service.OpsDashboardFilter, start, end time.Time, s
 	args = make([]any, 0, 5)
 
 	args = append(args, start)
-	clauses = append(clauses, fmt.Sprintf("created_at >= $%d", idx))
+	clauses = append(clauses, fmt.Sprintf("e.created_at >= $%d", idx))
 	idx++
 	args = append(args, end)
-	clauses = append(clauses, fmt.Sprintf("created_at < $%d", idx))
+	clauses = append(clauses, fmt.Sprintf("e.created_at < $%d", idx))
 	idx++
 
-	clauses = append(clauses, "is_count_tokens = FALSE")
+	clauses = append(clauses, "e.is_count_tokens = FALSE")
 
 	if groupID != nil && *groupID > 0 {
 		args = append(args, *groupID)
-		clauses = append(clauses, fmt.Sprintf("group_id = $%d", idx))
+		clauses = append(clauses, fmt.Sprintf("e.group_id = $%d", idx))
 		idx++
 	}
 	if platform != "" {
+		join = "LEFT JOIN groups g ON g.id = e.group_id LEFT JOIN accounts a ON a.id = e.account_id"
 		args = append(args, platform)
-		clauses = append(clauses, fmt.Sprintf("platform = $%d", idx))
+		clauses = append(clauses, fmt.Sprintf("%s = $%d", opsErrorEffectivePlatformExpr("e", "g", "a"), idx))
 		idx++
 	}
 
 	where = "WHERE " + strings.Join(clauses, " AND ")
-	return where, args, idx
+	return join, where, args, idx
 }
 
 func floatToIntPtr(v sql.NullFloat64) *int {

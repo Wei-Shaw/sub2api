@@ -3,7 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import OpsDashboardHeader from '../OpsDashboardHeader.vue'
 import type { OpsDashboardOverview } from '@/api/admin/ops'
 
-vi.mock('@/api', () => ({ adminAPI: { groups: { getAll: vi.fn().mockResolvedValue([]) } } }))
+const mockGetAllGroups = vi.fn().mockResolvedValue([])
+vi.mock('@/api', () => ({ adminAPI: { groups: { getAll: (...args: unknown[]) => mockGetAllGroups(...args) } } }))
 vi.mock('@/api/admin/ops', () => ({ opsAPI: { getRealtimeTrafficSummary: vi.fn().mockResolvedValue({ enabled: true, summary: null }) } }))
 vi.mock('@/stores', () => ({ useAdminSettingsStore: () => ({ opsRealtimeMonitoringEnabled: true, setOpsRealtimeMonitoringEnabledLocal: vi.fn() }) }))
 vi.mock('vue-i18n', async () => ({
@@ -48,4 +49,39 @@ describe('OpsDashboardHeader output TPS', () => {
     wrapper.unmount()
   })
 
+})
+
+describe('OpsDashboardHeader composite group filtering', () => {
+  it('keeps composite groups selectable when a concrete platform is selected and preserves selected composite group on platform switch', async () => {
+    mockGetAllGroups.mockResolvedValueOnce([
+      { id: 1, name: 'OpenAI Direct', platform: 'openai' },
+      { id: 2, name: 'DeepSeek Direct', platform: 'deepseek' },
+      { id: 3, name: 'All-in-One Composite', platform: 'composite' }
+    ])
+
+    const wrapper = mount(OpsDashboardHeader, {
+      props: { overview, platform: 'deepseek', groupId: 3, timeRange: '1h', queryMode: 'auto', loading: false, lastUpdated: null },
+      global: { stubs: { Select: true, HelpTooltip: true, BaseDialog: true, Icon: true } }
+    })
+    await flushPromises()
+
+    const groupSelect = wrapper.findAllComponents({ name: 'Select' })[1]
+    const options = groupSelect.props('options') as Array<{ value: number | null; label: string }>
+    expect(options.map((o) => o.value)).toEqual([null, 2, 3])
+
+    // Switching platform while a composite group is selected should keep that composite group.
+    await wrapper.setProps({ platform: 'openai' })
+    await flushPromises()
+    expect(wrapper.emitted('update:group')).toBeUndefined()
+    const openaiOptions = groupSelect.props('options') as Array<{ value: number | null; label: string }>
+    expect(openaiOptions.map((o) => o.value)).toEqual([null, 1, 3])
+
+    // Switching platform while a non-composite group is selected should clear groupId.
+    await wrapper.setProps({ groupId: 1 })
+    await wrapper.setProps({ platform: 'deepseek' })
+    await flushPromises()
+    expect(wrapper.emitted('update:group')).toEqual([[null]])
+
+    wrapper.unmount()
+  })
 })

@@ -134,7 +134,9 @@ const queryModeOptions = computed(() => [
 ])
 
 const groupOptions = computed(() => {
-  const filtered = props.platform ? groups.value.filter((g) => g.platform === props.platform) : groups.value
+  const filtered = props.platform
+    ? groups.value.filter((g) => g.platform === props.platform || g.platform === 'composite')
+    : groups.value
   return [{ value: null, label: t('common.all') }, ...filtered.map((g) => ({ value: g.id, label: g.name }))]
 })
 
@@ -143,7 +145,7 @@ watch(
   (newPlatform) => {
     if (!newPlatform) return
     const currentGroup = groups.value.find((g) => g.id === props.groupId)
-    if (currentGroup && currentGroup.platform !== newPlatform) {
+    if (currentGroup && currentGroup.platform !== newPlatform && currentGroup.platform !== 'composite') {
       emit('update:group', null)
     }
   }
