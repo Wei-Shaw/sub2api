@@ -42,6 +42,8 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	// 1. Parse Chat Completions request
 	var ccReq apicompat.ChatCompletionsRequest
 	if err := json.Unmarshal(body, &ccReq); err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", "Invalid Chat Completions request")
 		return nil, fmt.Errorf("parse chat completions request: %w", err)
 	}
 	originalModel := ccReq.Model
@@ -75,7 +77,10 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		ReplayAnthropicThinking: chatReplaysAnthropicThinking(mappedModel),
 	})
 	if err != nil {
-		writeChatInputAudioValidationError(c, err)
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+		if !writeChatInputAudioValidationError(c, err) {
+			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", "Invalid messages or tools for the selected model")
+		}
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
 	if err := validateClaude55Request(body, mappedModel); err != nil {
@@ -85,9 +90,12 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	responsesReq.Model = mappedModel
 	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(responsesReq)
 	if err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+		message := "Invalid messages or tools for the selected model"
 		if isClaude55SignedThinkingModel(mappedModel) {
-			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			message = err.Error()
 		}
+		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", message)
 		return nil, fmt.Errorf("convert responses to anthropic: %w", err)
 	}
 

@@ -107,6 +107,8 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// 1. Parse Anthropic request
 	var anthropicReq apicompat.AnthropicRequest
 	if err := json.Unmarshal(body, &anthropicReq); err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", "Invalid Messages request")
 		return nil, fmt.Errorf("parse anthropic request: %w", err)
 	}
 	anthropicDigestReq := cloneAnthropicRequestForDigest(&anthropicReq)
@@ -119,6 +121,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	billingModel := resolveOpenAIForwardModel(account, normalizedModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	if err := validateGPT61RawEffort(body, upstreamModel); err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
@@ -179,6 +182,8 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		DeferReasoningEffortValidation: true,
 	})
 	if err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", "Invalid messages or tools for the selected model")
 		return nil, fmt.Errorf("convert anthropic to responses: %w", err)
 	}
 
@@ -357,6 +362,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	}
 
 	if err := validateGPT61CompatRequest(responsesBody, upstreamModel); err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}

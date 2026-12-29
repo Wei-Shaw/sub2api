@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -282,7 +283,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIUpstreamSafetyRefusal(statusCode, upstreamBody) {
 		return false
 	}
-	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
+	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) || openAIImagePatchLimitMessage(statusCode, upstreamBody) != "" {
 		return false
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
@@ -342,8 +343,43 @@ const OpenAIRequestBodyTooLargeClientMessage = "Request payload is too large"
 
 const openAIRequestBodyTooLargeReason = GatewayFailureReason("openai_request_body_too_large")
 
+// A model's patch budget is independent of the proxy's request byte limit.
+// Some relays wrap the provider rejection as a gateway error. Only inspect
+// error fields, never an echoed input, and expose only the two counts.
+var openAIImagePatchBudget = regexp.MustCompile(`(?i)\bimage(?: you provided)? requires ([0-9]{1,12}) patches(?: after processing)?,? exceeding the limit of ([0-9]{1,12})\b`)
+
+func openAIImagePatchLimitMessage(status int, body []byte) string {
+	if status != http.StatusOK && status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge && status != http.StatusUnprocessableEntity && status < 500 {
+		return ""
+	}
+	if len(body) == 0 || isOpenAIUpstreamAccessStateError("", body) {
+		return ""
+	}
+	for _, path := range []string{"error.message", "response.error.message", "message"} {
+		message := gjson.GetBytes(body, path)
+		if message.Type != gjson.String || !strings.Contains(strings.ToLower(message.Str), "patches") {
+			continue
+		}
+		m := openAIImagePatchBudget.FindStringSubmatch(message.Str)
+		if m != nil {
+			return fmt.Sprintf("Image requires %s patches, exceeding the limit of %s. Please resize the image and try again.", m[1], m[2])
+		}
+	}
+	return ""
+}
+
 func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstreamBody []byte) bool {
-	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
+	if statusCode != http.StatusRequestEntityTooLarge {
+		if statusCode < 500 || statusCode == 529 {
+			return false
+		}
+		switch strings.ToLower(gjson.GetBytes(upstreamBody, "error.code").String()) {
+		case "request_body_too_large", "request_entity_too_large", "payload_too_large":
+		default:
+			return false
+		}
+	}
+	return !isOpenAIContextWindowError(upstreamMsg, upstreamBody) && openAIImagePatchLimitMessage(statusCode, upstreamBody) == ""
 }
 
 func newOpenAIUpstreamFailoverError(
@@ -705,6 +741,13 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
+	if msg := openAIImagePatchLimitMessage(resp.StatusCode, body); msg != "" && !safeguardHit && !openAISafetyHit {
+		MarkResponseCommitted(c)
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+		writeOpenAIUpstreamClientError(c, http.StatusBadRequest, []byte(`{"error":{"code":"image_too_large"}}`), msg)
+		return nil, fmt.Errorf("upstream image patch limit: %s", msg)
+	}
+
 	// Check custom error codes
 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -961,6 +1004,13 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 			return nil, fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 		}
 		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
+	}
+
+	if msg := openAIImagePatchLimitMessage(resp.StatusCode, body); msg != "" && !safeguardHit && !openAISafetyHit {
+		MarkResponseCommitted(c)
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+		writeError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, msg)
+		return nil, fmt.Errorf("upstream image patch limit: %s", msg)
 	}
 
 	// Check custom error codes — if the account does not handle this status,

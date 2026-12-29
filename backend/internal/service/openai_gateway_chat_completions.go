@@ -189,9 +189,12 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// 1. Parse Chat Completions request
 	var chatReq apicompat.ChatCompletionsRequest
 	if err := parseChatRequestForBridge(body, account.Platform, &chatReq); err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+		message := "Invalid Chat Completions request"
 		if account.Platform == PlatformKimi {
-			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			message = err.Error()
 		}
+		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", message)
 		return nil, fmt.Errorf("parse chat completions request: %w", err)
 	}
 	originalModel := chatReq.Model
@@ -202,6 +205,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
+		MarkOpsRequestScopedError(c, "invalid_request_error")
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
@@ -269,7 +273,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		chatReq.Model = upstreamModel
 		responsesReq, err = chatCompletionsToResponses(s.cfg, &chatReq)
 		if err != nil {
-			writeChatInputAudioValidationError(c, err)
+			MarkOpsRequestScopedError(c, "invalid_request_error")
+			if !writeChatInputAudioValidationError(c, err) {
+				writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", "Invalid messages or tools for the selected model")
+			}
 			return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 		}
 		responsesReq.Model = upstreamModel
