@@ -3,9 +3,9 @@
     <div class="space-y-6">
       <div>
         <h1 class="text-2xl font-semibold">{{ allocationMode ? text('组织额度分配', 'Organization quota allocation') : text('钉钉组织', 'DingTalk organization') }}</h1>
-        <p class="mt-2 text-sm text-gray-500">{{ text('组织架构来自钉钉。负责人可为所管部门及子部门成员增加余额，累计分配不能超过管理员设定的总额度。', 'The directory comes from DingTalk. Managers can add balance to members of their departments and subdepartments within a cumulative budget.') }}</p>
+        <p class="mt-2 text-sm text-gray-500">{{ text('组织架构来自钉钉。负责人可为所管部门及子部门成员增加或回收额度。', 'The directory comes from DingTalk. Managers can allocate and reclaim quota in their departments and subdepartments.') }}</p>
       </div>
-      <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-red-700 dark:bg-red-950">{{ error }}</p>
+      <p v-if="error && !grantMember" role="alert" class="rounded-lg bg-red-50 p-3 text-red-700 dark:bg-red-950">{{ error }}</p>
       <p v-if="notice" role="status" class="rounded-lg bg-green-50 p-3 text-green-700 dark:bg-green-950">{{ notice }}</p>
       <p v-if="loading">{{ text('加载中…', 'Loading…') }}</p>
 
@@ -72,7 +72,12 @@
               <thead><tr><th class="p-2">{{ text('成员', 'Member') }}</th><th class="p-2">{{ text('平台用户', 'Platform user') }}</th><th class="p-2">{{ text('余额', 'Balance') }}</th><th v-if="allocationMode" class="p-2">{{ text('操作', 'Action') }}</th></tr></thead>
               <tbody><tr v-for="member in pagedMembers" :key="`${member.department_id}-${member.staff_id}`" class="border-t dark:border-dark-600">
                 <td class="p-2">{{ member.name }}<p class="text-xs text-gray-500">{{ departmentName(selectedApp, member.department_id) }}</p></td><td class="p-2">{{ member.user_id || text('尚未绑定', 'Not linked') }}</td><td class="p-2">{{ member.user_id ? money(member.balance) : '—' }}</td>
-                <td v-if="allocationMode" class="p-2"><button class="btn btn-secondary" :disabled="busy || !member.user_id || (isAdmin && member.user_id === auth.user?.id)" @click="openGrant(member)">{{ text('增加额度', 'Add quota') }}</button></td>
+                <td v-if="allocationMode" class="p-2">
+                  <div class="flex gap-2 whitespace-nowrap">
+                    <button class="btn btn-secondary" :disabled="busy || !member.user_id || (isAdmin && member.user_id === auth.user?.id)" @click="openGrant(member)">{{ text('增加额度', 'Add quota') }}</button>
+                    <button class="btn btn-secondary text-amber-700 dark:text-amber-400" :disabled="busy || !member.user_id || member.balance < 0.01 || (isAdmin && member.user_id === auth.user?.id)" @click="openGrant(member, true)">{{ text('回收额度', 'Reclaim quota') }}</button>
+                  </div>
+                </td>
               </tr></tbody>
             </table>
             <div v-if="members.length > memberPageSize" class="mt-3 flex items-center gap-3 text-sm"><button class="btn btn-secondary" :disabled="memberPage === 1" @click="memberPage--">{{ text('上一页', 'Previous') }}</button><span>{{ memberPage }} / {{ Math.ceil(members.length / memberPageSize) }} · {{ text('每页 20 条', '20 per page') }} · {{ members.length }} {{ text('名成员', 'members') }}</span><button class="btn btn-secondary" :disabled="memberPage * memberPageSize >= members.length" @click="memberPage++">{{ text('下一页', 'Next') }}</button></div>
@@ -94,28 +99,36 @@
       <BaseDialog
         v-if="allocationMode && grantMember"
         :show="true"
-        :title="text('增加额度', 'Add quota')"
+        :title="reclaiming ? text('回收额度', 'Reclaim quota') : text('增加额度', 'Add quota')"
         width="narrow"
         :show-close-button="!busy && !pendingGrant"
         :close-on-escape="!busy && !pendingGrant"
-        @close="grantMember = null"
+        @close="closeGrant"
       >
         <form class="space-y-4" data-testid="grant-form" @submit.prevent="submitGrant">
-          <p class="font-medium">{{ text('为成员增加额度：', 'Add quota for: ') }}{{ grantMember.name }} (#{{ grantMember.user_id }})</p>
-          <label class="block">{{ text('增加余额金额', 'Balance to add') }}
-            <input data-testid="grant-amount" v-model.number="grantAmount" type="number" min="0.01" max="1000000000" step="0.01" required class="input mt-1" :disabled="!!pendingGrant" />
+          <p class="font-medium">{{ reclaiming ? text('回收成员额度：', 'Reclaim quota from: ') : text('为成员增加额度：', 'Add quota for: ') }}{{ grantMember.name }} (#{{ grantMember.user_id }})</p>
+          <p v-if="reclaiming" class="text-sm text-gray-500">{{ text('当前余额', 'Current balance') }} {{ money(grantMember.balance) }}</p>
+          <p v-if="reclaiming" class="text-sm text-gray-500">{{ isAdmin ? text('回收后扣减成员余额，负责人预算不变。', 'This reduces the member balance without changing manager budgets.') : text('回收后恢复你的可分配预算，最多恢复到预算上限。', 'Reclaiming restores your available budget up to its limit.') }}</p>
+          <p v-if="!reclaiming && remainingCents !== null" class="text-sm text-gray-500">
+            {{ text('剩余可分配预算', 'Remaining budget') }} {{ money(remainingCents / 100) }}
+          </p>
+          <label class="block">{{ reclaiming ? text('回收金额', 'Amount to reclaim') : text('增加余额金额', 'Balance to add') }}
+            <input data-testid="grant-amount" v-model.number="grantAmount" type="number" min="0.01" :max="reclaiming ? Math.min(1000000000, grantMember.balance) : 1000000000" step="0.01" required class="input mt-1" :disabled="!!pendingGrant" />
           </label>
-          <p v-if="pendingGrant" class="text-sm text-gray-500">{{ text('重试将使用相同请求编号，避免重复入账。', 'Retries use the same request ID to prevent duplicate credits.') }}</p>
+          <p v-if="error || overBudget" role="alert" class="text-sm text-red-600 dark:text-red-400">
+            {{ error || budgetWarning }}
+          </p>
+          <p v-if="pendingGrant" class="text-sm text-gray-500">{{ text('重试将使用相同请求编号，避免重复操作。', 'Retries use the same request ID to avoid duplicate changes.') }}</p>
           <div class="flex justify-end gap-3">
-            <button type="button" class="btn btn-secondary" :disabled="busy || !!pendingGrant" @click="grantMember = null">{{ text('取消', 'Cancel') }}</button>
-            <button class="btn btn-primary" :disabled="busy">{{ pendingGrant ? text('重试同一笔分配', 'Retry this allocation') : text('确认增加额度', 'Confirm allocation') }}</button>
+            <button type="button" class="btn btn-secondary" :disabled="busy || !!pendingGrant" @click="closeGrant">{{ text('取消', 'Cancel') }}</button>
+            <button class="btn btn-primary" :disabled="busy">{{ pendingGrant ? text('重试同一笔操作', 'Retry this transaction') : reclaiming ? text('确认回收额度', 'Confirm reclaim') : text('确认增加额度', 'Confirm allocation') }}</button>
           </div>
         </form>
       </BaseDialog>
 
       <section v-if="allocationMode" class="card p-5">
-        <h2 class="mb-3 font-semibold">{{ text('最近 100 笔分配记录', 'Latest 100 allocations') }}</h2>
-        <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr><th class="p-2">{{ text('时间', 'Time') }}</th><th class="p-2">{{ text('操作人 → 成员', 'Actor → member') }}</th><th class="p-2">{{ text('应用 / 部门', 'App / department') }}</th><th class="p-2">{{ text('金额', 'Amount') }}</th></tr></thead><tbody><tr v-for="grant in grants" :key="grant.id" class="border-t dark:border-dark-600"><td class="p-2">{{ new Date(grant.created_at).toLocaleString() }}</td><td class="p-2">#{{ grant.actor_id }} → #{{ grant.target_id }}</td><td class="p-2">{{ grant.app_id }} / {{ departmentName(grant.app_id, grant.department_id) }}</td><td class="p-2">+{{ money(grant.amount_cents / 100) }}</td></tr></tbody></table></div>
+        <h2 class="mb-3 font-semibold">{{ text('最近 100 笔额度记录', 'Latest 100 quota transactions') }}</h2>
+        <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr><th class="p-2">{{ text('时间', 'Time') }}</th><th class="p-2">{{ text('操作人 / 成员', 'Actor / member') }}</th><th class="p-2">{{ text('应用 / 部门', 'App / department') }}</th><th class="p-2">{{ text('金额', 'Amount') }}</th></tr></thead><tbody><tr v-for="grant in grants" :key="grant.id" class="border-t dark:border-dark-600"><td class="p-2">{{ new Date(grant.created_at).toLocaleString() }}</td><td class="p-2">#{{ grant.actor_id }} / #{{ grant.target_id }}</td><td class="p-2">{{ grant.app_id }} / {{ departmentName(grant.app_id, grant.department_id) }}</td><td class="p-2">{{ grant.amount_cents < 0 ? text('回收 −', 'Reclaimed −') : '+' }}{{ money(Math.abs(grant.amount_cents) / 100) }}</td></tr></tbody></table></div>
       </section>
     </div>
   </AppLayout>
@@ -201,7 +214,17 @@ const managers = ref<DingTalkManager[]>([])
 const displayedManagers = computed(() => allocationMode.value && isAdmin.value ? [] : managers.value)
 const grants = ref<DingTalkGrant[]>([])
 const grantMember = ref<DingTalkMember | null>(null)
-const grantAmount = ref(100)
+const reclaiming = ref(false)
+const grantAmount = ref<number | ''>(100)
+const remainingCents = computed(() => {
+  if (isAdmin.value) return null
+  const manager = managers.value.find(m => m.user_id === auth.user?.id)
+  return manager ? manager.limit_cents - manager.used_cents : null
+})
+const overBudget = computed(() => !reclaiming.value && remainingCents.value !== null &&
+  Math.round(Number(grantAmount.value) * 100) > remainingCents.value)
+const budgetWarning = computed(() => text('负责人可分配预算不足，请减少分配金额或联系管理员追加预算。', 'Not enough budget. Reduce the amount or ask an administrator to increase your budget.'))
+watch(grantAmount, () => { error.value = '' })
 const grantApp = ref('')
 const pendingGrant = ref<DingTalkGrantInput | null>(null)
 const loading = ref(true)
@@ -259,19 +282,36 @@ async function syncDirectory() {
     await pollSync(app)
   })
 }
-function openGrant(member: DingTalkMember) { if (pendingGrant.value) return; grantMember.value = member; grantApp.value = selectedApp.value; grantAmount.value = 100 }
+function closeGrant() {
+  grantMember.value = null
+  error.value = ''
+}
+function openGrant(member: DingTalkMember, reclaim = false) {
+  if (pendingGrant.value) return
+  error.value = ''
+  reclaiming.value = reclaim
+  grantMember.value = member
+  grantApp.value = selectedApp.value
+  grantAmount.value = reclaim ? '' : 100
+}
 async function submitGrant() {
   await perform(async () => {
-    if (!grantMember.value) return
-    pendingGrant.value ||= { app_id: grantApp.value, department_id: grantMember.value.department_id, target_id: grantMember.value.user_id, amount: grantAmount.value, request_id: crypto.randomUUID() }
+    if (!grantMember.value || grantAmount.value === '') return
+    pendingGrant.value ||= { app_id: grantApp.value, department_id: grantMember.value.department_id, target_id: grantMember.value.user_id, amount: grantAmount.value, ...(reclaiming.value ? { reclaim: true } : {}), request_id: crypto.randomUUID() }
     try { await api.grant(pendingGrant.value) } catch (e) {
       const status = (e as { status?: number; response?: { status?: number } }).status || (e as { response?: { status?: number } }).response?.status
+      if ((e as { reason?: string }).reason === 'QUOTA_BUDGET_EXCEEDED') {
+        pendingGrant.value = null
+        error.value = budgetWarning.value
+        await refreshAccounting().catch(() => {})
+        return
+      }
       if (status && status >= 400 && status < 500) pendingGrant.value = null
       throw e
     }
     const creditedSelf = grantMember.value.user_id === auth.user?.id
     pendingGrant.value = null; grantMember.value = null
-    notice.value = text('额度已到账', 'Quota credited')
+    notice.value = reclaiming.value ? text('额度已回收', 'Quota reclaimed') : text('额度已到账', 'Quota credited')
     await Promise.all([refreshDirectory(), refreshAccounting(), ...(creditedSelf ? [auth.refreshUser()] : [])])
   })
 }

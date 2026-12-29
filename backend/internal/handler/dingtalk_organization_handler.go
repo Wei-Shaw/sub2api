@@ -206,6 +206,7 @@ func (h *DingTalkOrganizationHandler) Grant(c *gin.Context) {
 		DepartmentID int64   `json:"department_id"`
 		TargetID     int64   `json:"target_id"`
 		Amount       float64 `json:"amount"`
+		Reclaim      bool    `json:"reclaim"`
 		RequestID    string  `json:"request_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -222,7 +223,11 @@ func (h *DingTalkOrganizationHandler) Grant(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	result, err := h.organization.Grant(c.Request.Context(), service.DingTalkQuotaGrant{ActorID: actor, TargetID: req.TargetID, AppID: req.AppID, DepartmentID: req.DepartmentID, AmountCents: cents, RequestID: req.RequestID}, admin)
+	adjust := h.organization.Grant
+	if req.Reclaim {
+		adjust = h.organization.Reclaim
+	}
+	result, err := adjust(c.Request.Context(), service.DingTalkQuotaGrant{ActorID: actor, TargetID: req.TargetID, AppID: req.AppID, DepartmentID: req.DepartmentID, AmountCents: cents, RequestID: req.RequestID}, admin)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

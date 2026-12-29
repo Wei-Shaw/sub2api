@@ -35,7 +35,7 @@ export interface DingTalkPage<T> { items: T[]; total: number; page: number; page
 export interface DingTalkManagerPatch { enabled?: boolean; limit_cents?: number; expected_limit_cents?: number; departments?: DingTalkManager['departments'] }
 export interface DingTalkBudgetIncrease { id: number; manager_id: number; amount_cents: number; limit_cents_after: number; created_at: string }
 export interface DingTalkGrant { id: number; actor_id: number; target_id: number; app_id: string; department_id: number; amount_cents: number; created_at: string }
-export interface DingTalkGrantInput { app_id: string; department_id: number; target_id: number; amount: number; request_id: string }
+export interface DingTalkGrantInput { app_id: string; department_id: number; target_id: number; amount: number; reclaim?: boolean; request_id: string }
 export async function publicDingTalkApps() {
   return (await apiClient.get<{ id: string; name: string }[]>('/auth/oauth/dingtalk/apps')).data
 }

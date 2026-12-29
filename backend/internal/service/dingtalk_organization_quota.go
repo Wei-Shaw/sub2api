@@ -355,11 +355,21 @@ func DingTalkProviderKey(app string) string {
 	return "dingtalk:" + app
 }
 
-// Grant atomically checks current scope, deducts the cumulative budget, credits
-// the balance and records the idempotent audit entry in the same transaction.
 func (s *DingTalkOrganizationService) Grant(ctx context.Context, g DingTalkQuotaGrant, admin bool) (*DingTalkQuotaGrant, error) {
+	return s.adjustQuota(ctx, g, admin, false)
+}
+
+func (s *DingTalkOrganizationService) Reclaim(ctx context.Context, g DingTalkQuotaGrant, admin bool) (*DingTalkQuotaGrant, error) {
+	return s.adjustQuota(ctx, g, admin, true)
+}
+
+// Signed ledger amounts also distinguish a reclaim from a credit on retries.
+func (s *DingTalkOrganizationService) adjustQuota(ctx context.Context, g DingTalkQuotaGrant, admin, reclaim bool) (*DingTalkQuotaGrant, error) {
 	if g.AmountCents <= 0 || g.AmountCents > maxDingTalkBudgetCents || g.TargetID <= 0 || len(g.RequestID) < 16 || len(g.RequestID) > 64 {
 		return nil, infraerrors.BadRequest("INVALID_GRANT", "Invalid amount, recipient or request ID")
+	}
+	if reclaim {
+		g.AmountCents = -g.AmountCents
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -391,9 +401,13 @@ func (s *DingTalkOrganizationService) Grant(ctx context.Context, g DingTalkQuota
 		if err != nil {
 			return nil, err
 		}
-		if !enabled || g.AmountCents > limit-used {
-			return nil, infraerrors.Forbidden("QUOTA_BUDGET_EXCEEDED", "Allocation exceeds remaining manager quota")
+		if !enabled {
+			return nil, infraerrors.Forbidden("NO_QUOTA_AUTHORITY", "No quota allocation permission")
 		}
+		if !reclaim && g.AmountCents > limit-used {
+			return nil, infraerrors.Forbidden("QUOTA_BUDGET_EXCEEDED", "负责人可分配预算不足，请减少分配金额或联系管理员追加预算")
+		}
+
 	}
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('dingtalk:' || $1))`, g.AppID); err != nil {
 		return nil, err
@@ -416,7 +430,11 @@ func (s *DingTalkOrganizationService) Grant(ctx context.Context, g DingTalkQuota
 	if !member {
 		return nil, infraerrors.Forbidden("NOT_ORGANIZATION_MEMBER", "Recipient has no verified DingTalk identity in this department")
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance+($2::numeric/100),updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL AND status='active' AND role<>'admin'`, g.TargetID, g.AmountCents)
+	updateBalance := `UPDATE users SET balance=balance+($2::numeric/100),updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL AND status='active' AND role<>'admin'`
+	if reclaim {
+		updateBalance += ` AND balance >= -($2::numeric/100)`
+	}
+	res, err := tx.ExecContext(ctx, updateBalance, g.TargetID, g.AmountCents)
 	if err != nil {
 		return nil, err
 	}
@@ -425,10 +443,13 @@ func (s *DingTalkOrganizationService) Grant(ctx context.Context, g DingTalkQuota
 		return nil, err
 	}
 	if n != 1 {
+		if reclaim {
+			return nil, infraerrors.BadRequest("RECLAIM_UNAVAILABLE", "成员余额不足或账号不可回收")
+		}
 		return nil, infraerrors.BadRequest("INVALID_RECIPIENT", "Recipient must be an active non-administrator")
 	}
 	if !admin {
-		if _, err = tx.ExecContext(ctx, `UPDATE dingtalk_manager_budgets SET used_cents=used_cents+$2,updated_at=NOW() WHERE user_id=$1`, g.ActorID, g.AmountCents); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE dingtalk_manager_budgets SET used_cents=GREATEST(0,used_cents+$2),updated_at=NOW() WHERE user_id=$1`, g.ActorID, g.AmountCents); err != nil {
 			return nil, err
 		}
 	}

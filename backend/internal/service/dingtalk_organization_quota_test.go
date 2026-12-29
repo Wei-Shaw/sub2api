@@ -65,6 +65,10 @@ func TestDingTalkOrganizationPostgres(t *testing.T) {
 	require.NoError(t, err)
 	_, err = scoped.Exec(string(migration))
 	require.NoError(t, err)
+	migration, err = os.ReadFile(filepath.Join("..", "..", "migrations", "255_dingtalk_quota_reclaims.sql"))
+	require.NoError(t, err)
+	_, err = scoped.Exec(string(migration))
+	require.NoError(t, err)
 
 	s := NewDingTalkOrganizationService(scoped, nil)
 	ctx := context.Background()
@@ -279,6 +283,49 @@ func TestDingTalkOrganizationPostgres(t *testing.T) {
 	budgets, err = s.Managers(ctx, 1, false)
 	require.NoError(t, err)
 	require.EqualValues(t, 14000, budgets[0].UsedCents)
+
+	t.Run("reclaim restores manager budget once", func(t *testing.T) {
+		r := self
+		r.RequestID = "self-reclaim-request-0001"
+		r.AmountCents = 425
+		entry, err := s.Reclaim(ctx, r, false)
+		require.NoError(t, err)
+		require.EqualValues(t, -425, entry.AmountCents)
+		again, err := s.Reclaim(ctx, r, false)
+		require.NoError(t, err)
+		require.Equal(t, entry.ID, again.ID)
+		_, err = s.Grant(ctx, r, false)
+		require.Equal(t, "GRANT_REQUEST_CONFLICT", infraerrors.Reason(err))
+		r.RequestID = "self-reclaim-request-0002"
+		r.AmountCents = 576
+		_, err = s.Reclaim(ctx, r, false)
+		require.Equal(t, "RECLAIM_UNAVAILABLE", infraerrors.Reason(err))
+		r.ActorID = 3
+		_, err = s.Reclaim(ctx, r, true)
+		require.Equal(t, "RECLAIM_UNAVAILABLE", infraerrors.Reason(err))
+		r.AmountCents = 575
+		_, err = s.Reclaim(ctx, r, true)
+		require.NoError(t, err)
+		require.NoError(t, scoped.QueryRow(`SELECT balance FROM users WHERE id=1`).Scan(&balance))
+		require.Zero(t, balance)
+		budgets, err := s.Managers(ctx, 1, false)
+		require.NoError(t, err)
+		require.EqualValues(t, 13575, budgets[0].UsedCents)
+		// A manager can reclaim available balance credited by someone else.
+		r.RequestID = "admin-credit-request-0003"
+		r.AmountCents = 15000
+		_, err = s.Grant(ctx, r, true)
+		require.NoError(t, err)
+		r.ActorID = 1
+		r.RequestID = "manager-reclaim-0004"
+		_, err = s.Reclaim(ctx, r, false)
+		require.NoError(t, err)
+		budgets, err = s.Managers(ctx, 1, false)
+		require.NoError(t, err)
+		require.Zero(t, budgets[0].UsedCents)
+		require.NoError(t, scoped.QueryRow(`SELECT balance FROM users WHERE id=1`).Scan(&balance))
+		require.Zero(t, balance)
+	})
 
 	t.Run("budget increase with PostgreSQL parameter inference", func(t *testing.T) {
 		require.NoError(t, s.CreateManager(ctx, DingTalkManager{UserID: 4, LimitCents: 50000, Enabled: true}))
