@@ -36,16 +36,19 @@ const (
 // gets the 1-based call number.
 type preContentFailoverUpstream struct {
 	service.HTTPUpstream
-	mu      sync.Mutex
-	hits    []int64
-	respond func(call int) (*http.Response, error)
+	mu       sync.Mutex
+	hits     []int64
+	lastBody []byte
+	respond  func(call int) (*http.Response, error)
 }
 
 func (u *preContentFailoverUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	var body []byte
 	if req.Body != nil {
-		_, _ = io.Copy(io.Discard, req.Body)
+		body, _ = io.ReadAll(req.Body)
 	}
 	u.mu.Lock()
+	u.lastBody = body
 	u.hits = append(u.hits, accountID)
 	call := len(u.hits)
 	u.mu.Unlock()
