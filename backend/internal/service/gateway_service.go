@@ -767,6 +767,9 @@ type ForwardResult struct {
 	// UpstreamModel is the actual upstream model after mapping.
 	// Prefer empty when it is identical to Model; persistence normalizes equal values away as no-op mappings.
 	UpstreamModel string
+	// UpstreamEndpoint is set for an answer without an upstream request; empty
+	// means the endpoint in the request context applies.
+	UpstreamEndpoint string
 	// UpstreamResponseModel is captured from the raw successful upstream
 	// response before any client-facing rewrite or protocol conversion.
 	UpstreamResponseModel         string
