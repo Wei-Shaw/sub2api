@@ -280,9 +280,7 @@ func (p *OpenAITokenProvider) disableAccountMissingRefreshToken(account *Account
 	if p == nil || p.accountRepo == nil || account == nil {
 		return
 	}
-	if p.runtimeBlocker != nil {
-		p.runtimeBlocker.BlockAccountScheduling(account, time.Time{}, "missing_refresh_token")
-	}
+	p.blockAccountScheduling(account, "missing_refresh_token")
 	bgCtx := context.Background()
 	if err := p.accountRepo.SetError(bgCtx, account.ID, reason); err != nil {
 		slog.Warn("openai_token_provider.set_error_failed",
@@ -291,19 +289,25 @@ func (p *OpenAITokenProvider) disableAccountMissingRefreshToken(account *Account
 		)
 		return
 	}
-	if p.tokenCache != nil {
-		cacheKey := OpenAITokenCacheKey(account)
-		if err := p.tokenCache.DeleteAccessToken(bgCtx, cacheKey); err != nil {
-			slog.Warn("openai_token_provider.cache_delete_failed",
-				"account_id", account.ID,
-				"error", err,
-			)
-		}
-	}
+	p.evictAccessToken(bgCtx, account)
 	slog.Warn("openai_token_provider.account_disabled_missing_refresh_token",
 		"account_id", account.ID,
 		"reason", reason,
 	)
+}
+
+func (p *OpenAITokenProvider) blockAccountScheduling(account *Account, reason string) {
+	if p.runtimeBlocker != nil {
+		p.runtimeBlocker.BlockAccountScheduling(account, time.Time{}, reason)
+	}
+}
+
+func (p *OpenAITokenProvider) evictAccessToken(ctx context.Context, account *Account) {
+	if p.tokenCache != nil {
+		if err := p.tokenCache.DeleteAccessToken(ctx, OpenAITokenCacheKey(account)); err != nil {
+			slog.Warn("openai_token_provider.cache_delete_failed", "account_id", account.ID, "error", err)
+		}
+	}
 }
 
 func (p *OpenAITokenProvider) waitForTokenAfterLockRace(ctx context.Context, cacheKey string) (string, error) {

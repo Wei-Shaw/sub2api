@@ -39,6 +39,21 @@ func TestOpenAIRequestView_ExtractsFieldsAfterLargeInput(t *testing.T) {
 	require.Equal(t, "high", view.ReasoningEffort)
 }
 
+func TestOpenAIRequestView_FieldsDoNotAliasBody(t *testing.T) {
+	body := []byte(`{"model":"gpt-5","prompt_cache_key":"session-1","previous_response_id":"resp-1","service_tier":"flex","reasoning":{"effort":"high"}}`)
+
+	view := newOpenAIRequestView(body)
+	for i := range body {
+		body[i] = 'x'
+	}
+
+	require.Equal(t, "gpt-5", view.Model)
+	require.Equal(t, "session-1", view.PromptCacheKey)
+	require.Equal(t, "resp-1", view.PreviousResponseID)
+	require.Equal(t, "flex", view.ServiceTier)
+	require.Equal(t, "high", view.ReasoningEffort)
+}
+
 func TestOpenAIRequestView_KeepsFirstDuplicateField(t *testing.T) {
 	view := newOpenAIRequestView([]byte(`{"model":"gpt-5","model":"gpt-5.1","reasoning":{"effort":"low"},"reasoning":{"effort":"high"}}`))
 
@@ -68,7 +83,7 @@ func TestOpenAIRequestView_ApplyPatches(t *testing.T) {
 	view.MarkPatchDelete("previous_response_id")
 	view.MarkPatchSet("reasoning.effort", "none")
 
-	patched, err := view.ApplyPatches()
+	patched, err := view.ApplyPatches(context.Background())
 	require.NoError(t, err)
 	require.JSONEq(t, `{"model":"gpt-5.1","reasoning":{"effort":"none"},"input":[{"type":"message","content":"hi"}]}`, string(patched))
 }
@@ -78,7 +93,7 @@ func TestOpenAIRequestView_RejectsEscapedPatchPath(t *testing.T) {
 	view.MarkPatchSet(`metadata.user\.id`, "new")
 
 	require.False(t, view.HasPatches())
-	_, err := view.ApplyPatches()
+	_, err := view.ApplyPatches(context.Background())
 	require.Error(t, err)
 }
 
@@ -87,7 +102,7 @@ func TestOpenAIRequestView_ApplyPatchesDisabled(t *testing.T) {
 	view.MarkPatchSet("model", "gpt-5.1")
 	view.DisablePatches()
 
-	_, err := view.ApplyPatches()
+	_, err := view.ApplyPatches(context.Background())
 	require.Error(t, err)
 }
 
@@ -677,6 +692,70 @@ func TestOpenAIGatewayService_Forward_HTTPThinkingSignatureRecoveryAndLineage(t 
 	require.Len(t, upstream.bodies, 3, "later turn should be stripped before its first upstream request")
 	require.False(t, gjson.GetBytes(upstream.bodies[2], "input.0.encrypted_content").Exists())
 	require.Equal(t, "result", gjson.GetBytes(upstream.bodies[2], "input.2.output").String())
+}
+
+func TestOpenAIGatewayService_Forward_HTTPInvalidEncryptedTargetedAndMultiItemFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	response := func(status int, body string) *http.Response {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		response(http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content for item cmp_1 could not be verified."}}`),
+		response(http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content for item cmp_2 could not be verified."}}`),
+		response(http.StatusOK, `{"id":"resp_http_ok","usage":{"input_tokens":10,"output_tokens":2}}`),
+	}}
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	svc := &OpenAIGatewayService{
+		cfg:                cfg,
+		httpUpstream:       upstream,
+		openaiWSStateStore: NewOpenAIWSStateStore(nil),
+	}
+
+	groupID := int64(9)
+	account := &Account{
+		ID:          605,
+		Name:        "openai-http-lineage",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Concurrency: 2,
+		Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://example.com"},
+		Extra:       map[string]any{"use_responses_api": true},
+	}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	req := httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+	req.Header.Set("session-id", "http-sess-1")
+	c.Request = req
+	c.Set("api_key", &APIKey{ID: 21, GroupID: &groupID})
+	SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+
+	body := []byte(`{"model":"gpt-5","stream":false,"input":[` +
+		`{"type":"compaction","id":"cmp_1","encrypted_content":"enc-http-1"},` +
+		`{"type":"compaction","id":"cmp_2","encrypted_content":"enc-http-2"},` +
+		`{"type":"reasoning","id":"rs_keep","encrypted_content":"enc-http-rs","summary":[{"type":"summary_text","text":"s"}]},` +
+		`{"type":"message","role":"user","content":"hi"}]}`)
+
+	res, err := svc.Forward(context.Background(), c, account, body)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Len(t, upstream.bodies, 3)
+
+	attempt2Input := gjson.GetBytes(upstream.bodies[1], "input").Array()
+	require.Len(t, attempt2Input, 3)
+	require.Equal(t, "cmp_2", attempt2Input[0].Get("id").String())
+	require.Equal(t, "rs_keep", attempt2Input[1].Get("id").String())
+	require.Equal(t, "enc-http-rs", attempt2Input[1].Get("encrypted_content").String())
+
+	attempt3Input := gjson.GetBytes(upstream.bodies[2], "input").Array()
+	require.Len(t, attempt3Input, 2)
+	require.Empty(t, attempt3Input[0].Get("encrypted_content").String())
+	require.Equal(t, "user", attempt3Input[1].Get("role").String())
+
+	acctDigests := svc.invalidEncryptedContentDigestsForAccount(groupID, "another-thread", 21, account.ID)
+	require.Contains(t, acctDigests, openAIEncryptedContentDigest("enc-http-1"))
+	require.Contains(t, acctDigests, openAIEncryptedContentDigest("enc-http-2"))
+	require.NotContains(t, acctDigests, openAIEncryptedContentDigest("enc-http-rs"))
 }
 
 func TestOpenAIGatewayService_Forward_HTTPThinkingSignatureDoesNotRetryUnrelatedErrors(t *testing.T) {

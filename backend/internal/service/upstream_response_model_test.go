@@ -49,6 +49,7 @@ func TestUpstreamResponseModelObservationAttemptReset(t *testing.T) {
 
 func TestUpstreamModelMismatchThreeStateAndCaseInsensitiveComparison(t *testing.T) {
 	require.Nil(t, upstreamModelMismatch("gpt-5.5", ""))
+	require.Nil(t, upstreamModelMismatch("grok-4.7", ""))
 
 	matched := upstreamModelMismatch("gpt-5.5", "GPT-5.5")
 	require.NotNil(t, matched)
@@ -85,6 +86,11 @@ func TestUpstreamModelMismatchTreatsGrokBuildRuntimeIDsAsAliases(t *testing.T) {
 			sentModel:     "grok-4.5",
 			responseModel: "GROK-4.5-BUILD",
 		},
+		{
+			name:          "grok 4.7 build alias",
+			sentModel:     "grok-4.7",
+			responseModel: "grok-4.7-build",
+		},
 	}
 
 	for _, tt := range tests {
@@ -118,6 +124,70 @@ func TestUpstreamModelMismatchDoesNotCollapseDifferentModels(t *testing.T) {
 			sentModel:     "grok-build-0.1",
 			responseModel: "grok-4.5-build",
 		},
+		{
+			name:          "composer fast is not a 4.5 build alias",
+			sentModel:     "grok-composer-2.5-fast",
+			responseModel: "grok-4.5-build",
+		},
+		{
+			name:          "fast build is not the plain build alias",
+			sentModel:     "grok-4.7-build-fast",
+			responseModel: "grok-4.7-build",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mismatch := upstreamModelMismatch(tt.sentModel, tt.responseModel)
+
+			require.NotNil(t, mismatch)
+			require.True(t, *mismatch)
+		})
+	}
+}
+
+// Antigravity selects the Gemini reasoning tier by model ID but reports the
+// base model in modelVersion (issues #7707, #9182, #9271).
+func TestUpstreamModelMismatchTreatsGeminiThinkingTierBaseResponseAsSameModel(t *testing.T) {
+	tests := []struct {
+		name          string
+		sentModel     string
+		responseModel string
+	}{
+		{name: "carbon high", sentModel: "gemini-4-carbon-high", responseModel: "gemini-4-carbon"},
+		{name: "neon medium", sentModel: "gemini-4-neon-medium", responseModel: "gemini-4-neon"},
+		{name: "issue 9182 bare request resolved to high", sentModel: "gemini-4-neon-high", responseModel: "gemini-4-neon"},
+		{name: "neon xhigh", sentModel: "gemini-4-neon-xhigh", responseModel: "gemini-4-neon"},
+		{name: "hydrogen low", sentModel: "gemini-4-hydrogen-low", responseModel: "gemini-4-hydrogen"},
+		{name: "issue 7707 flash tiered", sentModel: "gemini-3.8-flash-tiered", responseModel: "gemini-3.8-flash"},
+		{name: "case and models prefix", sentModel: "models/Gemini-4-Neon-HIGH", responseModel: " gemini-4-neon "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mismatch := upstreamModelMismatch(tt.sentModel, tt.responseModel)
+
+			require.NotNil(t, mismatch)
+			require.False(t, *mismatch)
+		})
+	}
+}
+
+func TestUpstreamModelMismatchKeepsRealGeminiSubstitutions(t *testing.T) {
+	tests := []struct {
+		name          string
+		sentModel     string
+		responseModel string
+	}{
+		{name: "different tier", sentModel: "gemini-4-neon-high", responseModel: "gemini-4-neon-low"},
+		{name: "different family", sentModel: "gemini-4-carbon-high", responseModel: "gemini-4-neon"},
+		{name: "downgraded generation", sentModel: "gemini-4-neon-high", responseModel: "gemini-3.8-flash"},
+		{name: "bare sent suffixed response", sentModel: "gemini-4-neon", responseModel: "gemini-4-neon-high"},
+		{name: "prefix only", sentModel: "gemini-4-neon-high", responseModel: "gemini-4"},
+		{name: "unknown suffix", sentModel: "gemini-4-neon-ultra", responseModel: "gemini-4-neon"},
+		{name: "non gemini tier suffix", sentModel: "gpt-oss-120b-medium", responseModel: "gpt-oss-120b"},
+		{name: "claude", sentModel: "claude-sonnet-4-5-high", responseModel: "claude-sonnet-4-5"},
+		{name: "degenerate gemini name", sentModel: "gemini-high", responseModel: "gemini"},
 	}
 
 	for _, tt := range tests {

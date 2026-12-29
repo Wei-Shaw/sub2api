@@ -50,6 +50,7 @@ type Handlers struct {
 	DingTalkOrganization *DingTalkOrganizationHandler
 	Auth                 *AuthHandler
 	User                 *UserHandler
+	MCPOAuth             *MCPOAuthHandler
 	APIKey               *APIKeyHandler
 	Usage                *UsageHandler
 	Redeem               *RedeemHandler

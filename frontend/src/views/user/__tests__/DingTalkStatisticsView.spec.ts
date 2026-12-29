@@ -7,6 +7,7 @@ import Select from '@/components/common/Select.vue'
 const api = vi.hoisted(() => ({ statistics: vi.fn() }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: false }) }))
 vi.mock('@/api/dingtalk', () => ({ dingTalkAPI: () => api }))
+vi.mock('@/api/admin', () => ({ adminAPI: {} }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: ref('en'), t: (key: string) => key }) }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
 enableAutoUnmount(afterEach)

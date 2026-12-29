@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -302,11 +303,13 @@ func TestGetOpenAICodexClientVersionPriority(t *testing.T) {
 		synced   string
 		want     string
 	}{
-		{name: "面板覆写优先", override: "0.150.0", synced: "0.146.0", want: "0.150.0"},
-		{name: "覆写为空时用同步值", synced: "0.146.0", want: "0.146.0"},
+		{name: "面板覆写优先", override: "0.190.0", synced: "0.180.0", want: "0.190.0"},
+		{name: "面板覆写不受内置常量下限约束", override: "0.150.0", synced: "0.180.0", want: "0.150.0"},
+		{name: "覆写为空时用同步值", synced: "0.180.0", want: "0.180.0"},
 		{name: "两者皆空时用内置常量", want: codexCLIVersion},
-		{name: "非法覆写回退同步值", override: "latest", synced: "0.146.0", want: "0.146.0"},
+		{name: "非法覆写回退同步值", override: "latest", synced: "0.180.0", want: "0.180.0"},
 		{name: "非法同步值回退内置常量", synced: "not-a-version", want: codexCLIVersion},
+		{name: "同步值低于内置常量时用内置常量", synced: "0.146.0", want: codexCLIVersion},
 	}
 
 	for _, tt := range tests {
@@ -327,14 +330,14 @@ func TestGetOpenAICodexClientVersionFallsBackOnError(t *testing.T) {
 	require.Equal(t, codexCLIVersion, svc.GetOpenAICodexClientVersion(context.Background()))
 }
 
-// 规范 UA：面板未填完整 UA 时按当前生效版本号拼出标准 TUI 形态。
+// 规范 UA：面板未填完整 UA 时按当前生效版本号拼出标准 CLI 形态。
 func TestGetOpenAICodexCanonicalUserAgentBuildsFromVersion(t *testing.T) {
 	svc := NewSettingService(&codexVersionSettingRepoStub{values: map[string]string{
 		SettingKeyOpenAICodexClientVersionSynced: "0.200.1",
 	}}, nil)
 
 	require.Equal(t,
-		"codex-tui/0.200.1"+codexCLIUserAgentSuffix,
+		"codex_cli_rs/0.200.1"+codexCLIUserAgentSuffix,
 		svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 	)
 }
@@ -488,9 +491,9 @@ func TestGetOpenAICodexCanonicalUserAgentOutboundIdentity(t *testing.T) {
 	for _, version := range []struct {
 		name, manual, synced, want string
 	}{
-		{"manual", "0.154.0", "0.155.1", "0.154.0"},
-		{"synced", "", "0.155.1", "0.155.1"},
-		{"invalid_manual", "latest", "0.155.1", "0.155.1"},
+		{"manual", "0.154.0", "0.180.1", "0.154.0"},
+		{"synced", "", "0.180.1", "0.180.1"},
+		{"invalid_manual", "latest", "0.180.1", "0.180.1"},
 		{"default", "", "", codexCLIVersion},
 		{"invalid_versions", "latest", "invalid", codexCLIVersion},
 	} {
@@ -517,16 +520,19 @@ func TestGetOpenAICodexCanonicalUserAgentOutboundIdentity(t *testing.T) {
 					SettingKeyOpenAICodexClientVersion:       version.manual,
 					SettingKeyOpenAICodexClientVersionSynced: version.synced,
 				}}, nil)
-				wantUA := buildCodexCLIUserAgent(version.want)
-				wantOriginator := "codex-tui"
+				wantCanonicalUA := buildCodexCLIUserAgent(version.want)
+				wantUA := wantCanonicalUA
+				wantOriginator := openai.CodexDefaultOriginator
 				if ua.client != "" {
 					wantUA = ua.client + "/" + version.want + ua.suffix
+					wantCanonicalUA = wantUA
 					wantOriginator = ua.client
 				}
+				wantOriginator, wantUA, _ = openai.NormalizeCodexClientIdentityToCLI(wantOriginator, wantUA)
 				SetCodexCanonicalUserAgentResolver(func() string {
 					return svc.GetOpenAICodexCanonicalUserAgent(context.Background())
 				})
-				require.Equal(t, wantUA, svc.GetOpenAICodexCanonicalUserAgent(context.Background()))
+				require.Equal(t, wantCanonicalUA, svc.GetOpenAICodexCanonicalUserAgent(context.Background()))
 				identity := resolveCodexOutboundIdentity("")
 				require.Equal(t, wantUA, identity.userAgent)
 				require.Equal(t, wantOriginator, identity.originator)

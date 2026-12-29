@@ -22,6 +22,92 @@ func resetViperWithJWTSecret(t *testing.T) {
 	t.Setenv("CONFIG_FILE", "")
 	t.Setenv("DATA_DIR", "")
 	t.Setenv("JWT_SECRET", strings.Repeat("x", 32))
+	stubMemoryLimit(t, 0)
+}
+
+func stubMemoryLimit(t *testing.T, limit uint64) {
+	t.Helper()
+	original := detectMemoryLimitBytes
+	detectMemoryLimitBytes = func() uint64 { return limit }
+	t.Cleanup(func() { detectMemoryLimitBytes = original })
+}
+
+func TestAutoRequestBodyMemoryBudget(t *testing.T) {
+	require.Equal(t, int64(1<<30), autoRequestBodyMemoryBudget(0))
+	require.Equal(t, int64(1<<30), autoRequestBodyMemoryBudget(2<<30))
+	require.Equal(t, int64(2<<30), autoRequestBodyMemoryBudget(8<<30))
+	require.Equal(t, int64(32<<30), autoRequestBodyMemoryBudget(128<<30))
+	require.Equal(t, int64(math.MaxUint64/4), autoRequestBodyMemoryBudget(math.MaxUint64))
+}
+
+func TestLoadRequestBodyMemoryBudget(t *testing.T) {
+	t.Run("auto-sized from memory limit when unset", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		stubMemoryLimit(t, 128<<30)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, int64(32<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	})
+
+	t.Run("explicit environment value wins, including 0", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		stubMemoryLimit(t, 128<<30)
+		t.Setenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "0")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Zero(t, cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	})
+
+	t.Run("empty environment value is ignored like viper does", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		stubMemoryLimit(t, 128<<30)
+		t.Setenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, int64(32<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	})
+
+	t.Run("explicit environment value wins over auto-sizing", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		stubMemoryLimit(t, 128<<30)
+		t.Setenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "2147483648")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, int64(2<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	})
+
+	t.Run("explicit config file 0 disables the budget", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		stubMemoryLimit(t, 128<<30)
+		configFile := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("gateway:\n  request_body_memory_budget_bytes: 0\n"), 0o600))
+		t.Setenv("CONFIG_FILE", configFile)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Zero(t, cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	})
+
+	t.Run("config file without the key is auto-sized", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		stubMemoryLimit(t, 128<<30)
+		configFile := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("gateway:\n  max_body_size: 268435456\n"), 0o600))
+		t.Setenv("CONFIG_FILE", configFile)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, int64(32<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	})
+
+	t.Run("explicit config file value wins", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		stubMemoryLimit(t, 128<<30)
+		configFile := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("gateway:\n  request_body_memory_budget_bytes: 1073741824\n"), 0o600))
+		t.Setenv("CONFIG_FILE", configFile)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, int64(1<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	})
 }
 
 func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
@@ -29,6 +115,75 @@ func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, DefaultModelsListReadMaxBytes, cfg.Gateway.ModelsListReadMaxBytes)
+}
+
+func TestLoadImageTaskResultTTLSupportsDefaultAndEnvironmentOverride(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 24*60*60, cfg.ImageTaskResultTTLSeconds)
+	})
+
+	t.Run("configured", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("IMAGE_TASK_RESULT_TTL_SECONDS", "3600")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 3600, cfg.ImageTaskResultTTLSeconds)
+	})
+
+	t.Run("non-positive is accepted for service fallback", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("IMAGE_TASK_RESULT_TTL_SECONDS", "0")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Zero(t, cfg.ImageTaskResultTTLSeconds)
+	})
+}
+
+func TestLoadDefaultMinOutputTokens(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 128, cfg.Gateway.MinOutputTokens)
+}
+
+func TestLoadMinOutputTokensFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_MIN_OUTPUT_TOKENS", "16")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 16, cfg.Gateway.MinOutputTokens)
+}
+
+func TestLoadAntigravityGeminiOmitIncludeThoughtsFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_ANTIGRAVITY_GEMINI_OMIT_INCLUDE_THOUGHTS", "true")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.AntigravityGeminiOmitIncludeThoughts)
+}
+
+func TestLoadGeminiSameAccountRetries(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 4, cfg.Gateway.MaxSameAccountRetriesGemini)
+
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_MAX_SAME_ACCOUNT_RETRIES_GEMINI", "0")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Zero(t, cfg.Gateway.MaxSameAccountRetriesGemini)
+}
+
+func TestValidateMinOutputTokensMinimum(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	cfg.Gateway.MinOutputTokens = 15
+	require.EqualError(t, cfg.Validate(), "gateway.min_output_tokens must be at least 16")
 }
 
 func TestLoadTimezonePrecedence(t *testing.T) {
@@ -89,6 +244,32 @@ func TestLoadSimpleModeKeyRateLimitEnabledFromEnvironment(t *testing.T) {
 	require.True(t, cfg.SimpleModeKeyRateLimitEnabled)
 }
 
+func TestLoadSimpleModeGroupIsolation(t *testing.T) {
+	for _, tt := range []struct {
+		name, mode, yaml, env string
+		shared, isolated      bool
+	}{
+		{"default", RunModeSimple, "", "", true, false},
+		{"yaml with empty env", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "", false, true},
+		{"env opt-in", RunModeSimple, "", "true", false, true},
+		{"explicit opt-out", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "false", true, false},
+		{"standard", RunModeStandard, "", "true", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0o600))
+			t.Setenv("CONFIG_FILE", path)
+			t.Setenv("RUN_MODE", tt.mode)
+			t.Setenv("SIMPLE_MODE_GROUP_ISOLATION", tt.env)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tt.shared, cfg.UsesSharedSimpleModePool())
+			require.Equal(t, tt.isolated, cfg.SimpleModeGroupIsolationEnabled())
+		})
+	}
+}
+
 func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("REDIS_USERNAME", "app-user")
@@ -96,6 +277,20 @@ func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, "app-user", cfg.Redis.Username)
+}
+
+func TestAlphaSearchConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, AlphaSearchConfig{MaxConcurrentPerUser: 3, WaitTimeoutSeconds: 15}, cfg.Gateway.AlphaSearch)
+
+	cfg.Gateway.AlphaSearch.WaitTimeoutSeconds = 0
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.wait_timeout_seconds")
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = 0
+	require.NoError(t, cfg.Validate())
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = -1
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.max_concurrent_per_user")
 }
 
 func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
@@ -108,6 +303,12 @@ func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
 	require.False(t, cfg.Server.TrustedProxiesConfigured)
 	require.True(t, cfg.TrustForwardedIPForAPIKeyACL())
 	require.Equal(t, int64(32*1024*1024), cfg.Gateway.TextMaxBodySize)
+	require.Equal(t, int64(1<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	require.Equal(t, 120, cfg.Gateway.RequestBodyReadTimeoutSeconds)
+	require.Equal(t, 120, cfg.Gateway.DownstreamWriteTimeoutSeconds)
+	require.Equal(t, 500<<20, cfg.Gateway.MaxLineSize)
+	require.Equal(t, int64(8<<20), cfg.Gateway.SSEQueueMaxBytes)
+	require.Equal(t, 4096, cfg.Gateway.SSEEventMaxLines)
 	require.True(t, cfg.APIKeyAuth.InvalidAbuse.Enabled)
 	require.Equal(t, 120, cfg.APIKeyAuth.InvalidAbuse.Threshold)
 	require.Equal(t, 16384, cfg.APIKeyAuth.InvalidAbuse.Capacity)
@@ -442,6 +643,52 @@ func TestValidateOpenAIFirstOutputTimeoutMinimum(t *testing.T) {
 	require.NoError(t, cfg.Validate())
 }
 
+func TestLoadDefaultOpenAIFirstOutputTimeoutMaxSwitches(t *testing.T) {
+	resetViperWithJWTSecret(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 1, cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches)
+}
+
+func TestLoadOpenAIFirstOutputTimeoutMaxSwitchesFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_OPENAI_FIRST_OUTPUT_TIMEOUT_MAX_SWITCHES", "2")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 2, cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches)
+}
+
+func TestValidateOpenAIFirstOutputTimeoutMaxSwitches(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   int
+		wantErr string
+	}{
+		{name: "zero", value: 0, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+		{name: "negative", value: -1, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+		{name: "minimum", value: 1},
+		{name: "middle", value: 2},
+		{name: "maximum", value: 3},
+		{name: "too large", value: 4, wantErr: "gateway.openai_first_output_timeout_max_switches must be between 1-3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			cfg, err := Load()
+			require.NoError(t, err)
+			cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches = tc.value
+			err = cfg.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	resetViperWithJWTSecret(t)
 
@@ -510,8 +757,8 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	if !cfg.Gateway.OpenAIWS.HTTPBridgeEnabled {
 		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeEnabled = false, want true")
 	}
-	if cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes != 15*1024*1024 {
-		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeThresholdBytes = %d, want %d", cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes, 15*1024*1024)
+	if cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes != 0 {
+		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeThresholdBytes = %d, want 0 (follow upstream)", cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes)
 	}
 	if cfg.Gateway.OpenAIWS.RetryBackoffInitialMS != 120 {
 		t.Fatalf("Gateway.OpenAIWS.RetryBackoffInitialMS = %d, want 120", cfg.Gateway.OpenAIWS.RetryBackoffInitialMS)
@@ -835,6 +1082,9 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		"api.kimi.ai",
 		"api.moonshot.ai",
 		"api.moonshot.cn",
+		"api.minimax.cn",
+		"ollama.com",
+		"www.ollama.com",
 	}
 	hostSet := make(map[string]struct{}, len(cfg.Security.URLAllowlist.UpstreamHosts))
 	for _, h := range cfg.Security.URLAllowlist.UpstreamHosts {
@@ -850,7 +1100,7 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		RequireAllowlist: true,
 		AllowPrivate:     cfg.Security.URLAllowlist.AllowPrivateHosts,
 	}
-	for _, host := range []string{"api.kimi.com", "api.kimi.ai"} {
+	for _, host := range []string{"api.kimi.com", "api.kimi.ai", "api.minimax.cn", "ollama.com", "www.ollama.com"} {
 		target := "https://" + host + "/coding/v1/usages"
 		normalized, err := urlvalidator.ValidateHTTPSURL(target, opts)
 		require.NoError(t, err)
@@ -1395,6 +1645,75 @@ func TestValidateServerFrontendURL(t *testing.T) {
 	}
 }
 
+func TestValidateServerFrontendURLAllowlist(t *testing.T) {
+	resetViperWithJWTSecret(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+
+	cfg.Server.FrontendURLAllowlist = []string{
+		" https://mirror.example.com/ ",
+		"https://mirror.example.com",
+		"https://alt.example.com:8443/portal/",
+		"http://[::1]:3000/",
+	}
+	require.NoError(t, cfg.Validate())
+	require.Equal(t, []string{
+		"https://mirror.example.com",
+		"https://alt.example.com:8443/portal",
+		"http://[::1]:3000",
+	}, cfg.Server.FrontendURLAllowlist)
+
+	invalidCases := []struct {
+		name  string
+		entry string
+	}{
+		{name: "empty", entry: ""},
+		{name: "whitespace", entry: "   "},
+		{name: "relative", entry: "/relative"},
+		{name: "ftp scheme", entry: "ftp://mirror.example.com"},
+		{name: "javascript scheme", entry: "javascript:alert(1)"},
+		{name: "missing host", entry: "https://"},
+		{name: "empty hostname with port", entry: "https://:443"},
+		{name: "trailing colon", entry: "https://mirror.example.com:"},
+		{name: "invalid port", entry: "https://mirror.example.com:99999"},
+		{name: "wildcard host", entry: "https://*.example.com"},
+		{name: "userinfo", entry: "https://user:pass@mirror.example.com"},
+		{name: "empty userinfo", entry: "https://@mirror.example.com"},
+		{name: "query", entry: "https://mirror.example.com?utm=1"},
+		{name: "empty query", entry: "https://mirror.example.com?"},
+		{name: "fragment", entry: "https://mirror.example.com#section"},
+		{name: "empty fragment", entry: "https://mirror.example.com#"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.Server.FrontendURLAllowlist = []string{tc.entry}
+			require.Error(t, cfg.Validate(), "expected error for %q", tc.entry)
+		})
+	}
+}
+
+func TestLoadServerFrontendURLAllowlistFromEnvironment(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("SERVER_FRONTEND_URL_ALLOWLIST", " https://a.example.com/ , https://a.example.com , https://b.example.com/app/ ")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"https://a.example.com",
+		"https://b.example.com/app",
+	}, cfg.Server.FrontendURLAllowlist)
+
+	resetViperWithJWTSecret(t)
+	viper.Set("server.frontend_url_allowlist", []string{"https://yaml.example.com"})
+	t.Setenv("SERVER_FRONTEND_URL_ALLOWLIST", "")
+
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Server.FrontendURLAllowlist)
+}
+
 func TestValidateFrontendRedirectURL(t *testing.T) {
 	if err := ValidateFrontendRedirectURL("/auth/callback"); err != nil {
 		t.Fatalf("ValidateFrontendRedirectURL relative error: %v", err)
@@ -1449,18 +1768,20 @@ func TestValidateOpsCleanupScheduleRequired(t *testing.T) {
 
 func TestValidateConcurrencyPingInterval(t *testing.T) {
 	resetViperWithJWTSecret(t)
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() error: %v", err)
-	}
-	cfg.Concurrency.PingInterval = 3
-	err = cfg.Validate()
-	if err == nil {
-		t.Fatalf("Validate() expected error for concurrency.ping_interval")
-	}
-	if !strings.Contains(err.Error(), "concurrency.ping_interval") {
-		t.Fatalf("Validate() expected concurrency.ping_interval error, got: %v", err)
+	for _, interval := range []int{-1, 0, 1, 3, 4, 5, 10, 30, 31} {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		cfg.Concurrency.PingInterval = interval
+		err = cfg.Validate()
+		valid := interval == 0 || (interval >= 5 && interval <= 30)
+		if valid && err != nil {
+			t.Errorf("Validate() interval %d: %v", interval, err)
+		}
+		if !valid && (err == nil || !strings.Contains(err.Error(), "concurrency.ping_interval")) {
+			t.Errorf("Validate() interval %d: expected concurrency.ping_interval error, got %v", interval, err)
+		}
 	}
 }
 
@@ -1598,6 +1919,16 @@ func TestValidateConfigErrors(t *testing.T) {
 		mutate  func(*Config)
 		wantErr string
 	}{
+		{
+			name:    "negative ingress memory budget",
+			mutate:  func(c *Config) { c.Gateway.RequestBodyMemoryBudgetBytes = -1 },
+			wantErr: "gateway.request_body_memory_budget_bytes",
+		},
+		{
+			name:    "negative upload timeout",
+			mutate:  func(c *Config) { c.Gateway.RequestBodyReadTimeoutSeconds = -1 },
+			wantErr: "gateway.request_body_read_timeout_seconds",
+		},
 		{
 			name:    "server read header timeout",
 			mutate:  func(c *Config) { c.Server.ReadHeaderTimeout = 0 },
@@ -1863,6 +2194,16 @@ func TestValidateConfigErrors(t *testing.T) {
 			name:    "gateway openai response header timeout",
 			mutate:  func(c *Config) { c.Gateway.OpenAIResponseHeaderTimeout = -1 },
 			wantErr: "gateway.openai_response_header_timeout",
+		},
+		{
+			name:    "gateway gemini same account retries negative",
+			mutate:  func(c *Config) { c.Gateway.MaxSameAccountRetriesGemini = -1 },
+			wantErr: "gateway.max_same_account_retries_gemini",
+		},
+		{
+			name:    "gateway gemini same account retries too large",
+			mutate:  func(c *Config) { c.Gateway.MaxSameAccountRetriesGemini = 11 },
+			wantErr: "gateway.max_same_account_retries_gemini",
 		},
 		{
 			name:    "gateway openai first output timeout below minimum",
@@ -2692,4 +3033,77 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadGracefulShutdownAndReloadConfig(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Zero(t, cfg.Server.ShutdownDrainSeconds)
+		require.Equal(t, 5, cfg.Server.ShutdownTimeoutSeconds)
+		require.Equal(t, 600, cfg.Server.GracefulReloadTimeoutSeconds)
+		require.False(t, cfg.Gateway.Scheduling.SkipStartupSlotCleanup)
+	})
+
+	t.Run("environment override", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "10")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "30")
+		t.Setenv("SERVER_GRACEFUL_RELOAD_TIMEOUT_SECONDS", "900")
+		t.Setenv("GATEWAY_SCHEDULING_SKIP_STARTUP_SLOT_CLEANUP", "true")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 10, cfg.Server.ShutdownDrainSeconds)
+		require.Equal(t, 30, cfg.Server.ShutdownTimeoutSeconds)
+		require.Equal(t, 900, cfg.Server.GracefulReloadTimeoutSeconds)
+		require.True(t, cfg.Gateway.Scheduling.SkipStartupSlotCleanup)
+	})
+
+	t.Run("invalid values are rejected", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "-1")
+		_, err := Load()
+		require.ErrorContains(t, err, "server.shutdown_drain_seconds")
+
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "0")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "0")
+		_, err = Load()
+		require.ErrorContains(t, err, "server.shutdown_timeout_seconds")
+
+		resetViperWithJWTSecret(t)
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "5")
+		t.Setenv("SERVER_GRACEFUL_RELOAD_TIMEOUT_SECONDS", "0")
+		_, err = Load()
+		require.ErrorContains(t, err, "server.graceful_reload_timeout_seconds")
+	})
+}
+
+func TestGetServerShutdownHardTimeout(t *testing.T) {
+	t.Run("default floor is 30s", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("CONFIG_FILE", filepath.Join(tmpDir, "missing.yaml"))
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "")
+		require.Equal(t, 30*time.Second, GetServerShutdownHardTimeout())
+	})
+
+	t.Run("expands from env drain and timeout plus cleanup margin", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("CONFIG_FILE", filepath.Join(tmpDir, "missing.yaml"))
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "20")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "45")
+		require.Equal(t, 80*time.Second, GetServerShutdownHardTimeout())
+	})
+
+	t.Run("reads config file settings", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("server:\n  shutdown_drain_seconds: 15\n  shutdown_timeout_seconds: 30\n"), 0o600))
+		t.Setenv("CONFIG_FILE", cfgPath)
+		t.Setenv("SERVER_SHUTDOWN_DRAIN_SECONDS", "")
+		t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", "")
+		require.Equal(t, 60*time.Second, GetServerShutdownHardTimeout())
+	})
 }

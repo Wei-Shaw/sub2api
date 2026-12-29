@@ -101,8 +101,9 @@ type channelCache struct {
 	groupPlatform           map[int64]string                                    // groupID → platform
 
 	// 冷路径（CRUD 操作）
-	byID     map[int64]*Channel
-	loadedAt time.Time
+	byID            map[int64]*Channel
+	loadedAt        time.Time
+	isErrorFallback bool
 }
 
 // ChannelMappingResult 渠道映射查找结果
@@ -282,6 +283,7 @@ func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 func (s *ChannelService) storeErrorCache() {
 	errorCache := newEmptyChannelCache()
 	errorCache.loadedAt = time.Now().Add(-(channelCacheTTL - channelErrorTTL))
+	errorCache.isErrorFallback = true
 	s.cache.Store(errorCache)
 }
 
@@ -507,6 +509,45 @@ func (s *ChannelService) GetChannelForGroup(ctx context.Context, groupID int64) 
 	return ch.Clone(), nil
 }
 
+// GetChannelForGroupStrict 与 GetChannelForGroup 类似，但在数据库加载失败后的短时
+// error-backoff 空缓存窗口期内仍返回错误，供安全/特性开关实现 fail-closed 策略。
+func (s *ChannelService) GetChannelForGroupStrict(ctx context.Context, groupID int64) (*Channel, error) {
+	cache, err := s.loadCache(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cache.isErrorFallback {
+		return nil, fmt.Errorf("channel cache is in error backoff state")
+	}
+	ch, ok := cache.channelByGroupID[groupID]
+	if !ok || !ch.IsActive() {
+		return nil, nil
+	}
+	return ch.Clone(), nil
+}
+
+// ResponseModelExposedChannels 返回给定渠道 ID 中开启了"向用户显示实际响应模型"的集合。
+// 只读取内存缓存（与网关热路径共用），不会产生额外的数据库查询。
+func (s *ChannelService) ResponseModelExposedChannels(ctx context.Context, ids []int64) map[int64]bool {
+	if s == nil || len(ids) == 0 {
+		return nil
+	}
+	cache, err := s.loadCache(ctx)
+	if err != nil || cache == nil {
+		return nil
+	}
+	var out map[int64]bool
+	for _, id := range ids {
+		if ch, ok := cache.byID[id]; ok && ch.IsResponseModelExposed() {
+			if out == nil {
+				out = make(map[int64]bool, len(ids))
+			}
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // GetGroupPlatform 获取分组的平台标识（从缓存）
 func (s *ChannelService) GetGroupPlatform(ctx context.Context, groupID int64) string {
 	cache, err := s.loadCache(ctx)
@@ -607,6 +648,10 @@ func (s *ChannelService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 // resolveMapping 基于已查找的渠道信息解析模型映射。
 // antigravity 分组依次尝试所有匹配平台，确保跨平台同名映射各自独立。
 func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappingResult {
+	return resolveMappingForPlatform(lk, groupID, lk.platform, model)
+}
+
+func resolveMappingForPlatform(lk *channelLookup, groupID int64, platform, model string) ChannelMappingResult {
 	// lk.channel 来自已装填的缓存，BillingModelSource 已在 populateChannelCache 阶段归一化，
 	// 这里无需重复兜底。
 	result := ChannelMappingResult{
@@ -616,7 +661,7 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 	}
 
 	modelLower := strings.ToLower(model)
-	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower); mapped != "" {
+	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, platform, modelLower); mapped != "" {
 		result.MappedModel = mapped
 		result.Mapped = true
 	}
@@ -625,15 +670,29 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 }
 
 // checkRestricted 基于已查找的渠道信息检查模型是否被限制。
-// 只在本平台的定价列表中查找。
+// 只在本平台的定价列表中查找；匹配顺序与 lookupChannelPricingNormalized 对齐
+// （字面 → Codex 归一 → 剥 ":tag"），避免基础名渠道价能计费却被模型限制误拦截。
 func checkRestricted(lk *channelLookup, groupID int64, model string) bool {
+	return checkRestrictedForPlatform(lk, groupID, lk.platform, model)
+}
+
+func checkRestrictedForPlatform(lk *channelLookup, groupID int64, platform, model string) bool {
 	if !lk.channel.RestrictModels {
 		return false
 	}
-	modelLower := strings.ToLower(model)
-	// 使用与查找定价相同的跨平台逻辑
-	if lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower) != nil {
+	modelLower := strings.ToLower(strings.TrimSpace(model))
+	if lookupPricingAcrossPlatforms(lk.cache, groupID, platform, modelLower) != nil {
 		return false
+	}
+	if normalized := normalizeKnownOpenAICodexModel(model); normalized != "" && !strings.EqualFold(normalized, strings.TrimSpace(model)) {
+		if lookupPricingAcrossPlatforms(lk.cache, groupID, platform, strings.ToLower(normalized)) != nil {
+			return false
+		}
+	}
+	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
+		if lookupPricingAcrossPlatforms(lk.cache, groupID, platform, strings.ToLower(stripped)) != nil {
+			return false
+		}
 	}
 	return true
 }
@@ -787,6 +846,7 @@ func checkPricesNotNegative(p ChannelModelPricing) error {
 		{"output_price", p.OutputPrice},
 		{"cache_write_price", p.CacheWritePrice},
 		{"cache_write_1h_price", p.CacheWrite1hPrice},
+		{"cache_write_12h_price", p.CacheWrite12hPrice},
 		{"cache_read_price", p.CacheReadPrice},
 		{"image_input_price", p.ImageInputPrice},
 		{"image_output_price", p.ImageOutputPrice},
@@ -803,6 +863,7 @@ func checkPricesNotNegative(p ChannelModelPricing) error {
 	}{
 		{"fast_multiplier", p.FastMultiplier},
 		{"flex_multiplier", p.FlexMultiplier},
+		{"ultrafast_multiplier", p.UltrafastMultiplier},
 	} {
 		if c.val != nil && *c.val <= 0 {
 			return infraerrors.BadRequest("INVALID_MULTIPLIER", fmt.Sprintf("%s must be > 0", c.field))
@@ -814,7 +875,7 @@ func checkPricesNotNegative(p ChannelModelPricing) error {
 func checkIntervalsHavePrices(p ChannelModelPricing) error {
 	for _, iv := range p.Intervals {
 		if iv.InputPrice == nil && iv.OutputPrice == nil &&
-			iv.CacheWritePrice == nil && iv.CacheWrite1hPrice == nil && iv.CacheReadPrice == nil &&
+			iv.CacheWritePrice == nil && iv.CacheWrite1hPrice == nil && iv.CacheWrite12hPrice == nil && iv.CacheReadPrice == nil &&
 			iv.PerRequestPrice == nil && iv.InputMultiplier == nil &&
 			iv.OutputMultiplier == nil && iv.CacheWriteMultiplier == nil &&
 			iv.CacheReadMultiplier == nil {
@@ -973,7 +1034,7 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 		channel.BillingModelSource = input.BillingModelSource
 	}
 	if input.FeaturesConfig != nil {
-		channel.FeaturesConfig = input.FeaturesConfig
+		channel.FeaturesConfig = mergeWebSearchEmulationDimensions(channel.FeaturesConfig, input.FeaturesConfig)
 	}
 	if input.ApplyPricingToAccountStats != nil {
 		channel.ApplyPricingToAccountStats = *input.ApplyPricingToAccountStats
@@ -986,6 +1047,65 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 
 // checkGroupConflicts 检查待关联的分组是否已属于其他渠道。
 // channelID 为当前渠道 ID（Create 时传 0）。
+// mergeWebSearchEmulationDimensions keeps the per-platform dimensions of
+// features_config.web_search_emulation across channel updates.
+//
+// Why: the key is a map keyed by platform ("anthropic", "openai", ...), but
+// UpdateChannel replaces features_config as a whole block. A client that only
+// knows about a subset of platforms (the admin UI used to submit the anthropic
+// dimension only) therefore erased every other platform's setting on each save —
+// silently disabling web search emulation for openai/command_code/... channels.
+//
+// Rules:
+//   - key present in the request: request dimensions win, missing dimensions are
+//     inherited from the current value;
+//   - key absent from the request: the whole key is inherited, so clients that do
+//     not know the feature cannot wipe it;
+//   - explicit empty object {} or null: treated as "clear" and replaces the value.
+//
+// Other features_config keys keep the historical whole-block replacement
+// semantics. No generic deep merge is performed: nested objects are replaced as
+// a unit so deleting a dimension stays expressible.
+func mergeWebSearchEmulationDimensions(existing, incoming map[string]any) map[string]any {
+	if incoming == nil {
+		return nil
+	}
+	current, _ := existing[featureKeyWebSearchEmulation].(map[string]any)
+	rawIncoming, present := incoming[featureKeyWebSearchEmulation]
+	incomingDims, incomingIsMap := rawIncoming.(map[string]any)
+
+	if !present && len(current) > 0 {
+		return withWebSearchEmulationKey(incoming, current)
+	}
+	if !incomingIsMap || len(current) == 0 || len(incomingDims) == 0 {
+		return incoming
+	}
+
+	merged := make(map[string]any, len(incomingDims)+len(current))
+	for platform, value := range current {
+		merged[platform] = value
+	}
+	for platform, value := range incomingDims {
+		merged[platform] = value
+	}
+	return withWebSearchEmulationKey(incoming, merged)
+}
+
+// withWebSearchEmulationKey returns a copy of incoming whose
+// web_search_emulation key points at a copy of value.
+func withWebSearchEmulationKey(incoming, value map[string]any) map[string]any {
+	out := make(map[string]any, len(incoming)+1)
+	for key, item := range incoming {
+		out[key] = item
+	}
+	copied := make(map[string]any, len(value))
+	for platform, item := range value {
+		copied[platform] = item
+	}
+	out[featureKeyWebSearchEmulation] = copied
+	return out
+}
+
 func (s *ChannelService) checkGroupConflicts(ctx context.Context, channelID int64, groupIDs []int64) error {
 	if len(groupIDs) == 0 {
 		return nil

@@ -20,6 +20,8 @@ func TestSonnet55ToolsetDropsLegacyStreamingBeta(t *testing.T) {
 		toolType string
 		wantDrop bool
 	}{
+		{"opus 5.6 computer toolset", "claude-opus-5-6", "computer_toolset_20260801", true},
+		{"sonnet 5.6 browser toolset", "claude-sonnet-5-6", "browser_toolset_20260801", true},
 		{"computer toolset", "claude-sonnet-5-5", "computer_toolset_20260801", true},
 		{"browser toolset", "claude-sonnet-5-5", "browser_toolset_20260801", true},
 		{"legacy computer", "claude-sonnet-5-5", "computer_20251124", false},

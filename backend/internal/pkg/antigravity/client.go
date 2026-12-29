@@ -3,6 +3,7 @@ package antigravity
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,20 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	isStream := action == "streamGenerateContent"
 	if isStream {
 		apiURL += "?alt=sse"
+		var compressed bytes.Buffer
+		// 图片等大请求体每次重试都会重新压缩，用 BestSpeed 控制 CPU 开销
+		writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+		if err != nil {
+			return nil, fmt.Errorf("创建流式请求体压缩器失败: %w", err)
+		}
+		if _, err := writer.Write(body); err != nil {
+			_ = writer.Close()
+			return nil, fmt.Errorf("压缩流式请求体失败: %w", err)
+		}
+		if err := writer.Close(); err != nil {
+			return nil, fmt.Errorf("完成流式请求体压缩失败: %w", err)
+		}
+		body = compressed.Bytes()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
@@ -44,10 +59,13 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 		return nil, err
 	}
 
-	// 基础 Headers（与 Antigravity-Manager 保持一致，只设置这 3 个）
+	// 基础 Headers（与 Antigravity-Manager 保持一致）
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("User-Agent", GetUserAgentForContext(ctx))
+	if isStream {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 
 	return req, nil
 }
@@ -231,6 +249,8 @@ func TierIDToPlanType(tierID string) string {
 	switch strings.ToLower(strings.TrimSpace(tierID)) {
 	case "free-tier":
 		return "Free"
+	case "g1-plus-tier":
+		return "Plus"
 	case "g1-pro-tier":
 		return "Pro"
 	case "g1-ultra-tier":
@@ -239,8 +259,39 @@ func TierIDToPlanType(tierID string) string {
 		if tierID == "" {
 			return "Free"
 		}
+		// Google 新增的细分档位（如 g1-ultra-lite-tier、g1-pro-plus-tier、g1-plus-*-tier）仍归入 Ultra / Pro / Plus。
+		if plan := paidPlanFromTierID(tierID); plan != "" {
+			return plan
+		}
 		return tierID
 	}
+}
+
+// paidPlanFromTierID 识别 g1-ultra-*-tier / g1-pro-*-tier / g1-plus-*-tier 形式的付费档位 ID，未知时返回空串。
+func paidPlanFromTierID(tierID string) string {
+	id := strings.ToLower(strings.TrimSpace(tierID))
+	if !strings.HasSuffix(id, "-tier") {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(id, "g1-ultra-"):
+		return "Ultra"
+	case strings.HasPrefix(id, "g1-pro-"):
+		return "Pro"
+	case strings.HasPrefix(id, "g1-plus-"):
+		return "Plus"
+	default:
+		return ""
+	}
+}
+
+// IsPaidPlanType 判断账号记录的 plan_type 是否为付费套餐，兼容旧记录里直接保存的档位 ID。
+func IsPaidPlanType(planType string) bool {
+	switch strings.ToLower(strings.TrimSpace(planType)) {
+	case "plus", "pro", "ultra":
+		return true
+	}
+	return paidPlanFromTierID(planType) != ""
 }
 
 // Client Antigravity API 客户端
@@ -653,8 +704,22 @@ type FetchAvailableModelsResponse struct {
 }
 
 // FetchAvailableModels 获取可用模型和配额信息，返回解析后的结构体和原始 JSON
-// 支持 URL fallback：sandbox → daily → prod
+// 保留旧调用的 URL fallback：prod → daily。
 func (c *Client) FetchAvailableModels(ctx context.Context, accessToken, projectID string, bodyLimit int64) (*FetchAvailableModelsResponse, map[string]any, error) {
+	return c.fetchAvailableModels(ctx, BaseURLs, accessToken, projectID, bodyLimit, false)
+}
+
+// FetchAvailableModelsFromURL 获取指定端点的模型目录，不回退到其他端点。
+// 模型发现应使用与生成请求相同的端点，避免返回该端点无法访问的模型。
+func (c *Client) FetchAvailableModelsFromURL(ctx context.Context, baseURL, accessToken, projectID string, bodyLimit int64) (*FetchAvailableModelsResponse, map[string]any, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil, nil, errors.New("fetchAvailableModels base URL is required")
+	}
+	return c.fetchAvailableModels(ctx, []string{baseURL}, accessToken, projectID, bodyLimit, true)
+}
+
+func (c *Client) fetchAvailableModels(ctx context.Context, availableURLs []string, accessToken, projectID string, bodyLimit int64, fixedEndpoint bool) (*FetchAvailableModelsResponse, map[string]any, error) {
 	if c == nil || c.httpClient == nil {
 		return nil, nil, errors.New("antigravity client is not configured")
 	}
@@ -668,10 +733,10 @@ func (c *Client) FetchAvailableModels(ctx context.Context, accessToken, projectI
 		return nil, nil, fmt.Errorf("序列化请求失败: %w", err)
 	}
 
-	// 固定顺序：prod -> daily
-	availableURLs := BaseURLs
-
 	fetchClient := c.fetchAvailableModelsHTTPClient()
+	if fixedEndpoint {
+		fetchClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	var lastErr error
 	for urlIdx, baseURL := range availableURLs {
 		apiURL := baseURL + "/v1internal:fetchAvailableModels"

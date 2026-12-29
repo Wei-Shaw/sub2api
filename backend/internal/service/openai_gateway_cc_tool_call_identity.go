@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -62,42 +61,70 @@ func stripEmptyChatToolCallIdentity(payload []byte) ([]byte, bool) {
 	if !gjson.ValidBytes(payload) {
 		return payload, false
 	}
-	choices := gjson.GetBytes(payload, "choices")
+	choices := parseRawJSONView(payload).Get("choices")
 	if !choices.Exists() || !choices.IsArray() {
 		return payload, false
 	}
-	updated := payload
-	changed := false
-	for ci, choice := range choices.Array() {
+	var edits []jsonSpanEdit
+	failed := false
+	choices.ForEach(func(_, choice gjson.Result) bool {
 		delta := choice.Get("delta")
 		if !delta.Exists() || !delta.IsObject() {
-			continue
+			return true
 		}
 		toolCalls := delta.Get("tool_calls")
 		if !toolCalls.Exists() || !toolCalls.IsArray() {
-			continue
+			return true
 		}
-		for ti, tc := range toolCalls.Array() {
+		toolCalls.ForEach(func(_, tc gjson.Result) bool {
+			if !tc.IsObject() {
+				return true
+			}
+			dropID := false
 			if id := tc.Get("id"); id.Exists() && id.Type == gjson.String && id.Str == "" {
-				next, err := sjson.DeleteBytes(updated, "choices."+strconv.Itoa(ci)+".delta.tool_calls."+strconv.Itoa(ti)+".id")
-				if err != nil {
-					return payload, false
-				}
-				updated = next
-				changed = true
+				dropID = true
 			}
+			dropName := false
 			if name := tc.Get("function.name"); name.Exists() && name.Type == gjson.String && name.Str == "" {
-				next, err := sjson.DeleteBytes(updated, "choices."+strconv.Itoa(ci)+".delta.tool_calls."+strconv.Itoa(ti)+".function.name")
-				if err != nil {
-					return payload, false
-				}
-				updated = next
-				changed = true
+				dropName = true
 			}
-		}
-	}
-	if !changed {
+			if !dropID && !dropName {
+				return true
+			}
+			rewritten := tc.Raw
+			if dropID {
+				next, err := sjson.Delete(rewritten, "id")
+				if err != nil {
+					failed = true
+					return false
+				}
+				rewritten = next
+			}
+			if dropName {
+				next, err := sjson.Delete(rewritten, "function.name")
+				if err != nil {
+					failed = true
+					return false
+				}
+				rewritten = next
+			}
+			if rewritten != tc.Raw {
+				edit, ok := newJSONSpanEdit(tc, rewritten)
+				if !ok {
+					failed = true
+					return false
+				}
+				edits = append(edits, edit)
+			}
+			return true
+		})
+		return !failed
+	})
+	if failed || len(edits) == 0 {
 		return payload, false
 	}
-	return updated, true
+	if out, ok := applyJSONSpanEdits(payload, edits); ok {
+		return out, true
+	}
+	return payload, false
 }

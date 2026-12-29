@@ -16,36 +16,40 @@ import (
 // repository 层 gatewayCache 附带实现（类型断言探测接入，不改 GatewayCache
 // 共享接口）；测试 stub 不实现时屏蔽能力自动降级关闭。
 type CyberSessionBlockStore interface {
-	SetCyberSessionBlocked(ctx context.Context, scopeKey string, keys []string, ttl time.Duration) error
-	IsCyberSessionScopeActive(ctx context.Context, scopeKey string) (bool, error)
+	SetCyberSessionBlocked(ctx context.Context, block CyberSessionBlock, ttl time.Duration) error
+	// CyberSessionTranscriptLengths returns the recorded transcript block
+	// lengths of the API key, or none when the source scope is inactive.
+	CyberSessionTranscriptLengths(ctx context.Context, apiKeyID int64, scopeKey string) ([]int, error)
 	FindCyberSessionBlocked(ctx context.Context, keys []string) (string, error)
 }
 
-const cyberSessionTranscriptLookupOverflowBlockKey = "transcript_lookup_limit_exceeded"
+// CyberSessionBlock is one cyber hit to persist. Keys are exact block keys;
+// TranscriptLengths records the history length of each transcript key among
+// them and, like ScopeKey, is only meaningful for transcript matching.
+type CyberSessionBlock struct {
+	APIKeyID          int64
+	ScopeKey          string
+	Keys              []string
+	TranscriptLengths []int
+}
 
 // CyberSessionExplicitBlockKey returns an inexpensive exact key when the
-// client supplies a stable session signal.
+// client supplies a stable session signal (OpenAI session headers /
+// prompt_cache_key, or Claude Code X-Claude-Code-Session-Id / structured
+// metadata.user_id session UUID).
 func CyberSessionExplicitBlockKey(apiKeyID int64, c *gin.Context, body []byte) string {
-	return hashCyberSessionBlockKey(apiKeyID, explicitOpenAISessionID(c, body))
-}
-
-// CyberSessionTranscriptBlockKeys returns the exact full-request key followed
-// by an optional rewrite-tolerant context key. The latter is emitted only after
-// model-generated history has been observed.
-func CyberSessionTranscriptBlockKeys(apiKeyID int64, body []byte) []string {
-	derived := deriveOpenAICyberTranscriptBlockKeys(apiKeyID, body)
-	if len(derived.lookupKeys) == 0 {
-		return nil
+	sessionID := explicitOpenAISessionID(c, body)
+	if sessionID == "" {
+		sessionID = ClaudeCodeSessionIDFromHeader(c)
 	}
-	keys := []string{derived.lookupKeys[len(derived.lookupKeys)-1]}
-	if derived.preLatestUserKey != "" && derived.preLatestUserKey != keys[0] {
-		keys = append(keys, derived.preLatestUserKey)
+	if sessionID == "" && len(body) > 0 {
+		if rawUserID := strings.TrimSpace(openAIRequestPayloadView(body).Get("metadata.user_id").String()); rawUserID != "" {
+			if parsed := ParseMetadataUserID(rawUserID); parsed != nil && strings.TrimSpace(parsed.SessionID) != "" {
+				sessionID = strings.TrimSpace(parsed.SessionID)
+			}
+		}
 	}
-	return keys
-}
-
-func CyberSessionTranscriptLookupKeys(apiKeyID int64, body []byte) []string {
-	return deriveOpenAICyberTranscriptBlockKeys(apiKeyID, body).lookupKeys
+	return hashCyberSessionBlockKey(apiKeyID, sessionID)
 }
 
 // CyberSessionScopeKey is a coarse, non-blocking fingerprint used only to
@@ -97,8 +101,8 @@ func (s *OpenAIGatewayService) CyberSessionBlockRuntime(ctx context.Context) (bo
 
 // MarkCyberSessionBlocked 把会话写入屏蔽表（写入点：cyber 命中后）。
 // 开关关闭、key 为空或存储不可用时静默跳过。
-func (s *OpenAIGatewayService) MarkCyberSessionBlocked(ctx context.Context, scopeKey string, keys []string) {
-	if s == nil || len(keys) == 0 {
+func (s *OpenAIGatewayService) MarkCyberSessionBlocked(ctx context.Context, block CyberSessionBlock) {
+	if s == nil || len(block.Keys) == 0 {
 		return
 	}
 	enabled, ttl := s.CyberSessionBlockRuntime(ctx)
@@ -109,7 +113,7 @@ func (s *OpenAIGatewayService) MarkCyberSessionBlocked(ctx context.Context, scop
 	if store == nil {
 		return
 	}
-	if err := store.SetCyberSessionBlocked(ctx, scopeKey, keys, ttl); err != nil {
+	if err := store.SetCyberSessionBlocked(ctx, block, ttl); err != nil {
 		logger.LegacyPrintf("service.openai_gateway", "cyber session block write failed: err=%v", err)
 	}
 }
@@ -135,28 +139,100 @@ func (s *OpenAIGatewayService) FindCyberSessionBlockedForRequest(ctx context.Con
 			return key
 		}
 	}
-	scopeKey := CyberSessionScopeKey(apiKeyID, clientIP, userAgent)
-	active, err := store.IsCyberSessionScopeActive(ctx, scopeKey)
+	lengths, err := store.CyberSessionTranscriptLengths(ctx, apiKeyID, CyberSessionScopeKey(apiKeyID, clientIP, userAgent))
 	if err != nil {
 		logger.LegacyPrintf("service.openai_gateway", "cyber session scope read failed: err=%v", err)
 		return ""
 	}
-	if !active {
-		return ""
-	}
-	transcript := deriveOpenAICyberTranscriptBlockKeys(apiKeyID, body)
-	if transcript.lookupKeysTruncated {
-		// Once the coarse scope is active, silently dropping old candidates would
-		// let a blocked client evade prefix matching by appending dummy items.
-		return cyberSessionTranscriptLookupOverflowBlockKey
-	}
-	keys := transcript.lookupKeys
+	// Blocked prefixes are recomputed only at their recorded lengths, so any
+	// number of appended items still reaches them and history length alone
+	// never decides a block.
+	keys := cyberSessionTranscriptKeysAt(apiKeyID, body, lengths)
 	if len(keys) == 0 {
 		return ""
 	}
 	key, err := store.FindCyberSessionBlocked(ctx, keys)
 	if err != nil {
 		logger.LegacyPrintf("service.openai_gateway", "cyber session block batch read failed: err=%v", err)
+		return ""
+	}
+	return key
+}
+
+func (s *GatewayService) cyberSessionBlockStore() CyberSessionBlockStore {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	store, ok := s.cache.(CyberSessionBlockStore)
+	if !ok {
+		return nil
+	}
+	return store
+}
+
+// CyberSessionBlockRuntime returns (enabled, ttl) for Anthropic/generic gateway paths.
+func (s *GatewayService) CyberSessionBlockRuntime(ctx context.Context) (bool, time.Duration) {
+	if s == nil || s.settingService == nil {
+		return false, time.Hour
+	}
+	return s.settingService.GetCyberSessionBlockRuntime(ctx)
+}
+
+// CyberPolicyLogOnly reports whether the API key owner is on the cyber/safeguard allowlist.
+func (s *GatewayService) CyberPolicyLogOnly(ctx context.Context, apiKey *APIKey) bool {
+	return s != nil && apiKey != nil && s.settingService != nil && s.settingService.IsCyberPolicyUserAllowlisted(ctx, apiKey.UserID)
+}
+
+// MarkCyberSessionBlocked writes a blocked session entry from Anthropic/generic gateway paths.
+func (s *GatewayService) MarkCyberSessionBlocked(ctx context.Context, block CyberSessionBlock) {
+	if s == nil || len(block.Keys) == 0 {
+		return
+	}
+	enabled, ttl := s.CyberSessionBlockRuntime(ctx)
+	if !enabled {
+		return
+	}
+	store := s.cyberSessionBlockStore()
+	if store == nil {
+		return
+	}
+	if err := store.SetCyberSessionBlocked(ctx, block, ttl); err != nil {
+		logger.LegacyPrintf("service.gateway", "cyber session block write failed: err=%v", err)
+	}
+}
+
+// FindCyberSessionBlockedForRequest checks whether the session is locally blocked on Anthropic/generic gateway paths.
+func (s *GatewayService) FindCyberSessionBlockedForRequest(ctx context.Context, apiKeyID int64, c *gin.Context, body []byte, clientIP, userAgent string) string {
+	enabled, _ := s.CyberSessionBlockRuntime(ctx)
+	if !enabled {
+		return ""
+	}
+	store := s.cyberSessionBlockStore()
+	if store == nil {
+		return ""
+	}
+	if explicitKey := CyberSessionExplicitBlockKey(apiKeyID, c, body); explicitKey != "" {
+		key, err := store.FindCyberSessionBlocked(ctx, []string{explicitKey})
+		if err != nil {
+			logger.LegacyPrintf("service.gateway", "cyber explicit session read failed: err=%v", err)
+			return ""
+		}
+		if key != "" {
+			return key
+		}
+	}
+	lengths, err := store.CyberSessionTranscriptLengths(ctx, apiKeyID, CyberSessionScopeKey(apiKeyID, clientIP, userAgent))
+	if err != nil {
+		logger.LegacyPrintf("service.gateway", "cyber session scope read failed: err=%v", err)
+		return ""
+	}
+	keys := cyberSessionTranscriptKeysAt(apiKeyID, body, lengths)
+	if len(keys) == 0 {
+		return ""
+	}
+	key, err := store.FindCyberSessionBlocked(ctx, keys)
+	if err != nil {
+		logger.LegacyPrintf("service.gateway", "cyber session block batch read failed: err=%v", err)
 		return ""
 	}
 	return key

@@ -36,7 +36,10 @@ func TestGeminiThinkingLevelFromBody(t *testing.T) {
 		{"budget 4000 (agy medium)", `{"generationConfig":{"thinkingConfig":{"thinkingBudget":4000}}}`, "medium"},
 		{"budget 24576", `{"generationConfig":{"thinkingConfig":{"thinkingBudget":24576}}}`, "high"},
 		{"thinkingLevel wins over budget", `{"generationConfig":{"thinkingConfig":{"thinkingBudget":24576,"thinkingLevel":"low"}}}`, "low"},
+		{"thinkingLevel minimal", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}`, "low"},
 		{"thinkingLevel medium", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MEDIUM"}}}`, "medium"},
+		{"thinkingLevel xhigh", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"XHIGH"}}}`, "xhigh"},
+		{"thinkingLevel max", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MAX"}}}`, "xhigh"},
 		{"invalid json", `{"generationConfig":`, "high"},
 	}
 	for _, tt := range tests {
@@ -74,10 +77,10 @@ func TestResolveGeminiThinkingVariant(t *testing.T) {
 		{"agy low (1000) -> -low", catalog, "gemini-3.8-flash", budget("1000"), "gemini-3.8-flash-low", true},
 		{"models/ prefix stripped", catalog, "models/gemini-3.8-flash", budget("1000"), "gemini-3.8-flash-low", true},
 		{"no thinkingConfig -> -high", catalog, "gemini-3.8-flash", []byte(`{"contents":[]}`), "gemini-3.8-flash-high", true},
-		// gemini-3.6/3.7/3.8-flash 的四个变体会被 resolveModelMapping 自动补齐，所以降级用一个不在默认表里的型号
 		{"only -high exists: low request degrades to high", map[string]string{
 			"gemini-3.5-flash-high": "gemini-3.5-flash-high",
 		}, "gemini-3.5-flash", budget("1000"), "gemini-3.5-flash-high", true},
+		// gemini-3.6/3.7/3.8-flash 的四个变体会被 resolveModelMapping 自动补齐（存量显式映射账号的兼容透传）。
 		{"injected default variants are usable", catalog, "gemini-3.6-flash", budget("1000"), "gemini-3.6-flash-low", true},
 		{"already suffixed: untouched", catalog, "gemini-3.8-flash-low", budget("-1"), "", false},
 		{"bare name explicitly mapped: untouched", catalog, "gemini-2.5-flash", budget("-1"), "", false},
@@ -90,16 +93,22 @@ func TestResolveGeminiThinkingVariant(t *testing.T) {
 		{"variant value is itself a mapping target", map[string]string{
 			"gemini-3.8-flash-high": "gemini-3.8-flash-tiered",
 		}, "gemini-3.8-flash", budget("-1"), "gemini-3.8-flash-tiered", true},
-		{"user-written bare identity passthrough: respected", map[string]string{
+		// 前端持久化的默认目录含裸名自映射；-low 由默认透传补齐，按预算命中。
+		{"persisted default bare identity passthrough still resolves when variants exist", map[string]string{
 			"gemini-3.8-flash":      "gemini-3.8-flash",
 			"gemini-3.8-flash-high": "gemini-3.8-flash-high",
-		}, "gemini-3.8-flash", budget("1000"), "", false},
-		{"runtime-injected bare passthrough (not in credentials): still resolved", map[string]string{
-			// resolveModelMapping 会补 gemini-3.7-flash → gemini-3.7-flash 的默认透传，
-			// 但 credentials 里没有这条，应当继续推导变体。
+		}, "gemini-3.8-flash", budget("1000"), "gemini-3.8-flash-low", true},
+		{"bare identity passthrough resolves a configured variant outside the default passthroughs", map[string]string{
+			"gemini-3.5-flash":      "gemini-3.5-flash",
+			"gemini-3.5-flash-high": "gemini-3.5-flash-high",
+		}, "gemini-3.5-flash", budget("1000"), "gemini-3.5-flash-high", true},
+		{"wildcard mapping does not fabricate variants for non-tiered bare model", map[string]string{
+			"gemini-2.5*": "gemini-2.5-flash",
+		}, "gemini-2.5-flash", budget("-1"), "", false},
+		{"bare model absent from whitelist: configured variant still resolved", map[string]string{
 			"gemini-3.7-flash-medium": "gemini-3.7-flash-medium",
 		}, "gemini-3.7-flash", budget("4000"), "gemini-3.7-flash-medium", true},
-		// 空 credentials 映射 → 走 DefaultAntigravityModelMapping，其中同样只有带后缀的 3.8 flash
+		// 空 credentials 映射保留默认目录兼容行为。
 		{"empty mapping falls back to default catalog", map[string]string{}, "gemini-3.8-flash", budget("-1"), "gemini-3.8-flash-high", true},
 	}
 	for _, tt := range tests {
@@ -209,4 +218,85 @@ func TestGetMappedModelResolvesBareGeminiModelForAllEntrypoints(t *testing.T) {
 	t.Run("unsupported model still reports unsupported", func(t *testing.T) {
 		require.Empty(t, svc.getMappedModel(account, "gemini-9.9-flash"))
 	})
+}
+
+// AGY Desktop / CC Switch 按教程把档位写进模型 ID（gemini-4-neon-medium、gemini-4-neon-xhigh …），
+// 并在 generationConfig.thinkingConfig 里带上同档位。已带档位后缀的 ID（含 -xhigh）必须原样转发，
+// 不能被当作裸名再次解析或被 body 里的 thinkingConfig 改写到其他档位。
+func TestGetMappedModelKeepsSuffixedGemini4TierIDs(t *testing.T) {
+	svc := &AntigravityGatewayService{}
+	account := newAntigravityAccountWithMapping(map[string]string{
+		"gemini-4-neon-low":       "gemini-4-neon-low",
+		"gemini-4-neon-medium":    "gemini-4-neon-medium",
+		"gemini-4-neon-high":      "gemini-4-neon-high",
+		"gemini-4-neon-xhigh":     "gemini-4-neon-xhigh",
+		"gemini-4-carbon-low":     "gemini-4-carbon-low",
+		"gemini-4-carbon-medium":  "gemini-4-carbon-medium",
+		"gemini-4-carbon-high":    "gemini-4-carbon-high",
+		"gemini-4-hydrogen-xhigh": "gemini-4-hydrogen-xhigh",
+	})
+
+	for _, model := range []string{
+		"gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+		"gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh",
+	} {
+		t.Run(model, func(t *testing.T) {
+			require.True(t, hasGeminiThinkingVariantSuffix(model))
+			for _, body := range []string{
+				``,
+				`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"low"}}}`,
+				`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"high"}}}`,
+				`{"generationConfig":{"thinkingConfig":{"thinkingBudget":-1}}}`,
+			} {
+				require.Equal(t, model,
+					svc.getMappedModelForThinkingLevel(account, model, geminiThinkingLevelFromBody([]byte(body))))
+			}
+		})
+	}
+
+	t.Run("bare neon still resolves through the tier catalog", func(t *testing.T) {
+		require.Equal(t, "gemini-4-neon-medium", svc.getMappedModelForThinkingLevel(account, "gemini-4-neon", "medium"))
+		// 裸名解析不会因为目录里有 -xhigh 而主动升档。
+		require.Equal(t, "gemini-4-neon-high", svc.getMappedModelForThinkingLevel(account, "gemini-4-neon", "high"))
+		// 显式请求 thinkingLevel=XHIGH 或 compat output_config.effort=xhigh/max 时命中 -xhigh；
+		// 目标模型无 -xhigh 变体时自动降级到 -high。
+		require.Equal(t, "gemini-4-neon-xhigh",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-neon",
+				geminiThinkingLevelFromBody([]byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"XHIGH"}}}`))))
+		require.Equal(t, "gemini-4-neon-xhigh",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-neon",
+				geminiThinkingLevelFromClaudeBody([]byte(`{"output_config":{"effort":"xhigh"}}`), nil)))
+		require.Equal(t, "gemini-4-neon-low",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-neon",
+				geminiThinkingLevelFromClaudeBody([]byte(`{"thinking":{"type":"disabled"},"output_config":{"effort":"xhigh"}}`), &antigravity.ThinkingConfig{Type: "disabled"})))
+		require.Equal(t, "gemini-4-carbon-high",
+			svc.getMappedModelForThinkingLevel(account, "gemini-4-carbon",
+				geminiThinkingLevelFromBody([]byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"XHIGH"}}}`))))
+	})
+}
+
+func TestTrimGeminiThinkingTierSuffix(t *testing.T) {
+	tests := []struct {
+		model    string
+		wantBase string
+		wantOK   bool
+	}{
+		{"gemini-4-neon-xhigh", "gemini-4-neon", true},
+		{"gemini-4-neon-high", "gemini-4-neon", true},
+		{"gemini-4-carbon-medium", "gemini-4-carbon", true},
+		{"gemini-3.8-flash-tiered", "gemini-3.8-flash", true},
+		{"Gemini-4-Neon-HIGH", "Gemini-4-Neon", true},
+		{"gemini-4-neon", "gemini-4-neon", false},
+		{"gemini-2.5-flash-lite", "gemini-2.5-flash-lite", false},
+		{"-high", "-high", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model, func(t *testing.T) {
+			base, ok := trimGeminiThinkingTierSuffix(tt.model)
+			require.Equal(t, tt.wantOK, ok)
+			require.Equal(t, tt.wantBase, base)
+		})
+	}
+	require.True(t, geminiModelNameCarriesThinkingTier(" gemini-4-neon-xhigh "))
+	require.False(t, geminiModelNameCarriesThinkingTier("gemini-4-carbon"))
 }

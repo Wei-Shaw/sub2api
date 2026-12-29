@@ -115,6 +115,7 @@ func ProvideGatewayHandler(
 	settingService *service.SettingService,
 	coordinator *securityaudit.Coordinator,
 	geminiCachedContentService *service.GeminiCachedContentService,
+	openAIHandler *OpenAIGatewayHandler,
 ) *GatewayHandler {
 	h := NewGatewayHandler(gatewayService, openAIGatewayService, geminiCompatService, antigravityGatewayService,
 		userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool,
@@ -122,6 +123,7 @@ func ProvideGatewayHandler(
 	h.securityAuditCoordinator = coordinator
 	h.dingTalkOrganization = dingTalkOrganization
 	h.geminiCachedContentService = geminiCachedContentService
+	h.openAIHandler = openAIHandler
 	return h
 }
 
@@ -186,6 +188,7 @@ func ProvideHandlers(
 	dingTalkOrganization *DingTalkOrganizationHandler,
 	authHandler *AuthHandler,
 	userHandler *UserHandler,
+	mcpOAuthHandler *MCPOAuthHandler,
 	apiKeyHandler *APIKeyHandler,
 	usageHandler *UsageHandler,
 	redeemHandler *RedeemHandler,
@@ -213,6 +216,7 @@ func ProvideHandlers(
 		DingTalkOrganization: dingTalkOrganization,
 		Auth:                 authHandler,
 		User:                 userHandler,
+		MCPOAuth:             mcpOAuthHandler,
 		APIKey:               apiKeyHandler,
 		Usage:                usageHandler,
 		Redeem:               redeemHandler,
@@ -241,6 +245,7 @@ var ProviderSet = wire.NewSet(
 	ProvideDingTalkOrganizationHandler,
 	NewAuthHandler,
 	NewUserHandler,
+	NewMCPOAuthHandler,
 	NewAPIKeyHandler,
 	NewUsageHandler,
 	NewRedeemHandler,

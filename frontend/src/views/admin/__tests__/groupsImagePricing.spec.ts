@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  defaultAllowImageGenerationForPlatform,
   getDefaultImagePreviewPrice,
   getDefaultVideoPreviewPrice,
   getImagePricePlaceholder,
@@ -25,6 +26,14 @@ describe("groups image pricing platform support", () => {
 
   it("keeps non-media group platforms out of the image pricing controls", () => {
     expect(supportsImagePricingPlatform("anthropic")).toBe(false);
+  });
+
+  it("defaults image generation on for Grok and Gemini-family groups only", () => {
+    expect(defaultAllowImageGenerationForPlatform("grok")).toBe(true);
+    expect(defaultAllowImageGenerationForPlatform("gemini")).toBe(true);
+    expect(defaultAllowImageGenerationForPlatform("antigravity")).toBe(true);
+    expect(defaultAllowImageGenerationForPlatform("composite")).toBe(false);
+    expect(defaultAllowImageGenerationForPlatform("openai")).toBe(false);
   });
 
   it("includes Composite groups in image pricing controls", () => {
@@ -52,6 +61,8 @@ describe("groups image pricing platform support", () => {
   it("keeps non-Grok image placeholders on the generic image card", () => {
     expect(getImagePricePlaceholder("openai", "image_price_1k")).toBe("0.134");
     expect(getDefaultImagePreviewPrice("openai", "image_price_2k")).toBe(0.201);
+    expect(getImagePricePlaceholder("openai", "image_price_8k")).toBe("");
+    expect(getDefaultImagePreviewPrice("openai", "image_price_8k")).toBeNull();
     expect(getDefaultVideoPreviewPrice("openai", "video_price_480p")).toBeNull();
   });
 });
