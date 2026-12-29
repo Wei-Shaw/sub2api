@@ -399,6 +399,7 @@ type configuredCodexModelDescriptor struct {
 	DefaultServiceTier                any                             `json:"default_service_tier"`
 	AvailabilityNUX                   any                             `json:"availability_nux"`
 	Upgrade                           any                             `json:"upgrade"`
+	BaseInstructions                  string                          `json:"base_instructions"`
 	ModelMessages                     configuredCodexModelMessages    `json:"model_messages"`
 	IncludeSkillsUsageInstructions    bool                            `json:"include_skills_usage_instructions"`
 	IncludePluginUsageInstructions    bool                            `json:"include_plugin_usage_instructions"`
@@ -2958,6 +2959,10 @@ func buildCodexModelsManifestURL(endpoint string, appendModelsPath bool, clientV
 // MarshalJSON keeps fields added by the official client, including nested tool
 // instructions, while the generated descriptor still controls routing metadata.
 func (d configuredCodexModelDescriptor) MarshalJSON() ([]byte, error) {
+	// Older Codex clients require this field even when model_messages is present.
+	if d.BaseInstructions == "" {
+		d.BaseInstructions = d.ModelMessages.InstructionsTemplate
+	}
 	type descriptor configuredCodexModelDescriptor
 	encoded, err := json.Marshal(descriptor(d))
 	if err != nil || len(d.officialMetadata) == 0 {
