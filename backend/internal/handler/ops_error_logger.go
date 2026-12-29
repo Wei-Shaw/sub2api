@@ -1206,6 +1206,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 					status = http.StatusBadRequest
 				}
 			} else {
+				if record, ok := c.Value(service.OpsUnreadStreamFailureKey).(func()); ok {
+					record()
+				}
 				// A marked in-band error is a visible request failure even though its
 				// wire status is already 200. Otherwise retain recovered attempts as a
 				// provider-health row whose 2xx status keeps it outside request SLA.

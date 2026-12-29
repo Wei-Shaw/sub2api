@@ -36,6 +36,8 @@ type openAIRawStreamTerminalState struct {
 	sawDone         bool
 	sawUsage        bool
 	sawFinishReason bool
+	// upstreamError 是上游在流里报的错，原话已经转给客户端。
+	upstreamError string
 }
 
 // ObserveDataLine 从单行 SSE `data:` 载荷中提取终止信号。payload 需已 TrimSpace。
@@ -47,6 +49,9 @@ func (t *openAIRawStreamTerminalState) ObserveDataLine(payload string) {
 	if payload == "[DONE]" {
 		t.sawDone = true
 		return
+	}
+	if t.upstreamError == "" {
+		t.upstreamError = openAIChatStreamErrorMessage(payload)
 	}
 	if usage := gjson.Get(payload, "usage"); usage.Exists() && usage.IsObject() {
 		t.sawUsage = true
@@ -61,6 +66,24 @@ func (t *openAIRawStreamTerminalState) ObserveDataLine(payload string) {
 			return
 		}
 	}
+}
+
+// openAIChatStreamErrorMessage 返回 chunk 里 error 的文字，没有报错时返回空串。
+func openAIChatStreamErrorMessage(payload string) string {
+	upstream := gjson.Get(payload, "error")
+	if !upstream.Exists() || !gjson.Valid(payload) {
+		return ""
+	}
+	if upstream.Type == gjson.String {
+		return strings.TrimSpace(upstream.Str)
+	}
+	for _, field := range []string{"message", "code", "type"} {
+		text := strings.TrimSpace(upstream.Get(field).String())
+		if text != "" && (field != "code" || text != "0") {
+			return text
+		}
+	}
+	return ""
 }
 
 // Terminated 表示上游给出过终止信号。

@@ -52,6 +52,8 @@ const (
 	OpsStreamErrorKey  = "ops_stream_error"
 	OpsStreamErrorsKey = "ops_stream_errors"
 	OpsStreamTurnKey   = "ops_stream_turn"
+	// OpsUnreadStreamFailureKey 保存一个 func()，只在 Ops 没有从流里自己读到失败时才执行，用来补记这次失败。
+	OpsUnreadStreamFailureKey = "ops_unread_stream_failure"
 
 	// Client-side configuration denials should remain visible in ops_error_logs,
 	// but should be excluded from SLA/error-rate calculations.
