@@ -3390,7 +3390,7 @@
 
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
-          <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
+          <label class="input-label">{{ form.platform === 'openai' ? t('admin.accounts.hardConcurrency') : t('admin.accounts.concurrency') }}</label>
           <input
             v-model.number="form.concurrency"
             type="number"
@@ -3402,6 +3402,11 @@
             @blur="form.concurrency = normalizePositiveIntOnBlur(form.concurrency)"
           />
         </div>
+        <OpenAISoftConcurrencyField
+          v-if="form.platform === 'openai'"
+          v-model="softConcurrency"
+          :hard-limit="resolvedConcurrency"
+        />
         <div>
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
           <input
@@ -4451,6 +4456,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import OpenAISoftConcurrencyField from '@/components/account/OpenAISoftConcurrencyField.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   applyOpenAIImageSizeTiersToExtra,
@@ -5430,6 +5436,7 @@ const tempUnschedPresets = computed(() => [
   }
 ])
 
+const softConcurrency = ref<number | ''>('')
 const form = reactive({
   name: '',
   notes: '',
@@ -6049,6 +6056,7 @@ const resetForm = () => {
   form.credentials = {}
   form.proxy_id = null
   form.concurrency = 10
+  softConcurrency.value = ''
   form.load_factor = null
   form.priority = 1
   form.rate_multiplier = 1
@@ -6183,6 +6191,7 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   }
 
   const extra: Record<string, unknown> = { ...(base || {}) }
+  if (softConcurrency.value) extra.openai_soft_concurrency = softConcurrency.value
   if (accountCategory.value === 'oauth-based') {
     extra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value
     extra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiOAuthResponsesWebSocketV2Mode.value)

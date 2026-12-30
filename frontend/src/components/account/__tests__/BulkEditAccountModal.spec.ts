@@ -292,6 +292,19 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
+  it.each([['8', 8], ['', 0]])('批量设置或清除软并发（%s）时保留原硬上限', async (value, expected) => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
+    const field = wrapper.get('input[name="openai_soft_concurrency"]')
+    expect(field.attributes('disabled')).toBeDefined()
+    await wrapper.get(`input[aria-controls="${field.attributes('id')}"]`).setValue(true)
+    await field.setValue(value)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { openai_soft_concurrency: expected }
+    })
+  })
+
   it('OpenAI OAuth 批量编辑可开启 namespace 摊平兼容开关', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],

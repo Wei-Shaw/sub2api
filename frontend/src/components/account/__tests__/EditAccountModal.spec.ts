@@ -1009,6 +1009,23 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it('loads and clears the soft concurrency limit without changing the hard limit', async () => {
+    const account = buildAccount()
+    account.concurrency = 10
+    account.extra = { openai_soft_concurrency: 8 }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const field = wrapper.get<HTMLInputElement>('input[name="openai_soft_concurrency"]')
+    expect(field.element.value).toBe('8')
+    expect(field.attributes('max')).toBe('10')
+    await field.setValue('')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload.concurrency).toBe(10)
+    expect(payload.extra).not.toHaveProperty('openai_soft_concurrency')
+  })
+
   it('loads and submits the per-account OpenAI long-context billing toggle', async () => {
     const account = buildAccount()
     account.extra = {

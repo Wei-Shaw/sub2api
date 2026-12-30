@@ -358,6 +358,28 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
     expect(createAccountMock).toHaveBeenCalledTimes(1)
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBe(false)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('openai_soft_concurrency')
+  })
+
+  it.each(['8', '0'])('creates an OpenAI account with a soft concurrency limit of %s', async (value) => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('reserve test')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    const field = wrapper.get<HTMLInputElement>('input[name="openai_soft_concurrency"]')
+    await field.setValue(value)
+    expect(field.element.checkValidity()).toBe(true)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    const payload = createAccountMock.mock.calls[0]?.[0]
+    expect(payload.concurrency).toBe(10)
+    if (value === '0') {
+      expect(payload.extra).not.toHaveProperty('openai_soft_concurrency')
+    } else {
+      expect(payload.extra.openai_soft_concurrency).toBe(8)
+    }
   })
 
   it('omits the upstream request id header from extra when left empty', async () => {
