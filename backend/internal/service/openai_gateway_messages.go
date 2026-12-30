@@ -662,7 +662,7 @@ func (s *OpenAIGatewayService) handleAnthropicErrorResponse(
 	account *Account,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
-	return s.handleCompatErrorResponse(resp, c, account, writeAnthropicError, requestedModel...)
+	return s.handleCompatErrorResponseWithCode(resp, c, account, writeAnthropicError, writeAnthropicErrorWithCode, requestedModel...)
 }
 
 // handleAnthropicBufferedStreamingResponse reads all Responses SSE events from
@@ -1625,6 +1625,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 // body would be unreadable to the client's SSE parser, so the error is written
 // as an SSE error event instead.
 func writeAnthropicError(c *gin.Context, statusCode int, errType, message string) {
+	writeAnthropicErrorWithCode(c, statusCode, errType, message, "")
+}
+
+func writeAnthropicErrorWithCode(c *gin.Context, statusCode int, errType, message, code string) {
 	MarkResponseCommitted(c)
 	if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
 		if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(errType, message)); err == nil {
@@ -1632,13 +1636,11 @@ func writeAnthropicError(c *gin.Context, statusCode int, errType, message string
 		}
 		return
 	}
-	c.JSON(statusCode, gin.H{
-		"type": "error",
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
+	detail := gin.H{"type": errType, "message": message}
+	if code != "" {
+		detail["code"] = code
+	}
+	c.JSON(statusCode, gin.H{"type": "error", "error": detail})
 }
 
 // buildAnthropicStreamErrorSSE builds one Anthropic SSE `error` event so a

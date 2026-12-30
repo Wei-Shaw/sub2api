@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -43,6 +44,96 @@ func newOpenAIUpstreamErrorResponse(statusCode int, body string) *http.Response 
 
 func newOpenAIUpstreamErrorTestAccount() *Account {
 	return &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Name: "acct"}
+}
+
+func TestHandleAnthropicErrorResponse_PublicBadRequestCode(t *testing.T) {
+	const message = "[code=upstream_error] The request could not be completed."
+	for _, tc := range []struct {
+		name  string
+		field string
+		want  string
+	}{
+		{"upstream failure", `"code":"upstream_error",`, "upstream_error"},
+		{"parameter error", `"code":"unsupported_parameter",`, "unsupported_parameter"},
+		{"invalid tool schema", `"code":"invalid_function_parameters",`, "invalid_function_parameters"},
+		{"message prefix only", "", ""},
+		{"empty", `"code":"",`, ""},
+		{"blank", `"code":"   ",`, ""},
+		{"null", `"code":null,`, ""},
+		{"number", `"code":123,`, ""},
+		{"object", `"code":{"value":"upstream_error"},`, ""},
+		{"internal identifier", `"code":"internal_request_123",`, ""},
+		{"free text", `"code":"upstream_error: more details",`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newOpenAIUpstreamErrorTestContext(t)
+			c.Request.URL.Path = "/v1/messages"
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			account := newOpenAIUpstreamErrorTestAccount()
+			resp := newOpenAIUpstreamErrorResponse(http.StatusBadRequest,
+				`{"error":{`+tc.field+`"message":"`+message+`","param":"private.field"},"detail":"internal"}`)
+			body, msg := svc.readOpenAIUpstreamError(resp)
+			require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(c.Request.Context(), c, account, resp, body, msg, "test-model"))
+
+			_, err := svc.handleAnthropicErrorResponse(resp, c, account, "test-model")
+			require.Error(t, err)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			want := gin.H{"type": "invalid_request_error", "message": message}
+			if tc.want != "" {
+				want["code"] = tc.want
+			}
+			var result gin.H
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+			require.Equal(t, gin.H{"type": "error", "error": map[string]any(want)}, result)
+		})
+	}
+}
+
+func TestHandleAnthropicErrorResponse_BadRequestRuleStillWins(t *testing.T) {
+	c, rec := newOpenAIUpstreamErrorTestContext(t)
+	c.Request.URL.Path = "/v1/messages"
+	rules := &ErrorPassthroughService{}
+	rules.setLocalCache([]*model.ErrorPassthroughRule{
+		newNonFailoverPassthroughRule(http.StatusBadRequest, "rejected", http.StatusUnprocessableEntity, "Try a different input"),
+	})
+	BindErrorPassthroughService(c, rules)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	resp := newOpenAIUpstreamErrorResponse(http.StatusBadRequest, `{"error":{"message":"rejected","code":"upstream_error"}}`)
+
+	_, err := svc.handleAnthropicErrorResponse(resp, c, newOpenAIUpstreamErrorTestAccount())
+	require.Error(t, err)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	require.JSONEq(t, `{"type":"error","error":{"type":"upstream_error","message":"Try a different input"}}`, rec.Body.String())
+}
+
+func TestHandleAnthropicErrorResponse_CodeScope(t *testing.T) {
+	const body = `{"error":{"message":"rejected","code":"upstream_error"}}`
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	t.Run("other status", func(t *testing.T) {
+		c, rec := newOpenAIUpstreamErrorTestContext(t)
+		c.Request.URL.Path = "/v1/messages"
+		_, err := svc.handleAnthropicErrorResponse(newOpenAIUpstreamErrorResponse(http.StatusUnprocessableEntity, body), c, newOpenAIUpstreamErrorTestAccount())
+		require.Error(t, err)
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		require.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"rejected"}}`, rec.Body.String())
+	})
+	t.Run("committed stream", func(t *testing.T) {
+		c, rec := newOpenAIUpstreamErrorTestContext(t)
+		c.Request.URL.Path = "/v1/messages"
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeaderNow()
+		_, err := svc.handleAnthropicErrorResponse(newOpenAIUpstreamErrorResponse(http.StatusBadRequest, body), c, newOpenAIUpstreamErrorTestAccount())
+		require.Error(t, err)
+		require.Equal(t, buildAnthropicStreamErrorSSE("invalid_request_error", "rejected"), rec.Body.String())
+	})
+	t.Run("chat completions", func(t *testing.T) {
+		c, rec := newOpenAIUpstreamErrorTestContext(t)
+		c.Request.URL.Path = "/v1/chat/completions"
+		_, err := svc.handleChatCompletionsErrorResponse(newOpenAIUpstreamErrorResponse(http.StatusBadRequest, body), c, newOpenAIUpstreamErrorTestAccount())
+		require.Error(t, err)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.JSONEq(t, `{"error":{"type":"invalid_request_error","message":"rejected"}}`, rec.Body.String())
+	})
 }
 
 type modelNotFoundManagedAccountRepo struct{ AccountRepository }
