@@ -1730,6 +1730,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_oauth_passthrough",
 		// 透传账号显式开启按模型筛选后，候选过滤同样依赖本投影里的开关判定白名单。
 		"openai_passthrough_model_filter",
+		service.OpenAIPassthroughPreserveClientToolsExtraKey,
 		// OpenAI video_read 账号级桥接开关必须进投影：候选过滤按
 		// CodexVideoReadBridgeOverride 判断 OAuth 与 API Key 账号是否显式启用/禁用 video_read。
 		service.CodexVideoReadBridgeExtraKey,
