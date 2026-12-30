@@ -2,6 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"maps"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -117,19 +119,26 @@ func mergeRawGeminiGroundingMetadata(dst, src map[string]any) map[string]any {
 			dst["webSearchQueries"] = merged
 		}
 	}
-	if chunks, ok := src["groundingChunks"].([]any); ok && len(chunks) > 0 {
-		existing, _ := dst["groundingChunks"].([]any)
-		if len(chunks) >= len(existing) {
-			dst["groundingChunks"] = chunks
-		}
-	}
-	if supports, ok := src["groundingSupports"].([]any); ok && len(supports) > 0 {
-		existing, _ := dst["groundingSupports"].([]any)
-		if len(supports) >= len(existing) {
-			dst["groundingSupports"] = supports
+	for _, key := range []string{"groundingChunks", "groundingSupports"} {
+		if items, ok := src[key].([]any); ok && len(items) > 0 {
+			existing, _ := dst[key].([]any)
+			dst[key] = appendGeminiGroundingItems(existing, items)
 		}
 	}
 	return dst
+}
+
+// appendGeminiGroundingItems 合并两帧的列表。Gemini 每帧只带新增的来源，groundingChunkIndices 按各帧依次拼接后的
+// 顺序编号（https://ai.google.dev/api/generate-content）；重发全量的上游，其中一份是另一份的开头，取长的。
+func appendGeminiGroundingItems(existing, items []any) []any {
+	shared := min(len(existing), len(items))
+	if reflect.DeepEqual(existing[:shared], items[:shared]) {
+		if len(items) > len(existing) {
+			return items
+		}
+		return existing
+	}
+	return append(existing, items...)
 }
 
 func attachGeminiGroundingMetadata(response map[string]any, rawGrounding map[string]any) map[string]any {
@@ -149,8 +158,13 @@ func attachGeminiGroundingMetadata(response map[string]any, rawGrounding map[str
 		cand = map[string]any{}
 		candidates[0] = cand
 	}
+	// rawGrounding 已含各帧累计的内容，existing 只是其中一帧，不能再合并一次。
 	existing, _ := cand["groundingMetadata"].(map[string]any)
-	cand["groundingMetadata"] = mergeRawGeminiGroundingMetadata(existing, rawGrounding)
+	if existing == nil {
+		existing = make(map[string]any, len(rawGrounding))
+	}
+	maps.Copy(existing, rawGrounding)
+	cand["groundingMetadata"] = existing
 	return response
 }
 
