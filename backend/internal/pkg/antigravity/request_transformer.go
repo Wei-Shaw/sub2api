@@ -555,6 +555,9 @@ func isPlainTextPart(p GeminiPart) bool {
 // 导出供跨包使用（如 gemini_native_signature_cleaner 跨账号修复）
 const DummyThoughtSignature = "skip_thought_signature_validator"
 
+// webSearchToolUseIDPrefix 与 service 包的同名常量一致。
+const webSearchToolUseIDPrefix = "srvtoolu_ws_"
+
 // buildParts 构建消息的 parts
 // allowDummyThought: 只有 Gemini 模型支持 dummy thought signature
 func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDummyThought, multimodalToolResults bool) ([]GeminiPart, bool, error) {
@@ -640,6 +643,14 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 				part.ThoughtSignature = DummyThoughtSignature
 			}
 			parts = append(parts, part)
+
+		case "server_tool_use", "web_search_tool_result":
+			// 网关生成的搜索块以文字带回；Anthropic 签发的仍跳过，加密内容对 Gemini 没有用。
+			if strings.HasPrefix(block.ID+block.ToolUseID, webSearchToolUseIDPrefix) {
+				if raw, err := json.Marshal(block); err == nil {
+					parts = append(parts, GeminiPart{Text: string(raw)})
+				}
+			}
 
 		case "tool_result":
 			// 获取函数名
