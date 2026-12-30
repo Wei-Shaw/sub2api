@@ -2459,6 +2459,7 @@
           :totalLimit="editQuotaLimit"
           :dailyLimit="editQuotaDailyLimit"
           :weeklyLimit="editQuotaWeeklyLimit"
+          :monthlyLimit="editQuotaMonthlyLimit"
           :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
           :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
           :quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold"
@@ -2478,6 +2479,7 @@
           @update:totalLimit="editQuotaLimit = $event"
           @update:dailyLimit="editQuotaDailyLimit = $event"
           @update:weeklyLimit="editQuotaWeeklyLimit = $event"
+          @update:monthlyLimit="editQuotaMonthlyLimit = $event"
           @update:quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled = $event"
           @update:quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold = $event"
           @update:quotaNotifyDailyThresholdType="quotaNotifyState.daily.thresholdType = $event"
@@ -2511,6 +2513,7 @@
           :totalLimit="editQuotaLimit"
           :dailyLimit="editQuotaDailyLimit"
           :weeklyLimit="editQuotaWeeklyLimit"
+          :monthlyLimit="editQuotaMonthlyLimit"
           :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
           :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
           :quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold"
@@ -2530,6 +2533,7 @@
           @update:totalLimit="editQuotaLimit = $event"
           @update:dailyLimit="editQuotaDailyLimit = $event"
           @update:weeklyLimit="editQuotaWeeklyLimit = $event"
+          @update:monthlyLimit="editQuotaMonthlyLimit = $event"
           @update:quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled = $event"
           @update:quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold = $event"
           @update:quotaNotifyDailyThresholdType="quotaNotifyState.daily.thresholdType = $event"
@@ -5005,6 +5009,7 @@ const syncPreviewCredentials = computed(() => {
 const editQuotaLimit = ref<number | null>(null)
 const editQuotaDailyLimit = ref<number | null>(null)
 const editQuotaWeeklyLimit = ref<number | null>(null)
+const editQuotaMonthlyLimit = ref<number | null>(null)
 const editDailyResetMode = ref<'rolling' | 'fixed' | null>(null)
 const editDailyResetHour = ref<number | null>(null)
 const editWeeklyResetMode = ref<'rolling' | 'fixed' | null>(null)
@@ -6073,6 +6078,7 @@ const resetForm = () => {
   editQuotaLimit.value = null
   editQuotaDailyLimit.value = null
   editQuotaWeeklyLimit.value = null
+  editQuotaMonthlyLimit.value = null
   editDailyResetMode.value = null
   editDailyResetHour.value = null
   editWeeklyResetMode.value = null
@@ -6718,7 +6724,7 @@ const handleSubmit = async () => {
     priority: resolvedPriority.value,
     rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
-    extra: withUpstreamRequestIdHeader(extra),
+    extra: withAccountQuota('apikey', extra),
     upstream_billing_probe_enabled: upstreamBillingAutoProbeEnabled.value,
     upstream_billing_group_sync_enabled: upstreamGroupSyncEnabled.value,
     auto_pause_on_expired: autoPauseOnExpired.value
@@ -6771,16 +6777,7 @@ const handleValidateSessionToken = (_sessionToken: string) => {
 const formatDateTimeLocal = formatDateTimeLocalInput
 const parseDateTimeLocal = parseDateTimeLocalInput
 
-// Create account and handle success/failure
-const createAccountAndFinish = async (
-  platform: AccountPlatform,
-  type: AccountType,
-  credentials: Record<string, unknown>,
-  extra?: Record<string, unknown>
-) => {
-  if (!applyTempUnschedConfig(credentials)) {
-    return
-  }
+const withAccountQuota = (type: AccountType, extra?: Record<string, unknown>) => {
   // Inject quota limits for apikey/bedrock/service_account accounts
   let finalExtra = withUpstreamRequestIdHeader(extra)
   if (supportsAccountQuota(type)) {
@@ -6794,6 +6791,9 @@ const createAccountAndFinish = async (
     if (editQuotaWeeklyLimit.value != null && editQuotaWeeklyLimit.value > 0) {
       quotaExtra.quota_weekly_limit = editQuotaWeeklyLimit.value
     }
+    if (editQuotaMonthlyLimit.value != null && editQuotaMonthlyLimit.value > 0) {
+      quotaExtra.quota_monthly_limit = editQuotaMonthlyLimit.value
+    }
     // Quota reset mode config
     if (editDailyResetMode.value === 'fixed') {
       quotaExtra.quota_daily_reset_mode = 'fixed'
@@ -6804,7 +6804,7 @@ const createAccountAndFinish = async (
       quotaExtra.quota_weekly_reset_day = editWeeklyResetDay.value ?? 1
       quotaExtra.quota_weekly_reset_hour = editWeeklyResetHour.value ?? 0
     }
-    if (editDailyResetMode.value === 'fixed' || editWeeklyResetMode.value === 'fixed') {
+    if (editDailyResetMode.value === 'fixed' || editWeeklyResetMode.value === 'fixed' || (editQuotaMonthlyLimit.value ?? 0) > 0) {
       quotaExtra.quota_reset_timezone = editResetTimezone.value || 'UTC'
     }
     // Quota notify config
@@ -6813,6 +6813,20 @@ const createAccountAndFinish = async (
       finalExtra = quotaExtra
     }
   }
+  return finalExtra
+}
+
+// Create account and handle success/failure
+const createAccountAndFinish = async (
+  platform: AccountPlatform,
+  type: AccountType,
+  credentials: Record<string, unknown>,
+  extra?: Record<string, unknown>
+) => {
+  if (!applyTempUnschedConfig(credentials)) {
+    return
+  }
+  const finalExtra = withAccountQuota(type, extra)
   if (platform === 'openai') {
     if (type === 'apikey') {
       applyOpenAIEndpointCapabilities(credentials)

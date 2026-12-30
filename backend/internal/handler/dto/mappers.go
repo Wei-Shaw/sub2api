@@ -363,6 +363,14 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			}
 			out.QuotaDailyUsed = &used
 		}
+		if limit := a.GetQuotaMonthlyLimit(); limit > 0 {
+			now := time.Now()
+			used := a.MonthlyQuotaUsedAt(now)
+			reset := a.NextMonthlyQuotaReset(now).UTC().Format(time.RFC3339)
+			out.QuotaMonthlyLimit = &limit
+			out.QuotaMonthlyUsed = &used
+			out.QuotaMonthlyResetAt = &reset
+		}
 		if limit := a.GetQuotaWeeklyLimit(); limit > 0 {
 			out.QuotaWeeklyLimit = &limit
 			used := a.GetQuotaWeeklyUsed()
@@ -384,7 +392,7 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			hour := a.GetQuotaWeeklyResetHour()
 			out.QuotaWeeklyResetHour = &hour
 		}
-		if a.GetQuotaDailyResetMode() == "fixed" || a.GetQuotaWeeklyResetMode() == "fixed" {
+		if a.GetQuotaMonthlyLimit() > 0 || a.GetQuotaDailyResetMode() == "fixed" || a.GetQuotaWeeklyResetMode() == "fixed" {
 			tz := a.GetQuotaResetTimezone()
 			out.QuotaResetTimezone = &tz
 		}
@@ -490,6 +498,7 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		CacheTTLOverrideTarget: a.CacheTTLOverrideTarget, CustomBaseURLEnabled: a.CustomBaseURLEnabled,
 		CustomBaseURL: a.CustomBaseURL, QuotaLimit: a.QuotaLimit, QuotaUsed: a.QuotaUsed,
 		QuotaDailyLimit: a.QuotaDailyLimit, QuotaDailyUsed: a.QuotaDailyUsed, QuotaWeeklyLimit: a.QuotaWeeklyLimit,
+		QuotaMonthlyLimit: a.QuotaMonthlyLimit, QuotaMonthlyUsed: a.QuotaMonthlyUsed, QuotaMonthlyResetAt: a.QuotaMonthlyResetAt,
 		QuotaWeeklyUsed: a.QuotaWeeklyUsed, QuotaDailyResetMode: a.QuotaDailyResetMode,
 		QuotaDailyResetHour: a.QuotaDailyResetHour, QuotaWeeklyResetMode: a.QuotaWeeklyResetMode,
 		QuotaWeeklyResetDay: a.QuotaWeeklyResetDay, QuotaWeeklyResetHour: a.QuotaWeeklyResetHour,

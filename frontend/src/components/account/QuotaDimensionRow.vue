@@ -6,14 +6,14 @@ import type { QuotaThresholdType, QuotaResetMode } from '@/constants/account'
 const { t } = useI18n()
 
 const props = defineProps<{
-  dim: 'daily' | 'weekly' | 'total'
+  dim: 'daily' | 'weekly' | 'monthly' | 'total'
   label: string
   limit: number | null
   quotaNotifyGlobalEnabled: boolean
   notifyEnabled: boolean | null
   notifyThreshold: number | null
   notifyThresholdType: QuotaThresholdType | null
-  // Reset mode (only for daily/weekly, null for total)
+  // Reset mode (monthly is always fixed, null for total)
   resetMode: QuotaResetMode | null
   resetHour: number | null
   resetDay: number | null  // weekly only
@@ -67,7 +67,7 @@ function getTimezoneOffsetLabel(tz: string): string {
 </script>
 
 <template>
-  <div>
+  <div :data-quota-dimension="dim">
     <!-- Title row (only when global notify is enabled) -->
     <div v-if="quotaNotifyGlobalEnabled" class="flex items-center gap-2 mb-1">
       <span class="text-xs font-medium text-gray-700 dark:text-gray-300 flex-1 min-w-0">{{ label }}</span>
@@ -89,13 +89,15 @@ function getTimezoneOffsetLabel(tz: string): string {
       />
     </div>
 
-    <!-- Reset mode row (daily/weekly only) -->
+    <!-- Reset schedule -->
     <div v-if="hasResetMode" class="mt-1 flex items-center gap-2 flex-wrap">
-      <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaResetMode') }}</label>
-      <select :value="resetMode || 'rolling'" @change="onModeChange" class="input py-1 text-xs w-auto">
-        <option value="rolling">{{ t('admin.accounts.quotaResetModeRolling') }}</option>
-        <option value="fixed">{{ t('admin.accounts.quotaResetModeFixed') }}</option>
-      </select>
+      <template v-if="dim !== 'monthly'">
+        <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaResetMode') }}</label>
+        <select :value="resetMode || 'rolling'" @change="onModeChange" class="input py-1 text-xs w-auto">
+          <option value="rolling">{{ t('admin.accounts.quotaResetModeRolling') }}</option>
+          <option value="fixed">{{ t('admin.accounts.quotaResetModeFixed') }}</option>
+        </select>
+      </template>
       <template v-if="resetMode === 'fixed'">
         <!-- Weekly: day of week selector -->
         <template v-if="dim === 'weekly'">
@@ -104,12 +106,14 @@ function getTimezoneOffsetLabel(tz: string): string {
             <option v-for="d in dayOptions" :key="d.value" :value="d.value">{{ t('admin.accounts.dayOfWeek.' + d.key) }}</option>
           </select>
         </template>
-        <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaResetHour') }}</label>
-        <select :value="resetHour ?? 0" @change="emit('update:resetHour', Number(($event.target as HTMLSelectElement).value))" class="input py-1 text-xs w-24">
-          <option v-for="h in hourOptions" :key="h" :value="h">{{ String(h).padStart(2, '0') }}:00</option>
-        </select>
+        <template v-if="dim !== 'monthly'">
+          <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaResetHour') }}</label>
+          <select :value="resetHour ?? 0" @change="emit('update:resetHour', Number(($event.target as HTMLSelectElement).value))" class="input py-1 text-xs w-24">
+            <option v-for="h in hourOptions" :key="h" :value="h">{{ String(h).padStart(2, '0') }}:00</option>
+          </select>
+        </template>
         <template v-if="timezoneOptions && timezoneOptions.length > 0">
-          <select :value="resetTimezone || 'UTC'" @change="emit('update:resetTimezone', ($event.target as HTMLSelectElement).value)" class="input py-1 text-xs w-auto">
+          <select :aria-label="t('admin.accounts.quotaResetTimezone')" :value="resetTimezone || 'UTC'" @change="emit('update:resetTimezone', ($event.target as HTMLSelectElement).value)" class="input py-1 text-xs w-auto">
             <option v-for="tz in timezoneOptions" :key="tz" :value="tz">{{ tz }} ({{ getTimezoneOffsetLabel(tz) }})</option>
           </select>
         </template>

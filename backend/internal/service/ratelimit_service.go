@@ -2931,6 +2931,20 @@ func matchTempUnschedKeyword(bodyLower string, keywords []string) string {
 	return ""
 }
 
+// A provider may exhaust its shared credit before our local usage reaches
+// the limit. Only explicit account-wide credit rules follow the calendar.
+// Connectivity failures, model cooldowns and manual pauses stay independent.
+func monthlyCreditPause(account *Account, keyword string, modelScoped bool) bool {
+	if modelScoped || !account.SupportsAccountQuota() || account.GetQuotaMonthlyLimit() <= 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(keyword)) {
+	case "no credits remaining", "insufficient_quota", "insufficient account balance", "credit balance is too low", "insufficient credits":
+		return true
+	}
+	return false
+}
+
 func (s *RateLimitService) triggerTempUnschedulable(ctx context.Context, account *Account, rule TempUnschedulableRule, ruleIndex int, statusCode int, matchedKeyword string, responseBody []byte, requestedModel ...string) bool {
 	if account == nil {
 		return false
@@ -2944,6 +2958,9 @@ func (s *RateLimitService) triggerTempUnschedulable(ctx context.Context, account
 	modelKey := firstRequestedModel(requestedModel)
 	modelScoped := tempUnschedHitUsesModelScope(account, rule, modelKey, statusCode, responseBody)
 
+	if monthlyCreditPause(account, matchedKeyword, modelScoped) {
+		until = account.NextMonthlyQuotaReset(now)
+	}
 	state := &TempUnschedState{
 		UntilUnix:       until.Unix(),
 		TriggeredAtUnix: now.Unix(),

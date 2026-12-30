@@ -51,6 +51,14 @@ function makeAccount(overrides: Partial<Account>): Account {
 }
 
 describe('AccountStatusIndicator', () => {
+  it('clears the monthly limit warning when the server returns a new period', async () => {
+    const account = makeAccount({ platform: 'openai', type: 'apikey', quota_monthly_limit: 40, quota_monthly_used: 40 })
+    const wrapper = mount(AccountStatusIndicator, { props: { account }, global: { stubs: { Icon: true } } })
+    expect(wrapper.text()).toContain('admin.accounts.status.quotaExceeded')
+    await wrapper.setProps({ account: { ...account, quota_monthly_used: 0 } })
+    expect(wrapper.text()).not.toContain('admin.accounts.status.quotaExceeded')
+  })
+
   it('Claude 5 系列模型限流时显示 Opus 和 Sonnet 的短别名', () => {
     const wrapper = mount(AccountStatusIndicator, {
       props: {
