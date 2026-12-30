@@ -167,6 +167,7 @@ func TestGrokMessagesAndChatKeepUpstreamContextError(t *testing.T) {
 		name           string
 		body           string
 		wantMessage    string
+		wantCode       string // /v1/messages only
 		wantOpsMessage string
 	}{
 		{
@@ -186,6 +187,13 @@ func TestGrokMessagesAndChatKeepUpstreamContextError(t *testing.T) {
 			body:           `{"error":{"message":"xAI: Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612,345 tokens > 500,000 tokens)"}}`,
 			wantMessage:    "xAI: Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612,345 tokens > 500,000 tokens)",
 			wantOpsMessage: "xAI: Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612,345 tokens > 500,000 tokens)",
+		},
+		{
+			name:           "recognized error.code",
+			body:           `{"error":{"code":"invalid_argument","error":"Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612345 tokens > 500000 tokens)"}}`,
+			wantMessage:    "The prompt is too long for this model's context window (612345 tokens > 500000 tokens)",
+			wantCode:       "invalid_argument",
+			wantOpsMessage: "Upstream error: 400",
 		},
 		{
 			name:           "other invalid argument",
@@ -214,6 +222,9 @@ func TestGrokMessagesAndChatKeepUpstreamContextError(t *testing.T) {
 
 					forward := svc.ForwardAsAnthropic
 					wantBody := `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`
+					if tc.wantCode != "" {
+						wantBody = `{"type":"error","error":{"type":"invalid_request_error","message":%q,"code":"` + tc.wantCode + `"}}`
+					}
 					if path == "/v1/chat/completions" {
 						forward = svc.ForwardAsChatCompletions
 						wantBody = `{"error":{"type":"invalid_request_error","message":%q}}`
