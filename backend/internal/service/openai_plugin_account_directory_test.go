@@ -79,6 +79,18 @@ func TestListPluginAccounts_ScopeAndSchedulable(t *testing.T) {
 	assert.Contains(t, string(got[2].MetadataJSON), "429 from upstream", "pause reason must be readable in metadata")
 }
 
+func TestPluginAccountInfoHonorsWeeklyPause(t *testing.T) {
+	account := &Account{Status: StatusActive, Schedulable: true, UnavailableWindows: []AccountUnavailableWindow{
+		{Days: []int{1, 2, 3, 4, 5, 6, 7}, Start: "00:00", End: "00:00"},
+	}}
+	info := accountToPluginInfo(account)
+	require.False(t, info.Schedulable)
+	require.True(t, account.Schedulable, "a weekly pause must not change the manual toggle")
+	var snapshot Account
+	require.NoError(t, json.Unmarshal(info.MetadataJSON, &snapshot))
+	require.Equal(t, account.UnavailableWindows, snapshot.UnavailableWindows)
+}
+
 // TestAccountReadableSnapshot_DenylistTripwire fails whenever a new EXPORTED field
 // is added to Account without being classified as either safe-to-expose or
 // stripped by accountReadableSnapshotJSON. Because the snapshot is a denylist, a
@@ -101,7 +113,7 @@ func TestAccountReadableSnapshot_DenylistTripwire(t *testing.T) {
 		"Concurrency": {}, "Priority": {}, "RateMultiplier": {}, "LoadFactor": {},
 		"Status": {}, "ErrorMessage": {}, "LastUsedAt": {}, "ExpiresAt": {},
 		"AutoPauseOnExpired": {}, "CreatedAt": {}, "UpdatedAt": {}, "Schedulable": {},
-		"RateLimitedAt": {}, "RateLimitResetAt": {}, "OverloadUntil": {},
+		"UnavailableWindows": {}, "RateLimitedAt": {}, "RateLimitResetAt": {}, "OverloadUntil": {},
 		"TempUnschedulableUntil": {}, "TempUnschedulableReason": {},
 		"SessionWindowStart": {}, "SessionWindowEnd": {}, "SessionWindowStatus": {},
 		"ParentAccountID": {}, "QuotaDimension": {}, "GroupIDs": {},
