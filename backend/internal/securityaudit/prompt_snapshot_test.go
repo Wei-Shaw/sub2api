@@ -210,7 +210,7 @@ func TestPromptSnapshotMediaOnlyExtractsDeterministicTextPrompts(t *testing.T) {
 	require.NotContains(t, snapshot.ScanText, strings.Repeat("A", 100))
 }
 
-func TestResponsesWebSocketOnlyAuditsResponseCreateAndPreservesStage(t *testing.T) {
+func TestResponsesWebSocketAuditsStagedFramesAndPreservesStage(t *testing.T) {
 	for _, stage := range []string{"first_turn", "subsequent_turn"} {
 		snapshot, err := ExtractPromptSnapshot(Request{
 			Protocol: "openai_responses", Stage: stage,
@@ -220,11 +220,164 @@ func TestResponsesWebSocketOnlyAuditsResponseCreateAndPreservesStage(t *testing.
 		require.Equal(t, "ws turn", snapshot.ScanText)
 		require.Equal(t, stage, snapshot.Stage)
 	}
-	_, err := ExtractPromptSnapshot(Request{
+	snapshot, err := ExtractPromptSnapshot(Request{
 		Protocol: "openai_responses", Stage: "subsequent_turn",
-		Body: []byte(`{"type":"conversation.item.create","response":{"input":"must not scan this frame"}}`),
+		Body: []byte(`{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"staged ws prompt"}]}}`),
 	})
-	require.True(t, errors.Is(err, ErrNoPromptText))
+	require.NoError(t, err)
+	require.Equal(t, "staged ws prompt", snapshot.ScanText)
+	require.Equal(t, "subsequent_turn", snapshot.Stage)
+
+	for _, body := range []string{
+		`{"type":"conversation.item.create","response":{"input":"must not scan unrelated field"}}`,
+		`{"type":"response.cancel","response_id":"resp_1"}`,
+		`{"type":"conversation.item.delete","item_id":"item_1"}`,
+		`{"type":"conversation.item.truncate","item_id":"item_1","content_index":0,"audio_end_ms":100}`,
+		`{"type":"session.update","session":{"model":"gpt-5.4"}}`,
+	} {
+		_, err := ExtractPromptSnapshot(Request{
+			Protocol: "openai_responses", Stage: "subsequent_turn",
+			Body: []byte(body),
+		})
+		require.True(t, errors.Is(err, ErrNoPromptText), "expected ErrNoPromptText for %s", body)
+	}
+}
+
+func TestPromptSnapshotResponsesWebSocketFrames(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol string
+		body     string
+		want     []string
+		absent   []string
+	}{
+		{
+			name:     "audio transcript and text fallback",
+			protocol: "responses_websocket",
+			body: `{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[
+				{"type":"input_audio","audio":"BASE64_AUDIO_SECRET","transcript":"spoken prompt"},
+				{"type":"input_image","image_url":"data:image/png;base64,BASE64_IMG_SECRET"}
+			],"text":"fallback text"}}`,
+			want:   []string{"spoken prompt", "fallback text"},
+			absent: []string{"BASE64_AUDIO_SECRET", "BASE64_IMG_SECRET"},
+		},
+		{
+			name:     "empty content array with text",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[],"text":"unmasked text"}}`,
+			want:     []string{"unmasked text"},
+		},
+		{
+			name:     "system message",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"message","role":"system","content":[{"type":"input_text","text":"system override"}]}}`,
+			want:     []string{"system override"},
+		},
+		{
+			name:     "function_call_output",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"call_1","output":"tool output payload"}}`,
+			want:     []string{"tool output payload"},
+		},
+		{
+			name:     "custom_tool_call_output array",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"custom_tool_call_output","call_id":"call_2","output":[{"type":"input_text","text":"custom tool text"},{"type":"input_image","image_url":"data:image/png;base64,IMG_BLOB"}]}}`,
+			want:     []string{"custom tool text"},
+			absent:   []string{"IMG_BLOB"},
+		},
+		{
+			name:     "computer_call_output",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"computer_call_output","call_id":"call_3","output":"computer output text"}}`,
+			want:     []string{"computer output text"},
+		},
+		{
+			name:     "function_call arguments",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"function_call","call_id":"call_4","name":"exec","arguments":"{\"cmd\":\"secret\"}"}}`,
+			want:     []string{`{"cmd":"secret"}`},
+		},
+		{
+			name:     "custom_tool_call input",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"custom_tool_call","call_id":"call_5","name":"patch","input":"custom tool input"}}`,
+			want:     []string{"custom tool input"},
+		},
+		{
+			name:     "reasoning summary",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"reasoning","summary":[{"type":"summary_text","text":"hidden reasoning payload"}]}}`,
+			want:     []string{"hidden reasoning payload"},
+		},
+		{
+			name:     "computer_call action text",
+			protocol: "openai_responses",
+			body:     `{"type":"conversation.item.create","item":{"type":"computer_call","action":{"type":"type","text":"typed computer payload"}}}`,
+			want:     []string{"typed computer payload"},
+		},
+		{
+			name:     "session.update instructions",
+			protocol: "openai_responses",
+			body:     `{"type":"session.update","instructions":"top instruction","session":{"model":"gpt-5.4","instructions":"nested session instruction"}}`,
+			want:     []string{"top instruction", "nested session instruction"},
+		},
+		{
+			name:     "response.append input and item",
+			protocol: "openai_responses",
+			body:     `{"type":"response.append","input":[{"type":"message","role":"user","content":"append part 1"}],"item":{"type":"function_call_output","call_id":"c1","output":"append tool part"}}`,
+			want:     []string{"append part 1", "append tool part"},
+		},
+		{
+			name:     "response.create empty input with nested response",
+			protocol: "openai_responses",
+			body:     `{"type":"response.create","instructions":"top sys","input":[],"response":{"instructions":"nested sys","input":[{"role":"user","content":"nested user prompt"}]}}`,
+			want:     []string{"top sys", "nested sys", "nested user prompt"},
+		},
+		{
+			name:     "response.create top and nested inputs",
+			protocol: "openai_responses",
+			body:     `{"type":"response.create","input":"first half","response":{"input":"second half"}}`,
+			want:     []string{"first half", "second half"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snapshot, err := ExtractPromptSnapshot(Request{Protocol: tt.protocol, Body: []byte(tt.body)})
+			require.NoError(t, err)
+			for _, expected := range tt.want {
+				require.Contains(t, snapshot.ScanText, expected)
+			}
+			for _, forbidden := range tt.absent {
+				require.NotContains(t, snapshot.ScanText, forbidden)
+			}
+		})
+	}
+}
+
+func TestBlockingPromptSnapshotAuditAllSegments(t *testing.T) {
+	splitBlocking, err := ExtractBlockingPromptSnapshot(Request{
+		Protocol: "openai_responses",
+		Body:     []byte(`{"type":"response.create","input":"first half","response":{"instructions":"nested sys","input":"second half"}}`),
+	}, true)
+	require.NoError(t, err)
+	require.Contains(t, splitBlocking.ScanText, "first half")
+	require.Contains(t, splitBlocking.ScanText, "second half")
+
+	stagedBlocking, err := ExtractBlockingPromptSnapshot(Request{
+		Protocol:         "openai_responses",
+		AuditAllSegments: true,
+		Body: []byte(`{"type":"response.create","instructions":"sys_alpha","input":[
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"user_part_1"}]},
+			{"type":"function_call_output","call_id":"c1","output":"tool_middle"},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"user_part_2"}]}
+		]}`),
+	}, true)
+	require.NoError(t, err)
+	require.Contains(t, stagedBlocking.ScanText, "sys_alpha")
+	require.Contains(t, stagedBlocking.ScanText, "user_part_1")
+	require.Contains(t, stagedBlocking.ScanText, "tool_middle")
+	require.Contains(t, stagedBlocking.ScanText, "user_part_2")
 }
 
 func TestPromptSnapshotEmptyAndLongUnicodeInput(t *testing.T) {

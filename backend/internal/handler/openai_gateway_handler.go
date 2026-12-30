@@ -3257,6 +3257,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
+	firstEventType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(firstMessage, "type").String()))
+	if firstEventType != "" && firstEventType != "response.create" {
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "first websocket message must be response.create")
+		return
+	}
 	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
@@ -3373,7 +3378,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		h.enqueueCyberSessionBlockedOpsEntry(c, apiKey, reqModel, cyberBlockKey)
 		return
 	}
-	cyberBlockedThisConn := false
+	var cyberBlockedThisConn atomic.Bool
 	cyberBlockPendingAfterFailover := false
 	var cyberTurnBodiesMu sync.Mutex
 	cyberTurnBodies := make(map[int][]byte)
@@ -3803,6 +3808,56 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 			return
 		}
+		runBeforeRequest := func(turn int, payload []byte, auditPayload []byte, auditAll bool, originalModel string) error {
+			if len(auditPayload) == 0 {
+				auditPayload = payload
+			}
+			c.Set(securityAuditWSTurnContextKey, turn)
+			service.BeginOpsStreamTurn(c, turn)
+			setCyberTurnBody(turn, mergeOpenAIWSCyberTurnBody(payload, auditPayload))
+			// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
+			// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
+			// BeforeTurn 中保留同一检查作为防御式兜底。
+			if cyberBlockedThisConn.Load() && !h.cyberPolicyLogOnly(c, apiKey) {
+				return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
+			}
+			if turn == 1 {
+				return nil
+			}
+			if !gjson.ValidBytes(payload) {
+				return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
+			}
+			model := strings.TrimSpace(originalModel)
+			if model == "" {
+				model = strings.TrimSpace(gjson.GetBytes(payload, "model").String())
+			}
+			if model == "" {
+				model = reqModel
+			}
+			// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
+			// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过
+			// 则关闭整条连接，与推理强度 deny 一致。实际生效模型始终参与校验；
+			// 帧内重复 model 键/大小写变体/嵌套 session.model 额外逐一校验，
+			// 防止候选集非空时掩盖被轮换掉的禁用模型。
+			frameModelCandidates := requestmodel.FromBodyCandidates("", "application/json", payload)
+			candidates := append([]string{model}, frameModelCandidates...)
+			if blocked := blockedModelAllowlistCandidate(apiKey.Group, candidates); blocked != "" {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
+				return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked), nil)
+			}
+			// 后续 turn 同首帧：帧内有重复字段即关闭连接，避免计费/策略读到的
+			// 值与上游实际绑定的值分叉。
+			if field, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
+				middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
+				return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
+			}
+			if decision := h.checkSecurityAuditStageWithOptions(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, auditPayload, "subsequent_turn", auditAll); decision != nil && !decision.AllowNextStage {
+				writeSecurityAuditWSError(ctx, wsConn, decision)
+				return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
+			}
+			return nil
+		}
 		hooks := &service.OpenAIWSIngressHooks{
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
@@ -3812,21 +3867,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			ReasoningEffortMappings:     reasoningEffortMappings,
 			TurnStarted:                 recordTurnStart,
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
-				c.Set(securityAuditWSTurnContextKey, turn)
-				service.BeginOpsStreamTurn(c, turn)
-				setCyberTurnBody(turn, payload)
-				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
-				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
-				// BeforeTurn 中保留同一检查作为防御式兜底。
-				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
+				return runBeforeRequest(turn, payload, payload, false, originalModel)
+			},
+			BeforeRequestWithAuditPayload: runBeforeRequest,
+			BeforeClientFrame: func(turn int, payload []byte, auditAll bool, originalModel string) error {
+				if cyberBlockedThisConn.Load() && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
 				}
-				if turn == 1 {
+				if len(payload) == 0 {
 					return nil
 				}
-				if !gjson.ValidBytes(payload) {
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
-				}
+				c.Set(securityAuditWSTurnContextKey, turn)
 				model := strings.TrimSpace(originalModel)
 				if model == "" {
 					model = strings.TrimSpace(gjson.GetBytes(payload, "model").String())
@@ -3834,25 +3885,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if model == "" {
 					model = reqModel
 				}
-				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
-				// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过
-				// 则关闭整条连接，与推理强度 deny 一致。实际生效模型始终参与校验；
-				// 帧内重复 model 键/大小写变体/嵌套 session.model 额外逐一校验，
-				// 防止候选集非空时掩盖被轮换掉的禁用模型。
-				frameModelCandidates := requestmodel.FromBodyCandidates("", "application/json", payload)
-				candidates := append([]string{model}, frameModelCandidates...)
-				if blocked := blockedModelAllowlistCandidate(apiKey.Group, candidates); blocked != "" {
-					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked), nil)
-				}
-				// 后续 turn 同首帧：帧内有重复字段即关闭连接，避免计费/策略读到的
-				// 值与上游实际绑定的值分叉。
-				if field, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
-					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
-				}
-				if decision := h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.AllowNextStage {
+				if decision := h.checkSecurityAuditStageWithOptions(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn", auditAll); decision != nil && !decision.AllowNextStage {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
@@ -3886,7 +3919,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			},
 			BeforeTurn: func(turn int) error {
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
-				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
+				if cyberBlockedThisConn.Load() && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
 				}
 				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
@@ -3971,12 +4004,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						h.recordOpenAISafetyIfMarked(c, apiKey, account, turnRequestedModel, cyberBlockBody)
 					}
 				}
-				cyberBlockedThisConn, cyberBlockPendingAfterFailover = advanceOpenAIWSCyberBlockState(
-					cyberBlockedThisConn,
+				nextBlocked, nextPending := advanceOpenAIWSCyberBlockState(
+					cyberBlockedThisConn.Load(),
 					cyberBlockPendingAfterFailover,
 					cyberMarked && !h.cyberPolicyLogOnly(c, apiKey),
 					turnErr,
 				)
+				cyberBlockedThisConn.Store(nextBlocked)
+				cyberBlockPendingAfterFailover = nextPending
 				if turnErr != nil {
 					if result == nil || result.ImageCount <= 0 {
 						return
@@ -5619,6 +5654,41 @@ func clearCyberPolicyAttemptState(c *gin.Context, resetRecorded bool) {
 		c.Set(cyberPolicyRecordedKey, false)
 		c.Set(openAISafetyRecordedKey, false)
 	}
+}
+
+func mergeOpenAIWSCyberTurnBody(wirePayload, auditPayload []byte) []byte {
+	if len(auditPayload) == 0 {
+		return wirePayload
+	}
+	if len(wirePayload) == 0 || bytes.Equal(wirePayload, auditPayload) || !gjson.ValidBytes(wirePayload) {
+		return auditPayload
+	}
+	cacheKey := gjson.GetBytes(wirePayload, "response.prompt_cache_key")
+	if !cacheKey.Exists() {
+		cacheKey = gjson.GetBytes(wirePayload, "prompt_cache_key")
+	}
+	metadata := gjson.GetBytes(wirePayload, "response.metadata")
+	if !metadata.Exists() {
+		metadata = gjson.GetBytes(wirePayload, "metadata")
+	}
+	if !cacheKey.Exists() && !metadata.Exists() {
+		return auditPayload
+	}
+	var merged map[string]json.RawMessage
+	if err := json.Unmarshal(auditPayload, &merged); err != nil || merged == nil {
+		return auditPayload
+	}
+	if cacheKey.Exists() {
+		merged["prompt_cache_key"] = json.RawMessage(cacheKey.Raw)
+	}
+	if metadata.Exists() {
+		merged["metadata"] = json.RawMessage(metadata.Raw)
+	}
+	encoded, err := json.Marshal(merged)
+	if err != nil {
+		return auditPayload
+	}
+	return encoded
 }
 
 func summarizeWSCloseErrorForLog(err error) (string, string) {

@@ -37,7 +37,7 @@ func ExtractPromptSnapshot(req Request) (PromptSnapshot, error) {
 // when configured. Asynchronous auditing always uses ExtractPromptSnapshot so
 // the complete client-controlled transcript is retained for review.
 func ExtractBlockingPromptSnapshot(req Request, latestTurnOnly bool) (PromptSnapshot, error) {
-	return extractPromptSnapshot(req, latestTurnOnly)
+	return extractPromptSnapshot(req, latestTurnOnly && !req.AuditAllSegments)
 }
 
 func extractPromptSnapshot(req Request, latestTurnOnly bool) (PromptSnapshot, error) {
@@ -91,19 +91,7 @@ func extractProtocolSegments(protocol string, document any) []promptSegment {
 	case "gemini", "gemini_generate_content":
 		return extractGeminiRoot(root)
 	case "openai_responses", "responses", "responses_websocket":
-		if frameType := stringValue(root["type"]); frameType != "" || protocol == "responses_websocket" {
-			if frameType != "response.create" {
-				return nil
-			}
-			if input, exists := root["input"]; exists && input != nil {
-				return append(extractInstructions(root["instructions"]), extractResponses(input)...)
-			}
-			if response, ok := root["response"].(map[string]any); ok {
-				return append(extractInstructions(response["instructions"]), extractResponses(response["input"])...)
-			}
-			return extractInstructions(root["instructions"])
-		}
-		return append(extractInstructions(root["instructions"]), extractResponses(root["input"])...)
+		return extractResponsesProtocolSegments(root)
 	case "openai_images", "grok_media", "media", "images":
 		return userPromptSegments(extractMediaPrompts(root))
 	case "typesafe_systemone":
@@ -262,6 +250,40 @@ func extractAnthropicSystem(value any) []promptSegment {
 	return nil
 }
 
+func extractResponsesProtocolSegments(root map[string]any) []promptSegment {
+	if root == nil {
+		return nil
+	}
+	switch strings.ToLower(stringValue(root["type"])) {
+	case "":
+		return append(extractInstructions(root["instructions"]), extractResponses(root["input"])...)
+	case "response.create":
+		var segments []promptSegment
+		segments = append(segments, extractInstructions(root["instructions"])...)
+		response, hasResponse := root["response"].(map[string]any)
+		if hasResponse {
+			segments = append(segments, extractInstructions(response["instructions"])...)
+		}
+		segments = append(segments, extractResponses(root["input"])...)
+		if hasResponse {
+			segments = append(segments, extractResponses(response["input"])...)
+		}
+		return segments
+	case "conversation.item.create":
+		return extractResponses(root["item"])
+	case "session.update":
+		segments := extractInstructions(root["instructions"])
+		if session, ok := root["session"].(map[string]any); ok {
+			segments = append(segments, extractInstructions(session["instructions"])...)
+		}
+		return segments
+	case "response.append":
+		return append(extractResponses(root["input"]), extractResponses(root["item"])...)
+	default:
+		return nil
+	}
+}
+
 func extractResponses(value any) []promptSegment {
 	switch typed := value.(type) {
 	case string:
@@ -273,29 +295,64 @@ func extractResponses(value any) []promptSegment {
 			case string:
 				result = append(result, promptSegment{text: entry, user: true, role: "user"})
 			case map[string]any:
-				role := strings.ToLower(stringValue(entry["role"]))
-				if role != "" && !isClientInstructionRole(role) {
-					continue
-				}
-				if content, exists := entry["content"]; exists {
-					for _, text := range contentTexts(content) {
-						result = append(result, promptSegment{text: text, user: role == "" || role == "user", role: role})
-					}
-				} else if text := stringValue(entry["text"]); text != "" {
-					result = append(result, promptSegment{text: text, user: role == "" || role == "user", role: role})
-				}
+				result = append(result, extractResponseItem(entry)...)
 			}
 		}
 		return result
 	case map[string]any:
-		role := strings.ToLower(stringValue(typed["role"]))
-		if role != "" && !isClientInstructionRole(role) {
-			return nil
-		}
-		return promptSegmentsForRole(contentTexts(typed["content"]), role)
+		return extractResponseItem(typed)
 	default:
 		return nil
 	}
+}
+
+func extractResponseItem(entry map[string]any) []promptSegment {
+	if entry == nil {
+		return nil
+	}
+	itemType := strings.ToLower(stringValue(entry["type"]))
+	switch itemType {
+	case "function_call_output", "custom_tool_call_output", "computer_call_output":
+		return promptSegmentsForRole(contentTexts(entry["output"]), "tool")
+	case "function_call", "tool_call":
+		if args := stringValue(entry["arguments"]); args != "" {
+			return promptSegmentsForRole([]string{args}, "assistant")
+		}
+		return nil
+	case "custom_tool_call":
+		return promptSegmentsForRole(contentTexts(entry["input"]), "assistant")
+	case "reasoning":
+		var texts []string
+		texts = append(texts, contentTexts(entry["summary"])...)
+		texts = append(texts, contentTexts(entry["content"])...)
+		return promptSegmentsForRole(texts, "assistant")
+	case "computer_call":
+		if action, ok := entry["action"].(map[string]any); ok {
+			if text := stringValue(action["text"]); text != "" {
+				return promptSegmentsForRole([]string{text}, "assistant")
+			}
+		}
+		return nil
+	case "image_url", "input_image", "image":
+		return nil
+	}
+	role := strings.ToLower(stringValue(entry["role"]))
+	if role != "" && !isClientInstructionRole(role) {
+		return nil
+	}
+	var result []promptSegment
+	if content, exists := entry["content"]; exists {
+		result = append(result, promptSegmentsForRole(contentTexts(content), role)...)
+	}
+	if text := stringValue(entry["text"]); text != "" {
+		result = append(result, promptSegment{text: text, user: role == "" || role == "user", role: role})
+	}
+	if itemType == "input_audio" || itemType == "audio" {
+		if transcript := stringValue(entry["transcript"]); transcript != "" {
+			result = append(result, promptSegment{text: transcript, user: role == "" || role == "user", role: role})
+		}
+	}
+	return result
 }
 
 func isClientInstructionRole(role string) bool {
@@ -489,25 +546,36 @@ func contentTexts(value any) []string {
 	case []any:
 		result := make([]string, 0, len(typed))
 		for _, part := range typed {
-			object, ok := part.(map[string]any)
-			if !ok {
-				continue
-			}
-			typeName := strings.ToLower(stringValue(object["type"]))
-			if typeName != "" && typeName != "text" && typeName != "input_text" && typeName != "output_text" {
-				continue
-			}
-			if text := stringValue(object["text"]); text != "" {
-				result = append(result, text)
+			switch item := part.(type) {
+			case string:
+				if text := strings.TrimSpace(item); text != "" {
+					result = append(result, text)
+				}
+			case map[string]any:
+				if text := contentPartText(item); text != "" {
+					result = append(result, text)
+				}
 			}
 		}
 		return result
 	case map[string]any:
-		if text := stringValue(typed["text"]); text != "" {
+		if text := contentPartText(typed); text != "" {
 			return []string{text}
 		}
 	}
 	return nil
+}
+
+func contentPartText(object map[string]any) string {
+	typeName := strings.ToLower(stringValue(object["type"]))
+	switch typeName {
+	case "", "text", "input_text", "output_text", "summary_text":
+		return stringValue(object["text"])
+	case "input_audio", "audio":
+		return stringValue(object["transcript"])
+	default:
+		return ""
+	}
 }
 
 func normalizeSegmentsLatestUserFirst(values []promptSegment) []string {
