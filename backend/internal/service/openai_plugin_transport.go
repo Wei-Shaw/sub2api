@@ -6,6 +6,12 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 	s.pluginManager = manager
 }
 
+// SetTLSFingerprintProfileService 注入 TLS 指纹模板服务，使 OpenAI OAuth 的
+// HTTP 推理出口可以解析账号绑定的 profile 或平台内置 Codex profile。
+func (s *OpenAIGatewayService) SetTLSFingerprintProfileService(service *TLSFingerprintProfileService) {
+	s.tlsFPProfileService = service
+}
+
 // doOpenAIUpstream 只在 OpenAI OAuth 能力绑定已启用时把真实请求交给插件。
 // 插件返回标准 http.Response，响应解析、错误映射、SSE 和计费仍由现有核心链处理。
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
@@ -19,6 +25,11 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 	// rewrites the body (including plugins) has run.
 	if err := applyCodexRequestCompression(request, account); err != nil {
 		return nil, err
+	}
+	if s.tlsFPProfileService != nil {
+		if profile := s.tlsFPProfileService.ResolveTLSProfile(account); profile != nil {
+			return s.httpUpstream.DoWithTLS(request, proxyURL, account.ID, account.Concurrency, profile)
+		}
 	}
 	return s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
 }
