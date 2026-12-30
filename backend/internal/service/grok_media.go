@@ -1016,11 +1016,13 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 	if len(images) > grokMediaMaxEditSourceImages {
 		return nil, "", &GrokMediaInputValidationError{Reason: fmt.Sprintf("a maximum of %d source images is supported for image edits", grokMediaMaxEditSourceImages)}
 	}
-	if len(images) > 0 {
+	// xAI accepts either "image" or "images", never both.
+	switch len(images) {
+	case 0:
+	case 1:
 		payload["image"] = images[0]
-		if len(images) > 1 {
-			payload["images"] = images
-		}
+	default:
+		payload["images"] = images
 	}
 
 	maskImageURL := strings.TrimSpace(info.MaskImageURL)
