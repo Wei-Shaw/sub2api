@@ -254,6 +254,135 @@ var _ service.OpenAIWSSessionPreemptionCache = (*gatewayCache)(nil)
 var _ service.GatewayStickySessionCompareCache = (*gatewayCache)(nil)
 var _ service.GatewayStickySessionRollbackCache = (*gatewayCache)(nil)
 
+var _ service.OpenAICompatSessionCache = (*gatewayCache)(nil)
+var _ service.OpenAICodexTurnStateCache = (*gatewayCache)(nil)
+var _ service.OpenAIWSTurnStateCache = (*gatewayCache)(nil)
+
+// Session seeds may contain raw client identifiers and prompt cache keys.
+func openAITurnKey(namespace, seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return "openai:" + namespace + ":" + hex.EncodeToString(sum[:])
+}
+
+// go-redis can ignore context deadlines for socket I/O. Bound those waits
+// as well, without changing the shared client's timeouts for other callers.
+func (c *gatewayCache) openAITurnClient(ctx context.Context) (*redis.Client, error) {
+	if c == nil || c.rdb == nil {
+		return nil, errors.New("gateway cache unavailable")
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+		return c.rdb.WithTimeout(remaining), nil
+	}
+	return c.rdb, nil
+}
+
+// Read the binding and its remaining lifetime together. A local fallback
+// populated from this snapshot must not extend the original sticky TTL.
+func (c *gatewayCache) openAITurnHash(ctx context.Context, key string) (map[string]string, time.Duration, error) {
+	client, err := c.openAITurnClient(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	pipe := client.TxPipeline()
+	fields := pipe.HGetAll(ctx, key)
+	ttl := pipe.PTTL(ctx, key)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, 0, err
+	}
+	return fields.Val(), ttl.Val(), nil
+}
+
+func (c *gatewayCache) setOpenAITurnHash(ctx context.Context, key string, ttl time.Duration, fields ...any) error {
+	client, err := c.openAITurnClient(ctx)
+	if err != nil {
+		return err
+	}
+	pipe := client.TxPipeline()
+	pipe.HSet(ctx, key, fields...)
+	pipe.PExpire(ctx, key, ttl)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+// A late response must never undo a concurrent disable. Update only the
+// supplied fields and refresh the lifetime in the same atomic operation.
+var updateOpenAICompatSessionScript = redis.NewScript(`
+if ARGV[1] == '1' then
+  redis.call('HSET', KEYS[1], 'continuation_disabled', '1')
+  redis.call('HDEL', KEYS[1], 'response_id')
+elseif ARGV[2] == '1' then
+  if ARGV[3] == '' then
+    redis.call('HDEL', KEYS[1], 'response_id')
+  elseif redis.call('HGET', KEYS[1], 'continuation_disabled') ~= '1' then
+    redis.call('HSET', KEYS[1], 'response_id', ARGV[3])
+  end
+end
+if ARGV[4] ~= '' then
+  redis.call('HSET', KEYS[1], 'turn_state', ARGV[4])
+end
+return redis.call('PEXPIRE', KEYS[1], ARGV[5])
+`)
+
+func (c *gatewayCache) UpdateOpenAICompatSession(ctx context.Context, key string, update service.OpenAICompatSessionUpdate, ttl time.Duration) error {
+	client, err := c.openAITurnClient(ctx)
+	if err != nil {
+		return err
+	}
+	var id string
+	if update.ResponseID != nil {
+		id = *update.ResponseID
+	}
+	return updateOpenAICompatSessionScript.Run(ctx, client, []string{openAITurnKey("compat-session", key)},
+		update.DisableContinuation, update.ResponseID != nil, id, update.TurnState, ttl.Milliseconds()).Err()
+}
+
+func (c *gatewayCache) GetOpenAICompatSession(ctx context.Context, key string) (service.OpenAICompatSessionState, time.Duration, error) {
+	fields, ttl, err := c.openAITurnHash(ctx, openAITurnKey("compat-session", key))
+	return service.OpenAICompatSessionState{
+		ResponseID:           fields["response_id"],
+		TurnState:            fields["turn_state"],
+		ContinuationDisabled: fields["continuation_disabled"] == "1",
+	}, ttl, err
+}
+
+func (c *gatewayCache) SetOpenAICodexTurnStateOrigin(ctx context.Context, seed string, accountID int64, ttl time.Duration) error {
+	return c.setOpenAITurnHash(ctx, openAITurnKey("turn-origin", seed), ttl, "account_id", accountID)
+}
+
+func (c *gatewayCache) GetOpenAICodexTurnStateOrigin(ctx context.Context, seed string) (int64, time.Duration, error) {
+	fields, ttl, err := c.openAITurnHash(ctx, openAITurnKey("turn-origin", seed))
+	if err != nil || len(fields) == 0 {
+		return 0, 0, err
+	}
+	id, err := strconv.ParseInt(fields["account_id"], 10, 64)
+	return id, ttl, err
+}
+
+func (c *gatewayCache) SetOpenAIWSTurnState(ctx context.Context, key string, state service.OpenAIWSTurnState, ttl time.Duration) error {
+	return c.setOpenAITurnHash(ctx, openAITurnKey("ws-turn", key), ttl, "account_id", state.AccountID, "turn_state", state.TurnState)
+}
+
+func (c *gatewayCache) GetOpenAIWSTurnState(ctx context.Context, key string) (service.OpenAIWSTurnState, time.Duration, error) {
+	fields, ttl, err := c.openAITurnHash(ctx, openAITurnKey("ws-turn", key))
+	if err != nil || len(fields) == 0 {
+		return service.OpenAIWSTurnState{}, 0, err
+	}
+	id, err := strconv.ParseInt(fields["account_id"], 10, 64)
+	return service.OpenAIWSTurnState{AccountID: id, TurnState: fields["turn_state"]}, ttl, err
+}
+
+func (c *gatewayCache) DeleteOpenAIWSTurnState(ctx context.Context, key string) error {
+	client, err := c.openAITurnClient(ctx)
+	if err != nil {
+		return err
+	}
+	return client.Del(ctx, openAITurnKey("ws-turn", key)).Err()
+}
+
 const (
 	grokVideoPendingBillingPrefix = "grok_video_pending:"
 	grokVideoBilledPrefix         = "grok_video_billed:"

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +16,8 @@ import (
 // codex-api/src/sse/responses.rs 与 endpoint/compact.rs）。
 const openAICodexTurnStateHeader = "x-codex-turn-state"
 
+const openAIChatTurnStateKey = "openai_chat_turn_state_prompt_cache_key"
+
 // turn-state blob 是上游在"出站身份"（含 #5553 指纹收敛改写后的
 // installation/session/thread 标识）下铸造的，同账号回放自洽；跨账号回放
 // （failover 换号后客户端仍回带旧账号的 blob）是代理链独有、真实 Codex
@@ -25,19 +28,33 @@ type openAICodexTurnStateOrigin struct {
 	expiresAt time.Time
 }
 
+// OpenAICodexTurnStateCache optionally shares the latest minting account
+// across gateways. Reads return the remaining TTL and account zero on a miss.
+type OpenAICodexTurnStateCache interface {
+	SetOpenAICodexTurnStateOrigin(ctx context.Context, seed string, accountID int64, ttl time.Duration) error
+	GetOpenAICodexTurnStateOrigin(ctx context.Context, seed string) (int64, time.Duration, error)
+}
+
 // openAICodexTurnStateSeed 返回溯源表键：API Key + 客户端原始会话标识。
 // 客户端会话标识取自请求头（与指纹收敛的 thread 派生同源，见
 // extractClientSessionID），确保同一下游会话的记录/守卫两侧使用同一键。
-// 无会话标识时返回空串，表示不做跟踪（保持透传现状）。
+// 无会话头时，Chat 兼容桥按 prompt_cache_key 跟踪，WS 接入按执行作用域
+// 或会话哈希跟踪。各自使用独立命名空间，均无标识则保持透传。
 func openAICodexTurnStateSeed(c *gin.Context) string {
 	if c == nil || c.Request == nil {
 		return ""
 	}
-	sessionID := extractClientSessionID(c.Request.Header)
-	if sessionID == "" {
-		return ""
+	apiKey := strconv.FormatInt(getAPIKeyIDFromContext(c), 10) + "\x00"
+	if sessionID := extractClientSessionID(c.Request.Header); sessionID != "" {
+		return apiKey + sessionID
 	}
-	return strconv.FormatInt(getAPIKeyIDFromContext(c), 10) + "\x00" + sessionID
+	if key := c.GetString(openAIChatTurnStateKey); key != "" {
+		return "chat\x00" + apiKey + key
+	}
+	if hash := strings.TrimSpace(c.GetString(openAIWSIngressSessionHashContextKey)); hash != "" {
+		return "ws\x00" + apiKey + hash
+	}
+	return ""
 }
 
 // relayOpenAICodexTurnState 将上游响应中的 turn-state 显式写入下游响应头，
@@ -108,10 +125,18 @@ func (s *OpenAIGatewayService) noteOpenAICodexTurnStateProvenance(c *gin.Context
 	if seed == "" {
 		return
 	}
-	s.openaiCodexTurnStateOrigins.Store(seed, openAICodexTurnStateOrigin{
-		accountID: account.ID,
-		expiresAt: time.Now().Add(s.openAIWSSessionStickyTTL()),
-	})
+	ttl := s.openAIWSSessionStickyTTL()
+	s.storeOpenAICodexTurnStateOrigin(seed, account.ID, time.Now().Add(ttl))
+	if cache, ok := s.cache.(OpenAICodexTurnStateCache); ok {
+		// A non-empty seed requires a request.
+		ctx, cancel := withOpenAIWSStateStoreRedisTimeout(c.Request.Context(), openAITurnStateRedisTimeout)
+		defer cancel()
+		_ = cache.SetOpenAICodexTurnStateOrigin(ctx, seed, account.ID, ttl)
+	}
+}
+
+func (s *OpenAIGatewayService) storeOpenAICodexTurnStateOrigin(seed string, accountID int64, expiresAt time.Time) {
+	s.openaiCodexTurnStateOrigins.Store(seed, openAICodexTurnStateOrigin{accountID: accountID, expiresAt: expiresAt})
 	s.sweepOpenAICodexTurnStateOrigins()
 }
 
@@ -130,6 +155,20 @@ func (s *OpenAIGatewayService) guardOpenAICodexTurnStateEcho(c *gin.Context, acc
 	if seed == "" {
 		return
 	}
+	if cache, ok := s.cache.(OpenAICodexTurnStateCache); ok {
+		ctx, cancel := withOpenAIWSStateStoreRedisTimeout(c.Request.Context(), openAITurnStateRedisTimeout)
+		defer cancel()
+		start := time.Now()
+		id, ttl, err := cache.GetOpenAICodexTurnStateOrigin(ctx, seed)
+		if err == nil && id > 0 {
+			s.storeOpenAICodexTurnStateOrigin(seed, id, start.Add(ttl))
+			if id != account.ID {
+				h.Del(openAICodexTurnStateHeader)
+			}
+			return
+		}
+	}
+	// A prior write may only have reached this gateway during a Redis outage.
 	raw, ok := s.openaiCodexTurnStateOrigins.Load(seed)
 	if !ok {
 		return

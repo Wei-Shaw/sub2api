@@ -81,6 +81,15 @@ func captureOpenAIWSWrite(t *testing.T, conn *openAIWSCaptureConn, idx int) []by
 // ctx_pool 下的 turn state 绑定与 store=false 的上游连接绑定必须落在执行作用域键下，
 // 不能落在按 session-id 算出的会话哈希下，否则子智能体会覆盖父线程的绑定。
 func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_StateBoundToExecutionScope(t *testing.T) {
+	testOpenAIWSIngressExecutionScope(t, true)
+}
+
+func TestOpenAIWSIngressTurnStateWithoutSessionHeaders(t *testing.T) {
+	testOpenAIWSIngressExecutionScope(t, false)
+}
+
+func testOpenAIWSIngressExecutionScope(t *testing.T, withSessionHeader bool) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	cfg := newOpenAIWSExecutionScopeTestConfig()
 
@@ -96,10 +105,11 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_StateBoundToExec
 	defer pool.Close()
 
 	stateStore := NewOpenAIWSStateStore(nil)
+	cache := newSharedTurnCache(t)
 	svc := &OpenAIGatewayService{
 		cfg:                cfg,
 		httpUpstream:       &httpUpstreamRecorder{},
-		cache:              &stubGatewayCache{},
+		cache:              cache,
 		openaiWSResolver:   NewOpenAIWSProtocolResolver(cfg),
 		toolCorrector:      NewCodexToolCorrector(),
 		openaiWSPool:       pool,
@@ -131,6 +141,10 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_StateBoundToExec
 		ginCtx, _ := gin.CreateTestContext(rec)
 		req := r.Clone(r.Context())
 		req.Header = req.Header.Clone()
+		if !withSessionHeader {
+			req.Header.Del("session-id")
+			req.Header.Del("session_id")
+		}
 		req.Header.Set("User-Agent", "unit-test-agent/1.0")
 		ginCtx.Request = req
 		ginCtx.Set("api_key", &APIKey{ID: 21, GroupID: &groupID})
@@ -179,6 +193,29 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_StateBoundToExec
 	turnState, turnStateOnScope := stateStore.GetSessionTurnState(groupID, scope)
 	require.True(t, turnStateOnScope, "turn state 应绑定到执行作用域")
 	require.Equal(t, "turn-state-from-upstream", turnState)
+
+	// Reconnect through a second gateway, including its HTTP bridge builder.
+	reader := &OpenAIGatewayService{cache: cache, cfg: cfg}
+	c, _ := newTurnStateTestContext(t, 21, "")
+	if withSessionHeader {
+		c.Request.Header.Set("session-id", "root-session")
+	} else {
+		c.Set(openAIWSIngressSessionHashContextKey, scope)
+	}
+	c.Request.Header.Set(openAIWSTurnStateHeader, turnState)
+	require.Equal(t, account.ID, cache.origins[openAICodexTurnStateSeed(c)])
+	for _, tc := range []struct {
+		id   int64
+		want string
+	}{{account.ID + 1, ""}, {account.ID, turnState}} {
+		target := &Account{ID: tc.id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		headers, _, err := reader.buildOpenAIWSHeaders(t.Context(), c, target, "sk-test", OpenAIWSProtocolDecision{}, false, turnState, "", "", "", "")
+		require.NoError(t, err)
+		require.Equal(t, tc.want, headers.Get(openAIWSTurnStateHeader))
+		req, err := reader.buildUpstreamRequestOpenAIPassthrough(t.Context(), c, target, []byte(`{"model":"gpt-5.1","input":"hello"}`), "sk-test")
+		require.NoError(t, err)
+		require.Equal(t, tc.want, req.Header.Get(openAIWSTurnStateHeader))
+	}
 }
 
 // openAIWSGatedConn 是只回一个事件的假上游连接：收到请求后关闭 sent，
