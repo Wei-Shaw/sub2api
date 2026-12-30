@@ -398,6 +398,9 @@ func TestOpenAIResponsesWebSocket_StagedItemBlockedByPromptAudit(t *testing.T) {
 			if tc.preFrame != "" {
 				harness.writeFrame(t, tc.preFrame)
 				expectedUpstreamCount = 2
+				require.Eventually(t, func() bool {
+					return len(harness.upstreamFrames()) == expectedUpstreamCount
+				}, 3*time.Second, 5*time.Millisecond)
 			}
 			harness.writeFrame(t, tc.maliciousFrame)
 			harness.expectAuditBlock(t, coderws.StatusCode(4403))
