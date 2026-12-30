@@ -60,7 +60,7 @@ func TestIsAcceptableFingerprintUserAgent(t *testing.T) {
 		{"official_cli_no_meta", "claude-cli/2.1.220", true},
 		{"first_party_vscode", "claude-cli/2.1.220 (external, claude-vscode)", true},
 		{"next_major_still_allowed", "claude-cli/4.0.0 (external, cli)", true},
-		{"other_product_valid_form", "some-sdk/1.2.3 (node)", true},
+		{"other_product_valid_form", "some-sdk/1.2.3 (node)", false},
 
 		// 第三方客户端标记：不得作为 OAuth 账号持久指纹写入。
 		{"desktop_3p", "claude-cli/2.1.330 (external, claude-desktop-3p, agent-sdk/0.3.330)", false},
