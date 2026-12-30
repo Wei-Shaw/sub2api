@@ -668,6 +668,10 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			} else {
 				toolMediaParts = append(toolMediaParts, media...)
 			}
+			// Claude 模型不改：Google 没有写明怎么把 error 转给 Claude。
+			if block.IsError && allowDummyThought {
+				response.Response = map[string]any{"error": resultContent}
+			}
 			toolResults = append(toolResults, GeminiPart{FunctionResponse: response})
 		}
 	}
