@@ -239,7 +239,8 @@ type poolPolicyRouterInput struct {
 	group    *service.Group
 	accounts []service.Account
 	cache    *countingConcurrencyCache
-	upstream *captureUpstream
+	upstream service.HTTPUpstream
+	routes   service.CompositeModelRouteRepository
 	apiKeyID int64
 }
 
@@ -265,7 +266,7 @@ func newCompositePoolPolicyTestRouter(t *testing.T, in poolPolicyRouterInput) (*
 	repo := &compositeDispatchAccountRepo{accounts: in.accounts}
 	groupRepo := &compositeDispatchGroupRepo{group: in.group}
 
-	compositeResolver := service.NewCompositeRouteResolver(nil)
+	compositeResolver := service.NewCompositeRouteResolver(in.routes)
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Gateway.MaxBodySize = 1024 * 1024

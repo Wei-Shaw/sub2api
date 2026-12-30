@@ -78,8 +78,13 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		h.errorResponse(c, status, "invalid_request_error", message)
 		return
 	}
-	model, err := typesafe.ValidateSystemOneRequest(body)
+	model, err := typesafe.ValidateSystemOneInput(body, c.Request.Header, service.SystemOneMultipart(c))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "System One image exceeds the size limit")
+			return
+		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
@@ -88,7 +93,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", systemOneGroupUnavailableMessage)
 		return
 	}
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolTypeSafeSystemOne, model, body); decision != nil && !decision.AllowNextStage {
+	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolTypeSafeSystemOne, model, typesafe.SystemOneAuditBody(body)); decision != nil && !decision.AllowNextStage {
 		h.anthropicSecurityAuditError(c, decision)
 		return
 	}
@@ -253,6 +258,9 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				if !service.IsSystemOneRequestErrorStatus(status) {
 					status = http.StatusBadGateway
 				}
+				if upstreamErr.TypeSafeRequestID != "" {
+					c.Header(typesafe.RequestIDHeader, upstreamErr.TypeSafeRequestID)
+				}
 				h.errorResponse(c, status, "upstream_error", "System One rejected the request")
 				return
 			}
@@ -265,6 +273,9 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			return
 		}
 
+		if id := result.UpstreamHeaders.Get(typesafe.RequestIDHeader); id != "" {
+			c.Header(typesafe.RequestIDHeader, id)
+		}
 		c.Data(result.StatusCode, result.ContentType, result.Body)
 		h.recordSystemOneUsage(c, apiKey, account, subscription, channelMapping, model, body, result, subject.UserID, pricingAt)
 		return
@@ -278,7 +289,12 @@ func (h *GatewayHandler) recordSystemOneUsage(c *gin.Context, apiKey *service.AP
 	upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 	quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 	sessionID := service.ExtractClientSessionID(c)
-	requestPayloadHash := service.HashUsageRequestPayload(body)
+	var requestPayloadHash string
+	if upload := service.SystemOneMultipart(c); upload != nil {
+		requestPayloadHash = upload.PayloadHash(body)
+	} else {
+		requestPayloadHash = service.HashUsageRequestPayload(body)
+	}
 
 	// An interior pointer into SystemOneForwardResult would also retain its
 	// response body while usage waits in the queue. Copy only billing metadata.

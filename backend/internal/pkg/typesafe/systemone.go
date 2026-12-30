@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -14,15 +15,22 @@ type systemOneEnvelope struct {
 	Model     json.RawMessage `json:"model"`
 	State     json.RawMessage `json:"state"`
 	Questions json.RawMessage `json:"questions"`
+	Assets    json.RawMessage `json:"assets"`
 	Stream    json.RawMessage `json:"stream"`
 }
 
 var (
-	systemOneRequestFields  = []string{"model", "state", "questions", "stream"}
+	systemOneRequestFields  = []string{"model", "state", "questions", "assets", "stream"}
 	systemOneQuestionFields = []string{"type", "instructions", "criteria"}
 )
 
 func ValidateSystemOneRequest(body []byte) (string, error) {
+	return ValidateSystemOneInput(body, nil, nil)
+}
+
+// ValidateSystemOneInput applies the per-request opt-in to both image transports
+// and to box questions. Never enable experimental features on the client's behalf.
+func ValidateSystemOneInput(body []byte, header http.Header, upload *SystemOneMultipart) (string, error) {
 	var envelope systemOneEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return "", errors.New("invalid JSON request")
@@ -45,6 +53,13 @@ func ValidateSystemOneRequest(body []byte) (string, error) {
 	if err := validateStringObjectOrArray(envelope.State, "state"); err != nil {
 		return "", err
 	}
+	if len(header.Values(ImagesHeader)) > 1 {
+		return "", errors.New("duplicate " + ImagesHeader + " header")
+	}
+	imagesEnabled := header.Get(ImagesHeader) == "true"
+	if err := validateSystemOneAssets(envelope.Assets, upload, imagesEnabled); err != nil {
+		return "", err
+	}
 	questionsRaw := bytes.TrimSpace(envelope.Questions)
 	var questions map[string]json.RawMessage
 	if len(questionsRaw) == 0 || questionsRaw[0] != '{' || json.Unmarshal(questionsRaw, &questions) != nil || len(questions) == 0 {
@@ -63,14 +78,14 @@ func ValidateSystemOneRequest(body []byte) (string, error) {
 		}
 	}
 	for id, raw := range questions {
-		if err := validateQuestion(id, raw); err != nil {
+		if err := validateQuestion(id, raw, imagesEnabled); err != nil {
 			return "", err
 		}
 	}
 	return model, nil
 }
 
-func validateQuestion(id string, raw json.RawMessage) error {
+func validateQuestion(id string, raw json.RawMessage, imagesEnabled bool) error {
 	raw = bytes.TrimSpace(raw)
 	var question struct {
 		Type         json.RawMessage `json:"type"`
@@ -87,13 +102,16 @@ func validateQuestion(id string, raw json.RawMessage) error {
 	if err != nil {
 		return fmt.Errorf("question %q: %w", id, err)
 	}
-	// Mirror the wire schema generated from https://api.typesafe.ai/openapi.json
-	// in TypeSafe SDK v0.5.7: instructions are optional and nullable for all types.
+	// The System One schema allows omitted and nullable instructions.
 	if err := validateOptionalDescription(question.Instructions, "instructions"); err != nil {
 		return fmt.Errorf("question %q: %w", id, err)
 	}
 
 	switch typ {
+	case "box":
+		if !imagesEnabled {
+			return errImagesDisabled
+		}
 	case "noul":
 		criteria := bytes.TrimSpace(question.Criteria)
 		if len(criteria) == 0 || bytes.Equal(criteria, []byte("null")) {
