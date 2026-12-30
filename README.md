@@ -197,6 +197,11 @@ Please read the following carefully before using this project:
 <td><a href="https://www.voyageage.com/register?aff=YKAVXFXU254M">VoyageAge</a> — One API. More models. Lower costs. VoyageAge provides developers, teams, and AI startups with unified access to leading AI models through an OpenAI-compatible API. Enjoy competitive pay-as-you-go pricing, transparent usage tracking, and a 5% discount on your first top-up. <a href="https://www.voyageage.com/register?aff=YKAVXFXU254M">Sign up for VoyageAge</a></td>
 </tr>
 
+<tr>
+<td width="180"><a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/partners/logos/kfchost-dark.svg"><img src="assets/partners/logos/kfchost.svg" alt="KFCHost" width="150"></picture></a></td>
+<td>Still worried about high server costs? <a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT">KFCHost</a> provides highly affordable server solutions for developers, with plans starting at just <strong>$0.99/month</strong>! Whether you are building your own AI API gateway, deploying Sub2API, hosting a personal website, running Docker containers, or maintaining an open-source project, KFCHost makes it easy to get started. Save more of your budget for tokens and leave the server to KFCHost! 🔥 Visit <a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT">kfchost.com</a> and launch your cloud project at a lower cost!</td>
+</tr>
+
 </table>
 
 </details>

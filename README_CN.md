@@ -200,6 +200,11 @@
 <td><a href="https://www.voyageage.com/register?aff=YKAVXFXU254M">VoyageAge</a> —— 一个 API，更多模型，更低成本。VoyageAge 通过兼容 OpenAI 的 API，为开发者、团队和 AI 初创企业提供主流 AI 模型的统一接入。享受极具竞争力的按量付费价格、透明的用量追踪，以及首次充值 95 折优惠。<a href="https://www.voyageage.com/register?aff=YKAVXFXU254M">立即注册 VoyageAge</a></td>
 </tr>
 
+<tr>
+<td width="180"><a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/partners/logos/kfchost-dark.svg"><img src="assets/partners/logos/kfchost.svg" alt="KFCHost" width="150"></picture></a></td>
+<td>还在为高昂的服务器费用发愁？<a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT">KFCHost</a> 为开发者提供极具性价比的服务器方案，价格低至 <strong>$0.99/月</strong>！无论是自建 AI API 网关、部署 Sub2API、搭建个人网站、运行 Docker 容器，还是托管开源项目，都能轻松起步。把预算留给更多的 Token，把服务器交给 KFCHost！🔥 立即访问 <a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT">kfchost.com</a>，低成本开启你的云端项目！</td>
+</tr>
+
 </table>
 
 </details>
