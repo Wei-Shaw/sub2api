@@ -155,6 +155,67 @@ func TestCountGeminiImageOutputs(t *testing.T) {
 			payload: geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
 			want:    0,
 		},
+		{
+			name: "mirrored inlineData and fileData same mime counts as one",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/image.png"}}`),
+			want: 1,
+		},
+		{
+			name: "mirrored snake_case and uppercase mime counts as one",
+			payload: geminiImageResponse(
+				`{"inline_data":{"mime_type":"IMAGE/PNG","data":"` + geminiTestPNG + `"}},` +
+					`{"file_data":{"mime_type":"image/png","file_uri":"https://example.test/image.png"}}`),
+			want: 1,
+		},
+		{
+			name: "multiple mirrored images 2 inline and 2 file counts as two",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/2.png"}}`),
+			want: 2,
+		},
+		{
+			name: "multiple mirrored images 2 inline and 1 file counts as two",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}}`),
+			want: 2,
+		},
+		{
+			name: "multiple mirrored images 1 inline and 2 file counts as two",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/2.png"}}`),
+			want: 2,
+		},
+		{
+			name: "mirrored svg inlineData and fileData counts as one",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}},` +
+					`{"fileData":{"mimeType":"image/svg+xml","fileUri":"https://example.test/image.svg"}}`),
+			want: 1,
+		},
+		{
+			name: "thought inlineData and non-thought fileData same mime counts as one",
+			payload: geminiImageResponse(
+				`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/image.png"}}`),
+			want: 1,
+		},
+		{
+			name: "multiple candidates each with mirrored inlineData and fileData",
+			payload: `{"candidates":[` +
+				`{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}}]},"finishReason":"STOP"},` +
+				`{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/2.png"}}]},"finishReason":"STOP"}` +
+				`]}`,
+			want: 2,
+		},
 		{name: "empty payload", payload: "", want: 0},
 		{name: "invalid json", payload: "not-json", want: 0},
 		{name: "error response", payload: `{"error":{"code":429,"message":"quota"}}`, want: 0},
@@ -309,6 +370,39 @@ func TestHandleNativeNonStreamingResponse_FileDataImageBilling(t *testing.T) {
 	require.NotNil(t, cost)
 	require.Equal(t, string(BillingModeImage), cost.BillingMode)
 	require.InDelta(t, 0.50, cost.TotalCost, 1e-12)
+}
+
+// Mirrored inlineData + fileData with the same MIME type inside one candidate
+// must be deduplicated so per-image billing charges for one image (issue #9790).
+func TestHandleNativeNonStreamingResponse_MirroredInlineAndFileDataBilling(t *testing.T) {
+	c := newGeminiImageTestContext(t)
+	beginGeminiImageOutputObservation(c)
+	body := geminiImageResponse(
+		`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+			`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/image.png"}}`)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	_, err := (&GeminiMessagesCompatService{}).handleNativeNonStreamingResponse(c, resp, false, nil, "", nil)
+	require.NoError(t, err)
+	const model = "gemini-nano-banana-2.1"
+	require.False(t, isImageGenerationModel(model))
+	count := resolveGeminiImageCount(c, model, model)
+	require.Equal(t, 1, count)
+	groupID := int64(128)
+	svc := &GatewayService{
+		billingService: NewBillingService(&config.Config{}, nil),
+		resolver:       newOpenAIImageChannelPricingResolverForTest(t, groupID, model, 0.25),
+	}
+	cost := svc.calculateRecordUsageCost(context.Background(),
+		&ForwardResult{Model: model, ImageCount: count, ImageSize: "1K"},
+		&APIKey{GroupID: i64p(groupID), Group: &Group{ID: groupID}},
+		model, 0.15, 1.0, time.Time{})
+	require.NotNil(t, cost)
+	require.Equal(t, string(BillingModeImage), cost.BillingMode)
+	require.InDelta(t, 0.25, cost.TotalCost, 1e-12)
 }
 
 func TestGeminiForwardNative_ImageTokenAccounting(t *testing.T) {
