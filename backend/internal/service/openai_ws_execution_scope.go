@@ -18,14 +18,18 @@ const (
 	//   turn        用户轮次的采样请求，含工具调用后的每次续采样
 	//   prewarm     预热请求：会话启动预开的连接会被首个 turn 复用，
 	//               新连接上也是先 warmup 再在同一连接发 turn
-	//   compaction  上下文压缩：在两次采样之间顺序执行，复用当前 turn 的
-	//               client session
+	//   compaction  上下文压缩：codex 启用 async_compaction（remote_compaction="v2"）后
+	//               会在后台与用户前台 turn 并发执行，却沿用同一 thread_id；
+	//               与用户 turn 同道时会互相触发 1013 抢占并覆盖 turn_state /
+	//               session_conn，因此必须独立成道（kind=compaction）
 	//   memory      记忆整理：独立 root turn，后台并发发起，却沿用会话的
 	//               thread_id，与用户 turn 同键时互相切断在飞轮次
-	// 前三种与用户 turn 是同一条连接或同一段顺序动作，必须同道；
-	// 未声明 request_kind 的请求（旧版 codex、只带 thread-id 头）视同 turn，
-	// 键与此前完全一致；明确声明但认不出的取值各自成道，宁可只在同类间
-	// 互相替换，也不让未知副请求打断用户轮次。
+	// 仅 turn 与 prewarm 与用户轮次是同一条连接或顺序动作，留在主道；
+	// 未声明 request_kind 的请求（旧版 codex、只带 thread-id 头）默认视同 turn，
+	// 但若请求体 input 含 compaction_trigger（代理剥离或残留过期 request_kind="turn"
+	// 时的原生 remote compaction v2 信号），仍归入 kind=compaction 道；
+	// compaction、memory 以及其他明确声明但认不出的取值各自成道，宁可只在同类间
+	// 互相替换，也不让后台副请求打断用户轮次。
 	openAIWSRequestKindTurn       = "turn"
 	openAIWSRequestKindPrewarm    = "prewarm"
 	openAIWSRequestKindCompaction = "compaction"
@@ -110,13 +114,20 @@ func openAIWSExecutionSubagent(c *gin.Context, body []byte) string {
 }
 
 // resolveOpenAIWSExecutionLane 派生执行作用域里的“道”，同道才互相抢占、共享会话级状态。
-// 主道（turn / prewarm / compaction / 未声明）返回空串，其余 request_kind 各自成道，取值
-// 语义见上面的常量注释；没有线程元数据但声明了 x-openai-subagent 的（guardian 评分器）
-// 按子智能体值成道，它们与用户 turn 同键时同样会互相切断在飞轮次。
+// 主道（turn / prewarm / 未声明）返回空串，其余 request_kind（如 compaction / memory）
+// 各自成道，取值语义见上面的常量注释；若 request_kind 缺失或为 turn 但请求体 input 含
+// compaction_trigger（原生 remote compaction v2 信号），同样归入 kind=compaction 道，
+// 避免代理剥离或透传过期 x-codex-turn-metadata 后与前台 turn 互抢。
+// 没有线程元数据但声明了 x-openai-subagent 的（guardian 评分器）按子智能体值成道，
+// 它们与用户 turn 同键时同样会互相切断在飞轮次。
 func resolveOpenAIWSExecutionLane(c *gin.Context, body []byte) string {
 	metadata := openAIWSExecutionTurnMetadata(c, body)
 	switch metadata.RequestKind {
-	case "", openAIWSRequestKindTurn, openAIWSRequestKindPrewarm, openAIWSRequestKindCompaction:
+	case "", openAIWSRequestKindTurn:
+		if HasCompactionTriggerInInput(body) {
+			return "kind=" + openAIWSRequestKindCompaction
+		}
+	case openAIWSRequestKindPrewarm:
 	default:
 		return "kind=" + metadata.RequestKind
 	}
