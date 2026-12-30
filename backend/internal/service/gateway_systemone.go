@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -24,6 +25,8 @@ type SystemOneForwardResult struct {
 type SystemOneUpstreamError struct {
 	StatusCode        int
 	TypeSafeRequestID string
+	Validation        *typesafe.ValidationError
+	MaxTokensExceeded bool
 }
 
 // SystemOnePricingError marks a System One request whose billing candidates have
@@ -136,6 +139,9 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 		if optIn := c.GetHeader(typesafe.ImagesHeader); optIn == "true" || optIn == "false" {
 			req.Header.Set(typesafe.ImagesHeader, optIn)
 		}
+		if c.GetHeader(typesafe.LongContextHeader) == "true" {
+			req.Header.Set(typesafe.LongContextHeader, "true")
+		}
 	}
 	upstreamURL := req.URL.Scheme + "://" + req.URL.Host + req.URL.Path
 	proxyURL := ""
@@ -153,7 +159,7 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL, requestedModel)
+		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL, requestedModel, body)
 	}
 
 	decoded, err := typesafe.DecodeSystemOneResponse(resp.Body)
@@ -203,6 +209,13 @@ func IsSystemOneRequestErrorStatus(status int) bool {
 	}
 }
 
+// Both rate limits and overloads support Retry-After in System One. Only
+// expose parsed, bounded delays, never raw provider headers or error bodies.
+func SystemOneRetryAfterSeconds(headers http.Header, maxSeconds int) int {
+	delay, _ := parseUpstreamRetryAfterDelay(headers, nil)
+	return ceilRetryAfterSeconds(delay, maxSeconds)
+}
+
 // handleSystemOneErrorResponse applies the shared account error policy to a
 // non-2xx System One response. 400/413/415/422 describe the caller's own payload, so
 // they never touch account state (a tenant must not be able to disable an
@@ -210,9 +223,13 @@ func IsSystemOneRequestErrorStatus(status int) bool {
 // goes through the account error policy (custom error codes, temporary
 // unschedulable rules, pool mode) and fails over when the status is retryable
 // or the policy took the account out of rotation.
-func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL string, requestedModel string) error {
+func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL, requestedModel string, request []byte) error {
 	respBody, _ := s.readUpstreamErrorBody(resp)
-	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
+	// Validation errors can echo entire input values, including inline images.
+	upstreamMsg := http.StatusText(resp.StatusCode)
+	if !IsSystemOneRequestErrorStatus(resp.StatusCode) {
+		upstreamMsg = sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
+	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
 	event := OpsUpstreamErrorEvent{
 		Passthrough:        true,
@@ -230,7 +247,15 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 
 	if IsSystemOneRequestErrorStatus(resp.StatusCode) {
 		appendOpsUpstreamError(c, event)
-		return &SystemOneUpstreamError{StatusCode: resp.StatusCode, TypeSafeRequestID: resp.Header.Get(typesafe.RequestIDHeader)}
+		rejected := &SystemOneUpstreamError{StatusCode: resp.StatusCode, TypeSafeRequestID: resp.Header.Get(typesafe.RequestIDHeader)}
+		if resp.StatusCode == http.StatusUnprocessableEntity {
+			rejected.Validation = typesafe.UpstreamValidationError(respBody, request)
+		}
+		if resp.StatusCode == http.StatusBadRequest {
+			rejected.MaxTokensExceeded = gjson.GetBytes(respBody, "detail.code").String() == "max_tokens_exceeded" ||
+				gjson.GetBytes(respBody, "error.code").String() == "max_tokens_exceeded"
+		}
+		return rejected
 	}
 
 	shouldDisable := false

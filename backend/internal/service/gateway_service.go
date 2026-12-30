@@ -1866,6 +1866,14 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 		return CompositeModelOwnership{}, err
 	}
 
+	ownership := compositeModelOwnershipFromAccounts(accounts, model)
+	if s.modelsListCache != nil {
+		s.modelsListCache.Set(cacheKey, cloneCompositeModelOwnership(ownership), s.modelsListCacheTTL)
+	}
+	return ownership, nil
+}
+
+func compositeModelOwnershipFromAccounts(accounts []Account, model string) CompositeModelOwnership {
 	strongPlatforms := make(map[string]struct{})
 	wildcardPlatforms := make(map[string]struct{})
 	ownership := CompositeModelOwnership{}
@@ -1913,10 +1921,7 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 			ownership.CandidatePlatforms = normalizeCompositeCandidatePlatforms(candidates)
 		}
 	}
-	if s.modelsListCache != nil {
-		s.modelsListCache.Set(cacheKey, cloneCompositeModelOwnership(ownership), s.modelsListCacheTTL)
-	}
-	return ownership, nil
+	return ownership
 }
 
 // cloneCompositeModelOwnership 复制候选平台切片：缓存值与调用方互不共享底层数组。
@@ -1933,41 +1938,11 @@ func explicitModelMappingClaims(account Account, model string) bool {
 	return ok && strings.TrimSpace(mapped) != ""
 }
 
-// GetCompositeRouteModels returns public IDs from enabled exact composite routes.
-func (s *GatewayService) GetCompositeRouteModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) ([]string, error) {
-	if s == nil || s.compositeResolver == nil || groupID == nil {
-		return nil, nil
-	}
-	return s.compositeResolver.ListExactPublicModels(ctx, *groupID, endpoint, includeSystemOne)
-}
-
 func (s *GatewayService) FilterCompositeCodexModels(ctx context.Context, groupID int64, models []string) ([]string, error) {
 	if s == nil || s.compositeResolver == nil {
 		return models, nil
 	}
 	return s.compositeResolver.FilterCodexModels(ctx, groupID, models)
-}
-
-// GetSchedulablePlatforms returns the concrete platforms that currently have
-// schedulable accounts in the target group.
-func (s *GatewayService) GetSchedulablePlatforms(ctx context.Context, groupID *int64) map[string]struct{} {
-	platforms := make(map[string]struct{})
-	if s == nil || s.accountRepo == nil {
-		return platforms
-	}
-
-	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
-	if err != nil {
-		return platforms
-	}
-
-	for _, acc := range accounts {
-		platform := strings.TrimSpace(acc.Platform)
-		if platform != "" {
-			platforms[platform] = struct{}{}
-		}
-	}
-	return platforms
 }
 
 func (s *GatewayService) InvalidateAvailableModelsCache(groupID *int64, platform string) {

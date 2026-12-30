@@ -721,6 +721,10 @@ func compositeTargetPlatformMiddleware(
 			// OAuth 凭据被送进不匹配的协议管线（如 ChatGPT token 发往 Anthropic）。
 			if decision.OAuthAmbiguous() {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				if c.FullPath() == typesafe.SystemOnePath {
+					c.AbortWithStatusJSON(http.StatusBadRequest, typesafe.BadRequest("Unknown System One model"))
+					return
+				}
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": decision.AmbiguousMessage()}})
 				return
 			}

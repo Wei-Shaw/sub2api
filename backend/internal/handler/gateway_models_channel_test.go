@@ -285,6 +285,33 @@ func TestGatewayModelsCompositeChannelRestriction(t *testing.T) {
 	require.Empty(t, modelIDsForTest(forceResp.Data))
 }
 
+func TestGatewayModelsSystemOneChannelRestriction(t *testing.T) {
+	const groupID int64 = 49
+	repo := &gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+		groupID: {{ID: 1, Platform: service.PlatformTypeSafe, Type: service.AccountTypeAPIKey}},
+	}}
+	routes := &gatewayModelsRouteRepoStub{routes: []service.CompositeModelRoute{
+		{Enabled: true, PublicModel: "alias", MatchType: service.CompositeRouteMatchExact, TargetPlatform: service.PlatformTypeSafe, UpstreamModel: "jev-latest"},
+		{Enabled: true, PublicModel: "alias", MatchType: service.CompositeRouteMatchExact, TargetPlatform: service.PlatformOpenAI, UpstreamModel: "priced", Endpoint: service.CompositeRouteEndpointResponses},
+	}}
+	channels := service.NewChannelService(&poolAttemptFakeChannelRepo{
+		channels: []service.Channel{{
+			ID: 1, Status: service.StatusActive, GroupIDs: []int64{groupID}, RestrictModels: true,
+			ModelPricing: []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"priced"}}},
+		}}, platforms: map[int64]string{groupID: service.PlatformComposite},
+	}, nil, nil, nil, nil)
+	h := newGatewayModelsHandlerWithChannel(repo, channels, routes)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: groupID, Platform: service.PlatformComposite}})
+	h.Models(c)
+	var result gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.Equal(t, []string{"alias"}, modelIDsForTest(result.Data))
+	require.Equal(t, []map[string]string{}, result.Models)
+}
+
 func TestGatewayModelsCompositeEdgeCases(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const groupID int64 = 47

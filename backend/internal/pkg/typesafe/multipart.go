@@ -20,6 +20,7 @@ import (
 
 const (
 	ImagesHeader          = "TypeSafe-Danger-Zone-Images"
+	LongContextHeader     = "TypeSafe-Danger-Zone-Long-Context"
 	RequestIDHeader       = "X-TypeSafe-Request-Id"
 	MaxSystemOneBodyBytes = 32 << 20
 	maxImageBytes         = 16 << 20
@@ -85,6 +86,11 @@ func ParseSystemOneMultipart(ctx context.Context, contentType string, raw []byte
 				return nil, nil, errors.New("first System One part must be application/json named request")
 			}
 			limit = MaxSystemOneBodyBytes
+		} else if value := part.Header.Get("Content-Type"); value != "" {
+			media, _, err := mime.ParseMediaType(value)
+			if err != nil || (media != "image/png" && media != "image/jpeg" && media != "image/jpg" && media != "application/octet-stream") {
+				return nil, nil, errors.New("invalid System One image part content type")
+			}
 		}
 		start := data.Len()
 		n, err := io.CopyBuffer(dst, io.LimitReader(part, limit+1), scratch)
@@ -101,7 +107,7 @@ func ParseSystemOneMultipart(ctx context.Context, contentType string, raw []byte
 		}
 		kind := http.DetectContentType(payload)
 		if kind != "image/png" && kind != "image/jpeg" {
-			return nil, nil, errors.New("System One image must be PNG or JPEG")
+			return nil, nil, errors.New("expected a PNG or JPEG image")
 		}
 		upload.images = append(upload.images, imagePart{name: name, mediaType: kind, data: payload})
 	}

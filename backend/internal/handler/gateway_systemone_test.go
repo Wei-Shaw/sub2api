@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -29,6 +30,22 @@ func TestSystemOneRequiresAuthentication(t *testing.T) {
 	(&GatewayHandler{}).SystemOne(c)
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 	require.Contains(t, recorder.Body.String(), "authentication_error")
+}
+
+func TestSystemOnePreservesRetryStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, 529} {
+		c, rec := newSystemOneHandlerContext(validSystemOneHandlerBody)
+		headers := make(http.Header)
+		headers.Set("Retry-After", "3")
+		headers.Set(typesafe.RequestIDHeader, "request-id")
+		(&GatewayHandler{}).handleSystemOneExhausted(c, &service.UpstreamFailoverError{
+			StatusCode: status, ResponseHeaders: headers, ResponseBody: []byte(`{"error":"secret"}`),
+		}, service.PlatformTypeSafe)
+		require.Equal(t, status, rec.Code)
+		require.Equal(t, "request-id", rec.Header().Get(typesafe.RequestIDHeader))
+		require.NotContains(t, rec.Body.String(), "secret")
+		require.Equal(t, "3", rec.Header().Get("Retry-After"))
+	}
 }
 
 func TestSystemOneRejectsNonTypeSafeGroupBeforeScheduling(t *testing.T) {

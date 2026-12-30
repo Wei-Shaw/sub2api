@@ -37,9 +37,21 @@ func validateSystemOneAssets(raw json.RawMessage, upload *SystemOneMultipart, en
 			unused[image.name] = true
 		}
 	}
+	referenceBytes := 0
 	for ref, asset := range assets {
-		if ref == "" || (asset.Type != "" && asset.Type != "image") {
+		referenceBytes += len(ref)
+		if len(ref) > 1024 {
+			return &http.MaxBytesError{Limit: 1024}
+		}
+		if referenceBytes > 65536 {
+			return &http.MaxBytesError{Limit: 65536}
+		}
+		if strings.TrimSpace(ref) == "" || (asset.Type != "" && asset.Type != "image") {
 			return errors.New("invalid System One image asset")
+		}
+		if asset.Format != "jpg" && asset.Format != "jpeg" && asset.Format != "png" &&
+			(asset.Part == nil || asset.Format != "") {
+			return errors.New("image format must be png, jpg or jpeg")
 		}
 		if asset.Part != nil {
 			if !unused[*asset.Part] {
@@ -48,10 +60,9 @@ func validateSystemOneAssets(raw json.RawMessage, upload *SystemOneMultipart, en
 			delete(unused, *asset.Part)
 			continue
 		}
-		switch asset.Format {
-		case "jpg", "jpeg", "png":
-		default:
-			return errors.New("inline System One images require format png, jpg or jpeg")
+		// Go's base64 decoder otherwise silently skips CR and LF.
+		if strings.ContainsAny(asset.Data, "\r\n") {
+			return errors.New("invalid System One image data_base64")
 		}
 		decoder := io.LimitReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(asset.Data)), maxImageBytes+1)
 		var prefix [8]byte
@@ -59,7 +70,7 @@ func validateSystemOneAssets(raw json.RawMessage, upload *SystemOneMultipart, en
 			return errors.New("invalid System One image data_base64")
 		}
 		if kind := http.DetectContentType(prefix[:]); kind != "image/png" && kind != "image/jpeg" {
-			return errors.New("System One image must be PNG or JPEG")
+			return errors.New("expected a PNG or JPEG image")
 		}
 		n, err := io.Copy(io.Discard, decoder)
 		n += int64(len(prefix))

@@ -1,7 +1,9 @@
 package typesafe
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,17 +17,17 @@ func TestValidateSystemOneRequestValidQuestionTypes(t *testing.T) {
 		wantModel string
 	}{
 		{"noul string state", `{"model":"jev-latest","state":"sample","questions":{"safety":{"type":"noul","instructions":"Evaluate safety","criteria":{"safe":"No harm"}}}}`, JevLatestModel},
-		{"choice object state", `{"model":"jev-latest","state":{"text":"sample"},"questions":{"label":{"type":"choice","instructions":{"task":"Classify"},"criteria":{"safe":"Allowed","unsafe":null}}},"stream":false}`, JevLatestModel},
+		{"choice object state", `{"model":"jev-latest","state":{"text":"sample"},"questions":{"label":{"type":"choice","instructions":{"task":"Classify"},"criteria":{"safe":"Allowed","unsafe":null}}}}`, JevLatestModel},
 		{"score array state", `{"model":"jev-latest","state":["sample"],"questions":{"quality":{"type":"score","instructions":["Rate quality"],"criteria":["poor","good"]}}}`, JevLatestModel},
 		{"noul omitted instructions", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"noul"}}}`, JevLatestModel},
 		{"noul nullable instructions and criteria", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"noul","instructions":null,"criteria":null}}}`, JevLatestModel},
 		{"noul structured descriptions", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"noul","criteria":{"true":{"examples":["yes",null]},"false":["no",null],"extension":42}}}}`, JevLatestModel},
 		{"choice structured descriptions", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"choice","instructions":null,"criteria":{"a":{"description":"A","extra":null},"b":["B",null],"c":null}}}}`, JevLatestModel},
-		{"choice empty criteria", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"choice","criteria":{}}}}`, JevLatestModel},
+		{"choice one criterion", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"choice","criteria":{"only":null}}}}`, JevLatestModel},
 		{"score one level", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"score","criteria":["only"]}}}`, JevLatestModel},
 		{"score object level", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"score","instructions":null,"criteria":[{"description":"only","extra":null}]}}}`, JevLatestModel},
 		{"score array level", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"score","criteria":[["only",null]]}}}`, JevLatestModel},
-		{"native extensions preserved", `{"model":"jev-latest","state":"sample","questions":{"q":{"type":"noul","extension":{"kept":true}}},"extension":[1,null]}`, JevLatestModel},
+		{"nested extensions preserved", `{"model":"jev-latest","state":{"extension":[1,null]},"questions":{"q":{"type":"noul","extension":{"kept":true}}}}`, JevLatestModel},
 		{"arbitrary versioned jev model", `{"model":"jev-1.16.0","state":"sample","questions":{"q":{"type":"noul","instructions":"Evaluate"}}}`, "jev-1.16.0"},
 		{"arbitrary non jev model", `{"model":"clef-2","state":"sample","questions":{"q":{"type":"noul","instructions":"Evaluate"}}}`, "clef-2"},
 	} {
@@ -57,6 +59,7 @@ func TestValidateSystemOneRequestRejectsInvalidRequests(t *testing.T) {
 		{"noul numeric description", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","criteria":{"true":1}}}}`, "noul criteria"},
 		{"noul boolean description", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","criteria":{"false":false}}}}`, "noul criteria"},
 		{"missing choice criteria", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"choice"}}}`, "choice criteria"},
+		{"empty choice criteria", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"choice","criteria":{}}}}`, "choice criteria"},
 		{"null choice criteria", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"choice","criteria":null}}}`, "choice criteria"},
 		{"choice criteria array", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"choice","criteria":[]}}}`, "choice criteria"},
 		{"choice numeric value", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"choice","instructions":"x","criteria":{"one":1}}}}`, "choice criteria"},
@@ -69,6 +72,7 @@ func TestValidateSystemOneRequestRejectsInvalidRequests(t *testing.T) {
 		{"numeric instructions", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":1}}}`, "instructions"},
 		{"boolean instructions", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"choice","instructions":true,"criteria":{}}}}`, "instructions"},
 		{"stream true", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"x"}},"stream":true}`, "streaming"},
+		{"unknown top level", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul"}},"extension":[1,null]}`, "unknown top-level field"},
 		{"case variant model smuggles upstream model", `{"model":"jev-pro","MODEL":"jev-latest","state":"x","questions":{"q":{"type":"noul"}}}`, `must be written as "model"`},
 		{"case variant stream hides streaming", `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul"}},"stream":true,"Stream":false}`, `must be written as "stream"`},
 		{"unicode fold variant state", `{"model":"jev-latest","state":"x","ſtate":"y","questions":{"q":{"type":"noul"}}}`, `must be written as "state"`},
@@ -87,6 +91,62 @@ func TestValidateSystemOneRequestRejectsInvalidRequests(t *testing.T) {
 				require.True(t, errors.Is(err, ErrStreamingUnsupported))
 			}
 		})
+	}
+}
+
+func TestSystemOneContentLimits(t *testing.T) {
+	for _, n := range []int{64, 65} {
+		nested := strings.Repeat("[", n) + `"[1e400]"` + strings.Repeat("]", n)
+		for _, field := range []string{"state", "instructions", "criteria"} {
+			body := `{"model":"jev-latest","state":"x","questions":{"q":{"type":"score","instructions":"y","criteria":["ok"]}}}`
+			body = strings.Replace(body, map[string]string{"state": `"x"`, "instructions": `"y"`, "criteria": `["ok"]`}[field], nested, 1)
+			_, err := ValidateSystemOneRequest([]byte(body))
+			if n == 64 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "nesting")
+			}
+		}
+	}
+	for _, tc := range []struct {
+		kind string
+		max  int
+	}{{"choice", 255}, {"score", 10}} {
+		for _, size := range []int{tc.max, tc.max + 1} {
+			var criteria any = make([]string, size)
+			if tc.kind == "choice" {
+				choices := make(map[string]any)
+				for n := range size {
+					choices[fmt.Sprint(n)] = nil
+				}
+				criteria = choices
+			}
+			raw, err := json.Marshal(criteria)
+			require.NoError(t, err)
+			doc := `{"model":"jev-latest","state":"x","questions":{"q":{"type":"` + tc.kind + `","criteria":` + string(raw) + `}}}`
+			_, err = ValidateSystemOneRequest([]byte(doc))
+			if size == tc.max {
+				require.NoError(t, err)
+			} else {
+				var validation *ValidationError
+				require.ErrorAs(t, err, &validation)
+				require.Equal(t, []string{"body", "questions", "q", "criteria"}, validation.Location)
+			}
+		}
+	}
+}
+
+func TestSystemOneValidationErrorDoesNotEchoUpstreamInput(t *testing.T) {
+	req := []byte(`{"questions":{"q":{"type":"score"}}}`)
+	raw := []byte(`{"detail":[{"loc":["body","questions","q","score","criteria"],"msg":"secret","type":"missing","input":"secret","ctx":{"value":"secret"}}]}`)
+	safe := UpstreamValidationError(raw, req)
+	require.Equal(t, []string{"body", "questions", "q", "score", "criteria"}, safe.Location)
+	require.Equal(t, "missing", safe.Type)
+	result, err := json.Marshal(safe)
+	require.NoError(t, err)
+	require.NotContains(t, string(result), "secret")
+	for _, unsafe := range []string{`not json`, `{"detail":[{"loc":["body","questions","secret"]}]}`, `{"detail":[{"loc":["body","secret"]}]}`} {
+		require.NotContains(t, UpstreamValidationError([]byte(unsafe), req).Error(), "secret")
 	}
 }
 

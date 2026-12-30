@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
@@ -26,6 +28,17 @@ func PrepareSystemOne(limit int64) gin.HandlerFunc {
 		}
 		const component = "middleware.systemone"
 		req := c.Request
+		// Locally rejected requests also need a correlation ID. A real
+		// upstream request ID takes precedence once a response is received.
+		if id, ok := req.Context().Value(ctxkey.ClientRequestID).(string); ok && id != "" {
+			c.Header(typesafe.RequestIDHeader, id)
+		}
+		enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
+		if len(req.Header.Values("Content-Encoding")) > 1 ||
+			(enc != "" && enc != "identity" && enc != "gzip" && enc != "x-gzip" && enc != "zstd") {
+			c.AbortWithStatusJSON(http.StatusUnsupportedMediaType, typesafe.BadRequest("Expected a single gzip or zstd encoding"))
+			return
+		}
 		body, err := httputil.ReadRequestBodyWithPrealloc(req)
 		if err == nil && int64(len(body)) > limit {
 			err = &http.MaxBytesError{Limit: limit}
@@ -58,8 +71,13 @@ func PrepareSystemOne(limit int64) gin.HandlerFunc {
 			defer service.SetSystemOneMultipart(c, nil)
 			req.Header.Set("Content-Type", "application/json")
 		}
+		// Check the JSON part before other protocols' lenient BOM handling.
+		if !utf8.Valid(body) || !json.Valid(body) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, typesafe.BadRequest("Expected UTF-8 JSON without a byte order mark"))
+			return
+		}
 		if req.URL.RawQuery != "" {
-			body, err = systemOneQueryModel(req.URL.RawQuery, requestmodel.TrimUTF8BOM(body))
+			body, err = systemOneQueryModel(req.URL.RawQuery, body)
 			if err != nil {
 				writeGatewayInvalidRequest(c, http.StatusBadRequest, err.Error())
 				c.Abort()

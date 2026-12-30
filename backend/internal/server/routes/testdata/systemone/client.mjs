@@ -12,6 +12,9 @@ const client = new TypeSafeClient({
   apiKey: "local-test", baseURL, retry: { maxRetries: 0 },
   ...(mode === "plain" ? { compression: false } : {}),
 });
+const listing = await client.models.list().withResponse();
+assert(listing.requestId);
+assert.deepEqual(listing.data.map(model => model.name), ["QwenJev"]);
 const screen = image(readFileSync(red));
 const example = image(readFileSync(blue));
 const { data, requestId } = await client.systemOne({

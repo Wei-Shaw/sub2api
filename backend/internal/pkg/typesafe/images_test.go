@@ -125,7 +125,7 @@ func TestSystemOneImageLimits(t *testing.T) {
 func TestSystemOneInlineImagesAndBoxOptIn(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString([]byte(pngBytes))
 	doc := `{"model":"jev-latest","state":{"screen":"A","data_base64":"keep"},"questions":{"q":{"type":"noul","instructions":"A and B"}},"assets":{"A":{"format":"png","data_base64":"` + encoded + `","note":"keep"},"B":{"format":"png","data_base64":"` + encoded + `"}}}`
-	box := `{"model":"jev-latest","state":"A","questions":{"target":{"type":"box","instructions":"find A"}}}`
+	box := strings.Replace(doc, `"noul"`, `"box"`, 1)
 	h := make(http.Header)
 	for _, input := range []string{doc, box} {
 		h.Del(ImagesHeader)
@@ -141,7 +141,13 @@ func TestSystemOneInlineImagesAndBoxOptIn(t *testing.T) {
 		_, err = ValidateSystemOneInput([]byte(input), h, nil)
 		require.NoError(t, err)
 	}
-	for _, invalid := range []string{imageDoc, strings.ReplaceAll(doc, encoded, "data:image/png;base64,"+encoded), strings.ReplaceAll(doc, `"png"`, `"bmp"`)} {
+	for _, invalid := range []string{
+		imageDoc,
+		`{"model":"jev-latest","state":"A","questions":{"target":{"type":"box","instructions":"find A"}}}`,
+		strings.ReplaceAll(doc, encoded, "data:image/png;base64,"+encoded),
+		strings.ReplaceAll(doc, encoded, encoded+`\n`),
+		strings.ReplaceAll(doc, `"png"`, `"bmp"`),
+	} {
 		_, err := ValidateSystemOneInput([]byte(invalid), h, nil)
 		require.Error(t, err)
 	}

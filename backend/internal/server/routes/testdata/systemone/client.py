@@ -11,6 +11,9 @@ screen, example = Image(Path(red)), Image(Path(blue))
 options = {"compression": False} if mode == "plain" else {}
 with TypeSafeClient(api_key="local-test", base_url=base, model="QwenJev",
                     retry=RetryPolicy(max_retries=0), **options) as client:
+    listing = client.models.list()
+    assert listing.request_id
+    assert [model.name for model in listing.models] == ["QwenJev"]
     result = client.system_one(
         state={"screen": screen},
         questions={"target": Box(instructions="Locate the button")} if mode == "box" else {

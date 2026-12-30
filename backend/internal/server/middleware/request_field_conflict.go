@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 
 	"github.com/gin-gonic/gin"
 )
@@ -86,6 +87,8 @@ func writeGatewayInvalidRequest(c *gin.Context, status int, message string) {
 		path = c.Request.URL.Path
 	}
 	switch {
+	case c.FullPath() == typesafe.SystemOnePath:
+		c.JSON(status, typesafe.BadRequest(message))
 	case strings.HasPrefix(path, "/v1beta") || strings.HasPrefix(path, "/antigravity/v1beta"):
 		GoogleErrorWriter(c, status, message)
 	case strings.Contains(path, "/messages"):

@@ -52,6 +52,10 @@ const compareResponse = `{"model":"jev-1.16.0","answers":{
 // Real gateway chain, with a test API key, in-memory accounts and a loopback
 // HTTP upstream. Both composite and account mappings must run.
 func systemOneImageGateway(t *testing.T, response string) (http.Handler, chan *http.Request) {
+	return systemOneGatewayWithStatus(t, http.StatusOK, response)
+}
+
+func systemOneGatewayWithStatus(t *testing.T, status int, response string) (http.Handler, chan *http.Request) {
 	t.Helper()
 	captured := make(chan *http.Request, 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +70,7 @@ func systemOneImageGateway(t *testing.T, response string) (http.Handler, chan *h
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set(typesafe.RequestIDHeader, "sdk-request")
 		w.Header().Set("X-Private-Upstream", "never forward")
+		w.WriteHeader(status)
 		_, _ = io.WriteString(w, response)
 	}))
 	t.Cleanup(server.Close)
@@ -176,8 +181,8 @@ func TestGatewaySystemOneImageTransport(t *testing.T) {
 		{"conflicting query", "?model=other", `"model":"QwenJev",`, "true", "", 400},
 		{"duplicate query", "?model=QwenJev&model=other", "", "true", "", 400},
 		{"duplicate body", "", `"model":"QwenJev","model":"QwenJev",`, "true", "", 400},
-		{"blocked body", "", `"model":"jev-latest",`, "true", "zstd", 404},
-		{"blocked query", "?model=jev-latest", "", "true", "gzip", 404},
+		{"blocked body", "", `"model":"jev-latest",`, "true", "zstd", 400},
+		{"blocked query", "?model=jev-latest", "", "true", "gzip", 400},
 		{"no opt in", "", `"model":"QwenJev",`, "", "", 400},
 		{"disabled", "", `"model":"QwenJev",`, "false", "", 400},
 	} {
@@ -225,6 +230,8 @@ func TestGatewaySystemOneImageTransport(t *testing.T) {
 				require.JSONEq(t, boxResponse, res.Body.String())
 				require.Equal(t, "sdk-request", res.Header().Get(typesafe.RequestIDHeader))
 				require.Empty(t, res.Header().Get("X-Private-Upstream"))
+			} else if strings.HasPrefix(tc.name, "blocked") {
+				require.Contains(t, res.Body.String(), "Unknown System One model")
 			}
 			require.Empty(t, captured)
 		})
@@ -238,6 +245,7 @@ func TestGatewaySystemOneInlineImage(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, typesafe.SystemOnePath, strings.NewReader(doc))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(typesafe.ImagesHeader, "true")
+	req.Header.Set(typesafe.LongContextHeader, "true")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 	require.Equal(t, 200, res.Code, res.Body.String())
@@ -245,9 +253,82 @@ func TestGatewaySystemOneInlineImage(t *testing.T) {
 	sent := <-captured
 	require.Equal(t, "application/json", sent.Header.Get("Content-Type"))
 	require.Equal(t, "true", sent.Header.Get(typesafe.ImagesHeader))
+	require.Equal(t, "true", sent.Header.Get(typesafe.LongContextHeader))
 	body, err := io.ReadAll(sent.Body)
 	require.NoError(t, err)
 	require.JSONEq(t, strings.Replace(doc, "QwenJev", "jev-1.16.0", 1), string(body))
+}
+
+func TestGatewaySystemOneRequestRules(t *testing.T) {
+	router, captured := systemOneImageGateway(t, boxResponse)
+	for _, tc := range []struct {
+		name, body, encoding string
+		status               int
+		field                string
+	}{
+		{"missing state", `{"model":"QwenJev","questions":{"q":{"type":"noul"}}}`, "", 422, "state"},
+		{"empty questions", `{"model":"QwenJev","state":"x","questions":{}}`, "", 422, "questions"},
+		{"empty choice", `{"model":"QwenJev","state":"x","questions":{"q":{"type":"choice","criteria":{}}}}`, "", 422, "criteria"},
+		{"unknown field", `{"model":"QwenJev","state":"x","questions":{"q":{"type":"noul"}},"extra":"private"}`, "", 400, ""},
+		{"bad type", `{"model":"QwenJev","state":"x","questions":{"q":{"type":"other"}}}`, "", 422, "type"},
+		{"no opt in", systemOneBoxJSON, "", 400, ""},
+		{"byte order mark", "\xef\xbb\xbf" + systemOneBoxJSON, "", 400, ""},
+		{"invalid UTF-8", strings.Replace(systemOneBoxJSON, "find", "\xff", 1), "", 400, ""},
+		{"overflow", `{"model":"QwenJev","state":[1e400],"questions":{"q":{"type":"noul"}}}`, "", 400, ""},
+		{"overflow scalar", `{"model":"QwenJev","state":1e400,"questions":{"q":{"type":"noul"}}}`, "", 400, ""},
+		{"malformed gzip", "bad data", "gzip", 400, ""},
+		{"unsupported", "bad data", "br", 415, ""},
+		{"stacked", "bad data", "gzip, zstd", 415, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, typesafe.SystemOnePath, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.encoding != "" {
+				req.Header.Set("Content-Encoding", tc.encoding)
+			}
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			require.Equal(t, tc.status, res.Code, res.Body.String())
+			require.NotEmpty(t, res.Header().Get(typesafe.RequestIDHeader))
+			if tc.field != "" {
+				var reply struct{ Detail []typesafe.ValidationError }
+				require.NoError(t, json.Unmarshal(res.Body.Bytes(), &reply))
+				require.Len(t, reply.Detail, 1)
+				require.Contains(t, reply.Detail[0].Location, tc.field)
+				require.NotEmpty(t, reply.Detail[0].Message)
+				require.NotEmpty(t, reply.Detail[0].Type)
+			} else {
+				var reply struct{ Detail struct{ Message string } }
+				require.NoError(t, json.Unmarshal(res.Body.Bytes(), &reply))
+				require.NotEmpty(t, reply.Detail.Message)
+			}
+			require.Empty(t, captured)
+		})
+	}
+}
+
+func TestGatewaySystemOneUpstreamErrors(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		raw    string
+		want   string
+	}{
+		{400, `{"detail":{"code":"max_tokens_exceeded","message":"secret"}}`, "max_tokens_exceeded"},
+		{400, `{"error":{"message":"secret"}}`, `"detail":{"message":`},
+		{422, `{"detail":[{"loc":["body","questions","q","type"],"msg":"secret","input":"secret","type":"value_error"}]}`, `"loc":["body","questions","q","type"]`},
+		{422, `{"error":"secret"}`, `"loc":["body"]`},
+	} {
+		router, captured := systemOneGatewayWithStatus(t, tc.status, tc.raw)
+		req := httptest.NewRequest(http.MethodPost, typesafe.SystemOnePath, strings.NewReader(`{"model":"QwenJev","state":"x","questions":{"q":{"type":"noul"}}}`))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		require.Equal(t, tc.status, res.Code, res.Body.String())
+		require.Equal(t, "sdk-request", res.Header().Get(typesafe.RequestIDHeader))
+		require.Len(t, captured, 1)
+		require.Contains(t, res.Body.String(), tc.want)
+		require.NotContains(t, res.Body.String(), "secret")
+	}
 }
 
 func TestGatewaySystemOneDecodedBodyLimit(t *testing.T) {
@@ -285,7 +366,9 @@ func TestGatewaySystemOneOfficialSDK(t *testing.T) {
 				router, captured := systemOneImageGateway(t, reply)
 				encodings := make(chan string, 2)
 				gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					encodings <- r.Header.Get("Content-Encoding")
+					if r.Method == http.MethodPost {
+						encodings <- r.Header.Get("Content-Encoding")
+					}
 					router.ServeHTTP(w, r)
 				}))
 				t.Cleanup(gateway.Close)
