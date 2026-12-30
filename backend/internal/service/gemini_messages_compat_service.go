@@ -4272,25 +4272,22 @@ func convertClaudeToolsToGeminiTools(tools any) []any {
 			continue
 		}
 
-		var name, desc string
-		var params any
+		name, _ := tm["name"].(string)
+		desc, _ := tm["description"].(string)
+		params := tm["input_schema"]
 
-		// 检查是否为 custom 类型工具 (MCP)
-		toolType, _ := tm["type"].(string)
-		if toolType == "custom" {
-			// Custom 格式: 从 custom 字段获取 description 和 input_schema
-			custom, ok := tm["custom"].(map[string]any)
-			if !ok {
+		// custom 类型的说明和 schema 可以在 custom 字段里 (MCP)，也可以在顶层
+		if toolType, _ := tm["type"].(string); toolType == "custom" {
+			custom, nested := tm["custom"].(map[string]any)
+			if !nested && params == nil {
 				continue
 			}
-			name, _ = tm["name"].(string)
-			desc, _ = custom["description"].(string)
-			params = custom["input_schema"]
-		} else {
-			// 标准格式: 从顶层字段获取
-			name, _ = tm["name"].(string)
-			desc, _ = tm["description"].(string)
-			params = tm["input_schema"]
+			if nestedDesc, _ := custom["description"].(string); nestedDesc != "" {
+				desc = nestedDesc
+			}
+			if custom["input_schema"] != nil {
+				params = custom["input_schema"]
+			}
 		}
 
 		if name == "" {
