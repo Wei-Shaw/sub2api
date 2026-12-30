@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/gin-gonic/gin"
@@ -1014,7 +1015,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, false, false, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, false, false, newChannelModelRestrictedError(requestedModel)
 	}
 
 	// 1. 尝试粘性会话命中
@@ -1036,6 +1037,10 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
 
 	if selected == nil {
+		if filterStats.reasons["channel_restricted"] > 0 &&
+			!s.hasPersistentUnrestrictedOpenAIModelCapableAccount(ctx, groupID, platform, requestedModel, requireCompact, requiredCapability, requiredImageCapability, requiredTransport) {
+			return nil, false, false, newChannelModelRestrictedError(requestedModel)
+		}
 		return nil, false, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
 	}
 
@@ -1260,6 +1265,107 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 	return eligible[0], compactBlocked, filterStats
 }
 
+// hasPersistentUnrestrictedOpenAIModelCapableAccount queries persistent account
+// eligibility (ignoring transient rate limits, overloads, temporary
+// unschedulability, and threshold pauses) to confirm whether any persistently
+// eligible account in the pool can serve requestedModel without hitting the
+// channel's upstream pricing restriction. Returns true conservatively on nil
+// repo or DB error so transient issues never flip into a false 404.
+func (s *OpenAIGatewayService) hasPersistentUnrestrictedOpenAIModelCapableAccount(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requireCompact bool,
+	requiredCapability OpenAIEndpointCapability,
+	requiredImageCapability OpenAIImagesCapability,
+	requiredTransport OpenAIUpstreamTransport,
+) bool {
+	if s == nil || s.accountRepo == nil || groupID == nil || !s.needsUpstreamChannelRestrictionCheck(ctx, groupID) {
+		return true
+	}
+	poolActive := openAICompositePoolActive(ctx)
+	var platforms []string
+	if poolActive {
+		platforms = activeCompositePoolPlatformsForDiagnosis(ctx)
+		if len(platforms) == 0 {
+			return true
+		}
+	} else {
+		platforms = []string{NormalizeOpenAICompatiblePlatform(platform)}
+	}
+	queryGroupID := groupID
+	includeGrouped := false
+	if s.cfg.UsesSharedSimpleModePool() {
+		queryGroupID = nil
+		includeGrouped = true
+	}
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
+	if err != nil {
+		return true
+	}
+	requirePrivacySet, privacyErr := s.openAIGroupRequiresPrivacySetForDiagnosis(ctx, groupID)
+	if privacyErr != nil {
+		return true
+	}
+	routeSource, hasRouteSource := CompositeRouteSourceFromContext(ctx)
+	publicModel, hasPublicModel := RequestedPublicModelFromContext(ctx)
+	for i := range accounts {
+		acc := &accounts[i]
+		if acc.Status != StatusActive || !acc.Schedulable {
+			continue
+		}
+		if !openAISchedulingPlatformMatchesAccount(ctx, acc, platform) || !acc.IsOpenAICompatible() {
+			continue
+		}
+		if requirePrivacySet && !acc.IsPrivacySet() {
+			continue
+		}
+		if hasRouteSource && routeSource == CompositeRouteSourceAccount && hasPublicModel &&
+			!CompositeAccountMeetsClaimTier(ctx, acc, publicModel) {
+			continue
+		}
+		if requestedModel != "" && !openAISchedulingModelSupported(ctx, acc, requestedModel, requireCompact) {
+			continue
+		}
+		if requireCompact && openAICompactSupportTier(acc) == 0 {
+			continue
+		}
+		if !accountSupportsOpenAICapabilities(acc, requiredCapability, requiredImageCapability) {
+			continue
+		}
+		if !s.isOpenAIAccountTransportCompatible(acc, requiredTransport) {
+			continue
+		}
+		if !s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel, requireCompact) {
+			return true
+		}
+	}
+	return false
+}
+
+// openAIGroupRequiresPrivacySetForDiagnosis resolves the group's privacy flag
+// without converting transient lookup errors into a fail-closed false 404.
+func (s *OpenAIGatewayService) openAIGroupRequiresPrivacySetForDiagnosis(ctx context.Context, groupID *int64) (bool, error) {
+	if s == nil || groupID == nil {
+		return false, nil
+	}
+	if cached, ok := ctx.Value(openAIGroupPrivacyRequirementContextKey{}).(openAIGroupPrivacyRequirement); ok && cached.groupID == derefGroupID(groupID) {
+		return cached.required, nil
+	}
+	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) && ctxGroup.ID == *groupID {
+		return ctxGroup.RequirePrivacySet, nil
+	}
+	if s.schedulerSnapshot == nil {
+		return false, nil
+	}
+	group, err := s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID)
+	if err != nil {
+		return false, err
+	}
+	return group != nil && group.RequirePrivacySet, nil
+}
+
 // isBetterAccount 判断 candidate 是否比 current 更优。
 // 规则：优先级更高（数值更小）优先；同优先级时，未使用过的优先，其次是最久未使用的。
 //
@@ -1310,7 +1416,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, newChannelModelRestrictedError(requestedModel)
 	}
 
 	cfg := s.schedulingConfig()
@@ -1499,6 +1605,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	if len(candidates) == 0 {
+		if filterStats.reasons["channel_upstream_restricted"] > 0 &&
+			!s.hasPersistentUnrestrictedOpenAIModelCapableAccount(ctx, groupID, platform, requestedModel, requireCompact, requiredCapability, requiredImageCapability, requiredTransport) {
+			return nil, newChannelModelRestrictedError(requestedModel)
+		}
 		return nil, noAvailableOpenAISelectionError(requestedModel, false, filterStats.summary(""))
 	}
 	rateOrder := openAILegacyUpstreamRateOrder{}

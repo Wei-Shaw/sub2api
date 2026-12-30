@@ -836,6 +836,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			if len(failedAccountIDs) == 0 {
+				if errors.Is(err, service.ErrChannelModelRestricted) {
+					cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform, err)
+					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
+					return
+				}
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
@@ -866,7 +871,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 				}
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform, err)
 				cls = classifySelectionFailureError(err, cls)
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 				if !cls.ModelNotFound {
@@ -877,10 +882,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			if lastFailoverErr != nil {
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
-			} else if lastPolicyFailure.denied() {
+			} else if shouldRespondCompositePoolPolicyFailureOnSelectionError(lastPolicyFailure, err) {
 				respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				})
+			} else if lastPolicyFailure.isChannelRestrictionOnly() {
+				cls := classifyNoAccountErrorWithContext(c, selectionCtx, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform)
+				cls = classifySelectionFailureError(err, cls)
+				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+				if !cls.ModelNotFound {
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				}
+				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 			} else {
 				h.handleFailoverExhaustedSimple(c, 502, streamStarted)
 			}
@@ -905,7 +918,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if selection == nil || selection.Account == nil {
-			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
+			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -1013,7 +1026,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 平台、这两个维度被跳过；不得只后扣不预检）。检查为纯读，不写 RPM/计数，
 		// 不得以重复调用 CheckBillingEligibility 代替。deny 不占并发槽：
 		//   - pinned（prevID 状态归属）请求：直接回原 policy 错误（配额 429+重试
-		//     头 / 渠道 503），不换账号、不删 previousID、不改绑定；
+		//     头 / 渠道 404），不换账号、不删 previousID、不改绑定；
 		//   - 无状态请求：记 deniedPlatforms 后按 masked 候选池整平台重选，
 		//     候选全部被业务限制时按原语义终止，不误报 model unsupported。
 		attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: c.Request.Context(), Mapping: channelMapping}
@@ -1035,14 +1048,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				if attemptPolicy.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
-				lastPolicyFailure = attemptPolicy.Failure
+				lastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(lastPolicyFailure, attemptPolicy.Failure)
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不会把原 sticky 账号当 platform mismatch
 				// 清掉粘性绑定；其它平台成功后按用户目标正常改绑。
 				failedAccountIDs[account.ID] = struct{}{}
 				retryCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 				if !ok {
-					respondCompositePoolAttemptPolicyFailure(c, attemptPolicy.Failure, streamAwareWrite)
+					if lastFailoverErr != nil {
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+					} else {
+						respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, streamAwareWrite)
+					}
 					return
 				}
 				selectionCtx = retryCtx
@@ -1759,7 +1776,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			)
 			if len(failedAccountIDs) == 0 {
 				if err != nil {
-					cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
+					cls := classifyOpenAICompatibleNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel, err)
 					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -1770,10 +1787,17 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			} else {
 				if lastFailoverErr != nil {
 					h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
-				} else if lastPolicyFailure.denied() {
+				} else if shouldRespondCompositePoolPolicyFailureOnSelectionError(lastPolicyFailure, err) {
 					respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
 						h.anthropicStreamingAwareError(cc, status, code, message, streamStarted)
 					})
+				} else if lastPolicyFailure.isChannelRestrictionOnly() {
+					cls := classifyNoAccountErrorWithContext(c, selectionCtx, h.gatewayService, apiKey, currentRoutingModel, reqModel, openAICompatibleRequestPlatform(selectionCtx, apiKey))
+					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+					if !cls.ModelNotFound {
+						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					}
+					h.anthropicStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				} else {
 					h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 				}
@@ -1816,15 +1840,19 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				if attemptPolicyMsg.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
-				lastPolicyFailure = attemptPolicyMsg.Failure
+				lastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(lastPolicyFailure, attemptPolicyMsg.Failure)
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不清掉原 sticky 粘性绑定。
 				failedAccountIDs[account.ID] = struct{}{}
 				retryCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 				if !ok {
-					respondCompositePoolAttemptPolicyFailure(c, attemptPolicyMsg.Failure, func(cc *gin.Context, status int, code, message string) {
-						h.anthropicStreamingAwareError(cc, status, code, message, streamStarted)
-					})
+					if lastFailoverErr != nil {
+						h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
+					} else {
+						respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
+							h.anthropicStreamingAwareError(cc, status, code, message, streamStarted)
+						})
+					}
 					return
 				}
 				selectionCtx = retryCtx
@@ -3583,6 +3611,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = wsPricingCtx
 	wsPoolDenials := newCompositePoolPlatformDenials()
+	var wsLastPolicyFailure compositePoolAttemptPolicyFailure
 	wsSelectionCtx := ctx
 
 	for {
@@ -3616,6 +3645,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			)
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			} else if wsLastPolicyFailure.QuotaErr != nil {
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+			} else if errors.Is(err, service.ErrChannelModelRestricted) && (len(failedAccountIDs) == 0 || wsLastPolicyFailure.isChannelRestrictionOnly()) {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is not enabled in this channel (channel pricing restriction)")
 			} else {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 			}
@@ -3641,11 +3675,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if attemptPolicyWS.Failure.deniesPlatform() {
 					wsPoolDenials.deny(account.Platform)
 				}
+				wsLastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(wsLastPolicyFailure, attemptPolicyWS.Failure)
 				failedAccountIDs[account.ID] = struct{}{}
 				retryCtx, ok := compositePoolSelectionRetryContext(ctx, wsPoolDenials)
 				if !ok {
-					if attemptPolicyWS.Failure.QuotaErr != nil {
+					if lastFailoverErr != nil {
+						closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+					} else if wsLastPolicyFailure.QuotaErr != nil {
 						closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+					} else if wsLastPolicyFailure.ChannelRestricted {
+						service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+						closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is not enabled in this channel (channel pricing restriction)")
 					} else {
 						closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 					}

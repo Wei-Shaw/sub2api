@@ -8,6 +8,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -162,22 +163,26 @@ func TestRespondCompositePoolAttemptPolicyFailure_QuotaMapsToBillingErrorDetails
 	require.NotEmpty(t, c.Writer.Header().Get("Retry-After"), "quota denial must keep the Retry-After semantics of billingErrorDetails")
 }
 
-func TestRespondCompositePoolAttemptPolicyFailure_ChannelRestrictionStays503(t *testing.T) {
+func TestRespondCompositePoolAttemptPolicyFailure_ChannelRestrictionMapsTo404(t *testing.T) {
 	var gotStatus int
 	var gotErrType string
+	var gotMessage string
 	write := func(c *gin.Context, status int, code, message string) {
 		gotStatus = status
 		gotErrType = code
+		gotMessage = message
 	}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 	respondCompositePoolAttemptPolicyFailure(c, compositePoolAttemptPolicyFailure{ChannelRestricted: true}, write)
 
-	require.Equal(t, http.StatusServiceUnavailable, gotStatus,
-		"channel restriction must keep the selection-stage channel-restriction classification")
-	require.Equal(t, "api_error", gotErrType)
+	require.Equal(t, http.StatusNotFound, gotStatus,
+		"channel restriction must align with selection-stage 404 model_not_found classification")
+	require.Equal(t, "model_not_found", gotErrType)
+	require.Contains(t, gotMessage, "channel pricing restriction")
 	require.Empty(t, c.Writer.Header().Get("Retry-After"))
+	require.Equal(t, service.OpsClientBusinessLimitedReasonLocalModelConfiguration, service.OpsClientBusinessLimitedReason(c))
 }
 
 func TestRespondCompositePoolAttemptPolicyFailure_NotDeniedDoesNotWrite(t *testing.T) {
@@ -319,4 +324,37 @@ func TestCompositePoolAttemptChannelPolicyIsPureAndLazy(t *testing.T) {
 	require.False(t, mapping.Mapped)
 	require.LessOrEqual(t, repo.listAllCnt, 1,
 		"channel cache must be built lazily once; repeat checks must read the in-process snapshot")
+}
+
+func TestMergeCompositePoolAttemptPolicyFailure_PriorityOrder(t *testing.T) {
+	quotaFailure := compositePoolAttemptPolicyFailure{QuotaErr: service.ErrUserPlatformDailyQuotaExhausted}
+	forbiddenFailure := compositePoolAttemptPolicyFailure{MessagesDispatchForbidden: true}
+	channelFailure := compositePoolAttemptPolicyFailure{ChannelRestricted: true}
+
+	// Quota (429) > MessagesDispatchForbidden (403) > ChannelRestricted (404), regardless of order.
+	require.Equal(t, quotaFailure, mergeCompositePoolAttemptPolicyFailure(quotaFailure, channelFailure))
+	require.Equal(t, quotaFailure, mergeCompositePoolAttemptPolicyFailure(channelFailure, quotaFailure))
+	require.Equal(t, quotaFailure, mergeCompositePoolAttemptPolicyFailure(quotaFailure, forbiddenFailure))
+	require.Equal(t, quotaFailure, mergeCompositePoolAttemptPolicyFailure(forbiddenFailure, quotaFailure))
+	require.Equal(t, forbiddenFailure, mergeCompositePoolAttemptPolicyFailure(forbiddenFailure, channelFailure))
+	require.Equal(t, forbiddenFailure, mergeCompositePoolAttemptPolicyFailure(channelFailure, forbiddenFailure))
+	require.Equal(t, channelFailure, mergeCompositePoolAttemptPolicyFailure(compositePoolAttemptPolicyFailure{}, channelFailure))
+}
+
+func TestShouldRespondCompositePoolPolicyFailureOnSelectionError(t *testing.T) {
+	quotaFailure := compositePoolAttemptPolicyFailure{QuotaErr: service.ErrUserPlatformDailyQuotaExhausted}
+	forbiddenFailure := compositePoolAttemptPolicyFailure{MessagesDispatchForbidden: true}
+	channelFailure := compositePoolAttemptPolicyFailure{ChannelRestricted: true}
+
+	rateLimitErr := fmt.Errorf("%w: no available OpenAI accounts supporting model: gpt-5 (pool=1, filtered: rate_limited=1)", service.ErrNoAvailableAccounts)
+	channelErr := fmt.Errorf("%w supporting model: gpt-5 (channel pricing restriction): %w", service.ErrNoAvailableAccounts, service.ErrChannelModelRestricted)
+
+	// ChannelRestricted on a previous platform must NOT mask a transient rate-limit/503 on remaining platforms.
+	require.False(t, shouldRespondCompositePoolPolicyFailureOnSelectionError(channelFailure, rateLimitErr))
+	require.True(t, shouldRespondCompositePoolPolicyFailureOnSelectionError(channelFailure, channelErr))
+
+	// Quota and MessagesDispatchForbidden keep overriding subsequent selection failure.
+	require.True(t, shouldRespondCompositePoolPolicyFailureOnSelectionError(quotaFailure, rateLimitErr))
+	require.True(t, shouldRespondCompositePoolPolicyFailureOnSelectionError(forbiddenFailure, rateLimitErr))
+	require.False(t, shouldRespondCompositePoolPolicyFailureOnSelectionError(compositePoolAttemptPolicyFailure{}, rateLimitErr))
 }
