@@ -18,6 +18,14 @@ import (
 const (
 	opsOpenAISafetyKey           = "ops_openai_safety"
 	maxOpenAIRefusalDeltaMessage = 1024
+
+	// ContentModerationOpenAISafetyInvalidPromptCategory identifies OpenAI
+	// pre-flight prompt heuristic warnings (code=invalid_prompt with explicit
+	// safety/usage-policy wording). Because reasoning models frequently trigger
+	// false positives on benign multi-turn/tool contexts, this category is
+	// retained strictly as risk_control_log_only evidence and never counts
+	// toward auto-ban or sends violation emails.
+	ContentModerationOpenAISafetyInvalidPromptCategory = ContentModerationActionOpenAISafety + ":invalid_prompt"
 )
 
 var (
@@ -139,6 +147,45 @@ var openAISafetyRefusalMessageMarkers = []string{
 	"content management policy",
 	"blocked by content filtering policy",
 	"safeguards flagged this",
+}
+
+var openAISafetyInvalidPromptMessageMarkers = []string{
+	"flagged as potentially violating",
+	"usage policy violation",
+	"violating our usage policies",
+	"violates our usage policies",
+	"violate our usage policies",
+	"limited access to this content for safety reasons",
+	"flagged by our safety system",
+	"blocked by our safety system",
+	"rejected by our safety system",
+	"prompt was flagged",
+	"request was flagged",
+	"content policy",
+	"safety policy",
+}
+
+func isOpenAIInvalidPromptSafetyMessage(lowerMsg string) bool {
+	if lowerMsg == "" {
+		return false
+	}
+	for _, marker := range openAISafetyRefusalMessageMarkers {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	for _, marker := range openAISafetyInvalidPromptMessageMarkers {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOpenAIInvalidPromptMessageFallback(lowerMsg string) bool {
+	return strings.HasPrefix(lowerMsg, "invalid prompt:") ||
+		strings.Contains(lowerMsg, "flagged as potentially violating") ||
+		strings.Contains(lowerMsg, "limited access to this content for safety reasons")
 }
 
 // IsOpenAIRefusalStreamEvent reports whether a Responses SSE/WS event may carry
@@ -408,12 +455,25 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 	}
 
 	// 4. HTTP 400/403 or SSE/WS response.failed / error frames.
-	isErrorFrame := eventType == "response.failed" || eventType == "error" || gjson.GetBytes(payload, "error").Exists()
+	topErr := gjson.GetBytes(payload, "error")
+	respErr := gjson.GetBytes(payload, "response.error")
+	isErrorFrame := eventType == "response.failed" ||
+		eventType == "error" ||
+		(topErr.Exists() && topErr.Type != gjson.Null) ||
+		(respErr.Exists() && respErr.Type != gjson.Null)
 	isEligibleStatus := statusCode == http.StatusBadRequest ||
 		statusCode == http.StatusForbidden ||
 		(statusCode == http.StatusOK && isErrorFrame)
 	if !isEligibleStatus {
 		return false, "", "", "", ""
+	}
+
+	allowTopLevelErrorScalars := eventType == "error" || (statusCode != http.StatusOK && !topErr.IsObject())
+	topLevelCode := ""
+	topLevelParam := ""
+	if allowTopLevelErrorScalars {
+		topLevelCode = strings.TrimSpace(gjson.GetBytes(payload, "code").String())
+		topLevelParam = strings.TrimSpace(gjson.GetBytes(payload, "param").String())
 	}
 
 	rawType := firstNonEmpty(
@@ -423,10 +483,12 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 	rawCode := firstNonEmpty(
 		strings.TrimSpace(gjson.GetBytes(payload, "error.code").String()),
 		strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String()),
+		topLevelCode,
 	)
 	rawParam := firstNonEmpty(
 		strings.TrimSpace(gjson.GetBytes(payload, "error.param").String()),
 		strings.TrimSpace(gjson.GetBytes(payload, "response.error.param").String()),
+		topLevelParam,
 	)
 	msg := extractOpenAISSEErrorMessage(payload)
 
@@ -434,10 +496,8 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 	lowerType := strings.ToLower(rawType)
 	lowerMsg := strings.ToLower(msg)
 
-	// Exact match for invalid_prompt so invalid_prompt_cache_key never matches.
+	// Explicit content-filter / moderation codes (may carry error.param such as Azure param="prompt").
 	switch {
-	case lowerCode == "invalid_prompt" || lowerType == "invalid_prompt":
-		return true, rawType, firstNonEmpty(rawCode, "invalid_prompt"), ContentModerationActionOpenAISafety + ":invalid_prompt", msg
 	case lowerCode == "moderation_blocked":
 		return true, rawType, rawCode, ContentModerationActionOpenAISafety + ":moderation_blocked", msg
 	case lowerCode == "content_filter" || lowerCode == "contentfilter" || strings.Contains(lowerCode, "content_filter"):
@@ -455,7 +515,16 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		return false, "", "", "", ""
 	}
 
+	// Exact match for invalid_prompt so invalid_prompt_cache_key never matches.
+	// OpenAI also reuses invalid_prompt for ordinary format/schema errors (e.g.
+	// json_object missing "json"), encrypted-reasoning replay errors, and
+	// transient upstream failures, so require explicit safety/policy wording.
 	switch {
+	case lowerCode == "invalid_prompt" || lowerType == "invalid_prompt":
+		if !isOpenAIInvalidPromptSafetyMessage(lowerMsg) {
+			return false, "", "", "", ""
+		}
+		return true, rawType, firstNonEmpty(rawCode, "invalid_prompt"), ContentModerationOpenAISafetyInvalidPromptCategory, msg
 	case lowerCode == "refusal" || lowerType == "refusal":
 		return true, rawType, "refusal", ContentModerationActionOpenAISafety + ":refusal", msg
 	case lowerType == "policy_error" && isPolicyErrorContentSafetyMessage(lowerMsg):
@@ -473,6 +542,9 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		if strings.Contains(lowerMsg, marker) {
 			return false, "", "", "", ""
 		}
+	}
+	if isOpenAIInvalidPromptMessageFallback(lowerMsg) && isOpenAIInvalidPromptSafetyMessage(lowerMsg) {
+		return true, rawType, firstNonEmpty(rawCode, "invalid_prompt"), ContentModerationOpenAISafetyInvalidPromptCategory, msg
 	}
 	for _, marker := range openAISafetyRefusalMessageMarkers {
 		if strings.Contains(lowerMsg, marker) {
@@ -668,13 +740,21 @@ func isImageSafetyOpenAIRecord(in OpenAISafetyRecordInput) bool {
 		(in.UpstreamStatus == http.StatusBadRequest || !strings.EqualFold(strings.TrimSpace(in.UpstreamCode), "refusal"))
 }
 
+func isInvalidPromptOpenAIRecord(in OpenAISafetyRecordInput) bool {
+	return strings.EqualFold(strings.TrimSpace(in.Category), ContentModerationOpenAISafetyInvalidPromptCategory) ||
+		strings.EqualFold(strings.TrimSpace(in.UpstreamCode), "invalid_prompt") ||
+		strings.EqualFold(strings.TrimSpace(in.UpstreamType), "invalid_prompt")
+}
+
 // RecordOpenAISafetyEvent writes a non-cyber OpenAI model upstream safety
 // rejection or LLM refusal to content_moderation_logs, applies violation
-// counting / auto-ban policy (unless allowlisted or excluded by config), and
-// sends configured violation / ban notifications. Image-generation safety
-// rejections are routed to RecordImageSafetyEvent (log-only, never counted
-// toward auto-ban). Does not write to the input hash blacklist; client response
-// is unchanged.
+// counting / auto-ban policy (unless allowlisted, invalid_prompt log-only, or
+// excluded by config), and sends configured violation / ban notifications.
+// Image-generation safety rejections are routed to RecordImageSafetyEvent
+// (log-only, never counted toward auto-ban), and invalid_prompt heuristic
+// safety hits remain risk_control_log_only evidence without ban counting or
+// violation emails. Does not write to the input hash blacklist; client
+// response is unchanged.
 func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, in OpenAISafetyRecordInput) {
 	if s == nil || s.repo == nil {
 		return
@@ -724,9 +804,14 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 	if provider == "" {
 		provider = PlatformOpenAI
 	}
+	invalidPromptLogOnly := isInvalidPromptOpenAIRecord(in)
 	category := trimRunes(strings.TrimSpace(in.Category), maxModerationCategoryRunes)
 	if category == "" {
-		category = ContentModerationActionOpenAISafety
+		if invalidPromptLogOnly {
+			category = ContentModerationOpenAISafetyInvalidPromptCategory
+		} else {
+			category = ContentModerationActionOpenAISafety
+		}
 	}
 	log := &ContentModerationLog{
 		RequestID:       in.RequestID,
@@ -749,9 +834,12 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 		CreatedAt:       time.Now(),
 	}
 	_, allowlisted := runtimeSnapshot.allowlistedUsers[in.UserID]
-	logOnly := in.LogOnly || allowlisted
+	allowlistLogOnly := in.LogOnly || allowlisted
+	logOnly := invalidPromptLogOnly || allowlistLogOnly
 	autoBanned := false
-	if logOnly {
+	if invalidPromptLogOnly {
+		log.Mode = ContentModerationModeRiskControlLogOnly
+	} else if allowlistLogOnly {
 		log.Mode = ContentModerationModeCyberLogOnly
 	}
 	if !logOnly && !cfg.CyberPolicyExcludeFromBanCount {
