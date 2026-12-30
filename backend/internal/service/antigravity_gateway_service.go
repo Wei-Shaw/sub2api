@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -333,6 +334,12 @@ func mapAntigravityModel(account *Account, requestedModel string) string {
 // 完全依赖映射配置：账户映射（通配符）→ 默认映射兜底
 func (s *AntigravityGatewayService) getMappedModel(account *Account, requestedModel string) string {
 	return s.getMappedModelForThinkingLevel(account, requestedModel, "")
+}
+
+func (s *AntigravityGatewayService) MapsToImageModel(account *Account, requestedModel string) bool {
+	return slices.ContainsFunc([]string{"low", "medium", "high", "xhigh"}, func(level string) bool {
+		return isGeminiImageOutputModel(s.getMappedModelForThinkingLevel(account, requestedModel, level))
+	})
 }
 
 // getMappedModelForThinkingLevel 在常规映射之前先把裸 Gemini 模型名
