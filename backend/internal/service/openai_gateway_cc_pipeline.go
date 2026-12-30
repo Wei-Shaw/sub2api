@@ -231,6 +231,9 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	// 百炼对 temperature ≥ 2 回 400 "'temperature' must be Float"（越界，文案
 	// 误导）；DeepSeek 系上游出站前钳进 [0, 1.99]。
 	body = clampDeepSeekChatTemperature(account, body)
+	// Kimi K3 / Kimi Code 锁定 temperature/top_p/penalty 等采样参数，客户端默认带入
+	// 非固定值（如 temperature=0.7）会被上游 400 拒绝，出站前剥离让上游使用固定默认。
+	body = stripKimiFixedSamplingParams(account, targetURL, body)
 	// AI Studio rejects replayed tool calls without a Gemini thought signature.
 	body = ensureGeminiChatThoughtSignatures(account, body)
 	// Ollama Cloud 请求期定价预检（raw CC 出站）：未定价模型在任何上游 I/O 之前

@@ -614,6 +614,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		}
 		return nil, normalizeErr
 	}
+	body = stripKimiFixedSamplingParams(account, targetURL, body)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
