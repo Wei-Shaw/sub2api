@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"golang.org/x/net/http/httpguts"
 )
 
 func normalizeLoginAgreementMode(raw string) string {
@@ -146,11 +149,132 @@ func buildLoginAgreementRevision(updatedAt string, docs []LoginAgreementDocument
 
 // GetFrontendURL 获取前端基础URL（数据库优先，fallback 到配置文件）
 func (s *SettingService) GetFrontendURL(ctx context.Context) string {
-	val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
-	if err == nil && strings.TrimSpace(val) != "" {
-		return strings.TrimSpace(val)
+	if s == nil {
+		return ""
 	}
-	return s.cfg.Server.FrontendURL
+	if s.settingRepo != nil {
+		val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
+		if err == nil && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
+		}
+	}
+	if s.cfg != nil {
+		return strings.TrimSpace(s.cfg.Server.FrontendURL)
+	}
+	return ""
+}
+
+// GetFrontendURLAllowlist 获取允许生成密码重置链接的前端基础URL白名单（数据库优先，未设置时 fallback 到配置文件）
+func (s *SettingService) GetFrontendURLAllowlist(ctx context.Context) []string {
+	if s == nil {
+		return []string{}
+	}
+	if s.settingRepo != nil {
+		val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURLAllowlist)
+		if err == nil && strings.TrimSpace(val) != "" {
+			parsed, parseErr := parseFrontendURLAllowlistSetting(val)
+			if parseErr != nil {
+				slog.Warn("invalid persisted frontend_url_allowlist; ignoring persisted value", "error", parseErr)
+				return []string{}
+			}
+			return parsed
+		}
+	}
+	if s.cfg != nil && len(s.cfg.Server.FrontendURLAllowlist) > 0 {
+		parsed, err := config.NormalizeFrontendURLAllowlist(s.cfg.Server.FrontendURLAllowlist)
+		if err == nil {
+			return parsed
+		}
+	}
+	return []string{}
+}
+
+// ResolvePasswordResetFrontendURL resolves the password reset base URL for a request Origin.
+// Only an exact origin match against the admin-configured allowlist selects an allowlist URL;
+// all other requests silently fall back to the default frontend_url.
+func (s *SettingService) ResolvePasswordResetFrontendURL(ctx context.Context, origin string) string {
+	defaultURL := s.GetFrontendURL(ctx)
+	if normalizeFrontendOrigin(origin, true) == "" {
+		return strings.TrimRight(strings.TrimSpace(defaultURL), "/")
+	}
+	return ResolveFrontendBaseURL(origin, defaultURL, s.GetFrontendURLAllowlist(ctx))
+}
+
+// ResolveFrontendBaseURL selects a configured base URL from allowed when origin matches its
+// canonical origin (scheme + host + normalized port) exactly. Otherwise returns defaultURL
+// with trailing slashes removed. Never returns the raw origin string.
+func ResolveFrontendBaseURL(origin, defaultURL string, allowed []string) string {
+	fallback := strings.TrimRight(strings.TrimSpace(defaultURL), "/")
+	if len(allowed) == 0 {
+		return fallback
+	}
+	requestOrigin := normalizeFrontendOrigin(origin, true)
+	if requestOrigin == "" {
+		return fallback
+	}
+	for _, entry := range allowed {
+		cleaned, err := config.ValidateFrontendBaseURL(entry)
+		if err != nil {
+			continue
+		}
+		if entryOrigin := normalizeFrontendOrigin(cleaned, false); entryOrigin != "" && entryOrigin == requestOrigin {
+			return cleaned
+		}
+	}
+	return fallback
+}
+
+// normalizeFrontendOrigin normalizes an http(s) URL or Origin header to canonical
+// "scheme://host[:port]" form (lowercase scheme/host, default ports stripped, IPv6 bracketed).
+// When requireEmptyPath is true, any non-empty path is rejected (strict Origin header validation).
+func normalizeFrontendOrigin(raw string, requireEmptyPath bool) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "null") {
+		return ""
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n#") {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !u.IsAbs() {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	if requireEmptyPath && u.Path != "" {
+		return ""
+	}
+	if u.Host == "" || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(u.Host, "*%") || !httpguts.ValidHostHeader(u.Host) {
+		return ""
+	}
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" {
+		return ""
+	}
+	port := u.Port()
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return ""
+		}
+		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+			port = ""
+		}
+	}
+	var hostPort string
+	if port != "" {
+		hostPort = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		hostPort = "[" + hostname + "]"
+	} else {
+		hostPort = hostname
+	}
+	return scheme + "://" + hostPort
 }
 
 // GetPublicSettings 获取公开设置（无需登录）

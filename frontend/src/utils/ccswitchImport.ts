@@ -74,6 +74,26 @@ export function resolveCcSwitchImportConfig(
         endpoint: withoutTrailingSlashes(baseUrl),
         model: OPENAI_CC_SWITCH_CODEX_MODEL
       }
+    case 'composite':
+      // Composite keys serve /v1/messages, /v1/responses and /v1beta, so the
+      // client chosen in the import dialog decides the CC Switch app.
+      if (clientType === 'gemini') {
+        return {
+          app: 'gemini',
+          endpoint: baseUrl
+        }
+      }
+      if (clientType === 'codex-http' || clientType === 'codex-websocket') {
+        return {
+          app: 'codex',
+          endpoint: withoutTrailingSlashes(baseUrl),
+          model: OPENAI_CC_SWITCH_CODEX_MODEL
+        }
+      }
+      return {
+        app: 'claude',
+        endpoint: baseUrl
+      }
     case 'gemini':
       return {
         app: 'gemini',

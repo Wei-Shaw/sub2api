@@ -92,6 +92,17 @@ func writeResponsesFailedSSE(c *gin.Context, errType, code, message string) bool
 	return true
 }
 
+func inboundRequestPath(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	p := strings.TrimRight(c.FullPath(), "/")
+	if p == "" && c.Request != nil && c.Request.URL != nil {
+		p = strings.TrimRight(c.Request.URL.Path, "/")
+	}
+	return p
+}
+
 // inboundIsResponses 判断当前请求是否落在任意 Responses 路由上
 // （不区分 root 还是 compact 变体）。
 //
@@ -114,17 +125,37 @@ func writeResponsesFailedSSE(c *gin.Context, errType, code, message string) bool
 // strings.Contains(p, "/responses/") 分支同样能覆盖这些通配路由，
 // 不需要额外处理通配符本身。
 func inboundIsResponses(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	p := strings.TrimRight(c.FullPath(), "/")
-	if p == "" && c.Request != nil && c.Request.URL != nil {
-		p = strings.TrimRight(c.Request.URL.Path, "/")
-	}
+	p := inboundRequestPath(c)
 	if p == "" {
 		return false
 	}
 	return strings.HasSuffix(p, "/responses") || strings.Contains(p, "/responses/")
+}
+
+func inboundIsChatCompletions(c *gin.Context) bool {
+	p := inboundRequestPath(c)
+	if p == "" {
+		return false
+	}
+	return strings.HasSuffix(p, "/chat/completions") || strings.Contains(p, "/chat/completions/")
+}
+
+func inboundIsOpenAICompatible(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	if inboundIsResponses(c) || inboundIsChatCompletions(c) {
+		return true
+	}
+	if v, ok := c.Get(ctxKeyInboundEndpoint); ok {
+		if ep, ok := v.(string); ok {
+			switch strings.TrimRight(ep, "/") {
+			case EndpointChatCompletions, "/chat/completions", EndpointResponses, EndpointResponsesCompact:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // synthesizeResponseID 为合成的 response.failed 事件生成一个稳定的 id。

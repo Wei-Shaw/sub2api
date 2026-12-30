@@ -326,7 +326,7 @@ func TestBufferedCompat_MatchesStreamingPathOnRealStreamShapes(t *testing.T) {
 				`thinking "REASON_THREE_PLACEHOLDER" signature="ENC_PLACEHOLDER_3"`,
 				`tool_use call_c record_version {"version":"1.25"}`,
 			},
-			wantChat: bufferedParityChatSummary("REASON_ONE_PLACEHOLDERREASON_TWO_PLACEHOLDERREASON_THREE_PLACEHOLDER", "", []string{`call_c record_version {"version":"1.25"}`}, "tool_calls"),
+			wantChat: bufferedParityChatSummary("REASON_ONE_PLACEHOLDER\n\nREASON_TWO_PLACEHOLDER\n\nREASON_THREE_PLACEHOLDER", "", []string{`call_c record_version {"version":"1.25"}`}, "tool_calls"),
 		},
 	}
 	for _, tc := range cases {
@@ -433,5 +433,69 @@ func TestBufferedCompat_MatchesStreamingPathOnMultiPartItems(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Each part of a reasoning summary is a paragraph of its own, in the streamed
+// answer and in the buffered one, whichever events the latter is rebuilt from.
+// Messages has a thinking block per reasoning item, Chat Completions one
+// reasoning_content for all of them.
+func TestBufferedCompat_SummaryPartsAreParagraphs(t *testing.T) {
+	const terminal = `[{"type":"reasoning","summary":[{"type":"summary_text","text":"Alpha"},{"type":"summary_text","text":"Beta"},{"type":"summary_text","text":"Gamma"}]}]`
+	summary := func(part int, text string) string {
+		return fmt.Sprintf(`{"type":"response.reasoning_summary_text.delta","output_index":%%d,"summary_index":%d,"delta":%q}`, part, text)
+	}
+	raw := func(text string) string {
+		return fmt.Sprintf(`{"type":"response.reasoning_text.delta","output_index":%%d,"content_index":0,"delta":%q}`, text)
+	}
+	item := func(index int, id string, deltas ...string) []string {
+		events := []string{fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"reasoning","id":%q,"summary":[]}}`, index, id)}
+		for _, delta := range deltas {
+			events = append(events, fmt.Sprintf(delta, index))
+		}
+		return append(events, fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"reasoning","id":%q,"summary":[]}}`, index, id))
+	}
+	parts := []string{"Alpha", "Beta", "Gamma"}
+	cases := []struct {
+		name, sse    string
+		wantMessages []string
+		wantChat     string
+	}{
+		{"terminal output", bufferedParityStream(terminal, bufferedParityPartItem("summary", parts, parts)),
+			[]string{"Alpha\n\nBeta\n\nGamma"}, "Alpha\n\nBeta\n\nGamma"},
+		{"done item with every part", bufferedParityStream(`[]`, bufferedParityPartItem("summary", parts, parts)),
+			[]string{"Alpha\n\nBeta\n\nGamma"}, "Alpha\n\nBeta\n\nGamma"},
+		{"done item with the first part", bufferedParityStream(`[]`, bufferedParityPartItem("summary", parts, parts[:1])),
+			[]string{"Alpha\n\nBeta\n\nGamma"}, "Alpha\n\nBeta\n\nGamma"},
+		{"done item without parts", bufferedParityStream(`[]`, bufferedParityPartItem("summary", parts, nil)),
+			[]string{"Alpha\n\nBeta\n\nGamma"}, "Alpha\n\nBeta\n\nGamma"},
+		{"several deltas and whitespace at a joint", bufferedParityStream(`[]`, item(0, "rs_1", summary(0, "Al"), summary(0, "pha"), summary(1, ""), summary(1, "Beta\n"), summary(2, "Gamma"))),
+			[]string{"Alpha\n\nBeta\nGamma"}, "Alpha\n\nBeta\nGamma"},
+		{"back to an earlier part", bufferedParityStream(`[]`, item(0, "rs_1", summary(0, "Alpha"), summary(1, "Beta"), summary(0, "Gamma"))),
+			[]string{"Alpha\n\nBeta\n\nGamma"}, "Alpha\n\nBeta\n\nGamma"},
+		{"two items", bufferedParityStream(`[]`, item(0, "rs_1", summary(0, "Alpha"), summary(1, "Beta")), item(1, "rs_2", summary(0, "Gamma"), summary(1, "Delta"))),
+			[]string{"Alpha\n\nBeta", "Gamma\n\nDelta"}, "Alpha\n\nBeta\n\nGamma\n\nDelta"},
+		{"two items on one output_index", bufferedParityStream(`[]`, item(0, "rs_1", summary(0, "Alpha")), item(0, "rs_2", summary(0, "Beta"))),
+			[]string{"Alpha", "Beta"}, "Alpha\n\nBeta"},
+		{"raw reasoning text", bufferedParityStream(`[]`, item(0, "rs_1", summary(0, "Alpha")), item(1, "rs_2", raw("Beta")), item(2, "rs_3", raw("Gamma"), summary(0, "Delta"))),
+			[]string{"Alpha", "Beta", "GammaDelta"}, "Alpha\n\nBeta\n\nGammaDelta"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+" messages", func(t *testing.T) {
+			var want []string
+			for _, text := range tc.wantMessages {
+				want = append(want, fmt.Sprintf("thinking %q signature=%q", text, ""))
+			}
+			streamed := forwardBufferedParity(t, "/v1/messages", fmt.Sprintf(bufferedParityMessagesBody, true), tc.sse)
+			buffered := forwardBufferedParity(t, "/v1/messages", fmt.Sprintf(bufferedParityMessagesBody, false), tc.sse)
+			require.Equal(t, want, bufferedParityStreamBlocks(t, streamed), streamed)
+			require.Equal(t, want, bufferedParityBlocks(gjson.Get(buffered, "content").Array()), buffered)
+		})
+		t.Run(tc.name+" chat", func(t *testing.T) {
+			streamed := forwardBufferedParity(t, "/v1/chat/completions", fmt.Sprintf(bufferedParityChatBody, true), tc.sse)
+			buffered := forwardBufferedParity(t, "/v1/chat/completions", fmt.Sprintf(bufferedParityChatBody, false), tc.sse)
+			require.Equal(t, tc.wantChat, bufferedParityStreamedText(streamed, "/v1/chat/completions", "thinking"), streamed)
+			require.Equal(t, tc.wantChat, bufferedPartsVisible(buffered, "/v1/chat/completions", "thinking"), buffered)
+		})
 	}
 }

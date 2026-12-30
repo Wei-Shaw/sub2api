@@ -48,6 +48,50 @@ func TestForwardResponses_ChatFallbackPreservesProvidedStartTime(t *testing.T) {
 	}
 }
 
+func TestForwardResponses_CNGLMFinalCeiling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, test := range []struct {
+		name, platform, model, effort, ceiling, action, want string
+		denied                                               bool
+	}{
+		{name: "53 native low", platform: PlatformZhipu, model: "glm-5.3", effort: "medium", ceiling: "medium", want: "low"},
+		{name: "older native high", platform: PlatformKimi, model: "glm-4.6", effort: "xhigh", ceiling: "xhigh", want: "high"},
+		{name: "older no tier", platform: PlatformZhipu, model: "glm-4.6", effort: "medium", ceiling: "medium", denied: true},
+		{name: "deny normalized upgrade", platform: PlatformKimi, model: "glm-5.3", effort: "medium", ceiling: "medium", action: "deny", denied: true},
+		{name: "disabled", platform: PlatformZhipu, model: "glm-4.6", effort: "none", ceiling: "low", want: "none"},
+		{name: "OpenAI unchanged", platform: PlatformOpenAI, model: "glm-4.6", effort: "medium", ceiling: "medium", want: "medium"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":%q,"input":"hello","reasoning":{"effort":%q}}`, test.model, test.effort))
+			ctx := WithOpenAIReasoningEffortPolicy(context.Background(), test.ceiling, nil, test.action)
+			account := forceChatResponsesFallbackAccount()
+			account.Platform = test.platform
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"id":"chatcmpl_policy","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)),
+			}}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			ginContext := adaptiveProtocolTestContext("/v1/responses", body)
+			result, err := svc.forwardResponsesViaRawChatCompletions(ctx, ginContext, account, body, time.Now())
+			if test.denied {
+				var denied *ReasoningEffortOverLimitError
+				require.ErrorAs(t, err, &denied)
+				require.Equal(t, test.effort, denied.Requested)
+				require.Equal(t, test.ceiling, denied.Max)
+				require.Equal(t, http.StatusForbidden, ginContext.Writer.Status())
+				require.Nil(t, result)
+				require.Empty(t, upstream.requests)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Len(t, upstream.requests, 1)
+			require.Equal(t, test.want, gjson.GetBytes(upstream.lastBody, "reasoning_effort").String())
+			require.Equal(t, test.want, optionalStringValue(result.ReasoningEffort))
+		})
+	}
+}
+
 func TestForwardResponses_ForceChatCompletionsRoutesNonStreamingToChatCompletions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -87,6 +131,59 @@ func TestForwardResponses_ForceChatCompletionsRoutesNonStreamingToChatCompletion
 	require.Equal(t, "priority", *result.ServiceTier)
 	require.Equal(t, "default", result.UpstreamResponseServiceTier)
 	require.False(t, result.Stream)
+}
+
+func TestForwardResponses_ChatFallbackRecordsSerializedReasoningEffort(t *testing.T) {
+	forward := func(t *testing.T, model string, stream bool, body []byte) (gjson.Result, *string) {
+		t.Helper()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		upstream := &httpUpstreamRecorder{resp: chatObservationResponse(t, stream, model, false, false, false)}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		result, err := svc.Forward(context.Background(), c, forceChatResponsesFallbackAccount(), body)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Equal(t, "/v1/chat/completions", upstream.lastReq.URL.Path)
+		return gjson.GetBytes(upstream.lastBody, "reasoning_effort"), result.ReasoningEffort
+	}
+
+	for _, model := range []string{"gpt-5.4", "gpt-6.3-astra"} {
+		for _, stream := range []bool{false, true} {
+			for _, tc := range []struct{ pinned, update string }{
+				{"low", "high"},
+				{"high", "low"},
+				{"low", "low"},
+				{"high", ""},
+			} {
+				t.Run(fmt.Sprintf("%s/stream=%t/pinned=%s/update=%s", model, stream, tc.pinned, tc.update), func(t *testing.T) {
+					input := `{"role":"user","content":"hello"}`
+					if tc.update != "" {
+						input += fmt.Sprintf(`,{"type":"configuration_update","reasoning":{"effort":%q}}`, tc.update)
+					}
+					body := []byte(fmt.Sprintf(`{"model":%q,"stream":%t,"reasoning":{"effort":%q},"input":[%s]}`, model, stream, tc.pinned, input))
+					sent, recorded := forward(t, model, stream, body)
+					require.Equal(t, tc.pinned, sent.String())
+					require.NotNil(t, recorded)
+					require.Equal(t, sent.String(), *recorded)
+				})
+			}
+		}
+	}
+
+	t.Run("update without a pinned effort", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":"max"}}]}`)
+		sent, recorded := forward(t, "gpt-6.3-astra", false, body)
+		require.False(t, sent.Exists())
+		require.Nil(t, recorded)
+	})
+
+	t.Run("preserve provider thinking default", func(t *testing.T) {
+		body := []byte(`{"model":"kimi-k2-thinking","input":"hello","thinking":{"type":"enabled"}}`)
+		sent, recorded := forward(t, "kimi-k2-thinking", false, body)
+		require.False(t, sent.Exists())
+		require.NotNil(t, recorded)
+		require.Equal(t, "high", *recorded)
+	})
 }
 
 // Scenario: 第三方无推理模型不收到兼容档位。

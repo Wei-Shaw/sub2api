@@ -18,6 +18,9 @@ const zhipuFrequencyLimitedBody = `{"error":{"code":"1302","message":"您的账�
 // 智谱错误码 1305 实测 429 文案：平台服务过载，与账号额度无关。
 const zhipuOverloadLimitedBody = `{"error":{"code":"1305","message":"该模型当前访问量过大，请您稍后再试"}}`
 
+// Kimi（Moonshot）引擎过载的 429 文案（#8371）：瞬时过载，与账号额度无关。
+const kimiEngineOverloadedBody = `{"error":{"message":"The engine is currently overloaded, please try again later","type":"engine_overloaded_error"}}`
+
 // newZhipuCodingPlanAccount 构造一个智谱 Coding Plan 账号，Extra 带 5h/weekly
 // 用量与重置快照（与 CNProviderQuotaService 写入的键一致）。
 func newZhipuCodingPlanAccount(h5Used, weeklyUsed float64, resetIn time.Duration) *Account {
@@ -81,6 +84,52 @@ func TestHandleUpstreamError_ZhipuOverload1305UsesShortCooldown(t *testing.T) {
 		"platform overload 429 must cool down seconds, not to the 5h window reset")
 }
 
+// newKimiCodingPlanAccount 构造一个 Kimi Coding Plan 账号，Extra 带 5h/weekly
+// 用量与重置快照。
+func newKimiCodingPlanAccount(h5Used, weeklyUsed float64, resetIn time.Duration) *Account {
+	return &Account{
+		ID:          702,
+		Platform:    PlatformKimi,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"account_mode": AccountModeCoding},
+		Extra: map[string]any{
+			cnExtraKey(PlatformKimi, cnExtraSuffix5hUsed):      h5Used,
+			cnExtraKey(PlatformKimi, cnExtraSuffixWeeklyUsed):  weeklyUsed,
+			cnExtraKey(PlatformKimi, cnExtraSuffix5hReset):     time.Now().Add(resetIn).UTC().Format(time.RFC3339),
+			cnExtraKey(PlatformKimi, cnExtraSuffixWeeklyReset): time.Now().Add(4 * 24 * time.Hour).UTC().Format(time.RFC3339),
+		},
+	}
+}
+
+// Kimi 引擎过载（#8371）：额度充裕时走秒级 429 兜底，而不是冷却到 5h 窗口结束。
+func TestHandleUpstreamError_KimiEngineOverloadedUsesShortCooldown(t *testing.T) {
+	repo := &rateLimitAccountRepoStub{}
+	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	account := newKimiCodingPlanAccount(20, 10, 3*time.Hour)
+
+	runZhipu429(service, account, kimiEngineOverloadedBody)
+
+	require.Equal(t, 0, repo.setErrorCalls, "an engine overload 429 must never SetError")
+	require.Equal(t, 1, repo.rateLimitedCalls)
+	require.Equal(t, account.ID, repo.lastRateLimitedID)
+	require.WithinDuration(t, time.Now().Add(defaultRateLimit429CooldownSeconds*time.Second),
+		repo.lastRateLimitedAt, 30*time.Second,
+		"engine overload 429 must cool down seconds, not to the 5h window reset")
+}
+
+// 护栏同样适用于 Kimi：快照显示窗口已接近耗尽时，过载文案也仍冷却到窗口重置点。
+func TestHandleUpstreamError_KimiEngineOverloadedWithExhaustedSnapshotKeepsWindowCooldown(t *testing.T) {
+	repo := &rateLimitAccountRepoStub{}
+	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	account := newKimiCodingPlanAccount(100, 40, 3*time.Hour)
+
+	runZhipu429(service, account, kimiEngineOverloadedBody)
+
+	require.Equal(t, 1, repo.rateLimitedCalls)
+	require.WithinDuration(t, time.Now().Add(3*time.Hour), repo.lastRateLimitedAt, time.Minute,
+		"an exhausted window must keep the window cooldown")
+}
+
 // 快照显示窗口已耗尽时，即使文案是限频，也仍然冷却到窗口重置点（护栏）。
 func TestHandleUpstreamError_ZhipuFrequency429WithExhaustedSnapshotKeepsWindowCooldown(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
@@ -130,6 +179,7 @@ func TestCNProviderResponseIndicatesFrequencyLimit(t *testing.T) {
 	}{
 		{"zhipu frequency wording", zhipuFrequencyLimitedBody, true},
 		{"generic too many requests", `{"error":{"message":"Too many requests, please slow down"}}`, true},
+		{"kimi engine overloaded", kimiEngineOverloadedBody, true},
 		{"openai style rate limit", `{"error":{"code":"rate_limit_exceeded","message":"Rate limit exceeded"}}`, true},
 		{"quota wording wins", `{"error":{"message":"已达到速率限制，但本月额度已用尽"}}`, false},
 		{"usage limit wording wins", `{"error":{"message":"You've reached your weekly usage limit"}}`, false},

@@ -154,10 +154,23 @@ func TestRecordImageSafetyEvent_DisabledWhenRiskControlOff(t *testing.T) {
 }
 
 func TestRecordImageSafetyEvent_WritesLogOnlyEvidence(t *testing.T) {
-	svc, repo := newImageSafetyTestService(t, map[string]string{
-		SettingKeyRiskControlEnabled:      "true",
-		SettingKeyContentModerationConfig: `{"enabled":false,"mode":"off","all_groups":true,"auto_ban_enabled":true,"ban_threshold":1}`,
-	})
+	repo := &contentModerationTestRepo{}
+	userRepo := &contentModerationTestUserRepo{user: &User{ID: 42, Role: RoleUser, Status: StatusActive}}
+	svc := NewContentModerationService(
+		&contentModerationTestSettingRepo{values: map[string]string{
+			SettingKeyRiskControlEnabled:      "true",
+			SettingKeyContentModerationConfig: `{"enabled":false,"mode":"off","all_groups":true,"auto_ban_enabled":true,"ban_threshold":1}`,
+		}},
+		repo,
+		&contentModerationTestHashCache{},
+		nil,
+		userRepo,
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
+
 	svc.RecordImageSafetyEvent(context.Background(), imageSafetyTestInput(nil))
 
 	logs := repo.snapshotLogs()
@@ -179,9 +192,10 @@ func TestRecordImageSafetyEvent_WritesLogOnlyEvidence(t *testing.T) {
 	require.Contains(t, log.Error, "upstream_status=400")
 	require.Contains(t, log.Error, "upstream_request_id=b553d2f5")
 	require.Contains(t, log.Error, "safety system")
-	require.False(t, log.AutoBanned)
-	require.False(t, log.EmailSent)
 	require.Zero(t, log.ViolationCount)
+	require.False(t, log.AutoBanned)
+	require.Equal(t, StatusActive, userRepo.user.Status)
+	require.False(t, log.EmailSent)
 }
 
 func TestRecordImageSafetyEvent_RespectsScope(t *testing.T) {

@@ -129,7 +129,7 @@ func DeclaredModelsCover(declared []string, model string) bool {
 	return false
 }
 
-// SelectAccountForModelsEndpoints 为模型列表与模型详情接口选择账号。
+// SelectAccountForModelsEndpoints 只从未声明模型映射的 Gemini 账号中选择上游目录来源。
 //
 // 优先级：
 //  1. 配置了 api_key 的 API Key 账号
@@ -140,7 +140,7 @@ func DeclaredModelsCover(declared []string, model string) bool {
 //  6. Vertex 服务账号（服务账号 JSON 认证，读取 Google 发布方模型列表）
 //  7. Vertex API Key 账号（列表接口不接受 API Key，只能返回内置列表）
 //
-// Vertex 账号排在所有 AI Studio 兼容账号之后，混合分组始终由 AI Studio 兼容账号应答。
+// 在符合条件的账号中，Vertex 账号排在所有 AI Studio 兼容账号之后。
 // 同级账号按 priority、最近使用时间挑选。DeclaredModelIDs 非空时模型接口按声明的模型应答，不经过选号。
 func (s *GeminiMessagesCompatService) SelectAccountForModelsEndpoints(ctx context.Context, groupID *int64) (*Account, error) {
 	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformGemini, true)
@@ -154,6 +154,10 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelsEndpoints(ctx contex
 	var selected *Account
 	for i := range accounts {
 		acc := &accounts[i]
+		// 避免高优先级账号的上游目录包含其 model_mapping 未公开的模型。
+		if acc.Platform != PlatformGemini || len(acc.GetModelMapping()) != 0 {
+			continue
+		}
 		if selected == nil {
 			selected = acc
 			continue

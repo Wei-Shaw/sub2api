@@ -184,6 +184,7 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
+import { extractApiErrorCode, extractApiErrorMetadata } from '@/utils/apiError'
 import {
   refreshOpenAIQuota,
   resetOpenAIQuota,
@@ -199,6 +200,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'account-updated': [account: Account]
+  'account-error': [failure: { id: number; message: string }]
 }>()
 
 const { t } = useI18n()
@@ -458,6 +460,13 @@ const handleQuery = async () => {
   } catch (e) {
     if (props.account.id !== accountID) return
     error.value = extractErrorMessage(e)
+    // Only patch the credential owner after the server confirms the status write.
+    const ownerID = props.account.parent_account_id ?? accountID
+    if (extractApiErrorCode(e) === 'OPENAI_QUOTA_UPSTREAM_ERROR' &&
+        extractApiErrorMetadata(e)?.account_error_id === String(ownerID)) {
+      emit('account-error', { id: ownerID, message: error.value })
+      error.value = t('admin.accounts.needsReauth')
+    }
   } finally {
     if (props.account.id === accountID) loading.value = false
   }

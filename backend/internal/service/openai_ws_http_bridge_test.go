@@ -2425,3 +2425,83 @@ func TestProxyOpenAIWSHTTPBridgeTurn_StagesCodexFingerprint(t *testing.T) {
 	off := newTestOAuthAccount(7102, map[string]any{"codex_fingerprint_mode": "off"})
 	require.Empty(t, run(off).Header.Get("session_id"), "accounts without convergence get no session_id")
 }
+
+func TestProxyOpenAIWSHTTPBridgeTurn_InvalidEncryptedLineage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	groupID := int64(11)
+	account := &Account{ID: 611, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1}
+	payload := []byte(`{"type":"response.create","model":"gpt-6.3-astra","stream":true,"input":[` +
+		`{"type":"compaction","id":"cmp_bridge_bad","encrypted_content":"enc-bridge-bad"},` +
+		`{"type":"reasoning","id":"rs_bridge_keep","encrypted_content":"enc-bridge-keep","summary":[{"type":"summary_text","text":"s"}]},` +
+		`{"type":"message","role":"user","content":"hi"}]}`)
+
+	runTurn := func(resp *http.Response, sessionHash string) (*OpenAIGatewayService, error) {
+		svc := &OpenAIGatewayService{
+			cfg:                &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			httpUpstream:       &httpUpstreamRecorder{resp: resp},
+			openaiWSStateStore: NewOpenAIWSStateStore(nil),
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		req.Header.Set("session-id", sessionHash)
+		c.Request = req
+		c.Set("api_key", &APIKey{ID: 31, GroupID: &groupID})
+		c.Set(openAIWSIngressSessionHashContextKey, sessionHash)
+		_, err := svc.proxyOpenAIWSHTTPBridgeTurn(
+			context.Background(), c, account, "test-token", payload, len(payload),
+			"gpt-6.3-astra", "", "", "", "", 1,
+			nil,
+			func([]byte) error { return nil },
+		)
+		return svc, err
+	}
+
+	t.Run("http 400 message-only marks targeted item", func(t *testing.T) {
+		svc, err := runTurn(&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","message":"The encrypted content for item cmp_bridge_bad could not be verified."}}`)),
+		}, "bridge-thread-400")
+		require.Error(t, err)
+
+		acctDigests := svc.invalidEncryptedContentDigestsForAccount(groupID, "bridge-sibling", 31, account.ID)
+		require.Contains(t, acctDigests, openAIEncryptedContentDigest("enc-bridge-bad"))
+		require.NotContains(t, acctDigests, openAIEncryptedContentDigest("enc-bridge-keep"))
+	})
+
+	t.Run("sse generic error then named response.failed", func(t *testing.T) {
+		sse := strings.Join([]string{
+			`data: {"type":"error","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}`,
+			`data: {"type":"response.failed","response":{"id":"resp_bridge_fail","status":"failed","error":{"code":"invalid_encrypted_content","message":"The encrypted content for item cmp_bridge_bad could not be verified."}}}`,
+			``,
+		}, "\n")
+		svc, err := runTurn(&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, "bridge-thread-sse")
+		require.NoError(t, err)
+
+		for _, scope := range []string{"bridge-sibling", "bridge-thread-sse"} {
+			digests := svc.invalidEncryptedContentDigestsForAccount(groupID, scope, 31, account.ID)
+			require.Contains(t, digests, openAIEncryptedContentDigest("enc-bridge-bad"))
+			require.NotContains(t, digests, openAIEncryptedContentDigest("enc-bridge-keep"))
+		}
+	})
+
+	t.Run("sse generic error without response.failed", func(t *testing.T) {
+		sse := `data: {"type":"error","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}` + "\n\n"
+		svc, err := runTurn(&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, "bridge-thread-generic")
+		require.Error(t, err)
+
+		sameThread := svc.invalidEncryptedContentDigestsForAccount(groupID, "bridge-thread-generic", 31, account.ID)
+		require.Contains(t, sameThread, openAIEncryptedContentDigest("enc-bridge-bad"))
+		require.Contains(t, sameThread, openAIEncryptedContentDigest("enc-bridge-keep"))
+		require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(groupID, "bridge-sibling", 31, account.ID))
+	})
+}

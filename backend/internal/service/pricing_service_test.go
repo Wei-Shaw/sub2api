@@ -1484,3 +1484,20 @@ func TestKimiK31RemotePricingOverridesBundledDefaults(t *testing.T) {
 		})
 	}
 }
+
+func TestClaude56PricingIsolatedFromOlderCatalogEntries(t *testing.T) {
+	old := &LiteLLMModelPricing{InputCostPerToken: 99e-6}
+	opus := &LiteLLMModelPricing{InputCostPerToken: 6e-6}
+	sonnet := &LiteLLMModelPricing{InputCostPerToken: 3e-6}
+	s := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"claude-opus-5-5": old, "claude-sonnet-5-5": old,
+		"claude-opus-5-6": opus, "claude-sonnet-5-6": sonnet,
+	}}
+	require.Same(t, opus, s.GetModelPricing("anthropic/claude-opus-5.6"))
+	require.Same(t, sonnet, s.GetModelPricing("claude-sonnet-5-6-high"))
+	require.Nil(t, s.GetModelPricing("claude-opus-5"))
+	delete(s.pricingData, "claude-opus-5-6")
+	delete(s.pricingData, "claude-sonnet-5-6")
+	require.Equal(t, 4e-6, s.GetModelPricing("claude-opus-5-6").InputCostPerToken)
+	require.Equal(t, 0.1e-6, s.GetModelPricing("claude-sonnet-5-6").CacheReadInputTokenCost)
+}

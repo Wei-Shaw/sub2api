@@ -122,13 +122,66 @@ func (a *Account) GetOllamaCloudOutboundModels() []string {
 	return ollamaCloudOutboundModelNames(a)
 }
 
-// ollamaCloudOutboundModelNames 收集 ollama_cloud 账号的可出站模型名集合
-// （去重、去空）。空 mapping 且无有效清单时返回 nil。
+// GetConfiguredAllowedModels 返回账号 extra.allowed_models 配置的模型清单
+// （trim、去重）。未配置、值不是字符串数组、含非字符串元素或清洗后为空时返回 nil。
+// 该清单在 model_mapping 为空时对 System One 账号（TypeSafe / Ollama Cloud）生效。
+func (a *Account) GetConfiguredAllowedModels() []string {
+	if a == nil {
+		return nil
+	}
+	return configuredAllowedModels(a)
+}
+
+// configuredAllowedModels 解析 extra.allowed_models 清单。
 //
 // 清单值兼容两种形态：JSON 反序列化出的 []any（元素为 string），以及程序化
 // 构造的 []string。非字符串元素跳过（由清单「缺失即拒绝」的语义兜底不严的
 // 情况——含非字符串元素的清单视同未提供，见下方 return nil）。
+func configuredAllowedModels(account *Account) []string {
+	if account == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	appendModel := func(model string) {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	switch list := account.Extra[OllamaCloudAllowedModelsExtraKey].(type) {
+	case []any:
+		for _, item := range list {
+			model, ok := item.(string)
+			if !ok {
+				return nil
+			}
+			appendModel(model)
+		}
+	case []string:
+		for _, model := range list {
+			appendModel(model)
+		}
+	default:
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ollamaCloudOutboundModelNames 收集 ollama_cloud 账号的可出站模型名集合
+// （去重、去空）。空 mapping 且无有效清单时返回 nil。
 func ollamaCloudOutboundModelNames(account *Account) []string {
+	if account == nil {
+		return nil
+	}
 	seen := make(map[string]struct{})
 	out := make([]string, 0)
 	appendModel := func(model string) {
@@ -150,21 +203,5 @@ func ollamaCloudOutboundModelNames(account *Account) []string {
 		return out
 	}
 
-	switch list := account.Extra[OllamaCloudAllowedModelsExtraKey].(type) {
-	case []any:
-		for _, item := range list {
-			model, ok := item.(string)
-			if !ok {
-				return nil
-			}
-			appendModel(model)
-		}
-	case []string:
-		for _, model := range list {
-			appendModel(model)
-		}
-	default:
-		return nil
-	}
-	return out
+	return configuredAllowedModels(account)
 }

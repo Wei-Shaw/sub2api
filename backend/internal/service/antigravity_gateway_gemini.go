@@ -144,7 +144,14 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		injectedBody = reconciled
 	}
 
-	injectedBody = ensureGeminiFunctionCallThoughtSignatures(injectedBody)
+	// Some Gemini clients (e.g. go-genai based ones) drop functionCall.id /
+	// functionResponse.id when replaying history. Antigravity forwards Claude
+	// models to Anthropic, which requires tool_use.id, so fill them in (#9481).
+	baseInjectedBody := ensureGeminiFunctionCallIDs(injectedBody)
+	injectedBody = baseInjectedBody
+	if !isClaudeModelName(mappedModel) {
+		injectedBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+	}
 
 	// 包装请求
 	wrappedBody, err := s.wrapV1InternalRequest(projectID, mappedModel, injectedBody)
@@ -207,7 +214,11 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 			if fallbackModel != "" && fallbackModel != mappedModel {
 				logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity] Model not found (%s), retrying with fallback model %s (account: %s)", mappedModel, fallbackModel, account.Name)
 
-				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, injectedBody)
+				fallbackBody := baseInjectedBody
+				if !isClaudeModelName(fallbackModel) {
+					fallbackBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+				}
+				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, fallbackBody)
 				if err == nil {
 					fallbackReq, err := antigravity.NewAPIRequest(ctx, upstreamAction, accessToken, fallbackWrapped)
 					if err == nil {
@@ -233,6 +244,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusBadRequest &&
 			s.settingService != nil &&
 			s.settingService.IsSignatureRectifierEnabled(ctx) &&
+			!isClaudeModelName(mappedModel) &&
 			isSignatureRelatedError(signatureCheckBody) &&
 			bytes.Contains(injectedBody, []byte(`"thoughtSignature"`)) {
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(signatureCheckBody)))
@@ -599,4 +611,78 @@ func filterEmptyPartsFromGeminiRequest(body []byte) ([]byte, error) {
 
 	payload["contents"] = filtered
 	return json.Marshal(payload)
+}
+
+// ensureGeminiFunctionCallIDs fills missing functionCall.id values and gives the
+// matching id-less functionResponse the same id. Responses are paired with the
+// calls of the most recent model turn by name, in FIFO order, so parallel calls
+// to the same tool stay distinct. IDs are derived from the part position, which
+// keeps them stable across turns. Existing ids are left untouched.
+func ensureGeminiFunctionCallIDs(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"functionCall"`)) {
+		return body
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return body
+	}
+	contentsAny, ok := payload["contents"].([]any)
+	if !ok || len(contentsAny) == 0 {
+		return body
+	}
+
+	modified := false
+	pending := map[string][]string{}
+	for ci, c := range contentsAny {
+		cm, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		partsAny, ok := cm["parts"].([]any)
+		if !ok {
+			continue
+		}
+		if role, _ := cm["role"].(string); role == "model" {
+			// Only calls from the latest model turn can still be answered.
+			pending = map[string][]string{}
+		}
+		for pi, p := range partsAny {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if fc, ok := pm["functionCall"].(map[string]any); ok {
+				if id, _ := fc["id"].(string); strings.TrimSpace(id) != "" {
+					continue
+				}
+				name, _ := fc["name"].(string)
+				id := fmt.Sprintf("call_%d_%d", ci, pi)
+				fc["id"] = id
+				pending[name] = append(pending[name], id)
+				modified = true
+				continue
+			}
+			if fr, ok := pm["functionResponse"].(map[string]any); ok {
+				if id, _ := fr["id"].(string); strings.TrimSpace(id) != "" {
+					continue
+				}
+				name, _ := fr["name"].(string)
+				if queue := pending[name]; len(queue) > 0 {
+					fr["id"] = queue[0]
+					pending[name] = queue[1:]
+					modified = true
+				}
+			}
+		}
+	}
+
+	if !modified {
+		return body
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return out
 }
