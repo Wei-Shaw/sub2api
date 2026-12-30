@@ -75,6 +75,7 @@ func (s *GatewayService) forwardBedrock(
 	if mappedModel != reqModel {
 		logger.LegacyPrintf("service.gateway", "[Bedrock] Model mapping: %s -> %s (account: %s)", reqModel, mappedModel, account.Name)
 	}
+	body = FilterWebSearchHistoryBlocks(body, mappedModel)
 
 	betaHeader := ""
 	if c != nil && c.Request != nil {
