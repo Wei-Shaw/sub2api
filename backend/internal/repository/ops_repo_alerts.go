@@ -639,9 +639,6 @@ func (r *opsRepository) CreateAlertSilence(ctx context.Context, input *service.O
 		return nil, fmt.Errorf("invalid rule_id")
 	}
 	platform := strings.TrimSpace(input.Platform)
-	if platform == "" {
-		return nil, fmt.Errorf("invalid platform")
-	}
 	if input.Until.IsZero() {
 		return nil, fmt.Errorf("invalid until")
 	}
@@ -715,9 +712,6 @@ func (r *opsRepository) IsAlertSilenced(ctx context.Context, ruleID int64, platf
 		return false, fmt.Errorf("invalid rule id")
 	}
 	platform = strings.TrimSpace(platform)
-	if platform == "" {
-		return false, nil
-	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
