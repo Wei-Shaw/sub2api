@@ -1617,6 +1617,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	// In composite groups the route has already chosen this name, so it is final.
+	if apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+		if model := service.NormalizeClaudeCodeLongContextModel(reqModel); strings.TrimSpace(model) != "" {
+			reqModel = model
+			body = h.gatewayService.ReplaceModelInBody(body, reqModel)
+		}
+	}
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
