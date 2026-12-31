@@ -1592,6 +1592,10 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		}
 		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary(""))
 	}
+	if priorityTier, handled := openAIPoolChannelPriorityTier(filtered); handled {
+		filtered = priorityTier
+		loadReq = buildOpenAIAccountLoadRequest(filtered)
+	}
 
 	loadMap := map[int64]*AccountLoadInfo{}
 	if s.service.concurrencyService != nil {
