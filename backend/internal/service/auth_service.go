@@ -541,12 +541,20 @@ func (s *AuthService) IsEmailVerifyEnabled(ctx context.Context) bool {
 	return s.settingService.IsEmailVerifyEnabled(ctx)
 }
 
+// loginTimingDummyHash 是固定 cost（与 HashPassword 使用的 bcrypt.DefaultCost
+// 一致，当前为 10）的 bcrypt 哈希。账户不存在时用它执行一次等价耗时的比对，
+// 消除“存在账户走 bcrypt / 不存在账户立即返回”的登录时序侧信道，避免邮箱
+// 枚举。该值无需保密：安全性来自等量的计算开销，而非其不可知性。
+const loginTimingDummyHash = "$2a$10$6J1KZFWS1vvPAxb0BPi9D.W4k0HTJeFSufPOs0UggCGJFOzYvKoAq"
+
 // Login 用户登录，返回JWT token
 func (s *AuthService) Login(ctx context.Context, email, password string) (string, *User, error) {
 	// 查找用户
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
+			// 不存在的账户也执行一次 bcrypt 比对，使两条路径耗时一致（防时序枚举）。
+			_ = s.CheckPassword(password, loginTimingDummyHash)
 			return "", nil, ErrInvalidCredentials
 		}
 		// 记录数据库错误但不暴露给用户

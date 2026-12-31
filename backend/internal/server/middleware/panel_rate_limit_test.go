@@ -298,6 +298,46 @@ func TestPanelRateLimiterPublicIP(t *testing.T) {
 	}
 }
 
+func TestPanelRateLimiterPublicIPIgnoresRawForwardedHeaders(t *testing.T) {
+	allower := &fakePanelAllower{}
+	p := &PanelRateLimiter{
+		limiter:        allower,
+		settingService: newPanelRateLimitTestService(t, `{"enabled":true,"user_rpm":0,"heavy_rpm":0,"exempt_admin":true,"public_ip_rpm":1}`),
+	}
+
+	cfg := &config.Config{}
+	cfg.SetTrustForwardedIPForAPIKeyACL(true)
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	// 与生产一致：SessionBindingContext 在兼容开关开启时会把原始转发头写入会话指纹；
+	// 原始转发头仍不得用于限流分桶。
+	router.Use(SessionBindingContext(cfg))
+	router.Use(p.PublicIP())
+	router.GET("/test", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	send := func(headerName, headerValue string) int {
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req.RemoteAddr = "203.0.113.9:1000"
+		req.Header.Set(headerName, headerValue)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	require.Equal(t, http.StatusOK, send("CF-Connecting-IP", "198.51.100.1"))
+	require.Equal(t, http.StatusTooManyRequests, send("CF-Connecting-IP", "198.51.100.2"))
+	require.Equal(t, http.StatusTooManyRequests, send("X-Real-IP", "198.51.100.3"))
+	require.Equal(t, http.StatusTooManyRequests, send("X-Forwarded-For", "198.51.100.4"))
+
+	allower.mu.Lock()
+	defer allower.mu.Unlock()
+	require.Len(t, allower.counts, 1)
+	require.Equal(t, int64(4), allower.counts["panel:public:ip:203.0.113.9"])
+}
+
 func TestIsPubliclyRoutableClientIP(t *testing.T) {
 	require.True(t, isPubliclyRoutableClientIP("203.0.113.9"))
 	require.True(t, isPubliclyRoutableClientIP("2001:db8::1"))

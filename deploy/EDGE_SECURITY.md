@@ -127,7 +127,12 @@ benchmarks are not retained heap or RSS.
 
 `security.trust_forwarded_ip_for_api_key_acl` is enabled by default for upgrade
 compatibility. While enabled, raw forwarding headers take over client-IP
-resolution for logs and security-sensitive paths. Custom headers from
+resolution for logs and security-sensitive paths. Per-IP rate-limit buckets are
+the exception: they always use Gin's `server.trusted_proxies` chain (or the
+direct TCP peer when no proxies are configured), so a client-supplied
+forwarding header cannot rotate buckets and bypass login or registration
+throttles. Configure `server.trusted_proxies` with the exact proxy CIDRs when
+clients connect through a reverse proxy. Custom headers from
 `security.forwarded_client_ip_headers` are checked in configured order before
 the built-in `CF-Connecting-IP`, `X-Real-IP`, and `X-Forwarded-For` fallback.
 Header names are case-insensitive, normalized when loaded, de-duplicated, and

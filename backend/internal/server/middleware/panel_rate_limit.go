@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	ippkg "github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -129,9 +130,11 @@ func (p *PanelRateLimiter) userScoped(scope string, limitOf func(service.PanelRa
 }
 
 // PublicIP 无需认证的公开接口按客户端 IP 限流。
-// 使用与审计日志/会话绑定一致的安全客户端 IP 解析；解析结果为回环/内网/
-// 链路本地地址时跳过计数（这类地址通常是反代内部转发地址，按它计数会把
-// 整条反代链路的所有真实用户合并进同一个桶造成大面积误拦截）。
+// 与其他按 IP 限流一致，使用 Gin 的可信代理链（server.trusted_proxies；
+// 未配置时直接使用 TCP 对端地址）解析客户端地址，不采信客户端可控的转发头，
+// 避免通过轮换 CF-Connecting-IP / X-Real-IP / X-Forwarded-For 绕过限流。
+// 解析结果为回环/内网/链路本地地址时跳过计数（这类地址通常是反代内部转发
+// 地址，按它计数会把整条反代链路的所有真实用户合并进同一个桶造成大面积误拦截）。
 func (p *PanelRateLimiter) PublicIP() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if p == nil || p.limiter == nil || p.settingService == nil {
@@ -143,7 +146,7 @@ func (p *PanelRateLimiter) PublicIP() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		clientIP := SecurityClientIP(c)
+		clientIP := ippkg.GetTrustedClientIP(c)
 		if !isPubliclyRoutableClientIP(clientIP) {
 			c.Next()
 			return

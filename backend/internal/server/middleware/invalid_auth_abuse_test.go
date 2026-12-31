@@ -128,6 +128,38 @@ func TestInvalidAuthAbuseDoesNotCountValidOrOperationalFailures(t *testing.T) {
 	require.Equal(t, uint64(1), svc.InvalidAuthAbuseHealth().Recorded)
 }
 
+func TestInvalidAuthAbuseIgnoresRawForwardedHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repoCalls := 0
+	repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) {
+		repoCalls++
+		return nil, service.ErrAPIKeyNotFound
+	}}
+	cfg := invalidAuthAbuseTestConfig(1)
+	cfg.SetTrustForwardedIPForAPIKeyACL(true)
+	svc := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+	r := gin.New()
+	require.NoError(t, r.SetTrustedProxies(nil))
+	// 与生产一致：SessionBindingContext 在兼容开关开启时会把原始转发头写入会话指纹。
+	r.Use(SessionBindingContext(cfg))
+	r.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(svc, nil, cfg)))
+	r.POST("/v1/messages", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	send := func(headerName, headerValue string) int {
+		req := httpRequest(t, "/v1/messages", "", "random-invalid-key")
+		req.Header.Set(headerName, headerValue)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	require.Equal(t, http.StatusUnauthorized, send("CF-Connecting-IP", "198.51.100.1"))
+	require.Equal(t, http.StatusTooManyRequests, send("CF-Connecting-IP", "198.51.100.2"))
+	require.Equal(t, http.StatusTooManyRequests, send("X-Real-IP", "198.51.100.3"))
+	require.Equal(t, http.StatusTooManyRequests, send("X-Forwarded-For", "198.51.100.4"))
+	require.Equal(t, 1, repoCalls, "rotating forwarded headers must not reset the invalid-auth abuse bucket")
+}
+
 func TestNormalizeIngressRejectIPGroupsIPv6By64(t *testing.T) {
 	require.Equal(t, "2001:db8:abcd:1234::", normalizeIngressRejectIP("2001:db8:abcd:1234:1111::1"))
 	require.Equal(t, normalizeIngressRejectIP("2001:db8:abcd:1234:1111::1"), normalizeIngressRejectIP("2001:db8:abcd:1234:ffff::2"))

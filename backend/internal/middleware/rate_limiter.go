@@ -112,12 +112,14 @@ func (r *RateLimiter) Allow(ctx context.Context, key string, limit int, window t
 }
 
 // clientIPForRateLimit 返回 IP 维度限流使用的客户端地址。
-// 与审计日志/会话绑定/API Key IP ACL 共用同一套安全客户端 IP 解析
-// （SessionBindingContext 快照：兼容开关开启时信任反代转发头，关闭时走
-// server.trusted_proxies 可信链）。避免默认反代部署下 Gin ClientIP 恒等于
-// 代理地址、所有用户坍缩进同一个限流桶造成整体误拦截。
+// 限流分桶必须基于可信代理链（server.trusted_proxies；未配置时直接使用
+// TCP 对端地址）解析出的地址，不得采信客户端可自行提供的转发头。否则在
+// trust_forwarded_ip_for_api_key_acl 兼容开关开启时，攻击者只要轮换
+// CF-Connecting-IP / X-Real-IP / X-Forwarded-For 等请求头，就能让每次请求
+// 落入新的限流桶，绕过登录等认证接口的速率限制。
+// 反代部署如需按真实客户端分桶，应配置 server.trusted_proxies。
 func clientIPForRateLimit(c *gin.Context) string {
-	if resolved := ippkg.GetSecurityClientIP(c, false); resolved != "" {
+	if resolved := ippkg.GetTrustedClientIP(c); resolved != "" {
 		return resolved
 	}
 	return c.ClientIP()
