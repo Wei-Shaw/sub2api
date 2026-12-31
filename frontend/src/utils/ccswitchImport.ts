@@ -22,12 +22,11 @@ export interface CcSwitchImportDeeplinkInput {
 }
 
 /**
- * Balance query CC Switch runs against the imported provider. CC Switch fills
- * `{{baseUrl}}` with the provider's base URL as stored — Codex and Grok imports
- * carry a trailing `/v1` (see `withV1Endpoint`), Claude ones do not, and users
- * may edit it either way afterwards — then evaluates the script, so the URL
- * strips an existing `/v1` instead of blindly appending one (`/v1/v1/usage`
- * is a 404 and CC Switch shows "query failed").
+ * CC Switch substitutes the stored endpoint verbatim, with or without /v1.
+ * The extractor can return one object or an array of independent display rows.
+ * Subscription remaining is the minimum across enabled periods. Show it
+ * separately only if the available window details don't already account for it.
+ * Keep the script ASCII for the deeplink's btoa encoding.
  */
 export const CC_SWITCH_USAGE_SCRIPT = `({
     request: {
@@ -36,13 +35,64 @@ export const CC_SWITCH_USAGE_SCRIPT = `({
       headers: { "Authorization": "Bearer {{apiKey}}" }
     },
     extractor: function(response) {
-      const remaining = response?.remaining ?? response?.quota?.remaining ?? response?.balance;
-      const unit = response?.unit ?? response?.quota?.unit ?? "USD";
-      return {
-        isValid: response?.is_active ?? response?.isValid ?? true,
-        remaining,
-        unit
-      };
+      const text = value => typeof value === "string" && value.trim() ? value : undefined;
+      const number = value => Number.isFinite(value) ? value : undefined;
+      const { error, quota, rate_limits, subscription } = response ?? {};
+      if (!response || error || response.type === "error" || response.success === false
+          || response.is_active === false || response.isValid === false) {
+        const invalidMessage = text(error?.message) || text(error) || text(response?.invalidMessage)
+          || text(response?.message) || text(response?.status) || "Usage query failed";
+        return { isValid: false, invalidMessage };
+      }
+
+      const name = text(response.planName);
+      const unit = text(response.unit) || text(quota?.unit) || "USD";
+      const remaining = number(response.remaining) ?? number(quota?.remaining) ?? number(response.balance);
+      const rows = [];
+      function addLimit(planName, limit, usage, available, extra) {
+        const total = number(limit);
+        const used = number(usage);
+        const left = number(available) ?? (total > 0 && used != null ? Math.max(0, total - used) : undefined);
+        if (left != null || used != null) {
+          rows.push({ isValid: true, planName, unit, used, total, remaining: left, extra });
+        }
+      }
+
+      if (subscription) {
+        const plan = name || "Subscription";
+        if (remaining === -1) {
+          const used = number(subscription.daily_usage_usd);
+          return { isValid: true, planName: plan, unit, used, extra: "Unlimited (daily usage)" };
+        }
+        const periods = ["daily", "weekly", "monthly"].filter(p => number(subscription[p + "_limit_usd"]) > 0);
+        for (const period of periods) {
+          const label = plan + " (" + period + ")";
+          const limit = subscription[period + "_limit_usd"];
+          const used = subscription[period + "_usage_usd"];
+          addLimit(label, limit, used, periods.length === 1 ? remaining : undefined);
+        }
+        if (remaining != null && !rows.some(row => row.remaining === remaining)) {
+          rows.unshift({ isValid: true, planName: plan, unit, remaining });
+        }
+      } else {
+        if (quota) {
+          addLimit(name || "API key quota", quota.limit, quota.used, remaining);
+        }
+        if (Array.isArray(rate_limits)) {
+          for (const rate of rate_limits) {
+            if (!text(rate?.window)) continue;
+            const label = (name || "Rate limit") + " (" + rate.window + ")";
+            const reset = text(rate.reset_at);
+            addLimit(label, rate.limit, rate.used, rate.remaining, reset && "Resets at " + reset);
+          }
+        }
+        if (!rows.length && remaining != null) {
+          const used = number(response.usage?.total?.cost);
+          return { isValid: true, planName: name || "Wallet balance", unit, remaining, used };
+        }
+      }
+      if (!rows.length) return { isValid: false, invalidMessage: "Usage data unavailable" };
+      return rows.length === 1 ? rows[0] : rows;
     }
   })`
 

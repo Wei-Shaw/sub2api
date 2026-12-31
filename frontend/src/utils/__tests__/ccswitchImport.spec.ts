@@ -183,12 +183,24 @@ describe('ccswitchImport utils', () => {
 })
 
 describe('CC Switch usage script', () => {
-  // Mirrors CC Switch: substitute the template vars as text, evaluate, read request.url.
-  function usageUrlFor(baseUrl: string): string {
-    const script = CC_SWITCH_USAGE_SCRIPT.split('{{baseUrl}}').join(baseUrl).split('{{apiKey}}').join('sk-test')
+  // Mirror CC Switch: decode the imported script, substitute the template vars and evaluate it.
+  function importUsage(baseUrl: string, platform: GroupPlatform = 'anthropic') {
+    const params = new URL(buildCcSwitchImportDeeplink({
+      baseUrl,
+      platform,
+      clientType: platform === 'gemini' ? 'gemini' : 'claude',
+      providerName: 'Sub2API',
+      apiKey: 'sk-test',
+      usageScript: CC_SWITCH_USAGE_SCRIPT
+    })).searchParams
+    const script = atob(params.get('usageScript') || '')
+      .split('{{baseUrl}}').join(params.get('endpoint') || '')
+      .split('{{apiKey}}').join(params.get('apiKey') || '')
     // eslint-disable-next-line no-new-func
-    const config = new Function(`return ${script}`)() as { request: { url: string } }
-    return config.request.url
+    return new Function(`return ${script}`)() as {
+      request: { url: string; method: string; headers: Record<string, string> }
+      extractor: (response: unknown) => unknown
+    }
   }
 
   it.each([
@@ -197,22 +209,118 @@ describe('CC Switch usage script', () => {
     'https://api.example.com/v1',
     'https://api.example.com/v1/'
   ])('queries exactly one /v1/usage for base URL %s', (baseUrl) => {
-    expect(usageUrlFor(baseUrl)).toBe('https://api.example.com/v1/usage')
+    expect(importUsage(baseUrl).request).toMatchObject({
+      url: 'https://api.example.com/v1/usage',
+      method: 'GET',
+      headers: { Authorization: 'Bearer sk-test' }
+    })
   })
 
   it('works against the endpoint every platform import stores', () => {
     for (const platform of ['anthropic', 'openai', 'grok', 'gemini'] as GroupPlatform[]) {
-      const endpoint = paramsFromDeeplink(
-        buildCcSwitchImportDeeplink({
-          baseUrl: 'https://api.example.com',
-          platform,
-          clientType: platform === 'gemini' ? 'gemini' : 'claude',
-          providerName: 'Sub2API',
-          apiKey: 'sk-test',
-          usageScript: CC_SWITCH_USAGE_SCRIPT
-        })
-      ).get('endpoint') as string
-      expect(usageUrlFor(endpoint)).toBe('https://api.example.com/v1/usage')
+      const { request } = importUsage('https://api.example.com', platform)
+      expect(request.url).toBe('https://api.example.com/v1/usage')
     }
+  })
+
+  const { extractor } = importUsage('https://api.example.com')
+
+  it('preserves the wallet name, balance and cost without treating the balance as a limit', () => {
+    const wallet = extractor({
+      planName: '钱包余额', remaining: 0, balance: 4, unit: 'CNY', usage: { total: { cost: 7.5 } }
+    })
+    expect(wallet).toMatchObject({ isValid: true, planName: '钱包余额', remaining: 0, unit: 'CNY', used: 7.5 })
+    expect(wallet).not.toHaveProperty('total')
+    expect(extractor({ is_active: true, balance: 4 })).toMatchObject({
+      isValid: true, planName: 'Wallet balance', remaining: 4, unit: 'USD'
+    })
+  })
+
+  it('accepts nested quota fields and preserves an explicit zero ahead of fallbacks', () => {
+    const quota = { limit: 50, used: 12, remaining: 38, unit: 'credits' }
+    expect(extractor({ quota })).toMatchObject({
+      isValid: true, planName: 'API key quota', used: 12, total: 50, remaining: 38, unit: 'credits'
+    })
+    expect(extractor({ quota, remaining: 0, unit: 'USD' })).toMatchObject({ remaining: 0, unit: 'USD' })
+    expect(extractor({ quota: { remaining: 0 }, balance: 10 })).toMatchObject({
+      isValid: true, planName: 'API key quota', remaining: 0, unit: 'USD'
+    })
+  })
+
+  it('derives remaining for a rate-only key and clamps overspend to zero', () => {
+    const rate = { window: '5h', limit: 20, used: 8 }
+    expect(extractor({ rate_limits: [rate] })).toMatchObject({
+      isValid: true, planName: 'Rate limit (5h)', used: 8, total: 20, remaining: 12, unit: 'USD'
+    })
+    expect(extractor({ rate_limits: [{ ...rate, used: 25 }] })).toMatchObject({ isValid: true, remaining: 0 })
+  })
+
+  it('keeps key quota and rate windows separate with their own remaining and reset times', () => {
+    const reset = '2026-12-31T09:00:00+08:00'
+    const rate_limits = [
+      { window: '5h', limit: 20, used: 8, remaining: 10, reset_at: reset },
+      { window: '1d', limit: 80, used: 0 },
+      { window: '7d', limit: 200, used: 190, remaining: 0 }
+    ]
+    const windows = [
+      { planName: 'Rate limit (5h)', remaining: 10, used: 8, total: 20, extra: expect.stringContaining(reset) },
+      { planName: 'Rate limit (1d)', remaining: 80, used: 0, total: 80 },
+      { planName: 'Rate limit (7d)', remaining: 0, used: 190, total: 200 }
+    ]
+    expect(extractor({ rate_limits })).toMatchObject(windows)
+    const quota = { limit: 500, used: 70, remaining: 430 }
+    expect(extractor({ quota, remaining: 430, rate_limits })).toMatchObject([
+      { planName: 'API key quota', remaining: 430, used: 70, total: 500 }, ...windows
+    ])
+  })
+
+  it('shows an exhausted day alongside the other active subscription windows', () => {
+    expect(extractor({
+      planName: 'Pro', remaining: 0, isValid: true,
+      subscription: {
+        daily_limit_usd: 10, daily_usage_usd: 10,
+        weekly_limit_usd: 50, weekly_usage_usd: 32,
+        monthly_limit_usd: 100, monthly_usage_usd: 0
+      }
+    })).toMatchObject([
+      { isValid: true, planName: 'Pro (daily)', remaining: 0, used: 10, total: 10 },
+      { isValid: true, planName: 'Pro (weekly)', remaining: 18, used: 32, total: 50 },
+      { isValid: true, planName: 'Pro (monthly)', remaining: 100, used: 0, total: 100 }
+    ])
+  })
+
+  it('preserves reported subscription availability when window details are missing', () => {
+    expect(extractor({ planName: 'Pro', remaining: 0, subscription: { daily_limit_usd: null } }))
+      .toMatchObject({ isValid: true, planName: 'Pro', remaining: 0 })
+    expect(extractor({ remaining: 0, subscription: { daily_limit_usd: 0, weekly_limit_usd: 50 } }))
+      .toMatchObject({ isValid: true, planName: 'Subscription (weekly)', total: 50, remaining: 0 })
+  })
+
+  it('labels unlimited subscriptions without showing the negative sentinel as a balance', () => {
+    const unlimited = extractor({ planName: 'Pro', remaining: -1, subscription: { daily_usage_usd: 2 } })
+    expect(unlimited).toMatchObject({
+      isValid: true, planName: 'Pro', used: 2, extra: expect.stringContaining('Unlimited')
+    })
+    expect(unlimited).not.toHaveProperty('remaining')
+  })
+
+  it.each([
+    [{ error: { message: 'Invalid key' }, isValid: true, remaining: 9 }, 'Invalid key'],
+    [{ error: 'Unavailable' }, 'Unavailable'],
+    [{ type: 'error', message: 'Query failed', balance: 2 }, 'Query failed'],
+    [{ success: false, invalidMessage: 'Disabled', remaining: 1 }, 'Disabled'],
+    [{ isValid: false, balance: 4, message: 'Expired' }, 'Expired'],
+    [{ is_active: false, isValid: true, quota: { remaining: 2 }, status: 'disabled' }, 'disabled']
+  ])('reports query errors and explicit invalidity for %j', (response, invalidMessage) => {
+    expect(extractor(response)).toMatchObject({ isValid: false, invalidMessage })
+  })
+
+  it.each([
+    null,
+    {},
+    { rate_limits: [null, { window: '5h', limit: 20 }] },
+    { isValid: true, usage: { total: { cost: 2 } } }
+  ])('does not invent a balance for an incomplete response %j', (response) => {
+    expect(extractor(response)).toMatchObject({ isValid: false, invalidMessage: expect.stringMatching(/\S/) })
   })
 })
