@@ -382,6 +382,23 @@ func TestSameFixedRollupBucket(t *testing.T) {
 	require.False(t, sameFixedRollupBucket(start, start.Add(24*time.Hour), 86400))
 }
 
+func TestCanSkipFixedRollup(t *testing.T) {
+	// Trailing refresh inside the current day: the day rollup is untouched.
+	start := time.Date(2026, 8, 7, 10, 0, 0, 0, time.UTC)
+	require.True(t, canSkipFixedRollup(start, start.Add(10*time.Minute), 86400))
+	require.False(t, canSkipFixedRollup(start, start.Add(15*time.Hour), 43200))
+
+	// Day-aligned historical backfill: RecomputeRange deleted the day and
+	// half-day rollups starting in the window, so they must be rebuilt.
+	day := time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC)
+	require.False(t, canSkipFixedRollup(day, day.Add(24*time.Hour), 86400))
+	require.False(t, canSkipFixedRollup(day, day.Add(6*time.Hour), 86400))
+	require.False(t, canSkipFixedRollup(day, day.Add(6*time.Hour), 43200))
+	noon := day.Add(12 * time.Hour)
+	require.False(t, canSkipFixedRollup(noon, noon.Add(5*time.Minute), 43200))
+	require.True(t, canSkipFixedRollup(noon, noon.Add(5*time.Minute), 86400))
+}
+
 // Needles present in service.ClassifyChannelMonitorV2Error must appear in the
 // aggregation SQL CASE so rollup categories match drilldown classification.
 func TestChannelMonitorV2SQLTaxonomyContainsGoNeedles(t *testing.T) {

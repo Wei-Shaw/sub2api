@@ -357,7 +357,7 @@ func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, 
 		// trailing refresh. Historical backfills and boundary-crossing windows
 		// still rebuild them; this avoids repeatedly regrouping the full current
 		// day/user table every few minutes.
-		if seconds >= 43200 && sameFixedRollupBucket(start, end, seconds) {
+		if seconds >= 43200 && canSkipFixedRollup(start, end, seconds) {
 			continue
 		}
 		interval := fmt.Sprintf("%d seconds", seconds)
@@ -385,6 +385,16 @@ func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, 
 		}
 	}
 	return nil
+}
+
+// canSkipFixedRollup reports whether a coarse rollup can be left as is. The
+// window must stay inside one bucket and must not start on its boundary:
+// RecomputeRange has already deleted every rollup whose bucket_start lies in
+// [start, end), so a window that starts on the boundary (for example a
+// day-aligned historical backfill) removed that bucket and must rebuild it.
+func canSkipFixedRollup(start, end time.Time, seconds int) bool {
+	interval := time.Duration(seconds) * time.Second
+	return sameFixedRollupBucket(start, end, seconds) && !start.Equal(start.Truncate(interval))
 }
 
 func sameFixedRollupBucket(start, end time.Time, seconds int) bool {
