@@ -516,3 +516,50 @@ func TestIsOpenAIAccountTransportCompatible_ModeRouterV2ParityWithResolver(t *te
 		require.False(t, svc.isOpenAIAccountTransportCompatible(acc, OpenAIUpstreamTransportResponsesWebsocketV2Ingress))
 	})
 }
+
+func TestAdvancedSchedulerDecision_WebSocketProbePreservesHTTPBinding(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+
+	ctx := context.Background()
+	groupID := int64(38140)
+	const session = "codex-advanced-session"
+	const mode = "openai_oauth_responses_websockets_v2_mode"
+
+	accounts := newLegacySchedulerDecisionTestAccounts(groupID, false)
+	for i := range accounts {
+		accounts[i].Type = AccountTypeOAuth
+		accounts[i].Extra = map[string]any{mode: OpenAIWSIngressModeOff}
+	}
+	svc := newLegacySchedulerDecisionTestService(accounts, true, schedulerTestConcurrencyCache{})
+	svc.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	svc.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService("true")
+
+	selectFor := func(transport OpenAIUpstreamTransport) (*AccountSelectionResult, error) {
+		selection, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", session, "gpt-6.3-astra", nil, transport, false)
+		releaseLegacySchedulerDecisionSelection(selection)
+		return selection, err
+	}
+
+	_, err := selectFor(OpenAIUpstreamTransportResponsesWebsocketV2Ingress)
+	require.Error(t, err)
+	require.Empty(t, svc.cache.(*schedulerTestGatewayCache).sessionBindings)
+
+	require.NoError(t, svc.BindStickySession(ctx, &groupID, session, accounts[1].ID))
+	for range 3 {
+		_, err = selectFor(OpenAIUpstreamTransportResponsesWebsocketV2Ingress)
+		require.Error(t, err)
+		httpSel, err := selectFor(OpenAIUpstreamTransportHTTPSSE)
+		require.NoError(t, err)
+		require.Equal(t, accounts[1].ID, httpSel.Account.ID, "failed WS probe must not wipe active HTTP sticky session in advanced scheduler")
+	}
+
+	// A successful WS selection must still establish a new binding.
+	accounts[0].Extra[mode] = OpenAIWSIngressModeHTTPBridge
+	wsSel, err := selectFor(OpenAIUpstreamTransportResponsesWebsocketV2Ingress)
+	require.NoError(t, err)
+	require.Equal(t, accounts[0].ID, wsSel.Account.ID)
+	bound, err := svc.getStickySessionAccountID(ctx, &groupID, session)
+	require.NoError(t, err)
+	require.Equal(t, accounts[0].ID, bound)
+}

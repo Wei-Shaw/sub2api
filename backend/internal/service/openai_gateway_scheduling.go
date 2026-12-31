@@ -1176,7 +1176,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	}
 	if !account.SupportsOpenAIImageCapability(requiredImageCapability) ||
 		!s.isOpenAIAccountTransportCompatible(account, requiredTransport) {
-		// 保留既有粘性绑定（例如 HTTP 粘性会话遇到 WS 探活时不得清绑），交由候选列表筛选。
+		// 不提前清绑：池中无兼容账号（如纯 HTTP 分组收到 WS 探活）时保持原绑定，选到兼容账号时由后续选号正常改绑。
 		return nil, false
 	}
 
@@ -1442,7 +1442,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 							_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 						} else if !account.SupportsOpenAIImageCapability(requiredImageCapability) ||
 							!s.isOpenAIAccountTransportCompatible(account, requiredTransport) {
-							// 保留既有粘性绑定（避免 WS 探活清除 HTTP 会话），直接回落 Layer 2 筛选。
+							// 不提前清绑：池中无兼容账号（如纯 HTTP 分组收到 WS 探活）时保持原绑定，选到兼容账号时由 Layer 2 正常改绑。
 						} else {
 							result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 							if err == nil && result != nil && result.Acquired {
