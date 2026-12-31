@@ -206,6 +206,44 @@ func (s *UserRepoSuite) TestListWithFilters_SortByLastUsedAtDesc_UsesUsageLogsNo
 	s.Require().Equal(nilUsage.ID, users[2].ID)
 }
 
+func (s *UserRepoSuite) TestListWithFilters_LastUsedAtAcrossPages() {
+	now := time.Now().UTC().Truncate(time.Second)
+	tie1 := s.mustCreateUser(&service.User{Email: "sort-tie1@example.com"})
+	empty1 := s.mustCreateUser(&service.User{Email: "sort-empty1@example.com"})
+	older := s.mustCreateUser(&service.User{Email: "sort-older@example.com"})
+	empty2 := s.mustCreateUser(&service.User{Email: "sort-empty2@example.com"})
+	tie2 := s.mustCreateUser(&service.User{Email: "sort-tie2@example.com"})
+	excluded := s.mustCreateUser(&service.User{Email: "sort-disabled@example.com", Status: service.StatusDisabled})
+	s.mustInsertUsageLog(tie1.ID, now)
+	s.mustInsertUsageLog(tie1.ID, now.Add(-2*time.Hour))
+	s.mustInsertUsageLog(older.ID, now.Add(-time.Hour))
+	s.mustInsertUsageLog(tie2.ID, now)
+	s.mustInsertUsageLog(excluded.ID, now)
+
+	for _, tc := range []struct {
+		order string
+		want  []int64
+	}{
+		{"asc", []int64{empty1.ID, empty2.ID, older.ID, tie1.ID, tie2.ID}},
+		{"desc", []int64{tie2.ID, tie1.ID, older.ID, empty2.ID, empty1.ID}},
+	} {
+		s.Run(tc.order, func() {
+			for page := 1; page <= 3; page++ {
+				users, result, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+					Page: page, PageSize: 2, SortBy: "last_used_at", SortOrder: tc.order,
+				}, service.UserListFilters{Status: service.StatusActive})
+				s.Require().NoError(err)
+				s.Require().Equal(int64(len(tc.want)), result.Total)
+				var got []int64
+				for _, u := range users {
+					got = append(got, u.ID)
+				}
+				s.Require().Equal(tc.want[(page-1)*2:min(page*2, len(tc.want))], got)
+			}
+		})
+	}
+}
+
 func TestUserRepoSortSuiteSmoke(_ *testing.T) {}
 
 func (s *UserRepoSuite) TestListWithFilters_UsageSortBeforePagination() {
