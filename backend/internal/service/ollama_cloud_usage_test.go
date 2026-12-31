@@ -1299,3 +1299,115 @@ func TestOllamaCloudUsageSingleflightConcurrencyAndRunnerSwitches(t *testing.T) 
 	require.LessOrEqual(t, upstream.maxActive.Load(), int64(ollamaCloudUsageConcurrency))
 	require.Equal(t, int64(8), upstream.calls.Load())
 }
+
+type ollamaFallbackTestRepo struct {
+	*ollamaUsageTestRepo
+	probeWrites atomic.Int64
+}
+
+func (r *ollamaFallbackTestRepo) UpdateOllamaCloudUsageProbeSnapshot(_ context.Context, account *Account, snapshot *OllamaCloudUsageSnapshot) error {
+	r.probeWrites.Add(1)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if stored := r.accounts[account.ID]; stored != nil {
+		if stored.Extra == nil {
+			stored.Extra = map[string]any{}
+		}
+		stored.Extra[OllamaCloudUsageSnapshotExtraKey] = snapshot
+	}
+	return nil
+}
+
+func TestOllamaCloudUsagePlatformEmptyBaseURLEligibility(t *testing.T) {
+	account := &Account{
+		ID:          101,
+		Platform:    PlatformOllamaCloud,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "key-101"},
+		Extra:       map[string]any{},
+	}
+	require.True(t, IsOllamaCloudUsageAccount(account))
+	state := OllamaCloudUsageStateFromAccount(account)
+	require.True(t, state.Eligible)
+	require.Empty(t, state.EligibleReason)
+
+	account.Credentials["base_url"] = "https://proxy.example.com/v1"
+	require.False(t, IsOllamaCloudUsageAccount(account))
+	state = OllamaCloudUsageStateFromAccount(account)
+	require.False(t, state.Eligible)
+	require.Equal(t, "unsupported_base_url", state.EligibleReason)
+}
+
+func TestOllamaCloudUsageRefreshFallsBackToAPIProberWithoutSession(t *testing.T) {
+	account := ollamaProbeAccount(102)
+	baseRepo := &ollamaUsageTestRepo{
+		upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{
+			accounts: map[int64]*Account{account.ID: account},
+		},
+	}
+	repo := &ollamaFallbackTestRepo{ollamaUsageTestRepo: baseRepo}
+	cookieUpstream := &ollamaUsageHTTPStub{}
+	apiUpstream := &multiResponseHTTPStub{
+		bodies: map[string]string{
+			"/api/balance": legacyBalanceBody(88, 70, "2026-10-26T17:00:00Z", "2026-11-02T00:00:00Z"),
+			"/api/usage":   `{"totals":{"request_count":9}}`,
+		},
+	}
+	svc := newOllamaUsageTestService(t, baseRepo, cookieUpstream, &upstreamBillingProbeSettingRepo{}, true)
+	svc.SetOllamaUsageProber(NewOllamaUsageService(repo, apiUpstream, nil))
+
+	state, err := svc.Refresh(context.Background(), account.ID)
+	require.NoError(t, err)
+	require.True(t, state.Eligible)
+	require.False(t, state.Configured)
+	require.NotNil(t, state.Snapshot)
+	require.Equal(t, OllamaCloudUsageStatusOK, state.Snapshot.Status)
+	require.NotNil(t, state.Snapshot.Data)
+	require.InDelta(t, 12, state.Snapshot.Data.FiveHour.UsedPercent, 0.001)
+	require.Equal(t, int64(9), state.Snapshot.Data.RequestCount)
+	require.Zero(t, cookieUpstream.calls.Load())
+	require.Equal(t, int64(2), apiUpstream.calls.Load())
+	require.Equal(t, int64(1), repo.probeWrites.Load())
+}
+
+func TestOllamaCloudUsageResolveAccountsPreservesAPIKeySnapshotWithoutSession(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	account := ollamaProbeAccount(103)
+	account.Extra[OllamaCloudUsageSnapshotExtraKey] = &OllamaCloudUsageSnapshot{
+		Status:        OllamaCloudUsageStatusOK,
+		LastAttemptAt: now,
+		NextRefreshAt: now.Add(time.Hour),
+		Data: &OllamaCloudUsageData{
+			Monthly:      &OllamaCloudUsageWindow{UsedPercent: 45, ResetAt: &now},
+			RequestCount: 15,
+		},
+	}
+	repo := &ollamaUsageTestRepo{
+		upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{
+			accounts: map[int64]*Account{account.ID: account},
+		},
+	}
+	svc := newOllamaUsageTestService(t, repo, &ollamaUsageHTTPStub{}, &upstreamBillingProbeSettingRepo{}, true)
+
+	require.NoError(t, svc.ResolveAccounts(context.Background(), []*Account{account}))
+	state := OllamaCloudUsageStateFromAccount(account)
+	require.False(t, state.Configured)
+	require.NotNil(t, state.Snapshot)
+	require.Equal(t, OllamaCloudUsageStatusOK, state.Snapshot.Status)
+	require.NotNil(t, state.Snapshot.Data.Monthly)
+	require.InDelta(t, 45, state.Snapshot.Data.Monthly.UsedPercent, 0.001)
+	require.Equal(t, int64(15), state.Snapshot.Data.RequestCount)
+}
+
+func TestOllamaCloudUsageDecodeSnapshotAcceptsNoPlan(t *testing.T) {
+	now := time.Now().UTC()
+	snapshot := decodeOllamaCloudUsageSnapshot(map[string]any{
+		OllamaCloudUsageSnapshotExtraKey: map[string]any{
+			"status":          string(OllamaCloudUsageStatusNoPlan),
+			"last_attempt_at": now.Format(time.RFC3339),
+			"next_refresh_at": now.Add(time.Hour).Format(time.RFC3339),
+		},
+	})
+	require.NotNil(t, snapshot)
+	require.Equal(t, OllamaCloudUsageStatusNoPlan, snapshot.Status)
+}

@@ -8,6 +8,12 @@
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.ollamaCloud.sessionSecurityHint') }}
         </p>
+        <p
+          class="mt-1 text-xs text-blue-600 dark:text-blue-400"
+          data-testid="ollama-cloud-session-optional-hint"
+        >
+          {{ t('admin.accounts.ollamaCloud.sessionOptionalHint') }}
+        </p>
       </div>
       <span
         class="whitespace-nowrap rounded px-2 py-1 text-xs font-medium"
@@ -40,6 +46,10 @@
             <span class="break-words text-gray-900 dark:text-white">{{ windowSummary(snapshot.data?.five_hour) }}</span>
             <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaCloud.sevenDay') }}</span>
             <span class="break-words text-gray-900 dark:text-white">{{ windowSummary(snapshot.data?.seven_day) }}</span>
+          </template>
+          <template v-if="snapshot.data?.monthly">
+            <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaCloud.monthly') }}</span>
+            <span class="break-words text-gray-900 dark:text-white">{{ windowSummary(snapshot.data?.monthly) }}</span>
           </template>
           <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaCloud.balance') }}</span>
           <span class="break-words text-gray-900 dark:text-white">{{ snapshot.data?.balance || '-' }}</span>
@@ -94,7 +104,7 @@
           {{ t('admin.accounts.ollamaCloud.deleteSession') }}
         </button>
         <button
-          v-if="state.configured"
+          v-if="state.configured || account.platform === 'ollama_cloud'"
           type="button"
           class="btn btn-secondary btn-sm"
           :disabled="refreshing"
@@ -162,6 +172,7 @@ const snapshot = computed(() => state.value?.snapshot)
 const statusLabel = computed(() => {
   if (!snapshot.value) return t('admin.accounts.ollamaCloud.notRefreshed')
   if (snapshot.value.status === 'unauthorized') return t('admin.accounts.ollamaCloud.unauthorized')
+  if (snapshot.value.status === 'no_plan') return t('admin.accounts.ollamaCloud.noPlan')
   if (snapshot.value.status === 'failed') return t('admin.accounts.ollamaCloud.failed')
   return t('admin.accounts.ollamaCloud.ok')
 })

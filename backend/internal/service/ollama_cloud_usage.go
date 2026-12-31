@@ -94,6 +94,7 @@ const (
 	OllamaCloudUsageStatusOK           = "ok"
 	OllamaCloudUsageStatusUnauthorized = "unauthorized"
 	OllamaCloudUsageStatusFailed       = "failed"
+	OllamaCloudUsageStatusNoPlan       = "no_plan"
 )
 
 // OllamaCloudUsageSettings controls the opt-in request-driven refresh runner.
@@ -131,11 +132,13 @@ type OllamaCloudUsageModel struct {
 
 // OllamaCloudUsageData intentionally excludes raw HTML and browser-session data.
 type OllamaCloudUsageData struct {
-	Plan     string                  `json:"plan,omitempty"`
-	FiveHour *OllamaCloudUsageWindow `json:"five_hour,omitempty"`
-	SevenDay *OllamaCloudUsageWindow `json:"seven_day,omitempty"`
-	Balance  string                  `json:"balance,omitempty"`
-	Models   []OllamaCloudUsageModel `json:"models,omitempty"`
+	Plan         string                  `json:"plan,omitempty"`
+	FiveHour     *OllamaCloudUsageWindow `json:"five_hour,omitempty"`
+	SevenDay     *OllamaCloudUsageWindow `json:"seven_day,omitempty"`
+	Monthly      *OllamaCloudUsageWindow `json:"monthly,omitempty"`
+	Balance      string                  `json:"balance,omitempty"`
+	RequestCount int64                   `json:"request_count,omitempty"`
+	Models       []OllamaCloudUsageModel `json:"models,omitempty"`
 }
 
 // OllamaCloudUsageSnapshot is the only usage observation persisted in account extra.
@@ -427,6 +430,18 @@ type OllamaCloudUsageService struct {
 	probeQueue  []ollamaCloudUsageProbeRequest
 	probeWake   chan struct{}
 	probeGroups map[string]ollamaCloudUsageProbeGroupEntry
+
+	// ollamaUsageProber handles cookie-free official API Key probing when no
+	// web session cookie is configured on an account.
+	ollamaUsageProber OllamaUsageProber
+}
+
+// SetOllamaUsageProber attaches the optional cookie-free API key usage prober.
+func (s *OllamaCloudUsageService) SetOllamaUsageProber(prober OllamaUsageProber) {
+	if s == nil {
+		return
+	}
+	s.ollamaUsageProber = prober
 }
 
 func NewOllamaCloudUsageService(
@@ -461,11 +476,13 @@ func ProvideOllamaCloudUsageService(
 	cfg *config.Config,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	ollamaUsage *OllamaUsageService,
 ) *OllamaCloudUsageService {
 	keyConfigured := cfg != nil && cfg.Totp.EncryptionKeyConfigured
 	svc := NewOllamaCloudUsageService(accountRepo, httpUpstream, settingService, encryptor, keyConfigured)
 	svc.lockCache = lockCache
 	svc.db = db
+	svc.SetOllamaUsageProber(ollamaUsage)
 	svc.Start()
 	return svc
 }
@@ -607,9 +624,26 @@ func (s *OllamaCloudUsageService) ResolveAccounts(ctx context.Context, accounts 
 	}
 	for _, account := range eligible {
 		fingerprint, _ := ollamaCloudUsageGroupFingerprint(account)
-		applyOllamaCloudUsageManagedExtra(account, resolvedSources[fingerprint])
+		source := resolvedSources[fingerprint]
+		// Preserve snapshots written by the cookie-free API key probe when no
+		// sibling carries a cookie session and the account itself isn't cookie-managed.
+		if source == nil && !ollamaCloudUsageCookieManaged(account) {
+			continue
+		}
+		applyOllamaCloudUsageManagedExtra(account, source)
 	}
 	return nil
+}
+
+func ollamaCloudUsageCookieManaged(account *Account) bool {
+	if account == nil || account.Extra == nil {
+		return false
+	}
+	if _, ok := account.Extra[OllamaCloudUsageSessionExtraKey]; ok {
+		return true
+	}
+	_, ok := account.Extra[OllamaCloudUsageAutoRefreshExtraKey]
+	return ok
 }
 
 func sameOllamaCloudUsageSession(left, right *Account) bool {
@@ -735,7 +769,19 @@ func (s *OllamaCloudUsageService) Refresh(ctx context.Context, accountID int64) 
 		return nil, err
 	}
 	if _, err := s.refreshAccount(ctx, accountID, settings, false); err != nil {
-		return nil, err
+		if !errors.Is(err, ErrOllamaCloudUsageSessionRequired) || s.ollamaUsageProber == nil {
+			return nil, err
+		}
+		account, loadErr := s.accountRepo.GetByID(ctx, accountID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if !IsOllamaCloudUsageAccount(account) {
+			return nil, err
+		}
+		if _, probeErr := s.ollamaUsageProber.ProbeRefreshForce(ctx, account); probeErr != nil {
+			return nil, probeErr
+		}
 	}
 	return s.GetState(ctx, accountID)
 }
@@ -1094,6 +1140,12 @@ func ollamaCloudUsageEligibilityReason(account *Account) string {
 	if account.Type != AccountTypeAPIKey {
 		return ollamaCloudUsageIneligibleAccountType
 	}
+	if account.Platform == PlatformOllamaCloud {
+		if !isOllamaCloudBaseURL(account.GetOpenAIBaseURL()) {
+			return ollamaCloudUsageIneligibleBaseURL
+		}
+		return ""
+	}
 	baseURL, _ := account.Credentials["base_url"].(string)
 	if !isOllamaCloudBaseURL(baseURL) {
 		return ollamaCloudUsageIneligibleBaseURL
@@ -1287,10 +1339,12 @@ func decodeOllamaCloudUsageSnapshot(extra map[string]any) *OllamaCloudUsageSnaps
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return nil
 	}
-	if snapshot.Status != OllamaCloudUsageStatusOK && snapshot.Status != OllamaCloudUsageStatusUnauthorized && snapshot.Status != OllamaCloudUsageStatusFailed {
+	switch snapshot.Status {
+	case OllamaCloudUsageStatusOK, OllamaCloudUsageStatusUnauthorized, OllamaCloudUsageStatusFailed, OllamaCloudUsageStatusNoPlan:
+		return &snapshot
+	default:
 		return nil
 	}
-	return &snapshot
 }
 
 func nextOllamaCloudUsageDelay(intervalMinutes, failureCount int, retryAfterDuration time.Duration) time.Duration {

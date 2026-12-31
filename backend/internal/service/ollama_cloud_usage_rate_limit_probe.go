@@ -192,6 +192,17 @@ func (s *OllamaCloudUsageService) storeProbeGroupResult(key string, entry ollama
 // periodic auto_refresh switch (a model was just refused, so a one-off read is
 // warranted even when auto-refresh is off). It still respects the presence of a
 // configured session/cookie and any scrape-429 failure backoff.
+func (s *OllamaCloudUsageService) probeViaAPIUsage(ctx context.Context, account *Account, accountID int64, onExhausted OllamaCloudUsageRateLimitProbeCallback) {
+	if s == nil || s.ollamaUsageProber == nil || ctx.Err() != nil {
+		return
+	}
+	snapshot, err := s.ollamaUsageProber.ProbeRefreshForce(ctx, account)
+	if err != nil || snapshot == nil || ctx.Err() != nil {
+		return
+	}
+	maybeOllamaCloudUsageProbeExhaustion(ctx, accountID, snapshot, s.currentTime(), ollamaCloudUsageManualRefreshInterval, onExhausted)
+}
+
 func (s *OllamaCloudUsageService) runOllamaCloudUsageProbe(
 	ctx context.Context,
 	accountID int64,
@@ -213,6 +224,7 @@ func (s *OllamaCloudUsageService) runOllamaCloudUsageProbe(
 		return
 	}
 	if !ollamaCloudUsageConfigured(account) {
+		s.probeViaAPIUsage(ctx, account, accountID, onExhausted)
 		return
 	}
 	key, valid := ollamaCloudUsageGroupFingerprint(account)

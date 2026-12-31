@@ -172,4 +172,31 @@ describe('OllamaCloudUsageSettings', () => {
 
     expect(notifications.showError).toHaveBeenCalledWith('retry in 18 seconds')
   })
+
+  it('shows session-optional hint, monthly window, no_plan status, and refresh button for cookie-less ollama_cloud', async () => {
+    const noPlanState = state({
+      configured: false,
+      snapshot: {
+        status: 'no_plan',
+        last_attempt_at: '2026-07-22T12:00:00Z',
+        next_refresh_at: '2026-07-22T13:00:00Z',
+        data: {
+          monthly: { used_percent: 40, reset_at: '2026-08-01T00:00:00Z' }
+        }
+      }
+    })
+    api.refreshOllamaCloudUsage.mockResolvedValueOnce(detailedState())
+    const ollamaAccount = { ...account(noPlanState), platform: 'ollama_cloud' as Account['platform'] }
+    const wrapper = mount(OllamaCloudUsageSettings, { props: { account: ollamaAccount } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="ollama-cloud-session-optional-hint"]').text()).toBe('admin.accounts.ollamaCloud.sessionOptionalHint')
+    const details = wrapper.get('[data-testid="ollama-cloud-usage-details"]')
+    expect(details.text()).toContain('admin.accounts.ollamaCloud.monthly')
+    expect(details.text()).toContain('admin.accounts.ollamaCloud.noPlan')
+
+    await wrapper.get('[data-testid="ollama-cloud-refresh"]').trigger('click')
+    await flushPromises()
+    expect(api.refreshOllamaCloudUsage).toHaveBeenCalledWith(7)
+  })
 })

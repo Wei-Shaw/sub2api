@@ -27,7 +27,13 @@ var ollamaCloudUsagePlatformsSQL = ollamaCloudPlatformsSQLLiteral(service.Ollama
 var ollamaCloudUsageEligibleSQL = `
 	platform IN (` + ollamaCloudUsagePlatformsSQL + `)
 	AND type = 'apikey'
-	AND ` + ollamaCloudBaseURLMatchSQLPrefix + `credentials ->> 'base_url'` + ollamaCloudBaseURLMatchSQLSuffix + `
+	AND (
+		` + ollamaCloudBaseURLMatchSQLPrefix + `credentials ->> 'base_url'` + ollamaCloudBaseURLMatchSQLSuffix + `
+		OR (
+			platform = 'ollama_cloud'
+			AND btrim(coalesce(credentials ->> 'base_url', '')) = ''
+		)
+	)
 	AND jsonb_typeof(credentials -> 'api_key') = 'string'
 `
 
@@ -136,6 +142,93 @@ func (r *accountRepository) UpdateOllamaCloudUsageSnapshot(ctx context.Context, 
 	payload := ollamaCloudUsageManagedPayload(account)
 	payload[service.OllamaCloudUsageSnapshotExtraKey] = snapshot
 	return r.updateOllamaCloudUsageGroup(ctx, account, payload, true)
+}
+
+// UpdateOllamaCloudUsageProbeSnapshot persists API-key usage snapshots across
+// the api_key group without requiring a web session or touching session/auto-refresh keys.
+func (r *accountRepository) UpdateOllamaCloudUsageProbeSnapshot(ctx context.Context, account *service.Account, snapshot *service.OllamaCloudUsageSnapshot) error {
+	if account == nil || snapshot == nil {
+		return service.ErrAccountNilInput
+	}
+	if r == nil || r.client == nil || !service.IsOllamaCloudUsageAccount(account) {
+		return service.ErrOllamaCloudUsageUnavailable
+	}
+	apiKey, ok := account.Credentials["api_key"].(string)
+	if !ok || apiKey == "" {
+		return service.ErrOllamaCloudUsageAccountInvalid
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	expectedSnapshot, err := canonicalAccountExtraJSON(account, service.OllamaCloudUsageSnapshotExtraKey)
+	if err != nil {
+		return err
+	}
+	apply := func(txCtx context.Context, client *dbent.Client) error {
+		matchesProxy, err := lockAndMatchProbeProxyIdentity(txCtx, client, account)
+		if err != nil {
+			return err
+		}
+		if !matchesProxy {
+			return service.ErrOllamaCloudUsageIdentityChanged
+		}
+		members, err := lockOllamaCloudUsageGroup(txCtx, client, account, apiKey)
+		if err != nil {
+			return err
+		}
+		anchorMatches := false
+		stateMatches := false
+		for _, member := range members {
+			anchorMatches = anchorMatches || member.anchorMatches
+			if canonicalJSON(member.snapshotJSON) == expectedSnapshot {
+				stateMatches = true
+			}
+		}
+		if !anchorMatches || !stateMatches {
+			return service.ErrOllamaCloudUsageIdentityChanged
+		}
+		memberIDs := make([]int64, len(members))
+		for index := range members {
+			memberIDs[index] = members[index].id
+		}
+		result, err := client.ExecContext(txCtx, `
+			UPDATE accounts
+			SET extra = jsonb_set(COALESCE(extra, '{}'::jsonb), '{ollama_cloud_usage_snapshot}', $1::jsonb, true),
+				updated_at = NOW()
+			WHERE deleted_at IS NULL
+				AND `+ollamaCloudUsageEligibleSQL+`
+				AND credentials ->> 'api_key' = $2
+				AND id = ANY($3)
+		`, string(encoded), apiKey, pq.Array(memberIDs))
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != int64(len(members)) {
+			return service.ErrOllamaCloudUsageIdentityChanged
+		}
+		return nil
+	}
+	if dbent.TxFromContext(ctx) != nil {
+		return apply(ctx, clientFromContext(ctx, r.client))
+	}
+	tx, err := r.client.Tx(ctx)
+	if errors.Is(err, dbent.ErrTxStarted) {
+		return apply(ctx, r.client)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txCtx := dbent.NewTxContext(ctx, tx)
+	if err := apply(txCtx, tx.Client()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DisableOllamaCloudUsageAutoRefresh is group-scoped and retains the loaded
