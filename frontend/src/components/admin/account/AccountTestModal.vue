@@ -70,6 +70,7 @@
           creatable
           :creatable-prefix="t('admin.accounts.useCustomTestModel')"
           :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
+          searchable
         />
         <p
           v-if="!loadingModels && modelOptionsForMode.length === 0"
