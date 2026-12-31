@@ -956,7 +956,7 @@ describe('admin UsageView Excel export', () => {
 		try {
 			exportList.mockRejectedValueOnce(new Error('network failure'))
 			await vm.exportToExcel()
-			expect(vm.appStore.showError).toHaveBeenCalledWith('Export Failed')
+			expect(vm.appStore.showError).toHaveBeenCalledWith('usage.exportFailed')
 			expect(saveAs).not.toHaveBeenCalled()
 			expect(vm.exportProgress.show).toBe(false)
 			expect(vm.exporting).toBe(false)

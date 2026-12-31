@@ -9,6 +9,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { opsAPI, type AlertEventsQuery } from '@/api/admin/ops'
 import type { AlertEvent } from '../types'
 import { formatDateTime, formatOpsDurationUnit } from '../utils/opsFormatters'
+import { emailSeverityOptions } from '../utils/emailSeverity'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
