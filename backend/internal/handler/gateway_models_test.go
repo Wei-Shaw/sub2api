@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -20,7 +21,84 @@ import (
 type gatewayModelsAccountRepoStub struct {
 	service.AccountRepository
 
-	byGroup map[int64][]service.Account
+	byGroup    map[int64][]service.Account
+	byPlatform map[string][]service.Account
+}
+
+func TestGatewayModelsAnthropicLongContextVariants(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 8880
+	for _, test := range []struct {
+		name          string
+		platform      string
+		mapping       map[string]any
+		metadata      map[string]service.UpstreamModelMetadata
+		allowlist     []string
+		routing       map[string][]int64
+		otherAccounts []service.Account
+		wantVariants  []string
+		absent        []string
+	}{
+		{name: "mapped target and threshold", mapping: map[string]any{"public": "upstream", "short": "short", "max-only": "max-only"},
+			metadata:     map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 900_000}, "short": {ContextWindow: 899_999}, "max-only": {MaxContextWindow: 1_000_000}, "hidden": {ContextWindow: 1_000_000}},
+			wantVariants: []string{"public[1m]"}, absent: []string{"upstream", "upstream[1m]", "hidden", "hidden[1m]", "short[1m]", "max-only[1m]", claude.DefaultModels[0].ID}},
+		{name: "wildcard mappings are not concrete variants", mapping: map[string]any{"public*": "upstream"},
+			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, absent: []string{"public*[1m]"}},
+		{name: "source metadata cannot override mapped target", mapping: map[string]any{"public": "short"},
+			metadata: map[string]service.UpstreamModelMetadata{"public": {ContextWindow: 1_000_000}, "short": {ContextWindow: 200_000}}, absent: []string{"public[1m]"}},
+		{name: "no duplicate suffix", mapping: map[string]any{"public": "upstream", "public[1m]": "upstream", "other[1M]": "upstream"},
+			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, wantVariants: []string{"public[1m]", "other[1M]"}, absent: []string{"public[1m][1m]", "other[1M][1m]"}},
+		{name: "allowlist filters variants", mapping: map[string]any{"public": "upstream", "private": "upstream"},
+			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, allowlist: []string{"public"}, absent: []string{"public[1m]", "private", "private[1m]"}},
+		{name: "allowlist can select variant", mapping: map[string]any{"public": "upstream"},
+			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, allowlist: []string{"public[1m]"}, wantVariants: []string{"public[1m]"}, absent: []string{"public"}},
+		{name: "routing excludes metadata account", mapping: map[string]any{"public": "upstream"},
+			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, routing: map[string][]int64{"public": {2}}, absent: []string{"public[1m]"}},
+		{name: "routing includes metadata account", mapping: map[string]any{"public": "upstream"},
+			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, routing: map[string][]int64{"pub*": {1}}, wantVariants: []string{"public[1m]"}},
+		{name: "non-Anthropic listing", platform: service.PlatformOpenAI, mapping: map[string]any{"public": "upstream"},
+			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, absent: []string{"public[1m]"}},
+		{name: "unmapped defaults", metadata: map[string]service.UpstreamModelMetadata{claude.DefaultModels[0].ID: {ContextWindow: 1_000_000}, "hidden": {ContextWindow: 1_000_000}},
+			wantVariants: []string{claude.DefaultModels[0].ID + "[1m]"}, absent: []string{"hidden", "hidden[1m]"}},
+		{name: "other platform account metadata", mapping: map[string]any{"public": "upstream"},
+			otherAccounts: []service.Account{{ID: 2, Platform: service.PlatformOpenAI, Extra: map[string]any{service.UpstreamModelMetadataExtraKey: service.UpstreamModelMetadataSnapshot{Models: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}}}}}, absent: []string{"public[1m]"}},
+		{name: "unsupported model metadata", mapping: map[string]any{"public": "upstream"},
+			otherAccounts: []service.Account{{ID: 2, Platform: service.PlatformAnthropic, Credentials: map[string]any{"model_mapping": map[string]any{"private": "private"}}, Extra: map[string]any{service.UpstreamModelMetadataExtraKey: service.UpstreamModelMetadataSnapshot{Models: map[string]service.UpstreamModelMetadata{"public": {ContextWindow: 1_000_000}}}}}}, absent: []string{"public[1m]"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			platform := test.platform
+			if platform == "" {
+				platform = service.PlatformAnthropic
+			}
+			account := service.Account{ID: 1, Platform: platform, Type: service.AccountTypeOAuth, Credentials: map[string]any{"model_mapping": test.mapping}}
+			account.SetUpstreamModelMetadataSnapshot(service.UpstreamModelMetadataSnapshot{Models: test.metadata})
+			outsideAccount := service.Account{ID: 3, Platform: service.PlatformAnthropic}
+			outsideAccount.SetUpstreamModelMetadataSnapshot(service.UpstreamModelMetadataSnapshot{Models: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}})
+			h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+				groupID: append([]service.Account{account}, test.otherAccounts...), groupID + 1: {outsideAccount},
+			}})
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			ctx.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{
+				ID: groupID, Platform: platform,
+				ModelAllowlist:      service.GroupModelAllowlist{Enabled: test.allowlist != nil, Models: test.allowlist},
+				ModelRoutingEnabled: test.routing != nil, ModelRouting: test.routing,
+			}})
+			h.Models(ctx)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var response gatewayModelsResponseForTest
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			ids := modelIDsForTest(response.Data)
+			for _, variant := range test.wantVariants {
+				require.Contains(t, ids, variant)
+			}
+			for _, absent := range test.absent {
+				require.NotContains(t, ids, absent)
+			}
+			require.Len(t, mergeModelIDs(ids, nil), len(ids))
+		})
+	}
 }
 
 type gatewayModelsRouteRepoStub struct {
@@ -85,6 +163,10 @@ func (s *gatewayModelsAccountRepoStub) ListByGroup(ctx context.Context, groupID 
 	return s.ListSchedulableByGroupID(ctx, groupID)
 }
 
+func (s *gatewayModelsAccountRepoStub) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	return s.byPlatform[platform], nil
+}
+
 func (s *gatewayModelsAccountRepoStub) ListModelAvailabilityCandidates(ctx context.Context, groupID *int64, _ []string, _ bool) ([]service.Account, error) {
 	if groupID == nil {
 		return nil, nil
@@ -93,15 +175,24 @@ func (s *gatewayModelsAccountRepoStub) ListModelAvailabilityCandidates(ctx conte
 }
 
 func newGatewayModelsHandlerForTest(repo service.AccountRepository, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
+	return newGatewayModelsHandlerWithChannel(repo, nil, routeRepo...)
+}
+
+func newGatewayModelsHandlerWithChannel(repo service.AccountRepository, channels *service.ChannelService, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
+	return newGatewayModelsHandlerWithConfig(repo, nil, channels, routeRepo...)
+}
+
+func newGatewayModelsHandlerWithConfig(repo service.AccountRepository, cfg *config.Config, channels *service.ChannelService, routeRepo ...service.CompositeModelRouteRepository) *GatewayHandler {
 	var resolver *service.CompositeRouteResolver
 	if len(routeRepo) > 0 {
 		resolver = service.NewCompositeRouteResolver(routeRepo[0])
 	}
 	return &GatewayHandler{
+		cfg: cfg,
 		gatewayService: service.NewGatewayService(
 			repo,
-			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, resolver, nil, nil,
+			nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil,
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, channels, nil, resolver, nil, nil,
 		),
 	}
 }
@@ -212,7 +303,7 @@ func TestGatewayCodexModels_NonOpenAIGroupsUseMappedModels(t *testing.T) {
 			platform:   service.PlatformAnthropic,
 			model:      "anthropic/claude-sonnet-4-6",
 			efforts:    []string{"low", "medium", "high", "max"},
-			modalities: []string{"text"},
+			modalities: []string{"text", "image"},
 		},
 	}
 
@@ -324,6 +415,12 @@ func TestGatewayModels_UnmappedOpenAIAccountsSupplementMappedModels(t *testing.T
 			Credentials: map[string]any{"model_mapping": map[string]any{alias: "gpt-5.6-sol"}},
 		},
 	}
+	subscriptionDefaults := make([]string, 0)
+	for _, model := range openai.DefaultModelIDs() {
+		if model != "gpt-5.5" {
+			subscriptionDefaults = append(subscriptionDefaults, model)
+		}
+	}
 	tests := []struct {
 		name     string
 		accounts []service.Account
@@ -333,7 +430,7 @@ func TestGatewayModels_UnmappedOpenAIAccountsSupplementMappedModels(t *testing.T
 		{
 			name:     "unmapped parent and Spark shadow retain defaults and aliases",
 			accounts: accounts,
-			want:     append(openai.DefaultModelIDs(), alias),
+			want:     append(append([]string{}, subscriptionDefaults...), alias),
 		},
 		{
 			name:     "unmapped API key account also contributes defaults",
@@ -343,7 +440,7 @@ func TestGatewayModels_UnmappedOpenAIAccountsSupplementMappedModels(t *testing.T
 		{
 			name:     "unmapped accounts alone retain default response shape",
 			accounts: accounts[:1],
-			want:     openai.DefaultModelIDs(),
+			want:     subscriptionDefaults,
 		},
 		{
 			name:     "custom list can select defaults and aliases",
@@ -372,7 +469,7 @@ func TestGatewayModels_UnmappedOpenAIAccountsSupplementMappedModels(t *testing.T
 				Credentials: map[string]any{"model_mapping": map[string]any{"stale-model": "stale-model"}},
 				Extra:       map[string]any{"openai_passthrough": true},
 			}}, accounts[1:]...),
-			want: append(openai.DefaultModelIDs(), alias),
+			want: append(append([]string{}, subscriptionDefaults...), alias),
 		},
 		{
 			name:     "unmapped accounts from another platform do not add defaults",
@@ -445,7 +542,9 @@ func TestGatewayCodexModels_GeneratedManifestUsesFinalBodyETag(t *testing.T) {
 	second := httptest.NewRecorder()
 	secondContext, _ := gin.CreateTestContext(second)
 	secondContext.Request = httptest.NewRequest(http.MethodGet, "/models?client_version=0.147.0", nil)
-	secondContext.Request.Header.Set("If-None-Match", "W/"+etag)
+	// The generated ETag is weak; its strong form must still revalidate.
+	require.True(t, strings.HasPrefix(etag, "W/"))
+	secondContext.Request.Header.Set("If-None-Match", strings.TrimPrefix(etag, "W/"))
 	secondContext.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: group})
 	h.CodexModels(secondContext)
 
@@ -525,6 +624,71 @@ func codexReasoningEffortsForTest(levels []codexReasoningLevelForTest) []string 
 	return efforts
 }
 
+func TestGatewayModels_OpenCodeGoCatalog(t *testing.T) {
+	const platform = service.PlatformOpenCodeGo
+	const emptyGroup, boundGroup, unmappedGroup int64 = 71, 72, 73
+	bound := service.Account{ID: 1, Platform: platform, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{"bound-alias": "upstream-a"}}}
+	unbound := service.Account{ID: 2, Platform: platform, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{"public-alias": "upstream-b"}}}
+	repo := &gatewayModelsAccountRepoStub{
+		byGroup: map[int64][]service.Account{
+			boundGroup:    {bound},
+			unmappedGroup: {{ID: 3, Platform: platform, Type: service.AccountTypeAPIKey}},
+		},
+		byPlatform: map[string][]service.Account{platform: {bound, unbound}},
+	}
+	shared := &config.Config{RunMode: config.RunModeSimple}
+	isolated := &config.Config{RunMode: config.RunModeSimple, SimpleMode: config.SimpleModeConfig{GroupIsolation: true}}
+	standard := &config.Config{RunMode: config.RunModeStandard}
+	for _, tc := range []struct {
+		name      string
+		cfg       *config.Config
+		groupID   int64
+		platform  string
+		allowlist []string
+		want      []string
+	}{
+		{"shared empty group", shared, emptyGroup, platform, nil, []string{"bound-alias", "public-alias"}},
+		{"shared populated group", shared, boundGroup, platform, nil, []string{"bound-alias", "public-alias"}},
+		{"shared allowlist", shared, emptyGroup, platform, []string{"public-alias"}, []string{"public-alias"}},
+		{"isolated empty group", isolated, emptyGroup, platform, nil, service.DefaultOpenCodeGoModelIDs()},
+		{"isolated populated group", isolated, boundGroup, platform, nil, []string{"bound-alias"}},
+		{"standard group", standard, boundGroup, platform, nil, []string{"bound-alias"}},
+		{"unmapped account", standard, unmappedGroup, platform, nil, service.DefaultOpenCodeGoModelIDs()},
+		{"composite uses bindings", shared, boundGroup, service.PlatformComposite, nil, []string{"bound-alias"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newGatewayModelsHandlerWithConfig(repo, tc.cfg, nil)
+			group := &service.Group{ID: tc.groupID, Platform: tc.platform,
+				ModelAllowlist: service.GroupModelAllowlist{Enabled: tc.allowlist != nil, Models: tc.allowlist}}
+			list := requestModelForTest(h, group, "", "")
+			require.Equal(t, http.StatusOK, list.Code)
+			var got gatewayModelsResponseForTest
+			require.NoError(t, json.Unmarshal(list.Body.Bytes(), &got))
+			require.Equal(t, tc.want, modelIDsForTest(got.Data))
+			require.Equal(t, tc.want, h.codexModelIDsForGroup(context.Background(), group, ""))
+			single := requestModelForTest(h, group, tc.want[0], "")
+			require.Equal(t, http.StatusOK, single.Code)
+			var model gatewayModelItemForTest
+			require.NoError(t, json.Unmarshal(single.Body.Bytes(), &model))
+			require.Equal(t, got.Data[0], model)
+			require.Equal(t, http.StatusNotFound, requestModelForTest(h, group, "upstream-b", "").Code)
+		})
+	}
+
+	t.Run("shared and composite caches stay separate", func(t *testing.T) {
+		ctx := context.Background()
+		h := newGatewayModelsHandlerWithConfig(repo, shared, nil)
+		group := &service.Group{ID: boundGroup, Platform: platform}
+		require.Equal(t, []string{"bound-alias", "public-alias"}, h.codexModelIDsForGroup(ctx, group, ""))
+		group.Platform = service.PlatformComposite
+		require.Equal(t, []string{"bound-alias"}, h.codexModelIDsForGroup(ctx, group, ""))
+		group.Platform = platform
+		require.Equal(t, []string{"bound-alias", "public-alias"}, h.codexModelIDsForGroup(ctx, group, ""))
+	})
+}
+
 func TestGatewayModels_GeminiGroupFallsBackToGeminiModels(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -553,7 +717,7 @@ func TestGatewayModels_GeminiGroupFallsBackToGeminiModels(t *testing.T) {
 	var got gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	require.Equal(t, "list", got.Object)
-	require.Contains(t, modelIDsForTest(got.Data), "gemini-2.5-flash")
+	require.Contains(t, modelIDsForTest(got.Data), "gemini-3.5-flash")
 	require.NotContains(t, modelIDsForTest(got.Data), "claude-sonnet-4-6")
 }
 
@@ -1003,8 +1167,11 @@ func TestDefaultModelIDsForPlatform_CNProvidersKeepClaudeDefaults(t *testing.T) 
 
 func TestDefaultCodexModelIDsForPlatform_DeepSeekUsesDeepSeekModels(t *testing.T) {
 	require.Equal(t, []string{"deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"}, defaultCodexModelIDsForPlatform(service.PlatformDeepseek))
-	require.Equal(t, []string{"MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"}, defaultCodexModelIDsForPlatform(service.PlatformMiniMax))
 	require.Equal(t, defaultModelIDsForPlatform(service.PlatformAnthropic), defaultCodexModelIDsForPlatform(service.PlatformAnthropic))
+}
+
+func TestDefaultCodexModelIDsForPlatform_MiniMaxUsesMiniMaxModels(t *testing.T) {
+	require.Equal(t, []string{"MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"}, defaultCodexModelIDsForPlatform(service.PlatformMiniMax))
 }
 
 func TestDefaultModelIDsForPlatform_TypeSafeUsesJev(t *testing.T) {
@@ -1406,6 +1573,60 @@ func modelIDsForTest(models []gatewayModelItemForTest) []string {
 		ids = append(ids, model.ID)
 	}
 	return ids
+}
+
+func TestGatewayModels_AntigravityExplicitMappingAppearsInBothCatalogs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 93
+	mapping := map[string]any{
+		"gemini-3.8-flash":         "gemini-3.8-flash-high",
+		"gemini-3.8-flash-high":    "gemini-3.8-flash-high",
+		"claude-opus-4-6-thinking": "claude-opus-4-6-thinking",
+		"gemini-pro-agent":         "gemini-pro-agent",
+	}
+	for _, platform := range []string{service.PlatformAntigravity, service.PlatformComposite, service.PlatformGemini} {
+		t.Run(platform, func(t *testing.T) {
+			h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{
+				byGroup: map[int64][]service.Account{groupID: {{
+					ID: 25, Platform: service.PlatformAntigravity,
+					Extra:       map[string]any{"mixed_scheduling": true},
+					Credentials: map[string]any{"model_mapping": mapping},
+				}}},
+			})
+			want := []string{"gemini-3.8-flash", "gemini-3.8-flash-high", "gemini-pro-agent", "claude-opus-4-6-thinking"}
+			if platform == service.PlatformGemini {
+				want = want[:3]
+			}
+			for _, codex := range []bool{false, true} {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+				c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+					Group: &service.Group{ID: groupID, Platform: platform},
+				})
+				var ids []string
+				if codex {
+					h.CodexModels(c)
+					var got codexModelsResponseForTest
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+					for _, model := range got.Models {
+						ids = append(ids, model.Slug)
+					}
+				} else {
+					h.Models(c)
+					var got gatewayModelsResponseForTest
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+					ids = modelIDsForTest(got.Data)
+				}
+				require.Equal(t, http.StatusOK, rec.Code)
+				// 显式条目必须同时出现在两种目录；默认透传补齐的条目不锁定。
+				require.Subset(t, ids, want, "codex=%t", codex)
+				if platform == service.PlatformGemini {
+					require.NotContains(t, ids, "claude-opus-4-6-thinking", "codex=%t", codex)
+				}
+			}
+		})
+	}
 }
 
 // gemini 分组混合调度：组内 antigravity 账号的 gemini-* 映射也应出现在 /v1/models，

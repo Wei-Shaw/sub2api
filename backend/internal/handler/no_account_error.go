@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -32,9 +33,99 @@ type noAccountErrorClassification struct {
 	ErrType       string
 	Message       string
 	ModelNotFound bool // true when this is a 404 model_not_found classification
+	// RetryAfterSeconds carries the earliest recovery time the gateway could
+	// determine for a temporary availability failure. Zero means unknown; no
+	// Retry-After header is emitted in that case.
+	RetryAfterSeconds int
 }
 
-var selectionModelRateLimitedPattern = regexp.MustCompile(`(?:model_rate_limited|rate_limited)=(\d+)`)
+func customizeCompositeNoAccountResponse(c *gin.Context, apiKey *service.APIKey, selectionErr error, classification noAccountErrorClassification) noAccountErrorClassification {
+	if apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite || classification.Status != http.StatusServiceUnavailable {
+		return classification
+	}
+	if selectionErr != nil && !errors.Is(selectionErr, service.ErrNoAvailableAccounts) {
+		return classification
+	}
+
+	previousStatus := classification.Status
+	classification.Status, classification.Message = service.ApplyCompositeAccountSelectionErrorRule(c, previousStatus, classification.Message)
+	if classification.Status != previousStatus && classification.RetryAfterSeconds > 0 {
+		c.Writer.Header().Del("Retry-After")
+		classification.applyRetryAfter(c)
+	}
+	return classification
+}
+
+var (
+	selectionAccountRateLimitedPattern = regexp.MustCompile(`(?:^|[^a-z0-9_])rate_limited=(\d+)`)
+	selectionModelRateLimitedPattern   = regexp.MustCompile(`(?:^|[^a-z0-9_])model_rate_limited=(\d+)`)
+	selectionModelRateLimitReasonsRe   = regexp.MustCompile(`(?:^|[^a-z0-9_])model_rate_limited_reasons=([a-z0-9_:,]+)`)
+)
+
+// nonRateLimitModelCooldownReasons lists deterministic non-rate-limit cooldown
+// reasons stored in model_rate_limits that must not trigger HTTP 429
+// "All available accounts are currently rate-limited".
+var nonRateLimitModelCooldownReasons = map[string]struct{}{
+	"upstream_404_model_not_found":        {},
+	"upstream_401_model_not_found":        {},
+	"upstream_400_codex_plan_gated_model": {},
+	"openai_image_capability_lost":        {},
+	"temp_unschedulable":                  {},
+	"cline_pass_unavailable":              {},
+}
+
+func selectionFailureDiagnosticSegment(errMsg string) string {
+	if idx := strings.LastIndexByte(errMsg, '('); idx >= 0 {
+		return errMsg[idx:]
+	}
+	if strings.Contains(strings.ToLower(errMsg), "supporting model:") {
+		return ""
+	}
+	return errMsg
+}
+
+func selectionFailureHasEffectiveRateLimit(errMsg string) bool {
+	lower := strings.ToLower(selectionFailureDiagnosticSegment(errMsg))
+	if match := selectionAccountRateLimitedPattern.FindStringSubmatch(lower); len(match) == 2 {
+		if count, err := strconv.Atoi(match[1]); err == nil && count > 0 {
+			return true
+		}
+	}
+	modelCount := 0
+	if match := selectionModelRateLimitedPattern.FindStringSubmatch(lower); len(match) == 2 {
+		if count, err := strconv.Atoi(match[1]); err == nil {
+			modelCount = count
+		}
+	}
+	if modelCount <= 0 {
+		return false
+	}
+	// When the scheduler attaches a reason breakdown, exclude deterministic
+	// non-rate-limit cooldown reasons so a pool cooled solely by model-not-found,
+	// plan-gated, image-capability, or temp-unschedulable rules is not
+	// misreported as HTTP 429 rate_limit_error.
+	if match := selectionModelRateLimitReasonsRe.FindStringSubmatch(lower); len(match) == 2 {
+		raw := strings.TrimRight(match[1], ",")
+		nonRateLimitCount := 0
+		for _, part := range strings.Split(raw, ",") {
+			name, val, ok := strings.Cut(strings.TrimSpace(part), ":")
+			if !ok {
+				continue
+			}
+			name = strings.TrimSpace(name)
+			val = strings.TrimSpace(val)
+			if _, excluded := nonRateLimitModelCooldownReasons[name]; excluded {
+				if n, err := strconv.Atoi(val); err == nil && n > 0 {
+					nonRateLimitCount += n
+				}
+			}
+		}
+		if modelCount-nonRateLimitCount <= 0 {
+			return false
+		}
+	}
+	return true
+}
 
 // classifySelectionFailureError preserves the scheduler's compact reason when
 // every model-capable account is temporarily rate limited.
@@ -56,21 +147,17 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 	// one message that names the real problem. It also flips the ops attribution
 	// from a local model-configuration issue to routing capacity, because call
 	// sites gate markOpsRoutingCapacityLimitedIfNoAvailable on ModelNotFound.
-	if fallback.ModelNotFound {
+	if fallback.ModelNotFound || errors.Is(err, service.ErrChannelModelRestricted) {
 		return fallback
 	}
-	match := selectionModelRateLimitedPattern.FindStringSubmatch(strings.ToLower(err.Error()))
-	if len(match) != 2 {
-		return fallback
-	}
-	count, parseErr := strconv.Atoi(match[1])
-	if parseErr != nil || count <= 0 {
+	if !selectionFailureHasEffectiveRateLimit(err.Error()) {
 		return fallback
 	}
 	return noAccountErrorClassification{
-		Status:  http.StatusTooManyRequests,
-		ErrType: "rate_limit_error",
-		Message: "All available accounts are currently rate-limited. Please retry later.",
+		Status:            http.StatusTooManyRequests,
+		ErrType:           "rate_limit_error",
+		Message:           "All available accounts are currently rate-limited. Please retry later.",
+		RetryAfterSeconds: fallback.RetryAfterSeconds,
 	}
 }
 
@@ -123,14 +210,43 @@ func classifyNoAccountError(
 
 	result := diag.DiagnoseModelAvailabilityForPlatform(ctx, apiKey.GroupID, routingModel, platform)
 	if result.HasAccountsInPool && !result.HasModelSupport {
+		message := fmt.Sprintf("Model %q is not supported by any configured account in this group", displayModel)
+		if result.HasRetiredSubscriptionModel {
+			message = fmt.Sprintf("Model %q targets GPT-5.5, which retired from Codex with ChatGPT sign-in on October 14, 2026. Select an available replacement such as GPT-6.1 Sol or GPT-6 Luna, or configure an API-key upstream that supports GPT-5.5.", displayModel)
+		}
 		return noAccountErrorClassification{
 			Status:        http.StatusNotFound,
 			ErrType:       "model_not_found",
-			Message:       fmt.Sprintf("Model %q is not supported by any configured account in this group", displayModel),
+			Message:       message,
 			ModelNotFound: true,
 		}
 	}
+	fallback.RetryAfterSeconds = result.RetryAfterSeconds
 	return fallback
+}
+
+// classifyNoAccountErrorWithContext runs model availability diagnosis using an
+// explicit context (e.g., a masked composite-pool retry context) while still
+// applying Retry-After headers and local-model-configuration Ops attribution to
+// the gin context.
+func classifyNoAccountErrorWithContext(
+	c *gin.Context,
+	ctx context.Context,
+	diag service.ModelAvailabilityDiagnoser,
+	apiKey *service.APIKey,
+	routingModel string,
+	displayModel string,
+	platform string,
+) noAccountErrorClassification {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	classification := classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform)
+	classification.applyRetryAfter(c)
+	if classification.ModelNotFound {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	}
+	return classification
 }
 
 // classifyNoAccountErrorFromGin is a thin wrapper that forwards the gin
@@ -148,11 +264,75 @@ func classifyNoAccountErrorFromGin(
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	classification := classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform)
-	if classification.ModelNotFound {
-		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	return classifyNoAccountErrorWithContext(c, ctx, diag, apiKey, routingModel, displayModel, platform)
+}
+
+// applyRetryAfter publishes the scheduler-derived recovery hint for temporary
+// availability failures. It never adds the header to a 404 model_not_found or
+// when the recovery time is unknown.
+func (classification noAccountErrorClassification) applyRetryAfter(c *gin.Context) {
+	if c == nil || classification.RetryAfterSeconds <= 0 {
+		return
 	}
-	return classification
+	switch classification.Status {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
+		c.Header("Retry-After", strconv.Itoa(classification.RetryAfterSeconds))
+	}
+}
+
+func classifyChannelModelRestrictedError(c *gin.Context, selectionErr error, displayModel string) (noAccountErrorClassification, bool) {
+	if !errors.Is(selectionErr, service.ErrChannelModelRestricted) {
+		return noAccountErrorClassification{}, false
+	}
+	displayModel = strings.TrimSpace(displayModel)
+	message := "Requested model is not enabled in this channel (channel pricing restriction)"
+	if displayModel != "" {
+		message = fmt.Sprintf("Model %q is not enabled in this channel (channel pricing restriction)", displayModel)
+	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	return noAccountErrorClassification{
+		Status:        http.StatusNotFound,
+		ErrType:       "model_not_found",
+		Message:       message,
+		ModelNotFound: true,
+	}, true
+}
+
+func classifyNoAccountSelectionErrorFromGin(
+	c *gin.Context,
+	diag service.ModelAvailabilityDiagnoser,
+	apiKey *service.APIKey,
+	routingModel string,
+	displayModel string,
+	platform string,
+	selectionErr error,
+) noAccountErrorClassification {
+	label := strings.TrimSpace(displayModel)
+	if label == "" {
+		label = strings.TrimSpace(routingModel)
+	}
+	if cls, ok := classifyChannelModelRestrictedError(c, selectionErr, label); ok {
+		return cls
+	}
+	return classifyNoAccountErrorFromGin(c, diag, apiKey, routingModel, displayModel, platform)
+}
+
+func classifyOpenAICompatibleNoAccountSelectionErrorFromGin(
+	c *gin.Context,
+	diag service.ModelAvailabilityDiagnoser,
+	apiKey *service.APIKey,
+	routingModel string,
+	displayModel string,
+	selectionErr error,
+) noAccountErrorClassification {
+	label := strings.TrimSpace(displayModel)
+	if label == "" {
+		label = strings.TrimSpace(routingModel)
+	}
+	if cls, ok := classifyChannelModelRestrictedError(c, selectionErr, label); ok {
+		return cls
+	}
+	return classifyOpenAICompatibleNoAccountErrorFromGin(c, diag, apiKey, routingModel, displayModel)
 }
 
 func classifyOpenAICompatibleNoAccountErrorFromGin(

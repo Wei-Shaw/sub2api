@@ -229,7 +229,7 @@ func TestLockAndMergeAccountProbeExtraCoalescesNullableOllamaGroupIdentity(t *te
 	loaded, err := newAccountRepositoryWithSQL(tx.Client(), tx, nil).GetByID(ctx, account.ID)
 	require.NoError(t, err)
 
-	merged, err := lockAndMergeAccountProbeExtra(ctx, tx.Client(), loaded, nil, nil)
+	merged, err := lockAndMergeAccountProbeExtra(ctx, tx.Client(), loaded, service.AccountBillingSettingsUpdate{})
 
 	require.NoError(t, err, "a NULL Ollama eligibility expression must scan as false")
 	require.NotContains(t, merged, service.OllamaCloudUsageSessionExtraKey)
@@ -301,6 +301,64 @@ func TestOllamaCloudUsageGroupWritesAreAtomicAcrossPlatformsAndURLVariants(t *te
 	firstLoaded, err = repo.GetByID(ctx, first.ID)
 	require.NoError(t, err)
 	require.NotContains(t, firstLoaded.Extra, service.OllamaCloudUsageSessionExtraKey)
+}
+
+type ollamaUsageSnapshotSyncCache struct {
+	service.SchedulerCache
+	mu       sync.Mutex
+	accounts map[int64]*service.Account
+}
+
+func (c *ollamaUsageSnapshotSyncCache) SetAccount(_ context.Context, account *service.Account) error {
+	if account == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accounts == nil {
+		c.accounts = make(map[int64]*service.Account)
+	}
+	cloned := *account
+	c.accounts[account.ID] = &cloned
+	return nil
+}
+
+func TestUpdateOllamaCloudUsageSnapshotSyncsGroupMembersToSchedulerCache(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	cache := &ollamaUsageSnapshotSyncCache{}
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, cache)
+	first := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name: "ollama-cache-sync-1", Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "shared-sync-key", "base_url": "https://ollama.com/v1"},
+		Extra: map[string]any{
+			service.OllamaCloudUsageSessionExtraKey:     "cipher:shared",
+			service.OllamaCloudUsageAutoRefreshExtraKey: true,
+		},
+	})
+	second := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name: "ollama-cache-sync-2", Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "shared-sync-key", "base_url": "https://ollama.com/v1"},
+		Extra: map[string]any{
+			service.OllamaCloudUsageSessionExtraKey:     "cipher:shared",
+			service.OllamaCloudUsageAutoRefreshExtraKey: true,
+		},
+	})
+	firstLoaded, err := repo.GetByID(ctx, first.ID)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	snapshot := &service.OllamaCloudUsageSnapshot{
+		Status: service.OllamaCloudUsageStatusOK, LastAttemptAt: now, NextRefreshAt: now.Add(time.Hour),
+	}
+	require.NoError(t, repo.UpdateOllamaCloudUsageSnapshot(ctx, firstLoaded, snapshot))
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for _, id := range []int64{first.ID, second.ID} {
+		synced := cache.accounts[id]
+		require.NotNil(t, synced, "member %d must be synced to scheduler cache", id)
+		require.Contains(t, synced.Extra, service.OllamaCloudUsageSnapshotExtraKey)
+	}
 }
 
 func TestConcurrentOllamaCloudUsageSaveAndDeleteSerializeGroupState(t *testing.T) {
@@ -421,7 +479,7 @@ func TestOllamaCloudUsageEligibilityExtendsToCNOpenAICompatPlatforms(t *testing.
 	// lockAndMerge 组身份守卫：CN 行凭证未变时必须保留 ollama 托管键。
 	kimiLoaded, err := repo.GetByID(ctx, kimi.ID)
 	require.NoError(t, err)
-	merged, err := lockAndMergeAccountProbeExtra(ctx, tx.Client(), kimiLoaded, nil, nil)
+	merged, err := lockAndMergeAccountProbeExtra(ctx, tx.Client(), kimiLoaded, service.AccountBillingSettingsUpdate{})
 	require.NoError(t, err)
 	require.Equal(t, "cipher:cn-shared", merged[service.OllamaCloudUsageSessionExtraKey])
 	require.Equal(t, true, merged[service.OllamaCloudUsageAutoRefreshExtraKey])

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -48,6 +49,47 @@ func newTestGinContextWithRequest() *gin.Context {
 	c := newTestGinContext()
 	c.Request = httptest.NewRequest(http.MethodPost, "/test", nil)
 	return c
+}
+
+func TestCompositeNoAccountRuleKeepsOtherClassifications(t *testing.T) {
+	group := &service.Group{Platform: service.PlatformComposite}
+	apiKey := &service.APIKey{Group: group}
+	status := http.StatusBadRequest
+	message := "No upstream account is currently available for this model."
+	responses := service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{
+		{Enabled: true, Priority: 1, MatchMode: model.MatchModeAll, ErrorCodes: []int{503}, ResponseCode: &status},
+		{Enabled: true, Priority: 2, MatchMode: model.MatchModeAll, Keywords: []string{"composite_no_available_accounts"},
+			Platforms: []string{service.PlatformZhipu}, ResponseCode: &status, CustomMessage: &message},
+	}}, nil)
+
+	for _, tt := range []struct {
+		name         string
+		selectionErr error
+		status       int
+		wantRewrite  bool
+	}{
+		{"candidate found in pool", service.ErrNoAvailableAccounts, http.StatusServiceUnavailable, true},
+		{"scheduler lookup failure", fmt.Errorf("account store unavailable"), http.StatusServiceUnavailable, false},
+		{"unsupported model", service.ErrNoAvailableAccounts, http.StatusNotFound, false},
+		{"already classified as rate limited", service.ErrNoAvailableAccounts, http.StatusTooManyRequests, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestGinContextWithRequest()
+			ctx := service.WithCompositeCandidatePlatforms(c.Request.Context(), []string{service.PlatformDeepseek, service.PlatformZhipu})
+			c.Request = c.Request.WithContext(ctx)
+			service.BindErrorPassthroughService(c, responses)
+			original := noAccountErrorClassification{Status: tt.status, Message: "default message", RetryAfterSeconds: 30}
+			original.applyRetryAfter(c)
+			got := customizeCompositeNoAccountResponse(c, apiKey, tt.selectionErr, original)
+			if tt.wantRewrite {
+				require.Equal(t, status, got.Status)
+				require.Equal(t, message, got.Message)
+				require.Empty(t, c.Writer.Header().Get("Retry-After"))
+				return
+			}
+			require.Equal(t, original, got)
+		})
+	}
 }
 
 func TestClassifyNoAccountError_NilDiagnoser_Falls503(t *testing.T) {
@@ -302,4 +344,269 @@ func TestClassifySelectionFailureError_StillUpgradesNonModelNotFoundFallback(t *
 	require.Equal(t, http.StatusTooManyRequests, got.Status)
 	require.Equal(t, "rate_limit_error", got.ErrType)
 	require.False(t, got.ModelNotFound)
+}
+
+func TestClassifyNoAccountError_GPT55Retirement(t *testing.T) {
+	groupID := int64(1)
+	apiKey := &service.APIKey{GroupID: &groupID}
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasRetiredSubscriptionModel: true}}
+	cls := classifyNoAccountError(context.Background(), fd, apiKey, "gpt-5.5", "legacy", service.PlatformOpenAI)
+	require.Equal(t, http.StatusNotFound, cls.Status)
+	require.Equal(t, "model_not_found", cls.ErrType)
+	require.Contains(t, cls.Message, "retired")
+	require.Contains(t, cls.Message, "API-key")
+	fd.resp.HasModelSupport = true
+	cls = classifyNoAccountError(context.Background(), fd, apiKey, "gpt-5.5", "legacy", service.PlatformOpenAI)
+	require.Equal(t, http.StatusServiceUnavailable, cls.Status, "a temporarily unavailable API pool is not a retirement error")
+}
+
+func TestGPT55RetirementEmptyListingDoesNotUseDefaults(t *testing.T) {
+	require.Empty(t, modelListingSource(service.PlatformOpenAI, []string{}, []string{"gpt-5.5"}))
+	require.Equal(t, []string{"gpt-5.5"}, modelListingSource(service.PlatformOpenAI, nil, []string{"gpt-5.5"}))
+}
+
+// The scheduler publishes the earliest cooldown among model-capable accounts;
+// the classifier must turn it into Retry-After on both the 503 fallback and the
+// 429 rate-limit verdict.
+func TestClassifyNoAccountError_RateLimitedPoolCarriesRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
+		HasAccountsInPool: true,
+		HasModelSupport:   true,
+		RetryAfterSeconds: 59,
+	}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5.6-sol", "gpt-5.6-sol", service.PlatformOpenAI)
+	require.Equal(t, http.StatusServiceUnavailable, cls.Status)
+	require.Equal(t, 59, cls.RetryAfterSeconds)
+	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+
+	cls = classifySelectionFailureError(
+		fmt.Errorf("no available OpenAI accounts supporting model: gpt-5.6-sol (pool=3, filtered: model_rate_limited=3)"),
+		cls,
+	)
+	require.Equal(t, http.StatusTooManyRequests, cls.Status)
+	require.Equal(t, "rate_limit_error", cls.ErrType)
+	require.Equal(t, 59, cls.RetryAfterSeconds, "the 429 upgrade must keep the recovery hint")
+	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+}
+
+func TestClassifyNoAccountError_UnknownRecoveryOmitsRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5", "gpt-5", service.PlatformOpenAI)
+
+	require.Equal(t, http.StatusServiceUnavailable, cls.Status)
+	require.Zero(t, cls.RetryAfterSeconds)
+	require.Empty(t, c.Writer.Header().Get("Retry-After"),
+		"an unknown recovery time must not be invented")
+}
+
+func TestClassifyNoAccountError_ModelNotFoundOmitsRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
+		HasAccountsInPool: true,
+		HasModelSupport:   false,
+		RetryAfterSeconds: 59,
+	}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5.9-unknown", "gpt-5.9-unknown", service.PlatformOpenAI)
+
+	require.Equal(t, http.StatusNotFound, cls.Status)
+	require.True(t, cls.ModelNotFound)
+	require.Zero(t, cls.RetryAfterSeconds)
+	require.Empty(t, c.Writer.Header().Get("Retry-After"),
+		"a permanent model configuration error has no recovery time")
+}
+
+// The scheduler now appends a model-cooldown reason breakdown to the legacy
+// summary. The 429 upgrade must keep parsing the aggregate model_rate_limited
+// count, and the breakdown keys must not be mistaken for it.
+func TestClassifySelectionFailureError_NewReasonBreakdownStillUpgrades(t *testing.T) {
+	fallback := noAccountErrorClassification{
+		Status:  http.StatusServiceUnavailable,
+		ErrType: "api_error",
+		Message: "Service temporarily unavailable",
+	}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available accounts supporting model: gpt-5.6-sol "+
+			"(total=37 eligible=0 excluded=0 unschedulable=0 platform_filtered=0 model_unsupported=0 "+
+			"model_rate_limited=36 model_rate_limited_reasons=other:2,upstream_404_model_not_found:34 profit_threshold=0 "+
+			"profit_invalid_account_rate=0)"),
+		fallback,
+	)
+
+	require.Equal(t, http.StatusTooManyRequests, got.Status)
+	require.Equal(t, "rate_limit_error", got.ErrType)
+	require.False(t, got.ModelNotFound)
+}
+
+func TestClassifySelectionFailureError_Upstream404OnlyCooldownDoesNotUpgradeTo429(t *testing.T) {
+	fallback := noAccountErrorClassification{
+		Status:  http.StatusServiceUnavailable,
+		ErrType: "api_error",
+		Message: "Service temporarily unavailable",
+	}
+
+	for _, tc := range []struct {
+		name string
+		msg  string
+	}{
+		{
+			name: "legacy_summary_all_upstream_404",
+			msg: "no available accounts supporting model: gpt-5.6-sol " +
+				"(total=37 eligible=0 excluded=0 unschedulable=0 platform_filtered=0 model_unsupported=0 " +
+				"model_rate_limited=34 profit_threshold=0 profit_invalid_account_rate=0 " +
+				"model_rate_limited_reasons=upstream_404_model_not_found:34)",
+		},
+		{
+			name: "openai_scheduler_summary_all_upstream_404",
+			msg:  "no available OpenAI accounts supporting model: gpt-5.6-sol (pool=2, filtered: model_rate_limited=2, model_rate_limited_reasons=upstream_404_model_not_found:2)",
+		},
+		{
+			name: "openai_scheduler_summary_with_trailing_extra",
+			msg:  "no available OpenAI accounts supporting model: gpt-5.6-sol (pool=2, filtered: model_rate_limited=2, model_rate_limited_reasons=upstream_404_model_not_found:2, sticky_preserved=true)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifySelectionFailureError(fmt.Errorf("%s", tc.msg), fallback)
+			require.Equal(t, http.StatusServiceUnavailable, got.Status)
+			require.Equal(t, "api_error", got.ErrType)
+			require.Equal(t, fallback.Message, got.Message)
+		})
+	}
+}
+
+func TestClassifySelectionFailureError_AccountRateLimitWithUpstream404StillUpgrades(t *testing.T) {
+	fallback := noAccountErrorClassification{
+		Status:  http.StatusServiceUnavailable,
+		ErrType: "api_error",
+		Message: "Service temporarily unavailable",
+	}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available OpenAI accounts supporting model: gpt-5.6-sol (pool=3, filtered: model_rate_limited=2 rate_limited=1, model_rate_limited_reasons=upstream_404_model_not_found:2)"),
+		fallback,
+	)
+	require.Equal(t, http.StatusTooManyRequests, got.Status)
+	require.Equal(t, "rate_limit_error", got.ErrType)
+}
+
+func TestClassifyNoAccountSelectionErrorFromGin_ChannelModelRestrictedReturns404(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
+		HasAccountsInPool: true,
+		HasModelSupport:   true,
+		RetryAfterSeconds: 45,
+	}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+	selectionErr := fmt.Errorf("%w supporting model: gpt-5.6-sol (channel pricing restriction): %w", service.ErrNoAvailableAccounts, service.ErrChannelModelRestricted)
+
+	cls := classifyNoAccountSelectionErrorFromGin(c, fd, apiKey, "gpt-5.6-sol", "gpt-5.6-sol", service.PlatformOpenAI, selectionErr)
+	cls = classifySelectionFailureError(selectionErr, cls)
+
+	require.Equal(t, http.StatusNotFound, cls.Status)
+	require.Equal(t, "model_not_found", cls.ErrType)
+	require.True(t, cls.ModelNotFound)
+	require.Contains(t, cls.Message, "gpt-5.6-sol")
+	require.Contains(t, cls.Message, "channel pricing restriction")
+	require.Zero(t, cls.RetryAfterSeconds)
+	require.Empty(t, c.Writer.Header().Get("Retry-After"))
+	require.Empty(t, fd.calls, "deterministic channel restriction must not fall back to DB model diagnosis")
+	require.Equal(t, service.OpsClientBusinessLimitedReasonLocalModelConfiguration, service.OpsClientBusinessLimitedReason(c))
+}
+
+func TestClassifySelectionFailureError_NonRateLimitCooldownReasonsAndModelNameSafety(t *testing.T) {
+	fallback := noAccountErrorClassification{
+		Status:  http.StatusServiceUnavailable,
+		ErrType: "api_error",
+		Message: "Service temporarily unavailable",
+	}
+
+	nonRateLimitReasons := []string{
+		"upstream_404_model_not_found",
+		"upstream_401_model_not_found",
+		"upstream_400_codex_plan_gated_model",
+		"openai_image_capability_lost",
+		"temp_unschedulable",
+		"cline_pass_unavailable",
+	}
+	for _, reason := range nonRateLimitReasons {
+		t.Run("non_rate_limit_reason/"+reason, func(t *testing.T) {
+			msg := fmt.Sprintf("no available OpenAI accounts supporting model: gpt-5.6-sol (pool=2, filtered: model_rate_limited=2, model_rate_limited_reasons=%s:2)", reason)
+			got := classifySelectionFailureError(fmt.Errorf("%s", msg), fallback)
+			require.Equal(t, http.StatusServiceUnavailable, got.Status)
+			require.Equal(t, "api_error", got.ErrType)
+		})
+	}
+
+	t.Run("mixed_non_rate_limit_reasons_only_stays_503", func(t *testing.T) {
+		msg := "no available OpenAI accounts supporting model: gpt-5.6-sol (pool=2, filtered: model_rate_limited=2, model_rate_limited_reasons=upstream_404_model_not_found:1,temp_unschedulable:1)"
+		got := classifySelectionFailureError(fmt.Errorf("%s", msg), fallback)
+		require.Equal(t, http.StatusServiceUnavailable, got.Status)
+	})
+
+	t.Run("mixed_non_rate_limit_and_rate_limit_reason_upgrades_to_429", func(t *testing.T) {
+		msg := "no available OpenAI accounts supporting model: gpt-5.6-sol (pool=2, filtered: model_rate_limited=2, model_rate_limited_reasons=upstream_404_model_not_found:1,upstream_429:1)"
+		got := classifySelectionFailureError(fmt.Errorf("%s", msg), fallback)
+		require.Equal(t, http.StatusTooManyRequests, got.Status)
+		require.Equal(t, "rate_limit_error", got.ErrType)
+	})
+
+	t.Run("adversarial_model_name_with_rate_limited_token_does_not_false_429", func(t *testing.T) {
+		msg := "no available OpenAI accounts supporting model: bad-rate_limited=1 (pool=1, filtered: excluded=1)"
+		got := classifySelectionFailureError(fmt.Errorf("%s", msg), fallback)
+		require.Equal(t, http.StatusServiceUnavailable, got.Status)
+		require.Equal(t, "api_error", got.ErrType)
+
+		unparenthesized := "no available OpenAI accounts supporting model: bad-rate_limited=1"
+		got = classifySelectionFailureError(fmt.Errorf("%s", unparenthesized), fallback)
+		require.Equal(t, http.StatusServiceUnavailable, got.Status)
+		require.Equal(t, "api_error", got.ErrType)
+	})
+}
+
+func TestClassifyNoAccountErrorWithContext_MarksLocalModelConfigurationOnCustomContext(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	customCtx := service.WithCompositePoolDeniedPlatforms(context.Background(), []string{service.PlatformAnthropic})
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
+		HasAccountsInPool: true,
+		HasModelSupport:   false,
+	}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorWithContext(c, customCtx, fd, apiKey, "gpt-5.6-sol", "gpt-5.6-sol", service.PlatformComposite)
+	require.Equal(t, http.StatusNotFound, cls.Status)
+	require.Equal(t, "model_not_found", cls.ErrType)
+	require.True(t, cls.ModelNotFound)
+	require.True(t, service.HasOpsClientBusinessLimited(c))
+	require.Equal(t, service.OpsClientBusinessLimitedReasonLocalModelConfiguration, service.OpsClientBusinessLimitedReason(c))
+}
+
+func TestClassifyNoAccountSelectionErrorFromGin_ChannelRestrictionOpsAttribution(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	// Simulate stale upstream markers from a previous failover attempt.
+	c.Set(service.OpsUpstreamStatusCodeKey, http.StatusServiceUnavailable)
+	c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{
+		Stage:              string(service.GatewayFailureStageAccountAuth),
+		UpstreamStatusCode: http.StatusUnauthorized,
+	}})
+
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+	selectionErr := fmt.Errorf("%w supporting model: gpt-5.6-sol (channel pricing restriction): %w", service.ErrNoAvailableAccounts, service.ErrChannelModelRestricted)
+
+	cls := classifyNoAccountSelectionErrorFromGin(c, nil, apiKey, "gpt-5.6-sol", "gpt-5.6-sol", service.PlatformOpenAI, selectionErr)
+	require.Equal(t, http.StatusNotFound, cls.Status)
+	require.True(t, cls.ModelNotFound)
+
+	phase, isBusinessLimited, errorOwner, errorSource := classifyOpsErrorLog(c, cls.ErrType, cls.Message, "", cls.Status)
+	require.Equal(t, "routing", phase)
+	require.True(t, isBusinessLimited)
+	require.Equal(t, "platform", errorOwner)
+	require.Equal(t, "gateway", errorSource)
 }

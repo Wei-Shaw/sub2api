@@ -213,11 +213,9 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	out := make([]dto.AdminUsageLog, 0, len(records))
-	for i := range records {
-		out = append(out, *dto.UsageLogFromServiceAdmin(&records[i]))
-	}
-	response.Paginated(c, out, result.Total, page, pageSize)
+	data := response.NewPaginatedData(adminUsageLogResponses(c, records), result.Total, page, pageSize)
+	data.TotalIsLowerBound = result.TotalIsLowerBound
+	response.Success(c, data)
 }
 
 // Stats handles getting usage statistics with filters

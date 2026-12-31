@@ -208,6 +208,14 @@ func (s *stubAdminService) BatchUpdateLimits(ctx context.Context, userIDs []int6
 	return len(userIDs), nil
 }
 
+func (s *stubAdminService) FindActiveUsersByBlacklistedEmails(ctx context.Context, emails []string) ([]service.User, error) {
+	return []service.User{}, nil
+}
+
+func (s *stubAdminService) BatchDisableUsers(ctx context.Context, userIDs []int64) (int, error) {
+	return len(userIDs), nil
+}
+
 func (s *stubAdminService) GetUserAPIKeys(ctx context.Context, userID int64, page, pageSize int, sortBy, sortOrder string) ([]service.APIKey, int64, error) {
 	return s.apiKeys, int64(len(s.apiKeys)), nil
 }
@@ -580,6 +588,23 @@ func (s *stubAdminService) CheckMixedChannelRisk(ctx context.Context, currentAcc
 	return s.checkMixedErr
 }
 
+func matchesProxyFilters(proxy service.Proxy, protocol, status, search string) bool {
+	if protocol != "" && proxy.Protocol != protocol {
+		return false
+	}
+	if status != "" && proxy.Status != status {
+		return false
+	}
+	if search != "" {
+		name := strings.ToLower(proxy.Name)
+		host := strings.ToLower(proxy.Host)
+		if !strings.Contains(name, search) && !strings.Contains(host, search) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *stubAdminService) ListProxies(ctx context.Context, page, pageSize int, protocol, status, search string, sortBy, sortOrder string) ([]service.Proxy, int64, error) {
 	s.lastListProxies.protocol = protocol
 	s.lastListProxies.status = status
@@ -590,18 +615,8 @@ func (s *stubAdminService) ListProxies(ctx context.Context, page, pageSize int, 
 	search = strings.TrimSpace(strings.ToLower(search))
 	filtered := make([]service.Proxy, 0, len(s.proxies))
 	for _, proxy := range s.proxies {
-		if protocol != "" && proxy.Protocol != protocol {
+		if !matchesProxyFilters(proxy, protocol, status, search) {
 			continue
-		}
-		if status != "" && proxy.Status != status {
-			continue
-		}
-		if search != "" {
-			name := strings.ToLower(proxy.Name)
-			host := strings.ToLower(proxy.Host)
-			if !strings.Contains(name, search) && !strings.Contains(host, search) {
-				continue
-			}
 		}
 		filtered = append(filtered, proxy)
 	}
@@ -609,7 +624,15 @@ func (s *stubAdminService) ListProxies(ctx context.Context, page, pageSize int, 
 }
 
 func (s *stubAdminService) ListProxiesWithAccountCount(ctx context.Context, page, pageSize int, protocol, status, search string, sortBy, sortOrder string) ([]service.ProxyWithAccountCount, int64, error) {
-	return s.proxyCounts, int64(len(s.proxyCounts)), nil
+	search = strings.TrimSpace(strings.ToLower(search))
+	filtered := make([]service.ProxyWithAccountCount, 0, len(s.proxyCounts))
+	for _, item := range s.proxyCounts {
+		if !matchesProxyFilters(item.Proxy, protocol, status, search) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered, int64(len(filtered)), nil
 }
 
 func (s *stubAdminService) GetAllProxies(ctx context.Context) ([]service.Proxy, error) {

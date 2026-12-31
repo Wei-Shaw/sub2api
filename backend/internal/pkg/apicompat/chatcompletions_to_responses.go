@@ -1,8 +1,11 @@
 package apicompat
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -18,12 +21,130 @@ type chatMessageContent struct {
 // true. store is always false and reasoning.encrypted_content is always
 // included so that the response translator has full context.
 func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest, error) {
-	if err := openai.ValidateGPT61SolReasoningEffort(req.Model, req.ReasoningEffort); err != nil {
+	return ChatCompletionsToResponsesWithOptions(req, ChatCompletionsToResponsesOptions{MinOutputTokens: DefaultMinMaxOutputTokens})
+}
+
+// ChatCompletionsToResponsesWithMinOutputTokens converts a Chat Completions
+// request using the supplied max_output_tokens floor.
+func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {
+	return ChatCompletionsToResponsesWithOptions(req, ChatCompletionsToResponsesOptions{MinOutputTokens: minOutputTokens})
+}
+
+// ChatCompletionsToResponsesOptions carries upstream-dependent conversion choices.
+type ChatCompletionsToResponsesOptions struct {
+	// MinOutputTokens is the max_output_tokens floor.
+	MinOutputTokens int
+	// ReplayAnthropicThinking replays anthropic-claude-v1 reasoning_details as
+	// signed thinking envelopes, which only ResponsesToAnthropicRequest decodes.
+	ReplayAnthropicThinking bool
+}
+
+// ChatCompletionsToResponsesWithOptions is ChatCompletionsToResponses with opts applied.
+func ChatCompletionsToResponsesWithOptions(req *ChatCompletionsRequest, opts ChatCompletionsToResponsesOptions) (*ResponsesRequest, error) {
+	return chatCompletionsToResponses(req, false, opts)
+}
+
+var ErrUnsupportedInputAudio = errors.New("input_audio is not supported on this conversion route")
+
+func ChatCompletionsToResponsesForGemini(req *ChatCompletionsRequest) (*ResponsesRequest, error) {
+	return ChatCompletionsToResponsesForGeminiWithMinOutputTokens(req, DefaultMinMaxOutputTokens)
+}
+
+func ChatCompletionsToResponsesForGeminiWithMinOutputTokens(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {
+	return chatCompletionsToResponses(req, true, ChatCompletionsToResponsesOptions{MinOutputTokens: minOutputTokens})
+}
+
+func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, opts ChatCompletionsToResponsesOptions) (*ResponsesRequest, error) {
+	if req.ambiguousInputAudio {
+		if !allowAudio {
+			return nil, newInputAudioValidationError("duplicate input_audio message or content fields: %w", ErrUnsupportedInputAudio)
+		}
+		return nil, newInputAudioValidationError("invalid input_audio: duplicate message or content fields")
+	}
+	converted := *req
+	converted.Messages = append([]ChatMessage(nil), req.Messages...)
+	messageAudio := make(map[int]map[int]string)
+	for index, message := range converted.Messages {
+		var rawParts []json.RawMessage
+		if json.Unmarshal(message.Content, &rawParts) != nil {
+			continue
+		}
+		hasAudio, ambiguous := chatContentAudioStatus(message.Content)
+		if !hasAudio {
+			continue
+		}
+		if !allowAudio || message.Role != "user" {
+			return nil, newInputAudioValidationError("%w", ErrUnsupportedInputAudio)
+		}
+		if ambiguous {
+			return nil, newInputAudioValidationError("invalid input_audio: duplicate content fields")
+		}
+		if err := validateChatAudioParts(rawParts); err != nil {
+			return nil, newInputAudioValidationError("invalid input_audio message content: %w", err)
+		}
+		var parts []ChatContentPart
+		if err := json.Unmarshal(message.Content, &parts); err != nil {
+			return nil, newInputAudioValidationError("invalid input_audio message content: %w", err)
+		}
+		changed := false
+		audioParts := make(map[int]string)
+		responsePartIndex := 0
+		for partIndex, part := range parts {
+			if part.Type != "input_audio" {
+				responsePartIndex += len(convertChatContentPartsToResponses(parts[partIndex : partIndex+1]))
+				continue
+			}
+			var audio struct {
+				Data   string `json:"data"`
+				Format string `json:"format"`
+			}
+			if err := json.Unmarshal(part.InputAudio, &audio); err != nil {
+				return nil, newInputAudioValidationError("invalid input_audio: expected data and format strings")
+			}
+			mimeType := map[string]string{
+				"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
+				"flac": "audio/flac", "aac": "audio/aac", "mp4": "audio/mp4", "m4a": "audio/mp4",
+			}[audio.Format]
+			if mimeType == "" {
+				return nil, newInputAudioValidationError("unsupported input_audio format %q", audio.Format)
+			}
+			decoded, err := base64.StdEncoding.Strict().DecodeString(audio.Data)
+			if err != nil || len(decoded) == 0 {
+				return nil, newInputAudioValidationError("invalid input_audio data: expected non-empty base64")
+			}
+			parts[partIndex] = ChatContentPart{
+				Type: "file", PromptCacheBreakpoint: part.PromptCacheBreakpoint,
+				File: &ChatFile{FileData: "data:" + mimeType + ";base64," + audio.Data},
+			}
+			audioParts[responsePartIndex] = parts[partIndex].File.FileData
+			responsePartIndex++
+			changed = true
+		}
+		if changed {
+			content, err := json.Marshal(parts)
+			if err != nil {
+				return nil, err
+			}
+			converted.Messages[index].Content = content
+			messageAudio[index] = audioParts
+		}
+	}
+	req = &converted
+	if err := openai.ValidateGPT61ReasoningEffort(req.Model, req.ReasoningEffort); err != nil {
 		return nil, err
 	}
-	input, err := convertChatMessagesToResponsesInput(req.Messages)
+	input, messageInputIndexes, err := convertChatMessagesToResponsesInputWithIndexes(req.Messages, opts.ReplayAnthropicThinking)
 	if err != nil {
 		return nil, err
+	}
+	var inputAudio map[int]map[int]string
+	for messageIndex := range req.Messages {
+		if audioParts := messageAudio[messageIndex]; len(audioParts) > 0 {
+			if inputAudio == nil {
+				inputAudio = make(map[int]map[int]string)
+			}
+			inputAudio[messageInputIndexes[messageIndex]] = audioParts
+		}
 	}
 
 	inputJSON, err := json.Marshal(input)
@@ -32,6 +153,7 @@ func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest,
 	}
 
 	out := &ResponsesRequest{
+		chatInputAudio:     inputAudio,
 		Model:              req.Model,
 		Instructions:       req.Instructions,
 		Input:              inputJSON,
@@ -62,8 +184,8 @@ func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest,
 	}
 	if maxTokens > 0 {
 		v := maxTokens
-		if v < minMaxOutputTokens {
-			v = minMaxOutputTokens
+		if v < opts.MinOutputTokens {
+			v = opts.MinOutputTokens
 		}
 		out.MaxOutputTokens = &v
 	}
@@ -87,6 +209,9 @@ func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest,
 	if len(req.Tools) > 0 || len(req.Functions) > 0 {
 		out.Tools = convertChatToolsToResponses(req.Tools, req.Functions)
 	}
+	if hasChatWebSearchOptions(req.WebSearchOptions) && !hasResponsesWebSearchTool(out.Tools) {
+		out.Tools = append(out.Tools, ResponsesTool{Type: "web_search"})
+	}
 
 	// tool_choice: strings and Responses-shaped objects pass through; a named
 	// Chat choice nests the name under "function" and must be flattened.
@@ -104,12 +229,12 @@ func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest,
 	return out, nil
 }
 
-// convertChatMessagesToResponsesInput converts the Chat Completions messages
-// array into a Responses API input items array.
-func convertChatMessagesToResponsesInput(msgs []ChatMessage) ([]ResponsesInputItem, error) {
+func convertChatMessagesToResponsesInputWithIndexes(msgs []ChatMessage, replayAnthropicThinking bool) ([]ResponsesInputItem, []int, error) {
 	var out []ResponsesInputItem
+	messageInputIndexes := make([]int, len(msgs))
 	legacyIDs := legacyFunctionCallIDs{msgs: msgs}
-	for _, m := range msgs {
+	for messageIndex, m := range msgs {
+		messageInputIndexes[messageIndex] = len(out)
 		switch {
 		case m.Role == "assistant" && m.FunctionCall != nil && len(m.ToolCalls) == 0:
 			m.ToolCalls = []ChatToolCall{{
@@ -120,13 +245,52 @@ func convertChatMessagesToResponsesInput(msgs []ChatMessage) ([]ResponsesInputIt
 		case m.Role == "function" && m.ToolCallID == "":
 			m.ToolCallID = legacyIDs.claim(m.Name)
 		}
-		items, err := chatMessageToResponsesItems(m)
+		items, err := chatMessageToResponsesItems(m, replayAnthropicThinking)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, items...)
 	}
-	return out, nil
+	return out, messageInputIndexes, nil
+}
+
+func validateChatAudioParts(parts []json.RawMessage) error {
+	for _, raw := range parts {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return fmt.Errorf("expected content part object")
+		}
+		var part ChatContentPart
+		if err := json.Unmarshal(raw, &part); err != nil {
+			return err
+		}
+		switch part.Type {
+		case "input_audio":
+		case "text":
+			var rawText json.RawMessage
+			for name, value := range fields {
+				if strings.EqualFold(name, "text") {
+					rawText = value
+					break
+				}
+			}
+			var text *string
+			if err := json.Unmarshal(rawText, &text); err != nil || text == nil {
+				return fmt.Errorf("expected text string")
+			}
+		case "image_url":
+			if part.ImageURL == nil || part.ImageURL.URL == "" || isEmptyBase64DataURI(part.ImageURL.URL) {
+				return fmt.Errorf("expected non-empty image_url")
+			}
+		case "file":
+			if part.File == nil || (part.File.FileData == "" && part.File.FileID == "") {
+				return fmt.Errorf("expected file_data or file_id")
+			}
+		default:
+			return fmt.Errorf("unsupported content part type %q", part.Type)
+		}
+	}
+	return nil
 }
 
 // legacyFunctionCallIDs pairs legacy function calls with their results. Legacy
@@ -183,14 +347,14 @@ func (ids *legacyFunctionCallIDs) claim(name string) string {
 
 // chatMessageToResponsesItems converts a single ChatMessage into one or more
 // ResponsesInputItem values.
-func chatMessageToResponsesItems(m ChatMessage) ([]ResponsesInputItem, error) {
+func chatMessageToResponsesItems(m ChatMessage, replayAnthropicThinking bool) ([]ResponsesInputItem, error) {
 	switch m.Role {
 	case "system", "developer":
 		return chatSystemToResponses(m)
 	case "user":
 		return chatUserToResponses(m)
 	case "assistant":
-		return chatAssistantToResponses(m)
+		return chatAssistantToResponses(m, replayAnthropicThinking)
 	case "tool":
 		return chatToolToResponses(m)
 	case "function":
@@ -233,8 +397,11 @@ func chatUserToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
 // text content and tool_calls, the text is emitted as an assistant message
 // first, then each tool_call becomes a function_call item. If the content is
 // empty/nil and there are tool_calls, only function_call items are emitted.
-func chatAssistantToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
+func chatAssistantToResponses(m ChatMessage, replayAnthropicThinking bool) ([]ResponsesInputItem, error) {
 	var items []ResponsesInputItem
+	if replayAnthropicThinking {
+		items = anthropicReasoningDetailsToResponsesItems(m.ReasoningDetails)
+	}
 	content := ""
 
 	if m.ReasoningContent != "" {
@@ -279,6 +446,38 @@ func chatAssistantToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
 	}
 
 	return items, nil
+}
+
+// anthropicReasoningDetailsToResponsesItems turns the anthropic-claude-v1
+// reasoning.encrypted entries this bridge wrote back into the reasoning items
+// that ResponsesToAnthropicRequest decodes into thinking blocks. The field is
+// decoded entry by entry: a value or entry that does not decode is ignored.
+func anthropicReasoningDetailsToResponsesItems(raw json.RawMessage) []ResponsesInputItem {
+	var entries []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var kept []ChatReasoningDetail
+	for _, entry := range entries {
+		var d ChatReasoningDetail
+		if json.Unmarshal(entry, &d) != nil || d.Format != anthropicReasoningDetailFormat || d.Type != "reasoning.encrypted" {
+			continue
+		}
+		if !strings.HasPrefix(d.Data, anthropicThinkingEnvelopePrefix) {
+			continue
+		}
+		if _, err := decodeAnthropicThinking(d.Data); err != nil {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].Index < kept[j].Index })
+
+	var items []ResponsesInputItem
+	for _, d := range kept {
+		items = append(items, ResponsesInputItem{Type: "reasoning", EncryptedContent: d.Data})
+	}
+	return items
 }
 
 // parseAssistantContent returns assistant content as plain text.
@@ -521,8 +720,12 @@ func convertChatToolsToResponses(tools []ChatTool, functions []ChatFunction) []R
 			})
 			continue
 		}
-		if toolType == "web_search" || toolType == "code_execution" {
-			out = append(out, ResponsesTool{Type: toolType})
+		if strings.HasPrefix(toolType, "web_search") || toolType == "google_search" || toolType == "code_execution" {
+			if strings.HasPrefix(toolType, "web_search") || toolType == "google_search" {
+				out = append(out, ResponsesTool{Type: "web_search"})
+			} else {
+				out = append(out, ResponsesTool{Type: toolType})
+			}
 			continue
 		}
 		if t.Type != "function" || t.Function == nil {
@@ -551,6 +754,21 @@ func convertChatToolsToResponses(tools []ChatTool, functions []ChatFunction) []R
 	}
 
 	return out
+}
+
+func hasChatWebSearchOptions(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return len(trimmed) > 0 && trimmed != "null" && strings.HasPrefix(trimmed, "{")
+}
+
+func hasResponsesWebSearchTool(tools []ResponsesTool) bool {
+	for _, t := range tools {
+		toolType := strings.ToLower(strings.TrimSpace(t.Type))
+		if strings.HasPrefix(toolType, "web_search") || toolType == "google_search" {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultStrictFalse(src *bool) *bool {

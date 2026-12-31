@@ -10,3 +10,8 @@ func deploymentBuildType(buildType, updateMode string) string {
 	}
 	return buildType
 }
+
+// Managed deployments replace the entire process via the hosting platform.
+func supportsLocalReload(buildType string) bool {
+	return buildType != "managed"
+}

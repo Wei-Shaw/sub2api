@@ -1,7 +1,10 @@
 package apicompat
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -195,6 +198,50 @@ func TestAnthropicToResponses_ThinkingSignatureBecomesReasoning(t *testing.T) {
 	assert.Equal(t, "enc-rs-1", items[1].EncryptedContent)
 	assert.Equal(t, "assistant", items[2].Role)
 	assert.Equal(t, "function_call", items[3].Type)
+}
+
+func TestAnthropicToResponses_ForeignReasoningEnvelopePreservesToolHistory(t *testing.T) {
+	envelope := "ccswitch-openai-reasoning-v1:" + base64.RawURLEncoding.EncodeToString([]byte(
+		`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAA-foreign"}`,
+	))
+	for _, tc := range []struct{ name, signature string }{
+		{"valid envelope", envelope},
+		{"surrounding whitespace", " \n" + envelope + "\t"},
+		{"malformed envelope", "ccswitch-openai-reasoning-v1:not-base64!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks, err := json.Marshal([]AnthropicContentBlock{
+				{Type: "thinking", Signature: tc.signature},
+				{Type: "thinking", Signature: "native-ciphertext"},
+				{Type: "text", Text: "Checking now."},
+				{Type: "tool_use", ID: "call_1", Name: "lookup", Input: json.RawMessage(`{"key":"value"}`)},
+			})
+			require.NoError(t, err)
+			resp, err := AnthropicToResponses(&AnthropicRequest{
+				Model: "gpt-6.1-sol", MaxTokens: 1024,
+				Messages: []AnthropicMessage{
+					{Role: "user", Content: json.RawMessage(`"Check this"`)},
+					{Role: "assistant", Content: blocks},
+					{Role: "user", Content: json.RawMessage(`[{"type":"tool_result","tool_use_id":"call_1","content":"found"}]`)},
+				},
+			})
+			require.NoError(t, err)
+			var items []ResponsesInputItem
+			require.NoError(t, json.Unmarshal(resp.Input, &items))
+			require.Len(t, items, 5)
+			require.Equal(t, "reasoning", items[1].Type)
+			require.Equal(t, "native-ciphertext", items[1].EncryptedContent)
+			require.Equal(t, "assistant", items[2].Role)
+			require.JSONEq(t, `[{"type":"output_text","text":"Checking now."}]`, string(items[2].Content))
+			require.Equal(t, "function_call", items[3].Type)
+			require.Equal(t, "call_1", items[3].CallID)
+			require.Equal(t, "lookup", items[3].Name)
+			require.JSONEq(t, `{"key":"value"}`, items[3].Arguments)
+			require.Equal(t, "function_call_output", items[4].Type)
+			require.Equal(t, "call_1", items[4].CallID)
+			require.Equal(t, "found", items[4].Output)
+		})
+	}
 }
 
 func TestAnthropicToResponses_MaxTokensFloor(t *testing.T) {
@@ -1274,6 +1321,51 @@ func TestAnthropicToResponses_OutputConfigWithoutEffort(t *testing.T) {
 // tool_choice conversion tests
 // ---------------------------------------------------------------------------
 
+func TestAnthropicToResponses_ServerTools(t *testing.T) {
+	for _, typ := range []string{
+		"code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
+		"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
+		"advisor_20260301", "tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119",
+	} {
+		server := AnthropicTool{Type: typ, Name: typ[:strings.LastIndexByte(typ, '_')]}
+		choice, err := json.Marshal(map[string]string{"type": "tool", "name": server.Name})
+		require.NoError(t, err)
+		for i := 0; i <= 3; i++ {
+			tools := []AnthropicTool{{Name: "Read"}, {Type: "web_search_20250305", Name: "web_search"}, {Type: "computer_20250124", Name: "computer"}}
+			tools = slices.Insert(tools, i, server)
+			out, err := AnthropicToResponses(&AnthropicRequest{Tools: tools, ToolChoice: choice})
+			require.NoError(t, err)
+			require.Len(t, out.Tools, 3, "%s at %d", typ, i)
+			require.Equal(t, "Read", out.Tools[0].Name)
+			require.Equal(t, ResponsesTool{Type: "web_search"}, out.Tools[1])
+			require.Equal(t, "computer", out.Tools[2].Name)
+			require.Empty(t, out.ToolChoice)
+		}
+	}
+}
+
+func TestAnthropicToResponses_ServerToolChoice(t *testing.T) {
+	advisor := AnthropicTool{Type: "advisor_20260301", Name: "advisor"}
+	for _, tc := range []struct{ choice, want string }{
+		{`{"type":"auto"}`, `"auto"`},
+		{`{"type":"any"}`, `"required"`},
+		{`{"type":"none"}`, `"none"`},
+		{`{"type":"tool","name":"Read"}`, `{"name":"Read","type":"function"}`},
+		{`{"type":"tool","name":"other"}`, `{"name":"other","type":"function"}`},
+		{`{"type":"future"}`, `{"type":"future"}`},
+	} {
+		req := &AnthropicRequest{Tools: []AnthropicTool{advisor}, ToolChoice: json.RawMessage(tc.choice)}
+		out, err := AnthropicToResponses(req)
+		require.NoError(t, err)
+		require.Nil(t, out.Tools)
+		require.Nil(t, out.ToolChoice)
+		req.Tools = append(req.Tools, AnthropicTool{Name: "Read"})
+		out, err = AnthropicToResponses(req)
+		require.NoError(t, err)
+		require.JSONEq(t, tc.want, string(out.ToolChoice))
+	}
+}
+
 func TestAnthropicToResponses_ToolChoiceAuto(t *testing.T) {
 	req := &AnthropicRequest{
 		Model:      "gpt-5.2",
@@ -1858,9 +1950,15 @@ func TestOpus55ResponsesAdaptiveThinkingAndToolChoice(t *testing.T) {
 	require.Equal(t, "enabled", old.Thinking.Type)
 }
 
-func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
+func TestClaudeSignedThinkingResponsesRoundTrip(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) { testSignedThinkingResponsesRoundTrip(t, model) })
+	}
+}
+
+func testSignedThinkingResponsesRoundTrip(t *testing.T, model string) {
 	block := AnthropicContentBlock{Type: "thinking", Thinking: "", Signature: "upstream-signed-block"}
-	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: "claude-opus-5-5", Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
+	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: model, Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
 	require.Len(t, response.Output, 2)
 	require.NotEmpty(t, response.Output[0].EncryptedContent)
 	raw, err := json.Marshal(response.Output)
@@ -1870,7 +1968,7 @@ func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
 	items = append(items, ResponsesInputItem{Type: "function_call_output", CallID: response.Output[1].CallID, Output: "ok"})
 	raw, err = json.Marshal(items)
 	require.NoError(t, err)
-	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-opus-5-5", Input: raw})
+	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: model, Input: raw})
 	require.NoError(t, err)
 	require.Len(t, converted.Messages, 2)
 	var blocks []AnthropicContentBlock
@@ -1940,6 +2038,72 @@ func TestSonnet55SignedThinkingResponsesRoundTrip(t *testing.T) {
 	require.Equal(t, "tool_use", blocks[2].Type)
 }
 
+func TestHaiku55ResponsesThinkingAndSampling(t *testing.T) {
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max", "none"} {
+		req := &ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), Reasoning: &ResponsesReasoning{Effort: effort}}
+		out, err := ResponsesToAnthropicRequest(req)
+		require.NoError(t, err, effort)
+		require.Zero(t, out.Thinking.BudgetTokens)
+		if effort == "none" {
+			require.Equal(t, "disabled", out.Thinking.Type)
+			require.Equal(t, "low", out.OutputConfig.Effort)
+		} else {
+			require.Equal(t, "adaptive", out.Thinking.Type)
+			if effort == "" {
+				effort = "medium"
+			}
+			require.Equal(t, effort, out.OutputConfig.Effort)
+		}
+	}
+	// Haiku 5.5 accepts forced tool_choice, unlike opus/sonnet 5.5.
+	for _, choice := range []string{`"required"`, `{"type":"function","name":"lookup"}`} {
+		out, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), ToolChoice: json.RawMessage(choice)})
+		require.NoError(t, err, choice)
+		require.NotEmpty(t, out.ToolChoice)
+	}
+	temperature := 0.7
+	_, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), Temperature: &temperature})
+	require.ErrorContains(t, err, "temperature")
+	for _, topP := range []float64{0.5, 0.995, 1} {
+		_, err = ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), TopP: &topP})
+		require.ErrorContains(t, err, "top_p", "top_p=%v", topP)
+	}
+	_, err = ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), Reasoning: &ResponsesReasoning{Effort: "minimal"}})
+	require.ErrorContains(t, err, "reasoning effort")
+
+	temperature = 1
+	topP := 0.99
+	_, err = ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), Temperature: &temperature})
+	require.NoError(t, err)
+	_, err = ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), TopP: &topP})
+	require.NoError(t, err)
+	_, err = ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: json.RawMessage(`"hello"`), Temperature: &temperature, TopP: &topP})
+	require.ErrorContains(t, err, "together")
+}
+
+func TestHaiku55SignedThinkingResponsesRoundTrip(t *testing.T) {
+	block := AnthropicContentBlock{Type: "thinking", Thinking: "", Signature: "signed-haiku-block"}
+	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: "claude-haiku-5-5", Content: []AnthropicContentBlock{block, {Type: "text", Text: "progress"}, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
+	require.Len(t, response.Output, 3)
+	require.NotEmpty(t, response.Output[0].EncryptedContent)
+	require.Equal(t, "message", response.Output[1].Type)
+	raw, err := json.Marshal(response.Output)
+	require.NoError(t, err)
+	var items []ResponsesInputItem
+	require.NoError(t, json.Unmarshal(raw, &items))
+	items = append(items, ResponsesInputItem{Type: "function_call_output", CallID: response.Output[2].CallID, Output: "ok"})
+	raw, err = json.Marshal(items)
+	require.NoError(t, err)
+	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-haiku-5-5", Input: raw})
+	require.NoError(t, err)
+	require.Len(t, converted.Messages, 2)
+	var blocks []AnthropicContentBlock
+	require.NoError(t, json.Unmarshal(converted.Messages[0].Content, &blocks))
+	require.Equal(t, block, blocks[0])
+	require.Equal(t, "text", blocks[1].Type)
+	require.Equal(t, "tool_use", blocks[2].Type)
+}
+
 func TestGPT6ChatSamplingAndCacheFields(t *testing.T) {
 	temperature := 0.7
 	for _, model := range []string{"gpt-6-sol", "gpt-6-luna"} {
@@ -1990,5 +2154,36 @@ func TestGPT61SolCacheOptionsAndBreakpointsSurviveChatBridge(t *testing.T) {
 		require.Equal(t, effort, out.Reasoning.Effort)
 		require.JSONEq(t, `{"ttl":"30m","mode":"explicit"}`, string(out.PromptCacheOptions))
 		require.Contains(t, string(out.Input), "prompt_cache_breakpoint")
+	}
+}
+
+func TestClaude56ResponsesAdaptiveThinking(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		req := &ResponsesRequest{Model: model, Input: json.RawMessage(`"hello"`)}
+		out, err := ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, "adaptive", out.Thinking.Type)
+		require.Equal(t, "medium", out.OutputConfig.Effort)
+		req.Reasoning = &ResponsesReasoning{Effort: "none"}
+		_, err = ResponsesToAnthropicRequest(req)
+		require.Error(t, err)
+		req.Reasoning = nil
+		temp, topP := 1.0, 0.99
+		req.Temperature = &temp
+		_, err = ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		req.TopP = &topP
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "together")
+		req.Temperature = nil
+		_, err = ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		topP = 1
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "top_p")
+		temp, req.TopP = 0.5, nil
+		req.Temperature = &temp
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "temperature")
 	}
 }

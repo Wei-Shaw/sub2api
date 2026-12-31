@@ -15,6 +15,10 @@ service. For Railway or another hosting platform, deploy the desired image or
 source revision. Use the previous known-good image/revision for rollback. Keep
 database and data volumes, and take backups before upgrades.
 
+Managed mode skips the built-in blue-green supervisor and does not advertise
+local reload support via `-graceful-check`. Configure rolling replacement and
+graceful termination on the hosting platform.
+
 Native release binaries keep their existing in-place update workflow when the
 environment variable is absent. Setting the environment variable to an empty
 value preserves the embedded source/release build identity; operators who do

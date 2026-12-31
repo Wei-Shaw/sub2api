@@ -221,6 +221,51 @@ func TestAccountHandlerGetAvailableModels_OpenAIOAuthPassthroughFallsBackToDefau
 	require.NotEqual(t, "gpt-5", resp.Data[0].ID)
 }
 
+func TestAccountHandlerGetAvailableModels_OpenAIPassthroughModelFilterUsesAllowlistFallback(t *testing.T) {
+	svc := &availableModelsAdminService{
+		stubAdminService: newStubAdminService(),
+		account: service.Account{
+			ID:       47,
+			Name:     "openai-apikey-filtered-passthrough",
+			Platform: service.PlatformOpenAI,
+			Type:     service.AccountTypeAPIKey,
+			Status:   service.StatusActive,
+			Credentials: map[string]any{
+				"api_key": "test-key",
+				"model_mapping": map[string]any{
+					"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst",
+					"gpt-image-2":            "gpt-image-2",
+					"gpt-5.*":                "gpt-5.6-sol",
+				},
+			},
+			Extra: map[string]any{
+				"openai_passthrough":              true,
+				"openai_passthrough_model_filter": true,
+			},
+		},
+	}
+	router := setupAvailableModelsRouter(svc)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/47/models", nil)
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Data []struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Data, 2)
+	require.Equal(t, "gpt-image-2", resp.Data[0].ID)
+	require.Equal(t, "GPT Image 2", resp.Data[0].DisplayName)
+	require.Equal(t, "gpt-image-2.6-sunburst", resp.Data[1].ID)
+	require.Equal(t, "GPT Image 2.6 Sunburst", resp.Data[1].DisplayName)
+}
+
 func TestAccountHandlerGetAvailableModels_OpenAIAPIKeyDefaultsToConcreteGPT56Sol(t *testing.T) {
 	svc := &availableModelsAdminService{
 		stubAdminService: newStubAdminService(),
@@ -345,11 +390,12 @@ func TestAccountHandlerGetAvailableModels_Antigravity(t *testing.T) {
 		{name: "empty JSON mapping", credentials: map[string]any{"model_mapping": map[string]any{}}, want: defaults},
 		{name: "empty string mapping", credentials: map[string]any{"model_mapping": map[string]string{}}, want: defaults},
 		{name: "blank key", credentials: map[string]any{"model_mapping": map[string]any{" ": "upstream-model"}}, want: defaults},
-		{name: "JSON mapping keys and metadata", credentials: map[string]any{"model_mapping": map[string]any{
-			known.ID: known.ID, custom.ID: "upstream-model",
+		{name: "wildcard only falls back to defaults", credentials: map[string]any{"model_mapping": map[string]any{"claude-*": "claude-sonnet-4-6", "gemini-3*": "gemini-3-flash"}}, want: defaults},
+		{name: "JSON mapping keys and metadata skips wildcards", credentials: map[string]any{"model_mapping": map[string]any{
+			known.ID: known.ID, custom.ID: "upstream-model", "claude-*": "claude-sonnet-4-6",
 		}}, want: []antigravity.ClaudeModel{custom, known}},
-		{name: "string mapping keys and metadata", credentials: map[string]any{"model_mapping": map[string]string{
-			known.ID: known.ID, custom.ID: "upstream-model",
+		{name: "string mapping keys and metadata skips wildcards", credentials: map[string]any{"model_mapping": map[string]string{
+			known.ID: known.ID, custom.ID: "upstream-model", "gemini-*": "gemini-3-flash",
 		}}, want: []antigravity.ClaudeModel{custom, known}},
 	}
 	for _, tc := range cases {
@@ -571,35 +617,73 @@ func TestAccountHandlerSyncUpstreamModels_MetadataEnrichmentFailureReturnsWarnin
 	require.Equal(t, "upstream_model_metadata_incomplete", resp.Data.Warnings[0].Code)
 }
 
-func TestAccountHandlerGetAvailableModels_TypeSafeOnlyReturnsJev(t *testing.T) {
-	for _, credentials := range []map[string]any{
-		{"api_key": "ts-secret"},
-		{"api_key": "ts-secret", "model_mapping": map[string]any{"jev-latest": "jev-latest"}},
-	} {
-		svc := &availableModelsAdminService{
-			stubAdminService: newStubAdminService(),
-			account: service.Account{
-				ID:          46,
-				Name:        "typesafe",
-				Platform:    service.PlatformTypeSafe,
-				Type:        service.AccountTypeAPIKey,
-				Status:      service.StatusActive,
-				Credentials: credentials,
+func TestAccountHandlerGetAvailableModels_TypeSafe(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		credentials map[string]any
+		extra       map[string]any
+		want        []string
+	}{
+		{
+			name:        "empty mapping returns jev-latest",
+			credentials: map[string]any{"api_key": "ts-secret"},
+			want:        []string{"jev-latest"},
+		},
+		{
+			name: "mapping keys are public models sorted",
+			credentials: map[string]any{
+				"api_key": "ts-secret",
+				"model_mapping": map[string]any{
+					"jev-latest": "jev-latest",
+					"jev-1.16.0": "decision-model-preview",
+					"clef-2":     "upstream-clef",
+				},
 			},
-		}
-		router := setupAvailableModelsRouter(svc)
+			want: []string{"clef-2", "jev-1.16.0", "jev-latest"},
+		},
+		{
+			name:        "empty mapping uses extra allowed models sorted",
+			credentials: map[string]any{"api_key": "ts-secret"},
+			extra: map[string]any{
+				service.OllamaCloudAllowedModelsExtraKey: []any{"jev-1.16.0", "clef-2"},
+			},
+			want: []string{"clef-2", "jev-1.16.0"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &availableModelsAdminService{
+				stubAdminService: newStubAdminService(),
+				account: service.Account{
+					ID:          46,
+					Name:        "typesafe",
+					Platform:    service.PlatformTypeSafe,
+					Type:        service.AccountTypeAPIKey,
+					Status:      service.StatusActive,
+					Credentials: tc.credentials,
+					Extra:       tc.extra,
+				},
+			}
+			router := setupAvailableModelsRouter(svc)
 
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/46/models", nil))
-		require.Equal(t, http.StatusOK, rec.Code)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/46/models", nil))
+			require.Equal(t, http.StatusOK, rec.Code)
 
-		var resp struct {
-			Data []struct {
-				ID string `json:"id"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		require.Len(t, resp.Data, 1)
-		require.Equal(t, "jev-latest", resp.Data[0].ID)
+			var resp struct {
+				Data []struct {
+					ID          string `json:"id"`
+					Type        string `json:"type"`
+					DisplayName string `json:"display_name"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			ids := make([]string, 0, len(resp.Data))
+			for _, model := range resp.Data {
+				ids = append(ids, model.ID)
+				require.Equal(t, "model", model.Type)
+				require.Equal(t, model.ID, model.DisplayName)
+			}
+			require.Equal(t, tc.want, ids)
+		})
 	}
 }

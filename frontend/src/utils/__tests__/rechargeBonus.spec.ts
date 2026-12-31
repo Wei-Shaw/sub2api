@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   calculateRechargeBonus,
   describeRechargeBonusIntervals,
+  formatBalanceRechargeMultiplier,
   formatRechargeBonusNumber,
   isDuplicateRechargeBonusMinAmount,
   isRechargeBonusPercentValidForMode,
@@ -10,6 +11,7 @@ import {
   normalizeRechargeBonusMode,
   normalizeRechargeBonusTiers,
   quoteRechargeBonus,
+  roundRechargeAmount,
   sanitizeRechargeBonusTiersForSubmit,
 } from '../rechargeBonus'
 
@@ -109,6 +111,18 @@ describe('rechargeBonus helpers', () => {
     expect(quoteRechargeBonus(tiers, 50, { mode: 'discount' })).toMatchObject({ percent: 0, payBase: 50, credited: 50, bonus: 0 })
   })
 
+  it('rounds half a cent away from zero like the backend decimal.Round', () => {
+    // 14.5 × 15% = 2.175 → 2.18 (backend calculateRechargeBonus)
+    expect(roundRechargeAmount((14.5 * 15) / 100)).toBe(2.18)
+    // 1.38 × 7.25 = 10.005 → 10.01 (backend calculateCreditedBalance)
+    expect(roundRechargeAmount(1.38 * 7.25)).toBe(10.01)
+    expect(roundRechargeAmount(-2.175)).toBe(-2.18)
+    // 2.65 × 90% = 2.385 → 2.39 (backend calculateDiscountedPayBase)
+    expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 10 }], 2.65, { mode: 'discount' }).payBase).toBe(2.39)
+    // 190 × (100 − 97.45)% = 4.845 → 4.85
+    expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 97.45 }], 190, { mode: 'discount' }).payBase).toBe(4.85)
+  })
+
   it('normalizes mode and validates percent per mode', () => {
     expect(normalizeRechargeBonusMode('discount')).toBe('discount')
     expect(normalizeRechargeBonusMode(' Discount ')).toBe('discount')
@@ -137,5 +151,14 @@ describe('rechargeBonus helpers', () => {
     expect(formatRechargeBonusNumber(20)).toBe('20')
     expect(formatRechargeBonusNumber(12.5)).toBe('12.5')
     expect(formatRechargeBonusNumber(100.1)).toBe('100.1')
+  })
+
+  it('formats balance recharge multiplier with up to six decimals', () => {
+    expect(formatBalanceRechargeMultiplier(0.140845)).toBe('0.140845')
+    expect(formatBalanceRechargeMultiplier(0.15)).toBe('0.15')
+    expect(formatBalanceRechargeMultiplier(0.5)).toBe('0.50')
+    expect(formatBalanceRechargeMultiplier(1)).toBe('1.00')
+    expect(formatBalanceRechargeMultiplier(0.1408454)).toBe('0.140845')
+    expect(formatBalanceRechargeMultiplier(Number.NaN)).toBe('1.00')
   })
 })

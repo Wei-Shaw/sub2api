@@ -9,6 +9,12 @@ export const imagePricingPlatforms = new Set([
 export const supportsImagePricingPlatform = (platform: string): boolean =>
   imagePricingPlatforms.has(platform);
 
+// 与后端 DefaultAllowImageGenerationForPlatform 一致：这些平台新建分组默认允许生图。
+const imageGenerationDefaultPlatforms = new Set(["antigravity", "gemini", "grok"]);
+
+export const defaultAllowImageGenerationForPlatform = (platform: string): boolean =>
+  imageGenerationDefaultPlatforms.has(platform);
+
 export const supportsVideoPricingPlatform = (platform: string): boolean =>
   platform === "grok";
 
@@ -18,7 +24,11 @@ export const imagePricingI18nKey = (_platform: string, key: string): string =>
 export const videoPricingI18nKey = (key: string): string =>
   `admin.groups.videoPricing.${key}`;
 
-type ImagePricingTierKey = "image_price_1k" | "image_price_2k" | "image_price_4k";
+type ImagePricingTierKey =
+  | "image_price_1k"
+  | "image_price_2k"
+  | "image_price_4k"
+  | "image_price_8k";
 type VideoPricingTierKey =
   | "video_price_480p"
   | "video_price_720p"
@@ -32,11 +42,13 @@ const defaultImagePricePlaceholders: Record<
     image_price_1k: "0.134",
     image_price_2k: "0.201",
     image_price_4k: "0.268",
+    image_price_8k: "",
   },
   grok: {
     image_price_1k: "0.02",
     image_price_2k: "0.02",
     image_price_4k: "0.02",
+    image_price_8k: "",
   },
 };
 

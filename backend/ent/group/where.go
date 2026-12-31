@@ -160,6 +160,11 @@ func AllowBatchImageGeneration(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldAllowBatchImageGeneration, v))
 }
 
+// ImageCountBilling applies equality check predicate on the "image_count_billing" field. It's identical to ImageCountBillingEQ.
+func ImageCountBilling(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldImageCountBilling, v))
+}
+
 // ImageRateIndependent applies equality check predicate on the "image_rate_independent" field. It's identical to ImageRateIndependentEQ.
 func ImageRateIndependent(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldImageRateIndependent, v))
@@ -183,6 +188,11 @@ func ImagePrice2k(v float64) predicate.Group {
 // ImagePrice4k applies equality check predicate on the "image_price_4k" field. It's identical to ImagePrice4kEQ.
 func ImagePrice4k(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldImagePrice4k, v))
+}
+
+// ImagePrice8k applies equality check predicate on the "image_price_8k" field. It's identical to ImagePrice8kEQ.
+func ImagePrice8k(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldImagePrice8k, v))
 }
 
 // BatchImageDiscountMultiplier applies equality check predicate on the "batch_image_discount_multiplier" field. It's identical to BatchImageDiscountMultiplierEQ.
@@ -293,6 +303,11 @@ func AllowLive(v bool) predicate.Group {
 // ForceOpenaiFast applies equality check predicate on the "force_openai_fast" field. It's identical to ForceOpenaiFastEQ.
 func ForceOpenaiFast(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldForceOpenaiFast, v))
+}
+
+// ForceOpenaiUltrafast applies equality check predicate on the "force_openai_ultrafast" field. It's identical to ForceOpenaiUltrafastEQ.
+func ForceOpenaiUltrafast(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldForceOpenaiUltrafast, v))
 }
 
 // FreeOpenaiFast applies equality check predicate on the "free_openai_fast" field. It's identical to FreeOpenaiFastEQ.
@@ -1325,6 +1340,16 @@ func AllowBatchImageGenerationNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldAllowBatchImageGeneration, v))
 }
 
+// ImageCountBillingEQ applies the EQ predicate on the "image_count_billing" field.
+func ImageCountBillingEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldImageCountBilling, v))
+}
+
+// ImageCountBillingNEQ applies the NEQ predicate on the "image_count_billing" field.
+func ImageCountBillingNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldImageCountBilling, v))
+}
+
 // ImageRateIndependentEQ applies the EQ predicate on the "image_rate_independent" field.
 func ImageRateIndependentEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldImageRateIndependent, v))
@@ -1523,6 +1548,56 @@ func ImagePrice4kIsNil() predicate.Group {
 // ImagePrice4kNotNil applies the NotNil predicate on the "image_price_4k" field.
 func ImagePrice4kNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldImagePrice4k))
+}
+
+// ImagePrice8kEQ applies the EQ predicate on the "image_price_8k" field.
+func ImagePrice8kEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kNEQ applies the NEQ predicate on the "image_price_8k" field.
+func ImagePrice8kNEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kIn applies the In predicate on the "image_price_8k" field.
+func ImagePrice8kIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldImagePrice8k, vs...))
+}
+
+// ImagePrice8kNotIn applies the NotIn predicate on the "image_price_8k" field.
+func ImagePrice8kNotIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldImagePrice8k, vs...))
+}
+
+// ImagePrice8kGT applies the GT predicate on the "image_price_8k" field.
+func ImagePrice8kGT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kGTE applies the GTE predicate on the "image_price_8k" field.
+func ImagePrice8kGTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kLT applies the LT predicate on the "image_price_8k" field.
+func ImagePrice8kLT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kLTE applies the LTE predicate on the "image_price_8k" field.
+func ImagePrice8kLTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldImagePrice8k, v))
+}
+
+// ImagePrice8kIsNil applies the IsNil predicate on the "image_price_8k" field.
+func ImagePrice8kIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldImagePrice8k))
+}
+
+// ImagePrice8kNotNil applies the NotNil predicate on the "image_price_8k" field.
+func ImagePrice8kNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldImagePrice8k))
 }
 
 // BatchImageDiscountMultiplierEQ applies the EQ predicate on the "batch_image_discount_multiplier" field.
@@ -2293,6 +2368,16 @@ func ForceOpenaiFastEQ(v bool) predicate.Group {
 // ForceOpenaiFastNEQ applies the NEQ predicate on the "force_openai_fast" field.
 func ForceOpenaiFastNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldForceOpenaiFast, v))
+}
+
+// ForceOpenaiUltrafastEQ applies the EQ predicate on the "force_openai_ultrafast" field.
+func ForceOpenaiUltrafastEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldForceOpenaiUltrafast, v))
+}
+
+// ForceOpenaiUltrafastNEQ applies the NEQ predicate on the "force_openai_ultrafast" field.
+func ForceOpenaiUltrafastNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldForceOpenaiUltrafast, v))
 }
 
 // FreeOpenaiFastEQ applies the EQ predicate on the "free_openai_fast" field.

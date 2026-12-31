@@ -18,7 +18,9 @@ func TestDeploymentBuildType(t *testing.T) {
 		{"release", "unknown", "release"},
 	} {
 		t.Run(tc.build+"/"+tc.mode, func(t *testing.T) {
-			require.Equal(t, tc.want, deploymentBuildType(tc.build, tc.mode))
+			got := deploymentBuildType(tc.build, tc.mode)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want != "managed", supportsLocalReload(got))
 		})
 	}
 }

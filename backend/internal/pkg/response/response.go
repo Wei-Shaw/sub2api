@@ -5,6 +5,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strconv"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
@@ -22,11 +23,12 @@ type Response struct {
 
 // PaginatedData 分页数据格式（匹配前端期望）
 type PaginatedData struct {
-	Items    any   `json:"items"`
-	Total    int64 `json:"total"`
-	Page     int   `json:"page"`
-	PageSize int   `json:"page_size"`
-	Pages    int   `json:"pages"`
+	Items             any   `json:"items"`
+	Total             int64 `json:"total"`
+	Page              int   `json:"page"`
+	PageSize          int   `json:"page_size"`
+	Pages             int   `json:"pages"`
+	TotalIsLowerBound bool  `json:"total_is_lower_bound,omitempty"`
 }
 
 // Success 返回成功响应
@@ -122,18 +124,23 @@ func InternalError(c *gin.Context, message string) {
 
 // Paginated 返回分页数据
 func Paginated(c *gin.Context, items any, total int64, page, pageSize int) {
+	Success(c, NewPaginatedData(items, total, page, pageSize))
+}
+
+// NewPaginatedData builds the standard pagination fields for list responses.
+func NewPaginatedData(items any, total int64, page, pageSize int) PaginatedData {
 	pages := int(math.Ceil(float64(total) / float64(pageSize)))
 	if pages < 1 {
 		pages = 1
 	}
 
-	Success(c, PaginatedData{
+	return PaginatedData{
 		Items:    items,
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
 		Pages:    pages,
-	})
+	}
 }
 
 // PaginationResult 分页结果（与pagination.PaginationResult兼容）
@@ -166,7 +173,8 @@ func PaginatedWithResult(c *gin.Context, items any, pagination *PaginationResult
 	})
 }
 
-// ParsePagination 解析分页参数
+// ParsePagination 解析分页参数。无效或超出 int 范围的值使用默认值；
+// 有效页码按 pageSize 限制上限，返回可安全计算 offset 和 offset+pageSize 的页码。
 func ParsePagination(c *gin.Context) (page, pageSize int) {
 	page = 1
 	pageSize = 20
@@ -188,16 +196,16 @@ func ParsePagination(c *gin.Context) (page, pageSize int) {
 		}
 	}
 
+	// Clamp the page so both offset and offset+pageSize stay within int.
+	if page > math.MaxInt/pageSize {
+		page = math.MaxInt / pageSize
+	}
+
 	return page, pageSize
 }
 
 func parseInt(s string) (int, error) {
-	var result int
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, nil
-		}
-		result = result*10 + int(c-'0')
-	}
-	return result, nil
+	// Parse unsigned decimal digits within the positive range of the native int.
+	value, err := strconv.ParseUint(s, 10, strconv.IntSize-1)
+	return int(value), err
 }

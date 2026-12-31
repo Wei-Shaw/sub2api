@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -366,6 +367,160 @@ func (s *OpenAIGatewayService) handleOpenAIWSDialTransientFailure(ctx context.Co
 	s.handleOpenAIAccountUpstreamError(ctx, account, dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody, canonicalModel)
 }
 
+func recordOpenAIWSDialOpsError(c *gin.Context, account *Account, statusCode int, err error, respHeaders http.Header, respBody []byte, passthrough bool) {
+	if c == nil || account == nil || err == nil {
+		return
+	}
+	safeErr := sanitizeUpstreamErrorMessage(err.Error())
+	upstreamBody := strings.TrimSpace(string(respBody))
+	setOpsUpstreamError(c, statusCode, safeErr, upstreamBody)
+	kind := "http_error"
+	if statusCode <= 0 {
+		kind = "request_error"
+	}
+	upstreamReqID := ""
+	if respHeaders != nil {
+		upstreamReqID = strings.TrimSpace(respHeaders.Get("x-request-id"))
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID:              opsUpstreamProxyID(account),
+		ProxyName:            opsUpstreamProxyName(account),
+		Platform:             account.Platform,
+		AccountID:            account.ID,
+		AccountName:          account.Name,
+		UpstreamStatusCode:   statusCode,
+		UpstreamRequestID:    upstreamReqID,
+		UpstreamResponseBody: upstreamBody,
+		Passthrough:          passthrough,
+		Kind:                 kind,
+		Message:              safeErr,
+	})
+}
+
+func isOpenAIWSDialUnsupportedStatus(statusCode int) bool {
+	switch statusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUpgradeRequired, http.StatusNotImplemented:
+		return true
+	default:
+		return false
+	}
+}
+
+// handleOpenAIWSIngressDialFailure classifies an upstream WebSocket dial/acquire
+// failure, applies account health/cooldown side effects and Ops attribution, and
+// returns *UpstreamFailoverError when cross-account failover is safe
+// (passthrough dial or ctx_pool turn 1 before any bytes are sent upstream).
+func (s *OpenAIGatewayService) handleOpenAIWSIngressDialFailure(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	canonicalModel string,
+	err error,
+	allowCrossAccountFailover bool,
+	passthrough bool,
+) (error, bool) {
+	if err == nil {
+		return nil, false
+	}
+	if isOpenAIWSSessionPreempted(ctx) {
+		return errOpenAIWSSessionPreempted, true
+	}
+	if isClientCanceledTransportError(ctx, err) || errors.Is(err, context.Canceled) || (ctx != nil && ctx.Err() != nil) {
+		return err, true
+	}
+	if errors.Is(err, errOpenAIWSPreferredConnUnavailable) {
+		return NewOpenAIWSClientCloseError(
+			coderws.StatusPolicyViolation,
+			"upstream continuation connection is unavailable; please restart the conversation",
+			err,
+		), true
+	}
+	if errors.Is(err, errOpenAIWSConnQueueFull) {
+		return NewOpenAIWSClientCloseError(
+			coderws.StatusTryAgainLater,
+			"upstream websocket is busy, please retry later",
+			err,
+		), true
+	}
+
+	var dialErr *openAIWSDialError
+	isDialErr := errors.As(err, &dialErr) && dialErr != nil
+	if !isDialErr {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return NewOpenAIWSClientCloseError(
+				coderws.StatusTryAgainLater,
+				"upstream websocket is busy, please retry later",
+				err,
+			), true
+		}
+		return err, false
+	}
+
+	statusCode := dialErr.StatusCode
+	respHeaders := dialErr.ResponseHeaders
+	respBody := dialErr.ResponseBody
+
+	if statusCode == http.StatusTooManyRequests {
+		recordOpenAIWSDialOpsError(c, account, statusCode, err, respHeaders, respBody, passthrough)
+		// HTTP 429 during WS handshake carries the real 429 response headers and body;
+		// pass both directly to handleOpenAIAccountUpstreamError (do NOT route through
+		// persistOpenAIWSRateLimitSignal, which strips headers when responseBody is non-empty).
+		shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, http.StatusTooManyRequests, respHeaders, respBody, canonicalModel)
+		return s.newOpenAIAccountFailoverError(account, http.StatusTooManyRequests, respHeaders, respBody, strings.TrimSpace(err.Error()), shouldDisable, false), true
+	}
+
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		recordOpenAIWSDialOpsError(c, account, statusCode, err, respHeaders, respBody, passthrough)
+		shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, respHeaders, respBody, canonicalModel)
+		if allowCrossAccountFailover {
+			return s.newOpenAIAccountFailoverError(account, statusCode, respHeaders, respBody, strings.TrimSpace(err.Error()), shouldDisable, false), true
+		}
+		return NewOpenAIWSClientCloseError(
+			coderws.StatusPolicyViolation,
+			"upstream websocket authentication failed",
+			err,
+		), true
+	}
+
+	if isOpenAIWSDialUnsupportedStatus(statusCode) {
+		recordOpenAIWSDialOpsError(c, account, statusCode, err, respHeaders, respBody, passthrough)
+		if allowCrossAccountFailover {
+			return s.newOpenAIAccountFailoverError(account, statusCode, respHeaders, respBody, strings.TrimSpace(err.Error()), false, false), true
+		}
+		return err, false
+	}
+
+	if statusCode >= http.StatusInternalServerError || statusCode == 529 {
+		recordOpenAIWSDialOpsError(c, account, statusCode, err, respHeaders, respBody, passthrough)
+		shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, respHeaders, respBody, canonicalModel)
+		if allowCrossAccountFailover {
+			return s.newOpenAIAccountFailoverError(account, statusCode, respHeaders, respBody, strings.TrimSpace(err.Error()), shouldDisable, false), true
+		}
+		return err, false
+	}
+
+	if statusCode > 0 {
+		// Non-retryable 4xx (e.g. 400): apply transient cooldown only if body qualifies,
+		// record Ops upstream error, and let caller map to client close without failover.
+		recordOpenAIWSDialOpsError(c, account, statusCode, err, respHeaders, respBody, passthrough)
+		s.handleOpenAIWSDialTransientFailure(ctx, account, canonicalModel, err)
+		return err, false
+	}
+
+	// Transport/network/dial-timeout failure (statusCode == 0) while client ctx is alive.
+	if allowCrossAccountFailover {
+		return s.handleOpenAIUpstreamTransportError(ctx, c, account, err, passthrough), true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return NewOpenAIWSClientCloseError(
+			coderws.StatusTryAgainLater,
+			"upstream websocket is busy, please retry later",
+			err,
+		), true
+	}
+	return err, false
+}
+
 func isOpenAIWSTokenEvent(eventType string) bool {
 	eventType = strings.TrimSpace(eventType)
 	if eventType == "" {
@@ -520,6 +675,21 @@ func (s *OpenAIGatewayService) ResolveAccountIDByPreviousResponseIDForScheduler(
 	return accountID
 }
 
+// openAICompositePoolHTTPResponsesOwner 报告账号是否可作为 composite account_pool
+// 请求的 native HTTP Responses previous_response_id 归属账号。判定口径（已核对
+// 实际方法而非名称推论）：池上下文 + OpenAI 兼容族（IsOpenAICompatible = 7 族
+// 全集 openai/grok/kimi/zhipu/deepseek/minimax/opencode_go，含 grok——
+// IsMultiProtocolAPIKeyProvider 不含 grok，不可用）+ APIKey 类型。
+// 这些平台的 HTTP Responses 归属本就经 bindHTTPResponseAccount 写入同一 store；
+// 本次请求池外成员与 OpenAI 平台同权——resolve 放行、由 scheduler.Select 的池
+// 成员/claims/组复检拒绝并保留绑定，避免绑定仅因非 OpenAI 被误删。
+// OAuth/SetupToken 续链状态属 WSv2 session，不在此列；WS 入口不写 active pool
+// ctx、单平台无池，范围天然受限。required capability 等门在后续原位校验。
+func openAICompositePoolHTTPResponsesOwner(ctx context.Context, account *Account) bool {
+	return openAICompositePoolActive(ctx) && account != nil &&
+		account.Type == AccountTypeAPIKey && account.IsOpenAICompatible()
+}
+
 func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	ctx context.Context,
 	groupID *int64,
@@ -551,8 +721,26 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		}
 	}
 
+	// composite 账号池要求续链必须命中归属账号（handler 池守卫），删除绑定即永久断链：
+	// 池上下文中只在归属账号永久不可用时删除（previousResponseOwnerPermanentlyUnusable），
+	// 限流、过载、临时不可调度、运行时熔断、调度阈值门等瞬态与配额暂停、利润否决同语义，
+	// 只跳过本次复用、保留绑定。非池请求保持原语义：瞬态即删除，会话改锚到新账号。
+	keepOnTransient := openAICompositePoolActive(ctx)
+	dropTransient := func() {
+		if !keepOnTransient {
+			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		}
+	}
 	account, err := s.getSchedulableAccount(ctx, accountID)
+	if errors.Is(err, ErrAccountNotFound) {
+		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		return 0, nil, "", nil
+	}
 	if err != nil || account == nil {
+		dropTransient()
+		return 0, nil, "", nil
+	}
+	if s.cfg.SimpleModeGroupIsolationEnabled() && !account.matchesSchedulingGroup(groupID) {
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 		return 0, nil, "", nil
 	}
@@ -560,18 +748,25 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	// survive an HTTP fallback. Official API-key Responses HTTP requests are
 	// different: previous_response_id is supported by the provider and scoped to
 	// the selected key/project, so the response-id binding must retain that key.
-	if !account.IsOpenAIApiKey() && s.getOpenAIWSProtocolResolver().Resolve(account).Transport != OpenAIUpstreamTransportResponsesWebsocketV2 {
+	// composite account_pool 例外：池上下文中的 CN/OpenCode APIKey 账号经
+	// bindHTTPResponseAccount 持有同 key 的真实 HTTP 归属，与 OpenAI APIKey 同权。
+	if !openAICompositePoolHTTPResponsesOwner(ctx, account) && !account.IsOpenAIApiKey() &&
+		s.getOpenAIWSProtocolResolver().Resolve(account).Transport != OpenAIUpstreamTransportResponsesWebsocketV2 {
 		return 0, nil, "", nil
 	}
-	if shouldClearStickySession(account, requestedModel) || !account.IsOpenAI() || !account.IsSchedulable() {
+	if previousResponseOwnerPermanentlyUnusable(ctx, account) {
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		return 0, nil, "", nil
+	}
+	if shouldClearStickySession(account, requestedModel) {
+		dropTransient()
 		return 0, nil, "", nil
 	}
 	if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 		return 0, nil, "", nil
 	}
-	if requestedModel != "" && !account.IsModelSupported(requestedModel) {
+	if requestedModel != "" && !openAISchedulingModelSupported(ctx, account, requestedModel, requireCompact) {
 		return 0, nil, "", nil
 	}
 	if !account.SupportsOpenAIEndpointCapability(requiredCapability) {
@@ -592,12 +787,24 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	}
 	if s.schedulerSnapshot != nil && s.accountRepo != nil {
 		latest, latestErr := s.accountRepo.GetByID(ctx, account.ID)
-		if latestErr != nil || latest == nil {
+		if errors.Is(latestErr, ErrAccountNotFound) {
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 			return 0, nil, "", nil
 		}
-		if shouldClearStickySession(latest, requestedModel) || !latest.IsOpenAI() || !latest.IsSchedulable() {
+		if latestErr != nil {
+			dropTransient()
+			return 0, nil, "", nil
+		}
+		if latest == nil {
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			return 0, nil, "", nil
+		}
+		if previousResponseOwnerPermanentlyUnusable(ctx, latest) {
+			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			return 0, nil, "", nil
+		}
+		if shouldClearStickySession(latest, requestedModel) {
+			dropTransient()
 			return 0, nil, "", nil
 		}
 		if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
@@ -610,7 +817,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 			return 0, nil, "", nil
 		}
-		if requestedModel != "" && !latest.IsModelSupported(requestedModel) {
+		if requestedModel != "" && !openAISchedulingModelSupported(ctx, latest, requestedModel, requireCompact) {
 			return 0, nil, "", nil
 		}
 		if !latest.SupportsOpenAIEndpointCapability(requiredCapability) {
@@ -624,7 +831,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			return 0, nil, "", nil
 		}
 		if s.isOpenAIAccountRequestRuntimeBlocked(latest, requestedModel) {
-			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			dropTransient()
 			return 0, nil, "", nil
 		}
 		account = latest
@@ -634,6 +841,33 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		return 0, nil, "", nil
 	}
 	return accountID, account, responseID, store
+}
+
+// previousResponseOwnerPermanentlyUnusable 报告续链归属账号是否已永久不能继续该响应链
+// （停用、关闭调度、已过期、平台不符），此时删除绑定；其余不可用状态均为瞬态。
+func previousResponseOwnerPermanentlyUnusable(ctx context.Context, account *Account) bool {
+	if account == nil || !account.IsActive() || !account.Schedulable {
+		return true
+	}
+	if account.AutoPauseOnExpired && account.ExpiresAt != nil && !time.Now().Before(*account.ExpiresAt) {
+		return true
+	}
+	return !account.IsOpenAI() && !openAICompositePoolHTTPResponsesOwner(ctx, account)
+}
+
+// HasPreviousResponseBinding 报告 previous_response_id 是否仍绑定到某个账号（不校验
+// 账号当前是否可用）。供 composite 池守卫区分「归属账号暂时不可用」与「无归属」。
+func (s *OpenAIGatewayService) HasPreviousResponseBinding(ctx context.Context, groupID *int64, previousResponseID string) bool {
+	responseID := strings.TrimSpace(previousResponseID)
+	if s == nil || responseID == "" {
+		return false
+	}
+	store := s.getOpenAIWSStateStore()
+	if store == nil {
+		return false
+	}
+	accountID, err := store.GetResponseAccount(ctx, derefGroupID(groupID), responseID)
+	return err == nil && accountID > 0
 }
 
 func classifyOpenAIWSAcquireError(err error) string {

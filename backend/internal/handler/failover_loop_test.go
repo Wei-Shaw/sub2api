@@ -7,10 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // ---------------------------------------------------------------------------
@@ -112,6 +115,99 @@ func TestEffectiveSameAccountRetryLimitHonorsErrorCapAndDisabledAccount(t *testi
 	require.Equal(t, 1, effectiveSameAccountRetryLimit(&service.UpstreamFailoverError{SameAccountRetryMax: 1}, account))
 	account.Credentials["pool_mode_retry_count"] = float64(0)
 	require.Equal(t, 0, effectiveSameAccountRetryLimit(&service.UpstreamFailoverError{SameAccountRetryMax: 1}, account))
+}
+
+// TestSameAccountRetryLogLimitMatchesEnforcedBudget is the #9245 regression:
+// an OAuth 429 transient error carries a deadline window, and
+// sameAccountRetryAllowed then ignores the pool-mode retry count. Logging that
+// count as retry_limit produced lines such as retry_limit=3 retry_count=80,
+// which read as a bug in bug reports and made incident triage ambiguous.
+func TestSameAccountRetryLogLimitMatchesEnforcedBudget(t *testing.T) {
+	t.Run("deadline bound budget reports no count cap", func(t *testing.T) {
+		err := &service.UpstreamFailoverError{
+			RetryableOnSameAccount:   true,
+			SameAccountRetryDeadline: time.Now().Add(2 * time.Minute),
+		}
+		require.Equal(t, -1, sameAccountRetryLogLimit(err, maxSameAccountRetries))
+		// The reported limit must not contradict the enforced budget.
+		require.True(t, sameAccountRetryAllowed(err, 80, maxSameAccountRetries))
+		require.Greater(t, sameAccountRetryBudgetRemaining(err), time.Minute)
+	})
+
+	t.Run("error specific cap is the reported limit", func(t *testing.T) {
+		err := &service.UpstreamFailoverError{
+			RetryableOnSameAccount:   true,
+			SameAccountRetryDeadline: time.Now().Add(time.Minute),
+			SameAccountRetryMax:      1,
+		}
+		require.Equal(t, 1, sameAccountRetryLogLimit(err, maxSameAccountRetries))
+		require.False(t, sameAccountRetryAllowed(err, 1, maxSameAccountRetries))
+		// Count-bound budgets do not carry a remaining window.
+		require.Equal(t, time.Duration(0), sameAccountRetryBudgetRemaining(err))
+	})
+
+	t.Run("count bound budget reports the pool limit", func(t *testing.T) {
+		err := &service.UpstreamFailoverError{RetryableOnSameAccount: true}
+		require.Equal(t, maxSameAccountRetries, sameAccountRetryLogLimit(err, maxSameAccountRetries))
+		require.Equal(t, time.Duration(0), sameAccountRetryBudgetRemaining(err))
+	})
+
+	t.Run("error cap above the pool limit keeps the pool limit", func(t *testing.T) {
+		err := &service.UpstreamFailoverError{RetryableOnSameAccount: true, SameAccountRetryMax: 5}
+		require.Equal(t, maxSameAccountRetries, sameAccountRetryLogLimit(err, maxSameAccountRetries))
+		require.True(t, sameAccountRetryAllowed(err, maxSameAccountRetries-1, maxSameAccountRetries))
+		require.False(t, sameAccountRetryAllowed(err, maxSameAccountRetries, maxSameAccountRetries))
+	})
+
+	t.Run("disabled budget stays zero", func(t *testing.T) {
+		err := &service.UpstreamFailoverError{RetryableOnSameAccount: true, SameAccountRetryMax: 1}
+		require.Equal(t, 0, sameAccountRetryLogLimit(err, 0))
+	})
+
+	t.Run("nil error keeps the caller limit", func(t *testing.T) {
+		require.Equal(t, maxSameAccountRetries, sameAccountRetryLogLimit(nil, maxSameAccountRetries))
+		require.Equal(t, time.Duration(0), sameAccountRetryBudgetRemaining(nil))
+	})
+
+	t.Run("elapsed deadline reports no remaining budget", func(t *testing.T) {
+		err := &service.UpstreamFailoverError{SameAccountRetryDeadline: time.Now().Add(-time.Second)}
+		require.Equal(t, time.Duration(0), sameAccountRetryBudgetRemaining(err))
+		require.False(t, sameAccountRetryAllowed(err, 0, maxSameAccountRetries))
+	})
+}
+
+// TestHandleFailoverErrorLogsEffectiveRetryBudget pins the log wiring itself:
+// the failover actor reports a deadline-bound budget as unbounded (-1) and
+// carries the remaining window, instead of echoing the pool-mode count (#9245).
+func TestHandleFailoverErrorLogsEffectiveRetryBudget(t *testing.T) {
+	core, observed := observer.New(zap.WarnLevel)
+	ctx := logger.IntoContext(context.Background(), zap.New(core))
+
+	mock := &mockTempUnscheduler{}
+	fs := NewFailoverState(3, false)
+	err := newTestFailoverErr(http.StatusTooManyRequests, true, false)
+	err.SameAccountRetryDeadline = time.Now().Add(time.Minute)
+	err.SameAccountRetryDelay = time.Nanosecond
+
+	fs.HandleFailoverError(ctx, mock, 100, "openai", maxSameAccountRetries, err)
+
+	entries := observed.FilterMessage("gateway.failover_same_account_retry").All()
+	require.Len(t, entries, 1)
+	retryMax, retryCount, budgetRemaining := int64(-99), int64(-99), int64(-99)
+	for _, field := range entries[0].Context {
+		switch field.Key {
+		case "same_account_retry_max":
+			retryMax = field.Integer
+		case "same_account_retry_count":
+			retryCount = field.Integer
+		case "retry_budget_remaining":
+			budgetRemaining = field.Integer
+		}
+	}
+	require.Equal(t, int64(-1), retryMax, "a deadline-bound budget must not report the pool-mode count")
+	require.Equal(t, int64(1), retryCount)
+	require.Greater(t, budgetRemaining, int64(0))
+	require.Zero(t, fs.SwitchCount)
 }
 
 // ---------------------------------------------------------------------------
@@ -447,6 +543,80 @@ func TestHandleFailoverError_CacheBilling(t *testing.T) {
 		err2 := newTestFailoverErr(502, false, false)
 		fs.HandleFailoverError(context.Background(), mock, 200, "openai", maxSameAccountRetries, err2)
 		require.True(t, fs.ForceCacheBilling, "ForceCacheBilling 一旦设置不应被重置")
+	})
+}
+
+// ---------------------------------------------------------------------------
+// ForceCacheBillingFor — 最终服务账号与粘性绑定账号 (#9298)
+// ---------------------------------------------------------------------------
+
+func TestFailoverState_ForceCacheBillingFor(t *testing.T) {
+	const boundID, otherID = int64(100), int64(200)
+
+	t.Run("切换后回到原绑定账号时不强制缓存计费", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		// 绑定 A 时先调度到 B，B 返回 429 → 切换回 A。
+		err := newTestFailoverErr(http.StatusTooManyRequests, false, false)
+		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, otherID, "anthropic", maxSameAccountRetries, err))
+
+		require.True(t, fs.ForceCacheBilling)
+		require.False(t, fs.ForceCacheBillingFor(boundID), "原绑定账号的上游 usage 已反映真实缓存命中")
+	})
+
+	t.Run("原绑定账号失败后由其他账号完成时仍强制缓存计费", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		err := newTestFailoverErr(500, false, false)
+		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, boundID, "anthropic", maxSameAccountRetries, err))
+
+		require.True(t, fs.ForceCacheBillingFor(otherID))
+	})
+
+	t.Run("显式标记在回到原绑定账号时同样不强制", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		err := newTestFailoverErr(503, false, true)
+		fs.HandleFailoverError(context.Background(), mock, otherID, service.PlatformAntigravity, maxSameAccountRetries, err)
+
+		require.False(t, fs.ForceCacheBillingFor(boundID))
+		require.True(t, fs.ForceCacheBillingFor(otherID))
+	})
+
+	t.Run("无绑定会话时保持原行为", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, false)
+		fs.SetBoundAccountID(boundID) // hasBoundSession=false 时忽略
+
+		err := newTestFailoverErr(500, false, true)
+		fs.HandleFailoverError(context.Background(), mock, otherID, "openai", maxSameAccountRetries, err)
+
+		require.True(t, fs.ForceCacheBillingFor(boundID))
+		require.True(t, fs.ForceCacheBillingFor(otherID))
+	})
+
+	t.Run("未记录绑定账号ID时保持原行为", func(t *testing.T) {
+		mock := &mockTempUnscheduler{}
+		fs := NewFailoverState(3, true)
+
+		err := newTestFailoverErr(500, false, false)
+		fs.HandleFailoverError(context.Background(), mock, otherID, "openai", maxSameAccountRetries, err)
+
+		require.True(t, fs.ForceCacheBillingFor(boundID))
+	})
+
+	t.Run("未触发强制缓存计费时任何账号都不强制", func(t *testing.T) {
+		fs := NewFailoverState(3, true)
+		fs.SetBoundAccountID(boundID)
+
+		require.False(t, fs.ForceCacheBillingFor(boundID))
+		require.False(t, fs.ForceCacheBillingFor(otherID))
 	})
 }
 
@@ -1038,5 +1208,33 @@ func TestFailoverClientGone(t *testing.T) {
 
 	t.Run("nil安全", func(t *testing.T) {
 		require.False(t, failoverClientGone(nil))
+	})
+}
+
+func TestWSSameAccountRetryRetainsBoundedRequestScopedCapacityRetry(t *testing.T) {
+	account := &service.Account{Type: service.AccountTypeAPIKey, Credentials: map[string]any{"pool_mode": true, "pool_mode_retry_count": float64(1)}}
+	failure := &service.UpstreamFailoverError{
+		StatusCode: http.StatusServiceUnavailable, RetryableOnSameAccount: true, RequestScopedTransient: true,
+	}
+	t.Run("first attempt may retry", func(t *testing.T) {
+		require.True(t, wsSameAccountRetryAllowed(account, failure, 0))
+	})
+	t.Run("configured limit still applies", func(t *testing.T) {
+		require.False(t, wsSameAccountRetryAllowed(account, failure, 1))
+	})
+	t.Run("non-transient 503 cannot retry", func(t *testing.T) {
+		other := *failure
+		other.RequestScopedTransient = false
+		require.False(t, wsSameAccountRetryAllowed(account, &other, 0))
+	})
+	t.Run("explicit zero disables capacity retry", func(t *testing.T) {
+		disabled := &service.Account{Type: service.AccountTypeAPIKey, Credentials: map[string]any{"pool_mode": true, "pool_mode_retry_count": float64(0)}}
+		require.False(t, wsSameAccountRetryAllowed(disabled, failure, 0))
+	})
+	t.Run("OAuth 429 with deadline still retries", func(t *testing.T) {
+		rateLimit := &service.UpstreamFailoverError{
+			StatusCode: http.StatusTooManyRequests, RetryableOnSameAccount: true, SameAccountRetryDeadline: time.Now().Add(time.Minute),
+		}
+		require.True(t, wsSameAccountRetryAllowed(account, rateLimit, 0))
 	})
 }

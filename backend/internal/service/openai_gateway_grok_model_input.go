@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -69,6 +70,18 @@ func sanitizeGrokResponsesModelInput(body []byte) ([]byte, error) {
 		pendingOutputImages = pendingOutputImages[:0]
 
 		switch itemType {
+		case "agent_message":
+			content, err := json.Marshal(item["content"])
+			if err != nil {
+				return nil, fmt.Errorf("serialize Grok agent message content: %w", err)
+			}
+			text := apicompat.AgentMessageText(content)
+			if text == "" {
+				continue
+			}
+			role = "user"
+			item = map[string]any{"type": "message", "role": role, "content": text}
+			itemType = "message"
 		case "text", "input_text", "output_text":
 			text := strings.TrimSpace(grokStringValue(item["text"]))
 			if text == "" {
@@ -115,6 +128,11 @@ func sanitizeGrokResponsesModelInput(body []byte) ([]byte, error) {
 			delete(item, "status")
 			if content, exists := item["content"]; exists && content == nil {
 				delete(item, "content")
+			}
+			// xAI's ModelInput decoder requires summary on every reasoning item
+			// (e.g. Anthropic thinking blocks with signature convert without one).
+			if _, ok := item["summary"].([]any); !ok {
+				item["summary"] = []any{}
 			}
 		} else if itemType == "function_call" {
 			name := strings.TrimSpace(grokStringValue(item["name"]))

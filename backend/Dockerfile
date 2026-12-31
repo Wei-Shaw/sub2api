@@ -1,4 +1,4 @@
-FROM golang:1.27.0-alpine
+FROM golang:1.27.5-alpine
 
 # Container updates belong to the image/deployment lifecycle.
 ENV SUB2API_UPDATE_MODE=managed
