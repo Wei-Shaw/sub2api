@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import { extractApiErrorMessage } from '@/utils/apiError'
 
 export type AddMethod = 'oauth' | 'setup-token'
 export type AuthInputMethod =
@@ -74,8 +75,8 @@ export function useAccountOAuth() {
       authUrl.value = response.auth_url
       sessionId.value = response.session_id
       return true
-    } catch (err: any) {
-      error.value = err.response?.data?.detail || 'Failed to generate auth URL'
+    } catch (err: unknown) {
+      error.value = extractApiErrorMessage(err, 'Failed to generate auth URL')
       appStore.showError(error.value)
       return false
     } finally {
@@ -110,8 +111,8 @@ export function useAccountOAuth() {
       })
 
       return tokenInfo as TokenInfo
-    } catch (err: any) {
-      error.value = err.response?.data?.detail || 'Failed to exchange auth code'
+    } catch (err: unknown) {
+      error.value = extractApiErrorMessage(err, 'Failed to exchange auth code')
       appStore.showError(error.value)
       return null
     } finally {
@@ -147,8 +148,8 @@ export function useAccountOAuth() {
       })
 
       return tokenInfo as TokenInfo
-    } catch (err: any) {
-      error.value = err.response?.data?.detail || 'Cookie authorization failed'
+    } catch (err: unknown) {
+      error.value = extractApiErrorMessage(err, 'Cookie authorization failed')
       return null
     } finally {
       loading.value = false
