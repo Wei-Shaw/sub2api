@@ -8,6 +8,21 @@ import type { BillingMode, ChannelStatus, BillingModelSource } from '@/constants
 
 export type { BillingMode } from '@/constants/channel'
 
+export interface UpstreamPricingPreview {
+  groups?: Record<string, number>
+  model_groups?: Record<string, string[]>
+  group_name: string
+  rate_multiplier: number
+  account_rate: number
+  pricing: ChannelModelPricing[]
+  skipped: string[]
+}
+
+export async function previewUpstreamPricing(accountId: number): Promise<UpstreamPricingPreview> {
+  const { data } = await apiClient.post<UpstreamPricingPreview>(`/admin/accounts/${accountId}/models/preview-pricing`)
+  return data
+}
+
 export interface PricingInterval {
   id?: number
   min_tokens: number

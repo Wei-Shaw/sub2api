@@ -598,6 +598,7 @@
                   </div>
                   <p class="mt-1 text-xs text-gray-400">
                     {{ t('admin.channels.form.ruleAccountsHint') }}
+                    {{ t('admin.channels.form.costImportHint') }}
                   </p>
                 </div>
 
@@ -608,6 +609,14 @@
                       + {{ t('common.add') }}
                     </button>
                   </div>
+                  <UpstreamPriceImport
+                    v-if="rule.account_ids.length === 1 && !rule.group_ids.length"
+                    :key="rule.account_ids[0]"
+                    :account-id="rule.account_ids[0]"
+                    :platform="section.platform"
+                    :current="rule.pricing"
+                    @apply="rule.pricing = $event"
+                  />
                   <div v-if="rule.pricing.length === 0" class="rounded border border-dashed border-gray-300 p-2 text-center text-xs text-gray-400 dark:border-dark-500">
                     {{ t('admin.channels.form.noPricingRules') }}
                   </div>
@@ -688,6 +697,8 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import { accountPriceToForm } from '@/components/admin/channel/upstreamPricing'
+import UpstreamPriceImport from '@/components/admin/channel/UpstreamPriceImport.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
@@ -1518,22 +1529,7 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
       name: apiRule.name || '',
       group_ids: [...(apiRule.group_ids || [])],
       account_ids: [...(apiRule.account_ids || [])],
-      pricing: (apiRule.pricing || []).map(p => ({
-        models: [...(p.models || [])],
-        billing_mode: p.billing_mode,
-        input_price: perTokenToMTok(p.input_price),
-        output_price: perTokenToMTok(p.output_price),
-        cache_write_price: perTokenToMTok(p.cache_write_price),
-        cache_write_1h_price: perTokenToMTok(p.cache_write_1h_price),
-        cache_write_12h_price: perTokenToMTok(p.cache_write_12h_price),
-        cache_read_price: perTokenToMTok(p.cache_read_price),
-        reasoning_effort_multipliers: p.reasoning_effort_multipliers ? { ...p.reasoning_effort_multipliers } : null,
-        image_input_price: perTokenToMTok(p.image_input_price),
-        image_output_price: perTokenToMTok(p.image_output_price),
-        per_request_price: p.per_request_price,
-        intervals: apiIntervalsToForm(p.intervals || []),
-        time_pricing: createDefaultTimePricingForm()
-      } as PricingFormEntry))
+      pricing: (apiRule.pricing || []).map(accountPriceToForm)
     }
     section.account_stats_pricing_rules.push(formRule)
   }
