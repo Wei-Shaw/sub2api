@@ -56,6 +56,13 @@ func normalizeOpenAIResponsesLegacyIngressValidated(cfg *config.Config, body []b
 }
 
 func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []byte) ([]byte, bool, error) {
+	return normalizeOpenAIResponsesLegacyIngressForUpstream(cfg, body, "")
+}
+
+// normalizeOpenAIResponsesLegacyIngressForUpstream also applies the history
+// rules of the mapped upstream model to legacy messages. Callers that do not
+// know the upstream model pass an empty string and keep history as sent.
+func normalizeOpenAIResponsesLegacyIngressForUpstream(cfg *config.Config, body []byte, upstreamModel string) ([]byte, bool, error) {
 	if len(body) == 0 {
 		return body, false, nil
 	}
@@ -86,7 +93,7 @@ func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []
 	if hasMessages {
 		messages, messagesAreArray := messagesValue.([]any)
 		if messagesAreArray && len(messages) > 0 {
-			legacy, err := convertLegacyResponsesMessages(cfg, body)
+			legacy, err := convertLegacyResponsesMessages(cfg, body, upstreamModel)
 			if err != nil {
 				return body, false, err
 			}
@@ -148,11 +155,14 @@ type convertedLegacyResponsesMessages struct {
 	hasReasoningEffort bool
 }
 
-func convertLegacyResponsesMessages(cfg *config.Config, body []byte) (convertedLegacyResponsesMessages, error) {
+func convertLegacyResponsesMessages(cfg *config.Config, body []byte, upstreamModel string) (convertedLegacyResponsesMessages, error) {
 	var converted convertedLegacyResponsesMessages
 	var chatRequest apicompat.ChatCompletionsRequest
 	if err := json.Unmarshal(body, &chatRequest); err != nil {
 		return converted, fmt.Errorf("normalize legacy Responses messages: %w", err)
+	}
+	if rejectsVisibleHistoryReasoning(upstreamModel) {
+		dropChatHistoryReasoning(chatRequest.Messages)
 	}
 	responsesRequest, err := chatCompletionsToResponses(cfg, &chatRequest)
 	if err != nil {

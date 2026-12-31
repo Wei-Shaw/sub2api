@@ -204,6 +204,7 @@ func requireCompleteConfiguredCodexModel(t *testing.T, model map[string]any, slu
 	require.Equal(t, "list", model["visibility"])
 	require.Equal(t, true, model["supported_in_api"])
 	require.NotNil(t, model["priority"])
+	require.NotEmpty(t, model["base_instructions"])
 	require.Equal(t, []any{}, model["additional_speed_tiers"])
 	require.IsType(t, []any{}, model["service_tiers"])
 	require.Contains(t, model, "default_service_tier")
@@ -317,6 +318,14 @@ func TestNewConfiguredCodexModelDescriptorUsesProviderMetadataAndSafeFallback(t 
 
 	claudeOpus5 := newConfiguredCodexModelDescriptor("claude-opus-5")
 	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, effortsFromConfiguredCodexLevels(claudeOpus5.SupportedReasoningLevels))
+	for id, name := range map[string]string{"claude-opus-5-6": "Claude Opus 5.6", "claude-sonnet-5-6": "Claude Sonnet 5.6"} {
+		model := newConfiguredCodexModelDescriptor(id)
+		require.Equal(t, name, model.DisplayName)
+		require.Equal(t, int64(1_000_000), model.ContextWindow)
+		require.NotNil(t, model.DefaultReasoningLevel)
+		require.Equal(t, "medium", *model.DefaultReasoningLevel)
+		require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, effortsFromConfiguredCodexLevels(model.SupportedReasoningLevels))
+	}
 	claudeSonnet55 := newConfiguredCodexModelDescriptor("anthropic/claude-sonnet-5-5")
 	require.Equal(t, "Claude Sonnet 5.5", claudeSonnet55.DisplayName)
 	require.Equal(t, int64(1_000_000), claudeSonnet55.ContextWindow)
@@ -427,6 +436,28 @@ func TestNewConfiguredCodexModelDescriptorUsesProviderMetadataAndSafeFallback(t 
 	require.NotEmpty(t, custom.ModelMessages.InstructionsTemplate)
 	require.Equal(t, "auto", custom.DefaultReasoningSummary)
 	require.Equal(t, configuredCodexTruncationPolicy{Mode: "bytes", Limit: 10_000}, custom.TruncationPolicy)
+}
+
+func TestBuildCodexModelsManifestIncludesBaseInstructions(t *testing.T) {
+	body, err := BuildCodexModelsManifest([]string{"custom-model", "gpt-5.5", "gpt-6.2-astra"})
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, body)
+	require.Len(t, models, 3)
+	for _, model := range models[:2] {
+		messages, ok := model["model_messages"].(map[string]any)
+		require.True(t, ok)
+		require.NotEmpty(t, model["base_instructions"])
+		require.NotEmpty(t, messages["instructions_template"])
+		require.Equal(t, messages["instructions_template"], model["base_instructions"])
+	}
+	require.NotEqual(t, models[0]["base_instructions"], models[1]["base_instructions"])
+
+	var official struct {
+		BaseInstructions string `json:"base_instructions"`
+	}
+	require.NoError(t, json.Unmarshal(openai.CodexGPT62AstraMetadata, &official))
+	require.NotEmpty(t, official.BaseInstructions)
+	require.Equal(t, official.BaseInstructions, models[2]["base_instructions"])
 }
 
 func TestBuildCodexModelsManifestUsesGPT6AstraInstructions(t *testing.T) {
@@ -976,6 +1007,155 @@ func TestBuildCodexModelsManifestForGroupUsesDeclaredImageInputModels(t *testing
 			}}}
 			body, err := svc.BuildCodexModelsManifestForGroup(context.Background(),
 				&Group{ID: groupID, Platform: PlatformOpenAI}, "", []string{model})
+			require.NoError(t, err)
+			models := decodeCodexManifestModels(t, body)
+			require.Len(t, models, 1)
+			require.Equal(t, tt.modalities, models[0]["input_modalities"])
+		})
+	}
+}
+
+// Scenario: Anthropic platform accounts advertise image input for Claude models
+// in a Codex catalog, while third-party models behind Anthropic-compatible hosts
+// stay text-only unless the account declares them or upstream metadata says so.
+func TestBuildCodexModelsManifestForGroupUsesAnthropicClaudeImageCapabilities(t *testing.T) {
+	t.Parallel()
+
+	newAccount := func(id int64, model string, mapping map[string]any, declared []any, modalities []string) Account {
+		account := Account{
+			ID: id, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{},
+		}
+		if len(mapping) > 0 {
+			account.Credentials["model_mapping"] = mapping
+		}
+		if declared != nil {
+			account.Extra = map[string]any{ImageInputModelsExtraKey: declared}
+		}
+		if modalities != nil {
+			account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+				model: {ID: model, InputModalities: modalities},
+			}})
+		}
+		return account
+	}
+
+	tests := []struct {
+		name       string
+		platform   string
+		model      string
+		accounts   []Account
+		modalities []any
+	}{
+		{
+			name: "native Anthropic Claude model", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(1, "claude-sonnet-5-5", nil, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "composite Claude alias mapped to Anthropic", platform: PlatformComposite,
+			model:      "reasoning-alias",
+			accounts:   []Account{newAccount(2, "claude-opus-4-8", map[string]any{"reasoning-alias": "claude-opus-4-8"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "third-party Anthropic-compatible model", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(3, "company-coding-model", nil, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "declared third-party multimodal model", platform: PlatformAnthropic,
+			model:      "company-vision-model",
+			accounts:   []Account{newAccount(4, "company-vision-model", nil, []any{"company-vision-model"}, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "synced text-only metadata overrides the Claude fallback", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(5, "claude-sonnet-5-5", nil, nil, []string{"text"})},
+			modalities: []any{"text"},
+		},
+		{
+			name: "synced multimodal metadata for a third-party model", platform: PlatformAnthropic,
+			model:      "company-vision-model",
+			accounts:   []Account{newAccount(6, "company-vision-model", nil, nil, []string{"text", "image"})},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "declaration overrides synced text-only metadata", platform: PlatformAnthropic,
+			model:      "company-vision-model",
+			accounts:   []Account{newAccount(9, "company-vision-model", nil, []any{"company-vision-model"}, []string{"text"})},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "audio modality from synced metadata is removed", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(10, "claude-sonnet-5-5", nil, nil, []string{"text", "image", "audio"})},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock US profile mapped from public Claude name", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(11, "us.anthropic.claude-sonnet-4-6", map[string]any{"claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock global profile mapped from public Claude name", platform: PlatformAnthropic,
+			model:      "claude-sonnet-5-5",
+			accounts:   []Account{newAccount(12, "global.anthropic.claude-sonnet-5-5", map[string]any{"claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "Bedrock profile with non-Claude model stays text only", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(13, "us.amazon.nova-pro-v1:0", map[string]any{"claude-sonnet-4-6": "us.amazon.nova-pro-v1:0"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "provider-qualified non-Claude mapping stays text only", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(14, "anthropic/company-coding-model", map[string]any{"company-coding-model": "anthropic/company-coding-model"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "claude alias for non-Claude mapping stays text only", platform: PlatformAnthropic,
+			model:      "company-coding-model",
+			accounts:   []Account{newAccount(15, "claude/company-coding-model", map[string]any{"company-coding-model": "claude/company-coding-model"}, nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
+			name: "provider-qualified Claude mapping advertises image input", platform: PlatformAnthropic,
+			model:      "claude-sonnet-4-6",
+			accounts:   []Account{newAccount(16, "anthropic/claude-sonnet-4-6", map[string]any{"claude-sonnet-4-6": "anthropic/claude-sonnet-4-6"}, nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "mixed pool keeps text only", platform: PlatformAnthropic,
+			model: "claude-sonnet-5-5",
+			accounts: []Account{
+				newAccount(7, "claude-sonnet-5-5", nil, nil, nil),
+				newAccount(8, "claude-sonnet-5-5", nil, nil, []string{"text"}),
+			},
+			modalities: []any{"text"},
+		},
+	}
+
+	for i, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			groupID := int64(770 + i)
+			svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{
+				groupID: tt.accounts,
+			}}}
+			body, err := svc.BuildCodexModelsManifestForGroup(
+				context.Background(),
+				&Group{ID: groupID, Platform: tt.platform},
+				"",
+				[]string{tt.model},
+			)
 			require.NoError(t, err)
 			models := decodeCodexManifestModels(t, body)
 			require.Len(t, models, 1)
@@ -2245,7 +2425,7 @@ func TestCompleteAPIKeyCodexModelsManifestForClientPreservesProviderMetadata(t *
 
 	svc := &OpenAIGatewayService{}
 	manifest := &OpenAIModelsResponse{
-		Body: []byte(`{"models":[{"slug":"grok-4.6","description":"Provider supplied","service_tiers":[{"id":"provider-priority","name":"Provider Fast","description":"Provider supplied tier."}],"model_messages":{"auto_review":{"enabled":true}},"truncation_policy":{"mode":"tokens"},"unknown":{"kept":true}}],"metadata":{"source":"upstream"}}`),
+		Body: []byte(`{"models":[{"slug":"grok-4.6","base_instructions":"Provider instructions","description":"Provider supplied","service_tiers":[{"id":"provider-priority","name":"Provider Fast","description":"Provider supplied tier."}],"model_messages":{"auto_review":{"enabled":true}},"truncation_policy":{"mode":"tokens"},"unknown":{"kept":true}}],"metadata":{"source":"upstream"}}`),
 	}
 	account := newCodexModelsAPIKeyTestAccount("https://upstream.example/v1")
 
@@ -2253,6 +2433,7 @@ func TestCompleteAPIKeyCodexModelsManifestForClientPreservesProviderMetadata(t *
 	models := decodeCodexManifestModels(t, manifest.Body)
 	require.Len(t, models, 1)
 	requireCompleteConfiguredCodexModel(t, models[0], "grok-4.6")
+	require.Equal(t, "Provider instructions", models[0]["base_instructions"])
 	require.Equal(t, "Provider supplied", models[0]["description"])
 	require.Equal(t, map[string]any{"kept": true}, models[0]["unknown"])
 	require.Equal(t, []any{

@@ -3,8 +3,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -121,6 +123,98 @@ func TestCountGeminiImageOutputs(t *testing.T) {
 			name:    "non string file URI",
 			payload: geminiImageResponse(`{"fileData":{"mimeType":"image/png","fileUri":123}}`),
 			want:    0,
+		},
+		{
+			name:    "svg layering with png preview counts as one",
+			payload: geminiImageResponse(`{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}},{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want:    1,
+		},
+		{
+			name:    "svg only counts as one",
+			payload: geminiImageResponse(`{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}}`),
+			want:    1,
+		},
+		{
+			name: "raster layer decomposition counts all non-thought layers",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want: 4,
+		},
+		{
+			name: "thought image parts are excluded from billing count",
+			payload: geminiImageResponse(
+				`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want: 1,
+		},
+		{
+			name:    "thought only image parts count as zero",
+			payload: geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want:    0,
+		},
+		{
+			name: "mirrored inlineData and fileData same mime counts as one",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/image.png"}}`),
+			want: 1,
+		},
+		{
+			name: "mirrored snake_case and uppercase mime counts as one",
+			payload: geminiImageResponse(
+				`{"inline_data":{"mime_type":"IMAGE/PNG","data":"` + geminiTestPNG + `"}},` +
+					`{"file_data":{"mime_type":"image/png","file_uri":"https://example.test/image.png"}}`),
+			want: 1,
+		},
+		{
+			name: "multiple mirrored images 2 inline and 2 file counts as two",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/2.png"}}`),
+			want: 2,
+		},
+		{
+			name: "multiple mirrored images 2 inline and 1 file counts as two",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}}`),
+			want: 2,
+		},
+		{
+			name: "multiple mirrored images 1 inline and 2 file counts as two",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/2.png"}}`),
+			want: 2,
+		},
+		{
+			name: "mirrored svg inlineData and fileData counts as one",
+			payload: geminiImageResponse(
+				`{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}},` +
+					`{"fileData":{"mimeType":"image/svg+xml","fileUri":"https://example.test/image.svg"}}`),
+			want: 1,
+		},
+		{
+			name: "thought inlineData and non-thought fileData same mime counts as one",
+			payload: geminiImageResponse(
+				`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+					`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/image.png"}}`),
+			want: 1,
+		},
+		{
+			name: "multiple candidates each with mirrored inlineData and fileData",
+			payload: `{"candidates":[` +
+				`{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/1.png"}}]},"finishReason":"STOP"},` +
+				`{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/2.png"}}]},"finishReason":"STOP"}` +
+				`]}`,
+			want: 2,
 		},
 		{name: "empty payload", payload: "", want: 0},
 		{name: "invalid json", payload: "not-json", want: 0},
@@ -239,7 +333,7 @@ func TestHandleNativeNonStreamingResponse_FeedsImageCounter(t *testing.T) {
 	}
 
 	svc := &GeminiMessagesCompatService{}
-	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "", nil)
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 
@@ -258,7 +352,7 @@ func TestHandleNativeNonStreamingResponse_FileDataImageBilling(t *testing.T) {
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
-	_, err := (&GeminiMessagesCompatService{}).handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	_, err := (&GeminiMessagesCompatService{}).handleNativeNonStreamingResponse(c, resp, false, nil, "", nil)
 	require.NoError(t, err)
 	const model = "gemini-nano-banana-2.1"
 	require.False(t, isImageGenerationModel(model))
@@ -276,6 +370,95 @@ func TestHandleNativeNonStreamingResponse_FileDataImageBilling(t *testing.T) {
 	require.NotNil(t, cost)
 	require.Equal(t, string(BillingModeImage), cost.BillingMode)
 	require.InDelta(t, 0.50, cost.TotalCost, 1e-12)
+}
+
+// Mirrored inlineData + fileData with the same MIME type inside one candidate
+// must be deduplicated so per-image billing charges for one image (issue #9790).
+func TestHandleNativeNonStreamingResponse_MirroredInlineAndFileDataBilling(t *testing.T) {
+	c := newGeminiImageTestContext(t)
+	beginGeminiImageOutputObservation(c)
+	body := geminiImageResponse(
+		`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+			`{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/image.png"}}`)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	_, err := (&GeminiMessagesCompatService{}).handleNativeNonStreamingResponse(c, resp, false, nil, "", nil)
+	require.NoError(t, err)
+	const model = "gemini-nano-banana-2.1"
+	require.False(t, isImageGenerationModel(model))
+	count := resolveGeminiImageCount(c, model, model)
+	require.Equal(t, 1, count)
+	groupID := int64(128)
+	svc := &GatewayService{
+		billingService: NewBillingService(&config.Config{}, nil),
+		resolver:       newOpenAIImageChannelPricingResolverForTest(t, groupID, model, 0.25),
+	}
+	cost := svc.calculateRecordUsageCost(context.Background(),
+		&ForwardResult{Model: model, ImageCount: count, ImageSize: "1K"},
+		&APIKey{GroupID: i64p(groupID), Group: &Group{ID: groupID}},
+		model, 0.15, 1.0, time.Time{})
+	require.NotNil(t, cost)
+	require.Equal(t, string(BillingModeImage), cost.BillingMode)
+	require.InDelta(t, 0.25, cost.TotalCost, 1e-12)
+}
+
+func TestGeminiForwardNative_ImageTokenAccounting(t *testing.T) {
+	const model = "gemini-nano-banana-3"
+	const image = `{"inline_data":{"mime_type":"image/png","data":"` + geminiTestPNG + `"}}`
+	const details = `,"candidates_tokens_details":[{"modality":"TEXT","token_count":20},{"modality":"image","token_count":3780}]`
+	for _, tc := range []struct {
+		name, part, breakdown string
+		wantTokens            int
+		perImage, wantWarning bool
+	}{
+		{name: "compatible usage", part: image, breakdown: details, wantTokens: 3780},
+		{name: "missing breakdown", part: image, wantWarning: true},
+		{name: "per image pricing", part: image, perImage: true},
+		{name: "model name alone", part: `{"text":"no image"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.TrimSuffix(geminiImageResponse(tc.part), "}") +
+				`,"usage_metadata":{"prompt_token_count":100,"cached_content_token_count":20,"candidates_token_count":3800,"thoughts_token_count":5` + tc.breakdown + `}}`
+			c, rec := newGeminiNativeTestContext(t)
+			account := geminiSignalTestAccount()
+			upstream := newGeminiSignalService("application/json", body)
+			result, err := upstream.ForwardNative(t.Context(), c, account, model, "generateContent", false, geminiSignalTestRequest())
+			require.NoError(t, err)
+			require.Equal(t, body, rec.Body.String())
+			if tc.part == image {
+				require.Equal(t, 1, result.ImageCount)
+			}
+			require.Equal(t, tc.wantTokens, result.Usage.ImageOutputTokens)
+			require.Equal(t, 80, result.Usage.InputTokens)
+			require.Equal(t, 20, result.Usage.CacheReadInputTokens)
+			require.Equal(t, 3805, result.Usage.OutputTokens)
+
+			const groupID int64 = 128
+			repo := &openAIRecordUsageLogRepoStub{inserted: true}
+			svc := newGatewayRecordUsageServiceForTest(repo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+			svc.resolver = newOpenAITokenImageChannelPricingResolverForTest(t, groupID, model)
+			if tc.perImage {
+				svc.resolver = newOpenAIImageChannelPricingResolverForTest(t, groupID, model, 0.25)
+			}
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			err = svc.RecordUsage(t.Context(), &RecordUsageInput{
+				Result: result, Account: account, User: &User{ID: 602},
+				APIKey: &APIKey{ID: 802, GroupID: i64p(groupID), Group: &Group{ID: groupID, RateMultiplier: 1}},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, repo.lastLog)
+			require.Equal(t, tc.wantTokens, repo.lastLog.ImageOutputTokens)
+			require.InDelta(t, float64(tc.wantTokens)*15e-6, repo.lastLog.ImageOutputCost, 1e-12)
+			require.Equal(t, tc.wantWarning, strings.Contains(logs.String(), "gemini_image_output_tokens_missing"))
+			require.NotContains(t, logs.String(), geminiTestPNG)
+		})
+	}
 }
 
 func TestObserveGeminiImageOutputs_FileDataCumulativeChunks(t *testing.T) {

@@ -554,3 +554,39 @@ func TestCompositePoolMessagesRespectsAllowMessagesDispatch(t *testing.T) {
 		require.Empty(t, h.gwUpstream.snapshot())
 	})
 }
+
+func TestCompositePoolMessagesDelegatedReadErrorAfterContent(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	h := newCompositePoolMessagesHarness(t, []*service.Account{poolOpenAIAccount(41304, 41011, 0)})
+	h.group.AllowMessagesDispatch = true
+	h.openAIUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
+		const stream = preContentHandlerCreated + `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+		return preContentSSEResponse(io.NopCloser(io.MultiReader(strings.NewReader(stream), unexpectedEOFReader{})))
+	}
+
+	body := strings.Replace(poolMessagesBody(), `"stream":false`, `"stream":true`, 1)
+	req, rec := h.newRequest(t, "/v1/messages", body, service.PlatformAnthropic, service.PlatformOpenAI)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router := gin.New()
+	router.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+		c.Keys = req.Keys
+		h.handler.Messages(c)
+	})
+	router.ServeHTTP(rec, req.Request)
+
+	calls := h.openAIUpstream.snapshot()
+	require.Len(t, calls, 1)
+	require.Equal(t, "/v1/responses", calls[0].Path)
+	require.Equal(t, http.StatusOK, rec.Code)
+	before, last, ok := strings.Cut(rec.Body.String(), "\n\nevent: error\ndata: ")
+	require.True(t, ok)
+	require.Contains(t, before, `"text":"partial"`)
+	require.NotContains(t, before, `"type":"error"`)
+	require.NotContains(t, before, "event: message_stop")
+	require.True(t, strings.HasSuffix(last, "\n\n"))
+	require.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"Upstream stream interrupted"}}`, last)
+
+	require.Equal(t, int64(1), OpsErrorLogQueueLength())
+	entry := (<-opsErrorLogQueue).entry
+	require.Equal(t, "upstream/provider/upstream_http", entry.ErrorPhase+"/"+entry.ErrorOwner+"/"+entry.ErrorSource)
+}

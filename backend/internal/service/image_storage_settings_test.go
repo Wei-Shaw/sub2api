@@ -98,6 +98,30 @@ func seedBackupS3(t *testing.T, repo *stubSettingRepo, cfg BackupS3Config) {
 
 // The admin switch must take effect without a restart: that is the entire point
 // of moving image_storage out of config.yaml (#4542).
+func TestImageTaskOffloadDisabledBetweenAcceptanceAndCompletion(t *testing.T) {
+	ctx := t.Context()
+	settings, repo, _ := newImageStorageFixture(t, config.ImageStorageConfig{})
+	seedBackupS3(t, repo, BackupS3Config{Bucket: "local-images", AccessKeyID: t.Name(), SecretAccessKey: t.Name()})
+	_, err := settings.Update(ctx, ImageStorageSettings{Enabled: true, ReuseBackupS3: true})
+	require.NoError(t, err)
+	store := &imageTaskMemoryStore{}
+	tasks := NewImageTaskServiceWithResolver(store, settings.Resolver(), 0, 0)
+	require.True(t, tasks.Enabled())
+	owner := ImageTaskOwner{UserID: 1, APIKeyID: 2}
+	task, err := tasks.Create(ctx, owner)
+	require.NoError(t, err)
+	_, err = settings.Update(ctx, ImageStorageSettings{Enabled: false, ReuseBackupS3: true})
+	require.NoError(t, err)
+	require.False(t, tasks.Enabled())
+	require.NoError(t, tasks.Complete(ctx, task.ID, 200, json.RawMessage(`{"data":[{"b64_json":"aW1hZ2U="}]}`)))
+	result, err := tasks.Get(ctx, owner, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, ImageTaskStatusFailed, result.Status)
+	require.Equal(t, 503, result.HTTPStatus)
+	require.Empty(t, result.Result)
+	require.Empty(t, store.task.Result)
+}
+
 func TestImageStorageSettingsToggleTakesEffectWithoutRestart(t *testing.T) {
 	svc, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{})
 	ctx := context.Background()

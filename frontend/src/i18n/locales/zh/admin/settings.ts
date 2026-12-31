@@ -83,7 +83,7 @@ export default {
           enabled: '启用风控中心',
           enabledHint: '关闭后管理员侧边栏入口隐藏，网关内容审计不会执行。',
           cyberSessionBlock: 'cyber 会话自动屏蔽',
-          cyberSessionBlockHint: '开启后,被上游网络安全策略(cyber_policy)拦截的会话将在 TTL 内被本地屏蔽,不再发往上游。仅屏蔽该会话,不影响同 Key 其他会话。',
+          cyberSessionBlockHint: '开启后，被上游网络安全策略（cyber_policy / Claude Safeguard）拦截的会话将在 TTL 内被本地屏蔽，不再发往上游。仅屏蔽该会话，不影响同 Key 其他会话。',
           riskControlUserAllowlist: '风控白名单',
           riskControlUserAllowlistHint: '输入任意邮箱关键词进行模糊搜索。 白名单中的用户不会触发封号或本地屏蔽，但仍然无法突破上游拦截。该功能通常用于可信的下游中转站。',
           cyberSessionBlockTTL: '屏蔽时长(秒)',
@@ -209,6 +209,10 @@ export default {
         frontendUrl: '前端地址',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: '用于生成邮件中的密码重置链接，例如 https://example.com',
+        frontendUrlAllowlist: '允许的前端地址白名单（多域名）',
+        frontendUrlAllowlistPlaceholder: 'https://mirror.example.com\nhttps://alt.example.com',
+        frontendUrlAllowlistHint: '可选，每行填写一个 http(s) URL。忘记密码请求的 Origin 精确匹配白名单中的某一项时，将使用该项配置地址生成重置链接，否则回退到默认前端地址。',
+        frontendUrlAllowlistInvalid: '无效的前端白名单地址：{url}。请填写不含认证信息、查询参数和锚点的完整 http(s) URL。',
         totp: '双因素认证 (2FA)',
         totpHint: '允许用户使用 Google Authenticator 等应用进行二次验证',
         totpKeyNotConfigured:
@@ -1345,7 +1349,7 @@ export default {
     // Error Passthrough Rules
     errorPassthrough: {
       title: '错误透传规则',
-      description: '配置上游错误如何返回给客户端',
+      description: '配置上游错误和混合分组无可用账号时的返回内容',
       createRule: '创建规则',
       editRule: '编辑规则',
       deleteRule: '删除规则',
@@ -1391,7 +1395,7 @@ export default {
         errorCodesHint: '多个错误码用逗号分隔',
         keywords: '关键词',
         keywordsPlaceholder: '每行一个关键词\ncontext limit\nmodel not supported',
-        keywordsHint: '每行一个关键词，不区分大小写',
+        keywordsHint: '每行一个关键词，不区分大小写。填写 composite_no_available_accounts 可让此规则仅匹配混合分组选不到账号的 503。',
         matchMode: '匹配模式',
         platforms: '适用平台',
         platformsHint: '不选择表示适用于所有平台',

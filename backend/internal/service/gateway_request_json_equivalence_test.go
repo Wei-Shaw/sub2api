@@ -371,7 +371,7 @@ func toolBodiesForEquivalence() []string {
 
 func TestToolHelpersMatchLegacy(t *testing.T) {
 	headers := []string{"", "fine-grained-tool-streaming-2025-05-14", "a,fine-grained-tool-streaming-2025-05-14,b"}
-	models := []string{"claude-sonnet-5-5", "claude-haiku-5-5@20260101", "claude-opus-5-5"}
+	models := []string{"claude-sonnet-5-5", "claude-haiku-5-5@20260101", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6@20261221"}
 	for _, raw := range toolBodiesForEquivalence() {
 		body := []byte(raw)
 
