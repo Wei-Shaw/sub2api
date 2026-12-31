@@ -1,0 +1,248 @@
+<!--
+  CaiXinAI 首页落地页
+  用法：后台 → 系统设置 → 通用设置 → 首页内容，整段粘贴后保存。
+  说明：此内容通过 v-html 渲染，<script> 不会执行；所有样式都限定在 .cx 下，不影响站点其他页面。
+  需要替换的占位：搜索 “TODO”。
+-->
+<style>
+.cx{--c1:#4f46e5;--c2:#7c3aed;--ink:#0f172a;--sub:#475569;--line:#e2e8f0;--bg:#f8fafc;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+  color:var(--ink);background:#fff;line-height:1.6;-webkit-font-smoothing:antialiased}
+.cx{overflow-x:hidden}
+.cx *{box-sizing:border-box}
+.cx .grid>*,.cx .two>*{min-width:0}
+.cx h2,.cx h3{font-weight:700}.cx h3{font-size:17px}
+.cx a{color:inherit;text-decoration:none}
+.cx .w{max-width:1120px;margin:0 auto;padding:0 20px}
+/* nav */
+.cx .nav{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.cx .nav .w{display:flex;align-items:center;justify-content:space-between;height:64px;gap:16px}
+.cx .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}
+.cx .logo{width:32px;height:32px;flex:none;display:block}
+.cx .links{display:flex;gap:22px;font-size:14px;color:var(--sub)}
+.cx .links a:hover{color:var(--c1)}
+.cx .acts{display:flex;gap:10px}
+.cx .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 18px;border-radius:10px;font-size:14px;font-weight:600;border:1px solid var(--line);background:#fff;transition:.15s}
+.cx .btn:hover{border-color:var(--c1);color:var(--c1)}
+.cx .btn.pri{background:linear-gradient(135deg,var(--c1),var(--c2));color:#fff;border:0;box-shadow:0 6px 18px rgba(79,70,229,.28)}
+.cx .btn.pri:hover{color:#fff;transform:translateY(-1px)}
+.cx .btn.lg{height:48px;padding:0 26px;font-size:15px;border-radius:12px}
+/* hero */
+.cx .hero{position:relative;overflow:hidden;padding:88px 0 72px;text-align:center;
+  background:radial-gradient(900px 400px at 50% -10%,rgba(124,58,237,.16),transparent 70%),radial-gradient(700px 300px at 85% 10%,rgba(79,70,229,.12),transparent 70%)}
+.cx .tag{display:inline-block;padding:6px 14px;border-radius:999px;background:#eef2ff;color:var(--c1);font-size:13px;font-weight:600;margin-bottom:20px}
+.cx h1{font-size:clamp(32px,5.2vw,54px);line-height:1.15;margin:0 0 18px;font-weight:800;letter-spacing:-.02em}
+.cx h1 em{font-style:normal;background:linear-gradient(135deg,var(--c1),var(--c2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.cx .lead{max-width:680px;margin:0 auto 32px;font-size:17px;color:var(--sub)}
+.cx .cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.cx .stats{display:flex;justify-content:center;gap:48px;flex-wrap:wrap;margin-top:52px}
+.cx .stats b{display:block;font-size:26px;font-weight:800}
+.cx .stats span{font-size:13px;color:var(--sub)}
+/* section */
+.cx section.s{padding:76px 0}
+.cx section.alt{background:var(--bg)}
+.cx .hd{text-align:center;margin-bottom:44px}
+.cx .hd h2{font-size:clamp(26px,3.4vw,34px);margin:0 0 10px;font-weight:800}
+.cx .hd p{margin:0;color:var(--sub)}
+.cx .grid{display:grid;gap:20px}
+.cx .g3{grid-template-columns:repeat(3,1fr)}
+.cx .g4{grid-template-columns:repeat(4,1fr)}
+.cx .card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:26px}
+.cx .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:#eef2ff;font-size:22px;margin-bottom:14px}
+.cx .card h3{margin:0 0 6px;font-size:17px}
+.cx .card p{margin:0;color:var(--sub);font-size:14px}
+/* clients strip */
+.cx .chips{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.cx .chip{padding:8px 16px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:14px;font-weight:600;color:#334155}
+/* pricing */
+.cx .plan{position:relative;display:flex;flex-direction:column;background:#fff;border:1px solid var(--line);border-radius:18px;padding:28px 24px}
+.cx .plan.hot{border:2px solid var(--c1);box-shadow:0 14px 40px rgba(79,70,229,.15)}
+.cx .badge{position:absolute;top:-12px;left:50%;transform:translateX(-50%);background:linear-gradient(135deg,var(--c1),var(--c2));color:#fff;font-size:12px;font-weight:700;padding:4px 12px;border-radius:999px}
+.cx .plan h3{margin:0;font-size:18px}
+.cx .plan .desc{color:var(--sub);font-size:13px;margin:4px 0 16px;min-height:20px}
+.cx .price{font-size:38px;font-weight:800;line-height:1}
+.cx .price small{font-size:15px;color:var(--sub);font-weight:500}
+.cx .plan ul{list-style:none;padding:0;margin:20px 0 24px;font-size:14px;color:#334155;flex:1}
+.cx .plan li{padding:6px 0 6px 24px;position:relative}
+.cx .plan li:before{content:"✓";position:absolute;left:0;color:var(--c1);font-weight:800}
+.cx .plan .btn{width:100%}
+.cx .note{text-align:center;color:var(--sub);font-size:13px;margin-top:22px}
+/* steps */
+.cx .step{position:relative;text-align:center}
+.cx .num{width:48px;height:48px;margin:0 auto 14px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:18px;color:#fff;background:linear-gradient(135deg,var(--c1),var(--c2))}
+/* code */
+.cx pre{margin:0;background:#0f172a;color:#e2e8f0;border-radius:14px;padding:22px;font-size:13.5px;line-height:1.7;overflow:auto;font-family:"SF Mono",Menlo,Consolas,monospace}
+.cx pre .k{color:#a5b4fc}.cx pre .c{color:#64748b}
+.cx .two{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:center}
+.cx .two h3{font-size:24px;margin:0 0 12px}
+.cx .two p{color:var(--sub);margin:0 0 18px}
+/* faq */
+.cx .faq{max-width:780px;margin:0 auto}
+.cx details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:12px}
+.cx summary{cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between}
+.cx summary::-webkit-details-marker{display:none}
+.cx summary:after{content:"+";color:var(--c1);font-size:20px;line-height:1}
+.cx details[open] summary:after{content:"−"}
+.cx details p{margin:10px 0 0;color:var(--sub);font-size:14px}
+/* final cta + footer */
+.cx .final{margin:0 20px;border-radius:24px;padding:56px 24px;text-align:center;color:#fff;background:linear-gradient(135deg,var(--c1),var(--c2))}
+.cx .final h2{margin:0 0 10px;font-size:clamp(24px,3.4vw,32px)}
+.cx .final p{margin:0 0 26px;opacity:.9}
+.cx .final .btn{background:#fff;color:var(--c1);border:0}
+.cx .final .btn.ghost{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.6)}
+.cx footer{padding:44px 0 36px;color:var(--sub);font-size:13px}
+.cx footer .w{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.cx footer a:hover{color:var(--c1)}
+.cx footer .fl{display:flex;gap:18px;flex-wrap:wrap}
+@media (max-width:900px){.cx .g4{grid-template-columns:repeat(2,1fr)}.cx .g3{grid-template-columns:1fr 1fr}.cx .two{grid-template-columns:1fr}.cx .links{display:none}}
+@media (max-width:560px){.cx .g4,.cx .g3{grid-template-columns:1fr}.cx .stats{gap:28px}.cx .acts .btn:not(.pri){display:none}}
+</style>
+
+<div class="cx">
+
+  <!-- 导航 -->
+  <header class="nav"><div class="w">
+    <a class="brand" href="/home"><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="cxlogo-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#9333ea"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#cxlogo-g)"/><path d="M44.5 21.5A15.5 15.5 0 1 0 44.5 42.5" fill="none" stroke="#fff" stroke-width="6.5" stroke-linecap="round"/><path d="M44 25.5l2.1 4.4 4.4 2.1-4.4 2.1L44 38.5l-2.1-4.4-4.4-2.1 4.4-2.1z" fill="#fff"/></svg>CaiXinAI</a>
+    <nav class="links">
+      <a href="#features">产品优势</a>
+      <a href="#pricing">套餐价格</a>
+      <a href="#how">购买流程</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+    <div class="acts">
+      <a class="btn" href="/login">登录</a>
+      <a class="btn pri" href="/register">免费注册</a>
+    </div>
+  </div></header>
+
+  <!-- 首屏 -->
+  <section class="hero"><div class="w">
+    <span class="tag">⚡ 卡密秒发 · 兑换即用</span>
+    <h1>一个 Key，畅用<br><em>Claude 与主流 AI 模型</em></h1>
+    <p class="lead">兼容 Anthropic 与 OpenAI 接口协议，Claude Code、Codex、CC Switch 改个地址就能用。按量计费、余额透明，用多少扣多少。</p>
+    <div class="cta">
+      <a class="btn pri lg" href="#pricing">查看套餐</a>
+      <a class="btn lg" href="/redeem">我有卡密，去兑换 →</a>
+    </div>
+    <div class="stats">
+      <div><b>多账号</b><span>智能调度 · 自动切换</span></div>
+      <div><b>Token 级</b><span>用量明细实时可查</span></div>
+      <div><b>7×24</b><span>服务在线</span></div>
+    </div>
+  </div></section>
+
+  <!-- 支持的客户端 -->
+  <section class="s alt" style="padding:48px 0"><div class="w">
+    <div class="hd" style="margin-bottom:24px"><p>支持主流 AI 编程工具与 SDK，开箱即用</p></div>
+    <div class="chips">
+      <span class="chip">Claude Code</span><span class="chip">Codex CLI</span><span class="chip">CC Switch</span>
+      <span class="chip">Cursor</span><span class="chip">Cherry Studio</span><span class="chip">Anthropic SDK</span><span class="chip">OpenAI SDK</span>
+    </div>
+  </div></section>
+
+  <!-- 产品优势 -->
+  <section class="s" id="features"><div class="w">
+    <div class="hd"><h2>为什么选择 CaiXinAI</h2><p>省心、透明、稳定，专注于让你把时间花在写代码上</p></div>
+    <div class="grid g3">
+      <div class="card"><div class="ic">🔀</div><h3>智能调度</h3><p>多账号池自动负载均衡，单个账号限流时自动切换，请求不中断。</p></div>
+      <div class="card"><div class="ic">💰</div><h3>按量计费</h3><p>精确到 Token 的计费与用量记录，每一笔消耗都清清楚楚。</p></div>
+      <div class="card"><div class="ic">🔌</div><h3>协议兼容</h3><p>同时兼容 Anthropic 与 OpenAI 接口，只需修改 Base URL 即可接入。</p></div>
+      <div class="card"><div class="ic">⚡</div><h3>卡密秒到</h3><p>购买后自动发卡，站内一键兑换，余额或套餐即时到账。</p></div>
+      <div class="card"><div class="ic">🔐</div><h3>Key 自主管理</h3><p>可创建多个 API Key，支持 IP 白名单、随时禁用与重建。</p></div>
+      <div class="card"><div class="ic">💬</div><h3>售后支持</h3><p>遇到问题可直接联系客服，配置接入全程协助。</p></div>
+    </div>
+  </div></section>
+
+  <!-- 套餐价格 TODO：按实际卡密修改名称、价格、内容和购买链接 -->
+  <section class="s alt" id="pricing"><div class="w">
+    <div class="hd"><h2>套餐价格</h2><p>选择适合你的卡密，购买后在站内「兑换」页面输入即可使用</p></div>
+    <div class="grid g4">
+      <div class="plan">
+        <h3>体验卡</h3><div class="desc">先试试再决定</div>
+        <div class="price">¥9.9</div>
+        <ul><li>到账余额 $5</li><li>支持全部可用模型</li><li>余额长期有效</li></ul>
+        <a class="btn" href="#contact" data-todo="替换为发卡网链接-体验卡">立即购买</a>
+      </div>
+      <div class="plan">
+        <h3>标准卡</h3><div class="desc">日常轻度使用</div>
+        <div class="price">¥49</div>
+        <ul><li>到账余额 $30</li><li>支持全部可用模型</li><li>余额长期有效</li></ul>
+        <a class="btn" href="#contact" data-todo="替换为发卡网链接-标准卡">立即购买</a>
+      </div>
+      <div class="plan hot">
+        <span class="badge">最受欢迎</span>
+        <h3>月卡</h3><div class="desc">重度编程首选</div>
+        <div class="price">¥199<small> / 30天</small></div>
+        <ul><li>30 天订阅套餐</li><li>每日额度以套餐说明为准</li><!-- TODO: 填写每日额度 --><li>优先调度通道</li></ul>
+        <a class="btn pri" href="#contact" data-todo="替换为发卡网链接-月卡">立即购买</a>
+      </div>
+      <div class="plan">
+        <h3>大额充值卡</h3><div class="desc">团队 / 高频调用</div>
+        <div class="price">¥499</div>
+        <ul><li>到账余额 $320</li><li>支持全部可用模型</li><li>可开多个 Key 分配给成员</li></ul>
+        <a class="btn" href="#contact" data-todo="替换为发卡网链接-大额卡">立即购买</a>
+      </div>
+    </div>
+    <p class="note">各模型的详细单价请查看 <a href="/model-plaza" style="color:var(--c1);font-weight:600">模型价格</a>　·　批量采购或定制套餐请联系客服</p>
+  </div></section>
+
+  <!-- 购买流程 -->
+  <section class="s" id="how"><div class="w">
+    <div class="hd"><h2>三步开始使用</h2><p>从购买到调用，最快 1 分钟</p></div>
+    <div class="grid g3">
+      <div class="step"><div class="num">1</div><h3>购买卡密</h3><p style="color:var(--sub);font-size:14px;margin:0">在上方选择套餐下单，付款后自动发放卡密。</p></div>
+      <div class="step"><div class="num">2</div><h3>注册并兑换</h3><p style="color:var(--sub);font-size:14px;margin:0">注册 CaiXinAI 账号，进入「兑换」页面输入卡密。</p></div>
+      <div class="step"><div class="num">3</div><h3>创建 Key 开用</h3><p style="color:var(--sub);font-size:14px;margin:0">在「API 密钥」创建 Key，一键导入 CC Switch 或复制配置。</p></div>
+    </div>
+  </div></section>
+
+  <!-- 接入示例 -->
+  <section class="s alt"><div class="w two">
+    <div>
+      <h3>改一个地址，就能接入</h3>
+      <p>Claude Code 只需设置两个环境变量；Codex、SDK 等使用 <code>/v1</code> 地址即可。登录后在「API 密钥 → 使用密钥」可获取各客户端的完整配置。</p>
+      <a class="btn pri" href="/register">注册获取 Key</a>
+    </div>
+<pre><span class="c"># Claude Code</span>
+<span class="k">export</span> ANTHROPIC_BASE_URL="https://caiyin.abrdns.com"
+<span class="k">export</span> ANTHROPIC_AUTH_TOKEN="sk-你的密钥"
+claude
+
+<span class="c"># OpenAI 兼容 / Codex</span>
+base_url = "https://caiyin.abrdns.com/v1"</pre>
+  </div></section>
+
+  <!-- 常见问题 -->
+  <section class="s" id="faq"><div class="w">
+    <div class="hd"><h2>常见问题</h2></div>
+    <div class="faq">
+      <details><summary>卡密在哪里兑换？</summary><p>登录后进入左侧菜单「兑换」，输入卡密点击兑换，余额或套餐会立即到账。</p></details>
+      <details><summary>余额会过期吗？</summary><p>余额卡兑换的余额长期有效；订阅类卡密按套餐天数计算有效期，从兑换时开始计时。</p></details>
+      <details><summary>支持哪些模型？</summary><p>可用模型及单价以「模型价格」页面为准，我们会持续更新。</p></details>
+      <details><summary>如何查看消耗明细？</summary><p>在「用量记录」中可查看每次调用的模型、Token 数与费用。</p></details>
+      <details><summary>请求失败或额度异常怎么办？</summary><p>请先在「用量记录」中确认报错信息，再联系客服并提供大致时间与报错截图，我们会尽快处理。</p></details>
+      <details><summary>可以退款吗？</summary><p>未兑换的卡密请联系客服处理；已兑换的余额原则上不支持退款。</p><!-- TODO: 按售后政策修改 --></details>
+    </div>
+  </div></section>
+
+  <!-- 底部 CTA -->
+  <div class="final">
+    <h2>现在开始，用 AI 写代码更快一步</h2>
+    <p>注册即可创建 API Key，兑换卡密后立即可用</p>
+    <div class="cta">
+      <a class="btn lg" href="#pricing">购买卡密</a>
+      <a class="btn lg ghost" href="/register">免费注册</a>
+    </div>
+  </div>
+
+  <footer><div class="w">
+    <div id="contact">© CaiXinAI　·　客服联系方式即将更新<!-- TODO: 填写微信 / QQ / Telegram --></div>
+    <div class="fl">
+      <a href="/model-plaza">模型价格</a>
+      <a href="/redeem">兑换卡密</a>
+      <a href="/login">登录</a>
+      <a href="/register">注册</a>
+    </div>
+  </div></footer>
+
+</div>
