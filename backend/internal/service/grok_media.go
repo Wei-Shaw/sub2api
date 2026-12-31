@@ -385,12 +385,14 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 // first observes a completed video URL. Status may omit model/duration; we fall
 // back to this snapshot, then defaults.
 type GrokVideoPendingBilling struct {
-	Model                string `json:"model"`
-	BillingModel         string `json:"billing_model,omitempty"`
-	UpstreamModel        string `json:"upstream_model,omitempty"`
-	VideoResolution      string `json:"video_resolution,omitempty"`
-	VideoDurationSeconds int    `json:"video_duration_seconds,omitempty"`
-	OriginalModel        string `json:"original_model,omitempty"`
+	// Settlement is present only for xAI video tasks accepted by this gateway.
+	Settlement           *GrokVideoSettlement `json:"settlement,omitempty"`
+	Model                string               `json:"model"`
+	BillingModel         string               `json:"billing_model,omitempty"`
+	UpstreamModel        string               `json:"upstream_model,omitempty"`
+	VideoResolution      string               `json:"video_resolution,omitempty"`
+	VideoDurationSeconds int                  `json:"video_duration_seconds,omitempty"`
+	OriginalModel        string               `json:"original_model,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
 	// first official done+video.url observation (status poll or content download),
@@ -483,6 +485,11 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 	if err != nil {
 		return err
 	}
+	if pending.Settlement != nil {
+		if queue, ok := s.cache.(GrokVideoSettlementQueue); ok {
+			return queue.ScheduleGrokVideoSettlement(ctx, key, payload, grokVideoPendingBillingTTL(s.cfg), time.Now().Add(30*time.Second))
+		}
+	}
 	return s.cache.SetGrokVideoPendingBilling(ctx, key, payload, grokVideoPendingBillingTTL(s.cfg))
 }
 
@@ -573,7 +580,8 @@ func IsGrokVideoStatusBillable(statusBody []byte) bool {
 	if !isOfficialGrokVideoStatusDone(statusBody) {
 		return false
 	}
-	return strings.TrimSpace(gjson.GetBytes(statusBody, "video.url").String()) != ""
+	videoURL := gjson.GetBytes(statusBody, "video.url")
+	return videoURL.Type == gjson.String && strings.TrimSpace(videoURL.Str) != ""
 }
 
 func isOfficialGrokVideoStatusDone(statusBody []byte) bool {
@@ -624,8 +632,9 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 			durationSeconds = pending.VideoDurationSeconds
 		}
 	}
-	if model == "" {
-		// Official default video model family when status omits model.
+	if model == "" && pending != nil {
+		// Without the create snapshot, defer defaults until completion pricing.
+		// Otherwise a missing status model silently replaces a 1.5 request.
 		model = "grok-imagine-video"
 	}
 	if billingModel == "" {
@@ -807,28 +816,20 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}, nil
 }
 
-func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
-	ctx context.Context,
-	c *gin.Context,
-	account *Account,
-	token, requestID string,
-	startTime time.Time,
-) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) newGrokVideoStatusRequest(ctx context.Context, account *Account, token, requestID string) (*http.Request, string, error) {
 	statusURL, err := buildGrokMediaURL(account, s.cfg, GrokMediaEndpointVideoStatus, requestID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-	defer releaseUpstreamCtx()
 	statusReq, err := http.NewRequestWithContext(
-		WithHTTPUpstreamRedirectsDisabled(upstreamCtx),
+		WithHTTPUpstreamRedirectsDisabled(ctx),
 		http.MethodGet,
 		statusURL,
 		nil,
 	)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	statusReq.Header.Set("Authorization", "Bearer "+token)
 	statusReq.Header.Set("Accept", "application/json")
@@ -840,6 +841,22 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
+	}
+	return statusReq, proxyURL, nil
+}
+
+func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	token, requestID string,
+	startTime time.Time,
+) (*OpenAIForwardResult, error) {
+	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
+	defer releaseUpstreamCtx()
+	statusReq, proxyURL, err := s.newGrokVideoStatusRequest(upstreamCtx, account, token, requestID)
+	if err != nil {
+		return nil, err
 	}
 	upstreamStart := time.Now()
 	statusResp, err := s.httpUpstream.Do(statusReq, proxyURL, account.ID, account.Concurrency)
