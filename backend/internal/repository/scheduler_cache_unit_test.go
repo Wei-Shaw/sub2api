@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -276,7 +277,6 @@ func TestMarshalSchedulerCacheAccountKeepsEncodingJSONWireFormat(t *testing.T) {
 			Credentials: map[string]any{},
 			Extra:       map[string]any{},
 			GroupIDs:    []int64{},
-			Groups:      []*service.Group{},
 		}},
 		{name: "nested maps and escaping", account: service.Account{
 			ID:          803,
@@ -373,6 +373,59 @@ func TestBuildSchedulerMetadataAccount_KeepsGrokMediaEligibility(t *testing.T) {
 	})
 }
 
+func TestBuildSchedulerMetadataAccount_ProjectsGrokSubscriptionTier(t *testing.T) {
+	jwt := func(tier int) string {
+		return "e30." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"tier":%d}`, tier))) + ".signature"
+	}
+
+	cases := []struct {
+		name         string
+		platform     string
+		token        string
+		saved        string
+		wantTier     string
+		wantEligible bool
+	}{
+		{"paid_live_jwt", service.PlatformGrok, jwt(7), "free", "supergrok_plus", true},
+		{"paid_saved_tier", service.PlatformGrok, "", "supergrok_plus", "supergrok_plus", true},
+		{"live_free_downgrade", service.PlatformGrok, jwt(0), "supergrok_plus", "free", false},
+		{"live_basic_downgrade", service.PlatformGrok, jwt(2), "supergrok_plus", "x_basic", false},
+		{"unclassified_billing", service.PlatformGrok, "", "", "", false},
+		{"malformed_token_fallback", service.PlatformGrok, "invalid", "supergrok_plus", "supergrok_plus", true},
+		{"other_platform_unchanged", service.PlatformOpenAI, jwt(7), "supergrok_plus", "", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			account := service.Account{
+				Platform: tc.platform,
+				Type:     service.AccountTypeOAuth,
+				Credentials: map[string]any{
+					"access_token":      tc.token,
+					"refresh_token":     "never-copy",
+					"subscription_tier": tc.saved,
+				},
+				Extra: map[string]any{
+					"grok_billing_snapshot": map[string]any{
+						"status_code":         200,
+						"monthly_limit_cents": 0,
+					},
+				},
+			}
+
+			meta := buildSchedulerMetadataAccount(account)
+
+			require.Equal(t, tc.wantTier, meta.GetCredential("subscription_tier"))
+			require.NotContains(t, meta.Credentials, "access_token")
+			require.NotContains(t, meta.Credentials, "refresh_token")
+
+			eligible, _ := meta.GrokMediaGenerationEligibility()
+			require.Equal(t, tc.wantEligible, eligible)
+			require.Equal(t, tc.saved, account.GetCredential("subscription_tier"), "projection must not mutate original credentials")
+		})
+	}
+}
+
 func TestBuildSchedulerMetadataAccount_KeepsSlimGroupMembership(t *testing.T) {
 	account := service.Account{
 		ID:       42,
@@ -461,6 +514,8 @@ func TestSchedulerMetadataPayload_KeepsOpenAIAutoResetCreditFields(t *testing.T)
 			service.OpenAIAutoResetCreditEnabledExtraKey:     true,
 			service.OpenAIAutoResetCredit5hThresholdExtraKey: 0.95,
 			service.OpenAIAutoResetCredit7dThresholdExtraKey: 0.98,
+			service.OpenAIAutoResetCredit5hDisabledExtraKey:  true,
+			service.OpenAIAutoResetCredit7dDisabledExtraKey:  true,
 			service.OpenAIAutoResetCreditStateExtraKey: map[string]any{
 				"status":          service.OpenAIAutoResetStatusAvailable,
 				"available_count": 3,
@@ -479,6 +534,8 @@ func TestSchedulerMetadataPayload_KeepsOpenAIAutoResetCreditFields(t *testing.T)
 	require.True(t, config.Enabled)
 	require.Equal(t, 0.95, config.Threshold5h)
 	require.Equal(t, 0.98, config.Threshold7d)
+	require.True(t, config.Disabled5h)
+	require.True(t, config.Disabled7d)
 
 	state, ok := cached.Extra[service.OpenAIAutoResetCreditStateExtraKey].(map[string]any)
 	require.True(t, ok, "卡状态必须进入调度投影")

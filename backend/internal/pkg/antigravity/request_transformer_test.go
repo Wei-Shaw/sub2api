@@ -2,10 +2,12 @@ package antigravity
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // TestBuildParts_ThinkingBlockWithoutSignature 测试thinking block无signature时的处理
@@ -754,4 +756,76 @@ func TestTransformClaudeToGemini_ToolResultImagesReachUpstream(t *testing.T) {
 	require.NotNil(t, userParts[3].InlineData)
 	require.Equal(t, "image/jpeg", userParts[3].InlineData.MimeType)
 	require.Equal(t, "d29ybGQ=", userParts[3].InlineData.Data)
+}
+
+func TestBuildParts_ParallelResultsWithInterleavedNotice(t *testing.T) {
+	for _, multimodal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multimodal=%t", multimodal), func(t *testing.T) {
+			content := json.RawMessage(`[
+				{"type":"tool_result","tool_use_id":"image-1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}]},
+				{"type":"text","text":"Keep this notice."},
+				{"type":"tool_result","tool_use_id":"image-2","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="}}]}
+			]`)
+			parts, stripped, err := buildParts(content, map[string]string{"image-1": "Read", "image-2": "Read"}, true, multimodal)
+			require.NoError(t, err)
+			require.False(t, stripped)
+			for i, id := range []string{"image-1", "image-2"} {
+				require.NotNil(t, parts[i].FunctionResponse)
+				require.Equal(t, id, parts[i].FunctionResponse.ID)
+			}
+			require.Equal(t, "Keep this notice.", parts[2].Text)
+			if multimodal {
+				require.Len(t, parts, 3)
+				require.Equal(t, "aGVsbG8=", parts[0].FunctionResponse.Parts[0].InlineData.Data)
+				require.Equal(t, "JVBERi0=", parts[1].FunctionResponse.Parts[0].InlineData.Data)
+			} else {
+				require.Len(t, parts, 5)
+				require.Equal(t, "aGVsbG8=", parts[3].InlineData.Data)
+				require.Equal(t, "application/pdf", parts[4].InlineData.MimeType)
+				require.Equal(t, "JVBERi0=", parts[4].InlineData.Data)
+			}
+		})
+	}
+}
+
+func TestFailedToolResultIsSentAsFunctionResponseError(t *testing.T) {
+	const image = `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}`
+	const noOutput = "Tool execution failed with no output."
+	tests := []struct {
+		name   string
+		fields string
+		want   string
+	}{
+		{"failed_string", `"is_error":true,"content":"exit 1"`, `{"error":"exit 1"}`},
+		{"failed_text_blocks", `"is_error":true,"content":[{"type":"text","text":"exit"},{"type":"text","text":"1"}]`, `{"error":"exit\n1"}`},
+		{"failed_text_and_image", `"is_error":true,"content":[{"type":"text","text":"exit 1"},` + image + `]`, `{"error":"exit 1"}`},
+		{"failed_image", `"is_error":true,"content":[` + image + `]`, `{"error":"` + noOutput + `"}`},
+		{"failed_object", `"is_error":true,"content":{"code":1}`, `{"error":"{\"code\":1}"}`},
+		{"failed_blank", `"is_error":true,"content":" "`, `{"error":"` + noOutput + `"}`},
+		{"failed_empty_array", `"is_error":true,"content":[]`, `{"error":"` + noOutput + `"}`},
+		{"failed_null", `"is_error":true,"content":null`, `{"error":"` + noOutput + `"}`},
+		{"failed_missing", `"is_error":true`, `{"error":"` + noOutput + `"}`},
+		{"succeeded", `"is_error":false,"content":"exit 0"`, `{"result":"exit 0"}`},
+		{"unmarked", `"content":"exit 0"`, `{"result":"exit 0"}`},
+	}
+	for _, tt := range tests {
+		for model, want := range map[string]string{
+			"gemini-4-neon-high": tt.want,
+			"claude-sonnet-4-5":  strings.Replace(tt.want, `{"error":`, `{"result":`, 1),
+		} {
+			t.Run(tt.name+"/"+model, func(t *testing.T) {
+				var claudeReq ClaudeRequest
+				require.NoError(t, json.Unmarshal([]byte(`{"model":"`+model+`","messages":[
+					{"role":"user","content":"run"},
+					{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}},{"type":"tool_use","id":"toolu_2","name":"Bash","input":{}}]},
+					{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1",`+tt.fields+`},{"type":"tool_result","tool_use_id":"toolu_2","content":"ok"}]}]}`), &claudeReq))
+
+				body, err := TransformClaudeToGeminiWithOptions(&claudeReq, "project-1", model, DefaultTransformOptions())
+				require.NoError(t, err)
+
+				require.JSONEq(t, want, gjson.GetBytes(body, "request.contents.2.parts.0.functionResponse.response").Raw)
+				require.JSONEq(t, `{"result":"ok"}`, gjson.GetBytes(body, "request.contents.2.parts.1.functionResponse.response").Raw)
+			})
+		}
+	}
 }

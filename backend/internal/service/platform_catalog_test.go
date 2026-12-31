@@ -26,6 +26,7 @@ func TestBuildPlatformCatalogMirrorsPlatformListAndProfiles(t *testing.T) {
 		}
 		require.NotNil(t, entry.MultiProtocol, entry.ID)
 		require.Equal(t, profile.DefaultMode, entry.MultiProtocol.DefaultMode, entry.ID)
+		require.Equal(t, profile.DefaultAPIProtocol, entry.MultiProtocol.DefaultAPIProtocol, entry.ID)
 		require.Equal(t, profile.DefaultMode, entry.MultiProtocol.Modes[0].Mode, entry.ID)
 		require.Equal(t, profile.ResponsesPath, entry.MultiProtocol.ResponsesPath, entry.ID)
 		require.Len(t, entry.MultiProtocol.Modes, len(profile.Modes), entry.ID)

@@ -77,6 +77,22 @@ func TestStripOpenAIInvalidEncryptedContentItems(t *testing.T) {
 		require.Equal(t, "input_text", survivor["type"])
 	})
 
+	t.Run("typed_map_slice_input", func(t *testing.T) {
+		t.Parallel()
+		reqBody := map[string]any{
+			"input": []map[string]any{
+				{"type": "compaction", "id": "cmp_bad", "encrypted_content": "stale-cipher"},
+				{"type": "compaction", "id": "cmp_good", "encrypted_content": "fresh-cipher"},
+			},
+		}
+		stripped := stripOpenAIInvalidEncryptedContentItems(reqBody, invalid)
+		require.Equal(t, 1, stripped)
+		input, ok := reqBody["input"].([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, input, 1)
+		require.Equal(t, "cmp_good", input[0]["id"])
+	})
+
 	t.Run("no_hit_no_change", func(t *testing.T) {
 		t.Parallel()
 		reqBody := map[string]any{
@@ -213,4 +229,211 @@ func TestOpenAIWSStateStoreInvalidEncryptedContentLineage(t *testing.T) {
 		digests := store.GetSessionInvalidEncryptedContentDigests(1, "session-c")
 		require.Len(t, digests, openAIWSInvalidEncryptedDigestsPerSession)
 	})
+
+	t.Run("per_digest_expiry_reclaim_and_cleanup", func(t *testing.T) {
+		t.Parallel()
+		raw := NewOpenAIWSStateStore(nil)
+		full := make([]string, 0, openAIWSInvalidEncryptedDigestsPerSession)
+		for i := range openAIWSInvalidEncryptedDigestsPerSession {
+			full = append(full, openAIEncryptedContentDigest(fmt.Sprintf("fill-%d", i)))
+		}
+		raw.MarkSessionInvalidEncryptedContent(1, "acct:21:601", full, time.Minute)
+		store, ok := raw.(*defaultOpenAIWSStateStore)
+		require.True(t, ok)
+
+		// 纯溢出不延长桶过期时间。
+		store.sessionInvalidEncryptedMu.RLock()
+		beforeExp := store.sessionInvalidEncrypted["1:acct:21:601"].expiresAt
+		store.sessionInvalidEncryptedMu.RUnlock()
+
+		raw.MarkSessionInvalidEncryptedContent(1, "acct:21:601", []string{"overflow-new"}, 2*time.Hour)
+		store.sessionInvalidEncryptedMu.RLock()
+		afterExp := store.sessionInvalidEncrypted["1:acct:21:601"].expiresAt
+		store.sessionInvalidEncryptedMu.RUnlock()
+		require.Equal(t, beforeExp, afterExp)
+		require.NotContains(t, raw.GetSessionInvalidEncryptedContentDigests(1, "acct:21:601"), "overflow-new")
+
+		// 过期摘要在写入批量新摘要时可回收槽位。
+		store.sessionInvalidEncryptedMu.Lock()
+		binding := store.sessionInvalidEncrypted["1:acct:21:601"]
+		for i := range 5 {
+			binding.digests[full[i]] = time.Now().Add(-time.Second)
+		}
+		store.sessionInvalidEncrypted["1:acct:21:601"] = binding
+		store.sessionInvalidEncryptedMu.Unlock()
+
+		batch := []string{"reclaimed-0", "reclaimed-1", "reclaimed-2"}
+		raw.MarkSessionInvalidEncryptedContent(1, "acct:21:601", batch, time.Minute)
+		got := raw.GetSessionInvalidEncryptedContentDigests(1, "acct:21:601")
+		require.NotContains(t, got, full[0])
+		for _, d := range batch {
+			require.Contains(t, got, d)
+		}
+
+		// 定期清理会移除活跃桶内的已过期摘要。
+		store.sessionInvalidEncryptedMu.Lock()
+		binding = store.sessionInvalidEncrypted["1:acct:21:601"]
+		binding.digests["reclaimed-0"] = time.Now().Add(-time.Second)
+		store.sessionInvalidEncrypted["1:acct:21:601"] = binding
+		cleanupExpiredInvalidEncryptedBindings(store.sessionInvalidEncrypted, time.Now(), 100)
+		_, stillInMap := store.sessionInvalidEncrypted["1:acct:21:601"].digests["reclaimed-0"]
+		store.sessionInvalidEncryptedMu.Unlock()
+		require.False(t, stillInMap)
+
+		raw.MarkSessionInvalidEncryptedContent(1, "acct:21:blank", []string{" ", "\t"}, time.Minute)
+		require.Nil(t, raw.GetSessionInvalidEncryptedContentDigests(1, "acct:21:blank"))
+	})
+}
+
+func TestExtractOpenAIInvalidEncryptedItemIDs(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		msg  string
+		want []string
+	}{
+		{
+			name: "compaction_item_with_reason",
+			msg:  "The encrypted content for item cmp_abc123 could not be verified. Reason: Encrypted content item_id did not match the target item id.",
+			want: []string{"cmp_abc123"},
+		},
+		{
+			name: "reasoning_item_with_period",
+			msg:  "The encrypted content for item rs_0123-def.",
+			want: []string{"rs_0123-def"},
+		},
+		{
+			name: "quoted_item_id",
+			msg:  `The encrypted content for item "rs_double" could not be verified`,
+			want: []string{"rs_double"},
+		},
+		{
+			name: "item_id_separator",
+			msg:  "The encrypted content for item_id: cmp_colon could not be verified",
+			want: []string{"cmp_colon"},
+		},
+		{
+			name: "generic_without_item",
+			msg:  "The encrypted content could not be verified",
+			want: nil,
+		},
+		{
+			name: "reason_only_without_for_item",
+			msg:  "Reason: Encrypted content item_id did not match the target item id.",
+			want: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, extractOpenAIInvalidEncryptedItemIDs(tc.msg))
+		})
+	}
+}
+
+func TestCollectOpenAIEncryptedContentDigestsForErrorRaw(t *testing.T) {
+	t.Parallel()
+
+	multiPayload := []byte(`{"input":[
+		{"type":"compaction","id":"cmp_bad","encrypted_content":"enc-cmp-bad"},
+		{"type":"compaction","id":"cmp_good","encrypted_content":"enc-cmp-good"},
+		{"type":"reasoning","id":"rs_1","encrypted_content":"enc-rs-1","summary":[{"type":"summary_text","text":"s1"}]},
+		{"type":"message","role":"user","content":"continue"}
+	]}`)
+
+	cases := []struct {
+		name         string
+		payload      []byte
+		errMsg       string
+		wantTargeted bool
+		wantDigests  []string
+	}{
+		{
+			name:         "named_compaction",
+			payload:      multiPayload,
+			errMsg:       "The encrypted content for item cmp_bad could not be verified. Reason: Encrypted content item_id did not match the target item id.",
+			wantTargeted: true,
+			wantDigests:  []string{openAIEncryptedContentDigest("enc-cmp-bad")},
+		},
+		{
+			name:         "named_reasoning",
+			payload:      multiPayload,
+			errMsg:       "The encrypted content for item rs_1 could not be verified.",
+			wantTargeted: true,
+			wantDigests:  []string{openAIEncryptedContentDigest("enc-rs-1")},
+		},
+		{
+			name:         "unmatched_item_falls_back_untargeted",
+			payload:      multiPayload,
+			errMsg:       "The encrypted content for item cmp_other could not be verified.",
+			wantTargeted: false,
+			wantDigests: []string{
+				openAIEncryptedContentDigest("enc-cmp-bad"),
+				openAIEncryptedContentDigest("enc-cmp-good"),
+				openAIEncryptedContentDigest("enc-rs-1"),
+			},
+		},
+		{
+			name:         "generic_single_unique_item",
+			payload:      []byte(`{"input":[{"type":"compaction","id":"cmp_only","encrypted_content":"enc-only"},{"type":"message","role":"user","content":"continue"}]}`),
+			errMsg:       "The encrypted content could not be verified",
+			wantTargeted: true,
+			wantDigests:  []string{openAIEncryptedContentDigest("enc-only")},
+		},
+		{
+			name:         "previous_response_id_disables_single_item_targeting",
+			payload:      []byte(`{"previous_response_id":"resp_prev","input":[{"type":"reasoning","id":"rs_delta","encrypted_content":"enc-delta"}]}`),
+			errMsg:       "The encrypted content could not be verified",
+			wantTargeted: false,
+			wantDigests:  []string{openAIEncryptedContentDigest("enc-delta")},
+		},
+		{
+			name:         "unmatched_id_on_single_item_is_untargeted",
+			payload:      []byte(`{"input":[{"type":"reasoning","id":"rs_local","encrypted_content":"enc-local"}]}`),
+			errMsg:       "The encrypted content for item cmp_other could not be verified.",
+			wantTargeted: false,
+			wantDigests:  []string{openAIEncryptedContentDigest("enc-local")},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			digests, targeted := collectOpenAIEncryptedContentDigestsForErrorRaw(tc.payload, tc.errMsg)
+			require.Equal(t, tc.wantTargeted, targeted)
+			require.Equal(t, tc.wantDigests, digests)
+		})
+	}
+}
+
+func TestOpenAIInvalidEncryptedContentAccountLineageIsolation(t *testing.T) {
+	t.Parallel()
+
+	svc := &OpenAIGatewayService{
+		openaiWSStateStore: NewOpenAIWSStateStore(nil),
+	}
+	badDigest := openAIEncryptedContentDigest("enc-bad")
+	ambiguousDigest := openAIEncryptedContentDigest("enc-ambiguous")
+
+	svc.markOpenAIWSInvalidEncryptedContentLineageForAccount(9, "scope-a", 21, 501, []string{badDigest}, true)
+	svc.markOpenAIWSInvalidEncryptedContentLineageForAccount(9, "scope-a", 21, 501, []string{ambiguousDigest}, false)
+
+	// 同分组、同 API Key、同账号的其他线程仅能看到精准记录。
+	otherThread := svc.invalidEncryptedContentDigestsForAccount(9, "scope-b", 21, 501)
+	require.Contains(t, otherThread, badDigest)
+	require.NotContains(t, otherThread, ambiguousDigest)
+
+	// 同线程在同账号下可同时看到精准和会话级记录。
+	sameThread := svc.invalidEncryptedContentDigestsForAccount(9, "scope-a", 21, 501)
+	require.Contains(t, sameThread, badDigest)
+	require.Contains(t, sameThread, ambiguousDigest)
+
+	// 不同账号、不同 API Key、不同分组以及 apiKeyID=0 均隔离。
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-a", 21, 502))
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-b", 21, 502))
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-b", 22, 501))
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(10, "scope-b", 21, 501))
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-b", 0, 501))
 }

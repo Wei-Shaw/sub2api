@@ -156,6 +156,13 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		)
 		if selectErr != nil {
 			if attempt == 0 {
+				if cls, ok := classifyChannelModelRestrictedError(c, selectErr, searchModel); ok {
+					c.JSON(cls.Status, gin.H{"error": gin.H{
+						"type":    cls.ErrType,
+						"message": cls.Message,
+					}})
+					return
+				}
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
 					"type":    "scheduling_error",
 					"message": selectErr.Error(),
@@ -173,6 +180,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 				return
 			}
 			break
+		}
+
+		if rejectSelectedAccountIfModerated(c, selected.Account.ID, selectionReleaseFunc(selected), webSearchSecurityAuditError) {
+			return
 		}
 
 		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected)

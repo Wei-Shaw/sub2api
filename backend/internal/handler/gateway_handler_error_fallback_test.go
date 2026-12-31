@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,6 +71,72 @@ func TestGatewayEnsureForwardErrorResponse_SkipsCommittedSSEError(t *testing.T) 
 
 	require.False(t, wrote)
 	require.Equal(t, 1, strings.Count(w.Body.String(), "event: error"))
+}
+
+// The fallback is sent only while the client has not got a complete event named error.
+// Ops reads the fallback's data line in both cases, never the event line.
+func TestGatewayEnsureForwardErrorResponse_OneErrorEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const fallback = "event: error\n" + `data: {"type":"error","error":{"type":"upstream_error","message":"Upstream request failed"}}` + "\n\n"
+	const named = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+	unnamed := strings.TrimPrefix(named, "event: error\n")
+	long := "data: {\"error\":\"" + strings.Repeat("x", opsTerminalSSEFrameProbeLimit) + "\"}\n\n"
+	const recorded = "Upstream request failed"
+	pool := opsCaptureWriterPool
+	opsCaptureWriterPool = &deterministicOpsCaptureWriterStatePool{}
+	t.Cleanup(func() { opsCaptureWriterPool = pool })
+	for _, tc := range []struct {
+		name       string
+		written    string
+		wrote      bool
+		opsStatus  int
+		opsMessage string
+	}{
+		{"ping", "event: ping\ndata: {\"type\": \"ping\"}\n\n", true, http.StatusBadGateway, recorded},
+		{"error event", named, false, http.StatusBadGateway, recorded},
+		{"error event, then a content event", named + "event: content_block_stop\ndata: {\"type\":\"content_block_stop\"}\n\n", false, http.StatusBadGateway, recorded},
+		{"error event with CRLF line ends", strings.ReplaceAll(named, "\n", "\r\n"), false, http.StatusBadGateway, recorded},
+		{"error event without a type in its data", "event: error\ndata: {\"error\":\"stream_read_error\"}\n\n", false, http.StatusBadGateway, recorded},
+		{"error event past the probe limit", "event: error\n" + long, false, http.StatusBadGateway, "upstream stream failed"},
+		{"unfinished error event past the probe limit", "event: error\n" + strings.TrimSuffix(long, "\n"), true, http.StatusBadGateway, "upstream stream failed"},
+		{"error frame without an event line", unnamed, true, http.StatusBadGateway, recorded},
+		{"error frame without an event line, then an error event", unnamed + named, false, http.StatusBadGateway, recorded},
+		{"error frame without an event line, a frame past the probe limit, then an error event", unnamed + long + named, false, http.StatusServiceUnavailable, "Overloaded"},
+		{"two spaces before the event name", strings.Replace(named, "event: error", "event:  error", 1), true, http.StatusBadGateway, recorded},
+		{"space after the event name", strings.Replace(named, "event: error", "event: error ", 1), true, http.StatusBadGateway, recorded},
+		{"longer event name", strings.Replace(named, "event: error", "event: errors", 1), true, http.StatusBadGateway, recorded},
+		{"unfinished error event", strings.TrimSuffix(named, "\n"), true, http.StatusBadGateway, "upstream stream failed"},
+		{"unfinished error event with CRLF line ends", strings.ReplaceAll(strings.TrimSuffix(named, "\n"), "\n", "\r\n"), true, http.StatusBadGateway, "upstream stream failed"},
+		{"unfinished content event", "event: content_block_delta\ndata: {\"type\":\n", true, http.StatusOK, recorded},
+	} {
+		for _, size := range []int{len(tc.written), 1} {
+			t.Run(fmt.Sprintf("%s, %d bytes a write", tc.name, size), func(t *testing.T) {
+				setupOpsErrorLogTestQueue(t, 2)
+				router := gin.New()
+				router.Use(OpsErrorLoggerMiddleware(service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)))
+				router.POST(EndpointMessages, func(c *gin.Context) {
+					c.Header("Content-Type", "text/event-stream")
+					for chunk := range slices.Chunk([]byte(tc.written), size) {
+						_, _ = c.Writer.Write(chunk)
+					}
+					require.Equal(t, tc.wrote, (&GatewayHandler{}).ensureForwardErrorResponse(c, false))
+				})
+				rec := httptest.NewRecorder()
+
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, EndpointMessages, nil))
+
+				want := tc.written
+				if tc.wrote {
+					want += fallback
+				}
+				require.Equal(t, want, rec.Body.String())
+				require.Equal(t, int64(1), OpsErrorLogEnqueuedTotal())
+				entry := (<-opsErrorLogQueue).entry
+				require.Equal(t, tc.opsStatus, entry.StatusCode)
+				require.Equal(t, tc.opsMessage, entry.ErrorMessage)
+			})
+		}
+	}
 }
 
 // 客户端已断开且响应未提交：不补写 502，标记 499 供访问日志与 ops 归类。

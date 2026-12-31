@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -119,6 +120,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				if !clientDisconnected {
 					flusher.Flush()
 				}
+				UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.err != nil {
@@ -127,6 +129,23 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				}
 				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
+				}
+				lowerStreamErr := strings.ToLower(ev.err.Error())
+				if strings.Contains(lowerStreamErr, bedrockContentFilterMarker) ||
+					strings.Contains(lowerStreamErr, "guardrail intervened") ||
+					strings.Contains(lowerStreamErr, "blocked by guardrail") {
+					errText := sanitizeUpstreamErrorMessage(ev.err.Error())
+					MarkOpsCyberPolicy(c, CyberPolicyMark{
+						Code:           ContentModerationActionClaudeSafeguard,
+						Action:         ContentModerationActionClaudeSafeguard,
+						Category:       ContentModerationActionClaudeSafeguard + ":content_filter",
+						Provider:       claudeAccountPlatform(account),
+						Message:        errText,
+						Body:           errText,
+						UpstreamStatus: http.StatusBadRequest,
+						UpstreamInTok:  usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens,
+						UpstreamOutTok: usage.OutputTokens,
+					})
 				}
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("bedrock stream read error: %w", ev.err)
 			}
@@ -151,6 +170,11 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 
 			// 确定 SSE event type
 			eventType := gjson.GetBytes(sseData, "type").String()
+			if strings.EqualFold(strings.TrimSpace(eventType), "error") {
+				MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, sseData, usage)
+			} else {
+				MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), sseData, usage)
+			}
 
 			// 写入标准 SSE 格式
 			if !clientDisconnected {

@@ -221,7 +221,7 @@ func TestOpenAIForwardNonStreamSuccessAfterLongGeneration(t *testing.T) {
 	require.NotNil(t, result.FirstTokenMs, "buffered SSE TTFT comes from the first semantic delta")
 	require.Contains(t, w.body(), `"hi"`)
 
-	// A >90s upstream delay is simulated through the observer clock, not a sleep.
+	// The >90s threshold is simulated through the observer clock, not a sleep.
 	observer := newOpenAIFirstOutputObserver(io.NopCloser(strings.NewReader(deliveryCompletedSSE)), time.Now().Add(-120*time.Second))
 	_, _ = io.ReadAll(observer)
 	require.NotNil(t, observer.FirstOutputMs())

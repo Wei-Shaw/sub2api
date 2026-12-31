@@ -144,7 +144,14 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		injectedBody = reconciled
 	}
 
-	injectedBody = ensureGeminiFunctionCallThoughtSignatures(injectedBody)
+	// Some Gemini clients (e.g. go-genai based ones) drop functionCall.id /
+	// functionResponse.id when replaying history. Antigravity forwards Claude
+	// models to Anthropic, which requires tool_use.id, so fill them in (#9481).
+	baseInjectedBody := ensureGeminiFunctionCallIDs(injectedBody)
+	injectedBody = baseInjectedBody
+	if !isClaudeModelName(mappedModel) {
+		injectedBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+	}
 
 	// 包装请求
 	wrappedBody, err := s.wrapV1InternalRequest(projectID, mappedModel, injectedBody)
@@ -178,10 +185,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	if err != nil {
 		// 检查是否是账号切换信号，转换为 UpstreamFailoverError 让 Handler 切换账号
 		if switchErr, ok := IsAntigravityAccountSwitchError(err); ok {
-			return nil, &UpstreamFailoverError{
-				StatusCode:        http.StatusServiceUnavailable,
-				ForceCacheBilling: switchErr.IsStickySession,
-			}
+			return nil, switchErr.failoverError()
 		}
 		// 区分客户端取消和真正的上游失败，返回更准确的错误消息
 		if c.Request.Context().Err() != nil {
@@ -210,7 +214,11 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 			if fallbackModel != "" && fallbackModel != mappedModel {
 				logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity] Model not found (%s), retrying with fallback model %s (account: %s)", mappedModel, fallbackModel, account.Name)
 
-				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, injectedBody)
+				fallbackBody := baseInjectedBody
+				if !isClaudeModelName(fallbackModel) {
+					fallbackBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+				}
+				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, fallbackBody)
 				if err == nil {
 					fallbackReq, err := antigravity.NewAPIRequest(ctx, upstreamAction, accessToken, fallbackWrapped)
 					if err == nil {
@@ -236,6 +244,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusBadRequest &&
 			s.settingService != nil &&
 			s.settingService.IsSignatureRectifierEnabled(ctx) &&
+			!isClaudeModelName(mappedModel) &&
 			isSignatureRelatedError(signatureCheckBody) &&
 			bytes.Contains(injectedBody, []byte(`"thoughtSignature"`)) {
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(signatureCheckBody)))
@@ -307,21 +316,8 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 						}
 					}
 				} else {
-					if switchErr, ok := IsAntigravityAccountSwitchError(retryErr); ok {
-						appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-							ProxyID:            opsUpstreamProxyID(account),
-							ProxyName:          opsUpstreamProxyName(account),
-							Platform:           account.Platform,
-							AccountID:          account.ID,
-							AccountName:        account.Name,
-							UpstreamStatusCode: http.StatusServiceUnavailable,
-							Kind:               "failover",
-							Message:            sanitizeUpstreamErrorMessage(retryErr.Error()),
-						})
-						return nil, &UpstreamFailoverError{
-							StatusCode:        http.StatusServiceUnavailable,
-							ForceCacheBilling: switchErr.IsStickySession,
-						}
+					if failover := antigravityRetrySwitchToFailover(c, account, retryErr); failover != nil {
+						return nil, failover
 					}
 					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 						ProxyID:            opsUpstreamProxyID(account),
@@ -355,7 +351,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		if unwrapErr != nil || len(unwrappedForOps) == 0 {
 			unwrappedForOps = respBody
 		}
-		s.handleUpstreamError(ctx, prefix, account, resp.StatusCode, resp.Header, respBody, originalModel, forwardOpts.groupID, forwardOpts.sessionHash, isStickySession)
+		s.handleUpstreamErrorAfterRetryLoop(ctx, c, prefix, account, resp.StatusCode, resp.Header, respBody, originalModel, forwardOpts.groupID, forwardOpts.sessionHash, isStickySession)
 		upstreamMsg := strings.TrimSpace(extractAntigravityErrorMessage(unwrappedForOps))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 		upstreamDetail := s.getUpstreamErrorDetail(unwrappedForOps)
@@ -615,4 +611,78 @@ func filterEmptyPartsFromGeminiRequest(body []byte) ([]byte, error) {
 
 	payload["contents"] = filtered
 	return json.Marshal(payload)
+}
+
+// ensureGeminiFunctionCallIDs fills missing functionCall.id values and gives the
+// matching id-less functionResponse the same id. Responses are paired with the
+// calls of the most recent model turn by name, in FIFO order, so parallel calls
+// to the same tool stay distinct. IDs are derived from the part position, which
+// keeps them stable across turns. Existing ids are left untouched.
+func ensureGeminiFunctionCallIDs(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"functionCall"`)) {
+		return body
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return body
+	}
+	contentsAny, ok := payload["contents"].([]any)
+	if !ok || len(contentsAny) == 0 {
+		return body
+	}
+
+	modified := false
+	pending := map[string][]string{}
+	for ci, c := range contentsAny {
+		cm, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		partsAny, ok := cm["parts"].([]any)
+		if !ok {
+			continue
+		}
+		if role, _ := cm["role"].(string); role == "model" {
+			// Only calls from the latest model turn can still be answered.
+			pending = map[string][]string{}
+		}
+		for pi, p := range partsAny {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if fc, ok := pm["functionCall"].(map[string]any); ok {
+				if id, _ := fc["id"].(string); strings.TrimSpace(id) != "" {
+					continue
+				}
+				name, _ := fc["name"].(string)
+				id := fmt.Sprintf("call_%d_%d", ci, pi)
+				fc["id"] = id
+				pending[name] = append(pending[name], id)
+				modified = true
+				continue
+			}
+			if fr, ok := pm["functionResponse"].(map[string]any); ok {
+				if id, _ := fr["id"].(string); strings.TrimSpace(id) != "" {
+					continue
+				}
+				name, _ := fr["name"].(string)
+				if queue := pending[name]; len(queue) > 0 {
+					fr["id"] = queue[0]
+					pending[name] = queue[1:]
+					modified = true
+				}
+			}
+		}
+	}
+
+	if !modified {
+		return body
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return out
 }

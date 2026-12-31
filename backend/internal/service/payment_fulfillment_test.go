@@ -678,12 +678,47 @@ func TestValidateProviderNotificationMetadataRejectsStripeCurrencyMismatch(t *te
 	assert.ErrorContains(t, err, "stripe currency mismatch")
 }
 
+func paymentAmountToleranceForCurrency(currency string) float64 {
+	return paymentAmountToleranceDecimalForCurrency(currency).InexactFloat64()
+}
+
 func TestPaymentAmountToleranceForThreeDecimalCurrency(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, amountToleranceCNY, paymentAmountToleranceForCurrency("CNY"))
 	assert.Equal(t, amountToleranceCNY, paymentAmountToleranceForCurrency("JPY"))
 	assert.InDelta(t, 0.0005, paymentAmountToleranceForCurrency("KWD"), 1e-12)
+}
+
+func TestPaymentAmountDiffExceedsTolerance_IEEE754OneCentBoundaries(t *testing.T) {
+	t.Parallel()
+
+	// 20.01 - 20.00 in IEEE-754 float64 is 0.010000000000001563 (> 0.01),
+	// which previously rejected exact 1-cent floating fee offsets (#9521).
+	for _, tc := range []struct {
+		name     string
+		actual   float64
+		expected float64
+		currency string
+		exceeds  bool
+	}{
+		{name: "exact match", actual: 20.00, expected: 20.00, currency: "CNY", exceeds: false},
+		{name: "20.01 vs 20.00 exact 1-cent upper boundary", actual: 20.01, expected: 20.00, currency: "CNY", exceeds: false},
+		{name: "19.99 vs 20.00 exact 1-cent lower boundary", actual: 19.99, expected: 20.00, currency: "CNY", exceeds: false},
+		{name: "100.01 vs 100.00 exact 1-cent upper boundary", actual: 100.01, expected: 100.00, currency: "USD", exceeds: false},
+		{name: "20.02 vs 20.00 exceeds 1-cent tolerance", actual: 20.02, expected: 20.00, currency: "CNY", exceeds: true},
+		{name: "19.98 vs 20.00 exceeds 1-cent tolerance", actual: 19.98, expected: 20.00, currency: "CNY", exceeds: true},
+		{name: "KWD 0.0005 exact boundary", actual: 10.0005, expected: 10.000, currency: "KWD", exceeds: false},
+		{name: "KWD 0.001 exceeds 3-decimal tolerance", actual: 10.001, expected: 10.000, currency: "KWD", exceeds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.exceeds, paymentAmountDiffExceedsTolerance(tc.actual, tc.expected, tc.currency))
+		})
+	}
+
+	assert.False(t, paymentAmountExceedsByMoreThanTolerance(20.01, 20.00, "CNY"))
+	assert.True(t, paymentAmountExceedsByMoreThanTolerance(20.02, 20.00, "CNY"))
+	assert.Equal(t, 20.40, calculateGatewayRefundAmount(20.00, 20.40, 20.01, "CNY"))
 }
 
 func TestRetryFulfillmentRejectsFreshRechargingLease(t *testing.T) {
@@ -1293,3 +1328,46 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 
 var _ AffiliateRepository = (*paymentFulfillmentAffiliateRepoStub)(nil)
 var _ SettingRepository = (*paymentFulfillmentSettingRepoStub)(nil)
+
+// Reproduces a production incident: the order expired locally, the user then
+// paid on EasyPay's still-open cashier, and the verified success callback
+// arrived six minutes after expiry. It was dropped and never credited.
+func TestPaymentNotificationRecoversOrderPaidLongAfterExpiry(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	expiredAt := time.Now().Add(-6 * time.Minute)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusExpired, expiredAt)
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).
+		SetOrderType(payment.OrderTypeBalance).
+		ClearPlanID().
+		ClearSubscriptionGroupID().
+		ClearSubscriptionDays().
+		ClearPaidAt().
+		SetUpdatedAt(expiredAt).
+		Save(ctx)
+	require.NoError(t, err)
+
+	credited := 0.0
+	userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID, Balance: 0}}
+	userRepo.updateBalanceFn = func(_ context.Context, _ int64, amount float64) error {
+		credited += amount
+		return nil
+	}
+	redeemService := NewRedeemService(&paymentFulfillmentRedeemRepo{}, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	svc := &PaymentService{entClient: client, redeemService: redeemService, userRepo: userRepo}
+
+	err = svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		TradeNo: "easypay-late-trade",
+		OrderID: order.OutTradeNo,
+		Amount:  order.PayAmount,
+		Status:  payment.NotificationStatusSuccess,
+	}, payment.TypeAlipay)
+	require.NoError(t, err)
+
+	require.InDelta(t, order.Amount, credited, 1e-8, "a verified payment must be credited however late it arrives")
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
+	require.Equal(t, "easypay-late-trade", reloaded.PaymentTradeNo)
+}

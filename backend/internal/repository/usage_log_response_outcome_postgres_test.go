@@ -1,11 +1,15 @@
-//go:build integration
+//go:build deliverydb
 
 package repository
 
 import (
 	"context"
+	"database/sql"
+	"io/fs"
+	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -13,16 +17,47 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/usagelog"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
-// The standard integration harness owns this disposable PostgreSQL database.
+// This opt-in regression never starts containers or connects to an application
+// database. Its database name is intentionally constrained to a disposable
+// timeout test database; CI/test operators must supply the explicit DSN.
 func TestResponseOutcomePostgresPersistenceAndAccounting(t *testing.T) {
+	dsn := os.Getenv("SUB2API_DELIVERY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SUB2API_DELIVERY_TEST_DSN for isolated PostgreSQL regression")
+	}
+	require.Contains(t, dsn, "/sub2api_test_timeout_20261003")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	db := integrationDB
-	// A legacy-shaped insert leaves the additive outcome column NULL.
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, db.PingContext(ctx))
+	var databaseName string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName))
+	require.Equal(t, "sub2api_test_timeout_20261003", databaseName)
+
+	// Exercise the additive migration against an existing v0.2.13 row.
+	var exists bool
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT to_regclass('public.usage_logs') IS NOT NULL").Scan(&exists))
+	if !exists {
+		baseline := fstest.MapFS{}
+		entries, err := fs.ReadDir(migrations.FS, ".")
+		require.NoError(t, err)
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Name() == "256_add_usage_log_response_outcome.sql" {
+				continue
+			}
+			content, err := fs.ReadFile(migrations.FS, entry.Name())
+			require.NoError(t, err)
+			baseline[entry.Name()] = &fstest.MapFile{Data: content, Mode: 0444}
+		}
+		require.NoError(t, applyMigrationsFS(ctx, db, baseline))
+	}
 	// Synthetic fixtures use no upstream credentials.
 	var userID, keyID, secondKeyID, accountID, groupID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES ('delivery-timeout-fixture@example.invalid','fixture-only') RETURNING id`).Scan(&userID))
@@ -41,6 +76,7 @@ func TestResponseOutcomePostgresPersistenceAndAccounting(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Minute)
 	var legacyID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO usage_logs(user_id,api_key_id,account_id,group_id,request_id,model,input_tokens,output_tokens,total_cost,actual_cost,created_at) VALUES($1,$2,$3,$4,'client:legacy-fixture','delivery-fixture-gpt',7,3,0.01,0.01,$5) RETURNING id`, userID, keyID, accountID, groupID, at).Scan(&legacyID))
+	require.NoError(t, ApplyMigrations(ctx, db))
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	repo := newUsageLogRepositoryWithSQL(client, db)
 	ops := &opsRepository{db: db}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,6 +145,24 @@ func (s *httpUpstreamStub) DoWithTLS(_ *http.Request, _ string, _ int64, _ int, 
 	return s.resp, s.err
 }
 
+// readUpstreamRequestBody 返回解压后的请求体，并把原始字节放回 req.Body 供后续读取。
+func readUpstreamRequestBody(req *http.Request) ([]byte, error) {
+	wire, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	req.Body = io.NopCloser(bytes.NewReader(wire))
+	if req.Header.Get("Content-Encoding") != "gzip" {
+		return wire, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(wire))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = reader.Close() }()
+	return io.ReadAll(reader)
+}
+
 type queuedHTTPUpstreamStub struct {
 	responses     []*http.Response
 	errors        []error
@@ -154,9 +173,11 @@ type queuedHTTPUpstreamStub struct {
 
 func (s *queuedHTTPUpstreamStub) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	if req != nil && req.Body != nil {
-		body, _ := io.ReadAll(req.Body)
+		body, err := readUpstreamRequestBody(req)
+		if err != nil {
+			return nil, err
+		}
 		s.requestBodies = append(s.requestBodies, body)
-		req.Body = io.NopCloser(bytes.NewReader(body))
 	} else {
 		s.requestBodies = append(s.requestBodies, nil)
 	}
@@ -1427,6 +1448,37 @@ func TestHandleGeminiStreamingResponse_EventSeparatorIsExactlyOneBlankLine(t *te
 	for _, token := range strings.Split(strings.TrimSuffix(body, "\n\n"), "\n\n") {
 		prefix, _, _ := strings.Cut(token, ":")
 		require.Equal(t, "data", prefix, "token %q would be rejected by a \\n\\n-delimited SSE parser", token)
+	}
+}
+
+func TestHandleGeminiStreamingResponse_ForwardedCommentFrames(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityTestService(&config.Config{
+		Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+	})
+	const first = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"first"}]}}]}` + "\n\n"
+	const second = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"second"}]}}]}` + "\n\n"
+	const comment = ": upstream"
+	const stream = first + comment + "\r\n\r\n" + second
+
+	for _, tc := range []struct {
+		name             string
+		userAgent        string
+		forwardedComment string
+	}{
+		{"js-genai", "google-genai-sdk/3.6.0 gl-node/v26.13.1", comment + "\n\n"},
+		{"go-genai", "google-genai-sdk/1.71.0 gl-go/go1.27.4", ""},
+		{"python-genai", "google-genai-sdk/1.20.0 gl-python/3.12.4", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newAntigravityCompatContext(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent", nil)
+			c.Request.Header.Set("User-Agent", tc.userAgent)
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(stream)), Header: http.Header{}}
+
+			_, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+			require.NoError(t, err)
+			require.Equal(t, first+tc.forwardedComment+second, rec.Body.String())
+		})
 	}
 }
 

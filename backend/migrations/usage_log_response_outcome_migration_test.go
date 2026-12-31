@@ -8,7 +8,7 @@ import (
 )
 
 func TestUsageLogResponseOutcomeMigrationIsAdditiveAndNullable(t *testing.T) {
-	content, err := FS.ReadFile("242_add_usage_log_response_outcome.sql")
+	content, err := FS.ReadFile("256_add_usage_log_response_outcome.sql")
 	require.NoError(t, err)
 	sql := strings.Join(strings.Fields(string(content)), " ")
 	require.Contains(t, sql, "ADD COLUMN IF NOT EXISTS response_outcome VARCHAR(32);")

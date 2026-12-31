@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
@@ -56,23 +57,31 @@ func openAICompactClientWantsStream(c *gin.Context) bool {
 // 必须接管一切写回：非 2xx 或不可合成的响应降级为 response.failed 终止事件，
 // 不能再返回 false（否则调用方的 JSON 写回会与已提交的 SSE 流交错）。
 func writeOpenAICompactSSEBridge(c *gin.Context, statusCode int, finalResponse []byte) bool {
-	handled, _ := writeOpenAICompactSSEBridgeWithCheck(c, statusCode, finalResponse, false)
+	handled, _ := writeOpenAICompactSSEBridgeWithCheck(c, statusCode, finalResponse, false, false)
 	return handled
 }
 
 // writeOpenAICompactSSEBridgeForAccount keeps the existing other-vendor bridge
 // contract while making covered GPT compact responses use checked delivery.
 func writeOpenAICompactSSEBridgeForAccount(c *gin.Context, account *Account, statusCode int, finalResponse []byte) (bool, error) {
-	return writeOpenAICompactSSEBridgeWithCheck(c, statusCode, finalResponse, account != nil && account.IsOpenAI())
+	return writeOpenAICompactSSEBridgeWithCheck(c, statusCode, finalResponse, false, account != nil && account.IsOpenAI())
 }
 
-func writeOpenAICompactSSEBridgeWithCheck(c *gin.Context, statusCode int, finalResponse []byte, checked bool) (bool, error) {
-	if c == nil || !openAICompactClientWantsStream(c) {
+func isOpenAISSEStreamCommitted(c *gin.Context) bool {
+	if StopOpenAICompactSSEKeepaliveCommitted(c) {
+		return true
+	}
+	return c != nil && c.Writer != nil && c.Writer.Written() &&
+		strings.HasPrefix(strings.ToLower(c.Writer.Header().Get("Content-Type")), "text/event-stream")
+}
+
+func writeOpenAICompactSSEBridgeWithCheck(c *gin.Context, statusCode int, finalResponse []byte, forceStream, checked bool) (bool, error) {
+	if c == nil || (!forceStream && !openAICompactClientWantsStream(c)) {
 		return false, nil
 	}
 	// 先停心跳再写回，避免注释行与最终事件交错；停止后经互斥锁与心跳
 	// goroutine 建立 happens-before，可安全接管 ResponseWriter。
-	committed := StopOpenAICompactSSEKeepaliveCommitted(c)
+	committed := isOpenAISSEStreamCommitted(c)
 	if statusCode < 200 || statusCode >= 300 {
 		if committed {
 			return true, writeOpenAICompactSSEFailureWithCheck(c, statusCode, finalResponse, checked)
@@ -103,9 +112,6 @@ func writeOpenAICompactSSEBridgeWithCheck(c *gin.Context, statusCode int, finalR
 	return true, nil
 }
 
-// writeOpenAICompactSSEFailureWithCheck 从上游错误 body 提取错误消息后，以
-// response.failed 终止事件回传。仅用于心跳已提交 200、无法再按 HTTP 状态码
-// 回传错误的场景。
 func writeOpenAICompactSSEFailureWithCheck(c *gin.Context, statusCode int, errorBody []byte, checked bool) error {
 	message := ""
 	if len(errorBody) > 0 {
@@ -126,10 +132,57 @@ func writeOpenAICompactSSEFailureMessage(c *gin.Context, statusCode int, errType
 }
 
 func writeOpenAICompactSSEFailureMessageWithCheck(c *gin.Context, statusCode int, errType, message string, checked bool) error {
+	return writeOpenAICompactSSEFailureEvent(c, statusCode, errType, errType, message, checked)
+}
+
+// writeOpenAICompactSSEFailureWithCode 同 writeOpenAICompactSSEFailureMessage，
+// 但 response.error.code 使用调用方给出的结构化错误码（如
+// invalid_encrypted_content），供客户端区分确定性请求失败；code 为空时回落
+// upstream_error。ops 侧的错误类型保持 upstream_error 不变。message 由调用方
+// 负责脱敏。
+//
+// 容量降载码（server_is_overloaded / slow_down）不得原样写进 response.failed：
+// Codex 把它们判为致命错误并直接终止会话，所有写 response.failed 的路径都改写为
+// 可重试的 openAICapacityShedRetryableClientCode（见该常量注释）。
+func writeOpenAICompactSSEFailureWithCode(c *gin.Context, statusCode int, code, message string, checked bool) error {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "":
+		code = "upstream_error"
+	case "server_is_overloaded", "slow_down":
+		code = openAICapacityShedRetryableClientCode
+	}
+	return writeOpenAICompactSSEFailureEvent(c, statusCode, "upstream_error", code, message, checked)
+}
+
+func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrType, code, message string, checked bool) error {
+	return writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, opsErrType, code, message, false, checked)
+}
+
+func writeOpenAICompactSSERequestScopedFailureEvent(c *gin.Context, statusCode int, opsErrType, code, message string) {
+	_ = writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, opsErrType, code, message, true, false)
+}
+
+func writeOpenAICompactSSEFailureEventWithOptions(c *gin.Context, statusCode int, opsErrType, code, message string, requestScoped, checked bool) error {
 	if c == nil {
 		return nil
 	}
-	MarkOpsStreamError(c, errType, message, statusCode)
+	if requestScoped {
+		MarkOpsStreamErrorValue(c, OpsStreamError{
+			ErrType:        opsErrType,
+			Code:           code,
+			Message:        message,
+			IntendedStatus: statusCode,
+			RequestScoped:  true,
+		})
+	} else {
+		MarkOpsStreamError(c, opsErrType, message, statusCode)
+	}
+	model := ""
+	if c.Request != nil {
+		ctx := c.Request.Context()
+		model, _ = ctx.Value(ctxkey.Model).(string)
+		model = compositeClientModel(ctx, model)
+	}
 	payload, err := json.Marshal(map[string]any{
 		"type":            "response.failed",
 		"sequence_number": 0,
@@ -139,10 +192,11 @@ func writeOpenAICompactSSEFailureMessageWithCheck(c *gin.Context, statusCode int
 			// 严格客户端把 created_at 当必填字段，缺失会反序列化失败，
 			// 终止事件就白发了（退化成盲重连）。与 writeResponsesFailedSSE 对齐。
 			"created_at": time.Now().Unix(),
+			"model":      model,
 			"status":     "failed",
 			"output":     []any{},
 			"error": map[string]any{
-				"code":    errType,
+				"code":    code,
 				"message": message,
 			},
 		},

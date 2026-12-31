@@ -24,11 +24,12 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 	}
 
 	var blocks []AnthropicContentBlock
+	var refused bool
 
 	for _, item := range resp.Output {
 		switch item.Type {
 		case "reasoning":
-			reasoningText := responsesReasoningText(item)
+			reasoningText := responsesReasoningText(&ReasoningJoiner{}, 0, item)
 			// Always surface encrypted_content as thinking.signature so Claude
 			// Code / multi-turn clients can send it back. Signature-only
 			// thinking blocks are valid when the model omits a visible summary.
@@ -41,11 +42,9 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 			}
 		case "message":
 			for _, part := range item.Content {
-				if part.Type == "output_text" && part.Text != "" {
-					blocks = append(blocks, AnthropicContentBlock{
-						Type: "text",
-						Text: part.Text,
-					})
+				refused = refused || part.Type == "refusal"
+				if text := anthropicMessageText(part); text != "" {
+					blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: text})
 				}
 			}
 		case "function_call":
@@ -53,9 +52,24 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 				Type:  "tool_use",
 				ID:    fromResponsesCallID(item.CallID),
 				Name:  item.Name,
-				Input: sanitizeAnthropicToolUseInput(item.Name, item.Arguments),
+				Input: anthropicToolUseInput(item.Type, item.Name, item.Arguments),
 			})
+		case "custom_tool_call":
+			if !resp.RenderCustomToolCalls || (resp.XAIServerSideSearch && IsServerSideSearchCall(item.Type, item.CallID)) {
+				continue
+			}
+			blocks = append(blocks, AnthropicContentBlock{
+				Type:  "tool_use",
+				ID:    fromResponsesCallID(item.CallID),
+				Name:  item.Name,
+				Input: anthropicToolUseInput(item.Type, item.Name, item.Input),
+			})
+		case "tool_search_call":
+			blocks = append(blocks, toolSearchCallToolUse(item))
 		case "web_search_call":
+			if item.Status != "completed" {
+				continue
+			}
 			toolUseID := "srvtoolu_" + item.ID
 			query := ""
 			if item.Action != nil {
@@ -68,11 +82,10 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 				Name:  "web_search",
 				Input: inputJSON,
 			})
-			emptyResults, _ := json.Marshal([]struct{}{})
 			blocks = append(blocks, AnthropicContentBlock{
 				Type:      "web_search_tool_result",
 				ToolUseID: toolUseID,
-				Content:   emptyResults,
+				Content:   webSearchCallResults(&item),
 			})
 		}
 	}
@@ -82,7 +95,7 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 	}
 	out.Content = blocks
 
-	out.StopReason = AnthropicStopReasonPtr(responsesStatusToAnthropicStopReason(resp.Status, resp.IncompleteDetails, blocks))
+	out.StopReason = AnthropicStopReasonPtr(responsesStatusToAnthropicStopReason(resp, containsAnthropicToolUseBlock(blocks), refused))
 
 	if resp.Usage != nil {
 		out.Usage = anthropicUsageFromResponsesUsage(resp.Usage)
@@ -116,21 +129,34 @@ func anthropicUsageFromResponsesUsage(usage *ResponsesUsage) AnthropicUsage {
 	}
 }
 
-func responsesStatusToAnthropicStopReason(status string, details *ResponsesIncompleteDetails, blocks []AnthropicContentBlock) string {
-	switch status {
-	case "incomplete":
-		if details != nil && details.Reason == "max_output_tokens" {
-			return "max_tokens"
-		}
-		return "end_turn"
-	case "completed":
-		if containsAnthropicToolUseBlock(blocks) {
-			return "tool_use"
-		}
-		return "end_turn"
-	default:
-		return "end_turn"
+// Messages has no separate refusal content block. Preserve the explanation as
+// visible text and signal the refusal in stop_reason.
+func anthropicMessageText(part ResponsesContentPart) string {
+	switch part.Type {
+	case "output_text":
+		return part.Text
+	case "refusal":
+		return part.Refusal
 	}
+	return ""
+}
+
+func responsesStatusToAnthropicStopReason(resp *ResponsesResponse, hasToolCall, refused bool) string {
+	if resp != nil && resp.Status == "incomplete" && resp.IncompleteDetails != nil {
+		switch resp.IncompleteDetails.Reason {
+		case "max_output_tokens":
+			return "max_tokens"
+		case "content_filter":
+			return "refusal"
+		}
+	}
+	if refused {
+		return "refusal"
+	}
+	if resp != nil && resp.Status == "completed" && hasToolCall {
+		return "tool_use"
+	}
+	return "end_turn"
 }
 
 func containsAnthropicToolUseBlock(blocks []AnthropicContentBlock) bool {
@@ -140,6 +166,26 @@ func containsAnthropicToolUseBlock(blocks []AnthropicContentBlock) bool {
 		}
 	}
 	return false
+}
+
+// anthropicToolUseInput returns the input of a non-streaming tool_use block,
+// which must be a JSON object. An object is kept as it is. A function_call whose
+// arguments are not an object (truncated by max_output_tokens, or empty) gets {};
+// a custom_tool_call's free-form input is wrapped in the same {"input": ...}
+// shape that downgrades a custom tool to a function tool, so that
+// extractCustomToolCallInput gives the text back; an empty custom input is {} as
+// it is in the streamed tool_use.
+func anthropicToolUseInput(itemType, name, raw string) json.RawMessage {
+	if trimmed := strings.TrimSpace(raw); strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+		return sanitizeAnthropicToolUseInput(name, raw)
+	}
+	if itemType == "custom_tool_call" && raw != "" {
+		wrapped, err := json.Marshal(map[string]string{"input": raw})
+		if err == nil {
+			return wrapped
+		}
+	}
+	return json.RawMessage("{}")
 }
 
 func sanitizeAnthropicToolUseInput(name string, raw string) json.RawMessage {
@@ -168,10 +214,11 @@ func sanitizeAnthropicToolUseInput(name string, raw string) json.RawMessage {
 // Streaming: ResponsesStreamEvent → []AnthropicStreamEvent (stateful converter)
 // ---------------------------------------------------------------------------
 
-// responsesTextPart identifies one output_text part of a streamed response.
+// responsesTextPart identifies one output_text or refusal part of a streamed response.
 type responsesTextPart struct {
 	OutputIndex  int
 	ContentIndex int
+	Refusal      bool
 }
 
 // ResponsesEventToAnthropicState tracks state for converting a sequence of
@@ -188,6 +235,7 @@ type ResponsesEventToAnthropicState struct {
 	CurrentToolHadDelta       bool
 	currentToolArgsBuffer     *strings.Builder
 	currentToolArgsValidation *streamStringBytes
+	thinkingJoiners           map[int]ReasoningJoiner // by content block index
 	// PendingThinkingSignature is filled from reasoning.encrypted_content and
 	// emitted as signature_delta before the thinking block is closed.
 	PendingThinkingSignature string
@@ -201,12 +249,15 @@ type ResponsesEventToAnthropicState struct {
 	// OutputIndexToBlockIdx maps Responses output_index → Anthropic content block index.
 	OutputIndexToBlockIdx map[int]int
 
-	// textByPart records the text already delivered for each output_text part
+	// textByPart records the text already delivered for each message part
 	// so that a done payload can be reconciled against it. It outlives the
 	// content block; closeCurrentBlock must not reset it.
 	textByPart map[responsesTextPart]*strings.Builder
-	// textDelivered records whether any assistant text reached the client.
-	textDelivered bool
+	// A streamed preface must not suppress a refusal carried only on done.
+	textDelivered    bool
+	refusalDelivered bool
+	// A structured refusal may have no explanation to deliver.
+	refused bool
 
 	InputTokens              int
 	OutputTokens             int
@@ -223,6 +274,7 @@ func NewResponsesEventToAnthropicState() *ResponsesEventToAnthropicState {
 	return &ResponsesEventToAnthropicState{
 		OutputIndexToBlockIdx: make(map[int]int),
 		textByPart:            make(map[responsesTextPart]*strings.Builder),
+		thinkingJoiners:       make(map[int]ReasoningJoiner),
 		Created:               time.Now().Unix(),
 	}
 }
@@ -238,9 +290,9 @@ func ResponsesEventToAnthropicEvents(
 		return resToAnthHandleCreated(evt, state)
 	case "response.output_item.added":
 		return resToAnthHandleOutputItemAdded(evt, state)
-	case "response.output_text.delta":
+	case "response.output_text.delta", "response.refusal.delta":
 		return resToAnthHandleTextDelta(evt, state)
-	case "response.output_text.done":
+	case "response.output_text.done", "response.refusal.done":
 		return resToAnthHandleTextDone(evt, state)
 	case "response.function_call_arguments.delta",
 		// custom/freeform 工具的输入增量与 function_call 参数增量同形。
@@ -279,7 +331,9 @@ func FinalizeResponsesAnthropicStream(state *ResponsesEventToAnthropicState) []A
 	events = append(events, closeCurrentBlock(state)...)
 
 	stopReason := "end_turn"
-	if state.HasToolCall {
+	if state.refused {
+		stopReason = "refusal"
+	} else if state.HasToolCall {
 		stopReason = "tool_use"
 	}
 
@@ -422,13 +476,21 @@ func resToAnthHandleTextDelta(evt *ResponsesStreamEvent, state *ResponsesEventTo
 }
 
 func resToAnthTextPartOf(evt *ResponsesStreamEvent) responsesTextPart {
-	return responsesTextPart{OutputIndex: evt.OutputIndex, ContentIndex: evt.ContentIndex}
+	return responsesTextPart{
+		OutputIndex:  evt.OutputIndex,
+		ContentIndex: evt.ContentIndex,
+		Refusal:      evt.Type == "response.refusal.delta" || evt.Type == "response.refusal.done",
+	}
 }
 
 // resToAnthEmitText opens a text block when needed, emits text, and records it
 // against its part so that a later payload for the same part is reconciled
 // against what the client already received.
 func resToAnthEmitText(text string, part responsesTextPart, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	if state.MessageStopSent {
+		return nil
+	}
+	state.refused = state.refused || part.Refusal
 	if text == "" {
 		return nil
 	}
@@ -458,7 +520,11 @@ func resToAnthEmitText(text string, part responsesTextPart, state *ResponsesEven
 		state.textByPart[part] = delivered
 	}
 	_, _ = delivered.WriteString(text)
-	state.textDelivered = true
+	if part.Refusal {
+		state.refusalDelivered = true
+	} else {
+		state.textDelivered = true
+	}
 
 	idx := state.ContentBlockIndex
 	events = append(events, AnthropicStreamEvent{
@@ -477,7 +543,11 @@ func resToAnthEmitText(text string, part responsesTextPart, state *ResponsesEven
 // not extend what was already delivered is left alone.
 func resToAnthRecoverText(text string, part responsesTextPart, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
 	builder, known := state.textByPart[part]
-	if !known && state.textDelivered {
+	alreadyDelivered := state.textDelivered
+	if part.Refusal {
+		alreadyDelivered = state.refusalDelivered
+	}
+	if !known && alreadyDelivered {
 		// The payload is indexed differently from every delta seen so far, so
 		// which part it finishes cannot be established. Recovering it could
 		// repeat an answer the client already has, which is worse than leaving
@@ -505,7 +575,13 @@ func resToAnthHandleTextDone(evt *ResponsesStreamEvent, state *ResponsesEventToA
 		return resToAnthHandleBlockDone(state)
 	}
 
-	events := resToAnthRecoverText(evt.Text, resToAnthTextPartOf(evt), state)
+	part := resToAnthTextPartOf(evt)
+	text := evt.Text
+	if part.Refusal {
+		state.refused = true
+		text = evt.Refusal
+	}
+	events := resToAnthRecoverText(text, part, state)
 	return append(events, resToAnthHandleBlockDone(state)...)
 }
 
@@ -612,12 +688,16 @@ func resToAnthHandleReasoningDelta(evt *ResponsesStreamEvent, state *ResponsesEv
 		return nil
 	}
 
+	joiner := state.thinkingJoiners[blockIdx]
+	thinking := joiner.Join(evt.OutputIndex, evt.SummaryIndex, evt.Delta)
+	state.thinkingJoiners[blockIdx] = joiner
+
 	return []AnthropicStreamEvent{{
 		Type:  "content_block_delta",
 		Index: &blockIdx,
 		Delta: &AnthropicDelta{
 			Type:     "thinking_delta",
-			Thinking: evt.Delta,
+			Thinking: thinking,
 		},
 	}}
 }
@@ -637,6 +717,10 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	// Handle web_search_call → synthesize server_tool_use + web_search_tool_result blocks.
 	if evt.Item.Type == "web_search_call" && evt.Item.Status == "completed" {
 		return resToAnthHandleWebSearchDone(evt, state)
+	}
+	// The native tool_search_call carries its arguments only on done.
+	if evt.Item.Type == "tool_search_call" {
+		return resToAnthHandleToolSearchDone(evt, state)
 	}
 
 	// Capture encrypted_content on reasoning item done (often only present here).
@@ -685,9 +769,6 @@ func resToAnthHandleWebSearchDone(evt *ResponsesStreamEvent, state *ResponsesEve
 	state.ContentBlockIndex++
 
 	// Emit web_search_tool_result block (start + stop).
-	// Content is empty because OpenAI does not expose individual search results;
-	// the model consumes them internally and produces text output.
-	emptyResults, _ := json.Marshal([]struct{}{})
 	idx2 := state.ContentBlockIndex
 	events = append(events, AnthropicStreamEvent{
 		Type:  "content_block_start",
@@ -695,7 +776,7 @@ func resToAnthHandleWebSearchDone(evt *ResponsesStreamEvent, state *ResponsesEve
 		ContentBlock: &AnthropicContentBlock{
 			Type:      "web_search_tool_result",
 			ToolUseID: toolUseID,
-			Content:   emptyResults,
+			Content:   webSearchCallResults(evt.Item),
 		},
 	})
 	events = append(events, AnthropicStreamEvent{
@@ -711,26 +792,28 @@ func resToAnthHandleWebSearchDone(evt *ResponsesStreamEvent, state *ResponsesEve
 // the terminal response payload, which some streams populate without sending
 // any output_text event.
 //
-// It only runs when no text at all reached the client. Streamed events and the
+// Recover each kind only if none of it reached the client. Streamed events and the
 // terminal output array carry no guaranteed common identity, so reconciling
 // them part by part risks repeating an answer the client already has, which is
 // worse than leaving a partially streamed response as it is.
 func resToAnthRecoverTerminalText(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if state.textDelivered || evt.Response == nil {
+	if evt.Response == nil {
 		return nil
 	}
 
+	textDelivered, refusalDelivered := state.textDelivered, state.refusalDelivered
 	var events []AnthropicStreamEvent
 	for outputIndex, item := range evt.Response.Output {
 		if item.Type != "message" {
 			continue
 		}
 		for contentIndex, content := range item.Content {
-			if content.Type != "output_text" {
+			refusal := content.Type == "refusal"
+			if (refusal && refusalDelivered) || (!refusal && textDelivered) {
 				continue
 			}
-			part := responsesTextPart{OutputIndex: outputIndex, ContentIndex: contentIndex}
-			events = append(events, resToAnthEmitText(content.Text, part, state)...)
+			part := responsesTextPart{OutputIndex: outputIndex, ContentIndex: contentIndex, Refusal: refusal}
+			events = append(events, resToAnthEmitText(anthropicMessageText(content), part, state)...)
 		}
 	}
 	if len(events) > 0 {
@@ -748,7 +831,7 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 	events = append(events, closeCurrentBlock(state)...)
 	events = append(events, resToAnthRecoverTerminalText(evt, state)...)
 
-	stopReason := "end_turn"
+	stopReason := responsesStatusToAnthropicStopReason(evt.Response, state.HasToolCall, state.refused)
 	if evt.Usage != nil {
 		usage := anthropicUsageFromResponsesUsage(evt.Usage)
 		state.InputTokens = usage.InputTokens
@@ -756,24 +839,12 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 		state.CacheReadInputTokens = usage.CacheReadInputTokens
 		state.CacheCreationInputTokens = usage.CacheCreationInputTokens
 	}
-	if evt.Response != nil {
-		if evt.Response.Usage != nil {
-			usage := anthropicUsageFromResponsesUsage(evt.Response.Usage)
-			state.InputTokens = usage.InputTokens
-			state.OutputTokens = usage.OutputTokens
-			state.CacheReadInputTokens = usage.CacheReadInputTokens
-			state.CacheCreationInputTokens = usage.CacheCreationInputTokens
-		}
-		switch evt.Response.Status {
-		case "incomplete":
-			if evt.Response.IncompleteDetails != nil && evt.Response.IncompleteDetails.Reason == "max_output_tokens" {
-				stopReason = "max_tokens"
-			}
-		case "completed":
-			if state.HasToolCall {
-				stopReason = "tool_use"
-			}
-		}
+	if evt.Response != nil && evt.Response.Usage != nil {
+		usage := anthropicUsageFromResponsesUsage(evt.Response.Usage)
+		state.InputTokens = usage.InputTokens
+		state.OutputTokens = usage.OutputTokens
+		state.CacheReadInputTokens = usage.CacheReadInputTokens
+		state.CacheCreationInputTokens = usage.CacheCreationInputTokens
 	}
 
 	events = append(events,

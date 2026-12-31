@@ -387,6 +387,26 @@ func anySliceToDriverValues(values []any) []driver.Value {
 	return out
 }
 
+func TestUsageLogLookaheadReportsMinimumOnlyWhenMoreRowsExist(t *testing.T) {
+	for _, tc := range []struct {
+		page, fetched, returned int
+		total                   int64
+		minimum                 bool
+	}{
+		{1, 0, 0, 0, false},
+		{1, 20, 20, 20, false},
+		{1, 21, 20, 21, true},
+		{2, 1, 1, 21, false},
+		{2, 21, 20, 41, true},
+		{3, 13, 13, 53, false},
+	} {
+		logs, result := trimUsageLogLookahead(make([]service.UsageLog, tc.fetched), pagination.PaginationParams{Page: tc.page, PageSize: 20})
+		require.Len(t, logs, tc.returned)
+		require.Equal(t, tc.total, result.Total)
+		require.Equal(t, tc.minimum, result.TotalIsLowerBound)
+	}
+}
+
 func TestUsageLogRepositoryListWithFiltersRequestTypePriority(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &usageLogRepository{sql: db}

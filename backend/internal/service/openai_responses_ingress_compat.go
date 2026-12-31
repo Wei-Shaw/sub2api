@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -10,6 +11,12 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+var (
+	openAILegacyMessagesFieldBytes = []byte(`"messages"`)
+	openAILegacyPromptFieldBytes   = []byte(`"prompt"`)
+	openAILegacyCommandsFieldBytes = []byte(`"commands"`)
+)
+
 // normalizeOpenAIResponsesLegacyIngress accepts the Chat Completions-shaped
 // payloads that a few Responses clients still emit. Native Responses input is
 // always authoritative because this path has no separate full-replay attempt.
@@ -17,7 +24,45 @@ func normalizeOpenAIResponsesLegacyIngress(body []byte) ([]byte, bool, error) {
 	return normalizeOpenAIResponsesLegacyIngressWithConfig(nil, body)
 }
 
+func normalizeOpenAIResponsesLegacyIngressValidated(cfg *config.Config, body []byte, validated bool) ([]byte, bool, error) {
+	if len(body) == 0 {
+		return body, false, nil
+	}
+	if validated {
+		trimmed := bytes.TrimLeft(body, " \t\r\n")
+		if len(trimmed) > 0 && trimmed[0] == '{' &&
+			!bytes.Contains(body, openAILegacyMessagesFieldBytes) &&
+			!bytes.Contains(body, openAILegacyPromptFieldBytes) &&
+			!bytes.Contains(body, openAILegacyCommandsFieldBytes) &&
+			!JSONMayEscapePlainASCII(body) {
+			return body, false, nil
+		}
+		view := parseRawJSONView(body)
+		if view.IsObject() {
+			hasLegacyField := false
+			view.ForEach(func(key, _ gjson.Result) bool {
+				switch key.Str {
+				case "messages", "prompt", "commands":
+					hasLegacyField = true
+				}
+				return !hasLegacyField
+			})
+			if !hasLegacyField {
+				return body, false, nil
+			}
+		}
+	}
+	return normalizeOpenAIResponsesLegacyIngressWithConfig(cfg, body)
+}
+
 func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []byte) ([]byte, bool, error) {
+	return normalizeOpenAIResponsesLegacyIngressForUpstream(cfg, body, "")
+}
+
+// normalizeOpenAIResponsesLegacyIngressForUpstream also applies the history
+// rules of the mapped upstream model to legacy messages. Callers that do not
+// know the upstream model pass an empty string and keep history as sent.
+func normalizeOpenAIResponsesLegacyIngressForUpstream(cfg *config.Config, body []byte, upstreamModel string) ([]byte, bool, error) {
 	if len(body) == 0 {
 		return body, false, nil
 	}
@@ -48,7 +93,7 @@ func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []
 	if hasMessages {
 		messages, messagesAreArray := messagesValue.([]any)
 		if messagesAreArray && len(messages) > 0 {
-			legacy, err := convertLegacyResponsesMessages(cfg, body)
+			legacy, err := convertLegacyResponsesMessages(cfg, body, upstreamModel)
 			if err != nil {
 				return body, false, err
 			}
@@ -110,11 +155,14 @@ type convertedLegacyResponsesMessages struct {
 	hasReasoningEffort bool
 }
 
-func convertLegacyResponsesMessages(cfg *config.Config, body []byte) (convertedLegacyResponsesMessages, error) {
+func convertLegacyResponsesMessages(cfg *config.Config, body []byte, upstreamModel string) (convertedLegacyResponsesMessages, error) {
 	var converted convertedLegacyResponsesMessages
 	var chatRequest apicompat.ChatCompletionsRequest
 	if err := json.Unmarshal(body, &chatRequest); err != nil {
 		return converted, fmt.Errorf("normalize legacy Responses messages: %w", err)
+	}
+	if rejectsVisibleHistoryReasoning(upstreamModel) {
+		dropChatHistoryReasoning(chatRequest.Messages)
 	}
 	responsesRequest, err := chatCompletionsToResponses(cfg, &chatRequest)
 	if err != nil {
