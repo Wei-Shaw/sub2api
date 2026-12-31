@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -3273,6 +3275,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		closeStatus, closeReason := summarizeWSCloseErrorForLog(err)
+		if isOpenAIWSClientEarlyDisconnect(err) {
+			reqLog.Debug("openai.websocket_client_closed_before_first_message",
+				zap.Error(err),
+				zap.String("client_ip", clientIP),
+				zap.String("close_status", closeStatus),
+				zap.String("close_reason", closeReason),
+			)
+			if coderws.CloseStatus(err) == coderws.StatusNormalClosure {
+				closeOpenAIClientWS(wsConn, coderws.StatusNormalClosure, "")
+			}
+			return
+		}
 		reqLog.Warn("openai.websocket_read_first_message_failed",
 			zap.Error(err),
 			zap.String("client_ip", clientIP),
@@ -3567,6 +3581,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
+		// A turn-1 continuation pinned to previous_response_id cannot switch to
+		// another account unless full-input replay cleared previousResponseID.
+		// Short-circuit here instead of falling into a spurious 400
+		// previous_response_not_found on the next account.
+		if previousResponseID != "" && requestPlatform == service.PlatformOpenAI {
+			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+			return false
+		}
 		if ctx.Err() != nil {
 			return false
 		}
@@ -3699,6 +3721,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
+			}
+			if lastFailoverErr != nil {
+				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+				return
 			}
 			reqLog.Warn("openai.websocket_previous_response_not_found",
 				zap.Int64("account_id", account.ID),
@@ -5028,9 +5054,12 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 			errorCode = reason
 		}
 		if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
-			intendedStatus = http.StatusServiceUnavailable
-			errorType = "api_error"
-			message = service.GrokCredentialUnavailableClientMessage
+			intendedStatus, message = credentialFailoverClientResponse(failoverErr)
+			if failoverErr.Reason == service.OpenAIUpstreamAccessStateReason {
+				errorType = "upstream_error"
+			} else {
+				errorType = "api_error"
+			}
 			closeStatus = coderws.StatusTryAgainLater
 		} else {
 			switch failoverErr.StatusCode {
@@ -5039,7 +5068,8 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 				errorType = "rate_limit_error"
 				message = "upstream rate limit exceeded, please retry later"
 				closeStatus = coderws.StatusTryAgainLater
-			case 529, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			case 529, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout,
+				520, 521, 522, 523, 524:
 				intendedStatus = failoverErr.StatusCode
 				message = "upstream service temporarily unavailable"
 				closeStatus = coderws.StatusTryAgainLater
@@ -5048,12 +5078,41 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 				errorType = "authentication_error"
 				message = "upstream websocket authentication failed"
 				closeStatus = coderws.StatusPolicyViolation
+			case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUpgradeRequired, http.StatusNotImplemented:
+				intendedStatus = http.StatusBadGateway
+				errorType = "upstream_error"
+				message = "upstream websocket handshake rejected"
+				closeStatus = coderws.StatusInternalError
 			}
 		}
 	}
 
 	service.MarkOpsStreamFailure(c, errorType, errorCode, message, intendedStatus)
 	closeOpenAIClientWS(conn, closeStatus, message)
+}
+
+// isOpenAIWSClientEarlyDisconnect reports whether ReadOpenAIWSClientMessage
+// ended because the client closed/dropped the socket or canceled the request
+// before sending the first frame (as opposed to the server's read timeout or a
+// frame/size protocol violation).
+func isOpenAIWSClientEarlyDisconnect(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	switch coderws.CloseStatus(err) {
+	case coderws.StatusNormalClosure, coderws.StatusGoingAway, coderws.StatusNoStatusRcvd, coderws.StatusAbnormalClosure:
+		return true
+	default:
+		return false
+	}
 }
 
 func writeContentModerationWSError(ctx context.Context, conn *coderws.Conn, decision *service.ContentModerationDecision) {
