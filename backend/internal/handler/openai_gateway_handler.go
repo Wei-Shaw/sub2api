@@ -4003,6 +4003,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
 				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
+				if subscription != nil {
+					// 与本轮计费使用同一分组，重新读取用量，不重复计入建连 RPM。
+					turnKey := turnBillingAPIKeys.forTurn(turn, apiKey)
+					if err := h.billingCacheService.CheckSubscriptionDailyLimit(turnBillingCtx, apiKey.User.ID, turnKey.Group); err != nil {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
+					}
+				}
 				return checkSimpleModeTurnBilling(wsAttemptCtx)
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {

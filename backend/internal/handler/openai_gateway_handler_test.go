@@ -2293,6 +2293,8 @@ func TestOpenAIWSNativeCompactionPreservedAcrossFailover(t *testing.T) {
 
 type openAIResponsesWSUsageLogCase struct {
 	simpleModeRejectAtRead int64
+	subscriptionBilling    *wsSubscriptionBilling
+	beforeSecondTurn       func()
 	compositeResolver      *service.CompositeRouteResolver
 	accountPlatform        string
 	closeReason            string
@@ -3339,8 +3341,10 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	upstreamPayloadCh := make(chan []byte, turnCount)
 	upstreamErrCh := make(chan error, 1)
 	var channelSvc *service.ChannelService
+	httpBridge := tc.accountPlatform == service.PlatformGrok || tc.ingressMode == service.OpenAIWSIngressModeHTTPBridge
+	var httpTurn atomic.Int32
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tc.accountPlatform == service.PlatformGrok {
+		if httpBridge {
 			payload, err := io.ReadAll(r.Body)
 			if err != nil {
 				upstreamErrCh <- err
@@ -3348,7 +3352,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			}
 			upstreamPayloadCh <- payload
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_grok_test\",\"model\":%q,\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n", gjson.GetBytes(payload, "model").String())
+			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_usage_e2e_%d\",\"model\":%q,\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n", httpTurn.Add(1), gjson.GetBytes(payload, "model").String())
 			return
 		}
 		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{
@@ -3461,12 +3465,19 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		cfg.SimpleModeKeyRateLimitEnabled = true
 		keyRepo = &simpleModeWSRateLimitRepo{rejectAt: tc.simpleModeRejectAtRead}
 	}
-	billingCacheSvc := service.NewBillingCacheService(nil, nil, nil, keyRepo, nil, nil, cfg, nil)
+	var billingCache service.BillingCache
+	var rpmCache service.UserRPMCache
+	var billingRepo service.UsageBillingRepository
+	if b := tc.subscriptionBilling; b != nil {
+		cfg.RunMode = config.RunModeStandard
+		billingCache, rpmCache, billingRepo = b, b, b
+	}
+	billingCacheSvc := service.NewBillingCacheService(billingCache, nil, nil, keyRepo, rpmCache, nil, cfg, nil)
 	t.Cleanup(billingCacheSvc.Stop)
 	gatewaySvc := service.NewOpenAIGatewayService(
 		accountRepo,
 		usageRepo,
-		nil,
+		billingRepo,
 		nil,
 		nil,
 		nil,
@@ -3488,11 +3499,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		nil, // userPlatformQuotaRepo
 	)
 
+	var userSlots, accountSlots atomic.Int32
 	cache := &concurrencyCacheMock{
 		acquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
+			userSlots.Add(1)
 			return true, nil
 		},
 		acquireAccountSlotFn: func(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
+			accountSlots.Add(1)
 			return true, nil
 		},
 	}
@@ -3522,10 +3536,18 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if tc.group != nil {
 		apiKey.Group = tc.group
 	}
+	handlerDone := make(chan struct{})
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
+		if tc.subscriptionBilling != nil {
+			defer close(handlerDone)
+			c.Set(string(middleware.ContextKeySubscription), &service.UserSubscription{
+				ID: 1901, UserID: apiKey.User.ID, GroupID: groupID,
+				Status: service.SubscriptionStatusActive, ExpiresAt: time.Now().Add(time.Hour),
+			})
+		}
 		if tc.apiKeyService != nil && apiKey.Group != nil {
 			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, apiKey.Group))
 		}
@@ -3547,6 +3569,18 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	)
 	cancelDial()
 	require.NoError(t, err)
+	if tc.subscriptionBilling != nil {
+		defer func() {
+			// WebSocket 关闭帧可能先于 handler 的 defer 到达客户端。
+			select {
+			case <-handlerDone:
+				assert.Equal(t, userSlots.Load(), atomic.LoadInt32(&cache.releaseUserCalled))
+				assert.Equal(t, accountSlots.Load(), atomic.LoadInt32(&cache.releaseAccountCalled))
+			case <-time.After(3 * time.Second):
+				t.Error("WebSocket handler did not release turn slots and exit")
+			}
+		}()
+	}
 	defer func() {
 		_ = clientConn.CloseNow()
 	}()
@@ -3615,6 +3649,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		readCompleted()
 	}
 	if strings.TrimSpace(tc.secondPayload) != "" && (turnCount >= 2) {
+		if tc.beforeSecondTurn != nil {
+			tc.beforeSecondTurn()
+		}
 		writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
 		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.secondPayload))
 		cancelWrite()
@@ -3665,7 +3702,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		}
 	}
 
-	if tc.accountPlatform == service.PlatformGrok {
+	if httpBridge {
 		upstreamErrCh <- nil
 	}
 	select {

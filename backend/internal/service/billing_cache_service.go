@@ -1042,6 +1042,28 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userI
 	return nil
 }
 
+// CheckSubscriptionDailyLimit 仅复核已准入订阅的日用量，不重复执行 RPM 等建连检查。
+func (s *BillingCacheService) CheckSubscriptionDailyLimit(ctx context.Context, userID int64, group *Group) error {
+	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		return nil
+	}
+	if group == nil || !group.IsSubscriptionType() || !group.HasDailyLimit() {
+		return nil
+	}
+	subData, err := s.GetSubscriptionStatus(ctx, userID, group.ID)
+	if err != nil {
+		return ErrBillingServiceUnavailable.WithCause(err)
+	}
+	return subData.checkDailyLimit(group)
+}
+
+func (data *subscriptionCacheData) checkDailyLimit(group *Group) error {
+	if group.HasDailyLimit() && data.DailyUsage >= *group.DailyLimitUSD {
+		return ErrDailyLimitExceeded
+	}
+	return nil
+}
+
 // checkSubscriptionEligibility 检查订阅模式资格
 func (s *BillingCacheService) checkSubscriptionEligibility(ctx context.Context, userID int64, group *Group, subscription *UserSubscription) error {
 	// 获取订阅缓存数据
@@ -1068,8 +1090,8 @@ func (s *BillingCacheService) checkSubscriptionEligibility(ctx context.Context, 
 	}
 
 	// 检查限额（使用传入的Group限额配置）
-	if group.HasDailyLimit() && subData.DailyUsage >= *group.DailyLimitUSD {
-		return ErrDailyLimitExceeded
+	if err := subData.checkDailyLimit(group); err != nil {
+		return err
 	}
 
 	if group.HasWeeklyLimit() && subData.WeeklyUsage >= *group.WeeklyLimitUSD {

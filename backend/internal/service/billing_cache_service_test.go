@@ -96,6 +96,28 @@ func (b *billingCacheWorkerStub) BatchGetUserPlatformQuotaCache(ctx context.Cont
 	return nil, nil
 }
 
+func TestCheckSubscriptionDailyLimit_ScopeAndLookupFailure(t *testing.T) {
+	ctx := context.Background()
+	limit := 10.0
+	group := &Group{ID: 2, SubscriptionType: SubscriptionTypeSubscription, DailyLimitUSD: &limit}
+	// A cache miss and no active subscription must not silently allow a turn.
+	svc := &BillingCacheService{
+		cfg:     &config.Config{RunMode: config.RunModeStandard},
+		cache:   &billingCacheWorkerStub{},
+		subRepo: &subscriptionExpiryRepoStub{},
+	}
+	require.ErrorIs(t, svc.CheckSubscriptionDailyLimit(ctx, 1, group), ErrBillingServiceUnavailable)
+
+	// Other billing modes and groups without a daily limit need no subscription lookup.
+	require.NoError(t, svc.CheckSubscriptionDailyLimit(ctx, 1, nil))
+	require.NoError(t, svc.CheckSubscriptionDailyLimit(ctx, 1, &Group{SubscriptionType: SubscriptionTypeStandard, DailyLimitUSD: &limit}))
+	require.NoError(t, svc.CheckSubscriptionDailyLimit(ctx, 1, &Group{SubscriptionType: SubscriptionTypeSubscription, WeeklyLimitUSD: &limit}))
+	svc.cfg.RunMode = config.RunModeSimple
+	require.NoError(t, svc.CheckSubscriptionDailyLimit(ctx, 1, group))
+	svc.cfg.SimpleModeKeyRateLimitEnabled = true
+	require.NoError(t, svc.CheckSubscriptionDailyLimit(ctx, 1, group))
+}
+
 func TestBillingCacheServiceQueueHighLoad(t *testing.T) {
 	cache := &billingCacheWorkerStub{}
 	svc := NewBillingCacheService(cache, nil, nil, nil, nil, nil, &config.Config{}, nil)
