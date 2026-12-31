@@ -172,10 +172,6 @@ func (c *modelAvailabilityDiagnosisCache) getSnapshot(key modelAvailabilityDiagn
 	return entry.snapshot, true
 }
 
-func (c *modelAvailabilityDiagnosisCache) set(key modelAvailabilityDiagnosisCacheKey, diagnosis ModelAvailabilityDiagnosis, now time.Time) {
-	c.setSnapshot(key, modelAvailabilityDiagnosisSnapshot{diagnosis: diagnosis}, now)
-}
-
 func (c *modelAvailabilityDiagnosisCache) setSnapshot(key modelAvailabilityDiagnosisCacheKey, snapshot modelAvailabilityDiagnosisSnapshot, now time.Time) {
 	ttl := c.ttl
 	if ttl <= 0 {

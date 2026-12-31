@@ -158,10 +158,12 @@ func TestModelAvailabilityDiagnosisCacheBoundsEntries(t *testing.T) {
 	cache := &modelAvailabilityDiagnosisCache{}
 	now := time.Now()
 	for i := 0; i < modelAvailabilityDiagnosisCacheMaxEntries+16; i++ {
-		cache.set(modelAvailabilityDiagnosisCacheKey{
+		cache.setSnapshot(modelAvailabilityDiagnosisCacheKey{
 			platform: PlatformOpenAI,
 			model:    "model-" + strconv.Itoa(i),
-		}, ModelAvailabilityDiagnosis{HasAccountsInPool: true}, now)
+		}, modelAvailabilityDiagnosisSnapshot{
+			diagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true},
+		}, now)
 	}
 
 	cache.mu.Lock()
