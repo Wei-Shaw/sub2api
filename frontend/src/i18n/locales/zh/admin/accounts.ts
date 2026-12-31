@@ -1831,6 +1831,8 @@ export default {
       startingTestForAccount: '开始测试账号：{name}',
       testAccountTypeLabel: '账号类型：{type}',
       selectTestModel: '选择测试模型',
+      useCustomTestModel: '使用模型',
+      emptyTestModelsHint: '上游未返回该账号匹配的模型，可直接输入模型 ID 进行测试。',
       testModel: '测试模型',
       testPrompt: '提示词："hi"',
       imagePromptLabel: '生图提示词',

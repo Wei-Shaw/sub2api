@@ -314,3 +314,79 @@ func TestDiagnoseModelAvailability_RetryAfterHint(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnoseModelAvailability_OpenAITransientCooldownContributesRetryAfter(t *testing.T) {
+	groupID := int64(45)
+	now := time.Now()
+
+	t.Run("all supporting accounts transiently cooled reports shortest cooldown", func(t *testing.T) {
+		acc1 := retryAfterTestAccount(1, PlatformOpenAI, groupID, 0)
+		acc2 := retryAfterTestAccount(2, PlatformOpenAI, groupID, 0)
+		repo := &mockAccountRepoForPlatform{
+			accounts:     []Account{acc1, acc2},
+			accountsByID: map[int64]*Account{1: &acc1, 2: &acc2},
+		}
+		svc := &OpenAIGatewayService{accountRepo: repo, cfg: testConfig(), schedulerSnapshot: &SchedulerSnapshotService{}}
+		// Account 1: streak 2 -> 10s cooldown
+		svc.recordOpenAIAccountModelTransientFailure(&acc1, "claude-opus-4-8", now)
+		svc.recordOpenAIAccountModelTransientFailure(&acc1, "claude-opus-4-8", now)
+		// Account 2: streak 3 -> 45s cooldown
+		svc.recordOpenAIAccountModelTransientFailure(&acc2, "claude-opus-4-8", now)
+		svc.recordOpenAIAccountModelTransientFailure(&acc2, "claude-opus-4-8", now)
+		svc.recordOpenAIAccountModelTransientFailure(&acc2, "claude-opus-4-8", now)
+
+		diag := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "claude-opus-4-8", PlatformOpenAI)
+		require.True(t, diag.HasAccountsInPool)
+		require.True(t, diag.HasModelSupport)
+		require.InDelta(t, 10, diag.RetryAfterSeconds, 2)
+	})
+
+	t.Run("mixed pool with an uncooled supporting account omits retry-after", func(t *testing.T) {
+		acc1 := retryAfterTestAccount(1, PlatformOpenAI, groupID, 0)
+		acc2 := retryAfterTestAccount(2, PlatformOpenAI, groupID, 0)
+		repo := &mockAccountRepoForPlatform{
+			accounts:     []Account{acc1, acc2},
+			accountsByID: map[int64]*Account{1: &acc1, 2: &acc2},
+		}
+		svc := &OpenAIGatewayService{accountRepo: repo, cfg: testConfig(), schedulerSnapshot: &SchedulerSnapshotService{}}
+		svc.recordOpenAIAccountModelTransientFailure(&acc1, "claude-opus-4-8", now)
+		svc.recordOpenAIAccountModelTransientFailure(&acc1, "claude-opus-4-8", now)
+
+		diag := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "claude-opus-4-8", PlatformOpenAI)
+		require.True(t, diag.HasModelSupport)
+		require.Zero(t, diag.RetryAfterSeconds)
+	})
+
+	t.Run("cached snapshot recomputes transient retry-after live without extra DB queries", func(t *testing.T) {
+		acc1 := retryAfterTestAccount(1, PlatformOpenAI, groupID, 0)
+		countingRepo := &countingModelAvailabilityRepo{
+			mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+				accounts:     []Account{acc1},
+				accountsByID: map[int64]*Account{1: &acc1},
+			},
+		}
+		svc := &OpenAIGatewayService{accountRepo: countingRepo, cfg: testConfig(), schedulerSnapshot: &SchedulerSnapshotService{}}
+		ctx := context.Background()
+
+		// Streak 1: not cooled yet -> caches snapshot with 1 DB query.
+		svc.recordOpenAIAccountModelTransientFailure(&acc1, "claude-opus-4-8", time.Now())
+		diag1 := svc.DiagnoseModelAvailabilityForPlatform(ctx, &groupID, "claude-opus-4-8", PlatformOpenAI)
+		require.True(t, diag1.HasModelSupport)
+		require.Zero(t, diag1.RetryAfterSeconds)
+		require.Equal(t, int64(1), countingRepo.calls.Load())
+
+		// Streak 2 within cache TTL: live transient cooldown immediately reflects ~10s without another DB query.
+		svc.recordOpenAIAccountModelTransientFailure(&acc1, "claude-opus-4-8", time.Now())
+		diag2 := svc.DiagnoseModelAvailabilityForPlatform(ctx, &groupID, "claude-opus-4-8", PlatformOpenAI)
+		require.True(t, diag2.HasModelSupport)
+		require.InDelta(t, 10, diag2.RetryAfterSeconds, 2)
+		require.Equal(t, int64(1), countingRepo.calls.Load())
+
+		// Success clears transient cooldown within cache TTL: RetryAfter immediately drops to 0 without another DB query.
+		svc.clearOpenAIAccountModelTransientState(acc1.ID, "claude-opus-4-8")
+		diag3 := svc.DiagnoseModelAvailabilityForPlatform(ctx, &groupID, "claude-opus-4-8", PlatformOpenAI)
+		require.True(t, diag3.HasModelSupport)
+		require.Zero(t, diag3.RetryAfterSeconds)
+		require.Equal(t, int64(1), countingRepo.calls.Load())
+	})
+}

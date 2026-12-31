@@ -1146,6 +1146,54 @@ describe('admin UsageView Excel export', () => {
 		wrapper.unmount()
 	})
 
+	it('resets progress before the next page arrives and cancels without an error or download', async () => {
+		const wrapper = mountRouteFilteredUsageView()
+		const vm = wrapper.vm as any
+		try {
+			await vm.exportToExcel()
+			expect(vm.exportProgress.progress).toBe(100)
+			expect(saveAs).toHaveBeenCalledTimes(1)
+
+			exportList.mockImplementationOnce((_params, { signal }: { signal: AbortSignal }) =>
+				new Promise((_resolve, reject) => {
+					signal.addEventListener('abort', () => reject(new Error('canceled')), { once: true })
+				})
+			)
+			const pending = vm.exportToExcel()
+			await flushPromises()
+			expect(exportList).toHaveBeenCalledTimes(2)
+			expect(vm.exportProgress).toMatchObject({ show: true, progress: 0, current: 0, total: 0, estimatedTime: '' })
+			vm.cancelExport()
+			await pending
+
+			expect(vm.appStore.showError).not.toHaveBeenCalled()
+			expect(saveAs).toHaveBeenCalledTimes(1)
+			expect(vm.exportProgress.show).toBe(false)
+			expect(vm.exporting).toBe(false)
+			await vm.exportToExcel()
+			expect(saveAs).toHaveBeenCalledTimes(2)
+		} finally {
+			wrapper.unmount()
+		}
+	})
+
+	it('still reports genuine export failures', async () => {
+		const wrapper = mountRouteFilteredUsageView()
+		const vm = wrapper.vm as any
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			exportList.mockRejectedValueOnce(new Error('network failure'))
+			await vm.exportToExcel()
+			expect(vm.appStore.showError).toHaveBeenCalledWith('Export Failed')
+			expect(saveAs).not.toHaveBeenCalled()
+			expect(vm.exportProgress.show).toBe(false)
+			expect(vm.exporting).toBe(false)
+		} finally {
+			log.mockRestore()
+			wrapper.unmount()
+		}
+	})
+
 	it('exports requested, sent, response, and mismatch as separate admin columns', async () => {
 		const wrapper = mountRouteFilteredUsageView()
 		vi.advanceTimersByTime(120)

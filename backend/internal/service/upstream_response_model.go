@@ -288,8 +288,9 @@ func upstreamModelsMatchForAudit(sentModel, responseModel string) bool {
 
 	// Gemini thinking-tier IDs (gemini-4-neon-high, gemini-3.8-flash-low, ...)
 	// select the reasoning level by name, but Antigravity reports the base
-	// model in modelVersion (gemini-4-neon). Treat that exact base declaration
-	// as the same model for auditing only; raw names stay recorded.
+	// model in modelVersion (gemini-4-neon; gemini-4-helium for
+	// gemini-helium-high). Treat that base declaration as the same model for
+	// auditing only; raw names stay recorded.
 	if isGeminiThinkingTierBaseResponse(sentModel, responseModel) {
 		return true
 	}
@@ -301,8 +302,29 @@ func upstreamModelsMatchForAudit(sentModel, responseModel string) bool {
 	return sentGrokModel != "" && sentGrokModel == canonicalGrokBuildRuntimeModel(responseModel)
 }
 
-// isGeminiThinkingTierBaseResponse reports whether responseModel is exactly
-// the base model of the Gemini thinking-tier variant sentModel. Only the
+// geminiAuditBaseModelAliases lists Gemini base model IDs that Antigravity
+// routes under one name but reports under another in modelVersion. Keys and
+// values are lowercase; every name in a group maps to the same canonical ID.
+// Helium is routed as gemini-helium-<tier> while modelVersion reports
+// gemini-4-helium (the price catalog lists gemini-4-helium as alias_of
+// gemini-helium). Only add pairs that have been observed upstream.
+var geminiAuditBaseModelAliases = map[string]string{
+	"gemini-helium":   "gemini-helium",
+	"gemini-4-helium": "gemini-helium",
+}
+
+// canonicalGeminiAuditBaseModel folds known Gemini base-name aliases for
+// mismatch auditing only. Unknown names are returned unchanged.
+func canonicalGeminiAuditBaseModel(model string) string {
+	if canonical, ok := geminiAuditBaseModelAliases[model]; ok {
+		return canonical
+	}
+	return model
+}
+
+// isGeminiThinkingTierBaseResponse reports whether responseModel is the base
+// model of the Gemini thinking-tier variant sentModel, either exactly or via a
+// known base-name alias (gemini-helium-high -> gemini-4-helium). Only the
 // direction "sent tier variant -> reported base" is accepted: a different
 // tier (gemini-4-neon-high -> gemini-4-neon-low), a different family, or a
 // suffixed response for a bare request still count as mismatches.
@@ -316,7 +338,7 @@ func isGeminiThinkingTierBaseResponse(sentModel, responseModel string) bool {
 		return false
 	}
 	response := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(responseModel)), "models/")
-	return response == base
+	return canonicalGeminiAuditBaseModel(response) == canonicalGeminiAuditBaseModel(base)
 }
 
 func canonicalGrokBuildRuntimeModel(model string) string {

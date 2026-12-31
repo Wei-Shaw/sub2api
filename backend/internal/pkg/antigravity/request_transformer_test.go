@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // TestBuildParts_ThinkingBlockWithoutSignature 测试thinking block无signature时的处理
@@ -784,5 +785,47 @@ func TestBuildParts_ParallelResultsWithInterleavedNotice(t *testing.T) {
 				require.Equal(t, "JVBERi0=", parts[4].InlineData.Data)
 			}
 		})
+	}
+}
+
+func TestFailedToolResultIsSentAsFunctionResponseError(t *testing.T) {
+	const image = `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}`
+	const noOutput = "Tool execution failed with no output."
+	tests := []struct {
+		name   string
+		fields string
+		want   string
+	}{
+		{"failed_string", `"is_error":true,"content":"exit 1"`, `{"error":"exit 1"}`},
+		{"failed_text_blocks", `"is_error":true,"content":[{"type":"text","text":"exit"},{"type":"text","text":"1"}]`, `{"error":"exit\n1"}`},
+		{"failed_text_and_image", `"is_error":true,"content":[{"type":"text","text":"exit 1"},` + image + `]`, `{"error":"exit 1"}`},
+		{"failed_image", `"is_error":true,"content":[` + image + `]`, `{"error":"` + noOutput + `"}`},
+		{"failed_object", `"is_error":true,"content":{"code":1}`, `{"error":"{\"code\":1}"}`},
+		{"failed_blank", `"is_error":true,"content":" "`, `{"error":"` + noOutput + `"}`},
+		{"failed_empty_array", `"is_error":true,"content":[]`, `{"error":"` + noOutput + `"}`},
+		{"failed_null", `"is_error":true,"content":null`, `{"error":"` + noOutput + `"}`},
+		{"failed_missing", `"is_error":true`, `{"error":"` + noOutput + `"}`},
+		{"succeeded", `"is_error":false,"content":"exit 0"`, `{"result":"exit 0"}`},
+		{"unmarked", `"content":"exit 0"`, `{"result":"exit 0"}`},
+	}
+	for _, tt := range tests {
+		for model, want := range map[string]string{
+			"gemini-4-neon-high": tt.want,
+			"claude-sonnet-4-5":  strings.Replace(tt.want, `{"error":`, `{"result":`, 1),
+		} {
+			t.Run(tt.name+"/"+model, func(t *testing.T) {
+				var claudeReq ClaudeRequest
+				require.NoError(t, json.Unmarshal([]byte(`{"model":"`+model+`","messages":[
+					{"role":"user","content":"run"},
+					{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}},{"type":"tool_use","id":"toolu_2","name":"Bash","input":{}}]},
+					{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1",`+tt.fields+`},{"type":"tool_result","tool_use_id":"toolu_2","content":"ok"}]}]}`), &claudeReq))
+
+				body, err := TransformClaudeToGeminiWithOptions(&claudeReq, "project-1", model, DefaultTransformOptions())
+				require.NoError(t, err)
+
+				require.JSONEq(t, want, gjson.GetBytes(body, "request.contents.2.parts.0.functionResponse.response").Raw)
+				require.JSONEq(t, `{"result":"ok"}`, gjson.GetBytes(body, "request.contents.2.parts.1.functionResponse.response").Raw)
+			})
+		}
 	}
 }
