@@ -119,21 +119,20 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
 	}
-	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
+	snapshot := s.modelAvailabilityDiagCache.getOrLoadSnapshot(key, func() (modelAvailabilityDiagnosisSnapshot, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
 		if err != nil {
 			// Conservative fallback: pretend everything is fine so the caller
 			// returns 503 (we don't want to flip to 404 just because a lookup
 			// hiccup'd). Do not cache the failure: the next request retries.
-			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
+			return modelAvailabilityDiagnosisSnapshot{
+				diagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true},
+			}, false
 		}
 
 		diag := ModelAvailabilityDiagnosis{}
-		var earliestRecovery time.Duration
-		// A supporting account with no persisted cooldown is waiting on a runtime
-		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
-		// the pool-level hint must be omitted rather than inflated by a cooling peer.
-		hasUncooledCandidate := false
+		supporting := make([]cachedModelAvailabilityAccountCooldown, 0, len(accounts))
+		now := time.Now()
 		for i := range accounts {
 			if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
 				continue
@@ -150,21 +149,45 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			if supported {
 				diag.HasModelSupport = true
-				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
-					if earliestRecovery == 0 || remaining < earliestRecovery {
-						earliestRecovery = remaining
-					}
-				} else {
-					hasUncooledCandidate = true
-				}
+				supporting = append(supporting, cachedModelAvailabilityAccountCooldown{
+					accountID:      accounts[i].ID,
+					persistedUntil: accountCooldownUntil(ctx, &accounts[i], requestedModel, now),
+				})
 			}
 		}
-		if hasUncooledCandidate {
-			earliestRecovery = 0
-		}
-		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
-		return diag, true
+		return modelAvailabilityDiagnosisSnapshot{
+			diagnosis:          diag,
+			supportingAccounts: supporting,
+			liveCooldowns:      true,
+		}, true
 	})
+	return snapshot.resolve(time.Now(), DownstreamRetryAfterMaxSeconds(s.cfg), nil)
+}
+
+// accountCooldownUntil computes the latest persisted cooldown end time for an
+// account (account-level rate limit, overload, temporary unschedulability, plus
+// per-model rate limits). Returns zero time when no persisted cooldown is active.
+func accountCooldownUntil(ctx context.Context, account *Account, requestedModel string, now time.Time) time.Time {
+	if account == nil {
+		return time.Time{}
+	}
+	var latest time.Time
+	if remaining := account.GetModelRateLimitRemainingTimeWithContext(ctx, requestedModel); remaining > 0 {
+		latest = now.Add(remaining)
+	}
+	for _, until := range []*time.Time{
+		account.RateLimitResetAt,
+		account.OverloadUntil,
+		account.TempUnschedulableUntil,
+	} {
+		if until == nil || !now.Before(*until) {
+			continue
+		}
+		if until.After(latest) {
+			latest = *until
+		}
+	}
+	return latest
 }
 
 // accountCooldownRemaining reports how long an account stays unschedulable
@@ -173,22 +196,10 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 // the account is not cooling down. When several windows overlap, the latest
 // end wins because the account becomes schedulable only after all of them.
 func accountCooldownRemaining(ctx context.Context, account *Account, requestedModel string) time.Duration {
-	if account == nil {
+	now := time.Now()
+	until := accountCooldownUntil(ctx, account, requestedModel, now)
+	if until.IsZero() || !now.Before(until) {
 		return 0
 	}
-	remaining := account.GetModelRateLimitRemainingTimeWithContext(ctx, requestedModel)
-	now := time.Now()
-	for _, until := range []*time.Time{
-		account.RateLimitResetAt,
-		account.OverloadUntil,
-		account.TempUnschedulableUntil,
-	} {
-		if until == nil {
-			continue
-		}
-		if wait := until.Sub(now); wait > remaining {
-			remaining = wait
-		}
-	}
-	return remaining
+	return until.Sub(now)
 }

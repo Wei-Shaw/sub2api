@@ -62,7 +62,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
 	}
-	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
+	snapshot := s.modelAvailabilityDiagCache.getOrLoadSnapshot(key, func() (modelAvailabilityDiagnosisSnapshot, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
 			ctx,
 			queryGroupID,
@@ -74,15 +74,14 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			// not want a transient lookup failure to flip into 404
 			// model_not_found. Do not cache the failure: the next request
 			// retries.
-			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
+			return modelAvailabilityDiagnosisSnapshot{
+				diagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true},
+			}, false
 		}
 
 		diag := ModelAvailabilityDiagnosis{}
-		var earliestRecovery time.Duration
-		// A supporting account with no persisted cooldown is waiting on a runtime
-		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
-		// the pool-level hint must be omitted rather than inflated by a cooling peer.
-		hasUncooledCandidate := false
+		supporting := make([]cachedModelAvailabilityAccountCooldown, 0, len(accounts))
+		now := time.Now()
 		for i := range accounts {
 			diag.HasAccountsInPool = true
 			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
@@ -96,19 +95,22 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			if supported {
 				diag.HasModelSupport = true
-				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
-					if earliestRecovery == 0 || remaining < earliestRecovery {
-						earliestRecovery = remaining
-					}
-				} else {
-					hasUncooledCandidate = true
-				}
+				canonicalModel := canonicalOpenAIAccountSchedulingModel(&accounts[i], requestedModel)
+				supporting = append(supporting, cachedModelAvailabilityAccountCooldown{
+					accountID:         accounts[i].ID,
+					persistedUntil:    accountCooldownUntil(ctx, &accounts[i], requestedModel, now),
+					transientModelKey: openAIAccountModelTransientModel(canonicalModel),
+				})
 			}
 		}
-		if hasUncooledCandidate {
-			earliestRecovery = 0
-		}
-		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
-		return diag, true
+		return modelAvailabilityDiagnosisSnapshot{
+			diagnosis:          diag,
+			supportingAccounts: supporting,
+			liveCooldowns:      true,
+		}, true
 	})
+	// Evaluate persisted and in-memory transient cooldowns live on every call so
+	// short 10s/45s transient blocks and recordSuccess() recoveries are reflected
+	// immediately instead of freezing for the 5s DB diagnosis cache TTL.
+	return snapshot.resolve(time.Now(), DownstreamRetryAfterMaxSeconds(s.cfg), s.openAIAccountModelTransientRemainingByKey)
 }
