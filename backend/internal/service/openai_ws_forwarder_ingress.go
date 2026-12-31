@@ -276,7 +276,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				nil,
 			)
 		}
-		requestedReasoningEffort := CanonicalRequestedReasoningEffort(normalized, strings.TrimSpace(values[1].String()))
 		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, hooks); policyErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 		} else {
@@ -421,6 +420,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		upstreamModel := normalizeOpenAIModelForUpstream(account, account.GetMappedModel(requestModel))
+		requestedReasoningEffort := ResolveRequestedReasoningEffort(trimmed, originalModel, upstreamModel)
 		if modelMissing || upstreamModel != originalModel {
 			next, setErr := applyPayloadMutation(normalized, "model", upstreamModel)
 			if setErr != nil {
@@ -876,21 +876,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			} else {
 				// turnReplayInput/turnAccountFailoverInput 可能共享同一头数组（转移自
 				// bridgeCurrentItems），保存历史必须经 combine 新建头，禁止就地 append。
-				bridgeReplayInput = turnReplayInput
-				bridgeReplayInputExists = turnReplayInputExists
-				if result.wsReplayInputExists {
-					bridgeReplayInput = combineOpenAIWSReplayItems(bridgeReplayInput, result.wsReplayInput)
-					bridgeReplayInputExists = true
-				}
-				bridgeAccountFailoverInput = turnAccountFailoverInput
-				bridgeAccountFailoverInputExists = turnAccountFailoverInputExists
-				if len(result.wsAccountFailoverReplayInput) > 0 {
-					bridgeAccountFailoverInput = combineOpenAIWSReplayItems(
-						bridgeAccountFailoverInput,
-						result.wsAccountFailoverReplayInput,
-					)
-					bridgeAccountFailoverInputExists = true
-				}
+				bridgeReplayInput, bridgeAccountFailoverInput = openAIWSBridgeNextHistory(
+					account.Platform, turnReplayInput, turnAccountFailoverInput, result,
+				)
+				bridgeReplayInputExists = turnReplayInputExists || result.wsReplayInputExists
+				bridgeAccountFailoverInputExists = turnAccountFailoverInputExists || len(result.wsAccountFailoverReplayInput) > 0
 				if !history.resize(ResponsesWSBridgeReplayUnionBytes(bridgeReplayInput, bridgeAccountFailoverInput)) {
 					// 保存的历史超出可用预算时整体丢弃，保证持有预算始终覆盖已保留的历史；
 					// 后续续接回合将按 historyLost 以 1013 要求客户端重发完整输入。
@@ -1055,7 +1045,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				return nil, errOpenAIWSSessionPreempted
 			}
 			canonicalModel := canonicalOpenAIAccountSchedulingModel(account, ingressSessionOriginalModel)
-			s.handleOpenAIWSDialTransientFailure(ctx, account, canonicalModel, acquireErr)
 			dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := summarizeOpenAIWSDialError(acquireErr)
 			logOpenAIWSModeInfo(
 				"ingress_ws_upstream_acquire_fail account_id=%d turn=%d reason=%s dial_status=%d dial_class=%s dial_close_status=%s dial_close_reason=%s dial_resp_server=%s dial_resp_via=%s dial_resp_cf_ray=%s dial_resp_x_request_id=%s cause=%s preferred_conn_id=%s force_preferred_conn=%v ws_host=%s ws_path=%s proxy_enabled=%v",
@@ -1077,24 +1066,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				wsPath,
 				account.ProxyID != nil && account.Proxy != nil,
 			)
-			var dialErr *openAIWSDialError
-			if errors.As(acquireErr, &dialErr) && dialErr != nil && dialErr.StatusCode == http.StatusTooManyRequests {
-				s.persistOpenAIWSRateLimitSignal(ctx, account, dialErr.ResponseHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(acquireErr.Error()), canonicalModel)
-				return nil, s.newOpenAIWSRateLimitFailoverError(account, dialErr.ResponseHeaders, nil, acquireErr.Error())
-			}
-			if errors.Is(acquireErr, errOpenAIWSPreferredConnUnavailable) {
-				return nil, NewOpenAIWSClientCloseError(
-					coderws.StatusPolicyViolation,
-					"upstream continuation connection is unavailable; please restart the conversation",
-					acquireErr,
-				)
-			}
-			if errors.Is(acquireErr, context.DeadlineExceeded) || errors.Is(acquireErr, errOpenAIWSConnQueueFull) {
-				return nil, NewOpenAIWSClientCloseError(
-					coderws.StatusTryAgainLater,
-					"upstream websocket is busy, please retry later",
-					acquireErr,
-				)
+			allowCrossAccountFailover := turn == 1 && !forcePreferredConn
+			if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, canonicalModel, acquireErr, allowCrossAccountFailover, false); handled {
+				return nil, mappedErr
 			}
 			return nil, acquireErr
 		}
@@ -1241,6 +1215,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			case "response.incomplete":
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+			default:
+				if IsOpenAIRefusalStreamEvent(eventType, upstreamMessage) {
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+				}
 			}
 			terminateOnRelayedError := false
 			if eventType == "error" {

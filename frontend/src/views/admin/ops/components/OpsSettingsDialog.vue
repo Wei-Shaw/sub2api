@@ -6,7 +6,8 @@ import { opsAPI } from '@/api/admin/ops'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
-import type { OpsAlertRuntimeSettings, EmailNotificationConfig, AlertSeverity, OpsAdvancedSettings, OpsMetricThresholds } from '../types'
+import type { OpsAlertRuntimeSettings, EmailNotificationConfig, OpsAdvancedSettings, OpsMetricThresholds } from '../types'
+import { emailSeverityOptions } from '../utils/emailSeverity'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -86,12 +87,7 @@ const alertRecipientInput = ref('')
 const reportRecipientInput = ref('')
 
 // 严重级别选项
-const severityOptions: Array<{ value: AlertSeverity | ''; label: string }> = [
-  { value: '', label: t('admin.ops.email.minSeverityAll') },
-  { value: 'critical', label: t('common.critical') },
-  { value: 'warning', label: t('common.warning') },
-  { value: 'info', label: t('common.info') }
-]
+const severityOptions = computed(() => emailSeverityOptions(t))
 
 // 验证邮箱
 function isValidEmailAddress(email: string): boolean {

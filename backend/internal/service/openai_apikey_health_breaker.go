@@ -35,7 +35,8 @@ func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 			failoverErr.Scope == GatewayFailureScopeProvider {
 			return failoverErr.StatusCode, failoverErr.ResponseBody, false
 		}
-		if failoverErr.StatusCode == http.StatusTooManyRequests || failoverErr.StatusCode >= http.StatusInternalServerError {
+		if failoverErr.StatusCode == http.StatusTooManyRequests ||
+			(failoverErr.StatusCode >= http.StatusInternalServerError && failoverErr.StatusCode != http.StatusNotImplemented) {
 			return failoverErr.StatusCode, failoverErr.ResponseBody, true
 		}
 		return failoverErr.StatusCode, failoverErr.ResponseBody, false

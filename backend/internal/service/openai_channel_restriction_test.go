@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -36,6 +37,7 @@ func TestOpenAISelectAccountForModelWithExclusions_ChannelMappedRestrictionRejec
 	groupID := int64(10)
 	_, err := svc.SelectAccountForModelWithExclusions(context.Background(), &groupID, "", "gpt-4.1", nil)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.ErrorIs(t, err, ErrChannelModelRestricted)
 	require.Contains(t, err.Error(), "channel pricing restriction")
 }
 
@@ -357,4 +359,149 @@ func TestOpenAISelectAccountForModelWithExclusions_StickyRestrictedUpstreamFalls
 	require.Equal(t, int64(2), account.ID)
 	require.Equal(t, 1, cache.deletedSessions["openai:sticky-session"])
 	require.Equal(t, int64(2), cache.sessionBindings["openai:sticky-session"])
+}
+
+func TestOpenAISelectAccount_UpstreamRestrictionSentinelOnlyWhenAllCapableRestricted(t *testing.T) {
+	t.Parallel()
+
+	channelSvc := newTestChannelService(makeStandardRepo(Channel{
+		ID:                 1,
+		Status:             StatusActive,
+		GroupIDs:           []int64{10},
+		RestrictModels:     true,
+		BillingModelSource: BillingModelSourceUpstream,
+		ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformOpenAI, Models: []string{"o3-mini"}},
+		},
+	}, map[int64]string{10: PlatformOpenAI}))
+
+	groupID := int64(10)
+
+	t.Run("all_capable_accounts_restricted_returns_channel_restricted_sentinel", func(t *testing.T) {
+		svc := &OpenAIGatewayService{
+			accountRepo: stubOpenAIAccountRepo{accounts: []Account{
+				{
+					ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true,
+					Credentials: map[string]any{"model_mapping": map[string]any{"gpt-4.1": "gpt-4o"}},
+				},
+			}},
+			channelService: channelSvc,
+		}
+		_, err := svc.SelectAccountForModelWithExclusions(context.Background(), &groupID, "", "gpt-4.1", nil)
+		require.ErrorIs(t, err, ErrNoAvailableAccounts)
+		require.ErrorIs(t, err, ErrChannelModelRestricted)
+	})
+
+	t.Run("unrestricted_account_excluded_does_not_return_channel_restricted_sentinel", func(t *testing.T) {
+		svc := &OpenAIGatewayService{
+			accountRepo: stubOpenAIAccountRepo{accounts: []Account{
+				{
+					ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Priority: 10,
+					Credentials: map[string]any{"model_mapping": map[string]any{"gpt-4.1": "gpt-4o"}},
+				},
+				{
+					ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Priority: 20,
+					Credentials: map[string]any{"model_mapping": map[string]any{"gpt-4.1": "o3-mini"}},
+				},
+			}},
+			channelService: channelSvc,
+		}
+		_, err := svc.SelectAccountForModelWithExclusions(context.Background(), &groupID, "", "gpt-4.1", map[int64]struct{}{2: {}})
+		require.ErrorIs(t, err, ErrNoAvailableAccounts)
+		require.NotErrorIs(t, err, ErrChannelModelRestricted)
+	})
+
+	t.Run("unrestricted_account_rate_limited_does_not_return_channel_restricted_sentinel", func(t *testing.T) {
+		resetAt := time.Now().Add(5 * time.Minute)
+		repo := &mockAccountRepoForPlatform{
+			accounts: []Account{
+				{
+					ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Priority: 10,
+					AccountGroups: []AccountGroup{{GroupID: groupID}},
+					Credentials:   map[string]any{"model_mapping": map[string]any{"gpt-4.1": "gpt-4o"}},
+				},
+				{
+					ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Priority: 20,
+					RateLimitResetAt: &resetAt,
+					AccountGroups:    []AccountGroup{{GroupID: groupID}},
+					Credentials:      map[string]any{"model_mapping": map[string]any{"gpt-4.1": "o3-mini"}},
+				},
+			},
+			accountsByID: map[int64]*Account{},
+		}
+		svc := &OpenAIGatewayService{
+			accountRepo:    repo,
+			channelService: channelSvc,
+			cfg:            testConfig(),
+		}
+		_, err := svc.SelectAccountForModelWithExclusions(context.Background(), &groupID, "", "gpt-4.1", nil)
+		require.ErrorIs(t, err, ErrNoAvailableAccounts)
+		require.NotErrorIs(t, err, ErrChannelModelRestricted, "transiently rate-limited unrestricted account must prevent false 404")
+	})
+
+	t.Run("unrestricted_account_disabled_returns_channel_restricted_sentinel", func(t *testing.T) {
+		repo := &mockAccountRepoForPlatform{
+			accounts: []Account{
+				{
+					ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Priority: 10,
+					AccountGroups: []AccountGroup{{GroupID: groupID}},
+					Credentials:   map[string]any{"model_mapping": map[string]any{"gpt-4.1": "gpt-4o"}},
+				},
+				{
+					ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: false, Priority: 20,
+					AccountGroups: []AccountGroup{{GroupID: groupID}},
+					Credentials:   map[string]any{"model_mapping": map[string]any{"gpt-4.1": "o3-mini"}},
+				},
+			},
+			accountsByID: map[int64]*Account{},
+		}
+		svc := &OpenAIGatewayService{
+			accountRepo:    repo,
+			channelService: channelSvc,
+			cfg:            testConfig(),
+		}
+		_, err := svc.SelectAccountForModelWithExclusions(context.Background(), &groupID, "", "gpt-4.1", nil)
+		require.ErrorIs(t, err, ErrNoAvailableAccounts)
+		require.ErrorIs(t, err, ErrChannelModelRestricted)
+	})
+
+	t.Run("non_composite_allow_all_unrestricted_peer_with_custom_model_does_not_false_404", func(t *testing.T) {
+		customChannelSvc := newTestChannelService(makeStandardRepo(Channel{
+			ID:                 2,
+			Status:             StatusActive,
+			GroupIDs:           []int64{10},
+			RestrictModels:     true,
+			BillingModelSource: BillingModelSourceUpstream,
+			ModelPricing: []ChannelModelPricing{
+				{Platform: PlatformOpenAI, Models: []string{"claude-custom-alias"}},
+			},
+		}, map[int64]string{10: PlatformOpenAI}))
+
+		resetAt := time.Now().Add(5 * time.Minute)
+		repo := &mockAccountRepoForPlatform{
+			accounts: []Account{
+				{
+					ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Priority: 10,
+					AccountGroups: []AccountGroup{{GroupID: groupID}},
+					Credentials:   map[string]any{"model_mapping": map[string]any{"claude-custom-alias": "gpt-4o"}},
+				},
+				{
+					// Allow-all API key account (no model_mapping) transiently rate-limited:
+					// maps claude-custom-alias -> claude-custom-alias (allowed by channel pricing).
+					ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Priority: 20,
+					RateLimitResetAt: &resetAt,
+					AccountGroups:    []AccountGroup{{GroupID: groupID}},
+				},
+			},
+			accountsByID: map[int64]*Account{},
+		}
+		svc := &OpenAIGatewayService{
+			accountRepo:    repo,
+			channelService: customChannelSvc,
+			cfg:            testConfig(),
+		}
+		_, err := svc.SelectAccountForModelWithExclusions(context.Background(), &groupID, "", "claude-custom-alias", nil)
+		require.ErrorIs(t, err, ErrNoAvailableAccounts)
+		require.NotErrorIs(t, err, ErrChannelModelRestricted, "non-composite allow-all peer with non-OpenAI-prefixed model name must not trigger false 404")
+	})
 }

@@ -2439,29 +2439,55 @@ func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
 	return a.IsOpenAIPassthroughEnabled() && a.Extra["openai_passthrough_model_filter"] == true
 }
 
-// IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启 Responses WebSocket v2。
+// IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启上游 Responses WebSocket v2。
 //
-// 分类型新字段：
+// 分类型新字段（优先）：
+//   - OAuth 账号：accounts.extra.openai_oauth_responses_websockets_v2_mode
+//   - API Key 账号：accounts.extra.openai_apikey_responses_websockets_v2_mode
+//     其中 ctx_pool / passthrough / shared / dedicated 表示开启上游 WS v2；
+//     off / http_bridge 表示关闭上游 WS v2（改走 HTTP）。
+//
+// 分类型布尔字段（次优先）：
 // - OAuth 账号：accounts.extra.openai_oauth_responses_websockets_v2_enabled
 // - API Key 账号：accounts.extra.openai_apikey_responses_websockets_v2_enabled
 //
 // 兼容字段：
 // - accounts.extra.responses_websockets_v2_enabled
 // - accounts.extra.openai_ws_enabled（历史开关）
-//
-// 优先级：
-// 1. 按账号类型读取分类型字段
-// 2. 分类型字段缺失时，回退兼容字段
 func (a *Account) IsOpenAIResponsesWebSocketV2Enabled() bool {
 	if a == nil || !a.IsOpenAI() || a.Extra == nil {
 		return false
 	}
+	resolveModeEnabled := func(key string) (bool, bool) {
+		raw, ok := a.Extra[key]
+		if !ok {
+			return false, false
+		}
+		modeStr, ok := raw.(string)
+		if !ok {
+			return false, false
+		}
+		switch normalizeOpenAIWSIngressMode(modeStr) {
+		case OpenAIWSIngressModeCtxPool, OpenAIWSIngressModePassthrough, OpenAIWSIngressModeShared, OpenAIWSIngressModeDedicated:
+			return true, true
+		case OpenAIWSIngressModeOff, OpenAIWSIngressModeHTTPBridge:
+			return false, true
+		default:
+			return false, false
+		}
+	}
 	if a.IsOpenAIOAuthLike() {
+		if enabled, ok := resolveModeEnabled("openai_oauth_responses_websockets_v2_mode"); ok {
+			return enabled
+		}
 		if enabled, ok := a.Extra["openai_oauth_responses_websockets_v2_enabled"].(bool); ok {
 			return enabled
 		}
 	}
 	if a.IsOpenAIApiKey() {
+		if enabled, ok := resolveModeEnabled("openai_apikey_responses_websockets_v2_mode"); ok {
+			return enabled
+		}
 		if enabled, ok := a.Extra["openai_apikey_responses_websockets_v2_enabled"].(bool); ok {
 			return enabled
 		}

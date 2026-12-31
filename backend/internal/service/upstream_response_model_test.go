@@ -161,6 +161,13 @@ func TestUpstreamModelMismatchTreatsGeminiThinkingTierBaseResponseAsSameModel(t 
 		{name: "hydrogen low", sentModel: "gemini-4-hydrogen-low", responseModel: "gemini-4-hydrogen"},
 		{name: "issue 7707 flash tiered", sentModel: "gemini-3.8-flash-tiered", responseModel: "gemini-3.8-flash"},
 		{name: "case and models prefix", sentModel: "models/Gemini-4-Neon-HIGH", responseModel: " gemini-4-neon "},
+		{name: "helium high reports gemini-4 alias", sentModel: "gemini-helium-high", responseModel: "gemini-4-helium"},
+		{name: "helium low reports gemini-4 alias", sentModel: "gemini-helium-low", responseModel: "gemini-4-helium"},
+		{name: "helium medium reports gemini-4 alias", sentModel: "gemini-helium-medium", responseModel: "gemini-4-helium"},
+		{name: "helium xhigh reports gemini-4 alias", sentModel: "gemini-helium-xhigh", responseModel: "gemini-4-helium"},
+		{name: "helium reports official base", sentModel: "gemini-helium-high", responseModel: "gemini-helium"},
+		{name: "gemini-4 helium tier reports official base", sentModel: "gemini-4-helium-high", responseModel: "gemini-helium"},
+		{name: "helium case and models prefix", sentModel: "models/Gemini-Helium-HIGH", responseModel: " models/gemini-4-helium "},
 	}
 
 	for _, tt := range tests {
@@ -188,6 +195,11 @@ func TestUpstreamModelMismatchKeepsRealGeminiSubstitutions(t *testing.T) {
 		{name: "non gemini tier suffix", sentModel: "gpt-oss-120b-medium", responseModel: "gpt-oss-120b"},
 		{name: "claude", sentModel: "claude-sonnet-4-5-high", responseModel: "claude-sonnet-4-5"},
 		{name: "degenerate gemini name", sentModel: "gemini-high", responseModel: "gemini"},
+		{name: "helium different tier", sentModel: "gemini-helium-high", responseModel: "gemini-4-helium-low"},
+		{name: "helium different family", sentModel: "gemini-helium-high", responseModel: "gemini-4-neon"},
+		{name: "helium bare sent suffixed response", sentModel: "gemini-helium", responseModel: "gemini-4-helium-high"},
+		{name: "helium eap is not aliased", sentModel: "gemini-helium-high", responseModel: "gemini-4-helium-eap"},
+		{name: "alias limited to helium", sentModel: "gemini-neon-high", responseModel: "gemini-4-neon"},
 	}
 
 	for _, tt := range tests {

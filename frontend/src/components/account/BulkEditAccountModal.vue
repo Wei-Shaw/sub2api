@@ -895,9 +895,9 @@
       </div>
 
       <!-- Concurrency & Priority -->
-      <div class="grid grid-cols-2 gap-4 border-t border-gray-200 pt-4 dark:border-dark-600 lg:grid-cols-4">
+      <div class="grid grid-cols-1 gap-4 border-t border-gray-200 pt-4 dark:border-dark-600 sm:grid-cols-2 lg:grid-cols-4">
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <label
               id="bulk-edit-concurrency-label"
               class="input-label mb-0"
@@ -910,23 +910,26 @@
               id="bulk-edit-concurrency-enabled"
               type="checkbox"
               aria-controls="bulk-edit-concurrency"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="concurrency"
             id="bulk-edit-concurrency"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            placeholder="1"
             :disabled="!enableConcurrency"
             class="input"
             :class="!enableConcurrency && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-concurrency-label"
-            @input="concurrency = Math.max(1, concurrency || 1)"
+            @blur="concurrency = normalizePositiveIntOnBlur(concurrency)"
           />
         </div>
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <label
               id="bulk-edit-load-factor-label"
               class="input-label mb-0"
@@ -939,24 +942,27 @@
               id="bulk-edit-load-factor-enabled"
               type="checkbox"
               aria-controls="bulk-edit-load-factor"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="loadFactor"
             id="bulk-edit-load-factor"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            :placeholder="String(resolvedConcurrency)"
             :disabled="!enableLoadFactor"
             class="input"
             :class="!enableLoadFactor && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-load-factor-label"
-            @input="loadFactor = (loadFactor &amp;&amp; loadFactor >= 1) ? loadFactor : null"
+            @blur="loadFactor = resolveOptionalPositiveIntInput(loadFactor)"
           />
           <p class="input-hint">{{ t('admin.accounts.loadFactorHint') }}</p>
         </div>
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <label
               id="bulk-edit-priority-label"
               class="input-label mb-0"
@@ -969,22 +975,26 @@
               id="bulk-edit-priority-enabled"
               type="checkbox"
               aria-controls="bulk-edit-priority"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="priority"
             id="bulk-edit-priority"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            placeholder="1"
             :disabled="!enablePriority"
             class="input"
             :class="!enablePriority && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-priority-label"
+            @blur="priority = normalizePositiveIntOnBlur(priority)"
           />
         </div>
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <label
               id="bulk-edit-rate-multiplier-label"
               class="input-label mb-0"
@@ -997,19 +1007,22 @@
               id="bulk-edit-rate-multiplier-enabled"
               type="checkbox"
               aria-controls="bulk-edit-rate-multiplier"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="rateMultiplier"
             id="bulk-edit-rate-multiplier"
             type="number"
+            inputmode="decimal"
             min="0"
             step="0.01"
+            placeholder="1"
             :disabled="!enableRateMultiplier"
             class="input"
             :class="!enableRateMultiplier && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-rate-multiplier-label"
+            @blur="rateMultiplier = normalizeNonNegativeNumberOnBlur(rateMultiplier)"
           />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
           <p
@@ -1761,6 +1774,14 @@ import {
 } from '@/utils/openaiWsMode'
 import type { OpenAIWSMode } from '@/utils/openaiWsMode'
 import { OPENAI_FAST_SUPPORTED_TYPES } from '@/utils/openaiFast'
+import {
+  normalizeNonNegativeNumberOnBlur,
+  normalizePositiveIntOnBlur,
+  resolveNonNegativeNumberInput,
+  resolveOptionalPositiveIntInput,
+  resolvePositiveIntInput,
+  type NumericInputValue
+} from '@/utils/numberInput'
 interface Props {
   show: boolean
   accountIds: number[]
@@ -1999,10 +2020,11 @@ const interceptWarmupRequests = ref(false)
 const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 const proxyId = ref<number | null>(null)
-const concurrency = ref(1)
-const loadFactor = ref<number | null>(null)
-const priority = ref(1)
-const rateMultiplier = ref(1)
+const concurrency = ref<NumericInputValue>(null)
+const loadFactor = ref<NumericInputValue>(null)
+const priority = ref<NumericInputValue>(null)
+const rateMultiplier = ref<NumericInputValue>(null)
+const resolvedConcurrency = computed(() => resolvePositiveIntInput(concurrency.value, 1))
 const status = ref<'active' | 'inactive'>('active')
 const groupIds = ref<number[]>([])
 const openaiPassthroughEnabled = ref(false)
@@ -2291,21 +2313,20 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (enableConcurrency.value) {
-    updates.concurrency = concurrency.value
+    updates.concurrency = resolvePositiveIntInput(concurrency.value, 1)
   }
 
   if (enableLoadFactor.value) {
     // 空值/NaN/0 时发送 0（后端约定 <= 0 表示清除）
-    const lf = loadFactor.value
-    updates.load_factor = (lf != null && !Number.isNaN(lf) && lf > 0) ? lf : 0
+    updates.load_factor = resolveOptionalPositiveIntInput(loadFactor.value) ?? 0
   }
 
   if (enablePriority.value) {
-    updates.priority = priority.value
+    updates.priority = resolvePositiveIntInput(priority.value, 1)
   }
 
   if (enableRateMultiplier.value) {
-    updates.rate_multiplier = rateMultiplier.value
+    updates.rate_multiplier = resolveNonNegativeNumberInput(rateMultiplier.value, 1)
   }
 
   if (enableStatus.value) {
@@ -2819,10 +2840,10 @@ watch(
       headerOverrideEnabled.value = false
       headerOverrideRows.value = []
       proxyId.value = null
-      concurrency.value = 1
+      concurrency.value = null
       loadFactor.value = null
-      priority.value = 1
-      rateMultiplier.value = 1
+      priority.value = null
+      rateMultiplier.value = null
       status.value = 'active'
       groupIds.value = []
       openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF

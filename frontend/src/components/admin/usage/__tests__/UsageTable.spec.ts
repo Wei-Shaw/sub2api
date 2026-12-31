@@ -669,6 +669,10 @@ describe('admin UsageTable tooltip', () => {
 		{ sent: 'gemini-4-neon-xhigh', responseModel: 'gemini-4-neon', expectedBadge: 'Possible version variant' },
 		{ sent: 'gemini-4-neon-high', responseModel: 'gemini-4-neon-low', expectedBadge: 'Different model' },
 		{ sent: 'gemini-4-carbon-high', responseModel: 'gemini-4-neon', expectedBadge: 'Different model' },
+		{ sent: 'gemini-helium-high', responseModel: 'gemini-4-helium', expectedBadge: 'Possible version variant' },
+		{ sent: 'gemini-helium-xhigh', responseModel: 'gemini-4-helium', expectedBadge: 'Possible version variant' },
+		{ sent: 'gemini-helium-high', responseModel: 'gemini-4-helium-low', expectedBadge: 'Different model' },
+		{ sent: 'gemini-helium-high', responseModel: 'gemini-4-neon', expectedBadge: 'Different model' },
 	])('classifies legacy Gemini tier audit rows $sent -> $responseModel', ({ sent, responseModel, expectedBadge }) => {
 		const wrapper = mount(UsageTable, {
 			props: {

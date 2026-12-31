@@ -203,6 +203,68 @@ func TestAccount_IsOpenAIResponsesWebSocketV2Enabled(t *testing.T) {
 		}
 		require.False(t, account.IsOpenAIResponsesWebSocketV2Enabled())
 	})
+
+	t.Run("分类型mode字段优先于enabled布尔字段", func(t *testing.T) {
+		for _, mode := range []string{
+			OpenAIWSIngressModeCtxPool,
+			OpenAIWSIngressModePassthrough,
+			OpenAIWSIngressModeShared,
+			OpenAIWSIngressModeDedicated,
+		} {
+			oauthAcc := &Account{
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeOAuth,
+				Extra: map[string]any{
+					"openai_oauth_responses_websockets_v2_mode":    mode,
+					"openai_oauth_responses_websockets_v2_enabled": false,
+				},
+			}
+			require.True(t, oauthAcc.IsOpenAIResponsesWebSocketV2Enabled(), "mode=%s should enable upstream ws_v2", mode)
+		}
+
+		for _, mode := range []string{OpenAIWSIngressModeOff, OpenAIWSIngressModeHTTPBridge} {
+			oauthAcc := &Account{
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeOAuth,
+				Extra: map[string]any{
+					"openai_oauth_responses_websockets_v2_mode":    mode,
+					"openai_oauth_responses_websockets_v2_enabled": true,
+					"openai_ws_enabled":                            true,
+				},
+			}
+			require.False(t, oauthAcc.IsOpenAIResponsesWebSocketV2Enabled(), "mode=%s must disable upstream ws_v2", mode)
+		}
+
+		apiKeyAcc := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra: map[string]any{
+				"openai_apikey_responses_websockets_v2_mode": OpenAIWSIngressModePassthrough,
+			},
+		}
+		require.True(t, apiKeyAcc.IsOpenAIResponsesWebSocketV2Enabled())
+
+		// OAuth 账号不得读取 API Key 的 mode 字段。
+		crossTypeOAuth := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Extra: map[string]any{
+				"openai_apikey_responses_websockets_v2_mode": OpenAIWSIngressModePassthrough,
+			},
+		}
+		require.False(t, crossTypeOAuth.IsOpenAIResponsesWebSocketV2Enabled())
+
+		// 非法 mode 字符串回退到 enabled 布尔字段。
+		invalidModeAcc := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Extra: map[string]any{
+				"openai_oauth_responses_websockets_v2_mode":    "unknown_mode",
+				"openai_oauth_responses_websockets_v2_enabled": true,
+			},
+		}
+		require.True(t, invalidModeAcc.IsOpenAIResponsesWebSocketV2Enabled())
+	})
 }
 
 func TestAccount_ResolveOpenAIResponsesWebSocketV2Mode(t *testing.T) {

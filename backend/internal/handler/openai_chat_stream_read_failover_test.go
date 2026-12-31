@@ -17,10 +17,10 @@ import (
 )
 
 // The first account sends payload and then loses its HTTP/2 stream after delay.
-func serveChatStreamReadFailover(t *testing.T, accountCount int, payload string, delay time.Duration) (*httptest.ResponseRecorder, *preContentFailoverUpstream) {
+func serveStreamReadFailover(t *testing.T, path string, accountCount int, payload string, delay time.Duration) (*httptest.ResponseRecorder, *preContentFailoverUpstream) {
 	t.Helper()
 	return serveMessagesScenario(t, preContentFailoverScenario{
-		path:     "/v1/chat/completions",
+		path:     path,
 		accounts: preContentAccounts(accountCount),
 		requestBody: `{"model":"gpt-5.4","messages":[{"role":"user","content":"` +
 			strings.Repeat("a", 70*1024) + `"}],"stream":true}`,
@@ -43,7 +43,7 @@ func TestOpenAIChatStreamReadErrorBeforeOutputSwitchesAccount(t *testing.T) {
 	for name, delay := range map[string]time.Duration{"nothing written": 0, "keepalive only": 2300 * time.Millisecond} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rec, upstream := serveChatStreamReadFailover(t, 2, preContentHandlerCreated, delay)
+			rec, upstream := serveStreamReadFailover(t, "/v1/chat/completions", 2, preContentHandlerCreated, delay)
 
 			body := rec.Body.String()
 			require.Equal(t, 2, upstream.calls(), "body: %q", body)
@@ -55,11 +55,27 @@ func TestOpenAIChatStreamReadErrorBeforeOutputSwitchesAccount(t *testing.T) {
 	}
 }
 
+func TestOpenAIMessagesStreamReadErrorBeforeContentSwitchesAccount(t *testing.T) {
+	for name, delay := range map[string]time.Duration{"nothing written": 0, "ping only": 2300 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			rec, upstream := serveStreamReadFailover(t, "/v1/messages", 2, preContentHandlerCreated, delay)
+
+			body := rec.Body.String()
+			require.Equal(t, 2, upstream.calls(), "body: %q", body)
+			require.Equal(t, delay > 0, strings.HasPrefix(body, "event: ping\n"), "body: %q", body)
+			require.Equal(t, 1, strings.Count(body, "event: message_start"), "body: %q", body)
+			require.Contains(t, body, "answer from second account")
+			require.Contains(t, body, "event: message_stop")
+			require.NotContains(t, body, "event: error")
+		})
+	}
+}
+
 func TestOpenAIChatStreamReadErrorExhaustedKeepsStableCode(t *testing.T) {
 	for name, delay := range map[string]time.Duration{"nothing written": 0, "keepalive only": 2300 * time.Millisecond} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rec, upstream := serveChatStreamReadFailover(t, 1, preContentHandlerCreated, delay)
+			rec, upstream := serveStreamReadFailover(t, "/v1/chat/completions", 1, preContentHandlerCreated, delay)
 
 			body := rec.Body.String()
 			require.Equal(t, 1, upstream.calls(), "body: %q", body)
@@ -79,7 +95,7 @@ func TestOpenAIChatStreamReadErrorExhaustedKeepsStableCode(t *testing.T) {
 }
 
 func TestOpenAIChatStreamReadErrorAfterOutputDoesNotSwitchAccount(t *testing.T) {
-	rec, upstream := serveChatStreamReadFailover(t, 2,
+	rec, upstream := serveStreamReadFailover(t, "/v1/chat/completions", 2,
 		preContentHandlerCreated+`data: {"type":"response.output_text.delta","delta":"partial"}`+"\n\n", 0)
 
 	body := rec.Body.String()

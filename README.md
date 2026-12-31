@@ -187,6 +187,21 @@ Please read the following carefully before using this project:
 <td><a href="https://modelgo.ai/?utm_source=sub2api&utm_medium=sponsorship&utm_content=readme&campaign_id=sub2api&ad_group_id=readme">ModelGo</a> is an all-in-one AI model aggregation platform. With a single API key, you can access popular models like Claude, GPT, Gemini, and DeepSeek, along with the latest multimodal models for image, audio, and video generation. Fully compatible with both OpenAI and Anthropic APIs, ModelGo integrates seamlessly with tools like Claude Code, Codex, and Cursor. It offers 99.99% uptime and 24/7 technical support. Track costs for every API call, monitor usage through visual dashboards, and manage budgets and spending limits. 🎁 Sign up to get 50% off the latest DeepSeek V4.1 Flash 1214 model, plus up to $25 in bonus credits on your first top-up!</td>
 </tr>
 
+<tr>
+<td width="180"><a href="https://apione.ai/?source=sub2api"><img src="assets/partners/logos/apione.png" alt="APIONE" width="150"></a></td>
+<td>Thanks to <a href="https://apione.ai/?source=sub2api">APIONE</a> for sponsoring this project! Still frustrated by model dilution, prompt injection, and unstable upstreams? APIONE is committed to zero dilution and zero injection, supporting mainstream models such as Claude, GPT, and Gemini, and compatible with AI coding tools like Claude Code and Codex. API relay platforms are welcome to integrate APIONE as their upstream, with exclusive reseller pricing and even better discounts for high volume!</td>
+</tr>
+
+<tr>
+<td width="180"><a href="https://www.voyageage.com/register?aff=YKAVXFXU254M"><img src="assets/partners/logos/voyageage.jpg" alt="VoyageAge" width="150"></a></td>
+<td><a href="https://www.voyageage.com/register?aff=YKAVXFXU254M">VoyageAge</a> — One API. More models. Lower costs. VoyageAge provides developers, teams, and AI startups with unified access to leading AI models through an OpenAI-compatible API. Enjoy competitive pay-as-you-go pricing, transparent usage tracking, and a 5% discount on your first top-up. <a href="https://www.voyageage.com/register?aff=YKAVXFXU254M">Sign up for VoyageAge</a></td>
+</tr>
+
+<tr>
+<td width="180"><a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/partners/logos/kfchost-dark.svg"><img src="assets/partners/logos/kfchost.svg" alt="KFCHost" width="150"></picture></a></td>
+<td>Still worried about high server costs? <a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT">KFCHost</a> provides highly affordable server solutions for developers, with plans starting at just <strong>$0.99/month</strong>! Whether you are building your own AI API gateway, deploying Sub2API, hosting a personal website, running Docker containers, or maintaining an open-source project, KFCHost makes it easy to get started. Save more of your budget for tokens and leave the server to KFCHost! 🔥 Visit <a href="https://kfchost.com/center/routeflex?aff=AFF113318SECT">kfchost.com</a> and launch your cloud project at a lower cost!</td>
+</tr>
+
 </table>
 
 </details>
