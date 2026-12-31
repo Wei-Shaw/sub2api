@@ -15,8 +15,15 @@
   pointer-events: none !important;
 }
 
-.driver-overlay svg {
+.driver-overlay svg,
+.driver-overlay path {
   pointer-events: none !important;
+}
+
+/* Keep fields editable when validation or a failed request leaves the tour on Submit. */
+.driver-active:has([data-tour="group-form-submit"].driver-active-element) #create-group-form *,
+.driver-active:has([data-tour="account-form-type"].driver-active-element, [data-tour="account-form-submit"].driver-active-element) #create-account-form * {
+  pointer-events: auto;
 }
 
 .driver-active-element {

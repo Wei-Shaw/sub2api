@@ -1,7 +1,8 @@
-import { onMounted, onUnmounted, nextTick } from 'vue'
+import { onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { driver, type Driver, type DriveStep } from 'driver.js'
 import 'driver.js/dist/driver.css'
 import { useAuthStore as useUserStore } from '@/stores/auth'
+import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useI18n } from 'vue-i18n'
 import { getAdminSteps, getUserSteps } from '@/components/Guide/steps'
@@ -14,6 +15,7 @@ export interface OnboardingOptions {
 export function useOnboardingTour(options: OnboardingOptions) {
   const { t } = useI18n()
   const userStore = useUserStore()
+  const compliance = useAdminComplianceStore()
   const onboardingStore = useOnboardingStore()
   const storageVersion = 'v4_interactive' // Bump version for new tour type
 
@@ -95,6 +97,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
     // 动态获取当前用户角色和步骤
     const isAdmin = userStore.user?.role === 'admin'
     const isSimpleMode = userStore.isSimpleMode
+    if (isAdmin && compliance.shouldShow) return
     const steps = isAdmin ? getAdminSteps(t, isSimpleMode) : getUserSteps(t)
 
     // 确保 DOM 就绪
@@ -115,6 +118,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
       showProgress: true,
       steps,
       animate: true,
+      allowKeyboardControl: false, // The custom keydown handler already handles navigation.
       allowClose: false, // 禁止点击遮罩关闭
       stagePadding: 4,
       popoverClass: 'theme-tour-popover',
@@ -125,7 +129,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
       // 导航处理
       onNextClick: async (_el, _step, { config, state }) => {
         // 如果是最后一步，点击则是"完成"
-        if (state.activeIndex === (config.steps?.length ?? 0) - 1) {
+        if (state.activeIndex === (config.steps?.length ?? 0) - 1 && !isInteractiveStep(_step)) {
           markAsSeen()
           driverInstance?.destroy()
           onboardingStore.setDriverInstance(null)
@@ -503,8 +507,15 @@ export function useOnboardingTour(options: OnboardingOptions) {
 
   const nextStep = async (delay = 300) => {
     if (!driverInstance?.isActive()) return
+    const step = driverInstance.getActiveIndex()
     if (delay > 0) {
       await new Promise(resolve => setTimeout(resolve, delay))
+    }
+    if (!driverInstance.isActive() || driverInstance.getActiveIndex() !== step) return
+    if (driverInstance.isLastStep()) {
+      markAsSeen()
+      driverInstance.destroy()
+      return
     }
     driverInstance.moveNext()
   }
@@ -520,16 +531,15 @@ export function useOnboardingTour(options: OnboardingOptions) {
     void startTour()
   }
 
-  onMounted(async () => {
+  watch(() => compliance.shouldShow, (required) => {
+    if (required && driverInstance?.isActive()) driverInstance.destroy()
+  })
+
+  onMounted(() => {
     onboardingStore.setControlMethods({
       nextStep,
       isCurrentStep
     })
-
-    if (onboardingStore.isDriverActive()) {
-      driverInstance = onboardingStore.getDriverInstance()
-      return
-    }
 
     // 简易模式下禁用新手引导
     if (userStore.isSimpleMode) {
@@ -543,9 +553,18 @@ export function useOnboardingTour(options: OnboardingOptions) {
     }
 
     if (!options.autoStart || hasSeen()) return
-    autoStartTimer = setTimeout(() => {
-      void startTour()
-    }, TIMING.AUTO_START_DELAY_MS)
+    // The tour overlay must never cover the required administrator dialog.
+    watch(
+      () => compliance.initialized && !compliance.shouldShow,
+      (ready) => {
+        if (autoStartTimer) clearTimeout(autoStartTimer)
+        if (!ready) return
+        autoStartTimer = setTimeout(() => {
+          if (!hasSeen() && !onboardingStore.isDriverActive()) void startTour()
+        }, TIMING.AUTO_START_DELAY_MS)
+      },
+      { immediate: true }
+    )
   })
 
   onUnmounted(() => {

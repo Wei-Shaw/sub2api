@@ -1,3 +1,5 @@
+import { createPinia } from 'pinia'
+import { useOnboardingStore } from '@/stores/onboarding'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
@@ -111,6 +113,7 @@ function mountView(stubActionMenu = true, realUsageCell = false) {
   return mount(AccountsView, {
     attachTo: document.body,
     global: {
+      plugins: [createPinia()],
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
         TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' },
@@ -302,6 +305,22 @@ describe('admin AccountsView lite account list', () => {
     slowMount.resolve([{ id: 1, name: 'Shared proxy', account_count: 3 }])
     await flushPromises()
     expect(createModal(wrapper).props('proxies')).toEqual([{ id: 1, name: 'Shared proxy', account_count: 4 }])
+    wrapper.unmount()
+  })
+
+  it('advances the account submit step only on creation', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const nextStep = vi.fn()
+    useOnboardingStore().setControlMethods({
+      isCurrentStep: selector => selector === '[data-tour="account-form-submit"]',
+      nextStep
+    })
+    await wrapper.get('[data-test="open-create"]').trigger('click')
+    expect(nextStep).not.toHaveBeenCalled()
+    wrapper.findComponent({ name: 'CreateAccountModal' }).vm.$emit('created')
+    await flushPromises()
+    expect(nextStep).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
