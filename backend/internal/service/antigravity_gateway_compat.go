@@ -41,6 +41,8 @@ type antigravityCompatRequest struct {
 	includeUsage    bool
 	startTime       time.Time
 	reasoningEffort *string
+	apiKeyID        int64
+	sessionSeed     string
 }
 
 type antigravityCompatUpstreamCall struct {
@@ -58,7 +60,7 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 	c *gin.Context,
 	account *Account,
 	body []byte,
-	_ *ParsedRequest,
+	parsed *ParsedRequest,
 ) (*ForwardResult, error) {
 	if err := s.validateAntigravityCompatAccount(c, account); err != nil {
 		return nil, err
@@ -111,6 +113,8 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 		includeUsage:    request.StreamOptions != nil && request.StreamOptions.IncludeUsage,
 		startTime:       time.Now(),
 		reasoningEffort: extractCCReasoningEffortFromBody(body),
+		apiKeyID:        extractAntigravityCompatAPIKeyID(c, parsed),
+		sessionSeed:     extractAntigravityCompatSessionSeed(c, parsed, ""),
 	})
 }
 
@@ -120,7 +124,7 @@ func (s *AntigravityGatewayService) ForwardAsResponses(
 	c *gin.Context,
 	account *Account,
 	body []byte,
-	_ *ParsedRequest,
+	parsed *ParsedRequest,
 ) (*ForwardResult, error) {
 	if err := s.validateAntigravityCompatAccount(c, account); err != nil {
 		return nil, err
@@ -152,6 +156,8 @@ func (s *AntigravityGatewayService) ForwardAsResponses(
 		clientStream:    request.Stream,
 		startTime:       time.Now(),
 		reasoningEffort: ExtractResponsesReasoningEffortFromBody(body),
+		apiKeyID:        extractAntigravityCompatAPIKeyID(c, parsed),
+		sessionSeed:     extractAntigravityCompatSessionSeed(c, parsed, request.PromptCacheKey),
 	})
 }
 
@@ -239,8 +245,16 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 		return nil, err
 	}
 
+	upstreamCtx := ctx
+	if request.clientStream {
+		drainGuard := newAntigravityUpstreamDrainGuard(ctx, antigravityPostTerminalDrainGrace)
+		defer drainGuard.Close()
+		upstreamCtx = drainGuard.UpstreamContext()
+		c.Set(antigravityCompatTerminalSentHookKey, drainGuard.MarkTerminalSent)
+	}
+
 	result, err := s.antigravityRetryLoop(antigravityRetryLoopParams{
-		ctx:             ctx,
+		ctx:             upstreamCtx,
 		prefix:          call.prefix,
 		account:         account,
 		proxyURL:        call.proxyURL,
@@ -307,7 +321,7 @@ func (s *AntigravityGatewayService) prepareAntigravityCompatCall(
 		_ = s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
-	geminiBody, err := s.buildAntigravityCompatGeminiBody(ctx, request.claudeBody, &claudeRequest, projectID, mappedModel)
+	geminiBody, err := s.buildAntigravityCompatGeminiBodyWithContext(ctx, request.claudeBody, &claudeRequest, projectID, mappedModel, request.apiKeyID, request.sessionSeed)
 	if err != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", "Invalid request")
 	}
@@ -323,12 +337,53 @@ func (s *AntigravityGatewayService) prepareAntigravityCompatCall(
 	}, nil
 }
 
+func extractAntigravityCompatAPIKeyID(c *gin.Context, parsed *ParsedRequest) int64 {
+	if parsed != nil && parsed.SessionContext != nil && parsed.SessionContext.APIKeyID > 0 {
+		return parsed.SessionContext.APIKeyID
+	}
+	if c != nil {
+		if raw, ok := c.Get("api_key"); ok {
+			if key, ok := raw.(*APIKey); ok && key != nil && key.ID > 0 {
+				return key.ID
+			}
+		}
+	}
+	return 0
+}
+
+func extractAntigravityCompatSessionSeed(c *gin.Context, parsed *ParsedRequest, promptCacheKey string) string {
+	if key := strings.TrimSpace(promptCacheKey); key != "" {
+		return key
+	}
+	if sid := strings.TrimSpace(getSessionID(c)); sid != "" {
+		return sid
+	}
+	if parsed != nil {
+		if uid := strings.TrimSpace(parsed.MetadataUserID); uid != "" {
+			return uid
+		}
+	}
+	return ""
+}
+
 func (s *AntigravityGatewayService) buildAntigravityCompatGeminiBody(
 	ctx context.Context,
 	claudeBody []byte,
 	claudeRequest *antigravity.ClaudeRequest,
 	projectID string,
 	mappedModel string,
+) ([]byte, error) {
+	return s.buildAntigravityCompatGeminiBodyWithContext(ctx, claudeBody, claudeRequest, projectID, mappedModel, 0, "")
+}
+
+func (s *AntigravityGatewayService) buildAntigravityCompatGeminiBodyWithContext(
+	ctx context.Context,
+	claudeBody []byte,
+	claudeRequest *antigravity.ClaudeRequest,
+	projectID string,
+	mappedModel string,
+	apiKeyID int64,
+	sessionSeed string,
 ) ([]byte, error) {
 	if strings.HasPrefix(strings.ToLower(mappedModel), "gemini-") {
 		body, err := buildGeminiGenerateContent(claudeBody, mappedModel, false, nil)
@@ -352,6 +407,7 @@ func (s *AntigravityGatewayService) buildAntigravityCompatGeminiBody(
 		if cleaned, cleanErr := cleanGeminiRequest(body); cleanErr == nil {
 			body = cleaned
 		}
+		body = preserveAntigravityGeminiCompactionTools(defaultAntigravityCompactionToolsCache, body, projectID, apiKeyID, mappedModel, sessionSeed)
 		return s.wrapV1InternalRequest(projectID, mappedModel, body)
 	}
 
