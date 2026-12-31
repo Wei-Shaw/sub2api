@@ -1,7 +1,23 @@
 <template>
   <div>
+    <ModelProbePanel
+      v-if="inlineModels"
+      ref="panel"
+      :key="accountId"
+      :account-id="accountId"
+      :candidates="candidates"
+      :existing="modelValue"
+      :presets="availableOptions.map(option => option.value)"
+      :mappings="modelMappings"
+      :can-sync="canSyncUpstream && showSyncButton"
+      :syncing="isSyncingUpstream"
+      @sync="syncUpstreamModels"
+      @toggle="toggleModel"
+      @copy="copyModelId"
+      @change="emit('update:modelValue', $event)"
+    />
     <!-- Multi-select Dropdown -->
-    <div class="relative mb-3">
+    <div v-else class="relative mb-3">
       <div
         @click="toggleDropdown"
         class="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-2 dark:border-dark-500 dark:bg-dark-700"
@@ -93,7 +109,7 @@
     </div>
 
     <!-- Quick Actions -->
-    <div class="mb-4 flex flex-wrap gap-2">
+    <div v-if="!inlineModels" class="mb-4 flex flex-wrap gap-2">
       <button
         type="button"
         @click="fillRelated"
@@ -126,6 +142,7 @@
       <div class="flex gap-2">
         <input
           v-model="customModel"
+          :disabled="panel?.running"
           type="text"
           class="input flex-1"
           :placeholder="t('admin.accounts.enterCustomModelName')"
@@ -136,6 +153,7 @@
         <button
           type="button"
           @click="addCustom"
+          :disabled="panel?.running"
           class="rounded-lg bg-primary-50 px-4 py-2 text-sm font-medium text-primary-600 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-400 dark:hover:bg-primary-900/50"
         >
           {{ t('admin.accounts.addModel') }}
@@ -153,6 +171,7 @@ import { accountsAPI } from '@/api/admin/accounts'
 import type { SyncUpstreamPreviewParams } from '@/api/admin/accounts'
 import { useClipboard } from '@/composables/useClipboard'
 import ModelIcon from '@/components/common/ModelIcon.vue'
+import ModelProbePanel from './ModelProbePanel.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { allModels, getModelsByPlatform } from '@/composables/useModelWhitelist'
 import { supportsUpstreamModelSync } from '@/constants/platformCatalog'
@@ -189,11 +208,15 @@ const searchQuery = ref('')
 const customModel = ref('')
 const isComposing = ref(false)
 const isSyncingUpstream = ref(false)
+const candidates = ref<string[]>([])
+const inlineModels = computed(() => props.platform === 'openai' && !!(props.accountId || props.syncCredentials))
+const panel = ref<InstanceType<typeof ModelProbePanel> | null>(null)
 let upstreamSyncVersion = 0
 
 watch(
-  () => props.accountId,
+  [() => props.accountId, () => props.platform, () => props.syncCredentials?.base_url, () => props.syncCredentials?.api_key],
   () => {
+    candidates.value = []
     upstreamSyncVersion += 1
     isSyncingUpstream.value = false
   }
@@ -312,7 +335,7 @@ const fillRelated = () => {
 }
 
 const syncUpstreamModels = async () => {
-  if (isSyncingUpstream.value || !canSyncUpstream.value) return
+  if (panel.value?.running || isSyncingUpstream.value || !canSyncUpstream.value) return
 
   const syncVersion = upstreamSyncVersion
   const accountId = props.accountId
@@ -336,6 +359,7 @@ const syncUpstreamModels = async () => {
     }
 
     const upstreamModels = result.models.map(model => model.trim()).filter(Boolean)
+    if (props.platform === 'openai') candidates.value = [...new Set(upstreamModels)]
     if (upstreamModels.length === 0) {
       appStore.showInfo(t('admin.accounts.syncUpstreamModelsEmpty'))
       return
@@ -354,7 +378,7 @@ const syncUpstreamModels = async () => {
       }
     }
 
-    emit('update:modelValue', newModels)
+    if (props.platform !== 'openai') emit('update:modelValue', newModels)
     const warnings = result.warnings ?? []
     const hasPartialMetadata = warnings.some(
       warning => warning.code === 'upstream_model_metadata_partial'
@@ -366,7 +390,9 @@ const syncUpstreamModels = async () => {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataIncomplete'))
       return
     }
-    if (addedCount > 0) {
+    if (props.platform === 'openai') {
+      appStore.showSuccess(t('admin.accounts.probe.discovered', { count: candidates.value.length }))
+    } else if (addedCount > 0) {
       appStore.showSuccess(t('admin.accounts.syncUpstreamModelsSuccess', { count: addedCount, total: upstreamModels.length }))
     } else {
       appStore.showInfo(t('admin.accounts.syncUpstreamModelsNoChanges', { count: upstreamModels.length }))

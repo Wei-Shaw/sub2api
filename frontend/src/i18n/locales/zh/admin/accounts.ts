@@ -1018,6 +1018,16 @@ export default {
       syncUpstreamModelsLoading: '同步上游中...',
       syncUpstreamModelsSuccess: '已从上游同步 {count} 个新模型（上游共 {total} 个）',
       syncUpstreamModelsNoChanges: '上游 {count} 个模型均已在白名单中',
+      probe: {
+        run: '检测模型（{count}）', stop: '停止',
+        cost: '按已保存配置实测，可能产生费用并更新账号健康和限流状态。结果不代表分组权限。',
+        discovered: '发现 {count} 个候选模型', onlyPassed: '只选通过', clear: '清空',
+        partial: '只选通过会取消勾选未通过、跳过和未检测的模型。',
+        mapped: '已映射',
+        skipped: '跳过', pending: '未检测', running: '检测中',
+        passed: '通过', unsupported: '不支持', denied: '无权限',
+        limited: '限流', auth: '认证失败', failed: '未通过', timeout: '超时'
+      },
       syncUpstreamModelsEmpty: '上游没有返回可同步的模型',
       syncUpstreamModelsFailed: '同步上游模型失败',
       syncUpstreamModelsError: '同步上游模型失败：{message}',
