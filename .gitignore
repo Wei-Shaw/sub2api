@@ -112,6 +112,9 @@ backend/data/
 backend/config.yaml
 deploy/config.yaml
 backend/.installed
+# 本地开发部署数据目录与 compose 覆盖文件（包含敏感信息）
+deploy/data-local-dev/
+deploy/docker-compose.local-dev.yml
 
 # ===================
 # 其他
