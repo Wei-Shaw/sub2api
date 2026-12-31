@@ -177,6 +177,9 @@ type toolNameSpan struct {
 //   - 改写 $.tools[*].name（仅对 shouldMimicToolName 通过的 tool）
 //   - 改写 $.tool_choice.name（仅当 $.tool_choice.type == "tool"）
 //   - 改写 $.messages[*].content[*].name（仅当 type == "tool_use"）
+//   - 改写 $.messages[*].content[*].content[*].tool_name（仅当外层 type == "tool_result"、
+//     内层 type == "tool_reference"，且 content 是数组；真实 tool_reference 引用
+//     必须与 tools[] 中的假名保持一致）
 //   - 在 $.tools[last].cache_control 上打 ephemeral 缓存断点
 //
 // 响应侧 bytes.Replace 会连带还原假名 → 真名。
@@ -222,8 +225,20 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 			content := msg.Get("content")
 			if content.IsArray() {
 				content.ForEach(func(_, block gjson.Result) bool {
-					if block.Get("type").String() == "tool_use" {
+					switch block.Get("type").String() {
+					case "tool_use":
 						addName(block.Get("name"))
+					case "tool_result":
+						// tool_result.content 可以是字符串、null 或缺失；只有数组里
+						// 才可能存在 tool_reference 块。非数组时直接跳过，不 panic。
+						if inner := block.Get("content"); inner.IsArray() {
+							inner.ForEach(func(_, part gjson.Result) bool {
+								if part.Get("type").String() == "tool_reference" {
+									addName(part.Get("tool_name"))
+								}
+								return true
+							})
+						}
 					}
 					return true
 				})

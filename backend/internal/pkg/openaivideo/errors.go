@@ -87,6 +87,11 @@ var ErrIdleTimeout = errors.New("openaivideo: upstream stream idle timeout")
 // follow-up window probes past the end of the clip).
 var ErrNoVideoFrames = errors.New("openaivideo: video_view returned no frames")
 
+// ErrVideoToolUnsupported reports that the upstream OAuth account's MCP runtime
+// does not expose the hosted video_understanding.video_view tool (for example,
+// on plans or workspaces where OpenAI has not enabled video_understanding).
+var ErrVideoToolUnsupported = errors.New("openaivideo: video_understanding tool is not available on upstream account")
+
 // NewFrameBudgetExceededError returns the request-scoped TurnError reported
 // when sampled video frames exceed the per-request frame memory budget.
 func NewFrameBudgetExceededError() TurnError {
@@ -142,6 +147,9 @@ func IsAccountNeutralError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, ErrVideoToolUnsupported) {
+		return true
+	}
 	if _, ok := errors.AsType[ModerationError](err); ok {
 		return true
 	}
@@ -159,6 +167,9 @@ func IsAccountNeutralError(err error) bool {
 func VideoFailure(ctx context.Context, err error) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if errors.Is(err, ErrVideoToolUnsupported) {
+		return ErrVideoToolUnsupported
 	}
 	if modErr, ok := errors.AsType[ModerationError](err); ok {
 		return modErr

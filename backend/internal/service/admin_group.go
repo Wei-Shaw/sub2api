@@ -11,6 +11,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -98,11 +99,22 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 	}
 
 	candidates := defaultModelsListCandidateIDs(platform)
-	if id <= 0 || s.accountRepo == nil {
+	if s.accountRepo == nil || (id <= 0 && adminaccess.RestrictedFromContext(ctx) != nil) {
 		return candidates, nil
 	}
 
-	accounts, err := s.accountRepo.ListSchedulableByGroupID(ctx, id)
+	var (
+		accounts []Account
+		err      error
+	)
+	switch {
+	case id > 0:
+		accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, id)
+	case platform == PlatformComposite:
+		accounts, err = s.accountRepo.ListSchedulable(ctx)
+	default:
+		accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +131,8 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 		} else if acc.Platform != platform {
 			continue
 		}
-		for model := range acc.GetModelMapping() {
+		mapping := acc.GetModelMapping()
+		for model := range mapping {
 			model = strings.TrimSpace(model)
 			if model == "" {
 				continue
@@ -129,6 +142,23 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 			}
 			seen[model] = struct{}{}
 			candidates = append(candidates, model)
+		}
+		// System One accounts (TypeSafe / Ollama Cloud) may declare public models via
+		// extra.allowed_models when model_mapping is empty; expose those configured
+		// models too. Mapping targets are not public names, so this only applies to
+		// empty mappings.
+		if len(mapping) == 0 && acc.IsSystemOneCapable() {
+			for _, model := range acc.GetConfiguredAllowedModels() {
+				model = strings.TrimSpace(model)
+				if model == "" {
+					continue
+				}
+				if _, ok := seen[model]; ok {
+					continue
+				}
+				seen[model] = struct{}{}
+				candidates = append(candidates, model)
+			}
 		}
 	}
 	return candidates, nil
@@ -446,6 +476,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	imagePrice1K := normalizePrice(input.ImagePrice1K)
 	imagePrice2K := normalizePrice(input.ImagePrice2K)
 	imagePrice4K := normalizePrice(input.ImagePrice4K)
+	imagePrice8K := normalizePrice(input.ImagePrice8K)
 	videoPrice480P := normalizePrice(input.VideoPrice480P)
 	videoPrice720P := normalizePrice(input.VideoPrice720P)
 	videoPrice1080P := normalizePrice(input.VideoPrice1080P)
@@ -611,6 +642,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ImagePrice1K:                    imagePrice1K,
 		ImagePrice2K:                    imagePrice2K,
 		ImagePrice4K:                    imagePrice4K,
+		ImagePrice8K:                    imagePrice8K,
 		VideoPrice480P:                  videoPrice480P,
 		VideoPrice720P:                  videoPrice720P,
 		VideoPrice1080P:                 videoPrice1080P,
@@ -936,6 +968,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.ImagePrice4K != nil {
 		group.ImagePrice4K = normalizePrice(input.ImagePrice4K)
+	}
+	if input.ImagePrice8K != nil {
+		group.ImagePrice8K = normalizePrice(input.ImagePrice8K)
 	}
 	if input.VideoPrice480P != nil {
 		group.VideoPrice480P = normalizePrice(input.VideoPrice480P)

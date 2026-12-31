@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -215,6 +216,49 @@ func (f compositePoolAttemptPolicyFailure) denied() bool {
 	return f.QuotaErr != nil || f.ChannelRestricted || f.MessagesDispatchForbidden
 }
 
+func (f compositePoolAttemptPolicyFailure) isChannelRestrictionOnly() bool {
+	return f.ChannelRestricted && f.QuotaErr == nil && !f.MessagesDispatchForbidden
+}
+
+func compositePoolAttemptPolicyFailureRank(f compositePoolAttemptPolicyFailure) int {
+	switch {
+	case f.QuotaErr != nil:
+		return 3
+	case f.MessagesDispatchForbidden:
+		return 2
+	case f.ChannelRestricted:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// mergeCompositePoolAttemptPolicyFailure retains the highest-precedence policy
+// denial across composite pool attempts (QuotaErr 429 > MessagesDispatchForbidden
+// 403 > ChannelRestricted 404) so an earlier quota/dispatch denial is never
+// overwritten by a later channel restriction on another platform.
+func mergeCompositePoolAttemptPolicyFailure(prev, next compositePoolAttemptPolicyFailure) compositePoolAttemptPolicyFailure {
+	if compositePoolAttemptPolicyFailureRank(next) > compositePoolAttemptPolicyFailureRank(prev) {
+		return next
+	}
+	return prev
+}
+
+// shouldRespondCompositePoolPolicyFailureOnSelectionError reports whether a
+// subsequent selection error after prior policy denials should terminate with
+// the merged policy failure. When the only recorded denial was ChannelRestricted
+// and selection on the remaining un-denied platforms failed with a non-channel
+// error (e.g., transient rate limit / overload), callers must NOT return 404.
+func shouldRespondCompositePoolPolicyFailureOnSelectionError(failure compositePoolAttemptPolicyFailure, selectionErr error) bool {
+	if !failure.denied() {
+		return false
+	}
+	if failure.isChannelRestrictionOnly() && !errors.Is(selectionErr, service.ErrChannelModelRestricted) {
+		return false
+	}
+	return true
+}
+
 func (f compositePoolAttemptPolicyFailure) deniesPlatform() bool {
 	return f.QuotaErr != nil || f.MessagesDispatchForbidden || (f.ChannelRestricted && !f.AccountChannelRestricted)
 }
@@ -298,8 +342,7 @@ func compositePoolAttemptQuotaError(billing *service.BillingCacheService, attemp
 
 // respondCompositePoolAttemptPolicyFailure 按 deny 原因以既有错误语义明确终止请求：
 //   - 配额耗尽 → billingErrorDetails（429 rate_limit_exceeded + Retry-After）；
-//   - 渠道限制 → 503 api_error（与调度阶段渠道限制的分类一致；账号与模型持久
-//     配置都存在，不误报 model_not_found / model unsupported）。
+//   - 渠道限制 → 404 model_not_found（与调度阶段渠道限制的分类一致，标记本地配置受限）。
 //
 // write 由调用方按入站端点选择（OpenAI 信封 handleStreamingAwareError / Anthropic
 // 信封 anthropicStreamingAwareError），并自行闭包 streamStarted。
@@ -317,6 +360,11 @@ func respondCompositePoolAttemptPolicyFailure(c *gin.Context, failure compositeP
 	}
 	if failure.MessagesDispatchForbidden {
 		write(c, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch")
+		return
+	}
+	if failure.ChannelRestricted {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+		write(c, http.StatusNotFound, "model_not_found", "Requested model is not enabled in this channel (channel pricing restriction)")
 		return
 	}
 	write(c, http.StatusServiceUnavailable, "api_error", "Service temporarily unavailable")
@@ -434,10 +482,15 @@ type delegatedOpenAIUsage struct {
 	LogComponent       string
 }
 
+func isUpstreamFailoverError(err error) bool {
+	var failoverErr *service.UpstreamFailoverError
+	return errors.As(err, &failoverErr)
+}
+
 // recordDelegatedCyberPolicyIfMarked 在池委派 OpenAI 网关链的 attempt 返回后做 cyber
 // 事后记录（会话封禁、风控事件、forward 出错时的用量行），与 OpenAI handler 各入口
 // forward 之后的 recordCyberPolicyIfMarked 同口径。无 cyber 标记时为空操作。
-func (h *GatewayHandler) recordDelegatedCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, body []byte, channelFields service.ChannelUsageFields) {
+func (h *GatewayHandler) recordDelegatedCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, forwardErr error, body []byte, channelFields service.ChannelUsageFields) {
 	if h == nil || h.openAIHandler == nil {
 		return
 	}
@@ -446,6 +499,10 @@ func (h *GatewayHandler) recordDelegatedCyberPolicyIfMarked(c *gin.Context, apiK
 		return
 	}
 	if service.GetOpsOpenAISafety(c) != nil {
+		if isUpstreamFailoverError(forwardErr) {
+			service.ClearOpsOpenAISafety(c)
+			return
+		}
 		h.openAIHandler.recordOpenAISafetyIfMarked(c, apiKey, account, model, body)
 	}
 }

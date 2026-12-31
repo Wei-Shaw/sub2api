@@ -1390,4 +1390,61 @@ describe('BulkEditAccountModal', () => {
     })
     apiKeyWrapper.unmount()
   })
+
+  it('allows clearing concurrency, priority, and rate multiplier with placeholder 1 and resolves defaults on submit', async () => {
+    const wrapper = mountModal()
+
+    await wrapper.get('#bulk-edit-concurrency-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-priority-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-rate-multiplier-enabled').setValue(true)
+
+    const concurrencyInput = wrapper.get<HTMLInputElement>('#bulk-edit-concurrency')
+    const priorityInput = wrapper.get<HTMLInputElement>('#bulk-edit-priority')
+    const rateInput = wrapper.get<HTMLInputElement>('#bulk-edit-rate-multiplier')
+
+    expect(concurrencyInput.attributes('placeholder')).toBe('1')
+    expect(priorityInput.attributes('placeholder')).toBe('1')
+    expect(rateInput.attributes('placeholder')).toBe('1')
+
+    // Typing a value then clearing it must stay empty (not snap back to 1)
+    await concurrencyInput.setValue('5')
+    await concurrencyInput.setValue('')
+    await concurrencyInput.trigger('blur')
+    expect(concurrencyInput.element.value).toBe('')
+
+    await priorityInput.setValue('3')
+    await priorityInput.setValue('')
+    await priorityInput.trigger('blur')
+    expect(priorityInput.element.value).toBe('')
+
+    await rateInput.setValue('0.5')
+    await rateInput.setValue('')
+    await rateInput.trigger('blur')
+    expect(rateInput.element.value).toBe('')
+
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      concurrency: 1,
+      priority: 1,
+      rate_multiplier: 1
+    })
+
+    // Explicit 0 for rate multiplier must be preserved rather than treated as blank
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    await concurrencyInput.setValue('4')
+    await priorityInput.setValue('2')
+    await rateInput.setValue('0')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      concurrency: 4,
+      priority: 2,
+      rate_multiplier: 0
+    })
+
+    wrapper.unmount()
+  })
 })

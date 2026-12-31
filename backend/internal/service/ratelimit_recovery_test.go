@@ -80,6 +80,20 @@ func TestAnthropicQuotaRecovered(t *testing.T) {
 	require.False(t, anthropicQuotaRecovered(account, &resp, now))
 	decode("0", "null")
 	require.False(t, anthropicQuotaRecovered(account, &resp, now))
+	decode("null", "0")
+	require.False(t, anthropicQuotaRecovered(account, &resp, now))
+	for name, raw := range map[string]string{
+		"missing five hour": fmt.Sprintf(`{"seven_day":{"utilization":0,"resets_at":%q}}`, now.Add(24*time.Hour).Format(time.RFC3339)),
+		"missing seven day": fmt.Sprintf(`{"five_hour":{"utilization":0,"resets_at":%q}}`, reset.Format(time.RFC3339)),
+		"null five hour":    fmt.Sprintf(`{"five_hour":null,"seven_day":{"utilization":0,"resets_at":%q}}`, now.Add(24*time.Hour).Format(time.RFC3339)),
+		"null seven day":    fmt.Sprintf(`{"five_hour":{"utilization":0,"resets_at":%q},"seven_day":null}`, reset.Format(time.RFC3339)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var partial ClaudeUsageResponse
+			require.NoError(t, json.Unmarshal([]byte(raw), &partial))
+			require.False(t, anthropicQuotaRecovered(account, &partial, now))
+		})
+	}
 	decode("0", "0")
 	resp.SevenDay.ResetsAt = now.Add(-time.Hour).Format(time.RFC3339)
 	require.False(t, anthropicQuotaRecovered(account, &resp, now))

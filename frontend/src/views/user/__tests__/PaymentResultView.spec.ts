@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+
+enableAutoUnmount(afterEach)
 
 const routeState = vi.hoisted(() => ({
   query: {} as Record<string, unknown>,
@@ -11,6 +13,8 @@ const verifyOrder = vi.hoisted(() => vi.fn())
 const verifyOrderPublic = vi.hoisted(() => vi.fn())
 const resolveOrderPublicByResumeToken = vi.hoisted(() => vi.fn())
 const refreshUser = vi.hoisted(() => vi.fn())
+const fetchActiveSubscriptions = vi.hoisted(() => vi.fn())
+const session = vi.hoisted(() => ({ authenticated: true }))
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -40,7 +44,12 @@ vi.mock('@/stores/payment', () => ({
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     refreshUser,
+    isAuthenticated: session.authenticated,
   }),
+}))
+
+vi.mock('@/stores/subscriptions', () => ({
+  useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
 }))
 
 vi.mock('@/api/payment', () => ({
@@ -100,6 +109,8 @@ describe('PaymentResultView', () => {
     resolveOrderPublicByResumeToken.mockReset()
     refreshUser.mockReset()
     refreshUser.mockResolvedValue({})
+    session.authenticated = true
+    fetchActiveSubscriptions.mockReset().mockResolvedValue([])
     window.localStorage.clear()
   })
 
@@ -246,6 +257,92 @@ describe('PaymentResultView', () => {
     expect(wrapper.text()).toContain('payment.result.success')
     expect(wrapper.text()).not.toContain('payment.result.failed')
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
+  })
+
+  it('continues through PAID and RECHARGING before refreshing the fulfilled balance once', async () => {
+    vi.useFakeTimers()
+    routeState.query = { resume_token: 'paid' }
+    for (const status of ['PAID', 'RECHARGING', 'COMPLETED']) {
+      resolveOrderPublicByResumeToken.mockResolvedValueOnce({ data: orderFactory(status) })
+    }
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('payment.result.success')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(2)
+    expect(refreshUser).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(3)
+    expect(refreshUser).toHaveBeenCalledTimes(1)
+    expect(fetchActiveSubscriptions).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('refreshes a fulfilled subscription only when logged in (%s)', async (authenticated) => {
+    session.authenticated = authenticated
+    routeState.query = { resume_token: 'subscription' }
+    resolveOrderPublicByResumeToken.mockResolvedValueOnce({
+      data: { ...orderFactory('COMPLETED'), order_type: 'subscription' },
+    })
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    expect(fetchActiveSubscriptions).toHaveBeenCalledTimes(authenticated ? 1 : 0)
+    if (authenticated) expect(fetchActiveSubscriptions).toHaveBeenCalledWith(true)
+    expect(refreshUser).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('payment.result.success')
+  })
+
+  it('bounds polling for an order that stays in RECHARGING', async () => {
+    vi.useFakeTimers()
+    routeState.query = { order_id: '42' }
+    pollOrderStatus.mockResolvedValue(orderFactory('RECHARGING'))
+    mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(pollOrderStatus).toHaveBeenCalledTimes(16)
+    expect(refreshUser).not.toHaveBeenCalled()
+  })
+
+  it('does not clear another checkout when the previous result arrives late', async () => {
+    routeState.query = { resume_token: 'first' }
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify(recoverySnapshotFactory('first')))
+    resolveOrderPublicByResumeToken.mockResolvedValueOnce({ data: orderFactory('COMPLETED') })
+    mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    const next = JSON.stringify({ ...recoverySnapshotFactory('second'), orderId: 99 })
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, next)
+    await flushPromises()
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBe(next)
+  })
+
+  it.each(['PENDING', 'COMPLETED'])('ignores a late %s response after leaving the page', async (status) => {
+    vi.useFakeTimers()
+    routeState.query = { resume_token: 'late' }
+    resolveOrderPublicByResumeToken.mockResolvedValue({ data: orderFactory(status) })
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    wrapper.unmount()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(1)
+    expect(refreshUser).not.toHaveBeenCalled()
+  })
+
+  it('ignores an in-flight polling response when the result page is unmounted', async () => {
+    vi.useFakeTimers()
+    routeState.query = { resume_token: 'first' }
+    const snapshot = JSON.stringify(recoverySnapshotFactory('first'))
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, snapshot)
+    let complete!: (response: { data: ReturnType<typeof orderFactory> }) => void
+    resolveOrderPublicByResumeToken
+      .mockResolvedValueOnce({ data: orderFactory('PENDING') })
+      .mockReturnValueOnce(new Promise((resolve) => { complete = resolve }))
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+    complete({ data: orderFactory('COMPLETED') })
+    await flushPromises()
+    expect(refreshUser).not.toHaveBeenCalled()
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBe(snapshot)
   })
 
   it('keeps the successful result when refreshing the user balance fails', async () => {

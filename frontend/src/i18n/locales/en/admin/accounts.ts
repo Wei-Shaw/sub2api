@@ -1092,7 +1092,7 @@ export default {
 	  autoPauseThresholdHint: 'Leave empty or set 0 to use the global default threshold (configured in Ops settings); set a value to override the global default. Reaching the threshold only skips the account during scheduling and does not modify schedulable.',
 	  autoPause5hDisabled: 'Disable 5h auto-pause',
 	  autoPause7dDisabled: 'Disable 7d auto-pause',
-	  autoPauseDisabledHint: 'When enabled, this account is never auto-paused (even if a global default threshold is configured).',
+	  autoPauseDisabledHint: 'When enabled, this account is not auto-paused by the corresponding 5h/7d usage window (applies to both the platform auto-pause threshold and OpenAI quota auto-pause); other rate limits or errors can still make it temporarily unschedulable.',
 	  claudeResetCredits: {
 	    count: 'Resets',
 	    countTooltipLoad: 'Check remaining Claude resets (read-only, never consumes one)',
@@ -1732,6 +1732,9 @@ export default {
       startingTestForAccount: 'Starting test for account: {name}',
       testAccountTypeLabel: 'Account type: {type}',
       selectTestModel: 'Select Test Model',
+      useCustomTestModel: 'Use model',
+      emptyTestModelsHint:
+        'Upstream returned no matching models for this account. You can type a model ID directly to test.',
       testModel: 'Test model',
       testPrompt: 'Prompt: "hi"',
       imagePromptLabel: 'Image prompt',

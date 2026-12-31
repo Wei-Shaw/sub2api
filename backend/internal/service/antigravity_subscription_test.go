@@ -47,6 +47,17 @@ func TestNormalizeAntigravitySubscription_NoIneligible(t *testing.T) {
 	assert.Empty(t, result.SubscriptionStatus)
 }
 
+func TestNormalizeAntigravitySubscription_PlusTier(t *testing.T) {
+	resp := &antigravity.LoadCodeAssistResponse{
+		PaidTier: &antigravity.PaidTierInfo{ID: "g1-plus-tier"},
+	}
+
+	result := NormalizeAntigravitySubscription(resp)
+
+	assert.Equal(t, "Plus", result.PlanType)
+	assert.Empty(t, result.SubscriptionStatus)
+}
+
 func TestNormalizeAntigravitySubscription_NilResponse(t *testing.T) {
 	result := NormalizeAntigravitySubscription(nil)
 	assert.Equal(t, "Free", result.PlanType)

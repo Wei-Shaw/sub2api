@@ -401,7 +401,7 @@
             <div v-if="tokenTooltipData && tokenTooltipData.cache_ttl_overridden" class="flex items-center justify-between gap-4">
               <span class="text-gray-400 flex items-center gap-1.5">
                 {{ t('usage.cacheTtlOverriddenLabel') }}
-                <span class="inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-500/20 text-rose-400 ring-1 ring-inset ring-rose-500/30">R-{{ tokenTooltipData.cache_creation_1h_tokens > 0 ? '5m' : '1H' }}</span>
+                <span class="inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-500/20 text-rose-400 ring-1 ring-inset ring-rose-500/30">R-{{ tokenTooltipData.cache_creation_1h_tokens > 0 ? '1H' : '5m' }}</span>
               </span>
               <span class="font-medium text-rose-400">{{ tokenTooltipData.cache_creation_1h_tokens > 0 ? t('usage.cacheTtlOverridden1h') : t('usage.cacheTtlOverridden5m') }}</span>
             </div>
@@ -671,6 +671,15 @@ const GEMINI_THINKING_TIER_SUFFIX = /-(minimal|low|medium|high|xhigh|max|tiered)
 
 const normalizeAuditModelName = (model: string): string => model.trim().toLowerCase().replace(/^models\//, '')
 
+// Mirrors geminiAuditBaseModelAliases in the backend: Antigravity routes Helium as
+// gemini-helium-<tier> but reports gemini-4-helium in modelVersion.
+const GEMINI_AUDIT_BASE_MODEL_ALIASES: Record<string, string> = {
+  'gemini-helium': 'gemini-helium',
+  'gemini-4-helium': 'gemini-helium',
+}
+
+const canonicalGeminiAuditBaseModel = (model: string): string => GEMINI_AUDIT_BASE_MODEL_ALIASES[model] ?? model
+
 // Antigravity reports the base Gemini model (gemini-4-neon) for tier IDs such as
 // gemini-4-neon-high. The backend no longer flags this pair; this keeps rows recorded
 // before that fix classified as a variant rather than a different model.
@@ -678,7 +687,8 @@ const isGeminiThinkingTierBaseResponse = (sent: string, response: string): boole
   const sentName = normalizeAuditModelName(sent)
   if (!sentName.startsWith('gemini-') || !GEMINI_THINKING_TIER_SUFFIX.test(sentName)) return false
   const base = sentName.replace(GEMINI_THINKING_TIER_SUFFIX, '')
-  return base !== 'gemini' && base === normalizeAuditModelName(response)
+  return base !== 'gemini' &&
+    canonicalGeminiAuditBaseModel(base) === canonicalGeminiAuditBaseModel(normalizeAuditModelName(response))
 }
 
 const isLikelyModelVariant = (row: AdminUsageLog): boolean => {

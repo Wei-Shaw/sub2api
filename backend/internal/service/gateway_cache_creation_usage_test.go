@@ -360,6 +360,7 @@ func assertAnthropicCacheCreationForwardBoundary(t *testing.T, antigravity bool)
 					result, err = service.ForwardUpstream(context.Background(), ctx, &Account{ID: 701, Credentials: map[string]any{"base_url": "https://upstream.example", "api_key": "test-key"}}, []byte(requestBody))
 					require.NoError(t, err)
 					require.Equal(t, stream, result.Stream)
+					require.Equal(t, "claude-sonnet-4", result.UpstreamModel)
 				} else {
 					service := &GatewayService{cfg: &config.Config{}, rateLimitService: &RateLimitService{}}
 					usage, err := service.handleNonStreamingResponse(context.Background(), response, ctx, &Account{ID: 701}, "claude-sonnet-4", "claude-sonnet-4")

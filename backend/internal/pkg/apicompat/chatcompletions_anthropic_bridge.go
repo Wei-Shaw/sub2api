@@ -323,6 +323,17 @@ func anthropicThinkingToReasoningContent(blocks []AnthropicContentBlock, hasTool
 	return strings.Join(parts, "\n")
 }
 
+func unsupportedAnthropicServerTool(toolType string) bool {
+	switch toolType {
+	case "code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
+		"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
+		"advisor_20260301",
+		"tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119":
+		return true
+	}
+	return false
+}
+
 // anthropicToolsToChatTools maps Anthropic tool definitions to Chat Completions
 // function tools. Identify server tools by type: client tools such as
 // computer use can also omit input_schema.
@@ -332,11 +343,7 @@ func anthropicToolsToChatTools(tools []AnthropicTool) []ChatTool {
 		if strings.HasPrefix(t.Type, "web_search") {
 			continue
 		}
-		switch t.Type {
-		case "code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
-			"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
-			"advisor_20260301",
-			"tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119":
+		if unsupportedAnthropicServerTool(t.Type) {
 			continue
 		}
 		out = append(out, ChatTool{

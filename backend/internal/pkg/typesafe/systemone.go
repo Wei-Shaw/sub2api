@@ -38,8 +38,9 @@ func ValidateSystemOneRequest(body []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if model != JevLatestModel {
-		return "", fmt.Errorf("model must be %s", JevLatestModel)
+	// 原始 body 原样转发上游，空白字符会让校验与转发看到不同的模型名。
+	if strings.TrimSpace(model) != model {
+		return "", errors.New("model must not contain leading or trailing whitespace")
 	}
 	if err := validateStringObjectOrArray(envelope.State, "state"); err != nil {
 		return "", err

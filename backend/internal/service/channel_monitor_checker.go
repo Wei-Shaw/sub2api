@@ -611,6 +611,16 @@ func joinURL(base, path string) string {
 				return base + path[end:]
 			}
 		}
+		// base 以版本段结尾（如火山方舟 "/api/v3"）：与网关的 buildOpenAIEndpointURL
+		// 对齐，只追加去掉 "/v1" 前缀的相对路径，避免拼出 "…/api/v3/v1/chat/completions"。
+		// 仅对 OpenAI 协议路径生效，anthropic 的 "/v1/messages" 不适用（其 base 里的
+		// 版本假象段如 "/v10" 必须原样保留）。
+		if openAIBaseURLHasVersionSuffix(basePath) &&
+			(path == providerOpenAIPath || path == providerOpenAIResponsesPath) {
+			if rel := strings.TrimPrefix(path, "/v1"); rel != path {
+				return base + rel
+			}
+		}
 	}
 	return base + path
 }
