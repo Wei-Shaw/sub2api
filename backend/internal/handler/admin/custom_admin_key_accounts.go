@@ -104,6 +104,10 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	if h.scopedAdminStatistics(c) {
 		return
 	}
+	if path == base+"/:id/opencode-go-usage" && c.Request.Method == "GET" {
+		h.GetOpenCodeGoUsage(c)
+		return
+	}
 	api, ok := h.adminService.(service.ScopedAdminAccounts)
 	if !ok {
 		response.Error(c, 503, "受限账户服务不可用")
