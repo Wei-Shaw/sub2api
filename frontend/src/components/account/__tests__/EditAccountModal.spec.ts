@@ -752,6 +752,36 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it('restores StepFun API defaults when leaving Step Plan and returning to adaptive', async () => {
+    const account = buildAccount()
+    account.platform = 'stepfun'
+    account.credentials = {
+      api_key: 'sk-stepfun',
+      account_mode: 'coding',
+      api_protocol: 'responses',
+      base_url: 'https://api.stepfun.com/step_plan/v1/'
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    for (const key of ['accountMode.payg', 'apiProtocol.adaptive']) {
+      const button = wrapper.findAll('button').find(b => b.text().includes('admin.accounts.cnProviders.' + key))
+      await button!.trigger('click')
+    }
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
+      account_mode: 'payg',
+      api_protocol: 'adaptive',
+      base_url: 'https://api.stepfun.com/v1',
+      api_base_urls: {
+        chat_completions: 'https://api.stepfun.com/v1',
+        anthropic: 'https://api.stepfun.com',
+        responses: 'https://api.stepfun.com/v1'
+      }
+    })
+  })
+
   it('preserves adaptive Kimi Responses endpoint on submit', async () => {
     const account = buildAccount()
     account.platform = 'kimi'

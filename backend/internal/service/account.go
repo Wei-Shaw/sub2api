@@ -324,7 +324,7 @@ func (a *Account) IsMiniMax() bool {
 	return a.Platform == PlatformMiniMax
 }
 
-// IsCNProvider 报告是否为国产 OpenAI 兼容供应商（kimi/zhipu/deepseek/minimax）。
+// IsCNProvider 报告是否为国产 OpenAI 兼容供应商（kimi/zhipu/deepseek/minimax/stepfun）。
 func (a *Account) IsCNProvider() bool {
 	return a != nil && IsCNProvider(a.Platform)
 }
@@ -1714,8 +1714,7 @@ func (a *Account) IsCodingPlan() bool {
 // GetAPIProtocol 返回多协议 API Key 账号的上游 API 协议。存储于
 // credentials["api_protocol"]；缺失或与平台不匹配时回退 chat_completions
 // （与既有行为完全一致），opencode_go / ollama_cloud 例外：缺省为 adaptive
-// （按入站协议选择供应商原生端点）。responses 协议仅 deepseek / kimi / minimax 支持
-// （官方原生 Responses 端点，适配 Codex）；zhipu 无此端点。
+// （按入站协议选择供应商原生端点）。responses 协议由供应商 profile 中的原生端点决定。
 func (a *Account) GetAPIProtocol() string {
 	if a == nil || !a.IsMultiProtocolAPIKey() {
 		return APIProtocolChatCompletions
@@ -1839,7 +1838,7 @@ func (a *Account) GetCNAPIKey() string {
 	return a.GetCredential("api_key")
 }
 
-// GetCodingPlanProvider 根据 base_url 识别 Coding Plan 供应商（kimi / zhipu / minimax；
+// GetCodingPlanProvider 根据 base_url 识别订阅供应商（kimi / zhipu / minimax / stepfun；
 // OpenCode Go 订阅与官方主机上的 Command Code、Cline 账号按平台识别），
 // 用于路由到对应的额度查询端点。非 coding 模式或无法识别时返回空串。
 // 只认官方域名：自定义中转不得把第三方 Key 发往厂商官方额度端点。
@@ -1865,6 +1864,20 @@ func (a *Account) GetCodingPlanProvider() string {
 	if a.GetAccountMode() != AccountModeCoding {
 		return ""
 	}
+	if a.Platform == PlatformStepFun {
+		// Only probe official Step Plan accounts. A relay key must stay on the relay.
+		if a.Type != AccountTypeAPIKey || !isStepPlanBaseURL(a.GetOpenAIBaseURL()) {
+			return ""
+		}
+		if a.IsAdaptiveAPIProtocol() {
+			for _, protocol := range []string{APIProtocolAnthropic, APIProtocolResponses} {
+				if !isStepPlanBaseURL(a.GetCNProtocolBaseURL(protocol)) {
+					return ""
+				}
+			}
+		}
+		return PlatformStepFun
+	}
 	baseURL := strings.ToLower(a.GetOpenAIBaseURL())
 	switch {
 	case isKimiCodingBaseURL(a.GetOpenAIBaseURL()):
@@ -1879,6 +1892,17 @@ func (a *Account) GetCodingPlanProvider() string {
 	default:
 		return ""
 	}
+}
+
+func isStepPlanBaseURL(base string) bool {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(u.Host)
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	return (host == "api.stepfun.com" || host == "api.stepfun.com:443") &&
+		(path == "/step_plan" || path == "/step_plan/v1")
 }
 
 // Match the official mainland API origin before selecting the M Plan probe.

@@ -505,6 +505,7 @@ const clientTabs = computed((): TabConfig[] => {
       ]
     case 'deepseek':
     case 'minimax':
+    case 'stepfun':
     case 'composite':
       return [
         { id: 'claude', label: t('keys.useKeyModal.cliTabs.claudeCode'), icon: TerminalIcon },
@@ -554,6 +555,7 @@ const platformDescription = computed(() => {
     props.platform !== 'grok' &&
     props.platform !== 'deepseek' &&
     props.platform !== 'minimax' &&
+    props.platform !== 'stepfun' &&
     props.platform !== 'composite') {
     return t('keys.useKeyModal.routedCodex.description')
   }
@@ -583,6 +585,10 @@ const platformDescription = computed(() => {
       return activeClientTab.value === 'codex'
         ? t('keys.useKeyModal.minimax.codexDescription')
         : t('keys.useKeyModal.minimax.description')
+    case 'stepfun':
+      return activeClientTab.value === 'codex'
+        ? t('keys.useKeyModal.stepfun.codexDescription')
+        : t('keys.useKeyModal.stepfun.description')
     case 'composite':
       return activeClientTab.value === 'codex'
         ? t('keys.useKeyModal.composite.codexDescription')
@@ -600,6 +606,7 @@ const platformNote = computed(() => {
     props.platform !== 'grok' &&
     props.platform !== 'deepseek' &&
     props.platform !== 'minimax' &&
+    props.platform !== 'stepfun' &&
     props.platform !== 'composite') {
     return t('keys.useKeyModal.routedCodex.note')
   }
@@ -641,6 +648,10 @@ const platformNote = computed(() => {
     case 'minimax':
       return activeClientTab.value === 'codex'
         ? t('keys.useKeyModal.minimax.codexNote')
+        : t('keys.useKeyModal.note')
+    case 'stepfun':
+      return activeClientTab.value === 'codex'
+        ? t('keys.useKeyModal.stepfun.codexNote')
         : t('keys.useKeyModal.note')
     case 'composite':
       return activeClientTab.value === 'codex'
@@ -817,6 +828,11 @@ const currentFiles = computed((): FileConfig[] => {
     case 'minimax':
       if (activeClientTab.value === 'codex') {
         return generateRoutedCodexFiles(apiBase, apiKey, 'minimax')
+      }
+      return generateAnthropicFiles(baseRoot, apiKey)
+    case 'stepfun':
+      if (activeClientTab.value === 'codex') {
+        return generateRoutedCodexFiles(apiBase, apiKey, 'stepfun')
       }
       return generateAnthropicFiles(baseRoot, apiKey)
     case 'composite':
@@ -1320,6 +1336,7 @@ function generateRoutedCodexFiles(
     zhipu: 'glm-4.7',
     deepseek: 'deepseek-v4-pro',
     minimax: 'MiniMax-M3',
+    stepfun: 'step-5',
     opencode_go: 'glm-5.3',
     ollama_cloud: 'gpt-oss:120b',
     composite: 'gpt-6.1-sol'
@@ -1336,6 +1353,7 @@ function generateRoutedCodexFiles(
     zhipu: 'Zhipu',
     deepseek: 'DeepSeek',
     minimax: 'MiniMax',
+    stepfun: 'StepFun',
     opencode_go: 'OpenCode',
     typesafe: 'TypeSafe / Jev',
     command_code: 'Command Code',
@@ -1367,7 +1385,7 @@ supports_websockets = false${codexModelCatalogMode.value === 'remote' ? '\n\n[fe
       path: joinConfigPath(configDir, 'config.toml', isWindows),
       content: configContent,
       hint: t(
-        platform === 'deepseek' || platform === 'minimax' || platform === 'composite'
+        platform === 'deepseek' || platform === 'minimax' || platform === 'stepfun' || platform === 'composite'
           ? `keys.useKeyModal.${platform}.codexConfigTomlHint`
           : 'keys.useKeyModal.routedCodex.configTomlHint'
       )

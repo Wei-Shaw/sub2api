@@ -871,7 +871,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const wrapper = mountModal()
     const labels = (testid: string) =>
       wrapper.get(`[data-testid="${testid}"]`).findAll('button').map(button => button.text().trim())
-    expect(labels('platform-row-cn')).toEqual(['Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax'])
+    expect(labels('platform-row-cn')).toEqual(['Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax', 'StepFun'])
     expect(labels('platform-row-aggregators')).toEqual(['OpenCode', 'Command Code', 'Cline', 'Ollama'])
     // Ollama Cloud 有专属表单（双额度模式），不得再由平台清单生成一个通用按钮。
     expect(wrapper.find('[data-testid="platform-button-ollama_cloud"]').exists()).toBe(false)
@@ -942,6 +942,33 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
         chat_completions: 'https://api.kimi.com/coding/v1',
         anthropic: 'https://api.kimi.com/coding',
         responses: 'https://api.kimi.com/coding/v1'
+      }
+    })
+  })
+
+  it('keeps all Step Plan endpoints when returning to adaptive from a fixed protocol', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'StepFun')
+    await selectButtonByText(wrapper, 'admin.accounts.cnProviders.apiProtocol.anthropic')
+    await selectButtonByText(wrapper, 'admin.accounts.cnProviders.accountMode.stepPlan')
+    await selectButtonByText(wrapper, 'admin.accounts.cnProviders.apiProtocol.adaptive')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Step Plan')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-stepfun')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock.mock.calls[0]?.[0]).toMatchObject({
+      platform: 'stepfun',
+      type: 'apikey',
+      credentials: {
+        account_mode: 'coding',
+        api_protocol: 'adaptive',
+        base_url: 'https://api.stepfun.com/step_plan/v1',
+        api_base_urls: {
+          chat_completions: 'https://api.stepfun.com/step_plan/v1',
+          anthropic: 'https://api.stepfun.com/step_plan',
+          responses: 'https://api.stepfun.com/step_plan/v1'
+        }
       }
     })
   })

@@ -265,6 +265,7 @@ func loadCodexGroupCatalogAccounts(ctx context.Context, repo AccountRepository, 
 			PlatformZhipu,
 			PlatformDeepseek,
 			PlatformMiniMax,
+			PlatformStepFun,
 			PlatformOllamaCloud,
 			// PlatformOpenCodeGo 是方案标注的同类历史漏点：同为转售型平台，
 			// 不进目录则 Codex 客户端同样看不到其映射模型，随本行一并补上。
@@ -464,6 +465,26 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		EffectiveContextWindowPercent:     95,
 		ExperimentalSupportedTools:        []string{},
 		InputModalities:                   []string{"text"},
+	}
+
+	// StepFun's reasoning models do not accept the generic "none" effort.
+	// https://platform.stepfun.com/docs/zh/api-reference/responses/responses-create
+	if modelID == "step-5" || modelID == "step-3.7-flash" {
+		efforts := []string{"low", "medium", "high"}
+		descriptor.ContextWindow = 256_000
+		if modelID == "step-5" {
+			efforts = append(efforts, "xhigh", "max")
+			descriptor.ContextWindow = 1_000_000
+		}
+		descriptor.MaxContextWindow = descriptor.ContextWindow
+		defaultEffort := "high"
+		descriptor.DefaultReasoningLevel = &defaultEffort
+		descriptor.SupportedReasoningLevels = make([]configuredCodexReasoningLevel, 0, len(efforts))
+		for _, effort := range efforts {
+			descriptor.SupportedReasoningLevels = append(descriptor.SupportedReasoningLevels, configuredCodexReasoningLevel{
+				Effort: effort, Description: configuredCodexReasoningLevelDescription(effort),
+			})
+		}
 	}
 
 	// K3.1 Pro requires thinking; the generic "none" default is rejected upstream.
@@ -1220,7 +1241,7 @@ func groupCodexModelSupportsImageInput(
 		}
 	}
 	switch platform {
-	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud,
+	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformMiniMax, PlatformStepFun, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud,
 		PlatformAnthropic:
 	default:
 		return false
@@ -1439,7 +1460,7 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		return false
 	}
 	switch account.Platform {
-	case PlatformOpenAI, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
+	case PlatformOpenAI, PlatformDeepseek, PlatformMiniMax, PlatformStepFun, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
 		if accountDeclaresImageInputModel(account, upstreamModel) {
 			return true
 		}
@@ -1454,6 +1475,14 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 				}
 				return stringSliceContains(modalities, "image")
 			}
+		}
+		if account.Platform == PlatformStepFun && account.UsesNativeCNResponses() {
+			base := account.GetOpenAIBaseURL()
+			if account.IsAdaptiveAPIProtocol() {
+				base = account.GetCNProtocolBaseURL(APIProtocolResponses)
+			}
+			return strings.TrimRight(base, "/") == account.defaultProviderBaseURL(APIProtocolResponses) &&
+				(upstreamModel == "step-5" || upstreamModel == "step-3.7-flash")
 		}
 		if officialMiniMaxCodexImageInput(account, upstreamModel) {
 			return true

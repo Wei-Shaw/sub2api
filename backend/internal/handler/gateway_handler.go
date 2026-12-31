@@ -1537,7 +1537,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	}
 
 	// Use the same platform catalogs as allowlisted and Codex discovery.
-	if platform == service.PlatformOpenCodeGo || platform == service.PlatformOllamaCloud {
+	if platform == service.PlatformOpenCodeGo || platform == service.PlatformOllamaCloud || platform == service.PlatformStepFun {
 		writeModelsList(c, platform, filter.FilterIDs(defaultModelIDsForPlatform(platform)))
 		return
 	}
@@ -1817,6 +1817,9 @@ func defaultCodexModelIDsForPlatform(platform string) []string {
 	switch platform {
 	case service.PlatformDeepseek:
 		return []string{"deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"}
+	case service.PlatformStepFun:
+		// Step 3.5 supports Chat and Messages only.
+		return []string{"step-5", "step-3.7-flash"}
 	case service.PlatformMiniMax:
 		return []string{"MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"}
 	default:
@@ -1847,6 +1850,8 @@ func defaultModelIDsForPlatform(platform string) []string {
 		return xai.DefaultModelIDs()
 	case service.PlatformOpenCodeGo:
 		return service.DefaultOpenCodeGoModelIDs()
+	case service.PlatformStepFun:
+		return []string{"step-5", "step-3.7-flash", "step-3.5-flash-2603", "step-3.5-flash"}
 	case service.PlatformTypeSafe:
 		return []string{"jev-latest"}
 	case service.PlatformOllamaCloud:

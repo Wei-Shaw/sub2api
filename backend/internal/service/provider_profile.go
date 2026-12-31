@@ -170,6 +170,29 @@ var providerProfiles = map[string]*ProviderProfile{
 			},
 		},
 	},
+	PlatformStepFun: {
+		Platform:         PlatformStepFun,
+		DefaultMode:      AccountModePayG,
+		DefaultTestModel: "step-5",
+		Routing:          ProviderRoutingByInbound,
+		// 同一个 Key 可用于两种计费模式，Step Plan 的三个端点均须保留 /step_plan。
+		Modes: map[string]ProviderEndpoints{
+			AccountModePayG: {
+				BaseURLs: map[string]string{
+					APIProtocolChatCompletions: DefaultStepFunBaseURL + "/v1",
+					APIProtocolResponses:       DefaultStepFunBaseURL + "/v1",
+					APIProtocolAnthropic:       DefaultStepFunBaseURL,
+				},
+			},
+			AccountModeCoding: {
+				BaseURLs: map[string]string{
+					APIProtocolChatCompletions: DefaultStepPlanBaseURL + "/v1",
+					APIProtocolResponses:       DefaultStepPlanBaseURL + "/v1",
+					APIProtocolAnthropic:       DefaultStepPlanBaseURL,
+				},
+			},
+		},
+	},
 	PlatformOpenCodeGo: {
 		Platform:         PlatformOpenCodeGo,
 		DefaultMode:      AccountModeGo,

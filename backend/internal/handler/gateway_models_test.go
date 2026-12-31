@@ -624,6 +624,21 @@ func codexReasoningEffortsForTest(levels []codexReasoningLevelForTest) []string 
 	return efforts
 }
 
+func TestGatewayModels_StepFunDefaults(t *testing.T) {
+	group := &service.Group{ID: 71, Platform: service.PlatformStepFun}
+	h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{
+		byGroup: map[int64][]service.Account{
+			group.ID: {{ID: 1, Platform: group.Platform, Type: service.AccountTypeAPIKey}},
+		},
+	})
+	list := requestModelForTest(h, group, "", "")
+	require.Equal(t, http.StatusOK, list.Code)
+	var got gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &got))
+	require.Equal(t, []string{"step-5", "step-3.7-flash", "step-3.5-flash-2603", "step-3.5-flash"}, modelIDsForTest(got.Data))
+	require.Equal(t, []string{"step-5", "step-3.7-flash"}, h.codexModelIDsForGroup(context.Background(), group, ""))
+}
+
 func TestGatewayModels_OpenCodeGoCatalog(t *testing.T) {
 	const platform = service.PlatformOpenCodeGo
 	const emptyGroup, boundGroup, unmappedGroup int64 = 71, 72, 73

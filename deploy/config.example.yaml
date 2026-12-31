@@ -178,6 +178,7 @@ security:
       - "api.moonshot.ai"
       - "api.moonshot.cn"
       - "open.bigmodel.cn"
+      - "api.stepfun.com"
       - "api.minimaxi.com"
       - "api.minimax.cn"
       - "opencode.ai"
