@@ -136,11 +136,12 @@ func (h *GroupHandler) rejectUnsupportedSimpleModeOperation(c *gin.Context, oper
 }
 
 type simpleModeGroupResponse struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Platform    string `json:"platform"`
-	Status      string `json:"status"`
+	ID                    int64  `json:"id"`
+	Name                  string `json:"name"`
+	Description           string `json:"description"`
+	Platform              string `json:"platform"`
+	Status                string `json:"status"`
+	AccountBindingAllowed bool   `json:"account_binding_allowed,omitempty"`
 
 	I18n service.GroupI18n `json:"i18n,omitempty"`
 
@@ -152,16 +153,17 @@ type simpleModeGroupResponse struct {
 	UpdatedAt               time.Time `json:"updated_at"`
 }
 
-func groupForSimpleMode(group *service.Group) *simpleModeGroupResponse {
+func (h *GroupHandler) groupForSimpleMode(group *service.Group) *simpleModeGroupResponse {
 	if group == nil {
 		return nil
 	}
 	return &simpleModeGroupResponse{
 		ID: group.ID, Name: group.Name, Description: group.Description, Platform: group.Platform,
-		Status:             group.Status,
-		I18n:               group.I18n,
-		AccountCount:       group.AccountCount,
-		ActiveAccountCount: group.ActiveAccountCount, RateLimitedAccountCount: group.RateLimitedAccountCount,
+		Status:                group.Status,
+		AccountBindingAllowed: group.Platform == service.PlatformComposite && service.IsGroupBindableInSimpleMode(group, h.cfg.SimpleModeGroupIsolationEnabled()),
+		I18n:                  group.I18n,
+		AccountCount:          group.AccountCount,
+		ActiveAccountCount:    group.ActiveAccountCount, RateLimitedAccountCount: group.RateLimitedAccountCount,
 		SortOrder: group.SortOrder, CreatedAt: group.CreatedAt, UpdatedAt: group.UpdatedAt,
 	}
 }
@@ -390,9 +392,7 @@ func (h *GroupHandler) List(c *gin.Context) {
 	if h.isSimpleMode() {
 		simpleGroups := make([]simpleModeGroupResponse, 0, len(groups))
 		for i := range groups {
-			if service.IsGroupBindableInSimpleMode(&groups[i]) {
-				simpleGroups = append(simpleGroups, *groupForSimpleMode(&groups[i]))
-			}
+			simpleGroups = append(simpleGroups, *h.groupForSimpleMode(&groups[i]))
 		}
 		response.Paginated(c, simpleGroups, total, page, pageSize)
 		return
@@ -407,7 +407,7 @@ func (h *GroupHandler) List(c *gin.Context) {
 // ListCompositeRoutes handles listing composite model routes for one group.
 // GET /api/v1/admin/groups/:id/composite-routes
 func (h *GroupHandler) ListCompositeRoutes(c *gin.Context) {
-	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupOperation(service.AdminGroupOperationCompositeRoute)) {
 		return
 	}
 	groupID, ok := parsePositiveIDParam(c, "id")
@@ -425,7 +425,7 @@ func (h *GroupHandler) ListCompositeRoutes(c *gin.Context) {
 // CreateCompositeRoute handles creating one composite model route.
 // POST /api/v1/admin/groups/:id/composite-routes
 func (h *GroupHandler) CreateCompositeRoute(c *gin.Context) {
-	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupOperation(service.AdminGroupOperationCompositeRoute)) {
 		return
 	}
 	groupID, ok := parsePositiveIDParam(c, "id")
@@ -448,7 +448,7 @@ func (h *GroupHandler) CreateCompositeRoute(c *gin.Context) {
 // UpdateCompositeRoute handles replacing one composite model route.
 // PUT /api/v1/admin/groups/:id/composite-routes/:route_id
 func (h *GroupHandler) UpdateCompositeRoute(c *gin.Context) {
-	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupOperation(service.AdminGroupOperationCompositeRoute)) {
 		return
 	}
 	groupID, ok := parsePositiveIDParam(c, "id")
@@ -475,7 +475,7 @@ func (h *GroupHandler) UpdateCompositeRoute(c *gin.Context) {
 // DeleteCompositeRoute handles deleting one composite model route.
 // DELETE /api/v1/admin/groups/:id/composite-routes/:route_id
 func (h *GroupHandler) DeleteCompositeRoute(c *gin.Context) {
-	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupOperation(service.AdminGroupOperationCompositeRoute)) {
 		return
 	}
 	groupID, ok := parsePositiveIDParam(c, "id")
@@ -496,7 +496,7 @@ func (h *GroupHandler) DeleteCompositeRoute(c *gin.Context) {
 // PreviewCompositeRoute resolves a model without mutating routes.
 // POST /api/v1/admin/groups/:id/composite-routes/preview
 func (h *GroupHandler) PreviewCompositeRoute(c *gin.Context) {
-	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupOperation(service.AdminGroupOperationCompositeRoute)) {
 		return
 	}
 	groupID, ok := parsePositiveIDParam(c, "id")
@@ -577,9 +577,7 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	if h.isSimpleMode() {
 		simpleGroups := make([]simpleModeGroupResponse, 0, len(groups))
 		for i := range groups {
-			if service.IsGroupBindableInSimpleMode(&groups[i]) {
-				simpleGroups = append(simpleGroups, *groupForSimpleMode(&groups[i]))
-			}
+			simpleGroups = append(simpleGroups, *h.groupForSimpleMode(&groups[i]))
 		}
 		response.Success(c, simpleGroups)
 		return
@@ -610,7 +608,7 @@ func (h *GroupHandler) GetByID(c *gin.Context) {
 	}
 
 	if h.isSimpleMode() {
-		response.Success(c, groupForSimpleMode(group))
+		response.Success(c, h.groupForSimpleMode(group))
 		return
 	}
 	response.Success(c, dto.GroupFromServiceAdmin(group))
@@ -650,10 +648,6 @@ func (h *GroupHandler) Create(c *gin.Context) {
 	var req CreateGroupRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
-		return
-	}
-	if h.isSimpleMode() && req.Platform == service.PlatformComposite {
-		response.BadRequest(c, "Platform is not supported in simple mode")
 		return
 	}
 	if h.isSimpleMode() {
@@ -744,7 +738,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 	}
 
 	if h.isSimpleMode() {
-		response.Success(c, groupForSimpleMode(group))
+		response.Success(c, h.groupForSimpleMode(group))
 		return
 	}
 	response.Success(c, dto.GroupFromServiceAdmin(group))
@@ -894,7 +888,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	}
 
 	if h.isSimpleMode() {
-		response.Success(c, groupForSimpleMode(group))
+		response.Success(c, h.groupForSimpleMode(group))
 		return
 	}
 	response.Success(c, dto.GroupFromServiceAdmin(group))

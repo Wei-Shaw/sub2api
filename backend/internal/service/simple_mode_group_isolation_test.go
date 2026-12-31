@@ -47,6 +47,21 @@ func TestSimpleModeGroupIsolationOpenAISelection(t *testing.T) {
 	}
 }
 
+func TestSimpleModeIsolatedCompositeRouteSelectsOnlyGroupMembers(t *testing.T) {
+	compositeGroup, otherGroup := int64(10), int64(20)
+	repo := schedulerGroupAwareOpenAIAccountRepo{schedulerTestOpenAIAccountRepo{accounts: []Account{
+		{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Priority: 1, GroupIDs: []int64{otherGroup}},
+		{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Priority: 2, GroupIDs: []int64{compositeGroup}},
+	}}}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: &config.Config{
+		RunMode: config.RunModeSimple, SimpleMode: config.SimpleModeConfig{GroupIsolation: true},
+	}}
+	ctx := WithResolvedTargetPlatform(context.Background(), PlatformOpenAI)
+	account, err := svc.SelectAccountForModel(ctx, &compositeGroup, "", "gpt-5.1")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), account.ID)
+}
+
 func TestSimpleModeGroupIsolationSnapshot(t *testing.T) {
 	cfg := &config.Config{RunMode: config.RunModeSimple, SimpleMode: config.SimpleModeConfig{GroupIsolation: true}}
 	cfg.Gateway.Scheduling.DbFallbackEnabled = true
