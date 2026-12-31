@@ -969,6 +969,15 @@ func (s *BillingService) initFallbackPricing() {
 	// K2-0905 / K2-0711 官方页面未保留定价，不覆盖。
 	// K3-series USD API rates, also used as proxy billing for the Coding Plan IDs.
 	// https://platform.kimi.ai/docs/pricing/chat
+	s.fallbackPrices["kimi-k3.2-flash"] = &ModelPricing{
+		InputPricePerToken:         0.30e-6,
+		OutputPricePerToken:        1.20e-6,
+		CacheReadPricePerToken:     0.006e-6,
+		CacheCreationPricePerToken: 0.30e-6,
+		CacheCreation5mPrice:       0.30e-6,
+		CacheCreation1hPrice:       0.60e-6,
+		SupportsCacheBreakdown:     true,
+	}
 	s.fallbackPrices["kimi-k3.1-pro"] = &ModelPricing{
 		InputPricePerToken:         2e-6,
 		OutputPricePerToken:        10e-6,
@@ -1529,6 +1538,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["glm-4-32b-0414-128k"]
 	}
 
+	if id := kimiK32FlashAPIModelID(modelLower); id != "" {
+		return s.fallbackPrices[id]
+	}
 	if id := kimiK31APIModelID(modelLower); id != "" {
 		return s.fallbackPrices[id]
 	}

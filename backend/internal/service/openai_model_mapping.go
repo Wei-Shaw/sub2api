@@ -75,9 +75,22 @@ func isKimiK31Model(model string) bool {
 	return kimiK31APIModelID(model) != ""
 }
 
+// kimiK32FlashAPIModelID recognizes both the pay-as-you-go (kimi-k3.2-flash)
+// and Coding Plan (k3.2-flash) IDs, including provider-qualified names.
+func kimiK32FlashAPIModelID(model string) string {
+	if strings.TrimPrefix(strings.ToLower(lastOpenAIModelSegment(model)), "kimi-") == "k3.2-flash" {
+		return "kimi-k3.2-flash"
+	}
+	return ""
+}
+
+func isKimiK32FlashModel(model string) bool {
+	return kimiK32FlashAPIModelID(model) != ""
+}
+
 // isOpenAIOAuthServableModel 判断「空 model_mapping 的 OpenAI OAuth 账号」能否
 // 服务请求模型。空映射默认仍是「允许」，仅排除明确属于其他厂商家族的模型
-// （deepseek-*/glm-*、以及 Kimi Code 官方 bare ID k3 / k3-256k 等）——这类
+// （deepseek-*/glm-*、以及 Kimi Code 官方 bare ID k3 / k3-256k / k3.1-pro* / k3.2-flash 等）——这类
 // 请求原样透传必然被 Codex 上游以不可重试的 400 拒绝，且不触发 failover，
 // 应在调度阶段就跳过该账号，把请求让给显式声明支持该模型的账号（#3662）。
 // bare k3 仅精确匹配（取 last segment 后），不使用宽泛 k3- 前缀，以免误伤
@@ -88,7 +101,7 @@ func isOpenAIOAuthServableModel(requestedModel string) bool {
 		return true // 空模型交由上层必填校验处理
 	}
 	// Kimi Code 官方 bare model ID：无厂商前缀，prefix 黑名单挡不住。
-	if model == "k3" || model == "k3-256k" || isKimiK31Model(model) {
+	if model == "k3" || model == "k3-256k" || isKimiK31Model(model) || isKimiK32FlashModel(model) {
 		return false
 	}
 	for _, prefix := range openAIOAuthForeignModelPrefixes {

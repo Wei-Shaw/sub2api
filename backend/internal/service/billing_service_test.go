@@ -293,6 +293,10 @@ func TestGetModelPricing_KimiK3SeriesFallbackRates(t *testing.T) {
 		{"k3.1-pro", 2e-6, 10e-6, 0.20e-6, 4e-6},
 		{"kimi/KIMI-K3.1-PRO-HIGHSPEED", 4e-6, 20e-6, 0.20e-6, 8e-6},
 		{"k3.1-pro-highspeed", 4e-6, 20e-6, 0.20e-6, 8e-6},
+		{"kimi-k3.2-flash", 0.30e-6, 1.20e-6, 0.006e-6, 0.60e-6},
+		{"k3.2-flash", 0.30e-6, 1.20e-6, 0.006e-6, 0.60e-6},
+		{"kimi-code/K3.2-FLASH", 0.30e-6, 1.20e-6, 0.006e-6, 0.60e-6},
+		{"moonshot/kimi-k3.2-flash", 0.30e-6, 1.20e-6, 0.006e-6, 0.60e-6},
 	} {
 		t.Run(tt.model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(tt.model, UsageTokens{
@@ -306,8 +310,10 @@ func TestGetModelPricing_KimiK3SeriesFallbackRates(t *testing.T) {
 			require.InDelta(t, 10*tt.input+20*tt.cacheWrite1h, cost.CacheCreationCost, 1e-12)
 		})
 	}
-	_, err := svc.GetModelPricing("kimi-k3.1-pro-preview")
-	require.ErrorIs(t, err, ErrModelPricingUnavailable)
+	for _, unknown := range []string{"kimi-k3.1-pro-preview", "k3.2", "k3.2-flash-preview", "kimi-k3.2-flash-preview"} {
+		_, err := svc.GetModelPricing(unknown)
+		require.ErrorIs(t, err, ErrModelPricingUnavailable, "expected unknown model %q to have no fallback", unknown)
+	}
 }
 
 func TestGetModelPricing_UnknownClaudeModelFallsBackToSonnet(t *testing.T) {

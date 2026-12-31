@@ -11,6 +11,8 @@ describe('useModelWhitelist', () => {
   it('Kimi model options include the API Platform and Coding Plan IDs', () => {
     for (const platform of ['kimi', 'moonshot']) {
       const models = getModelsByPlatform(platform)
+      expect(models).toContain('kimi-k3.2-flash')
+      expect(models).toContain('k3.2-flash')
       expect(models).toContain('k3.1-pro')
       expect(models).toContain('k3.1-pro-highspeed')
       expect(models).toContain('kimi-k3.1-pro')
@@ -20,6 +22,7 @@ describe('useModelWhitelist', () => {
         'kimi-k2.7-code', 'kimi-k2.7-code-highspeed', 'kimi-k2.6', 'kimi-for-coding-highspeed'
       ]))
       expect(models).not.toContain('k3.1')
+      expect(models).not.toContain('k3.2')
     }
   })
 
