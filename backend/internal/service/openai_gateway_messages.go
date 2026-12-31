@@ -177,6 +177,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	responsesReq, err := apicompat.AnthropicToResponsesWithOptions(&anthropicReq, apicompat.AnthropicToResponsesOptions{
 		MinOutputTokens:                configuredMinOutputTokens(s.cfg),
 		DeferReasoningEffortValidation: true,
+		FunctionToolChoiceOnly:         account.Platform == PlatformGrok,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("convert anthropic to responses: %w", err)
