@@ -63,6 +63,7 @@ func TestOpenAIGatewayService_Forward_APIKeyCompactSanitizesStatelessReplayAfter
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	body := []byte(`{"model":"gpt-5.5","parallel_tool_calls":true,"input":[` +
+		`{"type":"reasoning","id":"rs_compact","encrypted_content":"cipher","summary":[]},` +
 		`{"type":"reasoning","id":"rs_server_only","summary":[]},` +
 		`{"type":"item_reference","id":"rs_server_only"},` +
 		`{"type":"message","role":"user","content":"compact this"}` +
@@ -88,13 +89,15 @@ func TestOpenAIGatewayService_Forward_APIKeyCompactSanitizesStatelessReplayAfter
 		Credentials: map[string]any{"api_key": "test-key"}, Status: StatusActive, Schedulable: true,
 	}
 
+	svc.cfg.Gateway.OpenAIPreserveReasoningID = true
 	result, err := svc.Forward(context.Background(), c, account, body)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.False(t, gjson.GetBytes(upstream.lastBody, "parallel_tool_calls").Exists())
-	require.Equal(t, int64(1), gjson.GetBytes(upstream.lastBody, "input.#").Int())
-	require.Equal(t, "message", gjson.GetBytes(upstream.lastBody, "input.0.type").String())
+	require.Equal(t, int64(2), gjson.GetBytes(upstream.lastBody, "input.#").Int())
+	require.Equal(t, "rs_compact", gjson.GetBytes(upstream.lastBody, "input.0.id").String())
+	require.Equal(t, "message", gjson.GetBytes(upstream.lastBody, "input.1.type").String())
 }
 
 func TestOpenAIGatewayService_Forward_NormalizesCompactionTriggerAfterHistoryCleanup(t *testing.T) {

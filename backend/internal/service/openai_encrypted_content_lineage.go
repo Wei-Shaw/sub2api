@@ -185,9 +185,9 @@ func openAIEncryptedDigestSet(digests []string) map[string]struct{} {
 
 // stripOpenAIInvalidEncryptedContentItems 剥离 input 中摘要命中 invalid 的密文
 // 项，剥离语义与 trimOpenAIEncryptedReasoningItems 对齐：reasoning 仅剥
-// encrypted_content（连带 content:null 清理与空骨架删除），compaction/
+// encrypted_content（无状态回放同步剥离关联的 rs_* ID），compaction/
 // compaction_summary 整项删除。返回被改写的项数。
-func stripOpenAIInvalidEncryptedContentItems(reqBody map[string]any, invalid map[string]struct{}) int {
+func stripOpenAIInvalidEncryptedContentItems(reqBody map[string]any, invalid map[string]struct{}, stripReasoningID bool) int {
 	if len(reqBody) == 0 || len(invalid) == 0 {
 		return 0
 	}
@@ -208,7 +208,7 @@ func stripOpenAIInvalidEncryptedContentItems(reqBody map[string]any, invalid map
 		if _, hit := invalid[openAIEncryptedContentDigest(encrypted)]; !hit {
 			return item, false, true
 		}
-		return sanitizeEncryptedReasoningInputItem(item)
+		return sanitizeEncryptedReasoningInputItem(item, stripReasoningID)
 	}
 	switch input := inputValue.(type) {
 	case []any:
@@ -317,7 +317,7 @@ func openAIRawPayloadHasInvalidEncryptedContent(payload []byte, invalid map[stri
 // stripOpenAIInvalidEncryptedContentFromReplayItems 对 replay 历史序列做同款
 // 剥离。有改动时返回新头数组，命中项以重写后的新正文整体替换（遵守 replay
 // 所有权不变式，原正文不被修改）；未命中时原样返回。
-func stripOpenAIInvalidEncryptedContentFromReplayItems(items []json.RawMessage, invalid map[string]struct{}) ([]json.RawMessage, int) {
+func stripOpenAIInvalidEncryptedContentFromReplayItems(items []json.RawMessage, invalid map[string]struct{}, stripReasoningID bool) ([]json.RawMessage, int) {
 	if len(items) == 0 || len(invalid) == 0 {
 		return items, 0
 	}
@@ -352,7 +352,7 @@ func stripOpenAIInvalidEncryptedContentFromReplayItems(items []json.RawMessage, 
 			next = append(next, item)
 			continue
 		}
-		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(decoded)
+		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(decoded, stripReasoningID)
 		if !changed {
 			next = append(next, item)
 			continue
@@ -377,7 +377,7 @@ func stripOpenAIInvalidEncryptedContentFromReplayItems(items []json.RawMessage, 
 
 // stripOpenAIInvalidEncryptedContentRaw 是 raw JSON 版剥离：先零成本探测，命中
 // 才解码改写重编码。返回改写后的 payload 与剥离项数；未命中时原样返回。
-func stripOpenAIInvalidEncryptedContentRaw(payload []byte, invalid map[string]struct{}) ([]byte, int, error) {
+func stripOpenAIInvalidEncryptedContentRaw(payload []byte, invalid map[string]struct{}, stripReasoningID bool) ([]byte, int, error) {
 	if !openAIRawPayloadHasInvalidEncryptedContent(payload, invalid) {
 		return payload, 0, nil
 	}
@@ -385,7 +385,7 @@ func stripOpenAIInvalidEncryptedContentRaw(payload []byte, invalid map[string]st
 	if err := decodeOpenAIJSONUseNumber(payload, &decoded); err != nil {
 		return payload, 0, err
 	}
-	stripped := stripOpenAIInvalidEncryptedContentItems(decoded, invalid)
+	stripped := stripOpenAIInvalidEncryptedContentItems(decoded, invalid, stripReasoningID)
 	if stripped == 0 {
 		return payload, 0, nil
 	}
@@ -556,11 +556,12 @@ func (s *OpenAIGatewayService) markOpenAIWSInvalidEncryptedContentLineageFromPay
 func (s *OpenAIGatewayService) stripSessionInvalidEncryptedContentLogged(
 	payload []byte,
 	invalid map[string]struct{},
+	stripReasoningID bool,
 	logKey string,
 	accountID int64,
 	turn int,
 ) ([]byte, int) {
-	strippedPayload, strippedCount, stripErr := stripOpenAIInvalidEncryptedContentRaw(payload, invalid)
+	strippedPayload, strippedCount, stripErr := stripOpenAIInvalidEncryptedContentRaw(payload, invalid, stripReasoningID)
 	if stripErr != nil {
 		logOpenAIWSModeInfo(
 			"%s_skip account_id=%d turn=%d reason=strip_error cause=%s",

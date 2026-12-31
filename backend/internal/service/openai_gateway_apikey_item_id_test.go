@@ -201,6 +201,47 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StripsInvalidReasoningItemIDs(t 
 	require.Equal(t, "msg_valid", gjson.GetBytes(forwarded, "input.2.id").String())
 }
 
+func TestOpenAIGatewayService_APIKeyStoreFalseReasoningID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, passthrough := range []bool{false, true} {
+		for _, preserve := range []bool{true, false} {
+			t.Run(fmt.Sprintf("passthrough=%t/preserve=%t", passthrough, preserve), func(t *testing.T) {
+				upstream := &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":"resp_test","model":"gpt-5.6-sol","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)),
+				}}
+				svc := newOpenAIImageGenerationControlTestService(upstream)
+				svc.cfg.Gateway.OpenAIPreserveReasoningID = preserve
+				c, _ := newOpenAIImageGenerationControlTestContext(true, "codex_cli_rs/0.144.1")
+				account := newOpenAIImageGenerationControlTestAccount()
+				account.Extra = map[string]any{"openai_passthrough": passthrough}
+				body := []byte(`{"model":"gpt-5.6-sol","store":false,"stream":false,"input":[
+					{"type":"reasoning","id":"rs_original","encrypted_content":"cipher","summary":[]},
+					{"type":"reasoning","id":"item_bad","encrypted_content":"cipher2"},
+					{"type":"reasoning","encrypted_content":"cipher3"},
+					{"type":"reasoning","id":"rs_empty","encrypted_content":" "},
+					{"type":"item_reference","id":"rs_ref"},
+					{"type":"message","role":"user","content":"continue"}
+				]}`)
+				_, err := svc.Forward(context.Background(), c, account, body)
+				require.NoError(t, err)
+				input := gjson.GetBytes(upstream.lastBody, "input").Array()
+				require.Len(t, input, 4)
+				if preserve {
+					require.Equal(t, "rs_original", input[0].Get("id").String())
+				} else {
+					require.False(t, input[0].Get("id").Exists())
+				}
+				require.Equal(t, "cipher", input[0].Get("encrypted_content").String())
+				require.False(t, input[1].Get("id").Exists())
+				require.False(t, input[2].Get("id").Exists())
+				require.Equal(t, "message", input[3].Get("type").String())
+			})
+		}
+	}
+}
+
 func TestShouldStripOpenAIResponsesInputItemID_Reasoning(t *testing.T) {
 	cases := []struct {
 		name     string
