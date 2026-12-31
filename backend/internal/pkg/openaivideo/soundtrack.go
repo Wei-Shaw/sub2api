@@ -24,7 +24,7 @@ type audioReader interface {
 
 func (viewer SoundtrackViewer) readWithAudio(ctx context.Context, ref string, start, end, fps float64) ([]string, soundtrack, error) {
 	var clip soundtrack
-	frames, err := viewer.Remote.view(ctx, ref, start, end, fps, &clip)
+	frames, err := viewer.view(ctx, ref, start, end, fps, &clip)
 	return frames, clip, err
 }
 
