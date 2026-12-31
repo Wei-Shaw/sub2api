@@ -98,6 +98,61 @@ func tokenInflightEstimate(model string, body []byte) service.InflightEstimateRe
 	}
 }
 
+func geminiInflightEstimate(model string, body []byte, candidateModels ...string) service.InflightEstimateRequest {
+	req := tokenInflightEstimate(model, body)
+	req.GeminiImageCapable = true
+	// Keep units even for text aliases until account mappings have been checked.
+	req.Units = geminiRequestedImageUnits(body)
+	if service.IsGeminiImageGenerationIntent(body, append(candidateModels, model)...) {
+		req.Kind = service.InflightEstimateImage
+	}
+	return req
+}
+
+func geminiRequestedImageUnits(body []byte) int {
+	units := 1
+	readCount := func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "n", "candidateCount", "candidate_count", "numberOfImages", "number_of_images",
+			"imageCount", "image_count", "numImages", "num_images", "layerCount", "layer_count",
+			"numLayers", "num_layers", "layers":
+			units = max(units, int(value.Int()))
+		}
+		return true
+	}
+	scan := func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "imageConfig", "image_config":
+			value.ForEach(readCount)
+		case "responseFormat", "response_format":
+			if value.IsArray() {
+				images := 0
+				value.ForEach(func(_, item gjson.Result) bool {
+					if service.GeminiResponseFormatAsksForImage(item) {
+						images++
+					}
+					item.ForEach(readCount)
+					return true
+				})
+				units = max(units, images)
+			} else {
+				value.ForEach(readCount)
+			}
+		default:
+			readCount(key, value)
+		}
+		return true
+	}
+	gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
+		if key.Str == "generationConfig" || key.Str == "generation_config" {
+			value.ForEach(scan)
+			return true
+		}
+		return scan(key, value)
+	})
+	return units
+}
+
 // videoReadInflightEstimate 为服务端多轮 video_read 循环估算在途预留输入（最多 5 轮 + 16 MiB 抽帧预算）。
 // 为防止小额 max_output_tokens 绕过多轮在途预留且兼容回退剥离上限的上游，统一按配置的默认输出估算。
 func videoReadInflightEstimate(model string, body []byte) service.InflightEstimateRequest {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -508,4 +509,197 @@ func TestGeminiForwardInteractions_FailedStreamAndTextOnlyDoNotPhantomChargeImag
 		require.Equal(t, 12, result.Usage.InputTokens)
 		require.Equal(t, 18, result.Usage.OutputTokens)
 	})
+}
+
+func TestGeminiForwardInteractions_StreamCompletionAndObservedImages(t *testing.T) {
+	const text = "data: " + `{"index":1,"role":"assistant","delta":{"type":"text","text":"hello"}}` + "\n\n"
+	const completed = `data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}`
+	const created = "data: " + `{"event_type":"interaction.created","interaction":{"status":"in_progress"}}` + "\n\n"
+	const images = "data: " + `{"index":1,"delta":{"type":"image","data":"a"}}` + "\n\ndata: " + `{"index":2,"delta":{"type":"image","data":"b"}}` + "\n\n"
+	const modelStep = "data: " + `{"event_type":"step.start","index":2,"step":{"role":"model"}}` + "\n\n"
+	const callStart = "data: " + `{"event_type":"content.start","index":2,"content_index":0,"content":{"type":"function_call"}}` + "\n\n"
+	const thoughtStart = "data: " + `{"event_type":"content.start","index":2,"content_index":0,"content":{"type":"thought"}}` + "\n\n"
+	const embedded = "data: " + `{"event_type":"content.delta","index":2,"content_index":0,"delta":{"type":"image","data":"ignored"}}` + "\n\n"
+	const generated = "data: " + `{"event_type":"content.start","index":2,"content_index":1,"content":{"type":"image"}}` + "\n\n" +
+		"data: " + `{"event_type":"content.delta","index":2,"content_index":1,"delta":{"type":"image","data":"generated"}}` + "\n\n"
+	for _, tc := range []struct {
+		name       string
+		events     string
+		disconnect bool
+		want       int
+	}{
+		{"function call then sibling image", modelStep + callStart + embedded + generated + completed, false, 1},
+		{"function call embedded image only", modelStep + callStart + embedded + completed, false, 0},
+		{"thought embedded image only", modelStep + thoughtStart + embedded + completed, false, 0},
+		{"thought then sibling image", modelStep + thoughtStart + embedded + generated + completed, false, 1},
+		{"output index siblings", strings.ReplaceAll(modelStep+callStart+embedded+generated, "content_index", "output_index") + completed, false, 1},
+		{"step exclusion covers siblings", strings.Replace(modelStep, "model", "tool", 1) + generated + text + completed, false, 0},
+		{"text before empty completion", created + text + completed, false, 0},
+		{"text and images", created + text + images + completed, false, 2},
+		{"text with image tokens", created + text + `data: {"interaction":{"status":"completed","usage":{"output_tokens_by_modality":[{"modality":"IMAGE","tokens":12}]}}}`, false, 1},
+		{"thought text", created + "data: " + `{"delta":{"type":"thought","text":"thinking"}}` + "\n\n" + completed, false, 1},
+		{"skipped step text", created + "data: " + `{"index":1,"step":{"role":"tool"}}` + "\n\n" + text + completed, false, 1},
+		{"empty text", created + "data: " + `{"delta":{"type":"text","text":" "}}` + "\n\n" + completed, false, 1},
+		{"early EOF", created, false, 0},
+		{"observed before EOF", created + images, false, 2},
+		{"observed before disconnect", created + images, true, 2},
+		{"completed event", created + `data: {"event_type":"interaction.completed"}`, false, 1},
+		{"completed status", created + `data: {"interaction":{"status":"completed"}}`, false, 1},
+		{"text only", created + `data: {"interaction":{"status":"completed","outputs":[],"steps":[{"role":"assistant","content":[{"text":"ok"}]}]}}`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body io.Reader = strings.NewReader(tc.events + "\n\n")
+			if tc.disconnect {
+				body = io.MultiReader(body, iotest.ErrReader(context.Canceled))
+			}
+			stub := &interactionsHTTPStub{resp: &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(body),
+			}}
+			svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: stub}
+			account := &Account{ID: 52, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k"}}
+			req := `{"model":"gemini-nano-banana-3","input":"hello","stream":true}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(req))
+			result, _, err := svc.ForwardInteractions(context.Background(), c, account, "gemini-nano-banana-3", true, []byte(req))
+			require.NoError(t, err)
+			require.Equal(t, tc.disconnect, result.ClientDisconnect)
+			require.Equal(t, tc.want, result.ImageCount)
+			require.Equal(t, tc.want > 0, result.ImageEndpoint)
+		})
+	}
+}
+
+func TestGeminiInteractions_ExcludeNonModelOutputs(t *testing.T) {
+	const image = `{"type":"image","data":"x"}`
+	for _, attr := range []string{
+		`"role":" User "`, `"role":"function"`, `"role":"tool"`, `"role":"system"`,
+		`"type":"thought"`, `"type":"user"`, `"type":"input"`, `"type":"user_input"`,
+		`"type":"function_call"`, `"type":"function_result"`, `"type":"function_response"`,
+		`"type":"tool_call"`, `"type":"tool_use"`, `"type":" TOOL_RESULT "`, `"type":"tool_response"`,
+		`"type":"code_execution"`, `"type":"code_execution_result"`, `"type":"system"`,
+	} {
+		t.Run(attr, func(t *testing.T) {
+			suppressesFallback := attr == `"type":"thought"` || attr == `"type":"function_call"` || attr == `"type":"tool_call"` || attr == `"type":"tool_use"`
+			for _, prefix := range []string{"", `"outputs":[],`} {
+				payload := []byte(`{` + prefix + `"input":[` + image + `],"steps":[{` + attr + `,"outputs":[` + image + `,{"text":"ignored"}]}]}`)
+				require.Zero(t, countGeminiInteractionImageOutputs(payload))
+				require.Equal(t, suppressesFallback, hasExplicitNonImageInteractionOutput(payload, nil))
+			}
+			items := []byte(`{"outputs":[{` + attr + `,"mime_type":"image/png","data":"x"},{` + attr + `,"text":"ignored"}]}`)
+			require.Zero(t, countGeminiInteractionImageOutputs(items))
+			require.Equal(t, suppressesFallback, hasExplicitNonImageInteractionOutput(items, nil))
+
+			tracker := newInteractionStreamImageTracker()
+			tracker.Observe([]byte(`{"event_type":"step.start","step":{"index":1,` + attr + `}}`))
+			tracker.Observe([]byte(`{"event_type":"content.start","index":1,"content":{"type":"image"}}`))
+			tracker.Observe([]byte(`{"event_type":"content.start","index":2,"content":{` + attr + `}}`))
+			require.Zero(t, tracker.Observe([]byte(`{"index":1,"delta":`+image+`}`)))
+			require.Zero(t, tracker.Observe([]byte(`{"index":2,"delta":`+image+`}`)))
+			tracker.Observe([]byte(`{"event_type":"step.start","index":3,"step":{"role":" Model "}}`))
+			require.Equal(t, 1, tracker.Observe([]byte(`{"index":3,"delta":`+image+`}`)))
+		})
+	}
+	payload := []byte(`{"interaction":{"outputs":[],"steps":[{"role":"user","content":[` + image + `]},{"role":"assistant","outputs":[` + image + `]},{"role":"model","content":[` + image + `]}]}}`)
+	require.Equal(t, 2, countGeminiInteractionImageOutputs(payload))
+}
+
+func TestGeminiInteractions_TopLevelUsageMetadata(t *testing.T) {
+	usage := extractGeminiInteractionUsage([]byte(`{"usageMetadata":{"totalInputTokens":21,"totalCachedTokens":3,"totalOutputTokens":14,"totalThoughtTokens":5,"outputTokensByModality":[{"modality":"IMAGE","tokenCount":12}]}}`))
+	require.Equal(t, &ClaudeUsage{InputTokens: 18, CacheReadInputTokens: 3, OutputTokens: 19, ImageOutputTokens: 12}, usage)
+}
+
+func TestGeminiInteractionsStandaloneDeltaExclusions(t *testing.T) {
+	for _, attr := range []string{`"role":"user"`, `"role":" Tool "`, `"type":"function_result"`, `"type":"thought"`, `"thought":true`} {
+		t.Run(attr, func(t *testing.T) {
+			thought := attr == `"type":"thought"` || attr == `"thought":true`
+			tracker := newInteractionStreamImageTracker()
+			require.Zero(t, tracker.Observe([]byte(`{"index":1,`+attr+`,"delta":{"type":"text","text":"ignored"}}`)))
+			require.False(t, tracker.sawNonImageOutput)
+			require.Zero(t, tracker.Observe([]byte(`{"index":1,`+attr+`,"delta":{"type":"image","data":"x"}}`)))
+			require.Equal(t, thought, tracker.sawNonImageOutput)
+
+			tracker = newInteractionStreamImageTracker()
+			require.Zero(t, tracker.Observe([]byte(`{"index":2,"delta":{`+attr+`,"mime_type":"image/png","data":"x","text":"ignored"}}`)))
+			require.Equal(t, thought, tracker.sawNonImageOutput)
+			require.Equal(t, 1, tracker.Observe([]byte(`{"index":3,"role":"model","delta":{"type":"image","data":"y"}}`)))
+		})
+	}
+}
+
+func TestGeminiForwardInteractionsToolCallsAreNonImageOutput(t *testing.T) {
+	const complete = "data: " + `{"event_type":"interaction.completed","interaction":{"status":"completed"}}` + "\n\n"
+	for _, kind := range []string{"function_call", "tool_call", "tool_use"} {
+		call := `{"type":"` + kind + `","name":"lookup","arguments":{"type":"image","data":"x"},"mime_type":"image/png","data":"x"}`
+		for _, tc := range []struct {
+			name, body string
+			stream     bool
+			want       int
+		}{
+			{"outputs", `{"status":"completed","outputs":[` + call + `]}`, false, 0},
+			{"model step", `{"status":"completed","steps":[{"role":"model","content":[` + call + `]}]}`, false, 0},
+			{"call step", `{"status":"completed","outputs":[],"steps":[` + call + `]}`, false, 0},
+			{"delta", "data: " + `{"index":1,"delta":` + call + `}` + "\n\n" + complete, true, 0},
+			{"step start", "data: " + `{"event_type":"step.start","index":1,"step":` + call + `}` + "\n\ndata: " + `{"index":1,"delta":{"type":"image","data":"ignored"}}` + "\n\n" + complete, true, 0},
+			{"image usage", `{"status":"completed","outputs":[` + call + `],"usage":{"output_tokens_by_modality":[{"modality":"IMAGE","tokens":12}]}}`, false, 1},
+			{"actual image", `{"status":"completed","outputs":[` + call + `,{"type":"image","data":"y"}]}`, false, 1},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				requireInteractionImageCount(t, tc.body, tc.stream, tc.want)
+			})
+		}
+	}
+}
+
+func requireInteractionImageCount(t *testing.T, body string, stream bool, want int) {
+	t.Helper()
+	contentType := "application/json"
+	if stream {
+		contentType = "text/event-stream"
+	}
+	stub := &interactionsHTTPStub{resp: &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body)),
+	}}
+	svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: stub}
+	account := &Account{ID: 53, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k"}}
+	const req = `{"model":"gemini-nano-banana-3","input":"hello"}`
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(req))
+	result, _, err := svc.ForwardInteractions(context.Background(), c, account, "gemini-nano-banana-3", stream, []byte(req))
+	require.NoError(t, err)
+	require.Equal(t, want, result.ImageCount)
+	require.Equal(t, want > 0, result.ImageEndpoint)
+}
+
+func TestGeminiForwardInteractionsThoughtImages(t *testing.T) {
+	const thought = `{"type":"image","thought":true,"data":"x"}`
+	const image = `{"type":"image","data":"y"}`
+	for _, tc := range []struct {
+		name, fields string
+		want         int
+	}{
+		{"thought image", `"outputs":[` + thought + `]`, 0},
+		{"thought MIME", `"outputs":[{"type":" Thought ","mimeType":"image/png","uri":"x"}]`, 0},
+		{"thought step outputs", `"steps":[{"type":"thought","outputs":[` + image + `]}]`, 0},
+		{"thought step content", `"steps":[{"thought":true,"content":[` + image + `]}]`, 0},
+		{"model step thought", `"steps":[{"role":"model","content":[` + thought + `]}]`, 0},
+		{"thought text", `"steps":[{"type":"thought","content":[{"type":"text","text":"thinking"}]}]`, 1},
+		{"missing payload", `"outputs":[{"type":"image","thought":true,"data":""}]`, 1},
+		{"image tokens", `"outputs":[` + thought + `],"usage":{"output_tokens_by_modality":[{"modality":"IMAGE","tokens":12}]}`, 1},
+		{"generated siblings", `"outputs":[` + thought + `,` + image + `,` + image + `]`, 2},
+	} {
+		snapshot := `{"status":"completed",` + tc.fields + `}`
+		t.Run(tc.name+"/json", func(t *testing.T) { requireInteractionImageCount(t, snapshot, false, tc.want) })
+		t.Run(tc.name+"/sse", func(t *testing.T) {
+			requireInteractionImageCount(t, "data: "+`{"event_type":"interaction.completed","interaction":`+snapshot+`}`+"\n\n", true, tc.want)
+		})
+	}
+	for name, frame := range map[string]string{
+		"frame thought": `{"index":1,"thought":true,"delta":` + image + `}`,
+		"delta thought": `{"index":1,"delta":` + thought + `}`,
+		"step thought":  `{"index":1,"step":{"type":"thought"}}` + "\n\ndata: " + `{"index":1,"delta":` + image + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireInteractionImageCount(t, "data: "+frame+"\n\ndata: "+`{"event_type":"interaction.completed"}`+"\n\n", true, 0)
+		})
+	}
 }

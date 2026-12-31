@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -374,6 +375,8 @@ type InflightEstimateRequest struct {
 	BodyBytes int
 	MaxTokens int
 	Kind      InflightEstimateKind
+	// GeminiImageCapable 允许在账号映射后按生图模型估算，countTokens 不启用。
+	GeminiImageCapable bool
 	// Turns 多轮服务端循环（如 video_read）的最大推理轮次数；<=1 表示普通单轮。
 	Turns int
 	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
@@ -404,7 +407,7 @@ type inflightEstimateDeps struct {
 	// accountMappedModels 返回调度器可选账号对 model 的账号级映射结果（去重，不含 model 本身）。
 	// 准入时账号尚未选定，计费侧 billableModelWithFallback 会回退到实际转发模型（UpstreamModel，
 	// 即账号映射后的模型），因此这里取所有候选映射模型的最高估算。
-	// 仅在首选/渠道候选均无法定价（或 composite 分组）时才调用；实现只读调度器快照，
+	// 仅在无法定价、composite 分组或 Gemini 可能映射到生图模型时调用；实现只读调度器快照，
 	// 不在请求路径上直接查库，也不按模型名缓存（内存不随请求模型名增长）。
 	accountMappedModels func(ctx context.Context, apiKey *APIKey, model string) []string
 }
@@ -580,8 +583,11 @@ func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v
 // estimateOne 估算单个候选计费模型（未乘倍率的 token 部分与按次部分分开返回，便于套用不同倍率）。
 func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model string, req InflightEstimateRequest, textRate, imageRate float64) float64 {
 	cfg := inflightReservationCfg(d.cfg)
+	if req.GeminiImageCapable && isGeminiImageOutputModel(model) {
+		req.Kind = InflightEstimateImage
+	}
 	units := req.Units
-	if units <= 0 {
+	if units <= 0 || (req.GeminiImageCapable && req.Kind == InflightEstimateToken) {
 		units = 1
 	}
 	var resolved *ResolvedPricing
@@ -692,7 +698,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
 			tiers := []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K}
-			if (cfgImg != nil && cfgImg.Price8K != nil) || isGeminiNanoBanana3Model(model) {
+			if (cfgImg != nil && cfgImg.Price8K != nil) || isGeminiNanoBanana3Model(model) || req.GeminiImageCapable {
 				tiers = append(tiers, ImageBillingSize8K)
 			}
 			for _, tier := range tiers {
@@ -701,8 +707,8 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				}
 			}
 		}
-		if cost <= 0 {
-			cost = tokenCost()
+		if tc := tokenCost(); tc > cost {
+			cost = tc
 		}
 	case InflightEstimateVideo:
 		if perRequestMode {
@@ -797,7 +803,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 
 func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest, textRate, imageRate float64, composite bool) float64 {
 	primary, fallbacks, upstreamInput := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
-	bestOf := func(models []string) float64 {
+	bestOf := func(req InflightEstimateRequest, models []string) float64 {
 		best := 0.0
 		for _, m := range models {
 			if c := d.estimateOne(ctx, apiKey, m, req, textRate, imageRate); c > best {
@@ -806,19 +812,20 @@ func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *AP
 		}
 		return best
 	}
-	best := bestOf(primary)
-	// composite 分组：计费侧除非别名有显式渠道价，否则按实际转发的具体模型计费；
-	// 别名本身可能命中家族模糊价（低估），因此与候选具体模型一起取最高。
-	if best <= 0 || composite {
-		// 与 billableModelWithFallback 同口径：首选模型无价时回退到实际转发模型。
-		if c := bestOf(fallbacks); c > best {
-			best = c
-		}
-		// 账号级映射候选（读调度器快照）仅在仍无法定价或 composite 时才查，已定价模型不触发。
-		if (best <= 0 || composite) && d.accountMappedModels != nil {
-			if c := bestOf(d.accountMappedModels(ctx, apiKey, upstreamInput)); c > best {
-				best = c
-			}
+	best := bestOf(req, primary)
+	// Generic image defaults and composite alias prices can hide higher mapped prices.
+	compareMapped := composite || req.Kind == InflightEstimateImage || req.GeminiImageCapable
+	if best <= 0 || compareMapped {
+		best = math.Max(best, bestOf(req, fallbacks))
+	}
+	if d.accountMappedModels != nil && (best <= 0 || compareMapped) {
+		mapped := d.accountMappedModels(ctx, apiKey, upstreamInput)
+		best = math.Max(best, bestOf(req, mapped))
+		// The account may reveal image intent while billing retains the alias.
+		if req.GeminiImageCapable && req.Kind != InflightEstimateImage && slices.ContainsFunc(mapped, isGeminiImageOutputModel) {
+			req.Kind = InflightEstimateImage
+			best = math.Max(best, bestOf(req, primary))
+			best = math.Max(best, bestOf(req, fallbacks))
 		}
 	}
 	return best

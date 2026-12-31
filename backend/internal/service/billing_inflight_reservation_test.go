@@ -530,3 +530,145 @@ func TestInflightEstimate_AccountMappingNoNegativeCaching(t *testing.T) {
 	require.True(t, priced, "new mapping (incl. wildcard) visible on next request")
 	require.Greater(t, est, 0.0)
 }
+
+func TestInflightEstimate_ImageFallback8KReservation(t *testing.T) {
+	svc := newInflightEstimateGateway(t, nil)
+	id := int64(42)
+	key := &APIKey{User: &User{ID: 1}, GroupID: &id, Group: &Group{ID: id, Platform: PlatformGemini, RateMultiplier: 1}}
+	req := InflightEstimateRequest{Model: "gemini-3-pro-image-preview", Kind: InflightEstimateImage, GeminiImageCapable: true, Units: 3, MaxTokens: 100}
+	cost, ok := svc.EstimateInflightReservation(context.Background(), key, req)
+	require.True(t, ok)
+	require.InDelta(t, 3*4*defaultImageGenerationPrice, cost, 1e-12)
+
+	out := 0.05
+	key.Group.ModelPricing = []ChannelModelPricing{{Models: []string{req.Model}, BillingMode: BillingModeToken, OutputPrice: &out}}
+	cost, ok = svc.EstimateInflightReservation(context.Background(), key, req)
+	require.True(t, ok)
+	require.InDelta(t, 100*out, cost, 1e-12)
+
+	key.Group = &Group{ID: id, Platform: PlatformOpenAI, RateMultiplier: 1}
+	req = InflightEstimateRequest{Model: "gpt-image-1", Kind: InflightEstimateImage, Units: 3, MaxTokens: 1}
+	cost, ok = svc.EstimateInflightReservation(context.Background(), key, req)
+	require.True(t, ok)
+	require.InDelta(t, 3*2*defaultImageGenerationPrice, cost, 1e-12)
+
+	price8K := 1.25
+	key.Group.ImagePrice8K = &price8K
+	cost, ok = svc.EstimateInflightReservation(context.Background(), key, req)
+	require.True(t, ok)
+	require.InDelta(t, 3*price8K, cost, 1e-12)
+}
+
+func TestInflightEstimateGeminiAccountImageAliases(t *testing.T) {
+	svc := newInflightEstimateGateway(t, nil)
+	id := int64(43)
+	price := 0.01
+	key := &APIKey{User: &User{ID: 1}, GroupID: &id, Group: &Group{ID: id, Platform: PlatformGemini, RateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{{Models: []string{"priced-alias"}, BillingMode: BillingModePerRequest, PerRequestPrice: &price}},
+	}}
+	snap := &inflightSnapshotCacheStub{byBucket: map[string][]Account{}}
+	repo := attachInflightSnapshot(svc, snap)
+	ctx := context.Background()
+	req := InflightEstimateRequest{Model: "priced-alias", Units: 3, GeminiImageCapable: true}
+	cost, ok := svc.EstimateInflightReservation(ctx, key, req)
+	require.True(t, ok)
+	require.InDelta(t, price, cost, 1e-12)
+	snap.set(id, PlatformGemini, []Account{{ID: 1, Platform: PlatformGemini, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{"model_mapping": map[string]any{
+			"priced-alias": "gemini-3-pro-image-preview", "unknown-alias": "gemini-nano-banana-3",
+		}},
+	}})
+	for alias, want := range map[string]float64{"priced-alias": 3 * 4 * defaultImageGenerationPrice, "unknown-alias": 3 * 4 * defaultImageGenerationPrice} {
+		req.Model = alias
+		cost, ok = svc.EstimateInflightReservation(ctx, key, req)
+		require.True(t, ok)
+		require.InDelta(t, want, cost, 1e-12, alias)
+	}
+	require.EqualValues(t, 3, snap.reads.Load())
+	require.Zero(t, repo.dbCalls.Load())
+
+	// countTokens never opts in, even when the name or its mapping is an image model.
+	for _, model := range []string{"gemini-3-pro-image-preview", "unknown-alias", "priced-alias"} {
+		cost, _ = svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: model, MaxTokens: 1})
+		require.Less(t, cost, 0.1, model)
+	}
+}
+
+func TestInflightEstimateGeminiAccountMappingRepricesAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name                               string
+		requested, channel, upstream, want float64
+	}{
+		{"requested price", 2, 1, 0.75, 6},
+		{"channel price", 1, 2, 0.75, 6},
+		{"upstream price", 1, 0.75, 2, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := int64(44)
+			const upstream = "gemini-nano-banana-3"
+			key := &APIKey{User: &User{ID: 1}, GroupID: &id, Group: &Group{ID: id, Platform: PlatformGemini, RateMultiplier: 1,
+				ModelPricing: []ChannelModelPricing{
+					{Models: []string{"requested"}, BillingMode: BillingModeImage, PerRequestPrice: &tc.requested},
+					{Models: []string{"channel"}, BillingMode: BillingModeImage, PerRequestPrice: &tc.channel},
+					{Models: []string{upstream}, BillingMode: BillingModeImage, PerRequestPrice: &tc.upstream},
+				},
+			}}
+			deps := newInflightEstimateGateway(t, nil).inflightEstimateDeps()
+			var channelInputs, accountInputs []string
+			deps.resolveMapping = func(_ context.Context, _ int64, model string) ChannelMappingResult {
+				channelInputs = append(channelInputs, model)
+				return ChannelMappingResult{Mapped: true, MappedModel: "channel", BillingModelSource: BillingModelSourceRequested}
+			}
+			deps.accountMappedModels = func(_ context.Context, _ *APIKey, model string) []string {
+				accountInputs = append(accountInputs, model)
+				return []string{upstream}
+			}
+			req := InflightEstimateRequest{Model: "requested", GeminiImageCapable: true, Units: 3}
+			got, ok := deps.estimate(context.Background(), key, req)
+			require.True(t, ok)
+			require.InDelta(t, tc.want, got, 1e-12)
+			require.Equal(t, []string{"requested"}, channelInputs)
+			require.Equal(t, []string{"channel"}, accountInputs)
+		})
+	}
+}
+
+func TestInflightEstimateExplicitImageComparesMappedPrices(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		gemini                     bool
+		channelPrice, accountPrice float64
+	}{
+		{"channel alias", true, 2, 1},
+		{"account alias", true, 1, 2},
+		{"non-Gemini image", false, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := int64(45)
+			key := &APIKey{User: &User{ID: 1}, GroupID: &id, Group: &Group{ID: id, RateMultiplier: 1, Platform: PlatformOpenAI,
+				ModelPricing: []ChannelModelPricing{
+					{Models: []string{"channel-alias"}, BillingMode: BillingModeImage, PerRequestPrice: &tc.channelPrice},
+					{Models: []string{"account-alias"}, BillingMode: BillingModeImage, PerRequestPrice: &tc.accountPrice},
+				},
+			}}
+			if tc.gemini {
+				key.Group.Platform = PlatformGemini
+			}
+			deps := newInflightEstimateGateway(t, nil).inflightEstimateDeps()
+			deps.resolveMapping = func(context.Context, int64, string) ChannelMappingResult {
+				return ChannelMappingResult{Mapped: true, MappedModel: "channel-alias", BillingModelSource: BillingModelSourceRequested}
+			}
+			reads := 0
+			deps.accountMappedModels = func(_ context.Context, _ *APIKey, model string) []string {
+				reads++
+				require.Equal(t, "channel-alias", model)
+				return []string{"account-alias"}
+			}
+			req := InflightEstimateRequest{Model: "unpriced-alias", Kind: InflightEstimateImage, Units: 3, GeminiImageCapable: tc.gemini}
+			got, ok := deps.estimate(context.Background(), key, req)
+			require.True(t, ok)
+			require.InDelta(t, 6.0, got, 1e-12)
+			require.Equal(t, 1, reads)
+		})
+	}
+}
