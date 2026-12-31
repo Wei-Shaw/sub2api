@@ -342,6 +342,61 @@ func codexExplicitModelTargetsConflictForPlatform(accounts []Account, platform, 
 	return len(targets) > 1
 }
 
+// intersectCodexServiceTiers 按 tier ID 取所有候选账号共有的档位，
+// 保留首个候选中的档位对象与顺序；任一候选的档位无法解析时返回 false。
+func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) (json.RawMessage, bool) {
+	parse := func(raw json.RawMessage) ([]json.RawMessage, map[string]struct{}, bool) {
+		var items []json.RawMessage
+		if json.Unmarshal(bytes.TrimSpace(raw), &items) != nil {
+			return nil, nil, false
+		}
+		ids := make(map[string]struct{}, len(items))
+		for _, item := range items {
+			var tier struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(item, &tier) != nil || strings.TrimSpace(tier.ID) == "" {
+				return nil, nil, false
+			}
+			ids[strings.TrimSpace(tier.ID)] = struct{}{}
+		}
+		return items, ids, true
+	}
+
+	firstItems, sharedIDs, ok := parse(candidates[0].CodexToolCapabilities["service_tiers"])
+	if !ok {
+		return nil, false
+	}
+	for _, candidate := range candidates[1:] {
+		_, ids, ok := parse(candidate.CodexToolCapabilities["service_tiers"])
+		if !ok {
+			return nil, false
+		}
+		for id := range sharedIDs {
+			if _, exists := ids[id]; !exists {
+				delete(sharedIDs, id)
+			}
+		}
+	}
+	shared := make([]json.RawMessage, 0, len(sharedIDs))
+	for _, item := range firstItems {
+		var tier struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(item, &tier) != nil {
+			continue
+		}
+		if _, exists := sharedIDs[strings.TrimSpace(tier.ID)]; exists {
+			shared = append(shared, item)
+		}
+	}
+	encoded, err := json.Marshal(shared)
+	if err != nil {
+		return nil, false
+	}
+	return encoded, true
+}
+
 func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMetadata) codexModelMetadataOverride {
 	result := codexModelMetadataOverride{UpstreamModelMetadata: UpstreamModelMetadata{ID: strings.TrimSpace(modelID)}}
 	result.CodexToolCapabilities = make(map[string]json.RawMessage)
@@ -362,6 +417,12 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 			declared = declared || len(candidate.CodexToolCapabilities[field]) > 0
 			if !bytes.Equal(value, bytes.TrimSpace(candidate.CodexToolCapabilities[field])) {
 				shared = false
+			}
+		}
+		if field == "service_tiers" && !shared {
+			if tiers, ok := intersectCodexServiceTiers(candidates); ok {
+				result.CodexToolCapabilities[field] = tiers
+				continue
 			}
 		}
 		if shared {
