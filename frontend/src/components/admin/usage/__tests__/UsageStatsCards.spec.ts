@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 
 import UsageStatsCards from '../UsageStatsCards.vue'
+import ru from '@/i18n/locales/ru/admin/overview'
+
+let locale: 'en' | 'ru' = 'en'
 
 const messages: Record<string, string> = {
   'usage.totalRequests': 'Total Requests',
@@ -24,7 +27,16 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => messages[key] ?? key,
+      locale: { value: locale },
+      t: (key: string, values?: { count: string }) => {
+        if (key === 'admin.dashboard.durationMilliseconds') {
+          return ru.dashboard.durationMilliseconds.replace('{count}', values?.count ?? '')
+        }
+        if (key === 'admin.dashboard.durationSeconds') {
+          return ru.dashboard.durationSeconds.replace('{count}', values?.count ?? '')
+        }
+        return messages[key] ?? key
+      },
     }),
   }
 })
@@ -64,6 +76,23 @@ describe('UsageStatsCards', () => {
     expect(text).toContain('12')
     expect(text).toContain('Cache Read')
     expect(text).toContain('22')
+  })
+
+  it('keeps the USD amount and shows Russian separators and units', () => {
+    locale = 'ru'
+    try {
+      const wrapper = mount(UsageStatsCards, {
+        props: { stats: { ...stats, total_tokens: 12_500, total_actual_cost: 0.18, average_duration_ms: 1250 } },
+        global: { stubs: { Icon: true } },
+      })
+      const text = wrapper.text().replace(/\u00a0/g, ' ')
+      expect(text).toContain('12,50 тыс.')
+      expect(text).toContain('0,1800 $')
+      expect(text).toContain('1,25 с')
+      wrapper.unmount()
+    } finally {
+      locale = 'en'
+    }
   })
 
   it('keeps the cache tooltip out of the layout while it is hidden', () => {

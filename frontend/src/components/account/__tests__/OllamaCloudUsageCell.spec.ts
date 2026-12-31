@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OllamaCloudUsageCell from '../OllamaCloudUsageCell.vue'
 import UsageProgressBar from '../UsageProgressBar.vue'
+import ruAccounts from '@/i18n/locales/ru/admin/accounts'
 import type { Account, OllamaCloudUsageState } from '@/types'
 
 const { refreshOllamaCloudUsage } = vi.hoisted(() => ({
@@ -20,7 +21,14 @@ vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key })
+    useI18n: () => ({
+      t: (key: string, values?: { count: number }) => {
+        const { windowHours, windowDays } = ruAccounts.accounts.usageWindow
+        if (key === 'admin.accounts.usageWindow.windowHours') return windowHours.replace('{count}', String(values?.count))
+        if (key === 'admin.accounts.usageWindow.windowDays') return windowDays.replace('{count}', String(values?.count))
+        return key
+      }
+    })
   }
 })
 
@@ -90,12 +98,12 @@ describe('OllamaCloudUsageCell', () => {
     const bars = wrapper.findAllComponents(UsageProgressBar)
     expect(bars).toHaveLength(2)
     expect(bars[0].props()).toMatchObject({
-      label: '5h',
+      label: '5 ч',
       utilization: 5.6,
       resetsAt: '2026-07-23T03:00:00Z'
     })
     expect(bars[1].props()).toMatchObject({
-      label: '7d',
+      label: '7 дн.',
       utilization: 14.2,
       resetsAt: '2026-07-29T00:00:00Z'
     })
@@ -116,7 +124,7 @@ describe('OllamaCloudUsageCell', () => {
 
     expect(wrapper.find('[data-testid="ollama-cloud-monthly-pool"]').exists()).toBe(false)
     const bars = wrapper.findAllComponents(UsageProgressBar)
-    expect(bars.map(bar => bar.props('label'))).toEqual(['5h', '7d'])
+    expect(bars.map(bar => bar.props('label'))).toEqual(['5 ч', '7 дн.'])
     expect(wrapper.find('[data-testid="ollama-cloud-snapshot-time"]').exists()).toBe(false)
   })
 

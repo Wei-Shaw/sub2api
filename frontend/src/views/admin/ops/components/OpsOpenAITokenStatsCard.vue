@@ -56,12 +56,10 @@ const viewModeOptions = computed(() => [
   { value: 'pagination', label: t('admin.ops.openaiTokenStats.viewModePagination') }
 ])
 
-const topNOptions = computed(() => [
-  { value: 10, label: 'Top 10' },
-  { value: 20, label: 'Top 20' },
-  { value: 50, label: 'Top 50' },
-  { value: 100, label: 'Top 100' }
-])
+const topNOptions = computed(() => [10, 20, 50, 100].map(value => ({
+  value,
+  label: t('common.topN', { count: value })
+})))
 
 const pageSizeOptions = computed(() => [
   { value: 10, label: '10' },

@@ -1008,7 +1008,7 @@ const autoRefreshIntervalLabel = (sec: number) => {
   if (sec === 10) return t('admin.accounts.refreshInterval10s')
   if (sec === 15) return t('admin.accounts.refreshInterval15s')
   if (sec === 30) return t('admin.accounts.refreshInterval30s')
-  return `${sec}s`
+  return t('admin.accounts.durationSeconds', { s: sec })
 }
 
 const formatSchedulerScore = (value: unknown): string => {

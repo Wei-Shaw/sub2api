@@ -122,7 +122,8 @@ export default {
     status: {
       active: 'Active',
       expired: 'Expired',
-      revoked: 'Revoked'
+      revoked: 'Revoked',
+      suspended: 'Suspended'
     },
     usage: 'Usage',
     expires: 'Expires',
@@ -142,6 +143,7 @@ export default {
 
   // Onboarding Tour
   onboarding: {
+    progressText: "{current} of {total}",
     restartTour: 'Restart Onboarding Tour',
     dontShowAgain: "Don't show again",
     dontShowAgainTitle: 'Permanently close onboarding guide',
@@ -287,6 +289,8 @@ export default {
 
   // Payment System
   payment: {
+    popupTitle: 'Payment',
+    wechatQrAlt: 'WeChat Pay QR code',
     title: 'Recharge / Subscription',
     amountLabel: 'Amount',
     paymentAmount: 'Payment Amount',
@@ -362,8 +366,9 @@ export default {
       orderId: 'Order ID',
       orderNo: 'Order No.',
       amount: 'Amount',
-      payAmount: 'Paid',
-      creditedAmount: 'Credited Amount',
+      payAmount: 'Payment amount',
+      creditedAmount: 'Top-up amount',
+      subscriptionPrice: 'Subscription price',
       bonusAmount: 'Bonus',
       bonusIncluded: 'incl. bonus {amount}',
       fee: 'Fee',
@@ -479,9 +484,9 @@ export default {
       unlimited: 'Unlimited',
       models: 'Models',
     },
-    days: 'days',
-    weeks: 'weeks',
-    months: 'months',
+    days: '{count} day | {count} days',
+    weeks: '{count} week | {count} weeks',
+    months: '{count} month | {count} months',
     years: 'years',
     oneMonth: '1 Month',
     oneYear: '1 Year',
@@ -536,12 +541,17 @@ export default {
       allowUserRefund: 'Allow User Refund',
       alreadyRefunded: 'Already Refunded',
       deductBalance: 'Deduct Balance',
-      deductBalanceHint: 'Subtract recharged amount from user balance',
+      deductBalanceHint: 'Deduct the refund amount from the user’s balance.',
+      deductSubscription: 'Shorten the subscription',
+      deductSubscriptionHint: 'All the days from this order will be deducted from the active subscription, even for a partial refund. If no days remain, the subscription will be revoked.',
+      noSubscriptionDeduction: 'The subscription term will not change.',
+      subscriptionNotFound: 'No active subscription was found. Forcing this refund will not shorten the subscription.',
+      balanceUnavailable: 'Could not retrieve the user’s balance. Forcing this refund may skip the deduction.',
       userBalance: 'User Balance',
       orderAmount: 'Order Amount',
       insufficientBalance: 'Insufficient balance — will deduct to $0',
       noDeduction: 'Will NOT deduct user balance',
-      forceRefund: 'Force refund (ignore balance check)',
+      forceRefund: 'Force refund despite the warning',
       orderCancelled: 'Order Cancelled',
       retry: 'Retry',
       retrySuccess: 'Retry successful',
@@ -600,7 +610,8 @@ export default {
       rateMultiplier: 'Rate Multiplier',
       dashboardTitle: 'Payment Dashboard',
       dashboardDesc: 'Recharge order analytics and insights',
-      daySuffix: 'd',
+      periodDays: '{days}d',
+      ordersWithCount: 'Orders: {count}',
       paymentConfigTitle: 'Payment Config',
       paymentConfigDesc: 'Configure payment providers and settings',
       plansPageTitle: 'Subscription Plans',

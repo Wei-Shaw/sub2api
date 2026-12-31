@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: (key: string) => key, locale: ref('en') }),
 }))
 enableAutoUnmount(afterEach)
 

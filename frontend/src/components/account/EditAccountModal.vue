@@ -381,6 +381,7 @@
               :refresh-failed="diagnosticsRefreshFailed"
               :can-sync="Boolean(account.id)"
               :syncing="isGrokCatalogSyncing"
+              :add-models="modelRestrictionMode === 'whitelist'"
               @sync="requestGrokCatalogSync"
             />
 
@@ -535,7 +536,7 @@
                   @click="addPresetMapping(preset.from, preset.to)"
                   :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
                 >
-                  + {{ preset.label }}
+                  + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
                 </button>
               </div>
             </div>
@@ -978,6 +979,7 @@
             :refresh-failed="diagnosticsRefreshFailed"
             :can-sync="Boolean(account.id)"
             :syncing="isGrokCatalogSyncing"
+            :add-models="modelRestrictionMode === 'whitelist'"
             @sync="requestGrokCatalogSync"
           />
 
@@ -1104,7 +1106,7 @@
                 @click="addPresetMapping(preset.from, preset.to)"
                 :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
               >
-                + {{ preset.label }}
+                + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
               </button>
             </div>
           </div>
@@ -1365,7 +1367,7 @@
                 @click="addPresetMapping(preset.from, preset.to)"
                 :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
               >
-                + {{ preset.label }}
+                + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
               </button>
             </div>
           </div>
@@ -1614,6 +1616,7 @@
               {{ isSyncingAntigravityUpstream ? t('admin.accounts.syncUpstreamModelsLoading') : t('admin.accounts.syncUpstreamModels') }}
             </button>
           </div>
+          <p class="input-hint mb-3">{{ t('admin.accounts.syncAntigravityUpstreamModelsHint') }}</p>
 
           <div v-if="antigravityModelMappings.length > 0" class="mb-3 space-y-2">
             <div
@@ -1688,7 +1691,7 @@
               @click="addAntigravityPresetMapping(preset.from, preset.to)"
               :class="['rounded-lg px-3 py-1 text-xs transition-colors', preset.color]"
             >
-              + {{ preset.label }}
+              + {{ preset.passthrough ? t('admin.accounts.passthroughPreset', { model: preset.label }) : preset.label }}
             </button>
           </div>
         </div>
@@ -1971,18 +1974,16 @@
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
         <div>
-          <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
+          <label for="edit-account-rate-multiplier" class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
           <input
-            v-model.number="form.rate_multiplier"
-            type="number"
+            id="edit-account-rate-multiplier"
+            v-model="form.rate_multiplier"
+            type="text"
             inputmode="decimal"
-            min="0"
-            step="0.001"
-            placeholder="1"
             class="input disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="account-rate-multiplier"
             :disabled="upstreamBillingRateSyncEnabled"
-            @blur="form.rate_multiplier = normalizeNonNegativeNumberOnBlur(form.rate_multiplier)"
+            placeholder="1"
           />
           <p class="input-hint">
             {{
@@ -2241,8 +2242,8 @@
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="min-w-0 flex-1 basis-64 break-words">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.wsMode') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.wsModeDesc') }}
@@ -2250,9 +2251,12 @@
             <p v-if="openAIWSModeHintKey" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t(openAIWSModeHintKey) }}
             </p>
+            <p v-if="openaiPassthroughEnabled" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.responsesWebsocketsV2PassthroughHint') }}
+            </p>
           </div>
-          <div class="w-52">
-            <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" />
+          <div class="w-full min-w-0 sm:w-64">
+            <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" :aria-label="t('admin.accounts.openai.wsMode')" />
           </div>
         </div>
       </div>
@@ -3611,6 +3615,7 @@
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { parseAccountRate } from '@/utils/decimalAmount'
 
 import { adminAPI } from '@/api/admin'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
@@ -3647,9 +3652,8 @@ import {
 } from '@/components/account/openaiImageSizeTiers'
 import Toggle from '@/components/common/Toggle.vue'
 import {
-  normalizeNonNegativeNumberOnBlur,
   normalizePositiveIntOnBlur,
-  resolveNonNegativeNumberInput,
+
   resolveOptionalPositiveIntInput,
   resolvePositiveIntInput,
   type NumericInputValue
@@ -4848,7 +4852,7 @@ const form = reactive({
   concurrency: 1 as NumericInputValue,
   load_factor: null as NumericInputValue,
   priority: 1 as NumericInputValue,
-  rate_multiplier: 1 as NumericInputValue,
+  rate_multiplier: 1 as number | string,
   status: 'active' as 'active' | 'inactive' | 'error',
   group_ids: [] as number[],
   expires_at: null as number | null
@@ -6065,7 +6069,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
       })
       return
     }
-    appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.failedToUpdate')))
   } finally {
     submitting.value = false
   }
@@ -6107,6 +6111,16 @@ const handleSubmit = async () => {
   }
 
   const updatePayload: Record<string, unknown> = { ...form }
+  if (props.account.type === 'apikey' && upstreamBillingRateSyncEnabled.value) {
+    delete updatePayload.rate_multiplier
+  } else {
+    const rate = parseAccountRate(form.rate_multiplier)
+    if (rate === null) {
+      appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+      return
+    }
+    updatePayload.rate_multiplier = rate
+  }
   try {
     // 后端期望 proxy_id: 0 表示清除代理，而不是 null
     if (updatePayload.proxy_id === null) {
@@ -6118,7 +6132,7 @@ const handleSubmit = async () => {
     // 数值字段允许清空编辑（清空后展示淡色默认占位 1），提交时统一归一化
     updatePayload.concurrency = resolvePositiveIntInput(form.concurrency, 1)
     updatePayload.priority = resolvePositiveIntInput(form.priority, 1)
-    updatePayload.rate_multiplier = resolveNonNegativeNumberInput(form.rate_multiplier, 1)
+
     // load_factor: 空值/NaN/0/负数 时发送 0（后端约定 <= 0 = 清除）
     updatePayload.load_factor = resolveOptionalPositiveIntInput(form.load_factor) ?? 0
     updatePayload.auto_pause_on_expired = autoPauseOnExpired.value
@@ -6128,9 +6142,6 @@ const handleSubmit = async () => {
       updatePayload.upstream_billing_group_sync_enabled = upstreamGroupSyncEnabled.value
       updatePayload.upstream_billing_probe_enabled = upstreamBillingAutoProbeEnabled.value
       updatePayload.upstream_billing_rate_sync_enabled = upstreamBillingRateSyncEnabled.value
-      if (upstreamBillingRateSyncEnabled.value) {
-        delete updatePayload.rate_multiplier
-      }
     }
 
     // For apikey type, handle credentials update

@@ -140,6 +140,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateTime } from '@/utils/format'
 import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
@@ -177,8 +178,7 @@ const formatPercent = (value?: number) => typeof value === 'number' && Number.is
   : '-'
 const formatDate = (value?: string) => {
   if (!value) return '-'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  return formatDateTime(value) || value
 }
 const windowSummary = (window?: OllamaCloudUsageWindow) => {
   if (!window) return '-'

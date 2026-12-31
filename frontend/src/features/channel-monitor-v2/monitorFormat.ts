@@ -7,15 +7,10 @@
  */
 
 import type { HealthScoreBand, HealthState, MonitorHealth } from '@/api/channelMonitorV2'
-import { formatCompactNumber } from '@/utils/format'
+import { formatCompactNumber, formatPercent, getDisplayLocale } from '@/utils/format'
 
 export function monitorIntlLocale(): string {
-  if (typeof document !== 'undefined') {
-    const htmlLang = document.documentElement.getAttribute('lang')?.trim()
-    if (htmlLang) return htmlLang
-  }
-  if (typeof navigator !== 'undefined' && navigator.language) return navigator.language
-  return 'zh-CN'
+  return getDisplayLocale()
 }
 
 export function formatMonitorNumber(value: number, compactAt = 10000, locale = monitorIntlLocale()): string {
@@ -57,15 +52,19 @@ export function formatMonitorTokensPerSecond(tpm: number | null | undefined): st
 
 
 export function formatMonitorPercent(value: number, locale = monitorIntlLocale()): string {
-  return `${new Intl.NumberFormat(locale, {
-    minimumFractionDigits: value < 0.01 ? 2 : 1,
-    maximumFractionDigits: value < 0.01 ? 2 : 1,
-  }).format((value || 0) * 100)}%`
+  return formatPercent(value || 0, value < 0.01 ? 2 : 1, locale)
 }
 
-export function formatMonitorMs(value: number | null | undefined): string {
+export function formatMonitorMs(value: number | null | undefined, locale = monitorIntlLocale()): string {
   if (value == null) return '-'
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${Math.round(value)}ms`
+  const russian = getDisplayLocale(locale) === 'ru-RU'
+  if (value < 1000) return Math.round(value) + (russian ? '\u00a0мс' : 'ms')
+  const seconds = (value / 1000).toLocaleString(locale, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+    useGrouping: false,
+  })
+  return seconds + (russian ? '\u00a0с' : 's')
 }
 
 export function formatMonitorSuccessRate(successRequests: number, requestCount: number): string {

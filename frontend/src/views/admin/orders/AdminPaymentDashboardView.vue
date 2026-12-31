@@ -9,13 +9,14 @@
               v-for="d in DAYS_OPTIONS"
               :key="d"
               type="button"
-              class="px-3 py-1.5 text-xs font-medium transition-colors first:rounded-l-lg last:rounded-r-lg"
+              class="whitespace-nowrap px-2 py-1.5 text-xs font-medium transition-colors first:rounded-l-lg last:rounded-r-lg sm:px-3"
+              :aria-pressed="days === d"
               :class="days === d
                 ? 'bg-primary-600 text-white'
                 : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700'"
               @click="days = d"
             >
-              {{ d }}{{ t('payment.admin.daySuffix') }}
+              {{ t('payment.admin.periodDays', { days: d }) }}
             </button>
           </div>
           <button @click="loadDashboard" :disabled="loading" class="btn btn-secondary" :title="t('common.refresh')">
@@ -73,6 +74,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getDisplayLocale } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
 import { adminPaymentAPI } from '@/api/admin/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
@@ -83,7 +85,7 @@ import Icon from '@/components/icons/Icon.vue'
 import OrderStatsCards from '@/components/admin/payment/OrderStatsCards.vue'
 import DailyRevenueChart from '@/components/admin/payment/DailyRevenueChart.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 
 const DAYS_OPTIONS = [7, 30, 90] as const
@@ -120,7 +122,7 @@ function hasTopUsers(usersByCurrency: Record<string, TopUserPaymentStats[]>): bo
 }
 
 function formatMoney(currency: string, amount: number): string {
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
+  return new Intl.NumberFormat(getDisplayLocale(locale.value), { style: 'currency', currency }).format(amount)
 }
 
 async function loadDashboard() {

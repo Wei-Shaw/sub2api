@@ -1,5 +1,12 @@
 export default {
     accounts: {
+      privacyFilter: {
+        private: "隐私保护",
+        trainingOff: "已关闭训练",
+        blocked: "Cloudflare 拦截",
+        failed: "设置失败"
+      },
+      passthroughPreset: "{model}透传",
       title: '账号管理',
       description: '管理 AI 平台账号和 Cookie',
       createAccount: '添加账号',
@@ -269,13 +276,15 @@ export default {
           normal: 'RPM 正常',
           tieredNormal: 'RPM 限制 (三区模型) - 正常',
           tieredWarning: 'RPM 限制 (三区模型) - 接近阈值',
-          tieredStickyOnly: 'RPM 限制 (三区模型) - 仅粘性会话 | 缓冲区: {buffer}',
-          tieredBlocked: 'RPM 限制 (三区模型) - 已阻塞 | 缓冲区: {buffer}',
+          tieredStickyOnly: 'RPM 限制 (三区模型) - 仅粘性会话 · 缓冲区: {buffer}',
+          tieredBlocked: 'RPM 限制 (三区模型) - 已阻塞 · 缓冲区: {buffer}',
           stickyExemptNormal: 'RPM 限制 (粘性豁免) - 正常',
           stickyExemptWarning: 'RPM 限制 (粘性豁免) - 接近阈值',
           stickyExemptOver: 'RPM 限制 (粘性豁免) - 超限，仅粘性会话'
         },
         quota: {
+          day: 'D',
+          week: 'W',
           exceeded: '配额已用完，账号暂停调度',
           normal: '配额正常'
         },
@@ -437,6 +446,15 @@ export default {
         refreshSuccess: 'OpenCode Go 用量已刷新',
         refreshFailed: '刷新 OpenCode Go 用量失败',
         errors: {
+          request_failed: '无法获取 OpenCode Go 用量。',
+          empty_response: 'OpenCode Go 返回了空响应。',
+          response_host_mismatch: '响应并非来自预期的 OpenCode Go 地址。',
+          redirect_blocked: 'OpenCode Go 重定向了请求。重定向已被阻止。',
+          unauthorized: 'OpenCode Go 拒绝了登录凭据（HTTP 401）。',
+          http_error: 'OpenCode Go 返回了 HTTP 错误。',
+          response_read_failed: '无法读取 OpenCode Go 的响应。',
+          response_too_large: 'OpenCode Go 的响应超出大小限制。',
+          invalid_json: '无法解析 OpenCode Go 响应中的用量数据。',
           OPENCODE_GO_USAGE_REFRESH_RATE_LIMITED: '刷新过于频繁，请在 {retry_after_seconds} 秒后重试。',
           forbidden: '上游返回 403：可能是订阅缺失/失效，也可能是 WAF 或访问策略拦截，请结合网络路径与 HTTP 状态排查。'
         }
@@ -540,6 +558,9 @@ export default {
         }
       },
       usageWindow: {
+        windowHours: '{count} 小时',
+        windowDays: '{count} 天',
+        windowTotal: '总计',
         statsTitle: '5小时窗口用量统计',
         statsTitleDaily: '每日用量统计',
         geminiProDaily: 'Pro',
@@ -580,7 +601,7 @@ export default {
         quotaRefreshFailedUnknown: '刷新失败，当前额度未知。',
         quotaObservedAt: '额度采样时间：',
         quotaObservationUnknown: '未知（历史缓存）',
-        estimatedTotalCost: '预计总费用 ${cost}',
+        estimatedTotalCost: '预计总费用 {cost}',
         estimatedTotalCostTooltip: '根据当前窗口费用和使用率估算达到 100% 使用率时的总费用'
       },
       openaiReferral: {
@@ -1013,8 +1034,14 @@ export default {
       targetNoWildcard: '目标模型不能包含通配符 *',
       searchModels: '搜索模型...',
       noMatchingModels: '没有匹配的模型',
-      fillRelatedModels: '同步最新支持模型',
-      syncUpstreamModels: '同步上游支持的模型',
+      fillRelatedModels: '从目录添加模型',
+      fillRelatedModelsHint: '从 Sub2API 内置目录添加所选平台的模型。',
+      syncUpstreamModels: '添加上游服务模型',
+      syncUpstreamModelsHint: '服务器使用账号连接信息从上游服务获取模型列表。',
+      syncAntigravityUpstreamModelsHint: '服务器向上游服务请求模型，将新增模型映射到同名模型。',
+      durationSeconds: '{s} 秒',
+      durationMinutesSeconds: '{m} 分 {s} 秒',
+      durationMilliseconds: '{ms} 毫秒',
       syncUpstreamModelsLoading: '同步上游中...',
       syncUpstreamModelsSuccess: '已从上游同步 {count} 个新模型（上游共 {total} 个）',
       syncUpstreamModelsNoChanges: '上游 {count} 个模型均已在白名单中',
@@ -1077,7 +1104,7 @@ export default {
         bulkDisableHint: '保存后将关闭所选账号的请求头覆写并清空已有配置。',
         bulkReplaceHint: '保存后将用下方配置整体替换所选账号已有的请求头覆写配置。',
         bulkEmptyRows: '请至少添加一行请求头再保存；如需清空已有配置，请关闭上方开关。',
-        invalidName: '请求头名称格式不正确（仅允许字母、数字和 !#$%&\'*+-.^_`|~ 字符）',
+        invalidName: "请求头名称最长 200 个字符，仅允许英文字母、数字和 !#$%&'*+-.^_`{'|'}~。",
         blockedName: '该请求头不允许覆写（认证头与连接控制头由系统管理）',
         duplicateName: '存在重复的请求头名称（匹配不区分大小写）',
         invalidValue: '请求头值不合法（不允许控制字符，长度不超过 8192）',
@@ -1249,9 +1276,9 @@ export default {
       autoResetCredit: {
 	    title: '自动使用重置卡',
 	    hint: '仅在实际用量达到阈值时使用最早到期的可用卡；默认关闭。无卡或失败时账号保持暂停。',
-	    condition5h: '5h 触发',
-	    condition7d: '7d 触发',
-	    conditionRequired: '请至少选择一个自动用卡触发条件。',
+	    condition5h: '按 5 小时用量阈值触发',
+	    condition7d: '按 7 天用量阈值触发',
+	    conditionRequired: '请至少选择一个自动重置的用量窗口。',
 	    threshold5h: '5h 自动用卡阈值(%)',
 	    threshold7d: '7d 自动用卡阈值(%)',
 	    thresholdHint: '勾选的窗口独立判断，任一达到自身阈值即触发。可填写 0.1–100，默认均为 100。',
@@ -1351,6 +1378,7 @@ export default {
       priority: '优先级',
       priorityHint: '优先级越小的账号优先使用',
       billingRateMultiplier: '账号计费倍率',
+      billingRateMultiplierInvalid: '请输入非负的计费倍率，最多保留 3 位小数。',
       billingRateMultiplierHint: '0 表示不计费，仅影响账号计费',
       expiresAt: '过期时间',
       expiresAtHint: '留空表示不过期',
@@ -1812,6 +1840,7 @@ export default {
       reAuthorizedSuccess: '账号重新授权成功',
       // Test Modal
       testAccountConnection: '测试账号连接',
+      testHttpStatus: '服务器返回了 HTTP {status}。',
       errorPrefix: '错误：{message}',
       imagePreviewAlt: '测试图片 {index}',
       imageLightboxAlt: '图片预览',

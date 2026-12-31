@@ -53,6 +53,15 @@ describe('monitorFormat accuracy', () => {
     expect(formatMonitorThroughput(0)).toBe('0')
   })
 
+  it('localizes latency boundaries and preserves small percentages in Russian', () => {
+    expect(formatMonitorMs(975, 'ru')).toBe('975 мс')
+    expect(formatMonitorMs(1000, 'ru-RU')).toBe('1,0 с')
+    expect(formatMonitorMs(1500, 'ru')).toBe('1,5 с')
+    expect(formatMonitorPercent(0.995, 'ru')).toBe('99,5 %')
+    expect(formatMonitorPercent(0.005, 'ru')).toBe('0,50 %')
+    expect(formatMonitorMs(1500, 'zh')).toBe('1.5s')
+  })
+
   it('formats latency ms/s boundaries from API fields', () => {
     expect(formatMonitorMs(null)).toBe('-')
     expect(formatMonitorMs(300)).toBe('300ms')

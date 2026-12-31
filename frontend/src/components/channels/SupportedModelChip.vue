@@ -183,6 +183,7 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PricingRow from './PricingRow.vue'
+import { getLocale } from '@/i18n'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import {
   BILLING_MODE_TOKEN,
@@ -259,6 +260,10 @@ const billingModeLabel = computed(() => {
 })
 
 function formatRange(min: number, max: number | null): string {
+  if (getLocale() === 'ru') {
+    const lower = min.toLocaleString('ru-RU')
+    return max == null ? `(${lower}; ∞)` : `(${lower}; ${max.toLocaleString('ru-RU')}]`
+  }
   const maxLabel = max == null ? '∞' : String(max)
   return `(${min}, ${maxLabel}]`
 }

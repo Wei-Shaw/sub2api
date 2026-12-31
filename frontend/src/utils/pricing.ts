@@ -20,9 +20,17 @@ export function formatScaled(value: number | null, scale: number, minFractionDig
       s = (dot === -1 ? `${s}.` : s) + '0'.repeat(minFractionDigits - digits)
     }
   }
+  if (getLocale() === 'ru') {
+    // Do not round a small nonzero price to zero, including values in scientific notation.
+    const options = s.includes('e')
+      ? { maximumSignificantDigits: 10 }
+      : { minimumFractionDigits: minFractionDigits, maximumFractionDigits: 20 }
+    return `${Number(s).toLocaleString('ru-RU', options)}\u00a0$`
+  }
   return `$${s}`
 }
 
+import { getLocale } from '@/i18n'
 import type { UserPricingInterval } from '@/api/channels'
 
 type TokenPrices = Pick<UserPricingInterval, 'input_price' | 'output_price' | 'cache_write_price' | 'cache_write_1h_price' | 'cache_write_12h_price' | 'cache_read_price'>

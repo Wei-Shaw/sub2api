@@ -3,6 +3,8 @@
  * Used by AdminOrderDetail, AdminOrderTable, AdminRefundDialog, AdminOrdersView, etc.
  */
 
+import { formatDateTime, getDisplayLocale } from '@/utils/format'
+
 const STATUS_BADGE_MAP: Record<string, string> = {
   PENDING: 'badge-warning',
   PAID: 'badge-info',
@@ -29,7 +31,13 @@ export function canRefund(status: string): boolean {
   return REFUNDABLE_STATUSES.includes(status)
 }
 
-export function formatOrderDateTime(dateStr: string): string {
-  if (!dateStr) return '-'
-  return new Date(dateStr).toLocaleString()
+export function formatOrderDateTime(dateStr: string, locale?: string): string {
+  return formatDateTime(dateStr, undefined, locale) || '-'
+}
+
+export function formatFeeRate(rate: number, locale?: string): string {
+  return (rate / 100).toLocaleString(getDisplayLocale(locale), {
+    style: 'percent',
+    maximumFractionDigits: 12,
+  })
 }

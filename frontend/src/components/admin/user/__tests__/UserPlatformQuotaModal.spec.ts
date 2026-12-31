@@ -32,6 +32,8 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string, params?: Record<string, string>) => {
+        if (key === 'admin.users.platformQuota.limitLabel' && params) return `${params.platform}: ${params.window}`
+        if (key === 'admin.users.platformQuota.invalidNumber' && params) return `${key}: ${params.fields}`
         if (params) {
           return key.replace(/\{(\w+)\}/g, (_, k) => params[k] ?? '')
         }
@@ -80,20 +82,48 @@ beforeEach(() => {
 })
 
 describe('UserPlatformQuotaModal', () => {
+  it('submits decimal platform limits without changing the meaning of blank or zero', async () => {
+    const w = await mountAndOpen()
+    const inputs = w.findAll('tbody tr')[0].findAll('input')
+    await inputs[0].setValue('7,50')
+    await inputs[1].setValue('0.01')
+    await inputs[2].setValue('0,00')
+    await w.get('button.btn-primary').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updatePlatformQuotas.mock.calls[0][1][0]).toEqual({
+      platform: 'anthropic', daily_limit_usd: 7.5, weekly_limit_usd: 0.01, monthly_limit_usd: 0,
+    })
+    expect(apiMocks.updatePlatformQuotas.mock.calls[0][1][1].daily_limit_usd).toBeNull()
+    w.unmount()
+  })
+
+  it('rejects invalid decimal platform limits instead of removing the quota', async () => {
+    const w = await mountAndOpen()
+    const daily = w.get('tbody input')
+    for (const raw of ['7,5.0', '7,', '7.501', '1e2', ' ']) {
+      await daily.setValue(raw)
+      await w.get('button.btn-primary').trigger('click')
+      await flushPromises()
+      expect(apiMocks.updatePlatformQuotas).not.toHaveBeenCalled()
+      expect(apiMocks.showError).toHaveBeenCalledWith('admin.users.platformQuota.invalidNumber: anthropic: admin.users.platformQuota.windowDaily')
+    }
+    w.unmount()
+  })
+
   it.each([0, 4, 14, 17])('does not turn a negative limit in input %s into unlimited', async (index) => {
     const w = await mountAndOpen()
-    await w.findAll('input[type=number]')[index].setValue('-1')
+    await w.findAll('input')[index].setValue('-1')
     await w.findAll('button').find(b => b.text() === 'admin.users.platformQuota.save')!.trigger('click')
     await flushPromises()
     expect(apiMocks.updatePlatformQuotas).not.toHaveBeenCalled()
-    expect(apiMocks.showError).toHaveBeenCalledWith('admin.users.platformQuota.invalidNumber')
+    expect(apiMocks.showError).toHaveBeenCalledWith(expect.stringMatching(/^admin\.users\.platformQuota\.invalidNumber: [^:]+: admin\.users\.platformQuota\.window(Daily|Weekly|Monthly)$/))
     expect(w.emitted('success')).toBeUndefined()
     w.unmount()
   })
 
   it.each([['0', 0], ['', null]])('preserves the meaning of a limit entered as %j', async (input, expected) => {
     const w = await mountAndOpen()
-    await w.findAll('input[type=number]')[0].setValue(input)
+    await w.findAll('input')[0].setValue(input)
     await w.findAll('button').find(b => b.text() === 'admin.users.platformQuota.save')!.trigger('click')
     await flushPromises()
     expect(apiMocks.updatePlatformQuotas).toHaveBeenCalledTimes(1)
@@ -118,7 +148,7 @@ describe('UserPlatformQuotaModal', () => {
       'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'typesafe', 'command_code', 'cline', 'ollama_cloud',
     ])
     for (const row of rows) {
-      const inputs = row.findAll('input[type=number]')
+      const inputs = row.findAll('input')
       expect(inputs).toHaveLength(3)
       expect(inputs.map(input => input.element.value)).toEqual(['', '', ''])
     }
@@ -135,7 +165,7 @@ describe('UserPlatformQuotaModal', () => {
       apiMocks.getPlatformQuotas.mockResolvedValueOnce({ platform_quotas: existing })
       const w = await mountAndOpen()
       const row = w.findAll('tbody tr').find(r => r.find('td').text() === platform)!
-      const inputs = row.findAll('input[type=number]')
+      const inputs = row.findAll('input')
       expect(inputs.map(input => input.element.value)).toEqual(['0', '', '50'])
       await inputs[1].setValue('12.5')
       await w.findAll('button').find(b => b.text() === 'admin.users.platformQuota.save')!.trigger('click')
@@ -159,7 +189,7 @@ describe('UserPlatformQuotaModal', () => {
       ],
     })
     const w = await mountAndOpen()
-    const inputs = w.findAll('input[type=number]')
+    const inputs = w.findAll('input')
     // 全平台 × 3 windows = QUOTA_PLATFORMS.length × 3 inputs
     expect(inputs.length).toBe(QUOTA_PLATFORMS.length * 3)
     // 第一个 input 是 anthropic.daily = 10
@@ -271,7 +301,7 @@ describe('UserPlatformQuotaModal', () => {
     await clearBtn!.trigger('click')
     await flushPromises()
     expect(confirmSpy).toHaveBeenCalledTimes(1)
-    const inputs = w.findAll('input[type=number]')
+    const inputs = w.findAll('input')
     for (const inp of inputs) {
       expect((inp.element as HTMLInputElement).value).toBe('')
     }
@@ -292,7 +322,7 @@ describe('UserPlatformQuotaModal', () => {
     await flushPromises()
     expect(confirmSpy).toHaveBeenCalledTimes(1)
     // anthropic daily 应保持 10（未被清空）
-    const inputs = w.findAll('input[type=number]')
+    const inputs = w.findAll('input')
     const dailyVal = (inputs[0].element as HTMLInputElement).value
     expect(dailyVal).toBe('10')
     confirmSpy.mockRestore()

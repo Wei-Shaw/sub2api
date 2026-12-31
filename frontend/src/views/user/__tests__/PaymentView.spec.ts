@@ -5,6 +5,7 @@ import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
+import { i18n } from '@/i18n'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 import type { CheckoutInfoResponse, MethodLimit, SubscriptionPlan } from '@/types/payment'
@@ -412,6 +413,29 @@ describe('PaymentView recharge rate preview', () => {
 })
 
 describe('PaymentView subscription confirmation amounts', () => {
+  it('uses the localized rate and USD limits on the plan confirmation', async () => {
+    const original = i18n.global.locale.value
+    try {
+      i18n.global.locale.value = 'ru'
+      const wrapper = await mountSubscriptionConfirm({
+        plan: {
+          rate_multiplier: 0.035, daily_limit_usd: 1.75, weekly_limit_usd: 0.0042, monthly_limit_usd: 0
+        },
+      })
+      expect(wrapper.text()).toContain('×0,035')
+      expect(wrapper.text()).toContain('1,75\u00a0$')
+      expect(wrapper.text()).toContain('0,0042\u00a0$')
+      expect(wrapper.text()).toContain('0\u00a0$')
+      i18n.global.locale.value = 'en'
+      await flushPromises()
+      expect(wrapper.text()).toContain('×0.035')
+      expect(wrapper.text()).toContain('$1.75')
+      wrapper.unmount()
+    } finally {
+      i18n.global.locale.value = original
+    }
+  })
+
   it('shows converted CNY pay amount using the subscription rate, not the balance multiplier', async () => {
     const wrapper = await mountSubscriptionConfirm({
       checkout: {

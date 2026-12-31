@@ -65,7 +65,7 @@
             </div>
 
             <!-- Filters -->
-            <div class="w-full sm:w-40">
+            <div class="w-full sm:w-52">
               <Select
                 v-model="filters.status"
                 :options="statusOptions"
@@ -73,7 +73,7 @@
                 @change="applyFilters"
               />
             </div>
-            <div class="w-full sm:w-48">
+            <div class="w-full sm:w-52">
               <Select
                 v-model="filters.group_id"
                 :options="groupOptions"
@@ -81,7 +81,7 @@
                 @change="applyFilters"
               />
             </div>
-            <div class="w-full sm:w-40">
+            <div class="w-full sm:w-52">
               <Select
                 v-model="filters.platform"
                 :options="platformFilterOptions"
@@ -246,12 +246,12 @@
           </template>
 
           <template #cell-usage="{ row }">
-            <div class="min-w-[280px] space-y-2">
+            <div class="min-w-0 space-y-2 md:min-w-[280px]">
               <!-- Daily Usage -->
               <div v-if="row.group?.daily_limit_usd" class="usage-row">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-col gap-1 md:flex-row md:items-center md:gap-2">
                   <span class="usage-label">{{ t('admin.subscriptions.daily') }}</span>
-                  <div class="h-1.5 flex-1 rounded-full bg-gray-200 dark:bg-dark-600">
+                  <div class="h-1.5 w-full rounded-full bg-gray-200 dark:bg-dark-600 md:w-auto md:flex-1">
                     <div
                       class="h-1.5 rounded-full transition-all"
                       :class="getProgressClass(row.daily_usage_usd, row.group?.daily_limit_usd)"
@@ -261,9 +261,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    ${{ row.daily_usage_usd?.toFixed(2) || '0.00' }}
+                    {{ formatQuotaAmount(row.daily_usage_usd ?? 0) }}
                     <span class="text-gray-400">/</span>
-                    ${{ row.group?.daily_limit_usd?.toFixed(2) }}
+                    {{ formatQuotaAmount(row.group.daily_limit_usd) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.daily_window_start">
@@ -286,9 +286,9 @@
 
               <!-- Weekly Usage -->
               <div v-if="row.group?.weekly_limit_usd" class="usage-row">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-col gap-1 md:flex-row md:items-center md:gap-2">
                   <span class="usage-label">{{ t('admin.subscriptions.weekly') }}</span>
-                  <div class="h-1.5 flex-1 rounded-full bg-gray-200 dark:bg-dark-600">
+                  <div class="h-1.5 w-full rounded-full bg-gray-200 dark:bg-dark-600 md:w-auto md:flex-1">
                     <div
                       class="h-1.5 rounded-full transition-all"
                       :class="getProgressClass(row.weekly_usage_usd, row.group?.weekly_limit_usd)"
@@ -298,9 +298,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    ${{ row.weekly_usage_usd?.toFixed(2) || '0.00' }}
+                    {{ formatQuotaAmount(row.weekly_usage_usd ?? 0) }}
                     <span class="text-gray-400">/</span>
-                    ${{ row.group?.weekly_limit_usd?.toFixed(2) }}
+                    {{ formatQuotaAmount(row.group.weekly_limit_usd) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.weekly_window_start">
@@ -323,9 +323,9 @@
 
               <!-- Monthly Usage -->
               <div v-if="row.group?.monthly_limit_usd" class="usage-row">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-col gap-1 md:flex-row md:items-center md:gap-2">
                   <span class="usage-label">{{ t('admin.subscriptions.monthly') }}</span>
-                  <div class="h-1.5 flex-1 rounded-full bg-gray-200 dark:bg-dark-600">
+                  <div class="h-1.5 w-full rounded-full bg-gray-200 dark:bg-dark-600 md:w-auto md:flex-1">
                     <div
                       class="h-1.5 rounded-full transition-all"
                       :class="getProgressClass(row.monthly_usage_usd, row.group?.monthly_limit_usd)"
@@ -335,9 +335,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    ${{ row.monthly_usage_usd?.toFixed(2) || '0.00' }}
+                    {{ formatQuotaAmount(row.monthly_usage_usd ?? 0) }}
                     <span class="text-gray-400">/</span>
-                    ${{ row.group?.monthly_limit_usd?.toFixed(2) }}
+                    {{ formatQuotaAmount(row.group.monthly_limit_usd) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.monthly_window_start">
@@ -613,10 +613,16 @@
         </div>
         <div v-if="batchAssignResult" class="space-y-2 text-sm" role="status" data-test="batch-assign-result">
           <p>{{ t('admin.subscriptions.batchAssign.result', { success: batchAssignResult.success_count, failed: batchAssignResult.failed_count }) }}</p>
-          <ul v-if="batchAssignResult.errors.length" class="max-h-40 space-y-1 overflow-y-auto text-red-600 dark:text-red-400">
-            <li v-for="(error, index) in batchAssignResult.errors" :key="index">{{ error }}</li>
-          </ul>
-          <p v-if="batchAssignResult.failed_count > 0" class="input-hint">{{ t('admin.subscriptions.batchAssign.retryHint') }}</p>
+          <template v-if="batchAssignResult.failed_count > 0">
+            <p class="input-hint">{{ t('admin.subscriptions.batchAssign.retryHint') }}</p>
+            <p class="input-hint">{{ t('admin.subscriptions.batchAssign.existingHint') }}</p>
+          </template>
+          <div v-if="batchAssignResult.errors.length">
+            <p class="font-medium">{{ t('admin.subscriptions.batchAssign.serverDetails') }}</p>
+            <ul class="max-h-40 space-y-1 overflow-y-auto text-red-600 [overflow-wrap:anywhere] dark:text-red-400">
+              <li v-for="(error, index) in batchAssignResult.errors" :key="index">{{ error }}</li>
+            </ul>
+          </div>
         </div>
       </form>
       <template #footer>
@@ -851,6 +857,7 @@ import { useTableSelection } from '@/composables/useTableSelection'
 import BulkSubscriptionActionDialog from '@/components/admin/subscription/BulkSubscriptionActionDialog.vue'
 import type { Column } from '@/components/common/types'
 import { formatDateTimeToMinute } from '@/utils/format'
+import { formatQuotaAmount } from '@/utils/quotaAmount'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -1631,14 +1638,14 @@ onUnmounted(() => {
 }
 
 .usage-label {
-  @apply w-10 flex-shrink-0 text-xs font-medium text-gray-500 dark:text-gray-400;
+  @apply shrink-0 text-xs font-medium text-gray-500 dark:text-gray-400 md:w-20;
 }
 
 .usage-amount {
-  @apply whitespace-nowrap text-xs tabular-nums text-gray-600 dark:text-gray-300;
+  @apply text-xs tabular-nums text-gray-600 dark:text-gray-300 md:whitespace-nowrap;
 }
 
 .reset-info {
-  @apply flex items-center gap-1 pl-12 text-[10px] text-blue-600 dark:text-blue-400;
+  @apply flex items-center justify-end gap-1 text-[10px] text-blue-600 dark:text-blue-400 md:justify-start md:pl-[5.5rem];
 }
 </style>

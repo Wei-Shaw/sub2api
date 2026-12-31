@@ -17,7 +17,8 @@ vi.mock('@/stores/auth', () => ({
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({ showError: showErrorMock }),
 }))
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal()),
   useI18n: () => ({ t: (key: string) => key }),
 }))
 

@@ -119,7 +119,8 @@ export default {
     status: {
       active: '有效',
       expired: '已过期',
-      revoked: '已撤销'
+      revoked: '已撤销',
+      suspended: '已暂停'
     },
     usage: '用量',
     expires: '到期时间',
@@ -139,6 +140,7 @@ export default {
 
   // Onboarding Tour
   onboarding: {
+    progressText: "第 {current} 步，共 {total} 步",
     restartTour: '重新查看新手引导',
     dontShowAgain: '不再提示',
     dontShowAgainTitle: '永久关闭新手引导',
@@ -311,6 +313,8 @@ export default {
 
   // Payment System
   payment: {
+    popupTitle: '支付',
+    wechatQrAlt: '微信支付二维码',
     title: '充值/订阅',
     amountLabel: '充值金额',
     paymentAmount: '支付金额',
@@ -386,8 +390,9 @@ export default {
       orderId: '订单 ID',
       orderNo: '订单编号',
       amount: '金额',
-      payAmount: '实付',
-      creditedAmount: '到账金额',
+      payAmount: '支付金额',
+      creditedAmount: '充值金额',
+      subscriptionPrice: '订阅价格',
       bonusAmount: '赠送额度',
       bonusIncluded: '含赠送 {amount}',
       fee: '手续费',
@@ -503,9 +508,9 @@ export default {
       unlimited: '无限制',
       models: '模型',
     },
-    days: '天',
-    weeks: '周',
-    months: '个月',
+    days: '{count}天',
+    weeks: '{count}周',
+    months: '{count}个月',
     years: '年',
     oneMonth: '1 个月',
     oneYear: '1 年',
@@ -560,12 +565,17 @@ export default {
       allowUserRefund: '允许用户退款',
       alreadyRefunded: '已退款',
       deductBalance: '扣除余额',
-      deductBalanceHint: '从用户余额中扣回充值金额',
+      deductBalanceHint: '从用户余额中扣回退款金额。',
+      deductSubscription: '扣减订阅天数',
+      deductSubscriptionHint: '即使只退部分款项，也会从有效订阅中扣减此订单的全部天数。若扣减后没有剩余天数，订阅将被撤销。',
+      noSubscriptionDeduction: '订阅期限不变。',
+      subscriptionNotFound: '未找到有效订阅。强制退款不会扣减订阅天数。',
+      balanceUnavailable: '无法获取用户余额。强制退款可能不会扣减余额。',
       userBalance: '用户余额',
       orderAmount: '订单金额',
       insufficientBalance: '余额不足，将扣至 $0',
       noDeduction: '将不扣除用户余额',
-      forceRefund: '强制退款（忽略余额检查）',
+      forceRefund: '忽略警告并强制退款',
       orderCancelled: '订单已取消',
       retry: '重试',
       retrySuccess: '重试成功',
@@ -624,7 +634,8 @@ export default {
       rateMultiplier: '费率倍数',
       dashboardTitle: '支付概览',
       dashboardDesc: '充值订单统计与分析',
-      daySuffix: '天',
+      periodDays: '{days}天',
+      ordersWithCount: '订单数：{count}',
       paymentConfigTitle: '支付配置',
       paymentConfigDesc: '管理支付服务商与相关设置',
       plansPageTitle: '订阅套餐管理',
