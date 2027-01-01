@@ -4,13 +4,20 @@ package repository
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/imroc/req/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -133,4 +140,178 @@ func TestNewGrokOAuthClient_UnvalidatedTokenURLFallsBackToDefault(t *testing.T) 
 
 	client := NewGrokOAuthClient().(*grokOAuthClient)
 	require.Equal(t, xai.DefaultTokenURL, client.tokenURL)
+}
+
+func startTLSClientHelloCapture(t *testing.T) (string, <-chan *tls.ClientHelloInfo) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	hellos := make(chan *tls.ClientHelloInfo, 8)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				tlsConn := tls.Server(c, &tls.Config{
+					GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+						hellos <- hello
+						return nil, errors.New("captured")
+					},
+				})
+				_ = tlsConn.Handshake()
+			}(conn)
+		}
+	}()
+
+	return "https://" + ln.Addr().String(), hellos
+}
+
+func captureNextClientHello(t *testing.T, hellos <-chan *tls.ClientHelloInfo) *tls.ClientHelloInfo {
+	t.Helper()
+	select {
+	case h := <-hellos:
+		return h
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for TLS ClientHello")
+		return nil
+	}
+}
+
+func TestGrokBrowserClientsUseFirefoxTLSFingerprint(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	targetURL, hellos := startTLSClientHelloCapture(t)
+
+	refFirefox := req.C().ImpersonateFirefox().SetProxy(nil).SetCookieJar(nil)
+	_, _ = refFirefox.GetClient().Get(targetURL)
+	wantHello := captureNextClientHello(t, hellos)
+
+	stdlibClient := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	_, _ = stdlibClient.Get(targetURL)
+	stdlibHello := captureNextClientHello(t, hellos)
+	require.NotEqual(t, stdlibHello.CipherSuites, wantHello.CipherSuites)
+
+	socksProxyURL, socksCalls := startTestSOCKS5Proxy(t)
+	socks5PlainURL := strings.Replace(socksProxyURL, "socks5h://", "socks5://", 1)
+
+	ssoDirect, ssoUA, err := createGrokSSOHTTPClient("")
+	require.NoError(t, err)
+	require.Contains(t, ssoUA, "Firefox/")
+	_, _ = ssoDirect.Get(targetURL)
+	got := captureNextClientHello(t, hellos)
+	require.Equal(t, wantHello.CipherSuites, got.CipherSuites)
+	require.Equal(t, wantHello.SupportedProtos, got.SupportedProtos)
+	require.Equal(t, wantHello.SupportedCurves, got.SupportedCurves)
+
+	pwdDirect, err := createGrokHTTPClient("", true)
+	require.NoError(t, err)
+	_, _ = pwdDirect.Get(targetURL)
+	got = captureNextClientHello(t, hellos)
+	require.Equal(t, wantHello.CipherSuites, got.CipherSuites)
+	require.Equal(t, wantHello.SupportedProtos, got.SupportedProtos)
+
+	ssoProxied, _, err := createGrokSSOHTTPClient(socks5PlainURL)
+	require.NoError(t, err)
+	_, _ = ssoProxied.Get(targetURL)
+	got = captureNextClientHello(t, hellos)
+	require.Equal(t, wantHello.CipherSuites, got.CipherSuites)
+	require.Equal(t, int64(1), socksCalls.Load())
+}
+
+func TestGrokBrowserClientsRejectInvalidProxyURL(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	for _, raw := range []string{"://missing-scheme", "http://", "ftp://proxy.local:21"} {
+		_, _, err := createGrokSSOHTTPClient(raw)
+		require.Error(t, err, "sso proxy %q", raw)
+		_, err = createGrokHTTPClient(raw, true)
+		require.Error(t, err, "password proxy %q", raw)
+	}
+}
+
+func TestGrokBrowserClientsIgnoreEnvProxyWhenUnset(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	var proxyHits atomic.Int64
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxyServer.Close()
+
+	t.Setenv("HTTP_PROXY", proxyServer.URL)
+	t.Setenv("HTTPS_PROXY", proxyServer.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	client, _, err := createGrokSSOHTTPClient("")
+	require.NoError(t, err)
+	resp, err := client.Get(target.URL)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Zero(t, proxyHits.Load())
+}
+
+func TestGrokBrowserClientsNoRedirectAndCookieIsolation(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	var seenCookies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenCookies = append(seenCookies, r.Header.Get("Cookie"))
+		if r.URL.Path == "/redirect" {
+			http.SetCookie(w, &http.Cookie{Name: "sso", Value: "secret-cookie", Path: "/"})
+			http.Redirect(w, r, "/done", http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client1, _, err := createGrokSSOHTTPClient("")
+	require.NoError(t, err)
+	resp1, err := client1.Get(server.URL + "/redirect")
+	require.NoError(t, err)
+	_ = resp1.Body.Close()
+	require.Equal(t, http.StatusTemporaryRedirect, resp1.StatusCode)
+
+	client2, _, err := createGrokSSOHTTPClient("")
+	require.NoError(t, err)
+	resp2, err := client2.Get(server.URL + "/done")
+	require.NoError(t, err)
+	_ = resp2.Body.Close()
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	require.Equal(t, []string{"", ""}, seenCookies)
+}
+
+func TestGrokBrowserClientsApplyDefaultHeadersWithoutOverwriting(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	var gotHeaders http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, ua, err := createGrokSSOHTTPClient("")
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	req.Header.Set("Accept", "*/*")
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Equal(t, "*/*", gotHeaders.Get("Accept"))
+	require.Equal(t, ua, gotHeaders.Get("User-Agent"))
+	require.NotEmpty(t, gotHeaders.Get("Accept-Language"))
+	require.NotEmpty(t, gotHeaders.Get("Sec-Fetch-Mode"))
+	require.Empty(t, req.Header.Get("Sec-Fetch-Mode"))
 }

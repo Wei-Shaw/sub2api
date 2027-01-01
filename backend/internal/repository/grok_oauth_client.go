@@ -14,7 +14,6 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	sharedhttp "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
@@ -137,14 +136,17 @@ func (c *grokOAuthClient) LoginWithPassword(ctx context.Context, email, password
 }
 
 func (c *grokOAuthClient) ConvertSSOToBuild(ctx context.Context, ssoToken, proxyURL string) (*xai.TokenResponse, error) {
-	client, err := createGrokSSOHTTPClient(proxyURL)
+	client, userAgent, err := createGrokSSOHTTPClient(proxyURL)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "GROK_SSO_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
 
 	requestCtx, cancel := context.WithTimeout(ctx, xai.SSOConversionTimeout)
 	defer cancel()
-	tokenResp, err := xai.ConvertSSOToBuild(requestCtx, ssoToken, &xai.SSODeviceOptions{HTTPClient: client})
+	tokenResp, err := xai.ConvertSSOToBuild(requestCtx, ssoToken, &xai.SSODeviceOptions{
+		HTTPClient: client,
+		UserAgent:  userAgent,
+	})
 	if err != nil {
 		return nil, grokSSOConversionError(err)
 	}
@@ -158,20 +160,60 @@ func createGrokReqClient(proxyURL string) (*req.Client, error) {
 	})
 }
 
-func createGrokSSOHTTPClient(proxyURL string) (*http.Client, error) {
-	client, err := sharedhttp.GetClient(sharedhttp.Options{
+type grokDefaultHeadersTransport struct {
+	base    http.RoundTripper
+	headers http.Header
+}
+
+func (t *grokDefaultHeadersTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	cloned := r.Clone(r.Context())
+	if cloned.Header == nil {
+		cloned.Header = make(http.Header, len(t.headers))
+	}
+	for key, values := range t.headers {
+		if len(values) == 0 || len(cloned.Header.Values(key)) > 0 {
+			continue
+		}
+		cloned.Header[key] = append([]string(nil), values...)
+	}
+	return t.base.RoundTrip(cloned)
+}
+
+func createGrokBrowserHTTPClient(proxyURL string, timeout, responseHeaderTimeout time.Duration, noRedirect bool) (*http.Client, string, error) {
+	reqClient, err := getSharedReqClient(reqClientOptions{
 		ProxyURL:              proxyURL,
-		Timeout:               xai.SSOConversionTimeout,
-		ResponseHeaderTimeout: 30 * time.Second,
+		Timeout:               timeout,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		Impersonate:           true,
+		DisableEnvProxy:       true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	clone := *client
-	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
+	clone := *reqClient.GetClient()
+	// Clear the shared client's cookie jar so independent SSO/login flows never share cookies.
+	clone.Jar = nil
+	if len(reqClient.Headers) > 0 {
+		clone.Transport = &grokDefaultHeadersTransport{
+			base:    clone.Transport,
+			headers: reqClient.Headers.Clone(),
+		}
 	}
-	return &clone, nil
+	if noRedirect {
+		clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return &clone, strings.TrimSpace(reqClient.Headers.Get("User-Agent")), nil
+}
+
+func createGrokSSOHTTPClient(proxyURL string) (*http.Client, string, error) {
+	return createGrokBrowserHTTPClient(proxyURL, xai.SSOConversionTimeout, 30*time.Second, true)
+}
+
+func createGrokHTTPClient(proxyURL string, noRedirect bool) (*http.Client, error) {
+	client, _, err := createGrokBrowserHTTPClient(proxyURL, 120*time.Second, 0, noRedirect)
+	return client, err
 }
 
 func grokSSOConversionError(err error) error {
@@ -238,24 +280,6 @@ func grokOAuthHasExplicitEntitlementDenial(body string) bool {
 	return strings.Contains(lower, "entitlement denied") ||
 		strings.Contains(lower, "subscription required") ||
 		strings.Contains(lower, "no active grok subscription")
-}
-
-func createGrokHTTPClient(proxyURL string, noRedirect bool) (*http.Client, error) {
-	transport := &http.Transport{}
-	if strings.TrimSpace(proxyURL) != "" {
-		parsed, err := url.Parse(proxyURL)
-		if err != nil {
-			return nil, err
-		}
-		transport.Proxy = http.ProxyURL(parsed)
-	}
-	client := &http.Client{Timeout: 120 * time.Second, Transport: transport}
-	if noRedirect {
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
-	}
-	return client, nil
 }
 
 func solveTurnstile(ctx context.Context) (string, error) {
@@ -367,7 +391,6 @@ func createGrokPasswordSession(ctx context.Context, client *http.Client, email, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", accountsBaseURL)
 	req.Header.Set("Referer", accountsBaseURL+"/sign-in?redirect=grok-com&email=true")
-	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Accept", "*/*")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -403,7 +426,6 @@ func extractGrokSSOToken(ctx context.Context, client *http.Client, cookieSetterU
 	if err != nil {
 		return "", infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "build cookie setter request: %v", err)
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Referer", accountsBaseURL+"/")
 	resp, err := client.Do(req)
