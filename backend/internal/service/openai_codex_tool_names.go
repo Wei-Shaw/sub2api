@@ -361,38 +361,53 @@ func restoreCodexToolNameFields(value any, reverse map[string]string) bool {
 		return false
 	}
 	changed := false
-	restoreItem := func(raw any) {
-		item, ok := raw.(map[string]any)
-		if !ok || !strings.EqualFold(strings.TrimSpace(firstNonEmptyString(item["type"])), "function_call") {
-			return
-		}
-		name, _ := item["name"].(string)
-		if original, exists := reverse[name]; exists {
-			item["name"] = original
-			changed = true
-		}
-	}
-	restoreOutput := func(raw any) {
-		output, _ := raw.([]any)
-		for _, item := range output {
-			restoreItem(item)
-		}
-	}
-	restoreResponse := func(raw any) {
-		response, ok := raw.(map[string]any)
-		if ok {
-			restoreOutput(response["output"])
-		}
-	}
 	restoreFunction := func(raw any) {
 		function, ok := raw.(map[string]any)
 		if !ok {
 			return
 		}
 		name, _ := function["name"].(string)
+		// Only the Codex reserved-name rewrite also runs inside namespaces.
+		if name != codexPythonToolAlias && firstNonEmptyString(function["namespace"]) != "" {
+			return
+		}
 		if original, exists := reverse[name]; exists {
 			function["name"] = original
 			changed = true
+		}
+	}
+	restoreItem := func(raw any) {
+		item, ok := raw.(map[string]any)
+		if ok && strings.EqualFold(strings.TrimSpace(firstNonEmptyString(item["type"])), "function_call") {
+			restoreFunction(item)
+		}
+	}
+	restoreTool := func(raw any) {
+		tool, ok := raw.(map[string]any)
+		if ok && tool["type"] == "function" && firstNonEmptyString(tool["namespace"]) == "" {
+			restoreFunction(tool)
+			restoreFunction(tool["function"])
+		}
+	}
+	restoreResponse := func(raw any) {
+		response, _ := raw.(map[string]any)
+		output, _ := response["output"].([]any)
+		for _, item := range output {
+			restoreItem(item)
+		}
+		// Responses can echo both the declaration and the selection policy.
+		tools, _ := response["tools"].([]any)
+		for _, tool := range tools {
+			restoreTool(tool)
+		}
+		choice, _ := response["tool_choice"].(map[string]any)
+		if choice["type"] == "allowed_tools" {
+			allowed, _ := choice["tools"].([]any)
+			for _, tool := range allowed {
+				restoreTool(tool)
+			}
+		} else {
+			restoreTool(choice)
 		}
 	}
 	restoreChatToolCalls := func(raw any) {
@@ -448,6 +463,8 @@ func restoreCodexToolNameFields(value any, reverse map[string]string) bool {
 	switch eventType {
 	case "response.output_item.added", "response.output_item.done":
 		restoreItem(root["item"])
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+		restoreFunction(root)
 	case "response.created", "response.in_progress", "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 		restoreResponse(root["response"])
 	case "session.created", "session.updated":
@@ -456,7 +473,7 @@ func restoreCodexToolNameFields(value any, reverse map[string]string) bool {
 		}
 	}
 	if _, hasOutput := root["output"]; hasOutput {
-		restoreOutput(root["output"])
+		restoreResponse(root)
 	}
 	if choices, ok := root["choices"].([]any); ok {
 		for _, rawChoice := range choices {

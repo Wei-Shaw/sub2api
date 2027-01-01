@@ -231,6 +231,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 	}
 
+	// Repair plain functions before client-tool lowering can turn a custom
+	// or namespaced call into a function_call.
+	body, _, err := aliasOpenAIResponsesHistoryToolNames(c, account, body)
+	if err != nil {
+		return nil, err
+	}
 	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
 		!isOpenAIResponsesCompactPath(c) && needsOpenAIResponsesClientToolAdaptation(body) {
 		adaptedBody, mapping, adaptErr := adaptOpenAIResponsesClientTools(body)
