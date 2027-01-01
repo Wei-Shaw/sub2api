@@ -457,6 +457,15 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 		if redeemCode.GroupID == nil {
 			return nil, infraerrors.BadRequest("REDEEM_CODE_INVALID", "invalid subscription redeem code: missing group_id")
 		}
+		if redeemCode.ValidityDays >= 0 && s.subscriptionService != nil {
+			validityDays := redeemCode.ValidityDays
+			if validityDays == 0 {
+				validityDays = 30
+			}
+			if err := s.subscriptionService.ValidateRenewalEligibilityByGroupID(ctx, userID, *redeemCode.GroupID, validityDays); err != nil {
+				return nil, err
+			}
+		}
 	default:
 		return nil, unsupportedRedeemTypeError(redeemCode.Type)
 	}
