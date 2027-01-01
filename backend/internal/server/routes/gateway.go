@@ -414,6 +414,13 @@ func RegisterGatewayRoutes(
 		})
 		codexDirect.GET("/models", codexModelsHandler)
 	}
+	// ChatGPT 听写转写（与 chatgpt.com/backend-api/transcribe 同路径），中间件链与 codexDirect 一致；
+	// 音频走 groupBodyLimit 的常规上限（gateway.max_body_size），不进 textBodyRoutes。
+	chatgptDirect := r.Group("/backend-api")
+	chatgptDirect.Use(groupBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
+	{
+		chatgptDirect.POST("/transcribe", h.OpenAIGateway.Transcribe)
+	}
 	// OpenAI Chat Completions API（不带v1前缀的别名）— auto-route based on group platform
 	rootRoute(http.MethodPost, "/chat/completions", bodyLimit, func(c *gin.Context) {
 		dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
