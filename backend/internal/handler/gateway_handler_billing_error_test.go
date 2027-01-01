@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -46,6 +47,13 @@ func TestBillingErrorDetails_BillingServiceUnavailableMapsTo503(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, status)
 	require.Equal(t, "billing_service_error", code)
 	require.Equal(t, 0, retryAfter, "non-RPM errors should not set Retry-After")
+}
+
+func TestBillingErrorDetails_ClientCanceledMapsTo499(t *testing.T) {
+	status, code, _, retryAfter := billingErrorDetails(context.Canceled)
+	require.Equal(t, statusClientClosedRequest, status)
+	require.Equal(t, "api_error", code)
+	require.Equal(t, 0, retryAfter)
 }
 
 func TestBillingErrorDetails_UnknownErrorFallsBackTo403(t *testing.T) {
