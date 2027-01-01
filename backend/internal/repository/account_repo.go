@@ -1881,6 +1881,12 @@ func (r *accountRepository) syncSchedulerAccountSnapshot(ctx context.Context, ac
 	}
 }
 
+// RefreshFingerprintSchedulerSnapshot propagates a committed fingerprint pause immediately.
+// A durable scheduler outbox event is written in the same transaction as the pause.
+func (r *accountRepository) RefreshFingerprintSchedulerSnapshot(ctx context.Context, id int64) {
+	r.syncSchedulerAccountSnapshotDetached(ctx, id)
+}
+
 func (r *accountRepository) syncSchedulerAccountSnapshotDetached(ctx context.Context, accountID int64) {
 	base := context.Background()
 	if ctx != nil {

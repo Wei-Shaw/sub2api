@@ -549,6 +549,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/fingerprints',
+    name: 'AdminFingerprints',
+    component: () => import('@/views/admin/FingerprintsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Model fingerprints', titleKey: 'admin.fingerprints.title' }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),

@@ -32,6 +32,7 @@ type ScheduledTestRunnerService struct {
 	db         *sql.DB
 	instanceID string
 
+	fpCancel  context.CancelFunc
 	cron      *cron.Cron
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -84,6 +85,14 @@ func (s *ScheduledTestRunnerService) Start() {
 			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] not started (invalid schedule): %v", err)
 			return
 		}
+		if svc := s.accountTestSvc; svc != nil && svc.fpDB != nil {
+			var ctx context.Context
+			ctx, s.fpCancel = context.WithCancel(context.Background())
+			if _, err := c.AddJob("* * * * *", cron.NewChain(cron.SkipIfStillRunning(cron.DefaultLogger), cron.Recover(cron.DefaultLogger)).Then(cron.FuncJob(func() { svc.fpTick(ctx) }))); err != nil {
+				s.fpCancel()
+				logger.LegacyPrintf("service.numeric_fp", "schedule initialization failed: %v", err)
+			}
+		}
 		s.cron = c
 		s.cron.Start()
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] started (tick=every minute)")
@@ -96,6 +105,9 @@ func (s *ScheduledTestRunnerService) Stop() {
 		return
 	}
 	s.stopOnce.Do(func() {
+		if s.fpCancel != nil {
+			s.fpCancel()
+		}
 		if s.cron != nil {
 			ctx := s.cron.Stop()
 			select {

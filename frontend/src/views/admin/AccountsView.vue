@@ -300,8 +300,28 @@
             <AccountCapacityCell :account="row" />
           </template>
           <template #cell-status="{ row }">
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-col items-start gap-1.5">
               <AccountStatusIndicator :account="row" @show-temp-unsched="handleShowTempUnsched" />
+              <div v-if="fpWarnings[row.id]?.length" class="flex">
+                <HelpTooltip trigger="click" class="-ml-1" width-class="w-72 max-w-[85vw]">
+                  <template #trigger>
+                    <button type="button" class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium"
+                      :class="fpWarnings[row.id].some(w => w.State === 'shift') ? 'bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300' : 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300'">
+                      <Icon name="exclamationTriangle" size="xs" />
+                      {{ fpWarnings[row.id].length > 1 ? t('admin.fingerprints.warning') + ' · ' + fpWarnings[row.id].length : fpWarnings[row.id][0].State === 'shift' ? t('admin.fingerprints.deviation') : t('admin.fingerprints.conflict') }}
+                    </button>
+                  </template>
+                  <div class="max-h-60 space-y-2 overflow-y-auto whitespace-normal break-words pr-4">
+                    <div v-for="w in fpWarnings[row.id]" :key="w.Model + w.Effort">
+                      <strong>{{ w.State === 'shift' ? t('admin.fingerprints.shift') : t('admin.fingerprints.mismatch') }}</strong>
+                      <p>{{ w.Model }} · {{ w.Effort }} · v{{ w.Version }}</p>
+                      <p v-if="w.State === 'conflict' && w.Reported">{{ t('admin.fingerprints.reported') }} {{ w.Reported }}</p>
+                      <p class="text-gray-300">{{ new Date(w.At).toLocaleString('zh-CN', { hour12: false }) }}</p>
+                    </div>
+                    <p class="text-gray-300">{{ t('admin.fingerprints.caution') }}</p>
+                  </div>
+                </HelpTooltip>
+              </div>
             </div>
           </template>
           <template #cell-schedulable="{ row }">
@@ -510,6 +530,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
+import { apiClient } from '@/api/client'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useTableLoader } from '@/composables/useTableLoader'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
@@ -1433,8 +1454,46 @@ const handleSort = (key: string, order: AccountSortOrder) => {
   load()
 }
 
+type AccountFPWarning = {
+  Account: number
+  Model: string
+  Effort: string
+  Version: number
+  State: 'shift' | 'conflict'
+  Reported: string
+  At: string
+}
+const fpWarnings = ref<Record<number, AccountFPWarning[]>>({})
+let fpRequest: AbortController | undefined
+
+async function refreshFingerprintWarnings() {
+  fpRequest?.abort()
+  const controller = new AbortController()
+  fpRequest = controller
+  const ids = accounts.value.filter(a => a.platform === 'openai' && a.type === 'oauth').map(a => a.id)
+  const next: Record<number, AccountFPWarning[]> = {}
+  try {
+    for (let start = 0; start < ids.length; start += 200) {
+      const { data } = await apiClient.get<AccountFPWarning[]>('/admin/fingerprints/warnings', {
+        params: { ids: ids.slice(start, start + 200).join(',') },
+        signal: controller.signal
+      })
+      if (controller.signal.aborted) return
+      for (const w of data) {
+        if (!next[w.Account]) next[w.Account] = []
+        next[w.Account].push(w)
+      }
+    }
+    fpWarnings.value = next
+  } catch {
+    // Retain the last known warnings if the optional summary endpoint is unavailable.
+    if (!controller.signal.aborted) console.warn('Could not refresh fingerprint warnings')
+  }
+}
+
 watch(loading, (isLoading, wasLoading) => {
   if (wasLoading && !isLoading) {
+    void refreshFingerprintWarnings()
     upstreamBillingNow.value = Date.now()
   }
   if (wasLoading && !isLoading && pendingTodayStatsRefresh.value) {
@@ -1575,7 +1634,7 @@ const refreshAccountsIncrementally = async () => {
       hasPendingListSync.value = false
     }
     upstreamBillingNow.value = Date.now()
-
+    void refreshFingerprintWarnings()
     await refreshTodayStatsBatch()
   } catch (error) {
     console.error('Auto refresh failed:', error)
@@ -2697,6 +2756,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  fpRequest?.abort()
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)
