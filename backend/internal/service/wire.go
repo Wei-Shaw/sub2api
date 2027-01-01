@@ -101,8 +101,16 @@ func ProvideOAuthRefreshAPI(accountRepo AccountRepository, tokenCache GeminiToke
 	return NewOAuthRefreshAPI(accountRepo, tokenCache)
 }
 
-func ProvideBatchImageModelPricingResolver(resolver *ModelPricingResolver) *BatchImageModelPricingResolver {
-	return &BatchImageModelPricingResolver{Resolver: resolver}
+func ProvideBatchImageModelPricingResolver(
+	resolver *ModelPricingResolver,
+	apiKeyRepo APIKeyRepository,
+	groupRepo GroupRepository,
+) *BatchImageModelPricingResolver {
+	return &BatchImageModelPricingResolver{
+		Resolver:   resolver,
+		APIKeyRepo: apiKeyRepo,
+		GroupRepo:  groupRepo,
+	}
 }
 
 func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo AccountRepository, cfg *config.Config) *BatchImageCleanupService {
