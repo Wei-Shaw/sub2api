@@ -407,8 +407,9 @@
             <div class="flex items-center gap-1">
               <!-- Use Key Button -->
               <button
+                :disabled="publicSettingsLoading"
                 @click="openUseKeyModal(row)"
-                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-green-50 hover:text-green-600 disabled:cursor-wait disabled:opacity-50 dark:hover:bg-green-900/20 dark:hover:text-green-400"
               >
                 <Icon name="terminal" size="sm" />
                 <span class="text-xs">{{ t('keys.useKey') }}</span>
@@ -416,8 +417,9 @@
               <!-- Import to CC Switch Button -->
               <button
                 v-if="!publicSettings?.hide_ccs_import_button"
+                :disabled="publicSettingsLoading"
                 @click="importToCcswitch(row)"
-                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/20 dark:hover:text-blue-400"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 disabled:cursor-wait disabled:opacity-50 dark:hover:bg-blue-900/20 dark:hover:text-blue-400"
               >
                 <Icon name="upload" size="sm" />
                 <span class="text-xs">{{ t('keys.importToCcSwitch') }}</span>
@@ -1435,6 +1437,7 @@ const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
 const publicSettings = ref<PublicSettings | null>(null)
+const publicSettingsLoading = ref(true)
 const API_ENDPOINT_KEY = 'api-key-selected-endpoint'
 const preferredApiBaseUrl = ref('')
 const defaultApiBaseUrl = computed(() => publicSettings.value?.api_base_url || window.location.origin)
@@ -1713,19 +1716,23 @@ const loadUserGroupRates = async () => {
   }
 }
 
-const loadPublicSettings = async () => {
-  try {
-    publicSettings.value = await authAPI.getPublicSettings()
-  } catch (error) {
-    console.error('Failed to load public settings:', error)
-    return
-  }
-
+const restoreApiEndpoint = () => {
   try {
     const saved = localStorage.getItem(API_ENDPOINT_KEY)
     if (saved !== null) selectApiEndpoint(saved)
   } catch {
     // Use the default endpoint if browser storage is unavailable.
+  }
+}
+
+const loadPublicSettings = async () => {
+  try {
+    publicSettings.value = await authAPI.getPublicSettings()
+    restoreApiEndpoint()
+  } catch (error) {
+    console.error('Failed to load public settings:', error)
+  } finally {
+    publicSettingsLoading.value = false
   }
 }
 

@@ -314,6 +314,62 @@ describe('user KeysView column settings', () => {
     })
   }
 
+  it('waits for settings before exposing setup and import with a restored endpoint', async () => {
+    let resolveSettings!: (value: typeof settings) => void
+    getPublicSettings.mockReturnValueOnce(new Promise<typeof settings>((resolve) => {
+      resolveSettings = resolve
+    }))
+    localStorage.setItem('api-key-selected-endpoint', hk.endpoint)
+    mockKeyWithPlatform('anthropic')
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      const guide = getButtonByText(wrapper, 'keys.useKey')
+      const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
+      expect(guide.attributes('disabled')).toBeDefined()
+      expect(importButton.attributes('disabled')).toBeDefined()
+      await guide.trigger('click')
+      await importButton.trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(open).not.toHaveBeenCalled()
+
+      resolveSettings(settings)
+      await flushPromises()
+      await guide.trigger('click')
+      expect(wrapper.get('pre code').text()).toContain(hk.endpoint)
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await importButton.trigger('click')
+      const params = new URL(open.mock.lastCall![0] as string).searchParams
+      expect(params.get('endpoint')).toBe(hk.endpoint)
+      expect(params.get('name')).toBe(settings.site_name)
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('falls back to the site origin without using or clearing an unverified preference if settings fail', async () => {
+    localStorage.setItem('api-key-selected-endpoint', hk.endpoint)
+    getPublicSettings.mockRejectedValueOnce(new Error('Settings unavailable'))
+    mockKeyWithPlatform('anthropic')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = await mountView()
+    try {
+      await getButtonByText(wrapper, 'keys.useKey').trigger('click')
+      expect(wrapper.get('pre code').text()).toContain(window.location.origin)
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      const params = new URL(open.mock.lastCall![0] as string).searchParams
+      expect(params.get('endpoint')).toBe(window.location.origin)
+      expect(localStorage.getItem('api-key-selected-endpoint')).toBe(hk.endpoint)
+    } finally {
+      log.mockRestore()
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('remembers the selected address across renames and reordering and can return to the default', async () => {
     getPublicSettings.mockResolvedValue(settings)
     const first = await mountView()
