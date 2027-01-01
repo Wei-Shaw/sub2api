@@ -2,8 +2,10 @@ package service
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -89,4 +91,25 @@ func TestEnsureOpenAIHeaderWaitSSEKeepalive_UnwrapsStoppedWrapper(t *testing.T) 
 	_, stillWrapped := c.Writer.(*openAICompactKeepaliveWriter)
 	require.False(t, stillWrapped, "停拍后不应残留心跳包装器")
 	require.Greater(t, rec.Body.Len(), sizeBefore)
+}
+
+// 心跳/排队 ping 注释不构成语义输出，不能阻止 request-filtered 换号重放；
+// 一旦写出真实 SSE 事件，则必须拒绝重放。
+func TestOpenAIRequestFilteredReplaySafe_IgnoresHeartbeatBytes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	body := []byte(`{"model":"example","store":false,"input":"hello"}`)
+
+	stop := startOpenAISSEKeepalive(c, keepaliveTestInterval)
+	waitForKeepaliveBeats()
+	stop()
+	require.True(t, OpenAIRequestFilteredReplaySafe(c, body),
+		"仅心跳字节时 filtered 换号重放仍应安全: body=%q", rec.Body.String())
+
+	_, err := c.Writer.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"))
+	require.NoError(t, err)
+	require.False(t, OpenAIRequestFilteredReplaySafe(c, body),
+		"写出语义 SSE 输出后必须拒绝重放")
 }

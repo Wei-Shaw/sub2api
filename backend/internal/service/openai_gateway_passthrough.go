@@ -392,8 +392,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		// #9887: 等待上游响应头期间也向下游发送 SSE 心跳；响应头一到即停拍，
 		// 后续由 handleStreamingResponsePassthrough 的 pre-output keepalive 接管。
 		stopHeaderWaitKeepalive := s.startOpenAIHeaderWaitSSEKeepalive(c, reqStream)
-		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
-		stopHeaderWaitKeepalive()
+		// 闭包 defer 保证 panic 路径也停拍，且不会在 for 循环里累积到函数返回。
+		resp, err = func() (*http.Response, error) {
+			defer stopHeaderWaitKeepalive()
+			return s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		}()
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
@@ -880,6 +883,8 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 	}
 	// 等待上游响应头期间的 SSE 心跳可能已把响应提交为 200：只能以流内
 	// response.failed 终止事件回传错误，不能再写 JSON 信封（会与 SSE 交错）。
+	// pre-header 心跳只为客户端流式请求启动（reqStream=true），因此这里的
+	// text/event-stream 与客户端消费协议一致；非流式请求不会被心跳提交。
 	if (downstreamStatus < 200 || downstreamStatus >= 300) && isOpenAISSEStreamCommitted(c) {
 		writeOpenAICompactSSEFailureMessage(c, downstreamStatus, "upstream_error", message)
 		return

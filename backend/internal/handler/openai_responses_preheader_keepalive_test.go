@@ -501,6 +501,49 @@ func TestOpenAIResponsesPreHeaderKeepaliveStopsOnClientDisconnect(t *testing.T) 
 	require.Equal(t, 1, strings.Count(rec.Body.String(), preHeaderKeepaliveBytes))
 }
 
+// 上游 transport panic 时心跳必须立刻停拍；否则 recover 后 goroutine 仍会向
+// 已结束请求的 writer 写字节（高优先级 OCR finding）。
+func TestOpenAIResponsesPreHeaderKeepaliveStopsOnUpstreamPanic(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		passthrough bool
+	}{
+		{name: "normal"},
+		{name: "auto_passthrough", passthrough: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			releaseNow := newReleaseOnce(release)
+			upstream := &preHeaderKeepaliveUpstream{respond: func(int, *http.Request) (*http.Response, error) {
+				close(started)
+				<-release
+				panic("upstream transport panic")
+			}}
+			account := preHeaderKeepaliveAccount(1, 0, tt.passthrough)
+			h := newPreHeaderKeepaliveHandler(t, []service.Account{account}, upstream, 1)
+			c, rec, probe := newPreHeaderKeepaliveContext(t, nil, `{"model":"gpt-5.4","stream":true,"input":"hello"}`)
+			t.Cleanup(func() { service.StopOpenAICompactSSEKeepaliveCommitted(c) })
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() { _ = recover() }()
+				_, _ = h.gatewayService.Forward(c.Request.Context(), c, &account,
+					[]byte(`{"model":"gpt-5.4","stream":true,"input":"hello"}`))
+			}()
+			awaitPreHeaderKeepaliveUpstream(t, started, rec, releaseNow, done)
+			awaitPreHeaderKeepaliveBeat(t, probe, rec, releaseNow, done)
+			releaseNow()
+			awaitPreHeaderKeepaliveDone(t, done, rec)
+
+			beatsAfterPanic := probe.beatCount()
+			time.Sleep(1500 * time.Millisecond)
+			require.Equal(t, beatsAfterPanic, probe.beatCount(), "panic 后心跳必须已停止; body=%q", rec.Body.String())
+		})
+	}
+}
+
 // 请求被过滤后无可换号账号时，若等待响应头期间的心跳已把响应提交为 200
 // （仅注释字节），必须补流内终止事件，不能静默结束流；心跳未提交时保持原 JSON 路径。
 func TestOpenAIRequestFilteredExhaustedAfterKeepaliveWritesTerminalFailure(t *testing.T) {

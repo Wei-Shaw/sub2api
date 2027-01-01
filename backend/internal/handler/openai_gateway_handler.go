@@ -433,6 +433,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 局部兜底：确保该 handler 内部任何 panic 都不会击穿到进程级。
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
+	// 流式请求在首次进入 Forward 前启动的请求级心跳：跨尝试/换号保持运行，
+	// 避免首拍已提交 200 后在失败切换窗口出现静默；panic/提前返回由 defer 清理。
+	stopRequestSSEKeepalive := func() {}
+	defer func() { stopRequestSSEKeepalive() }()
+	requestSSEKeepaliveStarted := false
 	compactStartedAt := time.Now()
 	defer h.logOpenAIRemoteCompactOutcome(c, compactStartedAt)
 	setOpenAIClientTransportHTTP(c)
@@ -1137,6 +1142,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				}
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
+			}
+			// #9887: 首次 Forward 前启动请求级心跳；后续换号/重试复用同一实例，
+			// 使首拍提交 200 后的失败切换窗口也有 SSE 心跳。
+			if reqStream && !requestSSEKeepaliveStarted {
+				requestSSEKeepaliveStarted = true
+				stopRequestSSEKeepalive = service.StartOpenAIStreamSSEKeepalive(c, h.openAICompactKeepaliveInterval())
 			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
@@ -4489,7 +4500,9 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		// 事件；已有语义输出、或并未写出 SSE 字节时保持原行为，避免在非 SSE 响应
 		// 上拼错误帧。gatewayStreamHasOnlyHeartbeats 与 chat completions 终结路径
 		// 同口径：要求已写出且扣除心跳字节后净写出量为 0。
-		service.StopOpenAICompactSSEKeepaliveCommitted(c)
+		// Stop... 的返回值不参与分支：queue-ping-only 提交没有心跳实例，而
+		// gatewayStreamHasOnlyHeartbeats 已同时覆盖心跳与排队 ping 两类提交。
+		_ = service.StopOpenAICompactSSEKeepaliveCommitted(c)
 		if gatewayStreamHasOnlyHeartbeats(c) {
 			service.MarkResponseCommitted(c)
 			h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error",
