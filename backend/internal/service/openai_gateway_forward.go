@@ -1256,7 +1256,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// retry below can prove this attempt wrote nothing (keepalive comments are
 		// excluded, matching the first-output failover accounting).
 		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		// #9887: 等待上游响应头期间也向下游发送 SSE 心跳；响应头一到即停拍，
+		// 后续流式循环沿用各自原有的 post-header keepalive。
+		stopHeaderWaitKeepalive := s.startOpenAIHeaderWaitSSEKeepalive(c, reqStream)
 		resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		stopHeaderWaitKeepalive()
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if headerGuard != nil && headerGuard.stopHeaderWait() {
 			if resp != nil && resp.Body != nil {

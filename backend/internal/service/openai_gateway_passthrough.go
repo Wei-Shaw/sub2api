@@ -389,7 +389,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		upstreamStart := time.Now()
+		// #9887: 等待上游响应头期间也向下游发送 SSE 心跳；响应头一到即停拍，
+		// 后续由 handleStreamingResponsePassthrough 的 pre-output keepalive 接管。
+		stopHeaderWaitKeepalive := s.startOpenAIHeaderWaitSSEKeepalive(c, reqStream)
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		stopHeaderWaitKeepalive()
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
@@ -874,6 +878,12 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 	if c == nil {
 		return
 	}
+	// 等待上游响应头期间的 SSE 心跳可能已把响应提交为 200：只能以流内
+	// response.failed 终止事件回传错误，不能再写 JSON 信封（会与 SSE 交错）。
+	if (downstreamStatus < 200 || downstreamStatus >= 300) && isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSEFailureMessage(c, downstreamStatus, "upstream_error", message)
+		return
+	}
 	body, _ := json.Marshal(gin.H{
 		"error": gin.H{
 			"type":    "upstream_error",
@@ -1032,11 +1042,11 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	}
 	errorPayload["message"] = message
 
-	// compact 心跳已把响应头提交为 200 时，错误只能以 response.failed 终止事件
-	// 回传。通用桥接会把 code 固定为 upstream_error，这里直接带上结构化 code，
-	// 否则本函数要保留的 error.code 恰好在 compact 流上丢失。
-	if (downstreamStatus < 200 || downstreamStatus >= 300) &&
-		openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
+	// 心跳（compact 或等待上游响应头期间的 pre-header 心跳）已把响应头提交为
+	// 200 时，错误只能以 response.failed 终止事件回传。通用桥接会把 code 固定为
+	// upstream_error，这里直接带上结构化 code，否则本函数要保留的 error.code
+	// 恰好在已提交的流上丢失。
+	if (downstreamStatus < 200 || downstreamStatus >= 300) && isOpenAISSEStreamCommitted(c) {
 		writeOpenAICompactSSEFailureWithCode(c, downstreamStatus, code, message)
 		return
 	}

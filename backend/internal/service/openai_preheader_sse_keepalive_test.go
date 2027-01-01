@@ -1,0 +1,92 @@
+package service
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const preHeaderKeepaliveComment = ": keepalive\n\n"
+
+func TestEnsureOpenAIHeaderWaitSSEKeepalive_StartsAndStops(t *testing.T) {
+	c, rec := newCompactBridgeTestContext(t, false)
+	stop := ensureOpenAIHeaderWaitSSEKeepalive(c, keepaliveTestInterval)
+	waitForKeepaliveBeats()
+
+	require.True(t, openAISSEKeepaliveRunning(c))
+	// 只有心跳字节时，调整后的写出量仍应是「未写出」哨兵，pre-output failover 不受影响。
+	require.Less(t, OpenAICompactKeepaliveAdjustedWrittenSize(c), 0)
+	stop()
+
+	require.False(t, openAISSEKeepaliveRunning(c))
+	require.True(t, StopOpenAICompactSSEKeepaliveCommitted(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+	require.Contains(t, rec.Body.String(), preHeaderKeepaliveComment)
+}
+
+func TestEnsureOpenAIHeaderWaitSSEKeepalive_NoopWhenIntervalDisabled(t *testing.T) {
+	c, rec := newCompactBridgeTestContext(t, false)
+	stop := ensureOpenAIHeaderWaitSSEKeepalive(c, 0)
+	waitForKeepaliveBeats()
+	stop()
+	require.Zero(t, rec.Body.Len())
+	require.False(t, openAISSEKeepaliveRunning(c))
+	require.False(t, StopOpenAICompactSSEKeepaliveCommitted(c))
+}
+
+// 请求级已有活跃心跳（compact 路径）时必须复用，不能用新实例覆盖 context：
+// 旧 goroutine 仍在写，覆盖后会出现两个心跳并发写同一 writer，且这里的 stop
+// 不能误停外层心跳。
+func TestEnsureOpenAIHeaderWaitSSEKeepalive_ReusesActiveHeartbeat(t *testing.T) {
+	c, rec := newCompactBridgeTestContext(t, false)
+	outerStop := startOpenAISSEKeepalive(c, keepaliveTestInterval)
+	defer outerStop()
+	waitForKeepaliveBeats()
+	require.True(t, openAISSEKeepaliveRunning(c))
+
+	outerValue, _ := c.Get(openAICompactSSEKeepaliveKey)
+	outerK, _ := outerValue.(*openAICompactSSEKeepalive)
+	sizeBefore := c.Writer.Size()
+	innerStop := ensureOpenAIHeaderWaitSSEKeepalive(c, keepaliveTestInterval)
+	innerStop()
+
+	require.True(t, openAISSEKeepaliveRunning(c), "复用外层心跳时 inner stop 不得停掉外层")
+	currentValue, _ := c.Get(openAICompactSSEKeepaliveKey)
+	currentK, _ := currentValue.(*openAICompactSSEKeepalive)
+	require.True(t, outerK == currentK, "不得覆盖活跃心跳实例")
+	waitForKeepaliveBeats()
+	require.Greater(t, c.Writer.Size(), sizeBefore, "外层心跳应继续写出")
+
+	outerStop()
+	require.False(t, openAISSEKeepaliveRunning(c))
+	require.Contains(t, rec.Body.String(), preHeaderKeepaliveComment)
+}
+
+// 排队等待的 ping 会通过 wrapper.Write/Header 的 suspend 停掉 compact 心跳，
+// 但包装器仍挂在 c.Writer 上。后续等待上游响应头时重新启动心跳前必须先解包，
+// 否则每轮尝试都会叠加一层包装器，且 stop 无法恢复到底层 writer。
+func TestEnsureOpenAIHeaderWaitSSEKeepalive_UnwrapsStoppedWrapper(t *testing.T) {
+	c, rec := newCompactBridgeTestContext(t, false)
+	outerStop := startOpenAISSEKeepalive(c, keepaliveTestInterval)
+	defer outerStop()
+	waitForKeepaliveBeats()
+
+	// 模拟排队 ping：写响应头会 suspend 心跳，但 c.Writer 仍指向 wrapper。
+	c.Header("Content-Type", "text/event-stream")
+	require.False(t, openAISSEKeepaliveRunning(c))
+	_, wrappedBefore := c.Writer.(*openAICompactKeepaliveWriter)
+	require.True(t, wrappedBefore, "前提：suspend 后旧包装器仍在 c.Writer 上")
+	sizeBefore := c.Writer.Size()
+
+	stopNew := ensureOpenAIHeaderWaitSSEKeepalive(c, keepaliveTestInterval)
+	waitForKeepaliveBeats()
+	require.True(t, openAISSEKeepaliveRunning(c))
+	require.Greater(t, c.Writer.Size(), sizeBefore)
+	stopNew()
+
+	_, stillWrapped := c.Writer.(*openAICompactKeepaliveWriter)
+	require.False(t, stillWrapped, "停拍后不应残留心跳包装器")
+	require.Greater(t, rec.Body.Len(), sizeBefore)
+}
