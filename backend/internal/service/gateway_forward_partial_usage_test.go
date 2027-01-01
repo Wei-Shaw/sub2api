@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ type gatewayForwardErrorPolicyRepoStub struct {
 	AccountRepository
 	tempCalls           int
 	overloadCalls       int
+	errorCalls          int
+	rateLimitResets     []time.Time
 	modelRateLimitCalls []gatewayForwardModelRateLimitCall
 }
 
@@ -42,6 +45,24 @@ func (r *gatewayForwardErrorPolicyRepoStub) SetModelRateLimit(_ context.Context,
 
 func (r *gatewayForwardErrorPolicyRepoStub) SetOverloaded(context.Context, int64, time.Time) error {
 	r.overloadCalls++
+	return nil
+}
+
+func (r *gatewayForwardErrorPolicyRepoStub) SetError(context.Context, int64, string) error {
+	r.errorCalls++
+	return nil
+}
+
+func (r *gatewayForwardErrorPolicyRepoStub) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+	r.rateLimitResets = append(r.rateLimitResets, resetAt)
+	return nil
+}
+
+func (r *gatewayForwardErrorPolicyRepoStub) UpdateSessionWindow(context.Context, int64, *time.Time, *time.Time, string) error {
+	return nil
+}
+
+func (r *gatewayForwardErrorPolicyRepoStub) UpdateExtra(context.Context, int64, map[string]any) error {
 	return nil
 }
 
@@ -300,6 +321,126 @@ func TestGatewayService_Forward_PostOutputSSEOverloadedErrorKeepsExistingStatus(
 	require.JSONEq(t, errorJSON, string(failoverErr.ResponseBody))
 	require.Zero(t, repo.tempCalls)
 	require.Contains(t, rec.Body.String(), "message_start")
+}
+
+// forwardSSEErrorForTest 让 Forward 收到 HTTP 200 + stream，返回 failover 错误与已写给客户端的内容。
+func forwardSSEErrorForTest(t *testing.T, repo *gatewayForwardErrorPolicyRepoStub, account *Account, header http.Header, stream string) (*UpstreamFailoverError, string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+	body := []byte(`{"model":"claude-3-5-sonnet-latest","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
+	require.NoError(t, err)
+
+	header = header.Clone()
+	if header == nil {
+		header = http.Header{}
+	}
+	header.Set("Content-Type", "text/event-stream")
+	cfg := &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}
+	svc := &GatewayService{
+		cfg:                  cfg,
+		responseHeaderFilter: compileResponseHeaderFilter(cfg),
+		httpUpstream: &anthropicHTTPUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     header,
+			Body:       io.NopCloser(strings.NewReader(stream)),
+		}},
+		rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil),
+		deferredService:  &DeferredService{},
+	}
+
+	result, err := svc.Forward(context.Background(), c, account, parsed)
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	return failoverErr, rec.Body.String()
+}
+
+const (
+	sseRateLimitErrorJSON = `{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your rate limit"}}`
+	sseMessageStartFrame  = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\n"
+)
+
+func TestGatewayService_Forward_PreOutputSSERateLimitErrorUsesShort429Cooldown(t *testing.T) {
+	// HTTP 200 的响应头描述的是未耗尽的窗口，不得据此把账号冷却到窗口重置点。
+	now := time.Now()
+	fiveHourReset := strconv.FormatInt(now.Add(4*time.Hour).Unix(), 10)
+	header := http.Header{}
+	header.Set("anthropic-ratelimit-unified-reset", fiveHourReset)
+	header.Set("anthropic-ratelimit-unified-5h-status", "allowed")
+	header.Set("anthropic-ratelimit-unified-5h-utilization", "0.42")
+	header.Set("anthropic-ratelimit-unified-5h-reset", fiveHourReset)
+	header.Set("anthropic-ratelimit-unified-7d-utilization", "0.10")
+	header.Set("anthropic-ratelimit-unified-7d-reset", strconv.FormatInt(now.Add(6*24*time.Hour).Unix(), 10))
+
+	repo := &gatewayForwardErrorPolicyRepoStub{}
+	failoverErr, written := forwardSSEErrorForTest(t, repo, newAnthropicOAuthAccountForPartialUsageTest(), header,
+		"event: error\ndata: "+sseRateLimitErrorJSON+"\n\n")
+
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.JSONEq(t, sseRateLimitErrorJSON, string(failoverErr.ResponseBody))
+	require.Empty(t, written, "pre-output rate limit must remain eligible for account failover")
+	require.Len(t, repo.rateLimitResets, 1)
+	require.WithinDuration(t, now.Add(defaultRateLimit429CooldownSeconds*time.Second), repo.rateLimitResets[0], 3*time.Second)
+	require.Zero(t, repo.errorCalls)
+}
+
+func TestGatewayService_Forward_PreOutputSSERateLimitErrorAppliesTempUnschedulableRules(t *testing.T) {
+	account := newAnthropicOAuthAccountForPartialUsageTest()
+	account.Credentials["temp_unschedulable_enabled"] = true
+	account.Credentials["temp_unschedulable_rules"] = []any{map[string]any{
+		"error_code":       float64(http.StatusTooManyRequests),
+		"keywords":         []any{"rate limit"},
+		"duration_minutes": float64(10),
+	}}
+
+	repo := &gatewayForwardErrorPolicyRepoStub{}
+	failoverErr, _ := forwardSSEErrorForTest(t, repo, account, nil, "event: error\ndata: "+sseRateLimitErrorJSON+"\n\n")
+
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.Equal(t, []gatewayForwardModelRateLimitCall{{accountID: account.ID, scope: "claude-3-5-sonnet-latest"}}, repo.modelRateLimitCalls)
+	require.Empty(t, repo.rateLimitResets, "a matching rule replaces the account-level cooldown")
+}
+
+func TestGatewayService_Forward_PreOutputSSEAPIErrorUses502WithoutAccountSideEffects(t *testing.T) {
+	repo := &gatewayForwardErrorPolicyRepoStub{}
+	failoverErr, written := forwardSSEErrorForTest(t, repo, newAnthropicOAuthAccountForPartialUsageTest(), nil,
+		"event: error\ndata: "+`{"type":"error","error":{"type":"api_error","message":"Internal server error"}}`+"\n\n")
+
+	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	require.Empty(t, written, "pre-output api_error must remain eligible for account failover")
+	require.Equal(t, &gatewayForwardErrorPolicyRepoStub{}, repo, "account state must not change by default")
+}
+
+func TestGatewayService_Forward_SSEErrorKeeps403WithoutAccountSideEffects(t *testing.T) {
+	errorFrame := func(errType string) string {
+		return "event: error\ndata: " + `{"type":"error","error":{"type":"` + errType + `","message":"failed"}}` + "\n\n"
+	}
+	tests := map[string]string{
+		"rate limit after output": sseMessageStartFrame + errorFrame("rate_limit_error"),
+		"api error after output":  sseMessageStartFrame + errorFrame("api_error"),
+	}
+	for _, errType := range []string{
+		"authentication_error", "billing_error", "invalid_request_error", "not_found_error",
+		"permission_error", "request_too_large", "timeout_error",
+	} {
+		tests[errType+" before output"] = errorFrame(errType)
+	}
+
+	for name, stream := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := &gatewayForwardErrorPolicyRepoStub{}
+			failoverErr, _ := forwardSSEErrorForTest(t, repo, newAnthropicOAuthAccountForPartialUsageTest(), nil, stream)
+
+			require.Equal(t, http.StatusForbidden, failoverErr.StatusCode)
+			require.Equal(t, &gatewayForwardErrorPolicyRepoStub{}, repo, "account state must not change")
+		})
+	}
 }
 
 func TestGatewayService_AnthropicAPIKeyPassthrough_ForwardStreamMissingTerminalPreservesPartialUsage(t *testing.T) {

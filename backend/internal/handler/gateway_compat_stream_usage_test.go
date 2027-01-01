@@ -112,7 +112,7 @@ func runCompatStreamUsageHandler(t *testing.T, endpoint, upstreamStream string, 
 	}
 
 	body := `{"model":"claude-sonnet-4.5","stream":true,"input":"hello"}`
-	if endpoint == "chat/completions" {
+	if endpoint != "responses" {
 		body = `{"model":"claude-sonnet-4.5","stream":true,"messages":[{"role":"user","content":"hello"}]}`
 	}
 	c, _ := gin.CreateTestContext(run.rec)
@@ -122,9 +122,12 @@ func runCompatStreamUsageHandler(t *testing.T, endpoint, upstreamStream string, 
 	c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9303})
 
-	if endpoint == "chat/completions" {
+	switch endpoint {
+	case "messages":
+		h.Messages(c)
+	case "chat/completions":
 		h.ChatCompletions(c)
-	} else {
+	default:
 		h.Responses(c)
 	}
 	return run
@@ -325,4 +328,35 @@ func TestGatewayCompatibilityHandlers_UpstreamErrorEventAfterOutputIsNotBilled(t
 			require.Empty(t, run.usageRepo.created)
 		})
 	}
+}
+
+func TestGatewayHandlers_UpstreamRateLimitEventBeforeOutputReturns429(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstreamError := "event: error\n" + `data: {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}` + "\n\n"
+	for endpoint, wantType := range map[string]string{
+		"messages":         "rate_limit_error",
+		"responses":        "rate_limit_error",
+		"chat/completions": "server_error",
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			run := runCompatStreamUsageHandler(t, endpoint, upstreamError, true)
+
+			require.Equal(t, 1, run.upstream.calls)
+			require.Equal(t, http.StatusTooManyRequests, run.rec.Code)
+			require.Contains(t, run.rec.Body.String(), wantType)
+			require.NotContains(t, run.rec.Body.String(), "event: error")
+			require.Empty(t, run.billingRepo.commands)
+			require.Empty(t, run.usageRepo.created)
+		})
+	}
+}
+
+func TestGatewayMessages_UpstreamAPIErrorEventBeforeOutputIsNotReportedAsForbidden(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstreamError := "event: error\n" + `data: {"type":"error","error":{"type":"api_error","message":"Internal server error"}}` + "\n\n"
+
+	run := runCompatStreamUsageHandler(t, "messages", upstreamError, true)
+
+	require.Equal(t, http.StatusBadGateway, run.rec.Code)
+	require.Contains(t, run.rec.Body.String(), "Upstream service temporarily unavailable")
 }
