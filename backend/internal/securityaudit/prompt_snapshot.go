@@ -29,26 +29,53 @@ type promptSegment struct {
 	role string
 }
 
+type promptSnapshotScope int
+
+const (
+	promptSnapshotScopeFull promptSnapshotScope = iota
+	promptSnapshotScopeBlockingLatestTurn
+	promptSnapshotScopeAsyncLatestUser
+)
+
 func ExtractPromptSnapshot(req Request) (PromptSnapshot, error) {
-	return extractPromptSnapshot(req, false)
+	return extractPromptSnapshot(req, promptSnapshotScopeFull)
+}
+
+// ExtractAsyncPromptSnapshot builds the asynchronous audit input. By default it
+// retains the full client-controlled transcript; when latestUserOnly is true,
+// only the latest role=user message text is kept (excluding top-level
+// instructions, system/developer messages, prior assistant turns, and tool
+// outputs).
+func ExtractAsyncPromptSnapshot(req Request, latestUserOnly bool) (PromptSnapshot, error) {
+	if latestUserOnly {
+		return extractPromptSnapshot(req, promptSnapshotScopeAsyncLatestUser)
+	}
+	return extractPromptSnapshot(req, promptSnapshotScopeFull)
 }
 
 // ExtractBlockingPromptSnapshot builds the narrow, low-latency blocking input
-// when configured. Asynchronous auditing always uses ExtractPromptSnapshot so
-// the complete client-controlled transcript is retained for review.
+// when configured.
 func ExtractBlockingPromptSnapshot(req Request, latestTurnOnly bool) (PromptSnapshot, error) {
-	return extractPromptSnapshot(req, latestTurnOnly)
+	if latestTurnOnly {
+		return extractPromptSnapshot(req, promptSnapshotScopeBlockingLatestTurn)
+	}
+	return extractPromptSnapshot(req, promptSnapshotScopeFull)
 }
 
-func extractPromptSnapshot(req Request, latestTurnOnly bool) (PromptSnapshot, error) {
+func extractPromptSnapshot(req Request, scope promptSnapshotScope) (PromptSnapshot, error) {
 	var document any
 	if err := json.Unmarshal(req.Body, &document); err != nil {
 		return PromptSnapshot{}, errors.New("prompt audit request JSON is invalid")
 	}
 	extracted := extractProtocolSegments(req.Protocol, document)
-	segments := normalizeSegmentsLatestUserFirst(extracted)
-	if latestTurnOnly {
+	var segments []string
+	switch scope {
+	case promptSnapshotScopeBlockingLatestTurn:
 		segments = blockingSegmentsLatestUserAndPreviousOutput(extracted)
+	case promptSnapshotScopeAsyncLatestUser:
+		segments = asyncSegmentsLatestUserOnly(extracted)
+	default:
+		segments = normalizeSegmentsLatestUserFirst(extracted)
 	}
 	if len(segments) == 0 {
 		return PromptSnapshot{}, ErrNoPromptText
@@ -568,6 +595,27 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 		break
 	}
 	return promptSegmentTexts(selected)
+}
+
+// asyncSegmentsLatestUserOnly limits asynchronous guard input strictly to the
+// latest user turn, excluding top-level instructions, system/developer roles,
+// assistant/model history, and tool outputs. Requests with no user text return
+// nil so the caller skips auditing instead of forwarding non-user context.
+func asyncSegmentsLatestUserOnly(values []promptSegment) []string {
+	normalized := normalizedPromptSegments(values)
+	latestUserStart := latestUserSegmentStart(normalized)
+	if latestUserStart < 0 {
+		return nil
+	}
+	latestUserEnd := latestUserStart
+	for latestUserEnd < len(normalized) && isUserSegment(normalized[latestUserEnd]) {
+		latestUserEnd++
+	}
+	currentUserText := make([]string, 0, latestUserEnd-latestUserStart)
+	for _, segment := range normalized[latestUserStart:latestUserEnd] {
+		currentUserText = append(currentUserText, segment.text)
+	}
+	return []string{strings.Join(currentUserText, "\n\n")}
 }
 
 func normalizedPromptSegments(values []promptSegment) []promptSegment {

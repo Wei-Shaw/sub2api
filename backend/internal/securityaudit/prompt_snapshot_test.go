@@ -384,6 +384,94 @@ func TestBlockingPromptSnapshotPreservesFullScopeByDefaultAndWithoutUserInput(t 
 	require.Equal(t, fullWithoutUser, narrowWithoutUser)
 }
 
+func TestExtractAsyncPromptSnapshotLatestUserOnly(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol string
+		body     string
+		want     string
+		omitted  []string
+	}{
+		{
+			name:     "openai chat completions excludes non-user and history",
+			protocol: "openai_chat_completions",
+			body: `{"messages":[
+				{"role":"system","content":"system instruction"},
+				{"role":"developer","content":"developer instruction"},
+				{"role":"user","content":"older user input"},
+				{"role":"assistant","content":"previous assistant output"},
+				{"role":"tool","content":"tool output"},
+				{"role":"user","content":[{"type":"text","text":"latest part 1"},{"type":"text","text":"latest part 2"}]}
+			]}`,
+			want:    "latest part 1\n\nlatest part 2",
+			omitted: []string{"system instruction", "developer instruction", "older user input", "previous assistant output", "tool output"},
+		},
+		{
+			name:     "openai responses excludes instructions developer assistant and tool outputs",
+			protocol: "openai_responses",
+			body: `{"instructions":"top level instructions","input":[
+				{"type":"message","role":"developer","content":[{"type":"input_text","text":"developer note"}]},
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"earlier user input"}]},
+				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"prior assistant output"}]},
+				{"type":"function_call_output","output":"tool result"},
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"latest responses user"}]}
+			]}`,
+			want:    "latest responses user",
+			omitted: []string{"top level instructions", "developer note", "earlier user input", "prior assistant output", "tool result"},
+		},
+		{
+			name:     "anthropic messages keeps only latest user text",
+			protocol: "anthropic_messages",
+			body: `{"system":"claude system prompt","messages":[
+				{"role":"user","content":"older user input"},
+				{"role":"assistant","content":"previous assistant output"},
+				{"role":"user","content":[{"type":"text","text":"latest claude user"}]}
+			]}`,
+			want:    "latest claude user",
+			omitted: []string{"claude system prompt", "older user input", "previous assistant output"},
+		},
+		{
+			name:     "gemini keeps only latest user text",
+			protocol: "gemini",
+			body: `{"systemInstruction":{"parts":[{"text":"gemini system"}]},"contents":[
+				{"role":"user","parts":[{"text":"older gemini user"}]},
+				{"role":"model","parts":[{"text":"previous model output"}]},
+				{"role":"user","parts":[{"text":"latest gemini user"}]}
+			]}`,
+			want:    "latest gemini user",
+			omitted: []string{"gemini system", "older gemini user", "previous model output"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snapshot, err := ExtractAsyncPromptSnapshot(Request{Protocol: tt.protocol, Body: []byte(tt.body)}, true)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, snapshot.ScanText)
+			require.Equal(t, 1, snapshot.MessageCount)
+			for _, omitted := range tt.omitted {
+				require.NotContains(t, snapshot.ScanText, omitted)
+				require.NotContains(t, snapshot.FullPrompt, omitted)
+			}
+		})
+	}
+
+	t.Run("default async scope matches full snapshot", func(t *testing.T) {
+		req := Request{Protocol: "openai_chat_completions", Body: []byte(`{"messages":[{"role":"system","content":"sys"},{"role":"user","content":"old"},{"role":"assistant","content":"ans"},{"role":"user","content":"latest"}]}`)}
+		full, err := ExtractPromptSnapshot(req)
+		require.NoError(t, err)
+		asyncDefault, err := ExtractAsyncPromptSnapshot(req, false)
+		require.NoError(t, err)
+		require.Equal(t, full, asyncDefault)
+	})
+
+	t.Run("no user role returns ErrNoPromptText instead of scanning non-user context", func(t *testing.T) {
+		req := Request{Protocol: "openai_responses", Body: []byte(`{"instructions":"top instructions","input":[{"type":"message","role":"developer","content":"dev"},{"type":"message","role":"assistant","content":"prev"}]}`)}
+		_, err := ExtractAsyncPromptSnapshot(req, true)
+		require.ErrorIs(t, err, ErrNoPromptText)
+	})
+}
+
 func TestBuildPromptPreviewWithholdsMajorityOfOrdinaryText(t *testing.T) {
 	prompt := strings.Repeat("机密业务提示词内容", 40)
 	preview := BuildPromptPreview(prompt, DefaultPromptPreviewMaxRunes)
