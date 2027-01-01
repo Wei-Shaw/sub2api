@@ -17,6 +17,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type pinnedModelsRoutesRepository struct {
@@ -193,9 +195,24 @@ func TestGatewayRoutesAutomaticCodexCatalogTracksCanonicalIdentity(t *testing.T)
 	require.JSONEq(t, `["text","image"]`, string(manifest.Models[1]["input_modalities"]))
 	require.JSONEq(t, `[{"effort":"high"}]`, string(manifest.Models[1]["supported_reasoning_levels"]))
 	require.NotEqual(t, initial.Header().Get("ETag"), updated.Header().Get("ETag"))
-	legacy := request("/v1/models?client_version=0.200.0", "Bearer client-key")
-	require.Equal(t, http.StatusOK, legacy.Code)
-	require.JSONEq(t, initial.Body.String(), legacy.Body.String())
+	explicit := request("/v1/models?client_version=0.200.0", "Bearer client-key")
+	require.Equal(t, http.StatusOK, explicit.Code)
+	require.NotEmpty(t, initial.Header().Get("ETag"))
+	require.Equal(t, initial.Header().Get("ETag"), explicit.Header().Get("ETag"))
+
+	// Reconstruct the full catalog from the explicit response alone. Only the
+	// redundant base field may be absent, including in the presence of new metadata.
+	const basePath = "models.0.base_instructions"
+	body := explicit.Body.String()
+	require.False(t, gjson.Get(body, basePath).Exists())
+	template := gjson.Get(body, "models.0.model_messages.instructions_template")
+	require.Equal(t, gjson.String, template.Type)
+	require.NotEmpty(t, template.Str)
+	require.Equal(t, gjson.Null, gjson.Get(body, "models.0.model_messages.instructions_variables").Type)
+	require.NotContains(t, template.Str, "{{ personality }}")
+	restored, err := sjson.Set(body, basePath, template.Str)
+	require.NoError(t, err)
+	require.JSONEq(t, initial.Body.String(), restored)
 	for _, v := range []string{"0.200.0", "0.201.0"} {
 		header, ok := upstream.versions.Load(v)
 		require.True(t, ok)
