@@ -1,7 +1,6 @@
 import type { GroupPlatform } from '@/types'
 import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 import { getCodexDefaultModel, OPENAI_CC_SWITCH_FALLBACK_MODEL } from '@/constants/codexConfig'
-import { buildCodexModelCatalogUrl } from '@/api/codex'
 
 export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
 
@@ -10,6 +9,7 @@ export type CcSwitchImportConfig =
   | { app: 'claude' | 'gemini'; endpoint: string; model?: never }
 
 export interface CcSwitchImportDeeplinkInput {
+  homepage: string
   baseUrl: string
   platform?: GroupPlatform | null
   codexConfigDefaultModel?: string
@@ -46,10 +46,6 @@ function withV1Endpoint(baseUrl: string): string {
   return normalizedBaseUrl.endsWith('/v1') ? normalizedBaseUrl : `${normalizedBaseUrl}/v1`
 }
 
-function withoutTrailingSlashes(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '')
-}
-
 export function resolveCcSwitchImportConfig(
   platform: GroupPlatform | undefined | null,
   clientType: CcSwitchClientType,
@@ -66,7 +62,7 @@ export function resolveCcSwitchImportConfig(
     case 'openai':
       return {
         app: 'codex',
-        endpoint: withoutTrailingSlashes(baseUrl),
+        endpoint: withV1Endpoint(baseUrl),
         model: configuredModel || OPENAI_CC_SWITCH_FALLBACK_MODEL
       }
     case 'composite':
@@ -81,7 +77,7 @@ export function resolveCcSwitchImportConfig(
       if (clientType === 'codex-http' || clientType === 'codex-websocket') {
         return {
           app: 'codex',
-          endpoint: withoutTrailingSlashes(baseUrl),
+          endpoint: withV1Endpoint(baseUrl),
           model: configuredModel || getCodexDefaultModel('composite')
         }
       }
@@ -119,7 +115,7 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     ['resource', 'provider'],
     ['app', config.app],
     ['name', input.providerName],
-    ['homepage', input.baseUrl],
+    ['homepage', input.homepage],
     ['endpoint', config.endpoint],
     ['apiKey', input.apiKey],
     ['configFormat', 'json'],
@@ -142,7 +138,7 @@ ${reviewModel ? `review_model = ${JSON.stringify(reviewModel)}\n` : ''}
 [model_providers.sub2api]
 name = "OpenAI"
 base_url = ${JSON.stringify(config.endpoint)}
-model_catalog_url = ${JSON.stringify(buildCodexModelCatalogUrl(config.endpoint))}
+model_catalog_url = ${JSON.stringify(config.endpoint + '/models')}
 wire_api = "responses"
 supports_websockets = ${input.clientType === 'codex-websocket'}
 ${buildCodexApiKeyAuthConfig(input.apiKey)}

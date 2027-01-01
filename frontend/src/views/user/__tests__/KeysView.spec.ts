@@ -305,6 +305,7 @@ describe('user KeysView column settings', () => {
     { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },
     { platform: 'antigravity', choice: 'geminiCli', app: 'gemini', webSocket: undefined },
   ])('imports a $platform key to CC Switch after choosing $choice', async ({ platform, choice, app, webSocket }) => {
+    getPublicSettings.mockResolvedValueOnce({ api_base_url: 'https://api.example.com/gateway/' })
     listKeys.mockResolvedValueOnce({
       items: [{ ...createApiKey(), group_id: 1, group: {
         id: 1, name: 'Test group', platform, codex_config_review_model: 'review-only'
@@ -332,9 +333,10 @@ describe('user KeysView column settings', () => {
       expect(open).toHaveBeenCalledWith(expect.stringMatching(/^ccswitch:\/\/v1\/import\?/), '_self')
       const params = new URL(open.mock.calls[0][0] as string).searchParams
       expect(params.get('app')).toBe(app)
+      expect(params.get('homepage')).toBe(window.location.origin)
 
       if (webSocket === undefined) {
-        expect(params.get('endpoint')).toBe(`${window.location.origin}/antigravity`)
+        expect(params.get('endpoint')).toBe('https://api.example.com/gateway/antigravity')
         expect(params.has('config')).toBe(false)
       } else {
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
@@ -343,11 +345,12 @@ describe('user KeysView column settings', () => {
         expect(root).toContain('model = "gpt-6.3-astra"')
         expect(root).toContain('review_model = "review-only"')
         expect(provider).toContain('name = "OpenAI"')
-        expect(provider).toContain(`model_catalog_url = "${window.location.origin}/v1/models"`)
+        expect(params.get('endpoint')).toBe('https://api.example.com/gateway/v1')
+        expect(provider).toContain('model_catalog_url = "https://api.example.com/gateway/v1/models"')
         expect(provider).toContain('"x-openai-actor-authorization" = "local-image-extension"')
         expect(config).not.toContain('[features]')
         expect(provider).toContain(`\nsupports_websockets = ${webSocket}\n`)
-        expect(provider).toContain(`base_url = "${window.location.origin}"`)
+        expect(provider).toContain('base_url = "https://api.example.com/gateway/v1"')
         expect(provider).toContain('experimental_bearer_token = "sk-test-key"')
       }
     } finally {
@@ -386,6 +389,7 @@ describe('user KeysView column settings', () => {
       expect(open).toHaveBeenCalledTimes(1)
       const params = new URL(open.mock.calls[0][0] as string).searchParams
       expect(params.get('app')).toBe(app)
+      expect(params.get('homepage')).toBe(window.location.origin)
 
       if (app === 'claude' || app === 'gemini') {
         expect(params.get('endpoint')).toBe(window.location.origin)
@@ -394,7 +398,9 @@ describe('user KeysView column settings', () => {
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
         const [, provider] = config.split('[model_providers.sub2api]\n')
         expect(provider).toContain('\nsupports_websockets = false\n')
-        expect(provider).toContain(`base_url = "${window.location.origin}"`)
+        expect(params.get('endpoint')).toBe(`${window.location.origin}/v1`)
+        expect(provider).toContain(`base_url = "${window.location.origin}/v1"`)
+        expect(provider).toContain(`model_catalog_url = "${window.location.origin}/v1/models"`)
       }
     } finally {
       open.mockRestore()
