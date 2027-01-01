@@ -196,7 +196,7 @@ func TestNumericFPCheck(t *testing.T) {
 	_, err = s.FPCheck(t.Context(), req)
 	require.ErrorContains(t, err, "未发送请求")
 	profile(4)
-	m.ExpectQuery("UPDATE numeric_fp_lock").WillReturnRows(sqlmock.NewRows([]string{"singleton"}))
+	m.ExpectQuery("INSERT INTO numeric_fp_account_locks").WithArgs(fpIdentity(&a), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"singleton"}))
 	_, err = s.FPCheck(t.Context(), req)
 	require.ErrorContains(t, err, "冷却")
 	require.Empty(t, upstream.requests)
@@ -206,9 +206,9 @@ func TestNumericFPCheck(t *testing.T) {
 	}{{200, 120, "verify", "unknown"}, {200, 120, "capture", "collected"}, {429, 900, "capture", "limited"}} {
 		profile(4)
 		req.Mode = tc.mode
-		m.ExpectQuery("UPDATE numeric_fp_lock").WillReturnRows(sqlmock.NewRows([]string{"singleton"}).AddRow(true))
+		m.ExpectQuery("INSERT INTO numeric_fp_account_locks").WithArgs(fpIdentity(&a), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"singleton"}).AddRow(true))
 		m.ExpectQuery("INSERT INTO numeric_fp_runs").WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(1, time.Now()))
-		m.ExpectExec("UPDATE numeric_fp_lock").WithArgs(sqlmock.AnyArg(), tc.delay).WillReturnResult(sqlmock.NewResult(0, 1))
+		m.ExpectExec("UPDATE numeric_fp_account_locks").WithArgs(fpIdentity(&a), sqlmock.AnyArg(), tc.delay).WillReturnResult(sqlmock.NewResult(0, 1))
 		upstream.resp = &http.Response{StatusCode: tc.code, Body: io.NopCloser(strings.NewReader(fpTestStream(fpTestKey.Model, "medium", strings.Repeat("7 ", 328))))}
 		l, err := s.FPCheck(t.Context(), req)
 		require.NoError(t, err)

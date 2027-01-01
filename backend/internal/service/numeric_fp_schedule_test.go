@@ -2,6 +2,7 @@ package service
 
 import (
 	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +18,12 @@ import (
 func fpTestAccount(id int64, identity string, groups ...int64) Account {
 	return Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, GroupIDs: groups, UpdatedAt: time.Unix(1700000000, 0), Credentials: map[string]any{"access_token": "mock-only", "chatgpt_account_id": identity}}
 }
+func TestNumericFPAccountKey(t *testing.T) {
+	require.NotEqual(t, fpAccountKey(1, ""), fpAccountKey(2, ""))
+	require.Equal(t, fpAccountKey(1, "same"), fpAccountKey(2, "same"))
+	require.NotEqual(t, fpAccountKey(1, "same"), fpAccountKey(2, "other"))
+}
+
 func TestNumericFPScheduleSafety(t *testing.T) {
 	a := fpTestAccount(1, "main", 1, 2)
 	b := fpTestAccount(2, "backup", 1)
@@ -77,7 +84,7 @@ func TestNumericFPPostgresSchedule(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	exec := func(q string, args ...any) { t.Helper(); _, err := db.Exec(q, args...); require.NoError(t, err) }
 	exec("SET search_path=pg_temp")
-	for _, file := range []string{"256_numeric_fingerprints_v1.sql", "257_numeric_fp_schedules.sql", "258_numeric_fp_single_shift.sql", "259_numeric_fp_cycles.sql"} {
+	for _, file := range []string{"256_numeric_fingerprints_v1.sql", "257_numeric_fp_schedules.sql", "258_numeric_fp_single_shift.sql", "259_numeric_fp_cycles.sql", "260_numeric_fp_account_cooldowns.sql"} {
 		b, err := migrations.FS.ReadFile(file)
 		require.NoError(t, err)
 		exec(strings.ReplaceAll(string(b), "CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"))
@@ -112,7 +119,7 @@ func TestNumericFPPostgresSchedule(t *testing.T) {
 	}
 	run := func(code int) FPPlan {
 		t.Helper()
-		exec("UPDATE numeric_fp_lock SET available_at=now()")
+		exec("UPDATE numeric_fp_account_locks SET available_at=now()")
 		exec("UPDATE numeric_fp_schedules SET next_at=now()")
 		upstream.resp = &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(fpTestStream(fpTestKey.Model, "medium", strings.Repeat("320 ", 328))))}
 		s.fpTick(ctx)
@@ -138,6 +145,44 @@ func TestNumericFPPostgresSchedule(t *testing.T) {
 	exec("UPDATE numeric_fp_schedules SET next_at=now()")
 	s.fpTick(ctx)
 	require.Len(t, upstream.requests, before)
+
+	// A is rate limited. Neither manual checks nor aliases can bypass its timer.
+	cooldowns, err := s.fpCooldowns(ctx)
+	require.NoError(t, err)
+	require.Len(t, cooldowns, 1)
+	require.InDelta(t, 900, cooldowns[fpIdentity(&a)].wait, 5)
+	req := FPRequest{FPKey: fpTestKey, Version: 1, Account: a.ID, Mode: "capture"}
+	_, err = s.FPCheck(ctx, req)
+	require.ErrorIs(t, err, errFPBusy)
+	alias := fpTestAccount(3, "main", 2)
+	repo.accounts = append(repo.accounts, alias)
+	req.Account = alias.ID
+	_, err = s.FPCheck(ctx, req)
+	require.ErrorIs(t, err, errFPBusy)
+	repo.accounts = []Account{a, b}
+	require.Len(t, upstream.requests, before)
+
+	// The earlier due plan for A must not block B. Its scheduled check also
+	// starts B's manual cooldown, leaving A's 429 cooldown unchanged.
+	other := FPPlanEdit{Action: "save", FPPlan: FPPlan{FPKey: fpTestKey, Version: 1, Account: b.ID, Hours: 24, Attempts: 1}}
+	require.NoError(t, s.FPEditPlan(ctx, other))
+	exec("UPDATE numeric_fp_schedules SET next_at=now() WHERE account_id=2")
+	upstream.resp = &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fpTestStream(fpTestKey.Model, "medium", strings.Trim(fmt.Sprint(fpTestSeq(5)), "[]"))))}
+	s.fpTick(ctx)
+	require.Len(t, upstream.requests, before+1)
+	cooldowns, err = s.fpCooldowns(ctx)
+	require.NoError(t, err)
+	require.InDelta(t, 900, cooldowns[fpIdentity(&a)].wait, 5)
+	require.InDelta(t, 120, cooldowns[fpIdentity(&b)].wait, 5)
+	req.Account = b.ID
+	_, err = s.FPCheck(ctx, req)
+	require.ErrorIs(t, err, errFPBusy)
+	exec("DELETE FROM numeric_fp_schedules WHERE account_id=2")
+	exec("UPDATE numeric_fp_account_locks SET available_at=now() WHERE account_key=$1", fpIdentity(&b))
+	upstream.resp = &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fpTestStream(fpTestKey.Model, "medium", "42")))}
+	_, err = s.FPCheck(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, upstream.requests, before+2)
 	require.Equal(t, 1, run(200).Streak)
 	require.Equal(t, 2, run(200).Streak)
 	repo.accounts = []Account{a}

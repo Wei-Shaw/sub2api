@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	errFPBusy      = errors.New("已有任务或仍在冷却，请稍后再试")
+	errFPBusy      = errors.New("此账号正在检测或冷却，请稍后再试")
 	errFPChanged   = errors.New("指纹集已更新，请重新选择")
 	errFPPlanStale = errors.New("计划已被修改，请刷新后重试")
 	errFPUnbound   = errors.New("账号身份有变或无法确认，请核对后重新保存")
@@ -146,7 +146,8 @@ const fpClaimSQL = `WITH due AS (
  SELECT id,streak,CASE WHEN cycle_due>now() THEN completed ELSE 0 END AS progress,
  CASE WHEN cycle_due>now() THEN cycle_due ELSE now()+hours*interval '1 hour' END AS deadline
  FROM numeric_fp_schedules WHERE enabled AND next_at<=now()
- AND EXISTS(SELECT 1 FROM numeric_fp_lock WHERE singleton AND available_at<=now())
+ AND NOT EXISTS (SELECT 1 FROM numeric_fp_account_locks l
+ WHERE l.account_key=coalesce(nullif(origin,''),'local:' || account_id::text) AND l.available_at>now())
  ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) UPDATE numeric_fp_schedules AS p SET next_at=due.deadline,completed=0,cycle_due=NULL,generation=p.generation+1,
  streak=0,last_at=now(),note='已领取，等待结果' FROM due WHERE p.id=due.id RETURNING ` + fpPlanCols + `,due.streak,due.progress`
@@ -229,7 +230,7 @@ func fpAlternatives(ctx context.Context, a *Account, others []Account, model str
 
 func (s *AccountTestService) fpFinish(ctx context.Context, p FPPlan, l FPLog, checkErr error) error {
 	if errors.Is(checkErr, errFPBusy) {
-		_, err := s.fpDB.ExecContext(ctx, `UPDATE numeric_fp_schedules SET next_at=now()+interval '2 minutes',streak=$3,completed=$4,cycle_due=$5,note='等待全站冷却' WHERE id=$1 AND generation=$2 AND enabled`, p.ID, p.Generation, p.Streak, p.Completed, p.Next)
+		_, err := s.fpDB.ExecContext(ctx, `UPDATE numeric_fp_schedules SET next_at=now()+interval '2 minutes',streak=$3,completed=$4,cycle_due=$5,note='等待此账号冷却' WHERE id=$1 AND generation=$2 AND enabled`, p.ID, p.Generation, p.Streak, p.Completed, p.Next)
 		return err
 	}
 	streak := 0

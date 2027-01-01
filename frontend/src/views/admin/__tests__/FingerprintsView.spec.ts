@@ -27,10 +27,9 @@ describe('Fingerprint profiles', () => {
         Prompt: 'fixture',
         Suite: baseline.Suite,
         Profiles: [baseline, { ...baseline, Effort: 'high', Version: 5 }],
-        Accounts: [{ ID: 42, Name: 'Fixture', Schedulable: true }],
+        Accounts: [{ ID: 42, Name: 'Fixture', Schedulable: true, Wait: 0, Running: false }],
         History: [],
-        Plans: [],
-        Wait: 0
+        Plans: []
       }
     })
     post.mockResolvedValue({ data: true })
@@ -38,6 +37,47 @@ describe('Fingerprint profiles', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('switches cooldowns and allows a second account while another check is running', async () => {
+    const snapshot = {
+      Prompt: 'fixture', Suite: baseline.Suite, Profiles: [baseline], History: [], Plans: [],
+      Accounts: [
+        { ID: 42, Name: 'A', Schedulable: true, Wait: 900, Running: false },
+        { ID: 43, Name: 'B', Schedulable: true, Wait: 0, Running: false },
+        { ID: 44, Name: 'C', Schedulable: true, Wait: 0, Running: false }
+      ]
+    }
+    get.mockResolvedValue({ data: snapshot })
+    let finish!: () => void
+    post.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ data: { Result: { Account: 43, State: 'limited', Sample: {} } } })
+    }))
+    const wrapper = await renderView()
+    try {
+      await wrapper.findAll('nav button')[1].trigger('click')
+      const form = wrapper.findAll('section').find((item) => item.text().includes(fingerprints.manualCheck))!
+      const select = form.findAll('select')[1]
+      const button = form.get('button.btn-primary')
+      expect(form.text()).toContain('Account cooldown · 900s')
+      expect(button.attributes('disabled')).toBeDefined()
+      await select.setValue('43')
+      expect(form.text()).not.toContain('Account cooldown')
+      expect(button.attributes('disabled')).toBeUndefined()
+      await button.trigger('click')
+      expect(post).toHaveBeenCalledWith('/admin/fingerprints/probe', expect.objectContaining({ Account: 43 }), expect.anything())
+      expect(button.attributes('disabled')).toBeDefined()
+      expect((select.element as HTMLSelectElement).matches(':disabled')).toBe(false)
+      await select.setValue('44')
+      expect(button.attributes('disabled')).toBeUndefined()
+      finish()
+      await flushPromises()
+      expect(button.attributes('disabled')).toBeUndefined()
+      await select.setValue('42')
+      expect(button.attributes('disabled')).toBeDefined()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('binds a schedule to its own baseline and keeps auto-pause opt-in', async () => {

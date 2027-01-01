@@ -10,7 +10,7 @@ type Sample = { Numbers: number[]; Extra?: boolean; Input?: string; Source: numb
 type Key = { Model: string; Effort: string; Suite: string; Version: number }
 type Entry = Key & { At: string; Count: number }
 type Profile = Key & { Samples: Sample[] }
-type Target = { ID: number; Name: string; Schedulable: boolean }
+type Target = { ID: number; Name: string; Schedulable: boolean; Wait: number; Running: boolean }
 type Distance = { JS: number; Wasserstein: number; Cosine: number; Lag: number }
 type Result = Key & {
   Account: number
@@ -49,12 +49,11 @@ type View = {
   Accounts: Target[]
   Plans?: Plan[]
   History: Log[]
-  Wait: number
 }
 const { t, locale } = useI18n()
 const route = useRoute()
 const path = '/admin/fingerprints'
-const data = ref<View>({ Prompt: '', Suite: '', Profiles: [], Accounts: [], History: [], Wait: 0 })
+const data = ref<View>({ Prompt: '', Suite: '', Profiles: [], Accounts: [], History: [] })
 const model = ref(String(route.query.model || 'gpt-6.3-astra'))
 const effort = ref('medium')
 const account = ref(Number(route.query.account) || 0)
@@ -64,18 +63,24 @@ const text = ref('')
 const task = ref<'capture' | 'verify'>('verify')
 const times = ref(1)
 const gap = ref(120)
-const busy = ref(false)
+const jobs = ref(new Map<number, { ctl: AbortController; status: string }>())
+const busy = computed(() => jobs.value.has(account.value))
+const now = ref(Date.now())
+const readAt = ref(now.value)
+const target = computed(() => data.value.Accounts.find((a) => a.ID === account.value))
+function remaining(a?: Target) {
+  return Math.max(0, (a?.Wait || 0) - Math.floor((now.value - readAt.value) / 1000))
+}
+const wait = computed(() => remaining(target.value))
 const loading = ref(false)
 const message = ref('')
 const error = ref('')
-const status = ref('')
 const preview = ref<Profile>()
-const wait = ref(0)
 const picked = ref<Log>()
 const selectedResult = computed(() => picked.value?.Result)
 const filter = ref(false)
 let timer: number
-let abort: AbortController | undefined
+let refreshSeq = 0
 const active = computed(() =>
   data.value.Profiles.filter(
     (e, i, all) => all.findIndex((x) => x.Model === e.Model && x.Effort === e.Effort) === i
@@ -291,7 +296,7 @@ function failure(e: unknown) {
   error.value = (e as Error)?.message || t('admin.fingerprints.failure')
 }
 async function attempt(action: () => Promise<void>) {
-  if (loading.value || busy.value) return
+  if (loading.value) return
   message.value = error.value = ''
   loading.value = true
   try {
@@ -303,8 +308,11 @@ async function attempt(action: () => Promise<void>) {
   }
 }
 async function refresh() {
-  data.value = (await apiClient.get<View>(path)).data
-  wait.value = data.value.Wait
+  const seq = ++refreshSeq
+  const next = (await apiClient.get<View>(path)).data
+  if (seq !== refreshSeq) return
+  data.value = next
+  now.value = readAt.value = Date.now()
   if (!account.value) account.value = data.value.Accounts[0]?.ID || 0
   if (!planAccount.value) planAccount.value = data.value.Accounts.find((a) => a.Schedulable)?.ID || 0
   if (!editingPlan.value && !planChoice.value && active.value.length === 1)
@@ -429,9 +437,6 @@ function openCapture() {
   section.value = 'check'
   task.value = 'capture'
 }
-function cancel() {
-  abort?.abort()
-}
 async function run() {
   if (!account.value || !latest.value || wait.value || busy.value || loading.value) return
   const key = current(),
@@ -445,15 +450,15 @@ async function run() {
     )
   )
     return
-  busy.value = true
   picked.value = undefined
   error.value = message.value = ''
   const ctl = new AbortController()
-  abort = ctl
+  jobs.value.set(id, { ctl, status: '' })
+  const job = jobs.value.get(id)!
   try {
     for (let i = 0; i < total; i++) {
       ctl.signal.throwIfAborted()
-      status.value = t('admin.fingerprints.waiting', { i: i + 1, total })
+      job.status = t('admin.fingerprints.waiting', { i: i + 1, total })
       const log = (
         await apiClient.post<Log>(
           path + '/probe',
@@ -461,7 +466,7 @@ async function run() {
           { timeout: 200000, signal: ctl.signal }
         )
       ).data
-      picked.value = log
+      if (id === account.value && section.value === 'check') picked.value = log
       await refresh()
       const r = log.Result
       if (
@@ -470,10 +475,10 @@ async function run() {
       )
         break
       if (i + 1 < total) {
-        const until = Date.now() + Math.max(interval, wait.value) * 1000
+        const until = Date.now() + Math.max(interval, remaining(data.value.Accounts.find((a) => a.ID === id))) * 1000
         while (Date.now() < until) {
           ctl.signal.throwIfAborted()
-          status.value = t('admin.fingerprints.countdown', {
+          job.status = t('admin.fingerprints.countdown', {
             i: i + 1,
             total,
             n: Math.ceil((until - Date.now()) / 1000)
@@ -491,19 +496,20 @@ async function run() {
       /* keep original error */
     }
   } finally {
-    busy.value = false
-    abort = undefined
-    status.value = ''
+    jobs.value.delete(id)
   }
 }
 onMounted(() => {
   void attempt(init)
   timer = window.setInterval(() => {
-    if (wait.value > 0) wait.value--
+    now.value = Date.now()
+    if (target.value?.Running && !busy.value && !loading.value && now.value - readAt.value >= 10000) {
+      void attempt(refresh)
+    }
   }, 1000)
 })
 onUnmounted(() => {
-  cancel()
+  for (const job of jobs.value.values()) job.ctl.abort()
   clearInterval(timer)
 })
 </script>
@@ -526,7 +532,7 @@ onUnmounted(() => {
           class="btn btn-secondary refresh"
           :aria-label="t('admin.fingerprints.refresh')"
           :title="t('admin.fingerprints.refresh')"
-          :disabled="loading || busy"
+          :disabled="loading"
           @click="attempt(refresh)"
         >
           <Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" /><span>{{
@@ -538,12 +544,13 @@ onUnmounted(() => {
       <div v-if="message && !error" role="status" class="notice">
         <Icon name="checkCircle" size="sm" />{{ message }}
       </div>
-      <div v-if="busy" class="card bar p-3">
-        <strong>{{ status }}</strong><button class="btn btn-secondary" @click="cancel">
+      <div v-for="[id, job] in jobs" :key="id" class="card bar p-3">
+        <strong>{{ name(id) }} · {{ job.status }}</strong>
+        <button class="btn btn-secondary" @click="job.ctl.abort()">
           {{ t('admin.fingerprints.cancel') }}
         </button>
       </div>
-      <fieldset :disabled="busy || loading" class="min-w-0 space-y-4">
+      <fieldset :disabled="loading" class="min-w-0 space-y-4">
         <section v-show="section === 'library' || section === 'check'" class="card profile space-y-4 p-5">
           <div class="bar">
             <div class="heading">
@@ -734,7 +741,8 @@ onUnmounted(() => {
         <section v-if="section === 'check'" class="card space-y-4 p-5">
           <div class="bar">
             <h2><Icon name="beaker" />{{ t('admin.fingerprints.manualCheck') }}</h2>
-            <span v-if="wait">{{ t('admin.fingerprints.cooldown', { n: wait }) }}</span>
+            <span v-if="target?.Running">{{ t('admin.fingerprints.inProgress') }}</span>
+            <span v-else-if="wait">{{ t('admin.fingerprints.cooldown', { n: wait }) }}</span>
           </div>
           <div class="grid gap-4 sm:grid-cols-2">
             <label
@@ -788,7 +796,7 @@ onUnmounted(() => {
                 !latest ||
                 (task === 'verify' && latest.Count < 2) ||
                 !data.Accounts.some((a) => a.ID === account) ||
-                !!wait
+                busy || !!wait
               "
               @click="run"
             >
@@ -999,7 +1007,7 @@ onUnmounted(() => {
             </table>
           </div>
         </section>
-        <template v-if="picked && selectedResult && (section === 'check' || section === 'history')">
+        <template v-if="picked && selectedResult && ((section === 'check' && selectedResult.Account === account) || section === 'history')">
           <section :key="picked.ID" class="card space-y-3 p-5">
             <div class="bar">
               <h2>

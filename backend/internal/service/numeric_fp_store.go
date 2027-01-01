@@ -21,6 +21,8 @@ type FPTarget struct {
 	ID          int64
 	Name        string
 	Schedulable bool
+	Wait        int
+	Running     bool
 }
 type FPLog struct {
 	ID     int64
@@ -34,7 +36,6 @@ type FPView struct {
 	Accounts []FPTarget
 	History  []FPLog
 	Plans    []FPPlan
-	Wait     int
 }
 type FPRequest struct {
 	FPKey
@@ -43,16 +44,52 @@ type FPRequest struct {
 	Account int64
 }
 
+// Matches the key used by fpClaimSQL. Never expose the upstream identity in the cooldown view.
+func fpAccountKey(id int64, origin string) string {
+	if origin != "" {
+		return origin
+	}
+	return fmt.Sprintf("local:%d", id)
+}
+
+type fpCooldown struct {
+	wait    int
+	running bool
+}
+
+func (s *AccountTestService) fpCooldowns(ctx context.Context) (map[string]fpCooldown, error) {
+	rows, err := s.fpDB.QueryContext(ctx, `SELECT account_key,ceil(extract(epoch FROM available_at-now()))::int,owner<>'' FROM numeric_fp_account_locks WHERE available_at>now()`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]fpCooldown)
+	for rows.Next() {
+		var key string
+		var c fpCooldown
+		if err := rows.Scan(&key, &c.wait, &c.running); err != nil {
+			return nil, err
+		}
+		out[key] = c
+	}
+	return out, rows.Err()
+}
+
 func (s *AccountTestService) FPView(ctx context.Context) (*FPView, error) {
 	d := &FPView{Prompt: FPPrompt, Suite: FPSuite, Profiles: []FPEntry{}, Accounts: []FPTarget{}, History: []FPLog{}}
 	accounts, err := s.accountRepo.ListByPlatform(ctx, PlatformOpenAI)
 	if err != nil {
 		return nil, err
 	}
+	cooldowns, err := s.fpCooldowns(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range accounts {
 		a := &accounts[i]
 		if a.IsOpenAIOAuth() && !a.IsShadow() && !a.IsOpenAIAgentIdentity() && !a.IsSyntheticUITest() {
-			d.Accounts = append(d.Accounts, FPTarget{a.ID, a.Name, a.IsSchedulable()})
+			c := cooldowns[fpAccountKey(a.ID, fpIdentity(a))]
+			d.Accounts = append(d.Accounts, FPTarget{ID: a.ID, Name: a.Name, Schedulable: a.IsSchedulable(), Wait: c.wait, Running: c.running})
 		}
 	}
 	rows, err := s.fpDB.QueryContext(ctx, `SELECT model,effort,suite,revision,jsonb_array_length(samples),created_at FROM numeric_fp_versions WHERE suite=$1 ORDER BY model,effort,revision DESC`, FPSuite)
@@ -89,10 +126,7 @@ func (s *AccountTestService) FPView(ctx context.Context) (*FPView, error) {
 	if err = history.Err(); err != nil {
 		return nil, err
 	}
-	err = s.fpDB.QueryRowContext(ctx, `SELECT greatest(0,ceil(extract(epoch FROM available_at-now())))::int FROM numeric_fp_lock WHERE singleton`).Scan(&d.Wait)
-	if err == nil {
-		d.Plans, err = s.fpPlans(ctx)
-	}
+	d.Plans, err = s.fpPlans(ctx)
 	return d, err
 }
 
@@ -240,9 +274,13 @@ func (s *AccountTestService) fpCheck(ctx context.Context, q FPRequest, plan *FPP
 		return zero, fmt.Errorf("已排除同源样本 %d 条，可用 %d 条，至少需要 2 条，未发送请求", r.Excluded, r.Usable)
 	}
 	// Cross-process lease survives a restart. A crash leaves the safety delay in place.
+	key := fpAccountKey(a.ID, origin)
 	owner := uuid.NewString()
 	var locked bool
-	err = s.fpDB.QueryRowContext(ctx, `UPDATE numeric_fp_lock SET owner=$1,available_at=now()+interval '6 minutes' WHERE singleton AND available_at<=now() RETURNING singleton`, owner).Scan(&locked)
+	err = s.fpDB.QueryRowContext(ctx, `INSERT INTO numeric_fp_account_locks (account_key,owner,available_at)
+ VALUES ($1,$2,now()+interval '6 minutes')
+ ON CONFLICT (account_key) DO UPDATE SET owner=excluded.owner,available_at=excluded.available_at
+ WHERE numeric_fp_account_locks.available_at<=now() RETURNING true`, key, owner).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return zero, errFPBusy
 	}
@@ -253,7 +291,7 @@ func (s *AccountTestService) fpCheck(ctx context.Context, q FPRequest, plan *FPP
 	defer func() {
 		release, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		_, _ = s.fpDB.ExecContext(release, `UPDATE numeric_fp_lock SET owner='',available_at=now()+$2::int*interval '1 second' WHERE singleton AND owner=$1`, owner, wait)
+		_, _ = s.fpDB.ExecContext(release, `UPDATE numeric_fp_account_locks SET owner='',available_at=now()+$3::int*interval '1 second' WHERE account_key=$1 AND owner=$2`, key, owner, wait)
 	}()
 	if plan != nil {
 		var active bool
