@@ -136,9 +136,6 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     // CC Switch imports provider settings only. Keep the site name on the card
     // and the OpenAI name in TOML for Codex's remote compaction behavior.
     const reviewModel = input.codexConfigReviewModel?.trim()
-    const transport = input.clientType === 'codex-http' || input.clientType === 'codex-websocket'
-      ? `supports_websockets = ${input.clientType === 'codex-websocket'}\n`
-      : ''
     const codexConfig = `model_provider = "sub2api"
 model = ${JSON.stringify(config.model)}
 ${reviewModel ? `review_model = ${JSON.stringify(reviewModel)}\n` : ''}
@@ -147,7 +144,8 @@ name = "OpenAI"
 base_url = ${JSON.stringify(config.endpoint)}
 model_catalog_url = ${JSON.stringify(buildCodexModelCatalogUrl(config.endpoint))}
 wire_api = "responses"
-${transport}${buildCodexApiKeyAuthConfig(input.apiKey)}
+supports_websockets = ${input.clientType === 'codex-websocket'}
+${buildCodexApiKeyAuthConfig(input.apiKey)}
 `
     const payload = JSON.stringify({ config: codexConfig })
     const bytes = new TextEncoder().encode(payload)

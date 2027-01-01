@@ -291,12 +291,7 @@ import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex
 import type { GroupPlatform } from '@/types'
 import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 import { getCodexDefaultModel, getCodexDefaultReviewModel } from '@/constants/codexConfig'
-import {
-  findCodexCatalogModel,
-  formatCodexReasoningEffortTomlLine,
-  parseCodexCatalogModels,
-  selectCodexConfigReasoningEffort
-} from '@/utils/codexCatalogConfig'
+import { parseCodexCatalogModelSlugs } from '@/utils/codexCatalogConfig'
 
 interface Props {
   show: boolean
@@ -721,7 +716,7 @@ function downloadCodexModelManifest() {
 }
 
 const codexCatalogModelSlugs = computed(() =>
-  parseCodexCatalogModels(codexModelManifestContent.value).map((model) => model.slug)
+  parseCodexCatalogModelSlugs(codexModelManifestContent.value)
 )
 
 function resolveCodexModels(platform: GroupPlatform) {
@@ -747,13 +742,6 @@ const configuredCodexModelMissingFromCatalog = computed(() => {
     Boolean(configured) &&
     !codexCatalogModelSlugs.value.includes(configured)
 })
-
-function codexReasoningEffortTomlLine(modelSlug: string): string {
-  if (!modelSlug) return ''
-  return formatCodexReasoningEffortTomlLine(
-    selectCodexConfigReasoningEffort(findCodexCatalogModel(codexModelManifestContent.value, modelSlug))
-  )
-}
 
 const escapeHtml = (value: string) => value
   .replace(/&/g, '&amp;')
@@ -1068,16 +1056,14 @@ function generateOpenAIFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
 
   const { model, reviewModel } = resolveCodexModels('openai')
-  const reasoningEffortLine = codexReasoningEffortTomlLine(model)
-
-  const transport = activeClientTab.value === 'codex-ws' ? 'supports_websockets = true\n' : ''
   const configContent = `model_provider = "OpenAI"
-${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}${reasoningEffortLine}${codexLocalCatalogToml.value}
+${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}${codexLocalCatalogToml.value}
 [model_providers.OpenAI]
 name = "OpenAI"
 base_url = "${escapeTomlBasicString(baseUrl)}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}wire_api = "responses"
-${transport}${generateCodexProviderAuthConfig(apiKey)}`
+supports_websockets = ${activeClientTab.value === 'codex-ws'}
+${generateCodexProviderAuthConfig(apiKey)}`
 
   return buildOpenAICodexFileConfigs(configDir, configContent, apiKey)
 }

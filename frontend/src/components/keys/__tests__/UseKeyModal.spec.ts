@@ -419,10 +419,10 @@ describe('UseKeyModal', () => {
     expect(configToml).not.toContain('x-openai-actor-authorization')
     expect(configToml).not.toContain('env_key')
     expect(configToml).not.toContain('image_generation')
-    expect(configToml).not.toContain('supports_websockets')
+    expect(configToml).toContain('supports_websockets = false')
     expect(configToml).not.toContain('responses_websockets_v2')
     expect(configToml).not.toContain('[features]')
-    expect(configToml).not.toContain('model_reasoning_effort = "xhigh"')
+    expect(configToml).not.toContain('model_reasoning_effort')
     expect(codeBlocks).toContain('{\n  "OPENAI_API_KEY": "sk-test"\n}')
     expect(wrapper.text()).toContain('auth.json')
     expect(wrapper.find('[data-testid="codex-api-key-restart-notice"]').exists()).toBe(false)
@@ -1049,6 +1049,44 @@ describe('UseKeyModal', () => {
     expect(config).toContain(`review_model = "${getCodexDefaultReviewModel('composite')}"`)
   })
 
+  it('leaves reasoning effort to Codex when the configured model advertises a default', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => JSON.stringify({
+        models: [{
+          slug: 'custom-main',
+          default_reasoning_level: 'high',
+          supported_reasoning_levels: [{ effort: 'medium' }, { effort: 'high' }]
+        }]
+      })
+    }))
+    const wrapper = mount(UseKeyModal, {
+      props: {
+        show: true, apiKey: 'sk-test', baseUrl: 'https://example.com/v1',
+        platform: 'openai', codexConfigDefaultModel: 'custom-main'
+      },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: { template: '<span />' }
+        }
+      }
+    })
+    await wrapper.get('[data-testid="codex-model-catalog-fetch"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('keys.useKeyModal.codexModelCatalog.modelsCount')
+    for (const transport of ['codexCli', 'codexCliWs']) {
+      await wrapper.findAll('button').find((button) =>
+        button.text().trim() === `keys.useKeyModal.cliTabs.${transport}`
+      )!.trigger('click')
+      const config = wrapper.findAll('pre code').map((code) => code.text())
+        .find((content) => content.includes('[model_providers.OpenAI]'))!
+      expect(config).toMatch(/^model = "custom-main"$/m)
+      expect(config).not.toContain('model_reasoning_effort')
+    }
+    wrapper.unmount()
+  })
+
   it('offers remote and optional file catalogs for OpenAI in both transport modes and on both platforms', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
@@ -1078,6 +1116,8 @@ describe('UseKeyModal', () => {
         const configToml = wrapper.findAll('pre code')
           .map((code) => code.text())
           .find((content) => content.includes('model_provider = "OpenAI"'))
+        const transportLine = `supports_websockets = ${transport.endsWith('Ws')}`
+        expect(configToml?.split('[model_providers.OpenAI]')[1]).toContain(transportLine)
         expect(configToml).not.toMatch(/^model\s*=/m)
         expect(configToml).toContain('[model_providers.OpenAI]\nname = "OpenAI"\nbase_url = "https://example.com/v1"\nmodel_catalog_url = "https://example.com/v1/models"')
         expect(configToml).not.toContain('[features]')
@@ -1090,6 +1130,7 @@ describe('UseKeyModal', () => {
         const fileConfig = wrapper.findAll('pre code')
           .map((code) => code.text())
           .find((content) => content.includes('model_provider = "OpenAI"'))!
+        expect(fileConfig.split('[model_providers.OpenAI]')[1]).toContain(transportLine)
         expect(fileConfig).toContain('model_catalog_json = "~/.codex/codex-models.json"')
         expect(fileConfig).not.toContain('model_catalog_url')
         expect(fileConfig.indexOf('model_catalog_json')).toBeLessThan(fileConfig.indexOf('[model_providers.OpenAI]'))
