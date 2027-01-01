@@ -857,7 +857,7 @@ func validOpenAIPassthroughRetryAfter(raw string, now time.Time) bool {
 	return err == nil && parsed.After(now)
 }
 
-func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, upstreamHeaders http.Header) {
+func writeSanitizedOpenAIPassthroughError(c *gin.Context, account *Account, upstreamStatus int, upstreamHeaders http.Header) {
 	downstreamStatus := upstreamStatus
 	message := "Upstream request failed"
 	switch upstreamStatus {
@@ -872,12 +872,12 @@ func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, up
 			message = "Upstream service temporarily unavailable"
 		}
 	}
-	writeOpenAIPassthroughErrorEnvelope(c, downstreamStatus, upstreamHeaders, message)
+	writeOpenAIPassthroughErrorEnvelope(c, account, downstreamStatus, upstreamHeaders, message)
 }
 
 // writeOpenAIPassthroughErrorEnvelope 以本地 JSON 信封 + 净化后的头策略写出
 // 错误响应；message 由调用方决定（净化通用文案或脱敏后的上游消息）。
-func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, upstreamHeaders http.Header, message string) {
+func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, account *Account, downstreamStatus int, upstreamHeaders http.Header, message string) {
 	if c == nil {
 		return
 	}
@@ -886,7 +886,13 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 	// pre-header 心跳只为客户端流式请求启动（reqStream=true），因此这里的
 	// text/event-stream 与客户端消费协议一致；非流式请求不会被心跳提交。
 	if (downstreamStatus < 200 || downstreamStatus >= 300) && isOpenAISSEStreamCommitted(c) {
-		writeOpenAICompactSSEFailureMessage(c, downstreamStatus, "upstream_error", message)
+		// 流内错误会直接进入客户端可见的 SSE 帧；即使调用方传入管理员文案或
+		// 上游原文，也在此统一脱敏（隐藏账号凭据与自定义 base_url 主机名）。
+		safeMessage := sanitizeOpenAIPassthroughClientErrorText(account, message)
+		if safeMessage == "" {
+			safeMessage = "Upstream request failed"
+		}
+		writeOpenAICompactSSEFailureMessage(c, downstreamStatus, "upstream_error", safeMessage)
 		return
 	}
 	body, _ := json.Marshal(gin.H{
@@ -1207,7 +1213,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 					errMsg = "Upstream request failed"
 				}
 			}
-			writeOpenAIPassthroughErrorEnvelope(c, status, resp.Header, errMsg)
+			writeOpenAIPassthroughErrorEnvelope(c, account, status, resp.Header, errMsg)
 		}
 		return fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 	}
@@ -1245,7 +1251,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 			"Upstream request failed",
 		)
 	} else {
-		writeSanitizedOpenAIPassthroughError(c, resp.StatusCode, resp.Header)
+		writeSanitizedOpenAIPassthroughError(c, account, resp.StatusCode, resp.Header)
 	}
 
 	return fmt.Errorf("upstream error: %d (client response sanitized)", resp.StatusCode)

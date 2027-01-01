@@ -26,20 +26,14 @@ import (
 //
 // 若请求级已有活跃心跳（例如 compact 路径由 handler 启动），不重复启动；新实例
 // 会覆盖 context 中的心跳器，旧 goroutine 仍在写，会造成并发写同一 writer。
+// 若 compact 心跳被排队 ping suspend 后包装器仍挂在 c.Writer 上，本函数直接跳过：
+// 手动解包会与既有 stop 闭包/context 生命周期耦合，而 compact 路径已有独立的
+// handler 心跳覆盖，本修复只服务普通流式请求。
 func (s *OpenAIGatewayService) startOpenAIHeaderWaitSSEKeepalive(c *gin.Context, streaming bool) func() {
 	if !streaming || s == nil || s.cfg == nil || s.cfg.Gateway.StreamKeepaliveInterval <= 0 {
 		return func() {}
 	}
 	return ensureOpenAIHeaderWaitSSEKeepalive(c, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second)
-}
-
-// StartOpenAIStreamSSEKeepalive 为整个流式请求启动请求级 SSE 心跳（幂等）：
-// 已有活跃心跳（compact 路径或前一次尝试）时直接复用并返回 no-op stop。
-// handler 在进入换号/重试循环前调用它，可让心跳覆盖首次响应头等待之外的
-// 失败切换窗口；真实响应写回会通过 wrapper 自动停拍，handler 结束时 defer
-// stop 兜底清理。
-func StartOpenAIStreamSSEKeepalive(c *gin.Context, interval time.Duration) func() {
-	return ensureOpenAIHeaderWaitSSEKeepalive(c, interval)
 }
 
 // ensureOpenAIHeaderWaitSSEKeepalive 是 startOpenAIHeaderWaitSSEKeepalive 的实现，
@@ -52,25 +46,11 @@ func ensureOpenAIHeaderWaitSSEKeepalive(c *gin.Context, interval time.Duration) 
 	if openAISSEKeepaliveRunning(c) {
 		return func() {}
 	}
-	// 上一次尝试的心跳器已停止，但包装器可能仍挂在 c.Writer 上（例如排队等待的
-	// ping 通过 wrapper.Header()/Write() suspend 了 compact 心跳却没有解包）。
-	// 先解包已停用的心跳包装器，避免每次重试/换号在 writer 上叠加一层。
-	// 时序安全：suspend 走 k.Stop()，beat() 全程持有 k.mu，因此 Stop 返回时不会
-	// 再有在途 beat；下面的 openAIKeepaliveActive 同样获取 k.mu，观察到 stopped
-	// 即与旧 goroutine 建立 happens-before，可以安全接管底层 writer。
-	// 下方 startOpenAISSEKeepalive 不会早退（c/c.Writer 非空与 interval>0 已在上方
-	// 校验）；即使早退，context 中旧心跳器的 k.writer 也正是这里刚解包出的同一
-	// 底层 writer，Stop / OpenAICompactKeepaliveAdjustedWrittenSize 的统计仍一致，
-	// 保留旧实例还能维持跨重试的 committed 判定与 accounting 累计。
-	for {
-		w, ok := c.Writer.(*openAICompactKeepaliveWriter)
-		if !ok || w.ResponseWriter == nil || w.k == nil {
-			break
-		}
-		if openAIKeepaliveActive(w.k) {
-			return func() {}
-		}
-		c.Writer = w.ResponseWriter
+	// 已停用的 compact wrapper 仍挂在 c.Writer 上（排队 ping suspend 了 compact
+	// 心跳）：不在其上再叠新实例，避免 wrapper/context 生命周期耦合；compact
+	// 请求继续由既有机制处理。
+	if _, ok := c.Writer.(*openAICompactKeepaliveWriter); ok {
+		return func() {}
 	}
 	return startOpenAISSEKeepalive(c, interval)
 }

@@ -67,10 +67,10 @@ func TestEnsureOpenAIHeaderWaitSSEKeepalive_ReusesActiveHeartbeat(t *testing.T) 
 }
 
 // 排队等待的 ping 会通过 wrapper.Write/Header 的 suspend 停掉 compact 心跳，
-// 但包装器仍挂在 c.Writer 上。后续等待上游响应头时重新启动心跳前必须先解包，
-// 否则每轮尝试都会叠加一层包装器，且 stop 无法恢复到底层 writer。
-func TestEnsureOpenAIHeaderWaitSSEKeepalive_UnwrapsStoppedWrapper(t *testing.T) {
-	c, rec := newCompactBridgeTestContext(t, false)
+// 但包装器仍挂在 c.Writer 上。此时不在其之上再叠新心跳实例，交给 compact 既有
+// 机制处理；普通流式请求不会出现这种 wrapper。
+func TestEnsureOpenAIHeaderWaitSSEKeepalive_SkipsSuspendedCompactWrapper(t *testing.T) {
+	c, _ := newCompactBridgeTestContext(t, false)
 	outerStop := startOpenAISSEKeepalive(c, keepaliveTestInterval)
 	defer outerStop()
 	waitForKeepaliveBeats()
@@ -84,13 +84,11 @@ func TestEnsureOpenAIHeaderWaitSSEKeepalive_UnwrapsStoppedWrapper(t *testing.T) 
 
 	stopNew := ensureOpenAIHeaderWaitSSEKeepalive(c, keepaliveTestInterval)
 	waitForKeepaliveBeats()
-	require.True(t, openAISSEKeepaliveRunning(c))
-	require.Greater(t, c.Writer.Size(), sizeBefore)
 	stopNew()
-
+	require.False(t, openAISSEKeepaliveRunning(c), "已停用 wrapper 上不应叠加新的心跳实例")
+	require.Equal(t, sizeBefore, c.Writer.Size(), "不应再有心跳字节写出")
 	_, stillWrapped := c.Writer.(*openAICompactKeepaliveWriter)
-	require.False(t, stillWrapped, "停拍后不应残留心跳包装器")
-	require.Greater(t, rec.Body.Len(), sizeBefore)
+	require.True(t, stillWrapped)
 }
 
 // 心跳/排队 ping 注释不构成语义输出，不能阻止 request-filtered 换号重放；
@@ -112,4 +110,26 @@ func TestOpenAIRequestFilteredReplaySafe_IgnoresHeartbeatBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, OpenAIRequestFilteredReplaySafe(c, body),
 		"写出语义 SSE 输出后必须拒绝重放")
+}
+
+// 已提交 SSE 流上的 passthrough 错误 message 必须脱敏（账号凭据与自定义
+// upstream 主机名），不能因改走流内错误帧而绕过既有脱敏边界。
+func TestWriteOpenAIPassthroughErrorEnvelope_CommittedSSESanitizesMessage(t *testing.T) {
+	c, rec := newCompactBridgeTestContext(t, false)
+	account := &Account{Credentials: map[string]any{
+		"api_key":  "sk-secret-123456",
+		"base_url": "https://upstream.example",
+	}}
+	stop := startOpenAISSEKeepalive(c, keepaliveTestInterval)
+	waitForKeepaliveBeats()
+	writeOpenAIPassthroughErrorEnvelope(c, account, http.StatusBadGateway, nil,
+		"upstream.example rejected sk-secret-123456")
+	stop()
+
+	body := rec.Body.String()
+	require.Contains(t, body, "event: response.failed")
+	require.NotContains(t, body, "upstream.example")
+	require.NotContains(t, body, "sk-secret-123456")
+	require.Contains(t, body, "[upstream]")
+	require.Contains(t, body, "[redacted]")
 }

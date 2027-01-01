@@ -433,11 +433,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 局部兜底：确保该 handler 内部任何 panic 都不会击穿到进程级。
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
-	// 流式请求在首次进入 Forward 前启动的请求级心跳：跨尝试/换号保持运行，
-	// 避免首拍已提交 200 后在失败切换窗口出现静默；panic/提前返回由 defer 清理。
-	stopRequestSSEKeepalive := func() {}
-	defer func() { stopRequestSSEKeepalive() }()
-	requestSSEKeepaliveStarted := false
 	compactStartedAt := time.Now()
 	defer h.logOpenAIRemoteCompactOutcome(c, compactStartedAt)
 	setOpenAIClientTransportHTTP(c)
@@ -1142,12 +1137,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				}
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
-			}
-			// #9887: 首次 Forward 前启动请求级心跳；后续换号/重试复用同一实例，
-			// 使首拍提交 200 后的失败切换窗口也有 SSE 心跳。
-			if reqStream && !requestSSEKeepaliveStarted {
-				requestSSEKeepaliveStarted = true
-				stopRequestSSEKeepalive = service.StartOpenAIStreamSSEKeepalive(c, h.openAICompactKeepaliveInterval())
 			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
