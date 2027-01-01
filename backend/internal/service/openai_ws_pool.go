@@ -94,6 +94,9 @@ type openAIWSHandshakeCompatibilityKey struct {
 	// reportedIdentity 是握手头中由请求头覆写变量（{{user_id}} 等）生成的部分。
 	// 握手头建连后不可变，上报身份不同的请求绝不能共用连接，否则用户会被张冠李戴。
 	reportedIdentity string
+	// proxyURL is the exit the connection was dialed through. It cannot change
+	// afterwards, so a connection must not outlive a change of the account's exit.
+	proxyURL string
 }
 
 type openAIWSConnLease struct {
@@ -2371,10 +2374,18 @@ func normalizeOpenAIWSBetaFeatures(headers http.Header) string {
 	return strings.Join(normalized, ",")
 }
 
+func openAIWSAccountProxyURL(account *Account) string {
+	if account == nil || account.ProxyID == nil || account.Proxy == nil {
+		return ""
+	}
+	return stringsTrim(account.Proxy.URL())
+}
+
 func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Header) openAIWSHandshakeCompatibilityKey {
 	key := openAIWSHandshakeCompatibilityKey{
 		betaFeatures:     normalizeOpenAIWSBetaFeatures(headers),
 		reportedIdentity: account.headerOverrideReportedIdentity(headers),
+		proxyURL:         openAIWSAccountProxyURL(account),
 	}
 	mode := activeCodexFingerprintMode(account)
 	if mode == codexFingerprintOff {
