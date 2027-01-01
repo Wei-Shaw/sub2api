@@ -21,12 +21,18 @@
     </button>
 
     <Transition name="date-picker-dropdown">
-      <div v-if="isOpen" class="date-picker-dropdown">
+      <div
+        v-if="isOpen"
+        ref="dropdownRef"
+        class="date-picker-dropdown"
+        :style="dropdownStyle"
+      >
         <!-- Quick presets -->
         <div class="date-picker-presets">
           <button
             v-for="preset in presets"
             :key="preset.value"
+            type="button"
             @click="selectPreset(preset)"
             :class="['date-picker-preset', isPresetActive(preset) && 'date-picker-preset-active']"
           >
@@ -66,7 +72,7 @@
 
         <!-- Apply button -->
         <div class="date-picker-actions">
-          <button @click="apply" class="date-picker-apply">
+          <button type="button" @click="apply" class="date-picker-apply">
             {{ t('dates.apply') }}
           </button>
         </div>
@@ -76,7 +82,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -104,6 +110,8 @@ const { t, locale } = useI18n()
 
 const isOpen = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
+const dropdownRef = ref<HTMLElement | null>(null)
+const dropdownStyle = ref<Record<string, string>>({})
 const localStartDate = ref(props.startDate)
 const localEndDate = ref(props.endDate)
 const activePreset = ref<string | null>('last24Hours')
@@ -256,8 +264,66 @@ const onDateChange = () => {
   }
 }
 
+const updateDropdownPosition = () => {
+  if (!isOpen.value || !containerRef.value || typeof window === 'undefined') return
+
+  const rect = containerRef.value.getBoundingClientRect()
+  const vw = document.documentElement.clientWidth || window.innerWidth
+  const vh = window.innerHeight
+  const margin = 8
+  const gap = 8
+
+  if (vw <= 0 || vh <= 0) return
+
+  const isCompact = vw < 640
+  const maxAvailableWidth = Math.max(240, vw - margin * 2)
+  const measuredWidth = dropdownRef.value?.offsetWidth || 0
+  const panelWidth = isCompact
+    ? Math.min(340, maxAvailableWidth)
+    : Math.min(Math.max(320, measuredWidth || 352), maxAvailableWidth)
+
+  const left = Math.max(margin, Math.min(rect.left, vw - panelWidth - margin))
+  const measuredHeight = dropdownRef.value?.offsetHeight || (isCompact ? 360 : 300)
+  const spaceBelow = vh - rect.bottom - margin - gap
+  const spaceAbove = rect.top - margin - gap
+
+  let top = rect.bottom + gap
+  if (measuredHeight > spaceBelow && spaceAbove > spaceBelow) {
+    top = Math.max(margin, rect.top - measuredHeight - gap)
+  } else {
+    top = Math.max(margin, Math.min(top, Math.max(margin, vh - Math.min(measuredHeight, vh - margin * 2) - margin)))
+  }
+
+  const maxHeight = Math.max(200, vh - margin * 2)
+  const nextStyle: Record<string, string> = {
+    position: 'fixed',
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    maxWidth: `${Math.round(maxAvailableWidth)}px`,
+    maxHeight: `${Math.round(maxHeight)}px`
+  }
+
+  if (isCompact) {
+    nextStyle.width = `${Math.round(panelWidth)}px`
+  }
+
+  dropdownStyle.value = nextStyle
+}
+
+const handleViewportChange = () => {
+  if (isOpen.value) {
+    updateDropdownPosition()
+  }
+}
+
 const toggle = () => {
   isOpen.value = !isOpen.value
+  if (isOpen.value) {
+    nextTick(() => {
+      updateDropdownPosition()
+      nextTick(updateDropdownPosition)
+    })
+  }
 }
 
 const apply = () => {
@@ -311,6 +377,8 @@ watch(
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
   document.addEventListener('keydown', handleEscape)
+  window.addEventListener('resize', handleViewportChange)
+  window.addEventListener('scroll', handleViewportChange, true)
   // Initialize active preset detection
   onDateChange()
 })
@@ -318,13 +386,15 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside)
   document.removeEventListener('keydown', handleEscape)
+  window.removeEventListener('resize', handleViewportChange)
+  window.removeEventListener('scroll', handleViewportChange, true)
 })
 </script>
 
 <style scoped>
 .date-picker-trigger {
-  @apply flex items-center gap-2;
-  @apply rounded-lg px-3 py-2 text-sm;
+  @apply flex h-10 items-center gap-2;
+  @apply rounded-lg px-3 text-sm;
   @apply bg-white dark:bg-dark-800;
   @apply border border-gray-200 dark:border-dark-600;
   @apply text-gray-700 dark:text-gray-300;
@@ -351,13 +421,13 @@ onUnmounted(() => {
 }
 
 .date-picker-dropdown {
-  @apply absolute left-0 z-[100] mt-2;
+  @apply fixed z-[100];
   @apply bg-white dark:bg-dark-800;
   @apply rounded-xl;
   @apply border border-gray-200 dark:border-dark-700;
   @apply shadow-lg shadow-black/10 dark:shadow-black/30;
-  @apply overflow-hidden;
-  @apply min-w-[320px];
+  @apply overflow-y-auto overflow-x-hidden;
+  @apply max-w-[calc(100vw-1rem)] sm:min-w-[320px];
 }
 
 .date-picker-presets {
@@ -365,7 +435,7 @@ onUnmounted(() => {
 }
 
 .date-picker-preset {
-  @apply rounded-md px-3 py-1.5 text-xs font-medium;
+  @apply rounded-md px-3 py-2 text-xs font-medium sm:py-1.5;
   @apply text-gray-600 dark:text-gray-400;
   @apply hover:bg-gray-100 dark:hover:bg-dark-700;
   @apply transition-colors duration-150;
@@ -381,11 +451,11 @@ onUnmounted(() => {
 }
 
 .date-picker-custom {
-  @apply flex items-end gap-2 p-3;
+  @apply flex flex-col gap-2.5 p-3 sm:flex-row sm:items-end sm:gap-2;
 }
 
 .date-picker-field {
-  @apply flex-1;
+  @apply min-w-0 flex-1;
 }
 
 .date-picker-label {
@@ -393,7 +463,7 @@ onUnmounted(() => {
 }
 
 .date-picker-input {
-  @apply w-full rounded-md px-2 py-1.5 text-sm;
+  @apply w-full min-w-0 rounded-md px-2.5 py-2 text-sm sm:px-2 sm:py-1.5;
   @apply bg-gray-50 dark:bg-dark-700;
   @apply border border-gray-200 dark:border-dark-600;
   @apply text-gray-900 dark:text-gray-100;
@@ -410,15 +480,15 @@ onUnmounted(() => {
 }
 
 .date-picker-separator {
-  @apply flex items-center justify-center pb-1;
+  @apply hidden items-center justify-center pb-1 sm:flex;
 }
 
 .date-picker-actions {
-  @apply flex justify-end p-2 pt-0;
+  @apply flex justify-end p-3 pt-0 sm:p-2 sm:pt-0;
 }
 
 .date-picker-apply {
-  @apply rounded-lg px-4 py-1.5 text-sm font-medium;
+  @apply w-full rounded-lg px-4 py-2 text-sm font-medium sm:w-auto sm:py-1.5;
   @apply bg-primary-600 text-white;
   @apply hover:bg-primary-700;
   @apply transition-colors duration-150;

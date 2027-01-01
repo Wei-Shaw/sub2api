@@ -93,4 +93,46 @@ describe('DateRangePicker', () => {
       }
     ])
   })
+
+  it('clamps dropdown inside a 390px mobile viewport without clipping right edge', async () => {
+    const origWidth = window.innerWidth
+    const origHeight = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 390, configurable: true })
+
+    try {
+      const wrapper = mount(DateRangePicker, {
+        props: {
+          startDate: '2026-12-25',
+          endDate: '2026-12-26'
+        },
+        global: {
+          stubs: {
+            Icon: true
+          }
+        }
+      })
+
+      vi.spyOn(wrapper.element, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(96, 200, 150, 40)
+      )
+
+      await wrapper.find('.date-picker-trigger').trigger('click')
+      await wrapper.vm.$nextTick()
+      await wrapper.vm.$nextTick()
+
+      const dropdown = wrapper.find('.date-picker-dropdown')
+      expect(dropdown.exists()).toBe(true)
+      const style = (dropdown.element as HTMLElement).style
+      const left = parseFloat(style.left)
+      const width = parseFloat(style.width)
+      expect(style.position).toBe('fixed')
+      expect(left).toBeGreaterThanOrEqual(8)
+      expect(left + width).toBeLessThanOrEqual(390 - 8)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origHeight, configurable: true })
+    }
+  })
 })

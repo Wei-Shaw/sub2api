@@ -50,8 +50,20 @@ function onTooltipLeave(event: MouseEvent) {
   closeTooltip()
 }
 
+function isTouchLikeDevice(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(hover: none)').matches
+  )
+}
+
+function isInteractiveClickMode(): boolean {
+  return props.trigger === 'click' || isTouchLikeDevice()
+}
+
 function onClick(event: MouseEvent) {
-  if (props.trigger !== 'click') return
+  if (!isInteractiveClickMode()) return
   event.stopPropagation()
   if (show.value) {
     closeTooltip()
@@ -61,7 +73,7 @@ function onClick(event: MouseEvent) {
 }
 
 function onDocumentClick(event: MouseEvent) {
-  if (props.trigger !== 'click' || !show.value) return
+  if (!isInteractiveClickMode() || !show.value) return
   const target = event.target as Node | null
   if (!target) return
   if (triggerRef.value?.contains(target) || tooltipRef.value?.contains(target)) return
@@ -69,7 +81,7 @@ function onDocumentClick(event: MouseEvent) {
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {
-  if (props.trigger !== 'click') return
+  if (!isInteractiveClickMode()) return
   if (event.key === 'Escape') {
     closeTooltip()
   }
@@ -145,7 +157,7 @@ onBeforeUnmount(() => {
         v-show="show"
         role="tooltip"
         :class="[
-          'fixed z-[99999] rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-white shadow-xl ring-1 ring-white/10 selection:bg-primary-200 selection:text-gray-900 before:absolute before:inset-x-0 before:h-3 dark:bg-gray-800 dark:selection:bg-primary-200 dark:selection:text-gray-900',
+          'fixed z-[99999] max-w-[calc(100vw-1rem)] break-words rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-white shadow-xl ring-1 ring-white/10 selection:bg-primary-200 selection:text-gray-900 before:absolute before:inset-x-0 before:h-3 dark:bg-gray-800 dark:selection:bg-primary-200 dark:selection:text-gray-900',
           placeBelow ? 'before:bottom-full' : 'before:top-full',
           props.widthClass,
         ]"
