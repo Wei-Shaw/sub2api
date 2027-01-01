@@ -42,10 +42,13 @@ func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter t
 	}
 }
 
-func TestAntigravityCompatEmptyStreamAfterKeepaliveIsCommittedNoContent(t *testing.T) {
+func TestAntigravityCompatEmptyStreamAfterKeepaliveStaysFailover(t *testing.T) {
 	err := runCompatStreamToEnd(t, 10*time.Millisecond, time.Second, 50*time.Millisecond)
-	require.Error(t, err)
-	require.True(t, IsAntigravityCompatCommittedNoContent(err), "got %v", err)
+	var failoverErr *UpstreamFailoverError
+	require.True(t, errors.As(err, &failoverErr), "got %v", err)
+	require.True(t, failoverErr.RetryableOnSameAccount)
+	require.True(t, failoverErr.RequestScopedTransient)
+	require.False(t, IsAntigravityCompatCommittedNoContent(err))
 }
 
 func TestAntigravityCompatPreContentTimeoutAfterKeepaliveIsCommittedNoContent(t *testing.T) {
@@ -59,6 +62,8 @@ func TestAntigravityCompatEmptyStreamBeforeKeepaliveStaysFailover(t *testing.T) 
 	err := runCompatStreamToEnd(t, time.Second, 2*time.Second, 10*time.Millisecond)
 	var failoverErr *UpstreamFailoverError
 	require.True(t, errors.As(err, &failoverErr), "got %v", err)
+	require.True(t, failoverErr.RetryableOnSameAccount)
+	require.True(t, failoverErr.RequestScopedTransient)
 	require.False(t, IsAntigravityCompatCommittedNoContent(err))
 }
 

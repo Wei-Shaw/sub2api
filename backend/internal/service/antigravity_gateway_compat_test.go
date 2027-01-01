@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -922,6 +924,7 @@ func TestAntigravityCompatEmptyStreamTriggersFailover(t *testing.T) {
 			var failoverErr *UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.True(t, failoverErr.RequestScopedTransient)
 			require.Empty(t, recorder.Body.String())
 			require.Empty(t, recorder.Header().Get("Content-Type"))
 		})
@@ -967,6 +970,7 @@ func TestAntigravityCompatUsageOnlyStreamTriggersFailover(t *testing.T) {
 			var failoverErr *UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.True(t, failoverErr.RequestScopedTransient)
 			require.Empty(t, recorder.Body.String())
 			require.Empty(t, recorder.Header().Get("Content-Type"))
 		})
@@ -1215,10 +1219,9 @@ func TestAntigravityCompatHandlerPreContentKeepalive(t *testing.T) {
 		name    string
 		adapter func() antigravityCompatStreamAdapter
 		line    string
-		want    string
 	}{
-		{"silent chat", func() antigravityCompatStreamAdapter { return newAntigravityChatStreamAdapter("gemini-3.1-pro", false) }, "", `"upstream_error"`},
-		{"signature-only responses", func() antigravityCompatStreamAdapter { return newAntigravityResponsesStreamAdapter("gemini-3.1-pro") }, `data: {"response":{"candidates":[{"content":{"parts":[{"thoughtSignature":"sig","text":""}]}}]}}` + "\n\n", "event: error"},
+		{"silent chat", func() antigravityCompatStreamAdapter { return newAntigravityChatStreamAdapter("gemini-3.1-pro", false) }, ""},
+		{"signature-only responses", func() antigravityCompatStreamAdapter { return newAntigravityResponsesStreamAdapter("gemini-3.1-pro") }, `data: {"response":{"candidates":[{"content":{"parts":[{"thoughtSignature":"sig","text":""}]}}]}}` + "\n\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 30}, nil)
@@ -1245,9 +1248,14 @@ func TestAntigravityCompatHandlerPreContentKeepalive(t *testing.T) {
 			}
 			require.Equal(t, ": ping\n\n", recorder.Body.String())
 			require.NoError(t, pipeWriter.Close())
-			require.Error(t, <-done)
-			require.Contains(t, recorder.Body.String(), tt.want)
-			require.True(t, IsResponseCommitted(c))
+			err := <-done
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.True(t, failoverErr.RequestScopedTransient)
+			require.Equal(t, ": ping\n\n", recorder.Body.String())
+			require.False(t, IsResponseCommitted(c))
+			require.Less(t, OpenAICompactKeepaliveAdjustedWrittenSize(c), 0)
 		})
 	}
 }
@@ -1273,10 +1281,15 @@ func TestAntigravityCompatHandlerRepeatsPreContentKeepalive(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(55 * time.Millisecond)
 		require.NoError(t, pipeWriter.Close())
-		require.Error(t, <-done)
+		err := <-done
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.True(t, failoverErr.RetryableOnSameAccount)
+		require.True(t, failoverErr.RequestScopedTransient)
 		require.GreaterOrEqual(t, strings.Count(recorder.Body.String(), ": ping\n\n"), 3)
-		require.Contains(t, recorder.Body.String(), "event: error")
-		require.True(t, IsResponseCommitted(c))
+		require.NotContains(t, recorder.Body.String(), "event: error")
+		require.False(t, IsResponseCommitted(c))
+		require.Less(t, OpenAICompactKeepaliveAdjustedWrittenSize(c), 0)
 	})
 }
 
@@ -1373,31 +1386,51 @@ func TestAntigravityCompatHandlerErrorsAfterPreContentPing(t *testing.T) {
 	}
 }
 
-func TestAntigravityCompatEmptyAfterKeepaliveReportsStreamError(t *testing.T) {
+func TestAntigravityCompatEmptyAfterKeepaliveTriggersFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tt := range []struct {
 		name    string
-		adapter antigravityCompatStreamAdapter
-		want    string
+		adapter func() antigravityCompatStreamAdapter
 	}{
-		{"chat completions", newAntigravityChatStreamAdapter("gemini-3.1-pro", false), `"upstream_error"`},
-		{"responses", newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "event: error"},
+		{"chat completions", func() antigravityCompatStreamAdapter { return newAntigravityChatStreamAdapter("gemini-3.1-pro", false) }},
+		{"responses", func() antigravityCompatStreamAdapter { return newAntigravityResponsesStreamAdapter("gemini-3.1-pro") }},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tt.name+"/empty_stream_helper", func(t *testing.T) {
 			c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
 			writer := newAntigravityClientWriter(c.Writer, c.Writer, "test")
 			writer.beforeFirstWrite = func() { c.Header("Content-Type", "text/event-stream") }
 			start := time.Now().Add(-20 * time.Second)
-			session := newAntigravityCompatStreamSession("gemini-3.1-pro", start, tt.adapter, writer)
+			session := newAntigravityCompatStreamSession("gemini-3.1-pro", start, tt.adapter(), writer)
+			session.c = c
 			session.consumeClaudeData("message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant"}}`)
 			session.writePreContentKeepalive(start.Add(15 * time.Second))
 			result, err := handleAntigravityCompatEmptyStream(c, session)
-			require.Error(t, err)
 			var failoverErr *UpstreamFailoverError
-			require.NotErrorAs(t, err, &failoverErr)
-			require.NotNil(t, result)
-			require.True(t, IsResponseCommitted(c))
-			require.Contains(t, recorder.Body.String(), tt.want)
+			require.ErrorAs(t, err, &failoverErr)
+			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.True(t, failoverErr.RequestScopedTransient)
+			require.Nil(t, result)
+			require.False(t, IsResponseCommitted(c))
+			require.Equal(t, ": ping\n\n", recorder.Body.String())
+			require.Less(t, OpenAICompactKeepaliveAdjustedWrittenSize(c), 0)
+		})
+		t.Run(tt.name+"/session_finish", func(t *testing.T) {
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+			writer := newAntigravityClientWriter(c.Writer, c.Writer, "test")
+			writer.beforeFirstWrite = func() { c.Header("Content-Type", "text/event-stream") }
+			start := time.Now().Add(-20 * time.Second)
+			session := newAntigravityCompatStreamSession("gemini-3.1-pro", start, tt.adapter(), writer)
+			session.c = c
+			session.writePreContentKeepalive(start.Add(15 * time.Second))
+			result, err := session.finish()
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.True(t, failoverErr.RequestScopedTransient)
+			require.Nil(t, result)
+			require.False(t, IsResponseCommitted(c))
+			require.Equal(t, ": ping\n\n", recorder.Body.String())
+			require.Less(t, OpenAICompactKeepaliveAdjustedWrittenSize(c), 0)
 		})
 	}
 }
@@ -1625,4 +1658,149 @@ func TestAntigravityCompatInterleavedThoughtChunksResetIdleTimeout(t *testing.T)
 	require.Contains(t, out, "event: response.reasoning_summary_text.delta")
 	require.Contains(t, out, "event: response.completed")
 	require.NotContains(t, out, "stream_timeout")
+}
+
+func TestAntigravityCompatEmptyStreamLogsTruncatedUpstreamTailLines(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	longSig := strings.Repeat("SIG12345", 120) // 960 bytes
+	longLine := `data: {"response":{"responseId":"resp_tail","candidates":[{"content":{"parts":[{"thoughtSignature":"` +
+		longSig + `","text":""}]},"finishReason":"SAFETY"}],"usageMetadata":{"promptTokenCount":42,"candidatesTokenCount":0}}}`
+
+	var lines []string
+	for i := 1; i <= 7; i++ {
+		lines = append(lines, fmt.Sprintf(`data: {"response":{"responseId":"resp_%d","usageMetadata":{"promptTokenCount":%d}}}`, i, i))
+	}
+	lines = append(lines, longLine, "data: [DONE]")
+
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+	c, _ := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(strings.Join(lines, "\n\n") + "\n\n")),
+	}
+
+	result, err := svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-3.1-pro-high")
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.RetryableOnSameAccount)
+	require.True(t, failoverErr.RequestScopedTransient)
+
+	logged := logBuf.String()
+	require.Contains(t, logged, "antigravity_compat_empty_stream")
+	require.Contains(t, logged, "upstream_data_lines=9")
+	// Only the last 5 data lines should be retained (resp_5..resp_7, longLine, [DONE]).
+	require.NotContains(t, logged, "resp_1")
+	require.NotContains(t, logged, "resp_4")
+	require.Contains(t, logged, "resp_5")
+	require.Contains(t, logged, "resp_7")
+	// Long line must be truncated while preserving both the start and end (finishReason/usageMetadata).
+	require.Contains(t, logged, "resp_tail")
+	require.Contains(t, logged, "...")
+	require.Contains(t, logged, "SAFETY")
+	require.Contains(t, logged, "promptTokenCount")
+	require.NotContains(t, logged, longSig)
+	require.Contains(t, logged, "[DONE]")
+}
+
+func TestTruncateAntigravityCompatTailLineUTF8Safe(t *testing.T) {
+	prefix := strings.Repeat("你", 60)
+	suffix := strings.Repeat("好", 60)
+	input := prefix + "MID" + suffix
+	out := truncateAntigravityCompatTailLine(input, 100)
+	require.LessOrEqual(t, len(out), 100)
+	require.True(t, utf8.ValidString(out))
+	require.True(t, strings.HasPrefix(out, "你"))
+	require.True(t, strings.HasSuffix(out, "好"))
+	require.Contains(t, out, "...")
+}
+
+func TestAntigravityCompatRetryAfterUncommittedKeepaliveHandlesTimeoutAndReadErrorAsSSE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want string
+	}{
+		{"read error", time.Second, "stream_read_error"},
+		{"timeout", 25 * time.Millisecond, "stream_timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+			// Simulate prior attempt having written only a pre-content keepalive (IsResponseCommitted is false).
+			c.Header("Content-Type", "text/event-stream")
+			c.Status(http.StatusOK)
+			n, err := c.Writer.Write([]byte(antigravityCompatKeepaliveLine))
+			require.NoError(t, err)
+			RecordOpenAIStreamKeepaliveBytes(c, n)
+			require.False(t, IsResponseCommitted(c))
+			require.True(t, c.Writer.Written())
+
+			reader, pipeWriter := io.Pipe()
+			defer func() { _ = reader.Close() }()
+			defer func() { _ = pipeWriter.Close() }()
+			if tc.name == "read error" {
+				go func() {
+					time.Sleep(10 * time.Millisecond)
+					_ = pipeWriter.CloseWithError(io.ErrUnexpectedEOF)
+				}()
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
+			_, err = svc.handleAntigravityCompatStreamWithKeepaliveInterval(
+				c, resp, time.Now(), "gemini-3.1-pro",
+				newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "test", time.Second, tc.wait,
+			)
+			require.Error(t, err)
+			require.True(t, IsResponseCommitted(c))
+			require.Contains(t, recorder.Body.String(), ": ping\n\n")
+			require.Contains(t, recorder.Body.String(), tc.want)
+			if tc.name == "timeout" {
+				require.True(t, IsAntigravityCompatCommittedNoContent(err))
+			}
+		})
+	}
+}
+
+func TestAntigravityCompatResponsesErrorAfterKeepaliveEmitsResponseFailedSSE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{ID: 1, Platform: PlatformAntigravity, Type: AccountTypeOAuth}
+	for name, tc := range map[string]struct {
+		write func(*gin.Context) error
+		want  string
+	}{
+		"direct": {
+			write: func(c *gin.Context) error {
+				return (&AntigravityGatewayService{}).writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", "bad input")
+			},
+			want: `"bad input"`,
+		},
+		"mapped": {
+			write: func(c *gin.Context) error {
+				return (&AntigravityGatewayService{}).writeMappedAntigravityCompatError(c, account, http.StatusBadRequest, "rid", []byte(`{"error":{"message":"bad input"}}`))
+			},
+			want: `"code":"upstream_error"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, rec := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+			c.Header("Content-Type", "text/event-stream")
+			n, err := io.WriteString(c.Writer, antigravityCompatKeepaliveLine)
+			require.NoError(t, err)
+			RecordOpenAIStreamKeepaliveBytes(c, n)
+
+			_ = tc.write(c)
+			body := rec.Body.String()
+			require.True(t, strings.HasPrefix(body, ": ping\n\nevent: response.failed\ndata: {"), body)
+			require.Contains(t, body, tc.want)
+			require.True(t, IsResponseCommitted(c))
+		})
+	}
 }
