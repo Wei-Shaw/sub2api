@@ -117,6 +117,19 @@ func (s *AccountTestService) FPGet(ctx context.Context, k FPKey, version int) (F
 
 // Append immutable revisions. Two writers cannot silently overwrite one another.
 func (s *AccountTestService) FPSave(ctx context.Context, p FPProfile) (FPProfile, error) {
+	for i := range p.Samples {
+		x := &p.Samples[i]
+		if x.Input != "" {
+			if len(x.Numbers) != 0 || x.Extra {
+				return p, errors.New("请勿同时提交文本和已解析样本")
+			}
+			x.Numbers, x.Extra = fpParse(x.Input)
+			x.Input = ""
+		}
+		if x.Extra && x.Numbers == nil {
+			x.Numbers = []int{}
+		}
+	}
 	if err := p.validate(); err != nil {
 		return p, err
 	}
@@ -209,7 +222,7 @@ func (s *AccountTestService) fpCheck(ctx context.Context, q FPRequest, plan *FPP
 	if plan != nil {
 		r.PlanID = plan.ID
 		r.Attempt, r.Attempts = plan.Completed+1, plan.Attempts
-		if err := fpPlanEligible(a, origin, len(samples), plan); err != nil {
+		if err := fpPlanEligible(a, origin, samples, plan); err != nil {
 			return zero, err
 		}
 	}

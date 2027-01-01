@@ -1,4 +1,8 @@
 export default {
+  shapeRange: '参考样本含 {count} 个整数，越界 {outside} 个，含其他内容 {extra}/{total} 条。可比较数值分布 {numeric} 条。',
+  unusual: '超出参考范围',
+  extra: '含其他内容',
+  summary: '{count} / 328 个整数 · 越界 {outside} 个',
   title: '模型指纹',
   library: '指纹库',
   check: '检测',
@@ -55,7 +59,7 @@ export default {
   showPrompt: '查看探针',
   copy: '复制探针',
   sequence: '样本序列',
-  placeholder: '粘贴 328 个整数（1～355）',
+  placeholder: '粘贴模型回复，数量或格式不符也可入库',
   save: '确认并入库',
   versions: '版本与样本',
   noVersions: '暂无版本',
@@ -129,7 +133,7 @@ export default {
   planChange: '{action}这条计划？已发出的请求可能产生用量。保留历史，不恢复账号。',
   saved: '已保存 v{v} · {n} 条样本',
   trust: '确认 {n} 条样本来源可信，型号与设置为 {model} / {effort}，并保存为新版本？',
-  invalid: '请粘贴 328 个 1 到 355 的整数。当前有 {n} 项。',
+  invalid: '请粘贴非空回复，最多 16 KiB。',
   importConfirm: '导入 {model} / {effort}，共 {n} 条。仅导入可信数据。跨站迁移请核对来源编号。',
   run: '将发送最多 {n} 次真实请求，消耗额度。不会改变账号调度。',
   waiting: '第 {i} / {total} 次 · 等待返回',
@@ -155,5 +159,5 @@ export default {
   requested: '请求　',
   mapped: '映射　',
   response: '回报　',
-  raw: '查看原始序列'
+  raw: '查看提取的整数'
 }

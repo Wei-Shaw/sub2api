@@ -109,7 +109,7 @@ func fpRead(body io.Reader, r *FPResult) {
 			return
 		case "response.output_text.delta":
 			_, _ = buf.WriteString(gjson.GetBytes(data, "delta").String())
-			if buf.Len() > 16384 {
+			if buf.Len() > fpTextLimit {
 				return
 			}
 		case "response.completed", "response.done":
@@ -141,15 +141,19 @@ func fpRead(body io.Reader, r *FPResult) {
 					}
 				}
 			}
+			if final.Len() > fpTextLimit {
+				r.Message = "输出超出安全长度限制"
+				return
+			}
 			if buf.Len() == 0 {
 				_, _ = buf.WriteString(final.String())
 			} else if final.Len() > 0 && buf.String() != final.String() {
 				r.Message = "流式文本与完成事件不一致"
 				return
 			}
-			r.Sample.Numbers = fpParse(buf.String())
+			r.Sample.Numbers, r.Sample.Extra = fpParse(buf.String())
 			if r.Sample.Numbers == nil {
-				r.Message = "未严格返回 328 个 1～355 的整数，已排除"
+				r.Message = "未收到可分析的输出文本"
 				return
 			}
 			r.State = "collected"

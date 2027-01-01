@@ -6,7 +6,7 @@ import Icon from '@/components/icons/Icon.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { apiClient } from '@/api/client'
 
-type Sample = { Numbers: number[]; Source: number; Origin?: string; At?: string }
+type Sample = { Numbers: number[]; Extra?: boolean; Input?: string; Source: number; Origin?: string; At?: string }
 type Key = { Model: string; Effort: string; Suite: string; Version: number }
 type Entry = Key & { At: string; Count: number }
 type Profile = Key & { Samples: Sample[] }
@@ -29,6 +29,15 @@ type Result = Key & {
   Excluded: number
   Usable: number
   Sample: Sample
+  NumericUsable?: number
+  Shape?: {
+    MinCount: number
+    MaxCount: number
+    MinOutside: number
+    MaxOutside: number
+    WithExtra: number
+    Unusual: boolean
+  }
   Distance?: Distance
   Envelope?: Distance
 }
@@ -120,7 +129,20 @@ const tabs = [
   ['schedules', 'clock'],
   ['history', 'document']
 ] as const
-const numberCount = computed(() => text.value.match(/[0-9０-９]+/g)?.length || 0)
+const numberCount = computed(() => {
+  const tokens = text.value.replace(/[０-９＋－．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .match(/[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/g)
+  return tokens?.filter((v) => /^[+-]?[0-9]+$/.test(v) && Number.isSafeInteger(Number(v))).length || 0
+})
+function sampleSummary(sample: Sample) {
+  return t('admin.fingerprints.summary', {
+    count: sample.Numbers?.length || 0,
+    outside: sample.Numbers?.filter((n) => n < 1 || n > 355).length || 0
+  }) + (sample.Extra ? ' · ' + t('admin.fingerprints.extra') : '')
+}
+function span(low: number, high: number) {
+  return low === high ? String(low) : low + '–' + high
+}
 const planMin = computed(() => (autoPause.value ? 10 : 5))
 function policy(n: number) {
   return n === 0
@@ -337,16 +359,12 @@ async function copyProbe() {
   message.value = t('admin.fingerprints.copied')
 }
 function manual() {
-  const parts = text.value
-    .normalize('NFKC')
-    .trim()
-    .split(/[\s,，、;；|]+/u)
-    .filter(Boolean)
-  if (parts.length !== 328 || !parts.every((v) => /^[0-9]+$/.test(v) && Number(v) >= 1 && Number(v) <= 355)) {
-    error.value = t('admin.fingerprints.invalid', { n: parts.length })
+  const input = text.value.trim()
+  if (!input || new TextEncoder().encode(input).length > 16384) {
+    error.value = t('admin.fingerprints.invalid')
     return
   }
-  void append([{ Numbers: parts.map(Number), Source: source.value }])
+  void append([{ Numbers: [], Source: source.value, Input: input }])
 }
 async function importFile(event: Event) {
   const el = event.target as HTMLInputElement
@@ -448,7 +466,7 @@ async function run() {
       const r = log.Result
       if (
         !['collected', 'consistent', 'shift', 'review', 'unknown'].includes(r.State) ||
-        !r.Sample.Numbers?.length
+        (!r.Sample.Numbers?.length && !r.Sample.Extra)
       )
         break
       if (i + 1 < total) {
@@ -700,9 +718,9 @@ onUnmounted(() => {
               <details v-for="(s, i) in preview.Samples" :key="i">
                 <summary>
                   {{ name(s.Source) }} · {{ shortDate(s.At || '') }} ·
-                  {{ t('admin.fingerprints.distinct', { n: new Set(s.Numbers).size }) }}
+                  {{ sampleSummary(s) }}
                 </summary>
-                <p class="max-h-36 overflow-auto">{{ s.Numbers.join(' ') }}</p>
+                <p v-if="s.Numbers?.length" class="max-h-36 overflow-auto">{{ s.Numbers.join(' ') }}</p>
                 <button v-if="preview.Version === latest?.Version" class="link" @click="revise(preview, i)">
                   {{ t('admin.fingerprints.remove') }}
                 </button>
@@ -1025,6 +1043,24 @@ onUnmounted(() => {
                 })
               }}
             </p>
+            <div
+              v-if="selectedResult.Sample.Numbers?.length || selectedResult.Sample.Extra"
+              class="rounded-lg bg-gray-50 p-3 dark:bg-dark-700"
+            >
+              <strong>{{ sampleSummary(selectedResult.Sample) }}</strong>
+              <span v-if="selectedResult.Shape?.Unusual" class="ml-2 text-amber-700 dark:text-amber-300">
+                {{ t('admin.fingerprints.unusual') }}
+              </span>
+              <p v-if="selectedResult.Shape">
+                {{ t('admin.fingerprints.shapeRange', {
+                  count: span(selectedResult.Shape.MinCount, selectedResult.Shape.MaxCount),
+                  outside: span(selectedResult.Shape.MinOutside, selectedResult.Shape.MaxOutside),
+                  extra: selectedResult.Shape.WithExtra,
+                  total: selectedResult.Usable,
+                  numeric: selectedResult.NumericUsable
+                }) }}
+              </p>
+            </div>
             <div v-if="selectedResult.Distance && selectedResult.Envelope" class="overflow-x-auto">
               <table class="w-full text-left">
                 <thead>

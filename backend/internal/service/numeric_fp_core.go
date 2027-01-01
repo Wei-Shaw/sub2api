@@ -1,10 +1,10 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"regexp"
-	"strings"
 	"time"
 )
 
@@ -19,6 +19,8 @@ type FPKey struct {
 }
 type FPSample struct {
 	Numbers []int
+	Extra   bool   `json:",omitempty"`
+	Input   string `json:",omitempty"` // manual entry only, cleared before persistence
 	Source  int64  // 0 means externally collected with no local account ID
 	Origin  string // optional opaque source link preserved through export
 	At      time.Time
@@ -53,6 +55,8 @@ type FPResult struct {
 	Sample            FPSample
 	Usable            int
 	Excluded          int
+	Shape             *FPShape `json:",omitempty"`
+	NumericUsable     int
 	Distance          *FPDistance
 	Envelope          *FPDistance
 }
@@ -71,12 +75,12 @@ func (k FPKey) valid() bool {
 	return false
 }
 
-func fpNumbers(nums []int) bool {
-	if len(nums) != 328 {
+func fpNumbers(nums []int, extra bool) bool {
+	if len(nums) > fpMaxItems || (len(nums) == 0 && !extra) {
 		return false
 	}
 	for _, n := range nums {
-		if n < 1 || n > 355 {
+		if n < -fpMaxInteger || n > fpMaxInteger {
 			return false
 		}
 	}
@@ -87,12 +91,16 @@ func (p FPProfile) validate() error {
 	if !p.valid() || p.Version < 0 || len(p.Samples) > 200 {
 		return errors.New("模型、推理档位或探针版本无效，单集最多 200 条")
 	}
-	seen := map[[328]int]bool{}
+	seen := map[string]bool{}
 	for _, r := range p.Samples {
-		if !fpNumbers(r.Numbers) || r.Source < 0 || r.Source > 9007199254740991 || (r.Origin != "" && !fpOrigin.MatchString(r.Origin)) {
-			return errors.New("样本必须是 328 个 1～355 的整数，且来源字段合法")
+		if r.Input != "" || !fpNumbers(r.Numbers, r.Extra) || r.Source < 0 || r.Source > 9007199254740991 || (r.Origin != "" && !fpOrigin.MatchString(r.Origin)) {
+			return errors.New("样本超限、内容为空或来源字段无效")
 		}
-		key := [328]int(r.Numbers)
+		b, _ := json.Marshal(r.Numbers)
+		key := string(b)
+		if r.Extra {
+			key += "+"
+		}
 		if seen[key] {
 			return errors.New("存在完全相同的序列，请勿重复入库")
 		}
@@ -119,9 +127,19 @@ type fpVector struct {
 
 func fpFeatures(xs []int) fpVector {
 	var f fpVector
+	valid := make([]int, 0, len(xs))
+	for _, x := range xs {
+		if x >= 1 && x <= 355 {
+			valid = append(valid, x)
+		}
+	}
+	xs = valid
+	if len(xs) == 0 {
+		return f
+	}
 	var mean, den float64
 	for _, v := range xs {
-		f.hist[v]++
+		f.hist[v] += 1 / float64(len(xs))
 		mean += float64(v)
 	}
 	mean /= float64(len(xs))
@@ -147,18 +165,20 @@ func fpCompare(a, b fpVector) FPDistance {
 	for i, x := range a.hist {
 		y := b.hist[i]
 		if x > 0 {
-			d.JS += x * math.Log2(2*x/(x+y)) / 656
+			d.JS += x * math.Log2(2*x/(x+y)) / 2
 		}
 		if y > 0 {
-			d.JS += y * math.Log2(2*y/(x+y)) / 656
+			d.JS += y * math.Log2(2*y/(x+y)) / 2
 		}
 		cum += x - y
-		d.Wasserstein += math.Abs(cum) / 328
+		d.Wasserstein += math.Abs(cum)
 		dot += x * y
 		aa += x * x
 		bb += y * y
 	}
-	d.Cosine = dot / math.Sqrt(aa*bb)
+	if aa > 0 && bb > 0 {
+		d.Cosine = dot / math.Sqrt(aa*bb)
+	}
 	for j, x := range a.lag {
 		delta := x - b.lag[j]
 		d.Lag += delta * delta
@@ -186,13 +206,27 @@ func fpAvg(a fpVector, ref []fpVector, skip int) FPDistance {
 // Leave one reference out at a time. This is a descriptive envelope, not a confidence interval.
 func (r *FPResult) score(samples []FPSample) {
 	r.State = "unknown"
+	r.Shape, r.Distance, r.Envelope = nil, nil, nil
+	r.NumericUsable = 0
 	if len(samples) < 2 {
 		r.Message = "排除同源后不足两条参考"
 		return
 	}
-	vectors := make([]fpVector, len(samples))
-	for i, x := range samples {
-		vectors[i] = fpFeatures(x.Numbers)
+	r.Shape = fpShape(r.Sample, samples)
+	vectors := make([]fpVector, 0, len(samples))
+	for _, x := range samples {
+		if x.numeric() {
+			vectors = append(vectors, fpFeatures(x.Numbers))
+		}
+	}
+	r.NumericUsable = len(vectors)
+	if !r.Sample.numeric() || len(vectors) < 2 {
+		r.Message = "已比较输出特征，数值不足以比较分布"
+		if len(samples) >= 5 && r.Shape.Unusual {
+			r.State = "review"
+			r.Message = "输出特征超出参考范围，数值不足，建议复核"
+		}
+		return
 	}
 	avg := fpAvg(fpFeatures(r.Sample.Numbers), vectors, -1)
 	r.Distance = &avg
@@ -205,8 +239,12 @@ func (r *FPResult) score(samples []FPSample) {
 		limit.Lag = math.Max(limit.Lag, a.Lag)
 	}
 	r.Envelope = &limit
-	if len(samples) < 5 {
-		r.Message = "排除同源后可用样本不足 5 条，仅展示距离"
+	if len(vectors) < 5 {
+		r.Message = "可比较数值分布的参考不足 5 条，仅展示距离"
+		if len(samples) >= 5 && r.Shape.Unusual {
+			r.State = "review"
+			r.Message = "输出特征超出参考范围，建议复核"
+		}
 		return
 	}
 	count := 0
@@ -221,6 +259,11 @@ func (r *FPResult) score(samples []FPSample) {
 	}
 	switch count {
 	case 0:
+		if r.Shape.Unusual {
+			r.State = "review"
+			r.Message = "输出特征超出参考范围，建议复核"
+			return
+		}
 		r.State = "consistent"
 		r.Message = "未检出明显偏离，不能认证模型身份"
 	case 1:
@@ -230,38 +273,4 @@ func (r *FPResult) score(samples []FPSample) {
 		r.State = "shift"
 		r.Message = "至少两组指标超出参考范围，不能据此认定模型替换"
 	}
-}
-
-func fpParse(text string) []int {
-	nums := make([]int, 0, 328)
-	value := -1
-	for _, v := range strings.TrimSpace(text) + " " {
-		if v >= '０' && v <= '９' {
-			v = v - '０' + '0'
-		}
-		if v >= '0' && v <= '9' {
-			if value < 0 {
-				value = 0
-			}
-			value = value*10 + int(v-'0')
-			if value > 355 {
-				return nil
-			}
-			continue
-		}
-		if !strings.ContainsRune(" ,，、;；|\t\r\n　", v) {
-			return nil
-		}
-		if value >= 0 {
-			nums = append(nums, value)
-			value = -1
-		}
-		if len(nums) > 328 {
-			return nil
-		}
-	}
-	if !fpNumbers(nums) {
-		return nil
-	}
-	return nums
 }

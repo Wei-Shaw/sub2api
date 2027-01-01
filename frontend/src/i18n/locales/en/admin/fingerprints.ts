@@ -1,4 +1,8 @@
 export default {
+  shapeRange: 'References contain {count} integers, {outside} out of range. Other content in {extra}/{total} samples. Numeric references available: {numeric}.',
+  unusual: 'Outside reference range',
+  extra: 'Other content',
+  summary: '{count} / 328 integers · {outside} out of range',
   title: 'Model fingerprints',
   library: 'Profiles',
   check: 'Check',
@@ -55,7 +59,7 @@ export default {
   showPrompt: 'View probe',
   copy: 'Copy probe',
   sequence: 'Sample sequence',
-  placeholder: 'Paste 328 integers from 1 to 355',
+  placeholder: 'Paste the response, even if its length or format differs',
   save: 'Confirm and save',
   versions: 'Revisions and samples',
   noVersions: 'No revisions',
@@ -129,7 +133,7 @@ export default {
   planChange: '{action}? Pending requests may consume quota. History and account state will be kept.',
   saved: 'Saved v{v} · {n} samples',
   trust: 'Trust these {n} samples for {model} / {effort} and save a new revision?',
-  invalid: 'Paste 328 integers between 1 and 355. Received {n}.',
+  invalid: 'Paste a nonempty response of at most 16 KiB.',
   importConfirm:
     'Import {n} trusted samples for {model} / {effort}? Check source IDs when importing across instances.',
   run: 'Send up to {n} requests? This consumes quota. Account scheduling stays unchanged.',
@@ -156,5 +160,5 @@ export default {
   requested: 'Requested ',
   mapped: 'Mapped ',
   response: 'Reported ',
-  raw: 'Raw sequence'
+  raw: 'Extracted integers'
 }

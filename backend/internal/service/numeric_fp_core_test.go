@@ -26,10 +26,23 @@ func fpTestSeq(start int) []int {
 
 func TestNumericFPValidation(t *testing.T) {
 	seq := strings.Repeat("１，", 327) + "355"
-	require.Len(t, fpParse(seq), 328)
-	for _, bad := range []string{seq + " 3", seq + "x", "-1 " + seq, strings.Replace(seq, "355", "356", 1), seq[:len(seq)-3], strings.Replace(seq, "355", "0", 1)} {
-		require.Nil(t, fpParse(bad))
+	nums, extra := fpParse(seq)
+	require.Len(t, nums, 328)
+	require.False(t, extra)
+	vals, extra := fpParse("结果：-１，０，３５６，+7 2.5 6e8")
+	require.Equal(t, []int{-1, 0, 356, 7}, vals)
+	require.True(t, extra)
+	for _, v := range []string{seq + " 3", seq + "x", "-1 " + seq, strings.Replace(seq, "355", "356", 1), seq[:len(seq)-3], strings.Replace(seq, "355", "0", 1), "no numbers"} {
+		nums, extra = fpParse(v)
+		require.NotNil(t, nums)
+		require.NoError(t, (FPProfile{FPKey: fpTestKey, Samples: []FPSample{{Numbers: nums, Extra: extra}}}).validate())
 	}
+	for _, v := range []string{"  ", strings.Repeat("1", fpTextLimit+1)} {
+		nums, _ = fpParse(v)
+		require.Nil(t, nums)
+	}
+	require.Error(t, (FPProfile{FPKey: fpTestKey, Samples: []FPSample{{}}}).validate())
+	require.Error(t, (FPProfile{FPKey: fpTestKey, Samples: []FPSample{{Numbers: make([]int, fpMaxItems+1)}}}).validate())
 	s := FPSample{Numbers: fpTestSeq(1), Source: 3, Origin: strings.Repeat("a", 64)}
 	p := FPProfile{FPKey: fpTestKey, Samples: []FPSample{s}}
 	require.NoError(t, p.validate())
@@ -78,7 +91,7 @@ func TestNumericFPRead(t *testing.T) {
 		{fpTestStream("gpt-5.6-luna", "medium", v), "conflict"},
 		{fpTestStream("", "medium", v), "unknown"},
 		{fpTestStream(fpTestKey.Model, "high", v), "unknown"},
-		{fpTestStream(fpTestKey.Model, "medium", v+"356"), "unknown"},
+		{fpTestStream(fpTestKey.Model, "medium", v+"356"), "collected"},
 		{ok[:len(ok)-10], "error"},
 		{`data: {"type":"response.created","response":{"model":"gpt-5.6-luna"}}` + "\n\n" + ok, "conflict"},
 		{strings.Replace(ok, `"output":[]`, `"output":[{"type":"function_call"}]`, 1), "unknown"},
@@ -87,8 +100,78 @@ func TestNumericFPRead(t *testing.T) {
 		r := FPResult{FPKey: fpTestKey, Sent: fpTestKey.Model}
 		fpRead(strings.NewReader(tc.in), &r)
 		require.Equal(t, tc.state, r.State, r.Message)
-		require.Equal(t, r.State == "collected", len(r.Sample.Numbers) == 328)
+		require.Equal(t, r.State == "collected", r.Sample.Numbers != nil)
 	}
+}
+
+func TestNumericFPVariableOutput(t *testing.T) {
+	refs := make([]FPSample, 10)
+	for i := range refs {
+		refs[i].Numbers = fpTestSeq(i + 1)
+	}
+	r := FPResult{FPKey: fpTestKey, Sent: fpTestKey.Model}
+	fpRead(strings.NewReader(fpTestStream(fpTestKey.Model, "medium", "Reply: 0 -4 356")), &r)
+	require.Equal(t, "collected", r.State)
+	require.True(t, r.Sample.Extra)
+	require.Equal(t, 3, r.Sample.outside())
+	r.score(refs)
+	require.Equal(t, "review", r.State)
+	require.True(t, r.Shape.Unusual)
+	require.Nil(t, r.Distance)
+	r.Sample = FPSample{Numbers: append(fpTestSeq(3), 356)}
+	r.score(refs)
+	require.Zero(t, r.Shape.MaxOutside)
+	require.Equal(t, "review", r.State)
+	require.NotNil(t, r.Distance)
+	require.True(t, r.Shape.Unusual)
+	refs[0] = r.Sample
+	r.score(refs)
+	require.False(t, r.Shape.Unusual)
+	require.Equal(t, "consistent", r.State)
+	r.Sample = FPSample{Numbers: fpTestSeq(3)[:327]}
+	r.score(refs)
+	require.NotNil(t, r.Distance)
+	require.Equal(t, "review", r.State)
+	r.Sample = FPSample{Extra: true, Numbers: []int{}}
+	r.score(refs)
+	require.Equal(t, "review", r.State)
+	require.Nil(t, r.Distance)
+	refs[1] = r.Sample
+	r.score(refs)
+	require.False(t, r.Shape.Unusual)
+	require.Equal(t, 9, r.NumericUsable)
+	require.Equal(t, 1, r.Shape.WithExtra)
+	require.Equal(t, "unknown", r.State)
+	_, err := json.Marshal(r)
+	require.NoError(t, err)
+	// Identical proportions must give the same histogram at different lengths.
+	d := fpCompare(fpFeatures([]int{1, 2}), fpFeatures([]int{1, 2, 1, 2, -1, 400}))
+	require.InDelta(t, 1, d.Cosine, 1e-9)
+	require.Zero(t, d.Wasserstein)
+	require.Zero(t, d.JS)
+}
+
+func TestNumericFPManualInput(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	svc := AccountTestService{fpDB: db}
+	p := FPProfile{FPKey: fpTestKey, Samples: []FPSample{{Input: "Other content: -1, 7, 356"}, {Input: "No numbers"}, {Numbers: fpTestSeq(2)}}}
+	m.ExpectQuery("INSERT INTO numeric_fp_versions").WillReturnRows(sqlmock.NewRows([]string{"revision", "created_at"}).AddRow(1, time.Now()))
+	saved, err := svc.FPSave(t.Context(), p)
+	require.NoError(t, err)
+	require.Equal(t, []int{-1, 7, 356}, saved.Samples[0].Numbers)
+	require.True(t, saved.Samples[0].Extra)
+	require.Empty(t, saved.Samples[1].Numbers)
+	require.True(t, saved.Samples[1].Extra)
+	raw, err := json.Marshal(saved)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "Other content")
+	require.NotContains(t, string(raw), "No numbers")
+	var restored FPProfile
+	require.NoError(t, json.Unmarshal(raw, &restored))
+	require.NoError(t, restored.validate())
+	require.NoError(t, m.ExpectationsWereMet())
 }
 
 func TestNumericFPCheck(t *testing.T) {

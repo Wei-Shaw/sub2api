@@ -56,19 +56,26 @@ func (s *AccountTestService) fpPlans(ctx context.Context) ([]FPPlan, error) {
 	return out, rows.Err()
 }
 
-func fpPlanEligible(a *Account, origin string, n int, p *FPPlan) error {
+func fpPlanEligible(a *Account, origin string, samples []FPSample, p *FPPlan) error {
 	if !a.IsSchedulable() {
 		return errors.New("账号当前不可调度，跳过检测")
 	}
 	if origin != p.origin || (origin == "" && p.Threshold != 0) {
 		return errFPUnbound
 	}
-	min := 5
-	if p.Threshold != 0 {
-		min = 10
+	if len(samples) < 5 {
+		return fmt.Errorf("排除同源后有 %d 条，定时检测至少需要 5 条", len(samples))
 	}
-	if n < min {
-		return fmt.Errorf("排除同源后有 %d 条，当前策略至少需要 %d 条", n, min)
+	if p.Threshold != 0 {
+		numeric := 0
+		for _, s := range samples {
+			if s.numeric() {
+				numeric++
+			}
+		}
+		if numeric < 10 {
+			return fmt.Errorf("排除同源后有 %d 条可比较数值分布的样本，自动停用至少需要 10 条", numeric)
+		}
 	}
 	return nil
 }
@@ -107,7 +114,7 @@ func (s *AccountTestService) FPEditPlan(ctx context.Context, e FPPlanEdit) error
 			return errRead
 		}
 		p.origin = fpIdentity(a)
-		if errRead = fpPlanEligible(a, p.origin, len(fpExclude(profile.Samples, p.Account, p.origin)), &p); errRead != nil {
+		if errRead = fpPlanEligible(a, p.origin, fpExclude(profile.Samples, p.Account, p.origin), &p); errRead != nil {
 			return errRead
 		}
 		args := []any{p.Account, p.Model, p.Effort, p.Suite, p.Version, p.origin, p.Hours, p.Threshold, p.Attempts}
@@ -170,10 +177,12 @@ func (s *AccountTestService) fpTick(parent context.Context) {
 	}
 }
 
+// Atypical responses still contribute to comparison and warnings. Keep the
+// original prompt requirements for decisions that affect account availability.
 func fpStreak(p FPPlan, r FPResult) int {
 	if r.State != "shift" || r.Mode != "verify" || r.Account != p.Account || r.PlanID != p.ID ||
-		r.FPKey != p.FPKey || r.Version != p.Version || r.Sample.Origin != p.origin || r.Usable < 5 ||
-		(p.Threshold != 0 && r.Usable < 10) {
+		r.FPKey != p.FPKey || r.Version != p.Version || r.Sample.Origin != p.origin || r.NumericUsable < 5 ||
+		(p.Threshold != 0 && (r.NumericUsable < 10 || len(r.Sample.Numbers) != 328 || r.Sample.Extra || r.Sample.outside() != 0)) {
 		return 0
 	}
 	return p.Streak + 1

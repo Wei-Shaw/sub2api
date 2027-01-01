@@ -22,7 +22,7 @@ func TestNumericFPScheduleSafety(t *testing.T) {
 	b := fpTestAccount(2, "backup", 1)
 	c := fpTestAccount(3, "another", 2)
 	p := FPPlan{FPKey: fpTestKey, ID: 7, Account: 1, Threshold: 3, Version: 1, origin: fpIdentity(&a), Streak: 2}
-	r := FPResult{FPKey: fpTestKey, PlanID: 7, Account: 1, Version: 1, Mode: "verify", State: "shift", Usable: 10, Sample: FPSample{Origin: p.origin}}
+	r := FPResult{FPKey: fpTestKey, PlanID: 7, Account: 1, Version: 1, Mode: "verify", State: "shift", Usable: 10, NumericUsable: 10, Sample: FPSample{Origin: p.origin, Numbers: fpTestSeq(1)}}
 	require.Equal(t, 3, fpStreak(p, r))
 	for _, state := range []string{"unknown", "review", "limited", "consistent", "conflict", "cancelled", "error", "mapping", "collected"} {
 		v := r
@@ -30,6 +30,15 @@ func TestNumericFPScheduleSafety(t *testing.T) {
 		require.Zero(t, fpStreak(p, v))
 	}
 	v := r
+	v.Sample.Numbers = v.Sample.Numbers[:327]
+	require.Zero(t, fpStreak(p, v))
+	v = r
+	v.Sample.Extra = true
+	require.Zero(t, fpStreak(p, v))
+	v = r
+	v.NumericUsable = 9
+	require.Zero(t, fpStreak(p, v))
+	v = r
 	v.PlanID = 0
 	require.Zero(t, fpStreak(p, v))
 	v = r
@@ -38,10 +47,17 @@ func TestNumericFPScheduleSafety(t *testing.T) {
 	v = r
 	v.Sample.Origin = ""
 	require.Zero(t, fpStreak(p, v))
-	require.Error(t, fpPlanEligible(&a, p.origin, 9, &p))
-	require.NoError(t, fpPlanEligible(&a, p.origin, 10, &p))
+	refs := make([]FPSample, 10)
+	for i := range refs {
+		refs[i].Numbers = fpTestSeq(i + 1)
+	}
+	refs[9].Numbers = []int{42}
+	require.Error(t, fpPlanEligible(&a, p.origin, refs, &p))
+	refs[9].Numbers = fpTestSeq(10)
+	require.Error(t, fpPlanEligible(&a, p.origin, refs[:9], &p))
+	require.NoError(t, fpPlanEligible(&a, p.origin, refs, &p))
 	p.Threshold = 0
-	require.NoError(t, fpPlanEligible(&a, p.origin, 5, &p))
+	require.NoError(t, fpPlanEligible(&a, p.origin, refs[:5], &p))
 	require.Empty(t, fpAlternatives(t.Context(), &a, []Account{a, b}, p.Model))
 	require.NotEmpty(t, fpAlternatives(t.Context(), &a, []Account{a, b, c}, p.Model))
 	c.Credentials = a.Credentials
@@ -134,7 +150,7 @@ func TestNumericFPPostgresSchedule(t *testing.T) {
 	stale := get()
 	require.NoError(t, s.FPEditPlan(ctx, FPPlanEdit{FPPlan: stale, Action: "pause"}))
 	stale.Streak = 2
-	require.NoError(t, s.fpFinish(ctx, stale, FPLog{ID: 1, Result: FPResult{FPKey: fpTestKey, PlanID: stale.ID, Version: 1, Account: 1, Mode: "verify", Usable: 10, State: "shift", Sample: FPSample{Origin: stale.origin}}}, nil))
+	require.NoError(t, s.fpFinish(ctx, stale, FPLog{ID: 1, Result: FPResult{FPKey: fpTestKey, PlanID: stale.ID, Version: 1, Account: 1, Mode: "verify", Usable: 10, NumericUsable: 10, State: "shift", Sample: FPSample{Origin: stale.origin, Numbers: fpTestSeq(1)}}}, nil))
 	require.True(t, sched())
 	e.FPPlan = get()
 	require.NoError(t, s.FPEditPlan(ctx, e))

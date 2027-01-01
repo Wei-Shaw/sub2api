@@ -68,14 +68,35 @@ describe('Fingerprint profiles', () => {
     }
   })
 
-  it('rejects malformed sequences before confirmation or upload', async () => {
+  it('submits atypical output for the shared parser after confirmation', async () => {
     const wrapper = await renderView()
     try {
-      await wrapper.get('textarea').setValue('1 2 356')
+      const input = 'Here: 1 2 356'
+      get.mockResolvedValueOnce({ data: { ...baseline, Samples: [] } })
+      post.mockResolvedValueOnce({ data: { ...baseline, Version: 4, Samples: [{ Numbers: [1, 2, 356], Extra: true, Source: 0 }] } })
+      await wrapper.get('textarea').setValue(input)
+      const button = wrapper.findAll('button').find((b) => b.text() === fingerprints.save)
+      await button!.trigger('click')
+      await flushPromises()
+      expect(window.confirm).toHaveBeenCalledOnce()
+      expect(post).toHaveBeenCalledWith('/admin/fingerprints/profile', expect.objectContaining({
+        Samples: [{ Numbers: [], Input: input, Source: 0 }]
+      }))
+      expect(wrapper.text()).toContain('3 / 328 integers · 1 out of range')
+      expect(wrapper.text()).toContain('Other content')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('rejects oversized input before confirmation or upload', async () => {
+    const wrapper = await renderView()
+    try {
+      await wrapper.get('textarea').setValue('1'.repeat(16385))
       const button = wrapper.findAll('button').find((b) => b.text() === fingerprints.save)
       expect(button).toBeDefined()
       await button!.trigger('click')
-      expect(wrapper.get('[role=alert]').text()).toContain('328')
+      expect(wrapper.get('[role=alert]').text()).toContain('16 KiB')
       expect(window.confirm).not.toHaveBeenCalled()
       expect(post).not.toHaveBeenCalled()
     } finally {
