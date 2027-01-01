@@ -31,10 +31,38 @@ describe('EndpointPopover', () => {
     vi.clearAllMocks()
   })
 
+  it('单选端点时保留独立的复制与测速操作', async () => {
+    const apiBaseUrl = 'https://default.example.com'
+    const backup = { name: '备用线路', endpoint: 'https://backup.example.com/proxy/', description: '' }
+    const wrapper = mount(EndpointPopover, {
+      props: {
+        apiBaseUrl,
+        selectedUrl: apiBaseUrl,
+        customEndpoints: [backup, { ...backup, name: '同址线路' }, { ...backup, endpoint: apiBaseUrl }],
+      },
+    })
+    const radios = wrapper.findAll<HTMLInputElement>('input[type="radio"]')
+    expect(radios.map((radio) => radio.element.checked)).toEqual([true, false])
+    await wrapper.findAll('code')[1].trigger('click')
+    await wrapper.findAll('button')[1].trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledTimes(2)
+    expect(copyToClipboard).toHaveBeenCalledWith(backup.endpoint, '已复制')
+    const speedTest = wrapper.findAll('a')[1]
+    expect(speedTest.attributes('href')).toBe(`https://www.tcptest.cn/http/${encodeURIComponent(backup.endpoint)}`)
+    await speedTest.trigger('click.prevent')
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    await radios[1].setValue()
+    expect(wrapper.emitted('select')).toEqual([[backup.endpoint]])
+    expect(copyToClipboard).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it('将说明提示渲染到 URL 上方而不是旧的 title 图标上', () => {
     const wrapper = mount(EndpointPopover, {
       props: {
         apiBaseUrl: 'https://default.example.com/v1',
+        selectedUrl: 'https://default.example.com/v1',
         customEndpoints: [
           {
             name: '备用线路',
@@ -55,6 +83,7 @@ describe('EndpointPopover', () => {
     const wrapper = mount(EndpointPopover, {
       props: {
         apiBaseUrl: 'https://default.example.com/v1',
+        selectedUrl: 'https://default.example.com/v1',
         customEndpoints: [],
       },
     })

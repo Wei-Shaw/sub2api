@@ -22,6 +22,7 @@ describe('ccswitchImport utils', () => {
   })
 
   const baseInput = {
+    homepage: 'https://example.com',
     baseUrl: 'https://api.example.com',
     providerName: 'Sub2API',
     apiKey: 'sk-test',
@@ -204,6 +205,7 @@ describe('CC Switch usage script', () => {
     for (const platform of ['anthropic', 'openai', 'grok', 'gemini'] as GroupPlatform[]) {
       const endpoint = paramsFromDeeplink(
         buildCcSwitchImportDeeplink({
+          homepage: 'https://example.com',
           baseUrl: 'https://api.example.com',
           platform,
           clientType: platform === 'gemini' ? 'gemini' : 'claude',
