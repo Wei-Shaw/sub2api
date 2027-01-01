@@ -547,4 +547,30 @@ func TestOpenAIRequestFilteredExhaustedAfterKeepaliveWritesTerminalFailure(t *te
 		require.Contains(t, rec.Body.String(), `"code":"request_filtered"`)
 		require.NotContains(t, rec.Body.String(), "event: response.failed")
 	})
+
+	// 没有 keepalive 实例、但排队等待的 ping 已把响应提交为 SSE 的场景：
+	// 同样不能静默结束流（OCR review on #9887）。
+	t.Run("queue_ping_only_committed_without_keepalive", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-cache")
+		written, err := c.Writer.Write([]byte(":\n\n"))
+		require.NoError(t, err)
+		service.RecordOpenAIStreamKeepaliveBytes(c, written)
+
+		h := &OpenAIGatewayHandler{}
+		h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+			Reason:     service.OpenAIRequestFilteredReason,
+			StatusCode: http.StatusBadRequest,
+		}, false)
+
+		body := rec.Body.String()
+		require.Equal(t, http.StatusOK, rec.Code, "body=%q", body)
+		require.Equal(t, 1, strings.Count(body, "event: response.failed"), "body=%q", body)
+		require.Contains(t, body, `"code":"request_filtered"`, "body=%q", body)
+		requireNoBareJSONLine(t, body)
+	})
 }

@@ -4484,10 +4484,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 	if failoverErr.Reason == service.OpenAIRequestFilteredReason {
-		// 等待上游响应头期间的 SSE 心跳可能已把响应提交为 200，且只写出了注释
-		// 字节（#9887）。此时不能静默结束流，需补一个流内终止事件；已有语义
-		// 输出时仍保持原行为，避免重复错误帧。
-		if service.StopOpenAICompactSSEKeepaliveCommitted(c) &&
+		// 等待上游响应头期间的 SSE 心跳、排队 ping 或其他路径可能已把响应提交为
+		// 200，但还没有任何语义输出（#9887）。此时不能静默结束流，需补一个流内
+		// 终止事件；已有语义输出时仍保持原行为，避免重复错误帧。
+		keepaliveCommitted := service.StopOpenAICompactSSEKeepaliveCommitted(c)
+		if (keepaliveCommitted || c.Writer.Written() || service.IsResponseCommitted(c)) &&
 			service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0 {
 			service.MarkResponseCommitted(c)
 			h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error",
