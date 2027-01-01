@@ -820,9 +820,6 @@ const currentFiles = computed((): FileConfig[] => {
         // Anthropic clients append /v1/messages themselves.
         return generateAnthropicFiles(baseRoot, apiKey)
       }
-      if (activeClientTab.value === 'codex-ws') {
-        return generateOpenAIWsFiles(apiBase, apiKey)
-      }
       // Codex appends /responses directly and does not add /v1.
       return generateOpenAIFiles(apiBase, apiKey)
     case 'gemini':
@@ -1073,7 +1070,7 @@ function generateOpenAIFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const { model, reviewModel } = resolveCodexModels('openai')
   const reasoningEffortLine = codexReasoningEffortTomlLine(model)
 
-  // config.toml content
+  const transport = activeClientTab.value === 'codex-ws' ? 'supports_websockets = true\n' : ''
   const configContent = `model_provider = "OpenAI"
 ${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}web_search = "live"
 ${reasoningEffortLine}${codexLocalCatalogToml.value}
@@ -1082,12 +1079,9 @@ network_access = true
 
 [model_providers.OpenAI]
 name = "OpenAI"
-base_url = "${baseUrl}"
+base_url = "${escapeTomlBasicString(baseUrl)}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}wire_api = "responses"
-${generateCodexProviderAuthConfig(apiKey)}
-
-[features]
-${codexModelCatalogMode.value === 'remote' ? 'api_key_model_discovery = true\n' : ''}${codexAuthMode.value === 'api-key' ? 'image_generation = true\n' : ''}goals = true`
+${transport}${generateCodexProviderAuthConfig(apiKey)}`
 
   return buildOpenAICodexFileConfigs(configDir, configContent, apiKey)
 }
@@ -1320,8 +1314,8 @@ ${codexLocalCatalogToml.value}${props.codexConfigReviewModel?.trim() ? '' : '# '
 # model_context_window = 500000
 
 [model_providers.sub2api]
-name = "Sub2API Grok"
-base_url = "${baseUrl}"
+name = "OpenAI"
+base_url = "${escapeTomlBasicString(baseUrl)}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}# Prefer env_key (variable NAME). Do not combine with experimental_bearer_token.
 env_key = "SUB2API_API_KEY"
 # Fallback only if you cannot set env (discouraged — keeps secret on disk):
@@ -1330,10 +1324,7 @@ wire_api = "responses"
 # API-key providers: do not require ChatGPT OAuth login
 requires_openai_auth = false
 # Grok/Sub2API path is HTTP/SSE; disable WS (Codex may otherwise try WebSocket first)
-supports_websockets = false
-
-${codexModelCatalogMode.value === 'remote' ? '[features]\napi_key_model_discovery = true\n\n# Optional:' : '# Optional:\n# [features]'}
-# goals = true`
+supports_websockets = false`
 
   return [
     { path: envPath, content: envContent },
@@ -1380,12 +1371,12 @@ model_provider = "sub2api"
 ${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}
 ${codexLocalCatalogToml.value}
 [model_providers.sub2api]
-name = "${escapeTomlBasicString(`Sub2API ${label}`)}"
-base_url = "${baseUrl}"
+name = "OpenAI"
+base_url = "${escapeTomlBasicString(baseUrl)}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}env_key = "SUB2API_API_KEY"
 wire_api = "responses"
 requires_openai_auth = false
-supports_websockets = false${codexModelCatalogMode.value === 'remote' ? '\n\n[features]\napi_key_model_discovery = true' : ''}`
+supports_websockets = false`
 
   return [
     { path: isWindows ? 'PowerShell' : 'Terminal', content: envContent },
@@ -1399,33 +1390,6 @@ supports_websockets = false${codexModelCatalogMode.value === 'remote' ? '\n\n[fe
       )
     }
   ]
-}
-
-function generateOpenAIWsFiles(baseUrl: string, apiKey: string): FileConfig[] {
-  const isWindows = activeTab.value === 'windows'
-  const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
-  const { model, reviewModel } = resolveCodexModels('openai')
-  const reasoningEffortLine = codexReasoningEffortTomlLine(model)
-
-  // config.toml content with WebSocket v2
-  const configContent = `model_provider = "OpenAI"
-${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}web_search = "live"
-${reasoningEffortLine}${codexLocalCatalogToml.value}
-[sandbox_workspace_write]
-network_access = true
-
-[model_providers.OpenAI]
-name = "OpenAI"
-base_url = "${baseUrl}"
-${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}wire_api = "responses"
-supports_websockets = true
-${generateCodexProviderAuthConfig(apiKey)}
-
-[features]
-${codexModelCatalogMode.value === 'remote' ? 'api_key_model_discovery = true\n' : ''}${codexAuthMode.value === 'api-key' ? 'image_generation = true\n' : ''}responses_websockets_v2 = true
-goals = true`
-
-  return buildOpenAICodexFileConfigs(configDir, configContent, apiKey)
 }
 
 function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: string, pathLabel?: string): FileConfig {

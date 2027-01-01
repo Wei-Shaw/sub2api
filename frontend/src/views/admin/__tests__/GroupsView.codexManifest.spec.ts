@@ -293,6 +293,7 @@ describe("GroupsView Codex manifest binding", () => {
       await flushPromises();
       expect(mainInput().attributes("placeholder")).toBe(expectedMain);
       expect(reviewInput().attributes("placeholder")).toBe(expectedReview);
+      expect(wrapper.text().includes("admin.groups.codexConfig.openaiDefaultModelHint")).toBe(platform === "openai");
     }
     await wrapper.get('[data-tour="group-form-name"]').setValue("new group");
     await mainInput().setValue("claude-opus-4-8");

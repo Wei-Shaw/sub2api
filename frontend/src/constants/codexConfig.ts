@@ -1,5 +1,8 @@
 import type { GroupPlatform } from '@/types'
 
+// CC Switch writes gpt-5-codex when a Codex link omits the model.
+export const OPENAI_CC_SWITCH_FALLBACK_MODEL = 'gpt-6.3-astra'
+
 // Shared by generated Codex configs, CC Switch imports, and group editor placeholders.
 const defaultModels: Partial<Record<GroupPlatform, string>> = {
   anthropic: 'claude-sonnet-4-6',
@@ -16,7 +19,7 @@ const defaultModels: Partial<Record<GroupPlatform, string>> = {
 }
 
 export function getCodexDefaultModel(platform: GroupPlatform, catalog: readonly string[] = []): string {
-  // OpenAI leaves model selection to the client unless the group specifies it.
+  // The manual OpenAI guide can leave model selection to Codex.
   if (platform === 'openai') return ''
   const preferred = Object.prototype.hasOwnProperty.call(defaultModels, platform) ? defaultModels[platform]! : ''
   return catalog.includes(preferred) ? preferred : catalog[0] || preferred

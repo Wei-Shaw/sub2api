@@ -2066,6 +2066,7 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
     baseUrl,
     platform,
     codexConfigDefaultModel: row.group?.codex_config_default_model,
+    codexConfigReviewModel: row.group?.codex_config_review_model,
     clientType,
     providerName,
     apiKey: row.key,

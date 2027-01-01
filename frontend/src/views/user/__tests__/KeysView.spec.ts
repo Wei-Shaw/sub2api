@@ -306,7 +306,9 @@ describe('user KeysView column settings', () => {
     { platform: 'antigravity', choice: 'geminiCli', app: 'gemini', webSocket: undefined },
   ])('imports a $platform key to CC Switch after choosing $choice', async ({ platform, choice, app, webSocket }) => {
     listKeys.mockResolvedValueOnce({
-      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Test group', platform } }],
+      items: [{ ...createApiKey(), group_id: 1, group: {
+        id: 1, name: 'Test group', platform, codex_config_review_model: 'review-only'
+      } }],
       total: 1,
       page: 1,
       page_size: 20,
@@ -336,7 +338,14 @@ describe('user KeysView column settings', () => {
         expect(params.has('config')).toBe(false)
       } else {
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
-        const [, provider] = config.split('[model_providers.sub2api]\n')
+        const [root, provider] = config.split('[model_providers.sub2api]\n')
+        expect(params.get('model')).toBe('gpt-6.3-astra')
+        expect(root).toContain('model = "gpt-6.3-astra"')
+        expect(root).toContain('review_model = "review-only"')
+        expect(provider).toContain('name = "OpenAI"')
+        expect(provider).toContain(`model_catalog_url = "${window.location.origin}/v1/models"`)
+        expect(provider).toContain('"x-openai-actor-authorization" = "local-image-extension"')
+        expect(config).not.toContain('[features]')
         expect(provider).toContain(`\nsupports_websockets = ${webSocket}\n`)
         expect(provider).toContain(`base_url = "${window.location.origin}"`)
         expect(provider).toContain('experimental_bearer_token = "sk-test-key"')

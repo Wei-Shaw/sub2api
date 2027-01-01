@@ -1273,12 +1273,13 @@ export default {
         removeExactMapping: 'Remove Exact Mapping'
       },
       codexConfig: {
-        noDefaultModel: 'Omit the model configuration entry',
+        noDefaultModel: 'Omit model in the manual example',
         noDefaultReviewModel: 'Omit the review_model configuration entry',
         defaultModel: 'Codex Config Preferred Model',
-        defaultModelHint: 'Sets model in the Codex configuration example shown in “Use Key”. This does not change model mapping or request limits.',
+        defaultModelHint: 'Sets the model in “Use Key” Codex examples and CC Switch imports without changing model mapping or request limits.',
+        openaiDefaultModelHint: 'If blank, Codex chooses the model for manual setup and CC Switch imports use {model}. This does not change model mapping or request limits.',
         reviewModel: 'Codex Config Review Model',
-        reviewModelHint: 'Sets review_model in the Codex configuration example shown in “Use Key”.'
+        reviewModelHint: 'When set, Codex examples and CC Switch imports for Codex include review_model.'
       },
       openaiLive: {
         title: 'OpenAI Live',

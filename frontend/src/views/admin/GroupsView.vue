@@ -533,7 +533,7 @@
             :placeholder="getCodexDefaultModel(createForm.platform) || t('admin.groups.codexConfig.noDefaultModel')"
             maxlength="200"
           />
-          <p class="input-hint">{{ t("admin.groups.codexConfig.defaultModelHint") }}</p>
+          <p class="input-hint">{{ codexDefaultModelHint(createForm.platform) }}</p>
         </div>
         <div v-if="createForm.platform !== 'typesafe'">
           <label class="input-label">{{ t("admin.groups.codexConfig.reviewModel") }}</label>
@@ -2161,7 +2161,7 @@
             :placeholder="getCodexDefaultModel(editForm.platform) || t('admin.groups.codexConfig.noDefaultModel')"
             maxlength="200"
           />
-          <p class="input-hint">{{ t("admin.groups.codexConfig.defaultModelHint") }}</p>
+          <p class="input-hint">{{ codexDefaultModelHint(editForm.platform) }}</p>
         </div>
         <div v-if="editForm.platform !== 'typesafe'">
           <label class="input-label">{{ t("admin.groups.codexConfig.reviewModel") }}</label>
@@ -4262,7 +4262,7 @@
 </template>
 
 <script setup lang="ts">
-import { getCodexDefaultModel, getCodexDefaultReviewModel } from '@/constants/codexConfig';
+import { getCodexDefaultModel, getCodexDefaultReviewModel, OPENAI_CC_SWITCH_FALLBACK_MODEL } from '@/constants/codexConfig';
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useAppStore } from "@/stores/app";
@@ -4455,6 +4455,13 @@ const groupPricingToAPI = (
     }));
 
 const { t } = useI18n();
+
+function codexDefaultModelHint(platform: GroupPlatform) {
+  return platform === "openai"
+    ? t("admin.groups.codexConfig.openaiDefaultModelHint", { model: OPENAI_CC_SWITCH_FALLBACK_MODEL })
+    : t("admin.groups.codexConfig.defaultModelHint");
+}
+
 const appStore = useAppStore();
 const authStore = useAuthStore();
 const onboardingStore = useOnboardingStore();

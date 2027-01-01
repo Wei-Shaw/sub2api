@@ -19,7 +19,7 @@ describe('ccswitchImport utils', () => {
     usageScript: 'return true'
   }
 
-  it('omits the model parameter for unconfigured OpenAI imports', () => {
+  it('avoids CC Switch’s legacy fallback without changing the manual OpenAI default', () => {
     const params = paramsFromDeeplink(
       buildCcSwitchImportDeeplink({
         ...baseInput,
@@ -31,7 +31,9 @@ describe('ccswitchImport utils', () => {
     expect(params.get('resource')).toBe('provider')
     expect(params.get('app')).toBe('codex')
     expect(params.get('endpoint')).toBe(baseInput.baseUrl)
-    expect(params.has('model')).toBe(false)
+    expect(getCodexDefaultModel('openai')).toBe('')
+    expect(params.get('model')).toBe('gpt-6.3-astra')
+    expect(params.get('name')).toBe(baseInput.providerName)
     expect(atob(params.get('usageScript') || '')).toBe(baseInput.usageScript)
   })
 
@@ -51,13 +53,13 @@ describe('ccswitchImport utils', () => {
     expect(params.get('model')).toBe(model)
     if (platform === 'openai') {
       const payload = JSON.parse(atob(params.get('config') || '')) as { config: string }
-      expect(payload.config).toContain(`model = ${JSON.stringify(model)}\nweb_search = "live"`)
+      expect(payload.config.split('\n')).toContain(`model = ${JSON.stringify(model)}`)
     }
   })
 
-  it.each(['openai', 'grok'] as const)(
-    'uses the shared %s default model for blank configuration',
-    (platform) => {
+  it.each([['openai', 'gpt-6.3-astra'], ['grok', 'grok-4.5']] as const)(
+    'uses the %s import default for blank configuration',
+    (platform, expected) => {
       const params = paramsFromDeeplink(
         buildCcSwitchImportDeeplink({
           ...baseInput,
@@ -67,7 +69,7 @@ describe('ccswitchImport utils', () => {
         })
       )
 
-      expect(params.get('model')).toBe(getCodexDefaultModel(platform) || null)
+      expect(params.get('model')).toBe(expected)
     }
   )
 
@@ -89,12 +91,16 @@ describe('ccswitchImport utils', () => {
     expect(params.get('resource')).toBe('provider')
     expect(params.get('app')).toBe('codex')
     expect(params.get('endpoint')).toBe(endpoint)
-    expect(params.has('model')).toBe(false)
+    expect(params.get('model')).toBe('gpt-6.3-astra')
     expect(atob(params.get('usageScript') || '')).toBe(baseInput.usageScript)
     const payload = JSON.parse(atob(params.get('config') || '')) as { config: string }
     expect(params.get('configFormat')).toBe('json')
     expect(payload.config).toContain(`base_url = "${endpoint}"`)
-    expect(payload.config).not.toMatch(/^model\s*=/m)
+    expect(payload.config).toMatch(/^model = "gpt-6\.3-astra"$/m)
+    expect(payload.config).not.toContain('review_model')
+    expect(payload.config).toContain('[model_providers.sub2api]\nname = "OpenAI"')
+    expect(payload.config).toContain('model_catalog_url = "https://api.example.com/v1/models"')
+    expect(payload.config).not.toContain('sandbox_workspace_write')
     expect(payload.config.split('[model_providers.')[0]).toContain('web_search = "live"')
     expect(payload.config).toContain('requires_openai_auth = false')
     expect(payload.config).not.toContain('supports_websockets')
@@ -102,6 +108,20 @@ describe('ccswitchImport utils', () => {
     expect(payload.config).toContain('"x-openai-actor-authorization" = "local-image-extension"')
     // Global feature choices are preserved by CC Switch, not imported per provider.
     expect(payload.config).not.toContain('[features]')
+  })
+
+  it.each(['openai', 'composite'] as const)('imports an explicit review model independently for %s', (platform) => {
+    const review = 'review-"custom"\\path'
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput,
+      platform,
+      clientType: 'codex-http',
+      codexConfigReviewModel: `  ${review}  `
+    }))
+    const { config } = JSON.parse(atob(params.get('config')!)) as { config: string }
+    const root = config.split('[model_providers.')[0].split('\n')
+    expect(root).toContain(`review_model = ${JSON.stringify(review)}`)
+    expect(root).toContain(`model = "${params.get('model')}"`)
   })
 
   it('encodes embedded Codex configuration as UTF-8 and escapes TOML strings', () => {
@@ -116,6 +136,7 @@ describe('ccswitchImport utils', () => {
     const bytes = Uint8Array.from(atob(params.get('config') || ''), (char) => char.charCodeAt(0))
     const payload = JSON.parse(new TextDecoder().decode(bytes)) as { config: string }
     expect(payload.config).toContain('base_url = "https://example.com/网关"')
+    expect(payload.config).toContain('model_catalog_url = "https://example.com/网关/v1/models"')
     expect(payload.config).toContain(`experimental_bearer_token = ${JSON.stringify(apiKey)}`)
     expect(params.get('apiKey')).toBe(apiKey)
   })
@@ -218,14 +239,13 @@ describe('ccswitchImport utils', () => {
     expect(params.get('app')).toBe('codex')
     expect(params.get('endpoint')).toBe('https://api.example.com')
     const expectedModel = model || 'gpt-6.1-sol'
-    expect(params.get('model')).toBe(expectedModel || null)
+    expect(params.get('model')).toBe(expectedModel)
     const payload = JSON.parse(atob(params.get('config') || '')) as { config: string }
     expect(payload.config).toContain('base_url = "https://api.example.com"')
-    if (expectedModel) {
-      expect(payload.config).toContain(`model = "${expectedModel}"`)
-    } else {
-      expect(payload.config).not.toMatch(/^model = /m)
-    }
+    expect(payload.config).toContain(`model = "${expectedModel}"`)
+    expect(payload.config).toContain('name = "OpenAI"')
+    expect(payload.config).toContain('model_catalog_url = "https://api.example.com/v1/models"')
+    expect(payload.config).not.toContain('[features]')
     expect(payload.config).toContain('wire_api = "responses"')
     expect(payload.config).toContain('\nsupports_websockets = false\n')
     expect(payload.config).toContain('experimental_bearer_token = "sk-test"')
