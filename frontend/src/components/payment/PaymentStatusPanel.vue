@@ -225,7 +225,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { usePaymentStore } from '@/stores/payment'
+import { usePaymentCountdown, type PaymentOutcome } from './usePaymentCountdown'
 import { useAppStore } from '@/stores'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
@@ -257,18 +257,14 @@ const props = defineProps<{
   mobileAlipayDeepLink?: boolean
 }>()
 
-type PaymentOutcome = 'success' | 'cancelled' | 'expired'
-
 const emit = defineEmits<{ done: []; success: []; settled: [outcome: PaymentOutcome] }>()
 
 const i18n = useI18n()
 const { t } = i18n
-const paymentStore = usePaymentStore()
 const appStore = useAppStore()
 
 const qrCanvas = ref<HTMLCanvasElement | null>(null)
 const qrUrl = ref('')
-const remainingSeconds = ref(0)
 const cancelling = ref(false)
 const paidOrder = ref<PaymentOrder | null>(null)
 const deepLinkState = ref<AlipayDeepLinkState>('idle')
@@ -287,8 +283,6 @@ const localeCode = computed(() => {
 // Terminal outcome: null = still active, 'success' | 'cancelled' | 'expired'
 const outcome = ref<PaymentOutcome | null>(null)
 
-let pollTimer: ReturnType<typeof setInterval> | null = null
-let countdownTimer: ReturnType<typeof setInterval> | null = null
 let verifyAttempts = 0
 let lastVerifyAt = 0
 let alipayLauncher: AlipayDeepLinkLauncher | null = null
@@ -331,21 +325,11 @@ const scanHint = computed(() => {
   return ''
 })
 
-const countdownDisplay = computed(() => {
-  const m = Math.floor(remainingSeconds.value / 60)
-  const s = remainingSeconds.value % 60
-  return m.toString().padStart(2, '0') + ':' + s.toString().padStart(2, '0')
-})
-
 const displayPaymentAmount = computed(() => formatGatewayAmount(props.payAmount || props.amount || 0))
 const displayOrderNumber = computed(() => props.outTradeNo || `#${props.orderId}`)
 
 function formatGatewayAmount(value: number, currency?: string | null): string {
   return formatPaymentAmount(value, currency || paymentCurrency.value, localeCode.value)
-}
-
-function isSuccessStatus(status: string | null | undefined): boolean {
-  return status === 'COMPLETED' || status === 'PAID' || status === 'RECHARGING'
 }
 
 function reopenPopup() {
@@ -418,45 +402,12 @@ async function tryRecoverPendingOrder(order: PaymentOrder): Promise<PaymentOrder
   }
 }
 
-let pollInFlight = false
-async function pollStatus() {
-  if (!props.orderId || outcome.value) return
-  // 防重入：接口（含 verifyOrder 二次确认）响应慢于 3 秒轮询间隔时避免并发重叠请求。
-  if (pollInFlight) return
-  pollInFlight = true
-  try {
-    let order = await paymentStore.pollOrderStatus(props.orderId)
-    if (!order) return
-    // 已进入终态则不再处理迟到的响应。
-    if (outcome.value) return
-    order = await tryRecoverPendingOrder(order)
-    if (outcome.value) return
-    if (isSuccessStatus(order.status)) {
-      cleanup()
-      paidOrder.value = order
-      setOutcome('success')
-      emit('success')
-    } else if (order.status === 'CANCELLED') {
-      cleanup()
-      setOutcome('cancelled')
-    } else if (order.status === 'EXPIRED' || order.status === 'FAILED') {
-      cleanup()
-      setOutcome('expired')
-    }
-  } finally {
-    pollInFlight = false
-  }
-}
-
-function startCountdown(seconds: number) {
-  remainingSeconds.value = Math.max(0, seconds)
-  const deadline = Date.now() + remainingSeconds.value * 1000
-  if (remainingSeconds.value <= 0) { setOutcome('expired'); return }
-  countdownTimer = setInterval(() => {
-    remainingSeconds.value = Math.max(0, Math.floor((deadline - Date.now()) / 1000))
-    if (remainingSeconds.value <= 0) { setOutcome('expired'); cleanup() }
-  }, 1000)
-}
+const { countdownDisplay, start, stop } = usePaymentCountdown((result, order) => {
+  cleanup()
+  if (result === 'success') paidOrder.value = order
+  setOutcome(result)
+  if (result === 'success') emit('success')
+}, tryRecoverPendingOrder)
 
 async function handleCancel() {
   if (!props.orderId || cancelling.value) return
@@ -475,22 +426,14 @@ async function handleCancel() {
 function handleDone() { cleanup(); emit('done') }
 
 function cleanup() {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-  if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null }
+  stop()
   alipayLauncher?.dispose()
   alipayLauncher = null
 }
 
 // Initialize on mount
 qrUrl.value = props.qrCode
-verifyAttempts = 0
-lastVerifyAt = 0
-let seconds = 30 * 60
-if (props.expiresAt) {
-  seconds = Math.floor((new Date(props.expiresAt).getTime() - Date.now()) / 1000)
-}
-startCountdown(seconds)
-pollTimer = setInterval(pollStatus, 3000)
+start(props.orderId, props.expiresAt)
 renderQR()
 
 watch([() => qrUrl.value, showQRCode], () => renderQR())

@@ -68,6 +68,7 @@ export interface MethodLimitsResponse {
 
 /** Response from /payment/checkout-info API — single call for the payment page */
 export interface CheckoutInfoResponse {
+  server_time?: string
   methods: Record<string, MethodLimit>
   global_min: number
   global_max: number
@@ -96,6 +97,7 @@ export interface CheckoutInfoResponse {
 
 export interface PaymentOrder {
   id: number
+  server_time?: string
   user_id: number
   amount: number
   pay_amount: number
