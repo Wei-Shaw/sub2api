@@ -129,8 +129,9 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
   }
 
   if (config.app === 'codex') {
-    // CC Switch imports provider settings only. Keep the site name on the card
-    // and the OpenAI name in TOML for Codex's remote compaction behavior.
+    // CC Switch's embedded-config import preserves provider auth and headers.
+    // It deliberately leaves global [features] settings to the user.
+    // Keep the site name on the card and OpenAI in TOML for remote compaction.
     const reviewModel = input.codexConfigReviewModel?.trim()
     const codexConfig = `model_provider = "sub2api"
 model = ${JSON.stringify(config.model)}

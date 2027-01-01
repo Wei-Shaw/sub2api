@@ -75,6 +75,16 @@ describe('ccswitchImport utils', () => {
     }
   )
 
+  it.each(['anthropic', 'gemini'] as const)('ignores the Codex model for %s clients', (platform) => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput,
+      platform,
+      clientType: platform === 'gemini' ? 'gemini' : 'claude',
+      codexConfigDefaultModel: 'configured-model'
+    }))
+    expect(params.has('model')).toBe(false)
+  })
+
   it('keeps provider auth and headers in the embedded Codex config', () => {
     const params = paramsFromDeeplink(
       buildCcSwitchImportDeeplink({
@@ -164,8 +174,7 @@ describe('ccswitchImport utils', () => {
       buildCcSwitchImportDeeplink({
         ...baseInput,
         platform,
-        clientType,
-        codexConfigDefaultModel: 'configured-model'
+        clientType
       })
     )
 

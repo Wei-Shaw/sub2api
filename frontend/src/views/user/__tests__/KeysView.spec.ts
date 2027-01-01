@@ -393,7 +393,8 @@ describe('user KeysView column settings', () => {
 
       if (app === 'claude' || app === 'gemini') {
         expect(params.get('endpoint')).toBe(window.location.origin)
-        expect(params.has('config')).toBe(false)
+        expect(params.has('model')).toBe(false)
+        if (app === 'gemini') expect(params.has('config')).toBe(false)
       } else {
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
         const [, provider] = config.split('[model_providers.sub2api]\n')

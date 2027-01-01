@@ -2057,14 +2057,13 @@ const importToCcswitch = (row: ApiKey) => {
 }
 
 const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
-  const homepage = window.location.origin
-  const baseUrl = publicSettings.value?.api_base_url || homepage
+  const baseUrl = publicSettings.value?.api_base_url || window.location.origin
   const platform = row.group?.platform || 'anthropic'
 
   const usageScript = CC_SWITCH_USAGE_SCRIPT
   const providerName = (publicSettings.value?.site_name || 'sub2api').trim() || 'sub2api'
   const deeplink = buildCcSwitchImportDeeplink({
-    homepage,
+    homepage: window.location.origin,
     baseUrl,
     platform,
     codexConfigDefaultModel: row.group?.codex_config_default_model,
