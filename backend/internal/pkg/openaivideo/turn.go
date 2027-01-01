@@ -133,7 +133,9 @@ const maxVideoRequestBodyBytes = 4 << 20
 
 // Reference recognizes the hosted server-side video_read subset only.
 // Unrelated Responses requests (including user-defined function tools named
-// "video_read") return matched == false so existing routing is unaffected.
+// "video_read" and client-execution video_read requests, where the caller owns
+// the video and fulfills the reads) return matched == false so existing routing
+// is unaffected.
 func Reference(body []byte) (string, bool, error) {
 	if !MayContainVideoReference(body) {
 		return "", false, nil
@@ -143,7 +145,9 @@ func Reference(body []byte) (string, bool, error) {
 	toolsVal := root.Get("tools")
 	tools := toolsVal.Array()
 	for _, t := range tools {
-		if t.IsObject() && t.Get("type").String() == "video_read" {
+		// Only server-execution video_read belongs to the hosted bridge.
+		// Client-execution reads are standard Responses API traffic.
+		if t.IsObject() && t.Get("type").String() == "video_read" && t.Get("execution").String() != "client" {
 			matched = true
 		}
 	}
@@ -166,7 +170,9 @@ func Reference(body []byte) (string, bool, error) {
 			}
 			switch part.Get("type").String() {
 			case "input_video_reference":
-				matched = true
+				// Client-execution references stay on the normal Responses path.
+				// Mixed server/client modes still fail the validation below.
+				matched = matched || part.Get("execution").String() != "client"
 				if id != "" || part.Get("execution").String() != "server" || part.Get("file_id").String() == "" {
 					invalid = true
 				}
