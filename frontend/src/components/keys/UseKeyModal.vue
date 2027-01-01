@@ -1072,11 +1072,7 @@ function generateOpenAIFiles(baseUrl: string, apiKey: string): FileConfig[] {
 
   const transport = activeClientTab.value === 'codex-ws' ? 'supports_websockets = true\n' : ''
   const configContent = `model_provider = "OpenAI"
-${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}web_search = "live"
-${reasoningEffortLine}${codexLocalCatalogToml.value}
-[sandbox_workspace_write]
-network_access = true
-
+${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}${reasoningEffortLine}${codexLocalCatalogToml.value}
 [model_providers.OpenAI]
 name = "OpenAI"
 base_url = "${escapeTomlBasicString(baseUrl)}"

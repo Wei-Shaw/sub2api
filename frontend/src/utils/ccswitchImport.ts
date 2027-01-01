@@ -141,8 +141,7 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
       : ''
     const codexConfig = `model_provider = "sub2api"
 model = ${JSON.stringify(config.model)}
-${reviewModel ? `review_model = ${JSON.stringify(reviewModel)}\n` : ''}web_search = "live"
-
+${reviewModel ? `review_model = ${JSON.stringify(reviewModel)}\n` : ''}
 [model_providers.sub2api]
 name = "OpenAI"
 base_url = ${JSON.stringify(config.endpoint)}

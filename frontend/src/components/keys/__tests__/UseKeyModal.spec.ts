@@ -413,7 +413,7 @@ describe('UseKeyModal', () => {
     expect(configToml).not.toContain('review_model')
     expect(configToml).not.toContain('model_context_window')
     expect(configToml).not.toContain('model_auto_compact_token_limit')
-    expect(configToml?.split('[model_providers.')[0]).toContain('web_search = "live"')
+    expect(configToml).not.toMatch(/^(web_search|network_access)\s*=/m)
     expect(configToml).toContain('requires_openai_auth = true')
     expect(configToml).not.toContain('experimental_bearer_token')
     expect(configToml).not.toContain('x-openai-actor-authorization')
@@ -496,7 +496,7 @@ describe('UseKeyModal', () => {
     expect(apiKeyMode.attributes('aria-checked')).toBe('true')
     expect(configToml).toBeDefined()
     expect(configToml).toContain('requires_openai_auth = false')
-    expect(configToml?.split('[model_providers.')[0]).toContain('web_search = "live"')
+    expect(configToml).not.toMatch(/^(web_search|network_access)\s*=/m)
     expect(configToml).toContain('experimental_bearer_token = "sk-test"')
     expect(configToml).toContain('http_headers = { "x-openai-actor-authorization" = "local-image-extension" }')
     expect(configToml).toContain('model_catalog_url = "https://example.com/v1/models"')
@@ -557,7 +557,7 @@ describe('UseKeyModal', () => {
     expect(configToml).not.toContain('review_model')
     expect(configToml).not.toContain('model_context_window')
     expect(configToml).not.toContain('model_auto_compact_token_limit')
-    expect(configToml?.split('[model_providers.')[0]).toContain('web_search = "live"')
+    expect(configToml).not.toMatch(/^(web_search|network_access)\s*=/m)
     expect(configToml).toContain('requires_openai_auth = true')
     expect(configToml).not.toContain('experimental_bearer_token')
     expect(configToml).not.toContain('x-openai-actor-authorization')
@@ -607,7 +607,7 @@ describe('UseKeyModal', () => {
     expect(wrapper.get('[data-testid="codex-auth-mode-api-key"]').attributes('aria-checked')).toBe('true')
     expect(configToml).toBeDefined()
     expect(configToml).toContain('requires_openai_auth = false')
-    expect(configToml?.split('[model_providers.')[0]).toContain('web_search = "live"')
+    expect(configToml).not.toMatch(/^(web_search|network_access)\s*=/m)
     expect(configToml).toContain('experimental_bearer_token = "sk-test"')
     expect(configToml).toContain('http_headers = { "x-openai-actor-authorization" = "local-image-extension" }')
     expect(configToml).not.toContain('env_key')
@@ -1419,9 +1419,7 @@ describe('UseKeyModal', () => {
     expect(wrapper.find('[data-testid="codex-config-model-missing"]').exists()).toBe(true)
   })
 
-  // Codex rejects these removed top-level keys, and network_access now only
-  // exists as a boolean under [sandbox_workspace_write].
-  it('generates only config keys supported by current Codex clients', async () => {
+  it('omits removed keys and leaves search and sandbox preferences to Codex', async () => {
     const wrapper = mount(UseKeyModal, {
       props: {
         show: true,
@@ -1450,8 +1448,8 @@ describe('UseKeyModal', () => {
         .find((content) => content.includes('model_provider = "OpenAI"'))!
       expect(configToml).not.toContain('disable_response_storage')
       expect(configToml).not.toContain('windows_wsl_setup_acknowledged')
-      expect(configToml).not.toMatch(/^network_access = "enabled"$/m)
-      expect(configToml).toContain('[sandbox_workspace_write]\nnetwork_access = true')
+      expect(configToml).not.toContain('[sandbox_workspace_write]')
+      expect(configToml).not.toMatch(/^(web_search|network_access)\s*=/m)
     }
 
     await wrapper.setProps({ platform: 'deepseek' })
@@ -1468,6 +1466,6 @@ describe('UseKeyModal', () => {
       .find((content) => content.includes('[model_providers.sub2api]'))!
     expect(routedConfig).not.toContain('disable_response_storage')
     expect(routedConfig).not.toContain('windows_wsl_setup_acknowledged')
-    expect(routedConfig).not.toMatch(/^network_access = "enabled"$/m)
+    expect(routedConfig).not.toMatch(/^(web_search|network_access)\s*=/m)
   })
 })
