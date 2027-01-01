@@ -46,6 +46,10 @@ func ensureOpenAIHeaderWaitSSEKeepalive(c *gin.Context, interval time.Duration) 
 	// 上一次尝试的心跳器已停止，但包装器可能仍挂在 c.Writer 上（例如排队等待的
 	// ping 通过 wrapper.Header()/Write() suspend 了 compact 心跳却没有解包）。
 	// 先解包已停用的心跳包装器，避免每次重试/换号在 writer 上叠加一层。
+	// 下方 startOpenAISSEKeepalive 不会早退（c/c.Writer 非空与 interval>0 已在上方
+	// 校验）；即使早退，context 中旧心跳器的 k.writer 也正是这里刚解包出的同一
+	// 底层 writer，Stop / OpenAICompactKeepaliveAdjustedWrittenSize 的统计仍一致，
+	// 保留旧实例还能维持跨重试的 committed 判定与 accounting 累计。
 	for {
 		w, ok := c.Writer.(*openAICompactKeepaliveWriter)
 		if !ok || w.ResponseWriter == nil || w.k == nil {

@@ -573,4 +573,25 @@ func TestOpenAIRequestFilteredExhaustedAfterKeepaliveWritesTerminalFailure(t *te
 		require.Contains(t, body, `"code":"request_filtered"`, "body=%q", body)
 		requireNoBareJSONLine(t, body)
 	})
+
+	// 仅 MarkResponseCommitted、尚未写出任何字节（也无 SSE 头）时，不得凭空拼
+	// response.failed 帧（OCR review on #9887：已提交但非 SSE 的响应不能写 SSE 帧）。
+	t.Run("committed_without_any_write_does_not_get_sse_frame", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+		c.Header("Content-Type", "application/json")
+		service.MarkResponseCommitted(c)
+
+		h := &OpenAIGatewayHandler{}
+		h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+			Reason:     service.OpenAIRequestFilteredReason,
+			StatusCode: http.StatusBadRequest,
+		}, false)
+
+		require.False(t, c.Writer.Written(), "不应凭空写出 SSE 帧")
+		require.Empty(t, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "event: response.failed")
+	})
 }
