@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	captcha "github.com/alibabacloud-go/captcha-20230305/client"
 	openapiutil "github.com/alibabacloud-go/darabonba-openapi/v2/utils"
@@ -60,22 +61,37 @@ func (v *aliyunCaptchaVerifier) VerifyCaptcha(ctx context.Context, cred service.
 	return result, nil
 }
 
-// normalizeAliyunCaptchaError 把 SDK 的两种错误类型归一化为 service.AliyunCaptchaAPIError，
-// 其余错误（网络/超时等）原样返回。
+// normalizeAliyunCaptchaError 仅将带有真实 OpenAPI 业务错误码的 SDK 错误归一化为
+// service.AliyunCaptchaAPIError；缺少有效错误码（如网关/代理 502 空响应体）以及
+// 其余传输/超时错误原样返回，避免误判并保留原始错误。
 func normalizeAliyunCaptchaError(err error) error {
 	var teaErr *tea.SDKError
-	if errors.As(err, &teaErr) {
-		return &service.AliyunCaptchaAPIError{
-			Code:    tea.StringValue(teaErr.Code),
-			Message: tea.StringValue(teaErr.Message),
+	if errors.As(err, &teaErr) && teaErr != nil {
+		if code, ok := aliyunCaptchaAPIErrorCode(tea.StringValue(teaErr.Code)); ok {
+			return &service.AliyunCaptchaAPIError{
+				Code:    code,
+				Message: tea.StringValue(teaErr.Message),
+			}
 		}
+		return err
 	}
 	var daraErr *dara.SDKError
-	if errors.As(err, &daraErr) {
-		return &service.AliyunCaptchaAPIError{
-			Code:    dara.StringValue(daraErr.Code),
-			Message: dara.StringValue(daraErr.Message),
+	if errors.As(err, &daraErr) && daraErr != nil {
+		if code, ok := aliyunCaptchaAPIErrorCode(dara.StringValue(daraErr.Code)); ok {
+			return &service.AliyunCaptchaAPIError{
+				Code:    code,
+				Message: dara.StringValue(daraErr.Message),
+			}
 		}
+		return err
 	}
 	return err
+}
+
+func aliyunCaptchaAPIErrorCode(raw string) (string, bool) {
+	code := strings.TrimSpace(raw)
+	if code == "" || code == "<nil>" {
+		return "", false
+	}
+	return code, true
 }
