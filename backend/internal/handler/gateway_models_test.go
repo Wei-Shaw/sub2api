@@ -512,7 +512,7 @@ func TestGatewayModels_UnmappedOpenAIAccountsSupplementMappedModels(t *testing.T
 	require.False(t, accounts[1].IsModelSupported("gpt-5.6-sol"))
 }
 
-func TestGatewayCodexModels_GeneratedManifestUsesFinalBodyETag(t *testing.T) {
+func TestGatewayCodexModels_GeneratedManifestUsesFullCatalogETag(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const groupID int64 = 122
 	h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{
@@ -528,26 +528,27 @@ func TestGatewayCodexModels_GeneratedManifestUsesFinalBodyETag(t *testing.T) {
 	})
 	group := &service.Group{ID: groupID, Platform: service.PlatformDeepseek}
 
-	first := httptest.NewRecorder()
-	firstContext, _ := gin.CreateTestContext(first)
-	firstContext.Request = httptest.NewRequest(http.MethodGet, "/models?client_version=0.147.0", nil)
-	firstContext.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: group})
-	h.CodexModels(firstContext)
-
-	require.Equal(t, http.StatusOK, first.Code)
-	etag := first.Header().Get("ETag")
-	require.NotEmpty(t, etag)
-	require.Equal(t, service.CodexModelsManifestETag(first.Body.Bytes()), etag)
-
-	second := httptest.NewRecorder()
-	secondContext, _ := gin.CreateTestContext(second)
-	secondContext.Request = httptest.NewRequest(http.MethodGet, "/models?client_version=0.147.0", nil)
-	// The generated ETag is weak; its strong form must still revalidate.
+	request := func(query, etag string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodGet, "/models?"+query, nil)
+		c.Request.Header.Set("If-None-Match", etag)
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: group})
+		h.CodexModels(c)
+		return recorder
+	}
+	full := request("format=codex", "")
+	require.Equal(t, http.StatusOK, full.Code)
+	etag := full.Header().Get("ETag")
+	require.Equal(t, service.CodexModelsManifestETag(full.Body.Bytes()), etag)
 	require.True(t, strings.HasPrefix(etag, "W/"))
-	secondContext.Request.Header.Set("If-None-Match", strings.TrimPrefix(etag, "W/"))
-	secondContext.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: group})
-	h.CodexModels(secondContext)
 
+	first := request("client_version=0.147.0", "")
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Less(t, first.Body.Len(), full.Body.Len())
+	require.Equal(t, etag, first.Header().Get("ETag"))
+	// The generated ETag is weak; its strong form must still revalidate.
+	second := request("client_version=0.147.0", strings.TrimPrefix(etag, "W/"))
 	require.Equal(t, http.StatusNotModified, second.Code)
 	require.Empty(t, second.Body.Bytes())
 	require.Equal(t, etag, second.Header().Get("ETag"))

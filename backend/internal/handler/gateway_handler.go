@@ -1591,13 +1591,12 @@ func (h *GatewayHandler) CodexModels(c *gin.Context) {
 		return
 	}
 	etag := service.CodexModelsManifestETag(body)
-	c.Header("ETag", etag)
-	if service.CodexModelsManifestETagMatches(c.GetHeader("If-None-Match"), etag) {
-		c.Status(http.StatusNotModified)
-		c.Writer.WriteHeaderNow()
-		return
+	manifest := service.OpenAIModelsResponse{
+		Body:        body,
+		ETag:        etag,
+		NotModified: service.CodexModelsManifestETagMatches(c.GetHeader("If-None-Match"), etag),
 	}
-	c.Data(http.StatusOK, "application/json", body)
+	writeOpenAIModelsResponse(c, manifest.ForCodexClient(c.Query("client_version")))
 }
 
 func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *service.Group, platformOverride string) []string {
