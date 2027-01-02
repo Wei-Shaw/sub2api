@@ -28,6 +28,9 @@ func AnthropicToResponsesWithMinOutputTokens(req *AnthropicRequest, minOutputTok
 type AnthropicToResponsesOptions struct {
 	MinOutputTokens                int
 	DeferReasoningEffortValidation bool
+	// FunctionToolChoiceOnly keeps a forced hosted search as a function choice,
+	// for xAI, which answers 422 to {"type":"web_search"}.
+	FunctionToolChoiceOnly bool
 }
 
 func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToResponsesOptions) (*ResponsesRequest, error) {
@@ -94,7 +97,7 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToR
 
 	// Convert tool_choice
 	if len(req.ToolChoice) > 0 && (len(req.Tools) == 0 || len(out.Tools) > 0) {
-		tc, err := convertAnthropicToolChoiceToResponses(req.ToolChoice, req.Tools)
+		tc, err := convertAnthropicToolChoiceToResponses(req.ToolChoice, req.Tools, options.FunctionToolChoiceOnly)
 		if err != nil {
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
@@ -109,8 +112,9 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToR
 //	{"type":"auto"}            → "auto"
 //	{"type":"any"}             → "required"
 //	{"type":"none"}            → "none"
-//	{"type":"tool","name":"X"} → {"type":"function","name":"X"}
-func convertAnthropicToolChoiceToResponses(raw json.RawMessage, tools []AnthropicTool) (json.RawMessage, error) {
+//	{"type":"tool","name":"X"} → {"type":"function","name":"X"}, or
+//	                             {"type":"web_search"} if X is the hosted search
+func convertAnthropicToolChoiceToResponses(raw json.RawMessage, tools []AnthropicTool, functionOnly bool) (json.RawMessage, error) {
 	var tc struct {
 		Type string `json:"type"`
 		Name string `json:"name"`
@@ -127,10 +131,22 @@ func convertAnthropicToolChoiceToResponses(raw json.RawMessage, tools []Anthropi
 	case "none":
 		return json.Marshal("none")
 	case "tool":
+		hosted, function := false, false
 		for _, tool := range tools {
-			if tool.Name == tc.Name && unsupportedAnthropicServerTool(tool.Type) {
+			if tool.Name != tc.Name {
+				continue
+			}
+			if unsupportedAnthropicServerTool(tool.Type) {
 				return nil, nil
 			}
+			if strings.HasPrefix(tool.Type, "web_search") {
+				hosted = true
+			} else {
+				function = true
+			}
+		}
+		if hosted && !function && !functionOnly {
+			return json.Marshal(map[string]string{"type": "web_search"})
 		}
 		return json.Marshal(map[string]any{
 			"type": "function",
