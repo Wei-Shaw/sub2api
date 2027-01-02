@@ -379,6 +379,10 @@ func cnProviderThresholdCandidates(account *Account, provider string) []*account
 	if provider == PlatformCommandCode && !commandCodeWindowsBinding(account.Extra) {
 		return nil
 	}
+	// 从套餐改成按量付费的账号还留着旧的用量快照。
+	if (account.IsCNProvider() && account.GetAccountMode() == AccountModePayG) || account.IsOpenCodeZen() {
+		return nil
+	}
 	candidates := []*accountSchedulingThresholdCandidate{
 		cnThresholdCandidate(account.Extra, provider, "5h"),
 		cnThresholdCandidate(account.Extra, provider, "weekly"),
@@ -387,6 +391,26 @@ func cnProviderThresholdCandidates(account *Account, provider string) []*account
 		candidates = append(candidates, cnThresholdCandidate(account.Extra, provider, "monthly"))
 	}
 	return candidates
+}
+
+// CNSchedulingThresholdExtraKeys returns the extra keys cnProviderThresholdCandidates reads
+// for an account on a usage plan. The scheduler snapshot must keep them.
+func CNSchedulingThresholdExtraKeys(account *Account) []string {
+	provider := account.GetCodingPlanProvider()
+	if provider == "" || provider == PlatformCline {
+		return nil
+	}
+	suffixes := []string{cnExtraSuffix5hUsed, cnExtraSuffix5hReset, cnExtraSuffixWeeklyUsed, cnExtraSuffixWeeklyReset}
+	if cnQuotaHasMonthlyWindow(provider) {
+		suffixes = append(suffixes, cnExtraSuffixMonthlyUsed, cnExtraSuffixMonthlyReset)
+	}
+	if provider == PlatformCommandCode {
+		suffixes = append(suffixes, commandCodeExtraSuffixPurchasedCredits)
+	}
+	for i, suffix := range suffixes {
+		suffixes[i] = cnExtraKey(provider, suffix)
+	}
+	return suffixes
 }
 
 // cnQuotaHasMonthlyWindow 报告供应商的额度快照是否含月度窗口（OpenCode Go、

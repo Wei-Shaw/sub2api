@@ -1580,6 +1580,14 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		}
 		metadata.Extra[service.CodexVideoReadBridgeExtraKey] = *override
 	}
+	for _, key := range service.CNSchedulingThresholdExtraKeys(&account) {
+		if value := account.Extra[key]; value != nil {
+			if metadata.Extra == nil {
+				metadata.Extra = make(map[string]any)
+			}
+			metadata.Extra[key] = value
+		}
+	}
 	return metadata
 }
 
