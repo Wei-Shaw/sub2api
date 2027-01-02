@@ -3035,6 +3035,16 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 	}
 }
 
+func TestResponsesBodySharingEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	for _, value := range []string{"", "1", "0"} {
+		t.Setenv("GATEWAY_RESPONSES_BODY_SHARING", value)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, value == "1", cfg.Gateway.ResponsesBodySharing)
+	}
+}
+
 func TestLoadGracefulShutdownAndReloadConfig(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		resetViperWithJWTSecret(t)
