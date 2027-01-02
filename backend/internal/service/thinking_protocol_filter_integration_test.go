@@ -9,7 +9,7 @@ import (
 
 // 第三方 Claude 兼容上游 (DeepSeek/Kimi/GLM 等) 要求历史 thinking block 原样回传，
 // 任何过滤都会破坏「thinking 必须 round-trip」契约。这些测试锁住「mappedModel 命中
-// passback-required 时，3 个过滤函数都返回原 body」的行为，避免回归。
+// passback-required 时，过滤函数都返回原 body」的行为，避免回归。
 // 详见 .pensieve/short-term/knowledge/thinking-block-filter-third-party-upstream-inversion/
 
 const passbackThinkingBody = `{
@@ -35,12 +35,6 @@ func TestFilterThinkingBlocksForRetry_SkipsForPassbackRequired(t *testing.T) {
 	in := []byte(passbackThinkingBody)
 	out := FilterThinkingBlocksForRetry(in, "kimi-coding")
 	require.True(t, bytes.Equal(in, out), "passback-required 上游 retry 不应剥离 thinking block")
-}
-
-func TestFilterSignatureSensitiveBlocksForRetry_SkipsForPassbackRequired(t *testing.T) {
-	in := []byte(passbackThinkingBody)
-	out := FilterSignatureSensitiveBlocksForRetry(in, "glm-5.1")
-	require.True(t, bytes.Equal(in, out), "passback-required 上游不应降级 thinking/tool block")
 }
 
 // 反向验证：anthropic-strict 路径仍然按原逻辑剥离无 signature 的 thinking block
@@ -71,10 +65,4 @@ func TestFilterThinkingBlocksForRetry_SkipsForUnknownModel(t *testing.T) {
 	in := []byte(passbackThinkingBody)
 	out := FilterThinkingBlocksForRetry(in, "yi-large")
 	require.True(t, bytes.Equal(in, out), "unknown 协议族 retry 不应剥离 thinking block")
-}
-
-func TestFilterSignatureSensitiveBlocksForRetry_SkipsForUnknownModel(t *testing.T) {
-	in := []byte(passbackThinkingBody)
-	out := FilterSignatureSensitiveBlocksForRetry(in, "gpt-5.1")
-	require.True(t, bytes.Equal(in, out), "unknown 协议族不应降级 thinking/tool block")
 }

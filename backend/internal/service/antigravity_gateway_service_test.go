@@ -52,7 +52,7 @@ func TestAntigravityUpstreamErrorBodyReadLimit_RespectsDiagnosticLimit(t *testin
 	require.Equal(t, int64(svc.settingService.cfg.Gateway.LogUpstreamErrorBodyMaxBytes), svc.upstreamErrorBodyReadLimit())
 }
 
-func TestStripSignatureSensitiveBlocksFromClaudeRequest(t *testing.T) {
+func TestStripThinkingFromClaudeRequest_StripsToolUseSignaturesAndPreservesTools(t *testing.T) {
 	req := &antigravity.ClaudeRequest{
 		Model: "claude-sonnet-4-5",
 		Thinking: &antigravity.ThinkingConfig{
@@ -64,7 +64,7 @@ func TestStripSignatureSensitiveBlocksFromClaudeRequest(t *testing.T) {
 				Role: "assistant",
 				Content: json.RawMessage(`[
 					{"type":"thinking","thinking":"secret plan","signature":""},
-					{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}
+					{"type":"tool_use","id":"t1","name":"Bash","signature":"bad_sig","input":{"command":"ls","signature":"keep","big_id":9007199254740993}}
 				]`),
 			},
 			{
@@ -77,38 +77,39 @@ func TestStripSignatureSensitiveBlocksFromClaudeRequest(t *testing.T) {
 		},
 	}
 
-	changed, err := stripSignatureSensitiveBlocksFromClaudeRequest(req)
+	changed, err := stripThinkingFromClaudeRequest(req)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Nil(t, req.Thinking)
 
 	require.Len(t, req.Messages, 2)
+	require.Contains(t, string(req.Messages[0].Content), "9007199254740993")
 
 	var blocks0 []map[string]any
 	require.NoError(t, json.Unmarshal(req.Messages[0].Content, &blocks0))
 	require.Len(t, blocks0, 2)
 	require.Equal(t, "text", blocks0[0]["type"])
 	require.Equal(t, "secret plan", blocks0[0]["text"])
-	require.Equal(t, "text", blocks0[1]["type"])
+	require.Equal(t, "tool_use", blocks0[1]["type"])
+	require.NotContains(t, blocks0[1], "signature")
+	input0, ok := blocks0[1]["input"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "keep", input0["signature"])
 
 	var blocks1 []map[string]any
 	require.NoError(t, json.Unmarshal(req.Messages[1].Content, &blocks1))
 	require.Len(t, blocks1, 1)
-	require.Equal(t, "text", blocks1[0]["type"])
-	require.NotEmpty(t, blocks1[0]["text"])
+	require.Equal(t, "tool_result", blocks1[0]["type"])
+	require.Equal(t, "t1", blocks1[0]["tool_use_id"])
 }
 
-func TestStripThinkingFromClaudeRequest_DoesNotDowngradeTools(t *testing.T) {
+func TestStripThinkingFromClaudeRequest_StripsToolUseSignatureWithoutThinking(t *testing.T) {
 	req := &antigravity.ClaudeRequest{
 		Model: "claude-sonnet-4-5",
-		Thinking: &antigravity.ThinkingConfig{
-			Type:         "enabled",
-			BudgetTokens: 1024,
-		},
 		Messages: []antigravity.ClaudeMessage{
 			{
 				Role:    "assistant",
-				Content: json.RawMessage(`[{"type":"thinking","thinking":"secret plan"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]`),
+				Content: json.RawMessage(`[{"type":"tool_use","id":"t1","name":"Bash","signature":"stale_sig","input":{"command":"ls"}}]`),
 			},
 		},
 	}
@@ -116,14 +117,84 @@ func TestStripThinkingFromClaudeRequest_DoesNotDowngradeTools(t *testing.T) {
 	changed, err := stripThinkingFromClaudeRequest(req)
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.Nil(t, req.Thinking)
 
 	var blocks []map[string]any
 	require.NoError(t, json.Unmarshal(req.Messages[0].Content, &blocks))
-	require.Len(t, blocks, 2)
-	require.Equal(t, "text", blocks[0]["type"])
-	require.Equal(t, "secret plan", blocks[0]["text"])
-	require.Equal(t, "tool_use", blocks[1]["type"])
+	require.Len(t, blocks, 1)
+	require.Equal(t, "tool_use", blocks[0]["type"])
+	require.NotContains(t, blocks[0], "signature")
+}
+
+func TestAntigravityGatewayService_Forward_SignatureRetryPreservesTools(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sigErr := []byte(`{"error":{"code":400,"message":"Invalid thought_signature on functionCall","status":"INVALID_ARGUMENT"}}`)
+	upstream := &queuedHTTPUpstreamStub{
+		responses: []*http.Response{
+			{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req-1"}},
+				Body:       io.NopCloser(bytes.NewReader(sigErr)),
+			},
+			{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req-2"}},
+				Body:       io.NopCloser(bytes.NewReader(sigErr)),
+			},
+		},
+	}
+
+	svc := &AntigravityGatewayService{
+		settingService: NewSettingService(&antigravitySettingRepoStub{}, &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}),
+		tokenProvider:  &AntigravityTokenProvider{},
+		httpUpstream:   upstream,
+	}
+
+	body := []byte(`{
+		"model":"claude-sonnet-4-5",
+		"stream":false,
+		"max_tokens":1024,
+		"thinking":{"type":"enabled","budget_tokens":1024},
+		"messages":[
+			{"role":"user","content":"list files"},
+			{"role":"assistant","content":[
+				{"type":"thinking","thinking":"plan","signature":"sig_bad"},
+				{"type":"tool_use","id":"toolu_1","name":"Bash","signature":"sig_tool_bad","input":{"command":"ls"}}
+			]},
+			{"role":"user","content":[
+				{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}
+			]}
+		]
+	}`)
+	account := &Account{
+		ID:          19,
+		Name:        "acc-agy-sig-tools",
+		Platform:    PlatformAntigravity,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"access_token": "token",
+			"project_id":   "proj",
+			"model_mapping": map[string]any{
+				"claude-sonnet-4-5": "gemini-3.8-flash",
+			},
+		},
+	}
+
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/messages", body)
+	_, err := svc.Forward(context.Background(), c, account, body, false)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Len(t, upstream.requestBodies, 2)
+	require.Contains(t, string(upstream.requestBodies[0]), `"sig_tool_bad"`)
+
+	retrySent := string(upstream.requestBodies[1])
+	require.Contains(t, retrySent, `"functionCall"`)
+	require.Contains(t, retrySent, `"functionResponse"`)
+	require.NotContains(t, retrySent, "(tool_use)")
+	require.NotContains(t, retrySent, "(tool_result)")
+	require.NotContains(t, retrySent, `"sig_tool_bad"`)
+	require.Contains(t, retrySent, `"skip_thought_signature_validator"`)
 }
 
 func TestIsPromptTooLongError(t *testing.T) {

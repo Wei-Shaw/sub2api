@@ -679,18 +679,22 @@ func TestFilterThinkingBlocksForRetry_PreservesNonEmptyTextBlocks(t *testing.T) 
 	require.Equal(t, input, out)
 }
 
-func TestFilterSignatureSensitiveBlocksForRetry_DowngradesTools(t *testing.T) {
+func TestFilterThinkingBlocksForRetry_PreservesToolBlocksAndStripsSignatures(t *testing.T) {
 	input := []byte(`{
 		"thinking":{"type":"enabled","budget_tokens":1024},
 		"messages":[
 			{"role":"assistant","content":[
-				{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}},
+				{"type":"thinking","thinking":"step 1","signature":"sig_bad"},
+				{"type":"redacted_thinking","data":"enc"},
+				{"type":"tool_use","id":"t1","name":"Bash","signature":"sig_tool","thought_signature":"ts_snake","thoughtSignature":"ts_camel","input":{"command":"ls","signature":"user_arg"}}
+			]},
+			{"role":"user","content":[
 				{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}
 			]}
 		]
 	}`)
 
-	out := FilterSignatureSensitiveBlocksForRetry(input, "claude-sonnet-4-5")
+	out := FilterThinkingBlocksForRetry(input, "claude-sonnet-4-5")
 
 	var req map[string]any
 	require.NoError(t, json.Unmarshal(out, &req))
@@ -699,19 +703,65 @@ func TestFilterSignatureSensitiveBlocksForRetry_DowngradesTools(t *testing.T) {
 
 	msgs, ok := req["messages"].([]any)
 	require.True(t, ok)
+	require.Len(t, msgs, 2)
+
+	msg0, ok := msgs[0].(map[string]any)
+	require.True(t, ok)
+	assistantContent, ok := msg0["content"].([]any)
+	require.True(t, ok)
+	require.Len(t, assistantContent, 2)
+	textBlock, ok := assistantContent[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "text", textBlock["type"])
+	require.Equal(t, "step 1", textBlock["text"])
+
+	toolUse, ok := assistantContent[1].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "tool_use", toolUse["type"])
+	require.Equal(t, "t1", toolUse["id"])
+	require.Equal(t, "Bash", toolUse["name"])
+	require.NotContains(t, toolUse, "signature")
+	require.NotContains(t, toolUse, "thought_signature")
+	require.NotContains(t, toolUse, "thoughtSignature")
+	toolInput, ok := toolUse["input"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "user_arg", toolInput["signature"])
+
+	msg1, ok := msgs[1].(map[string]any)
+	require.True(t, ok)
+	userContent, ok := msg1["content"].([]any)
+	require.True(t, ok)
+	require.Len(t, userContent, 1)
+	toolResult, ok := userContent[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "tool_result", toolResult["type"])
+	require.Equal(t, "t1", toolResult["tool_use_id"])
+	require.Equal(t, "ok", toolResult["content"])
+}
+
+func TestFilterThinkingBlocksForRetry_StripsToolUseSignatureWithoutThinking(t *testing.T) {
+	input := []byte(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","signature":"bad","input":{"path":"a.go","signature":"keep"}}]}]}`)
+	out := FilterThinkingBlocksForRetry(input, "claude-sonnet-4-5")
+
+	var req map[string]any
+	require.NoError(t, json.Unmarshal(out, &req))
+	msgs, ok := req["messages"].([]any)
+	require.True(t, ok)
 	msg0, ok := msgs[0].(map[string]any)
 	require.True(t, ok)
 	content, ok := msg0["content"].([]any)
 	require.True(t, ok)
-	require.Len(t, content, 2)
-	content0, ok := content[0].(map[string]any)
+	toolUse, ok := content[0].(map[string]any)
 	require.True(t, ok)
-	content1, ok := content[1].(map[string]any)
+	require.Equal(t, "tool_use", toolUse["type"])
+	require.NotContains(t, toolUse, "signature")
+	toolInput, ok := toolUse["input"].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, "text", content0["type"])
-	require.Equal(t, "text", content1["type"])
-	require.Contains(t, content0["text"], "tool_use")
-	require.Contains(t, content1["text"], "tool_result")
+	require.Equal(t, "keep", toolInput["signature"])
+
+	// A "signature" key nested inside tool_use.input must not trigger a rewrite.
+	nestedOnly := []byte(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"signature":"keep"}}]}]}`)
+	require.Equal(t, nestedOnly, FilterThinkingBlocksForRetry(nestedOnly, "claude-sonnet-4-5"))
 }
 
 // ============ Group 6b: context_management.edits 清理测试 ============
@@ -835,87 +885,6 @@ func TestFilterThinkingBlocksForRetry_NoContextManagement_Unaffected(t *testing.
 	require.False(t, hasThinking)
 	_, hasCM := req["context_management"]
 	require.False(t, hasCM)
-}
-
-// FilterSignatureSensitiveBlocksForRetry — 包含 context_management 的场景
-
-func TestFilterSignatureSensitiveBlocksForRetry_RemovesClearThinkingStrategy(t *testing.T) {
-	input := []byte(`{
-		"thinking":{"type":"enabled","budget_tokens":1024},
-		"context_management":{"edits":[{"type":"clear_thinking_20251015"}]},
-		"messages":[
-			{"role":"assistant","content":[
-				{"type":"thinking","thinking":"thought","signature":"sig"}
-			]}
-		]
-	}`)
-
-	out := FilterSignatureSensitiveBlocksForRetry(input, "claude-sonnet-4-5")
-
-	var req map[string]any
-	require.NoError(t, json.Unmarshal(out, &req))
-	_, hasThinking := req["thinking"]
-	require.False(t, hasThinking, "顶层 thinking 应被移除")
-
-	cm, ok := req["context_management"].(map[string]any)
-	require.True(t, ok)
-	if rawEdits, hasEdits := cm["edits"]; hasEdits {
-		edits, ok := rawEdits.([]any)
-		require.True(t, ok)
-		for _, e := range edits {
-			em, ok := e.(map[string]any)
-			require.True(t, ok)
-			require.NotEqual(t, "clear_thinking_20251015", em["type"], "clear_thinking_20251015 应被移除")
-		}
-	}
-}
-
-func TestFilterSignatureSensitiveBlocksForRetry_PreservesNonThinkingStrategies(t *testing.T) {
-	input := []byte(`{
-		"thinking":{"type":"enabled"},
-		"context_management":{"edits":[{"type":"clear_thinking_20251015"},{"type":"other_edit"}]},
-		"messages":[
-			{"role":"assistant","content":[
-				{"type":"thinking","thinking":"t","signature":"s"}
-			]}
-		]
-	}`)
-
-	out := FilterSignatureSensitiveBlocksForRetry(input, "claude-sonnet-4-5")
-
-	var req map[string]any
-	require.NoError(t, json.Unmarshal(out, &req))
-
-	cm, ok := req["context_management"].(map[string]any)
-	require.True(t, ok)
-	edits, ok := cm["edits"].([]any)
-	require.True(t, ok)
-	require.Len(t, edits, 1, "仅移除 clear_thinking_20251015，保留 other_edit")
-	edit0, ok := edits[0].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "other_edit", edit0["type"])
-}
-
-func TestFilterSignatureSensitiveBlocksForRetry_NoThinkingField_ContextManagementUntouched(t *testing.T) {
-	// 没有顶层 thinking 字段时，context_management 不应被修改
-	input := []byte(`{
-		"context_management":{"edits":[{"type":"clear_thinking_20251015"}]},
-		"messages":[
-			{"role":"assistant","content":[
-				{"type":"thinking","thinking":"t","signature":"s"}
-			]}
-		]
-	}`)
-
-	out := FilterSignatureSensitiveBlocksForRetry(input, "claude-sonnet-4-5")
-
-	var req map[string]any
-	require.NoError(t, json.Unmarshal(out, &req))
-	cm, ok := req["context_management"].(map[string]any)
-	require.True(t, ok)
-	edits, ok := cm["edits"].([]any)
-	require.True(t, ok)
-	require.Len(t, edits, 1, "无顶层 thinking 时 context_management 不应被修改")
 }
 
 // ============ Group 7: ParseGatewayRequest 补充单元测试 ============

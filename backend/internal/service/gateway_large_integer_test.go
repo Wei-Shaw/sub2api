@@ -21,7 +21,6 @@ func TestAnthropicRequestPreservesLargeIntegers(t *testing.T) {
 
 	const okResponse = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 	const signatureError = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid signature in thinking block"}}`
-	const toolSignatureError = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.1: Invalid signature in tool_use block"}}`
 
 	const thinkingEnabled = `"thinking":{"type":"enabled","budget_tokens":1024},`
 	const signedThinking = `{"type":"thinking","thinking":"look it up","signature":"stale"},`
@@ -44,6 +43,8 @@ func TestAnthropicRequestPreservesLargeIntegers(t *testing.T) {
 		// block precedes the tool call in the assistant message and has to be
 		// gone from the request that succeeds.
 		block string
+		// toolExtra appends extra fields inside the tool_use object (e.g. a stale signature).
+		toolExtra string
 		// rejections are the 400 bodies answered before the request succeeds.
 		rejections []string
 		success    string
@@ -87,11 +88,10 @@ func TestAnthropicRequestPreservesLargeIntegers(t *testing.T) {
 			run:        forward,
 		},
 		{
-			name:       "tool signature retry",
+			name:       "tool signature strip retry",
 			account:    newAnthropicOAuthAccountForPartialUsageTest(),
-			thinking:   thinkingEnabled,
-			block:      signedThinking,
-			rejections: []string{signatureError, toolSignatureError},
+			toolExtra:  `"signature":"stale_tool",`,
+			rejections: []string{signatureError},
 			success:    okResponse,
 			run:        forward,
 		},
@@ -117,7 +117,7 @@ func TestAnthropicRequestPreservesLargeIntegers(t *testing.T) {
 			body := []byte(`{"model":"claude-sonnet-4-5","max_tokens":2048,` + tt.thinking +
 				`"tools":[{"name":"get_order","input_schema":{"type":"object","properties":{"order_id":{"type":"integer","maximum":` + largeInt + `}}}}],` +
 				`"messages":[{"role":"user","content":"check my order"},` +
-				`{"role":"assistant","content":[` + tt.block + `{"type":"tool_use","id":"toolu_1","name":"get_order","input":{"order_id":` + largeInt + `}}]},` +
+				`{"role":"assistant","content":[` + tt.block + `{"type":"tool_use","id":"toolu_1","name":"get_order",` + tt.toolExtra + `"input":{"order_id":` + largeInt + `}}]},` +
 				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"shipped"}]}]}`)
 			parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
 			require.NoError(t, err)
@@ -153,6 +153,9 @@ func TestAnthropicRequestPreservesLargeIntegers(t *testing.T) {
 			sent := string(upstream.requestBodies[len(tt.rejections)])
 			if tt.block != "" {
 				require.NotContains(t, sent, strings.TrimSuffix(tt.block, ","))
+			}
+			if tt.toolExtra != "" {
+				require.NotContains(t, sent, strings.TrimSuffix(tt.toolExtra, ","))
 			}
 			require.Equal(t, 2, strings.Count(sent, largeInt), sent)
 		})

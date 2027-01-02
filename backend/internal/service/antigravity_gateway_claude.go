@@ -147,8 +147,6 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		if resp.StatusCode == http.StatusBadRequest && isSignatureRelatedError(respBody) && s.settingService.IsSignatureRectifierEnabled(ctx) {
 			upstreamMsg := strings.TrimSpace(extractAntigravityErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
-			logBody, maxBytes := s.getLogConfig()
-			upstreamDetail := s.getUpstreamErrorDetail(respBody)
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -159,131 +157,88 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
 				Kind:               "signature_error",
 				Message:            upstreamMsg,
-				Detail:             upstreamDetail,
+				Detail:             s.getUpstreamErrorDetail(respBody),
 			})
 
-			// Conservative two-stage fallback:
-			// 1) Disable top-level thinking + thinking->text
-			// 2) Only if still signature-related 400: also downgrade tool_use/tool_result to text.
+			// 去除 thinking 块及 tool_use 旧签名后重试一次，保留结构化的 tool_use/tool_result 块。
+			retryClaudeReq := claudeReq
+			retryClaudeReq.Messages = append([]antigravity.ClaudeMessage(nil), claudeReq.Messages...)
 
-			retryStages := []struct {
-				name  string
-				strip func(*antigravity.ClaudeRequest) (bool, error)
-			}{
-				{name: "thinking-only", strip: stripThinkingFromClaudeRequest},
-				{name: "thinking+tools", strip: stripSignatureSensitiveBlocksFromClaudeRequest},
-			}
+			if stripped, stripErr := stripThinkingFromClaudeRequest(&retryClaudeReq); stripErr == nil && stripped {
+				logger.LegacyPrintf("service.antigravity_gateway", "Antigravity account %d: detected signature-related 400, retrying once", account.ID)
 
-			for _, stage := range retryStages {
-				retryClaudeReq := claudeReq
-				retryClaudeReq.Messages = append([]antigravity.ClaudeMessage(nil), claudeReq.Messages...)
-
-				stripped, stripErr := stage.strip(&retryClaudeReq)
-				if stripErr != nil || !stripped {
-					continue
-				}
-
-				logger.LegacyPrintf("service.antigravity_gateway", "Antigravity account %d: detected signature-related 400, retrying once (%s)", account.ID, stage.name)
-
-				retryGeminiBody, txErr := antigravity.TransformClaudeToGeminiWithOptions(&retryClaudeReq, projectID, mappedModel, s.getClaudeTransformOptions(ctx))
-				if txErr != nil {
-					continue
-				}
-				retryResult, retryErr := s.antigravityRetryLoop(antigravityRetryLoopParams{
-					ctx:             ctx,
-					prefix:          prefix,
-					account:         account,
-					proxyURL:        proxyURL,
-					accessToken:     accessToken,
-					action:          action,
-					body:            retryGeminiBody,
-					c:               c,
-					httpUpstream:    s.httpUpstream,
-					settingService:  s.settingService,
-					accountRepo:     s.accountRepo,
-					handleError:     s.handleUpstreamError,
-					requestedModel:  originalModel,
-					isStickySession: isStickySession,
-					groupID:         0,  // Forward 方法没有 groupID，由上层处理粘性会话清除
-					sessionHash:     "", // Forward 方法没有 sessionHash，由上层处理粘性会话清除
-				})
-				if retryErr != nil {
-					// 重试命中账号级限流/配额耗尽时，循环返回切换信号：与 Gemini 路径一致转为 failover，
-					// 不能吞掉后把原始 400 返回给客户端。
-					if failoverErr := antigravityRetrySwitchToFailover(c, account, retryErr); failoverErr != nil {
-						return nil, failoverErr
-					}
-					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-						ProxyID:            opsUpstreamProxyID(account),
-						ProxyName:          opsUpstreamProxyName(account),
-						Platform:           account.Platform,
-						AccountID:          account.ID,
-						AccountName:        account.Name,
-						UpstreamStatusCode: 0,
-						Kind:               "signature_retry_request_error",
-						Message:            sanitizeUpstreamErrorMessage(retryErr.Error()),
+				if retryGeminiBody, txErr := antigravity.TransformClaudeToGeminiWithOptions(&retryClaudeReq, projectID, mappedModel, transformOpts); txErr == nil {
+					retryResult, retryErr := s.antigravityRetryLoop(antigravityRetryLoopParams{
+						ctx:             ctx,
+						prefix:          prefix,
+						account:         account,
+						proxyURL:        proxyURL,
+						accessToken:     accessToken,
+						action:          action,
+						body:            retryGeminiBody,
+						c:               c,
+						httpUpstream:    s.httpUpstream,
+						settingService:  s.settingService,
+						accountRepo:     s.accountRepo,
+						handleError:     s.handleUpstreamError,
+						requestedModel:  originalModel,
+						isStickySession: isStickySession,
+						groupID:         0,  // Forward 方法没有 groupID，由上层处理粘性会话清除
+						sessionHash:     "", // Forward 方法没有 sessionHash，由上层处理粘性会话清除
 					})
-					logger.LegacyPrintf("service.antigravity_gateway", "Antigravity account %d: signature retry request failed (%s): %v", account.ID, stage.name, retryErr)
-					continue
-				}
+					if retryErr != nil {
+						// 重试命中账号级限流/配额耗尽时，循环返回切换信号：与 Gemini 路径一致转为 failover，
+						// 不能吞掉后把原始 400 返回给客户端。
+						if failoverErr := antigravityRetrySwitchToFailover(c, account, retryErr); failoverErr != nil {
+							return nil, failoverErr
+						}
+						appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+							ProxyID:            opsUpstreamProxyID(account),
+							ProxyName:          opsUpstreamProxyName(account),
+							Platform:           account.Platform,
+							AccountID:          account.ID,
+							AccountName:        account.Name,
+							UpstreamStatusCode: 0,
+							Kind:               "signature_retry_request_error",
+							Message:            sanitizeUpstreamErrorMessage(retryErr.Error()),
+						})
+						logger.LegacyPrintf("service.antigravity_gateway", "Antigravity account %d: signature retry request failed: %v", account.ID, retryErr)
+					} else if retryResult.resp.StatusCode < 400 {
+						_ = resp.Body.Close()
+						resp = retryResult.resp
+						respBody = nil
+					} else {
+						retryResp := retryResult.resp
+						retryBody := s.readUpstreamErrorBody(retryResp)
+						_ = retryResp.Body.Close()
+						if retryResp.StatusCode == http.StatusTooManyRequests {
+							retryBaseURL := ""
+							if retryResp.Request != nil && retryResp.Request.URL != nil {
+								retryBaseURL = retryResp.Request.URL.Scheme + "://" + retryResp.Request.URL.Host
+							}
+							logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 rate_limited base_url=%s body=%s", prefix, retryBaseURL, truncateForLog(retryBody, 200))
+						}
+						appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+							ProxyID:            opsUpstreamProxyID(account),
+							ProxyName:          opsUpstreamProxyName(account),
+							Platform:           account.Platform,
+							AccountID:          account.ID,
+							AccountName:        account.Name,
+							UpstreamStatusCode: retryResp.StatusCode,
+							UpstreamRequestID:  retryResp.Header.Get("x-request-id"),
+							Kind:               "signature_retry",
+							Message:            sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(retryBody))),
+							Detail:             s.getUpstreamErrorDetail(retryBody),
+						})
 
-				retryResp := retryResult.resp
-				if retryResp.StatusCode < 400 {
-					_ = resp.Body.Close()
-					resp = retryResp
-					respBody = nil
-					break
-				}
-
-				retryBody, _ := io.ReadAll(io.LimitReader(retryResp.Body, 8<<10))
-				_ = retryResp.Body.Close()
-				if retryResp.StatusCode == http.StatusTooManyRequests {
-					retryBaseURL := ""
-					if retryResp.Request != nil && retryResp.Request.URL != nil {
-						retryBaseURL = retryResp.Request.URL.Scheme + "://" + retryResp.Request.URL.Host
+						_ = resp.Body.Close()
+						respBody = retryBody
+						resp = &http.Response{
+							StatusCode: retryResp.StatusCode,
+							Header:     retryResp.Header.Clone(),
+							Body:       io.NopCloser(bytes.NewReader(retryBody)),
+						}
 					}
-					logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 rate_limited base_url=%s retry_stage=%s body=%s", prefix, retryBaseURL, stage.name, truncateForLog(retryBody, 200))
-				}
-				kind := "signature_retry"
-				if strings.TrimSpace(stage.name) != "" {
-					kind = "signature_retry_" + strings.ReplaceAll(stage.name, "+", "_")
-				}
-				retryUpstreamMsg := strings.TrimSpace(extractAntigravityErrorMessage(retryBody))
-				retryUpstreamMsg = sanitizeUpstreamErrorMessage(retryUpstreamMsg)
-				retryUpstreamDetail := ""
-				if logBody {
-					retryUpstreamDetail = truncateString(string(retryBody), maxBytes)
-				}
-				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-					ProxyID:            opsUpstreamProxyID(account),
-					ProxyName:          opsUpstreamProxyName(account),
-					Platform:           account.Platform,
-					AccountID:          account.ID,
-					AccountName:        account.Name,
-					UpstreamStatusCode: retryResp.StatusCode,
-					UpstreamRequestID:  retryResp.Header.Get("x-request-id"),
-					Kind:               kind,
-					Message:            retryUpstreamMsg,
-					Detail:             retryUpstreamDetail,
-				})
-
-				// If this stage fixed the signature issue, we stop; otherwise we may try the next stage.
-				if retryResp.StatusCode != http.StatusBadRequest || !isSignatureRelatedError(retryBody) {
-					respBody = retryBody
-					resp = &http.Response{
-						StatusCode: retryResp.StatusCode,
-						Header:     retryResp.Header.Clone(),
-						Body:       io.NopCloser(bytes.NewReader(retryBody)),
-					}
-					break
-				}
-
-				// Still signature-related; capture context and allow next stage.
-				respBody = retryBody
-				resp = &http.Response{
-					StatusCode: retryResp.StatusCode,
-					Header:     retryResp.Header.Clone(),
-					Body:       io.NopCloser(bytes.NewReader(retryBody)),
 				}
 			}
 		}
@@ -562,10 +517,9 @@ func extractAntigravityErrorMessage(body []byte) string {
 	return ""
 }
 
-// stripThinkingFromClaudeRequest converts thinking blocks to text blocks in a Claude Messages request.
-// This preserves the thinking content while avoiding signature validation errors.
-// Note: redacted_thinking blocks are removed because they cannot be converted to text.
-// It also disables top-level `thinking` to avoid upstream structural constraints for thinking mode.
+// stripThinkingFromClaudeRequest converts thinking blocks to text blocks, drops redacted_thinking,
+// disables top-level `thinking`, and clears stale `signature` fields on `tool_use` blocks while
+// keeping structured `tool_use` and `tool_result` blocks intact.
 func stripThinkingFromClaudeRequest(req *antigravity.ClaudeRequest) (bool, error) {
 	if req == nil {
 		return false, nil
@@ -589,9 +543,9 @@ func stripThinkingFromClaudeRequest(req *antigravity.ClaudeRequest) (bool, error
 			continue
 		}
 
-		// Otherwise treat as an array of blocks and convert thinking blocks to text.
+		// Otherwise treat as an array of blocks and strip thinking/signature fields.
 		var blocks []map[string]any
-		if err := json.Unmarshal(raw, &blocks); err != nil {
+		if err := decodeOpenAIJSONUseNumber(raw, &blocks); err != nil {
 			continue
 		}
 
@@ -610,140 +564,25 @@ func stripThinkingFromClaudeRequest(req *antigravity.ClaudeRequest) (bool, error
 				}
 				modifiedAny = true
 			case "redacted_thinking":
-				modifiedAny = true
-			case "":
-				if thinkingText, hasThinking := block["thinking"].(string); hasThinking {
-					if thinkingText != "" {
-						filtered = append(filtered, map[string]any{
-							"type": "text",
-							"text": thinkingText,
-						})
-					}
-					modifiedAny = true
-				} else {
-					filtered = append(filtered, block)
-				}
-			default:
-				filtered = append(filtered, block)
-			}
-		}
-
-		if !modifiedAny {
-			continue
-		}
-
-		if len(filtered) == 0 {
-			filtered = append(filtered, map[string]any{
-				"type": "text",
-				"text": "(content removed)",
-			})
-		}
-
-		newRaw, err := json.Marshal(filtered)
-		if err != nil {
-			return changed, err
-		}
-		req.Messages[i].Content = newRaw
-		changed = true
-	}
-
-	return changed, nil
-}
-
-// stripSignatureSensitiveBlocksFromClaudeRequest is a stronger retry degradation that additionally converts
-// tool blocks to plain text. Use this only after a thinking-only retry still fails with signature errors.
-func stripSignatureSensitiveBlocksFromClaudeRequest(req *antigravity.ClaudeRequest) (bool, error) {
-	if req == nil {
-		return false, nil
-	}
-
-	changed := false
-	if req.Thinking != nil {
-		req.Thinking = nil
-		changed = true
-	}
-
-	for i := range req.Messages {
-		raw := req.Messages[i].Content
-		if len(raw) == 0 {
-			continue
-		}
-
-		// If content is a string, nothing to strip.
-		var str string
-		if json.Unmarshal(raw, &str) == nil {
-			continue
-		}
-
-		// Otherwise treat as an array of blocks and convert signature-sensitive blocks to text.
-		var blocks []map[string]any
-		if err := json.Unmarshal(raw, &blocks); err != nil {
-			continue
-		}
-
-		filtered := make([]map[string]any, 0, len(blocks))
-		modifiedAny := false
-		for _, block := range blocks {
-			t, _ := block["type"].(string)
-			switch t {
-			case "thinking":
-				// Convert thinking to text, skip if empty
-				thinkingText, _ := block["thinking"].(string)
-				if thinkingText != "" {
-					filtered = append(filtered, map[string]any{
-						"type": "text",
-						"text": thinkingText,
-					})
-				}
-				modifiedAny = true
-			case "redacted_thinking":
-				// Remove redacted_thinking (cannot convert encrypted content)
 				modifiedAny = true
 			case "tool_use":
-				// Convert tool_use to text to avoid upstream signature/thought_signature validation errors.
-				// This is a retry-only degradation path, so we prioritise request validity over tool semantics.
-				name, _ := block["name"].(string)
-				id, _ := block["id"].(string)
-				input := block["input"]
-				inputJSON, _ := json.Marshal(input)
-				text := "(tool_use)"
-				if name != "" {
-					text += " name=" + name
+				// antigravity.ContentBlock only unmarshals "signature"; clear non-empty,
+				// non-dummy values so Gemini targets fall back to DummyThoughtSignature
+				// and Claude targets omit thoughtSignature.
+				if sig, ok := block["signature"].(string); ok && sig != "" && sig != antigravity.DummyThoughtSignature {
+					cleaned := make(map[string]any, len(block))
+					for k, v := range block {
+						if k == "signature" {
+							continue
+						}
+						cleaned[k] = v
+					}
+					filtered = append(filtered, cleaned)
+					modifiedAny = true
+				} else {
+					filtered = append(filtered, block)
 				}
-				if id != "" {
-					text += " id=" + id
-				}
-				if len(inputJSON) > 0 && string(inputJSON) != "null" {
-					text += " input=" + string(inputJSON)
-				}
-				filtered = append(filtered, map[string]any{
-					"type": "text",
-					"text": text,
-				})
-				modifiedAny = true
-			case "tool_result":
-				// Convert tool_result to text so it stays consistent when tool_use is downgraded.
-				toolUseID, _ := block["tool_use_id"].(string)
-				isError, _ := block["is_error"].(bool)
-				content := block["content"]
-				contentJSON, _ := json.Marshal(content)
-				text := "(tool_result)"
-				if toolUseID != "" {
-					text += " tool_use_id=" + toolUseID
-				}
-				if isError {
-					text += " is_error=true"
-				}
-				if len(contentJSON) > 0 && string(contentJSON) != "null" {
-					text += "\n" + string(contentJSON)
-				}
-				filtered = append(filtered, map[string]any{
-					"type": "text",
-					"text": text,
-				})
-				modifiedAny = true
 			case "":
-				// Handle untyped block with "thinking" field
 				if thinkingText, hasThinking := block["thinking"].(string); hasThinking {
 					if thinkingText != "" {
 						filtered = append(filtered, map[string]any{
@@ -765,7 +604,6 @@ func stripSignatureSensitiveBlocksFromClaudeRequest(req *antigravity.ClaudeReque
 		}
 
 		if len(filtered) == 0 {
-			// Keep request valid: upstream rejects empty content arrays.
 			filtered = append(filtered, map[string]any{
 				"type": "text",
 				"text": "(content removed)",
