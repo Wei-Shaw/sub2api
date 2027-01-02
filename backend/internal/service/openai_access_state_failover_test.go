@@ -140,6 +140,16 @@ func TestOpenAIAPIKeyCreditBalanceExhaustedInResponsesStream(t *testing.T) {
 					wantReplay: true,
 				},
 				{
+					name:       "multiline credit with type only in data",
+					stream:     strings.TrimPrefix(multilineCredit, "event: error\n"),
+					wantReplay: true,
+				},
+				{
+					name:       "multiline credit with type only in event",
+					stream:     strings.Replace(multilineCredit, `"type":"error",`, "", 1),
+					wantReplay: true,
+				},
+				{
 					name:   "multiline credit after output",
 					stream: partialOutput + multilineCredit,
 				},

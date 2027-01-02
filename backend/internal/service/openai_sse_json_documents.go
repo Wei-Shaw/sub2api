@@ -58,7 +58,7 @@ type openAISSEJSONDocumentScanner struct {
 	buffered      []string
 	inEvent       bool
 	joinErrorData bool
-	errorEvent    bool
+	eventName     string
 }
 
 func newOpenAISSEJSONDocumentScanner(scanner *bufio.Scanner) *openAISSEJSONDocumentScanner {
@@ -133,9 +133,9 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 
 	if s.joinErrorData {
 		if name, ok := extractOpenAISSEEventLine(line); ok {
-			s.errorEvent = name == "error" || name == "response.failed"
+			s.eventName = name
 		} else if line == "" {
-			s.errorEvent = false
+			s.eventName = ""
 		}
 	}
 	data, ok := extractOpenAISSEDataLine(line)
@@ -151,7 +151,7 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 	if !repaired {
 		// A JSON document may span several SSE data fields. The underlying
 		// split function already bounds the size and line count of one event.
-		if s.joinErrorData && (s.errorEvent || strings.HasPrefix(strings.TrimSpace(data), "{")) {
+		if s.joinErrorData && (s.eventName == "error" || s.eventName == "response.failed" || strings.HasPrefix(strings.TrimSpace(data), "{")) {
 			return s.readContinuedData(line, data)
 		}
 		s.current = line
@@ -176,6 +176,7 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 }
 
 func (s *openAISSEJSONDocumentScanner) readContinuedData(firstLine, firstData string) bool {
+	eventName := s.eventName
 	lines := []string{firstLine}
 	fields := []string{firstData}
 	var metadata []string
@@ -183,13 +184,17 @@ func (s *openAISSEJSONDocumentScanner) readContinuedData(firstLine, firstData st
 		line := s.scanner.Text()
 		lines = append(lines, line)
 		if line == "" {
-			s.errorEvent = false
+			s.eventName = ""
+			s.inEvent = false
 			break
 		}
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			fields = append(fields, data)
 		} else {
 			metadata = append(metadata, line)
+			if name, ok := extractOpenAISSEEventLine(line); ok {
+				eventName = name
+			}
 		}
 	}
 	if s.scanner.Err() != nil {
@@ -197,10 +202,16 @@ func (s *openAISSEJSONDocumentScanner) readContinuedData(firstLine, firstData st
 	}
 	var compact bytes.Buffer
 	if len(fields) > 1 && json.Compact(&compact, []byte(strings.Join(fields, "\n"))) == nil {
-		terminated := lines[len(lines)-1] == ""
-		lines = append(metadata, "data: "+compact.String())
-		if terminated {
-			lines = append(lines, "")
+		// Only join errors for classification. Rewriting other multiline events
+		// would make them eligible for single-line terminal output repair.
+		switch effectiveOpenAISSEEventType(compact.Bytes(), eventName) {
+		case "error", "response.failed":
+			terminated := lines[len(lines)-1] == ""
+			payload := openAICompatPayloadWithEventType(compact.String(), eventName)
+			lines = append(metadata, "data: "+payload)
+			if terminated {
+				lines = append(lines, "")
+			}
 		}
 	}
 	s.current, s.pending = lines[0], lines[1:]
