@@ -506,6 +506,18 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		errors.Is(scanErr, context.Canceled) ||
 		errors.Is(scanErr, context.DeadlineExceeded)
 
+	if terminal.upstreamError != "" {
+		c.Set(OpsUnreadStreamFailureKey, func() {
+			message := s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", nil, terminal.upstreamError)
+			MarkOpsStreamFailure(c, "upstream_error", "", message, http.StatusBadGateway)
+		})
+		if clientAborted || terminal.Terminated() {
+			return resultWithUsage(), nil
+		}
+		// 这个前缀让 handler 不再补发错误帧。
+		return resultWithUsage(), fmt.Errorf("upstream response failed: %s", sanitizeUpstreamErrorMessage(terminal.upstreamError))
+	}
+
 	// 上游在任何终止信号之前结束：连接被 reset（scanErr != nil）或干净 EOF。
 	// 两者都不能再记成功——此前统一返回 nil error，把上游截断伪装成
 	// `HTTP 200 + usage 0/0`，客户端收到半截回答且 Ops 侧完全无感。
