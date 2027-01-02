@@ -1013,6 +1013,14 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	}
 
 	parsed := gjson.Parse(data)
+	// 压缩迭代的用量只在 usage.iterations 里，解析前加回顶层（仅影响计费，不改写转发给客户端的数据）。
+	if strings.Contains(data, `"iterations"`) {
+		if parsed.Get("type").String() == "message_start" {
+			parsed = gjson.ParseBytes(foldAnthropicCompactionUsage([]byte(data), "message.usage", true))
+		} else {
+			parsed = gjson.ParseBytes(foldAnthropicCompactionUsage([]byte(data), "usage", false))
+		}
+	}
 	switch parsed.Get("type").String() {
 	case "message_start":
 		msgUsage := parsed.Get("message.usage")
@@ -1111,7 +1119,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		return usage
 	}
 
-	parsed := gjson.ParseBytes(body)
+	parsed := gjson.ParseBytes(foldAnthropicCompactionUsage(body, "usage", true))
 	usageNode := parsed.Get("usage")
 	if !usageNode.Exists() {
 		return usage
