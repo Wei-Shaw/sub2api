@@ -37,7 +37,7 @@ var (
 	Version   = ""
 	Commit    = "unknown"
 	Date      = "unknown"
-	BuildType = "source" // "source" for manual builds, "release" for CI builds (set by ldflags)
+	BuildType = "source" // "source", "release", or "managed"
 )
 
 func init() {
@@ -61,7 +61,11 @@ func main() {
 	gracefulCheck := flag.Bool(graceful.CheckFlag, false, "Internal probe for zero-downtime reload support")
 	flag.Parse()
 
+	BuildType = deploymentBuildType(BuildType, os.Getenv("SUB2API_UPDATE_MODE"))
 	if *gracefulCheck {
+		if !supportsLocalReload(BuildType) {
+			return
+		}
 		fmt.Println(graceful.CheckResponse)
 		return
 	}
@@ -83,7 +87,7 @@ func main() {
 	}
 
 	// Resident process-level blue-green supervisor on Unix platforms (Linux, macOS, FreeBSD).
-	if graceful.ShouldSupervise() {
+	if supportsLocalReload(BuildType) && graceful.ShouldSupervise() {
 		exePath, err := sysutil.ExecutablePath()
 		if err != nil {
 			log.Printf("Warning: could not resolve executable path for supervisor (%v); falling back to single-process mode", err)
