@@ -13,6 +13,9 @@ type SearchRequest struct {
 	Query      string
 	MaxResults int    // defaults to defaultMaxResults if <= 0
 	ProxyURL   string // optional HTTP proxy URL
+
+	AllowedDomains []string // keep only results under these, as "host" or "host/path" with a lowercase host
+	BlockedDomains []string // drop results under these
 }
 
 // SearchResponse holds the results of a web search.

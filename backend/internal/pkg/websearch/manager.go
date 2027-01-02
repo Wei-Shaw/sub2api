@@ -384,7 +384,12 @@ func (m *Manager) executeSearch(ctx context.Context, cfg ProviderConfig, req Sea
 		return nil, fmt.Errorf("websearch: %w", err)
 	}
 	provider := m.buildProvider(cfg, client)
-	return provider.Search(ctx, req)
+	resp, err := provider.Search(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Results = req.filterResults(resp.Results)
+	return resp, nil
 }
 
 // --- HTTP client cache ---

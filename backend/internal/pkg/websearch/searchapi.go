@@ -48,7 +48,7 @@ func (s *SearchAPIProvider) Search(ctx context.Context, req SearchRequest) (*Sea
 	u := *searchAPISearchURL // copy the pre-parsed URL
 	q := u.Query()
 	q.Set("engine", searchAPIEngine)
-	q.Set("q", req.Query)
+	q.Set("q", req.siteQuery("*", "-"))
 	u.RawQuery = q.Encode()
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -83,7 +83,7 @@ func (s *SearchAPIProvider) Search(ctx context.Context, req SearchRequest) (*Sea
 	}
 
 	organic := raw.OrganicResults
-	if len(organic) > maxResults {
+	if len(organic) > maxResults && !req.limitsDomains() {
 		organic = organic[:maxResults]
 	}
 	results := make([]SearchResult, 0, len(organic))

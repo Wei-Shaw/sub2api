@@ -43,6 +43,9 @@ func (e *ExaProvider) Search(ctx context.Context, req SearchRequest) (*SearchRes
 		Query:      req.Query,
 		NumResults: numResults,
 		Contents:   exaContents{Highlights: true},
+
+		IncludeDomains: cutEntries(req.AllowedDomains, "*", 1200),
+		ExcludeDomains: req.blockedHosts(1200),
 	}
 
 	bodyBytes, err := json.Marshal(payload)
@@ -94,6 +97,9 @@ type exaRequest struct {
 	Query      string      `json:"query"`
 	NumResults int         `json:"numResults"`
 	Contents   exaContents `json:"contents"`
+
+	IncludeDomains []string `json:"includeDomains,omitempty"`
+	ExcludeDomains []string `json:"excludeDomains,omitempty"`
 }
 
 type exaContents struct {
