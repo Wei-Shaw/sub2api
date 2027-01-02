@@ -1243,7 +1243,7 @@ pricing:
   # 修改后在下一次哈希检查时按内容哈希自动重载，无需重启。
   # Gemini explicit context caching storage price (USD per token per hour) comes
   # from the field cache_storage_cost_per_token_per_hour here, e.g.
-  # {"gemini-3.8-flash": {"cache_storage_cost_per_token_per_hour": 0.0000005}};
+  # {"gemini-3.8-flash": {"cache_storage_cost_per_token_per_hour": 0.000001}};
   # without it, built-in official prices apply (released models first, then the
   # Pro / Flash series rate). Models with no price at all reject POST /v1beta/cachedContents.
   # Gemini 显式缓存存储单价（每 token 每小时，USD）优先取这里的 cache_storage_cost_per_token_per_hour 字段，

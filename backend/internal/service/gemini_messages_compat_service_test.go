@@ -86,6 +86,7 @@ func TestGeminiForwardAsChatCompletions_OAuthRoutesToGeminiAndReturnsChatFormat(
 
 	require.NotNil(t, httpStub.lastReq)
 	require.Contains(t, httpStub.lastReq.URL.String(), "/v1internal:streamGenerateContent?alt=sse")
+	require.Equal(t, HTTPUpstreamProfileLongStream, HTTPUpstreamProfileFromContext(httpStub.lastReq.Context()))
 	require.Equal(t, "Bearer ya29.test-token", httpStub.lastReq.Header.Get("Authorization"))
 	require.Empty(t, httpStub.lastReq.Header.Get("x-api-key"))
 	require.Empty(t, httpStub.lastReq.Header.Get("anthropic-version"))
@@ -806,6 +807,7 @@ func TestGeminiMessagesCompatServiceForward_PreservesRequestedModelAndMappedUpst
 	require.Equal(t, 1, httpStub.calls)
 	require.NotNil(t, httpStub.lastReq)
 	require.Contains(t, httpStub.lastReq.URL.String(), "/models/claude-sonnet-4-20250514:")
+	require.Equal(t, HTTPUpstreamProfileLongStream, HTTPUpstreamProfileFromContext(httpStub.lastReq.Context()))
 }
 
 func TestGeminiMessagesCompatServiceForward_NormalizesWebSearchToolForAIStudio(t *testing.T) {
@@ -1703,4 +1705,37 @@ func TestForwardNative_SkipsDummySignatureForClaude(t *testing.T) {
 			require.Contains(t, string(upstream.requestBodies[0]), `"thoughtSignature":"real-sig"`)
 		})
 	}
+}
+
+func TestGeminiMessagesCompatServiceForwardNative_UsesLongStreamHTTPUpstreamProfile(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:generateContent", bytes.NewReader(body))
+
+	httpStub := &geminiCompatHTTPUpstreamStub{
+		response: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}, "x-request-id": []string{"gemini-native-1"}},
+			Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}`)),
+		},
+	}
+	svc := &GeminiMessagesCompatService{httpUpstream: httpStub, cfg: &config.Config{}}
+	account := &Account{
+		ID:       1,
+		Platform: PlatformGemini,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "test-key",
+			"base_url": "https://generativelanguage.googleapis.com",
+		},
+	}
+
+	result, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-flash", "generateContent", false, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 1, httpStub.calls)
+	require.NotNil(t, httpStub.lastReq)
+	require.Equal(t, HTTPUpstreamProfileLongStream, HTTPUpstreamProfileFromContext(httpStub.lastReq.Context()))
 }

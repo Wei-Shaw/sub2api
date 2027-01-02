@@ -9,12 +9,12 @@ import (
 // 渠道监控聚合层：把 latest + availability 拼成 admin/user 视图所需的 summary / detail。
 // 所有方法都遵守"失败仅日志，返回零值"的原则，避免 N+1 查询失败拖垮列表渲染。
 
-// BatchMonitorStatusSummary 批量聚合多个监控的 latest + 7d 可用率（admin/user list 用，消除 N+1）。
+// BatchMonitorStatusSummary 批量聚合多个监控的 latest 和 24h/7d 可用率。
 // 失败时返回空 map，错误仅日志，不影响列表渲染。
 //
 // 参数：
 //   - ids: 要聚合的 monitor ID 列表
-//   - primaryByID: monitor ID -> primary model（用于读 7d 可用率与 latest 状态）
+//   - primaryByID: monitor ID -> primary model（用于读可用率与 latest 状态）
 //   - extrasByID: monitor ID -> extra models 列表（用于读 latest 状态填充 ExtraModels）
 func (s *ChannelMonitorService) BatchMonitorStatusSummary(
 	ctx context.Context,
@@ -49,12 +49,7 @@ func (s *ChannelMonitorService) BatchMonitorStatusSummary(
 }
 
 // ListUserView 用户只读视图：列出所有 enabled 监控的概览。
-// 使用批量聚合接口避免 N+1：
-//
-//	1 次查 monitors；
-//	1 次批量 latest（含 ping_latency_ms）；
-//	1 次批量 7d availability；
-//	1 次批量 timeline（主模型最近 N 条）。
+// 批量读取最近状态、24h/7d 可用率和主模型时间线，避免按监控项逐个查询。
 func (s *ChannelMonitorService) ListUserView(ctx context.Context) ([]*UserMonitorView, error) {
 	monitors, err := s.repo.ListEnabled(ctx)
 	if err != nil {
@@ -208,6 +203,7 @@ func buildStatusSummary(
 			summary.LatestQuota = l.Quota
 		}
 		if a, ok := availByModel[primary]; ok {
+			summary.Availability24h = a.Availability24h
 			summary.Availability7d = a.AvailabilityPct
 		}
 	}
@@ -238,6 +234,7 @@ func buildUserViewFromSummary(
 		PrimaryModel:     m.PrimaryModel,
 		PrimaryStatus:    summary.PrimaryStatus,
 		PrimaryLatencyMs: summary.PrimaryLatencyMs,
+		Availability24h:  summary.Availability24h,
 		Availability7d:   summary.Availability7d,
 		ExtraModels:      summary.ExtraModels,
 		Timeline:         buildTimelinePoints(timelineEntries),

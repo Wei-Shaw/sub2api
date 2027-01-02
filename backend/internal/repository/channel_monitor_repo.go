@@ -394,7 +394,7 @@ func (r *channelMonitorRepository) ComputeAvailability(ctx context.Context, moni
 }
 
 // scanAvailabilityRow 把单行 (model, total, ok, avg_latency) 扫描为 ChannelMonitorAvailability。
-// 仅服务于 ComputeAvailability（4 列）；批量版本因为多一列 monitor_id 直接 inline 调 finalizeAvailabilityRow。
+// 批量查询还要读取 monitor_id 和近 24 小时可用率，单独扫描后复用 finalizeAvailabilityRow。
 func scanAvailabilityRow(rows interface{ Scan(...any) error }, windowDays int) (*service.ChannelMonitorAvailability, error) {
 	row := &service.ChannelMonitorAvailability{WindowDays: windowDays}
 	var avgLatency sql.NullFloat64
@@ -557,7 +557,8 @@ func clampTimelineLimit(n int) int {
 	return n
 }
 
-// ComputeAvailabilityForMonitors 一次性计算多个监控在某个窗口内的每模型可用率与平均延迟。
+// ComputeAvailabilityForMonitors 同时统计列表窗口和最近 24 小时，避免按卡片查询。
+// 24 hours 按经过的时间计算，不受夏令时切换影响；窗口内没有样本时 AVG 返回 NULL。
 // 明细保留 30 天，直接扫 histories（窗口 <= 30 天时无需聚合）。
 func (r *channelMonitorRepository) ComputeAvailabilityForMonitors(ctx context.Context, ids []int64, windowDays int) (map[int64][]*service.ChannelMonitorAvailability, error) {
 	out := make(map[int64][]*service.ChannelMonitorAvailability, len(ids))
@@ -572,6 +573,8 @@ func (r *channelMonitorRepository) ComputeAvailabilityForMonitors(ctx context.Co
 		       model,
 		       COUNT(*)                                                             AS total,
 		       COUNT(*) FILTER (WHERE status IN ('operational','degraded'))         AS ok,
+		       AVG(CASE WHEN status IN ('operational','degraded') THEN 100 ELSE 0 END)
+		           FILTER (WHERE checked_at BETWEEN NOW() - INTERVAL '24 hours' AND NOW()) AS availability_24h,
 		       CASE WHEN COUNT(latency_ms) > 0
 		            THEN SUM(latency_ms) FILTER (WHERE latency_ms IS NOT NULL)::float8 / COUNT(latency_ms)
 		            ELSE NULL END                                                   AS avg_latency_ms
@@ -590,11 +593,9 @@ func (r *channelMonitorRepository) ComputeAvailabilityForMonitors(ctx context.Co
 		var monitorID int64
 		row := &service.ChannelMonitorAvailability{WindowDays: windowDays}
 		var avgLatency sql.NullFloat64
-		if err := rows.Scan(&monitorID, &row.Model, &row.TotalChecks, &row.OperationalChecks, &avgLatency); err != nil {
+		if err := rows.Scan(&monitorID, &row.Model, &row.TotalChecks, &row.OperationalChecks, &row.Availability24h, &avgLatency); err != nil {
 			return nil, fmt.Errorf("scan availability batch row: %w", err)
 		}
-		// 批量查询多了首列 monitor_id；其余字段的可用率/平均延迟换算与单 monitor 版本一致，
-		// 抽出 finalizeAvailabilityRow 复用，避免两处分别维护除法与 NullFloat 解包。
 		finalizeAvailabilityRow(row, avgLatency)
 		out[monitorID] = append(out[monitorID], row)
 	}

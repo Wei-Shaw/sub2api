@@ -731,7 +731,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if requestView.HasSafetyIdentifier {
 			markPatchDelete("safety_identifier")
 		}
-		if requestView.HasPromptCacheOptions {
+		// A compaction may be retried with an older model.
+		if requestView.HasPromptCacheOptions &&
+			(!acceptsOpenAIPromptCacheOptions(account, upstreamModel) || isExplicitOpenAICompactRequest(c, body)) {
 			markPatchDelete("prompt_cache_options")
 		}
 	}

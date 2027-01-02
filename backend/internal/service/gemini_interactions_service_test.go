@@ -91,6 +91,7 @@ func TestGeminiForwardInteractions_NonStreamSVGLayeringAnd8K(t *testing.T) {
 	require.Equal(t, 1, stub.calls)
 	require.Equal(t, "https://generativelanguage.googleapis.com/v1beta/interactions", stub.lastReq.URL.String())
 	require.Equal(t, "test-gemini-key", stub.lastReq.Header.Get("x-goog-api-key"))
+	require.Equal(t, HTTPUpstreamProfileLongStream, HTTPUpstreamProfileFromContext(stub.lastReq.Context()))
 	require.Equal(t, "svg_layering", gjson.GetBytes(stub.lastBody, "generation_config.image_config.task").String())
 	require.Equal(t, "8K", gjson.GetBytes(stub.lastBody, "generation_config.image_config.image_size").String())
 

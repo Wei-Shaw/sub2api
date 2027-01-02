@@ -400,8 +400,10 @@ func (h *RedeemHandler) Export(c *gin.Context) {
 		search = search[:100]
 	}
 
-	// Get all codes without pagination (use large page size)
-	codes, _, err := h.adminService.ListRedeemCodes(c.Request.Context(), 1, 10000, codeType, status, search, sortBy, sortOrder)
+	// The repository caps a page at pagination.MaxPageSize, so read every page.
+	codes, err := listAllPages(func(page, pageSize int) ([]service.RedeemCode, int64, error) {
+		return h.adminService.ListRedeemCodes(c.Request.Context(), page, pageSize, codeType, status, search, sortBy, sortOrder)
+	}, func(code service.RedeemCode) int64 { return code.ID })
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

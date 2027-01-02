@@ -844,7 +844,13 @@ func (r *userRepository) GetLatestUsedAtByUserID(ctx context.Context, userID int
 func userLastUsedAtOrder(sortOrder string) []func(*entsql.Selector) {
 	orderExpr := func(direction, nulls string, tieOrder func(string) string) func(*entsql.Selector) {
 		return func(s *entsql.Selector) {
-			subquery := fmt.Sprintf("(SELECT MAX(created_at) FROM usage_logs WHERE user_id = %s)", s.C(dbuser.FieldID))
+			// With equality, PostgreSQL can discard user_id from the ordering
+			// and scan the global time index to exhaustion for inactive users.
+			// Equal range bounds keep both keys of idx_usage_logs_user_created
+			// in the ordering while limiting the probe to this user.
+			subquery := fmt.Sprintf(`(SELECT created_at FROM usage_logs
+				WHERE user_id BETWEEN %[1]s AND %[1]s
+				ORDER BY user_id DESC, created_at DESC LIMIT 1)`, s.C(dbuser.FieldID))
 			s.OrderExpr(entsql.Expr(subquery + " " + direction + " NULLS " + nulls))
 			s.OrderBy(tieOrder(s.C(dbuser.FieldID)))
 		}
@@ -875,7 +881,7 @@ func (r *userRepository) filterUsersByAttributes(ctx context.Context, attrs map[
 	argIndex := 1
 	for attrID, value := range attrs {
 		clauses = append(clauses, fmt.Sprintf("(attribute_id = $%d AND value ILIKE $%d)", argIndex, argIndex+1))
-		args = append(args, attrID, "%"+value+"%")
+		args = append(args, attrID, "%"+escapeLikePattern(value)+"%")
 		argIndex += 2
 	}
 

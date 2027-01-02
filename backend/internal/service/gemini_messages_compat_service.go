@@ -741,6 +741,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 		}
 		requestIDHeader = idHeader
+		upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamProfile(upstreamReq.Context(), HTTPUpstreamProfileLongStream))
 
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		if err != nil {
@@ -1307,6 +1308,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			return nil, s.writeGoogleError(c, http.StatusBadGateway, err.Error())
 		}
 		requestIDHeader = idHeader
+		upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamProfile(upstreamReq.Context(), HTTPUpstreamProfileLongStream))
 
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		if err != nil {
@@ -2764,6 +2766,8 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 									collectedTextParts = append(collectedTextParts, text)
 								}
 							}
+						} else {
+							mergeGeminiFrameWithoutParts(lastWithParts, parsed)
 						}
 					}
 				}
@@ -2789,6 +2793,33 @@ func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) 
 		return last
 	}
 	return map[string]any{}
+}
+
+// mergeGeminiFrameWithoutParts copies the finish reason and the other candidate
+// fields of a frame without parts into the last frame with parts. With several
+// candidates the collected text can mix them, so neither frame may have them.
+func mergeGeminiFrameWithoutParts(answer, frame map[string]any) {
+	to, from := soleGeminiCandidate(answer), soleGeminiCandidate(frame)
+	if to == nil {
+		return
+	}
+	for key, value := range from {
+		if value != nil && key != "content" && key != "groundingMetadata" {
+			to[key] = value
+		}
+	}
+}
+
+func soleGeminiCandidate(frame map[string]any) map[string]any {
+	candidates, _ := frame["candidates"].([]any)
+	if len(candidates) != 1 {
+		return nil
+	}
+	candidate, _ := candidates[0].(map[string]any)
+	if index, _ := candidate["index"].(float64); index != 0 {
+		return nil
+	}
+	return candidate
 }
 
 // mergeCollectedTextParts merges all collected text chunks into the final response.
