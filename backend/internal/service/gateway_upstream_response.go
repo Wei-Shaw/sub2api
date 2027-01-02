@@ -1378,6 +1378,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		if len(usageObj) == 0 {
 			return nil
 		}
+		usageObj = foldAnthropicCompactionUsageMap(usageObj, true)
 
 		patch := extractAnthropicPromptPatch(usageObj)
 		patch.hasInputTokens = true
@@ -1416,6 +1417,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		if len(usageObj) == 0 {
 			return nil
 		}
+		usageObj = foldAnthropicCompactionUsageMap(usageObj, false)
 
 		patch := extractAnthropicPromptPatch(usageObj)
 		if v, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok && v > 0 {
@@ -1607,19 +1609,20 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	}
 	observer.ObserveAnthropic(body)
 
-	// 解析usage
+	// 解析usage（压缩迭代的用量只在 usage.iterations 里，计费前加回顶层；body 本身原样返回给客户端）
+	usageBody := foldAnthropicCompactionUsage(body, "usage", true)
 	var response struct {
 		Usage ClaudeUsage `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
+	if err := json.Unmarshal(usageBody, &response); err != nil {
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 			return nil, invalidNonStreamingJSONFailoverError(ctx, s.rateLimitService, resp, account, body, err, mappedModel)
 		}
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
 
-	mergeRawAnthropicCacheCreationUsage(gjson.GetBytes(body, "usage"), &response.Usage)
-	normalizeAnthropicCompatiblePromptUsage(gjson.GetBytes(body, "usage"), &response.Usage)
+	mergeRawAnthropicCacheCreationUsage(gjson.GetBytes(usageBody, "usage"), &response.Usage)
+	normalizeAnthropicCompatiblePromptUsage(gjson.GetBytes(usageBody, "usage"), &response.Usage)
 	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, &response.Usage)
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens
