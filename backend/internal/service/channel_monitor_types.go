@@ -153,8 +153,9 @@ type UserMonitorView struct {
 	PrimaryModel         string
 	PrimaryStatus        string
 	PrimaryLatencyMs     *int
-	PrimaryPingLatencyMs *int    // 主模型最近一次 ping 延迟
-	Availability7d       float64 // 0-100
+	PrimaryPingLatencyMs *int     // 主模型最近一次 ping 延迟
+	Availability24h      *float64 // 主模型近 24 小时可用率，nil 表示无样本
+	Availability7d       float64  // 0-100
 	ExtraModels          []ExtraModelStatus
 	Timeline             []UserMonitorTimelinePoint // 主模型最近 N 个历史点（按 checked_at DESC，最新在前）
 	// LatestQuota 主模型最近一次配额快照；channel_monitor_show_quota=false
@@ -238,15 +239,17 @@ type ChannelMonitorAvailability struct {
 	TotalChecks       int
 	OperationalChecks int // operational + degraded 视为可用
 	AvailabilityPct   float64
+	Availability24h   *float64 // 仅批量查询返回；无样本时为 nil
 	AvgLatencyMs      *int
 }
 
-// MonitorStatusSummary 监控状态聚合（admin list 用，单次 repo 查询消除前端 N+1）。
-// PrimaryStatus / PrimaryLatencyMs 描述主模型最近状态；Availability7d 是主模型 7 天可用率；
+// MonitorStatusSummary 监控状态聚合（管理端和用户端列表共用）。
+// PrimaryStatus / PrimaryLatencyMs 描述主模型最近状态；可用率只统计主模型。
 // ExtraModels 描述附加模型最近状态（用于 hover 展示）。
 type MonitorStatusSummary struct {
 	PrimaryStatus    string // 空字符串表示无历史
 	PrimaryLatencyMs *int
+	Availability24h  *float64
 	Availability7d   float64 // 0-100，无历史时为 0
 	ExtraModels      []ExtraModelStatus
 	LatestQuota      *domain.MonitorQuotaSnapshot // 主模型最近配额快照（配额模式）
