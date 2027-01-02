@@ -50,6 +50,8 @@ const (
 	// Vertex（service_account）账号自身的 429（按量付费的项目配额、预留吞吐超额等）无法解析重置时间时的兜底冷却：
 	// 这类限速是短窗口 RPM/TPM，没有每日配额，不适用 PST 午夜重置；共享容量不足的 429 不冷却
 	geminiVertexFallbackCooldown = time.Minute
+	// AI Studio 每分钟限额、按花费计的滚动限额（10 分钟窗口）没有给出重试时间时的冷却
+	geminiShortWindowFallbackCooldown = time.Minute
 )
 
 // Gemini tool calling now requires `thoughtSignature` in parts that include `functionCall`.
@@ -1924,7 +1926,7 @@ func sleepGeminiBackoff(attempt int) {
 var (
 	sensitiveQueryParamRegex = regexp.MustCompile(`(?i)([?&](?:key|client_secret|access_token|refresh_token)=)[^&"\s]+`)
 	retryInRegex             = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
-	geminiSubsecondRetryRE   = regexp.MustCompile(`Please retry in ([0-9.]+(?:ms|us|µs|μs|ns))[.,]?(?:\s|$)`)
+	geminiMessageRetryRE     = regexp.MustCompile(`Please retry in ((?:[0-9.]+(?:h|m|s|ms|us|µs|μs|ns))+)(?:\W|$)`)
 )
 
 func sanitizeUpstreamErrorMessage(msg string) string {
@@ -3441,9 +3443,25 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 	projectID := strings.TrimSpace(account.GetCredential("project_id"))
 	isCodeAssist := account.IsGeminiCodeAssist()
 
-	resetAt := ParseGeminiRateLimitResetTime(body)
-	if resetAt == nil && account.IsGemini() && account.Type == AccountTypeAPIKey {
-		resetAt = parseGeminiSubsecondRetryResetTime(body)
+	setRateLimited := s.accountRepo.SetRateLimited
+	until := "until"
+	var resetAt *int64
+	if account.IsGemini() && !isCodeAssist && oauthType != "google_one" && !account.IsVertexServiceAccount() {
+		if first := gjson.GetBytes(body, "0"); first.IsObject() {
+			body = []byte(first.Raw)
+		}
+		resetAt = parseAIStudioRateLimitResetTime(body)
+		if resetAt == nil && namesGeminiShortWindowLimit(body) {
+			ts := time.Now().Add(geminiShortWindowFallbackCooldown).Unix()
+			resetAt = &ts
+			// 一分钟只是猜测，不得缩短并发请求已写入的明确重置时间。
+			if extender, ok := s.accountRepo.(ollamaCloudUsageRateLimitExtender); ok {
+				setRateLimited = extender.SetRateLimitedIfLater
+				until = "at least until"
+			}
+		}
+	} else {
+		resetAt = ParseGeminiRateLimitResetTime(body)
 	}
 	if resetAt == nil {
 		// 根据账号类型使用不同的默认重置时间
@@ -3487,9 +3505,9 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 
 	// 使用解析到的重置时间
 	resetTime := time.Unix(*resetAt, 0)
-	_ = s.accountRepo.SetRateLimited(ctx, account.ID, resetTime)
-	logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d rate limited until %v (oauth_type=%s, tier=%s)",
-		account.ID, resetTime, oauthType, tierID)
+	_ = setRateLimited(ctx, account.ID, resetTime)
+	logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d rate limited %s %v (oauth_type=%s, tier=%s)",
+		account.ID, until, resetTime, oauthType, tierID)
 }
 
 // isVertexSharedCapacity429 判断 Vertex 429 是否为按量付费共享容量不足：RESOURCE_EXHAUSTED、
@@ -3543,9 +3561,33 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 	return parseGeminiRetryDelayResetTime(body)
 }
 
-func parseGeminiSubsecondRetryResetTime(body []byte) *int64 {
-	msg := gjson.GetBytes(body, "error.message")
-	match := geminiSubsecondRetryRE.FindStringSubmatch(msg.Str)
+// parseAIStudioRateLimitResetTime 返回 nil 表示没有可用的重试时长；零秒不算。
+func parseAIStudioRateLimitResetTime(body []byte) *int64 {
+	message := gjson.GetBytes(body, "error.message").String()
+	if !gjson.ValidBytes(body) {
+		message = string(body)
+	}
+	if looksLikeGeminiDailyQuota(message) {
+		return nextGeminiDailyResetUnix()
+	}
+	if ts := parseGeminiRetryDetailsResetTime(body, true); ts != nil {
+		return ts
+	}
+	return parseGeminiMessageRetryResetTime(body)
+}
+
+// namesGeminiShortWindowLimit 判断 429 是否写明了每分钟限额或按花费计的限额；同时写着每日限额的不算。
+func namesGeminiShortWindowLimit(body []byte) bool {
+	text := strings.NewReplacer(" ", "", "_", "", "-", "").Replace(strings.ToLower(string(body)))
+	return !strings.Contains(text, "perday") &&
+		(strings.Contains(text, "perminute") || strings.Contains(text, "spendbasedratelimit"))
+}
+
+func parseGeminiMessageRetryResetTime(body []byte) *int64 {
+	match := geminiMessageRetryRE.FindStringSubmatch(gjson.GetBytes(body, "error.message").String())
+	if match == nil {
+		match = geminiMessageRetryRE.FindStringSubmatch(string(body))
+	}
 	if match == nil {
 		return nil
 	}
@@ -3553,7 +3595,7 @@ func parseGeminiSubsecondRetryResetTime(body []byte) *int64 {
 	if err != nil || dur <= 0 {
 		return nil
 	}
-	deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
+	deadline := time.Now().Add(dur)
 	ts := deadline.Unix()
 	if deadline.Nanosecond() != 0 {
 		ts++
@@ -3561,14 +3603,13 @@ func parseGeminiSubsecondRetryResetTime(body []byte) *int64 {
 	return &ts
 }
 
-// parseGeminiRetryDelayResetTime 只解析响应里显式给出的重试时长，返回重置时间的 Unix 时间戳。
-func parseGeminiRetryDelayResetTime(body []byte) *int64 {
+func parseGeminiRetryDetailsResetTime(body []byte, positiveOnly bool) *int64 {
 	// 第一阶段：gjson 结构化提取
 	// 遍历 error.details 查找 quotaResetDelay（AI Studio）或 RetryInfo.retryDelay（Vertex）
 	var found *int64
 	gjson.GetBytes(body, "error.details").ForEach(func(_, detail gjson.Result) bool {
 		if v := detail.Get("metadata.quotaResetDelay").String(); v != "" {
-			if dur, err := time.ParseDuration(v); err == nil {
+			if dur, err := time.ParseDuration(v); err == nil && (dur > 0 || !positiveOnly) {
 				// Use ceil to avoid undercounting fractional seconds (e.g. 10.1s should not become 10s),
 				// which can affect scheduling decisions around thresholds (like 10s).
 				ts := time.Now().Unix() + int64(math.Ceil(dur.Seconds()))
@@ -3590,7 +3631,12 @@ func parseGeminiRetryDelayResetTime(body []byte) *int64 {
 		}
 		return true
 	})
-	if found != nil {
+	return found
+}
+
+// parseGeminiRetryDelayResetTime 只解析响应里显式给出的重试时长，返回重置时间的 Unix 时间戳。
+func parseGeminiRetryDelayResetTime(body []byte) *int64 {
+	if found := parseGeminiRetryDetailsResetTime(body, false); found != nil {
 		return found
 	}
 
