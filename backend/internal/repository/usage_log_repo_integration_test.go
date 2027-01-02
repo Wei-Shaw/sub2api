@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sync"
 	"testing"
@@ -348,6 +349,50 @@ func TestUsageLogRepositoryCreateBestEffort_QueueFullWaitsForDrain(t *testing.T)
 	})
 
 	require.NoError(t, err)
+}
+
+func TestUsageLogRepositoryCreate_LandsAfterTableLockIsReleased(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	db, err := sql.Open("postgres", integrationDSN+"&lock_timeout=200ms")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := newUsageLogRepositoryWithSQL(client, db)
+
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com"})
+	apiKey := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "sk-usage-create-retry-" + uuid.NewString(), Name: "k"})
+	account := mustCreateAccount(t, client, &service.Account{Name: "acc-usage-create-retry-" + uuid.NewString()})
+	t.Cleanup(func() {
+		// These committed rows must not leak into later dashboard totals.
+		for _, stmt := range []struct {
+			query string
+			id    int64
+		}{
+			{"DELETE FROM usage_logs WHERE api_key_id = $1", apiKey.ID},
+			{"DELETE FROM api_keys WHERE id = $1", apiKey.ID},
+			{"DELETE FROM accounts WHERE id = $1", account.ID},
+			{"DELETE FROM users WHERE id = $1", user.ID},
+		} {
+			_, err := integrationDB.ExecContext(ctx, stmt.query, stmt.id)
+			require.NoError(t, err)
+		}
+	})
+
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, "LOCK TABLE usage_logs IN SHARE ROW EXCLUSIVE MODE")
+	require.NoError(t, err)
+	log := &service.UsageLog{UserID: user.ID, APIKeyID: apiKey.ID, AccountID: account.ID, RequestID: uuid.NewString(), Model: "claude-3"}
+	_, err = repo.Create(ctx, log)
+	require.Error(t, err)
+	require.NoError(t, tx.Rollback())
+
+	require.Eventually(t, func() bool {
+		var count int
+		err := integrationDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM usage_logs WHERE request_id = $1 AND api_key_id = $2", log.RequestID, apiKey.ID).Scan(&count)
+		return err == nil && count == 1
+	}, 15*time.Second, 50*time.Millisecond)
 }
 
 func TestUsageLogRepositoryCreate_BatchPathCanceledContextMarksNotPersisted(t *testing.T) {
