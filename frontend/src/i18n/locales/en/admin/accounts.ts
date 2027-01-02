@@ -1191,7 +1191,7 @@ export default {
         },
         tlsFingerprint: {
           label: 'TLS Fingerprint Simulation',
-          hint: 'Simulate Node.js/Claude Code client TLS fingerprint',
+          hint: 'Simulate the official CLI TLS fingerprint for this platform (Claude Code or Codex CLI)',
           defaultProfile: 'Built-in Default',
           randomProfile: 'Random'
         },

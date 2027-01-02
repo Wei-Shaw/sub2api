@@ -1304,7 +1304,7 @@ export default {
         },
         tlsFingerprint: {
           label: 'TLS 指纹模拟',
-          hint: '模拟 Node.js/Claude Code 客户端的 TLS 指纹',
+          hint: '模拟该平台官方 CLI 的 TLS 指纹（Claude Code 或 Codex CLI）',
           defaultProfile: '内置默认',
           randomProfile: '随机'
         },

@@ -535,6 +535,25 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_request_compression).toBe(true)
   })
 
+  it('shows the TLS fingerprint toggle only for OpenAI OAuth and submits it when enabled', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-testid="openai-tls-fingerprint-toggle"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="openai-tls-fingerprint-toggle"]').trigger('click')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex TLS')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-session"]').trigger('click')
+    await flushPromises()
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.enable_tls_fingerprint).toBe(true)
+    wrapper.unmount()
+
+    const apiKeyWrapper = mountModal()
+    await selectButtonByText(apiKeyWrapper, 'OpenAI')
+    await selectButtonByText(apiKeyWrapper, 'API Key')
+    expect(apiKeyWrapper.find('[data-testid="openai-tls-fingerprint-toggle"]').exists()).toBe(false)
+  })
+
   it('shows and submits Codex video_read bridge override for OpenAI OAuth and explicit opt-in for OpenAI API Key accounts', async () => {
     const untouched = await openCodexImportStep()
     await untouched.get('[data-testid="import-codex-session"]').trigger('click')
