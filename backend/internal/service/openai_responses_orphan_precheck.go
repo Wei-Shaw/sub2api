@@ -90,7 +90,7 @@ func openAIResponsesInputMayNeedOrphanCleanup(body []byte) bool {
 				if bytes.IndexByte(value, '\\') >= 0 {
 					return false
 				}
-				return !isCodexToolCallOutputItemType(parseRawJSONView(value).Str)
+				return !openAIResponsesOrphanCleanupCandidate(parseRawJSONView(value).Str)
 			}) {
 				return true
 			}

@@ -31,6 +31,8 @@ func isCodexToolCallContextItemType(typ string) bool {
 		"local_shell_call",
 		"tool_search_call",
 		"custom_tool_call",
+		"video_metadata_call",
+		"video_read_call",
 		"mcp_tool_call":
 		return true
 	default:
@@ -43,7 +45,23 @@ func isCodexToolCallOutputItemType(typ string) bool {
 	case "function_call_output",
 		"tool_search_output",
 		"custom_tool_call_output",
+		"video_metadata_call_output",
+		"video_read_call_output",
 		"mcp_tool_call_output":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCodexToolCallItemType(typ string) bool {
+	return isCodexToolCallContextItemType(typ) || isCodexToolCallOutputItemType(typ)
+}
+
+func isCodexVideoCallItemType(typ string) bool {
+	switch strings.TrimSpace(typ) {
+	case "video_metadata_call", "video_metadata_call_output",
+		"video_read_call", "video_read_call_output":
 		return true
 	default:
 		return false
@@ -92,8 +110,7 @@ func NeedsToolContinuation(reqBody map[string]any) bool {
 }
 
 // AnalyzeToolContinuationSignals 单次遍历 input，提取工具输出/工具调用上下文/item_reference 相关信号。
-// 字段名保留 FunctionCallOutput 是为了兼容既有调用点；语义覆盖 Codex 的所有工具输出
-// （function_call_output/tool_search_output/custom_tool_call_output/mcp_tool_call_output）。
+// 字段名保留 FunctionCallOutput 是为了兼容既有调用点，语义覆盖 Codex 的所有工具输出。
 func AnalyzeToolContinuationSignals(reqBody map[string]any) ToolContinuationSignals {
 	signals := ToolContinuationSignals{}
 	if reqBody == nil {

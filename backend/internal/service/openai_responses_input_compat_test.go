@@ -13,6 +13,18 @@ import (
 )
 
 func TestSanitizeOpenAIResponsesOrphanToolOutputs(t *testing.T) {
+	t.Run("video results survive cleanup alongside unrelated function outputs", func(t *testing.T) {
+		videoCall := map[string]any{"type": "video_metadata_call", "call_id": "call_meta"}
+		videoResult := map[string]any{"type": "video_read_call_output", "call_id": "call_read", "output": "unavailable"}
+		input := []any{
+			videoCall, videoResult,
+			map[string]any{"type": "function_call_output", "call_id": "call_meta", "output": "unrelated"},
+		}
+		reqBody := map[string]any{"input": input}
+		require.True(t, sanitizeOpenAIResponsesOrphanToolOutputs(reqBody, input, false))
+		require.Equal(t, []any{videoCall, videoResult}, reqBody["input"])
+	})
+
 	t.Run("named standalone inputs do not legitimize orphan results", func(t *testing.T) {
 		named := map[string]any{"type": "function_call_output", "name": "send_message_to_thread", "namespace": "codex_app", "output": "delegation"}
 		input := []any{

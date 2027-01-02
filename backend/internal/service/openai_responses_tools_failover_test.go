@@ -104,6 +104,25 @@ func TestResponsesTerraToolsCapabilityFailover(t *testing.T) {
 	require.Empty(t, upstream.requests)
 }
 
+func TestResponsesVideoHistoryRequiresResponsesEvenWithoutTools(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, item := range []string{
+		`{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip"}]}`,
+		`{"type":"video_read_call_output","call_id":"call_read","output":"unavailable"}`,
+		`{"type":"video_metadata_call","call_id":"call_meta","video_id":"clip"}`,
+	} {
+		body := `{"model":"gpt-4o","input":[` + item + `]}`
+		c, rec := newSolToolsFallbackContext(body)
+		upstream := &httpUpstreamRecorder{}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		_, err := svc.forwardResponsesViaRawChatCompletions(t.Context(), c, forceChatResponsesFallbackAccount(), []byte(body), time.Now())
+		require.ErrorContains(t, err, "requires Responses for video input")
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Empty(t, upstream.requests)
+	}
+	require.False(t, hasResponsesVideoInput(nil, []byte(`[{"role":"user","content":[{"type":"input_text","text":"input_video_reference"}]}]`)))
+}
+
 func TestResponsesSolToolsWithoutSelectorStillReturns400(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := `{"model":"gpt-6.1-sol","input":"hello","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`
