@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -121,12 +123,18 @@ type antigravityCompatStreamSession struct {
 	meaningfulData              bool
 	preContentKeepaliveSent     bool
 	preContentKeepaliveInterval time.Duration
+	upstreamDataLines           int
+	upstreamTail                []string
 }
 
 const (
 	antigravityCompatPreContentKeepaliveInterval = 15 * time.Second
 	// Allow slow first tokens, but do not let comment-only streams reset the idle timer forever.
 	antigravityCompatPreContentMaxWait = 2 * time.Minute
+
+	antigravityCompatKeepaliveLine           = ": ping\n\n"
+	antigravityCompatEmptyStreamTailLimit    = 5
+	antigravityCompatEmptyStreamLineMaxBytes = 512
 )
 
 func newAntigravityCompatStreamSession(
@@ -148,6 +156,7 @@ func newAntigravityCompatStreamSession(
 
 func (s *antigravityCompatStreamSession) consume(line string) {
 	if payload, ok := extractOpenAISSEDataLine(line); ok {
+		s.recordUpstreamDataLine(payload)
 		if observed := s.counters.observeEnvelope([]byte(payload)); observed != nil {
 			s.cumulativeUsage = observed
 		}
@@ -159,18 +168,85 @@ func (s *antigravityCompatStreamSession) consume(line string) {
 	s.consumeClaudeEvents(claudeEvents)
 }
 
+func (s *antigravityCompatStreamSession) recordUpstreamDataLine(payload string) {
+	if s.hasMeaningfulData() {
+		return
+	}
+	s.upstreamDataLines++
+	truncated := truncateAntigravityCompatTailLine(payload, antigravityCompatEmptyStreamLineMaxBytes)
+	if len(s.upstreamTail) == antigravityCompatEmptyStreamTailLimit {
+		copy(s.upstreamTail, s.upstreamTail[1:])
+		s.upstreamTail[len(s.upstreamTail)-1] = truncated
+		return
+	}
+	s.upstreamTail = append(s.upstreamTail, truncated)
+}
+
+func (s *antigravityCompatStreamSession) logEmptyStream() {
+	stream := ""
+	if s.writer != nil {
+		stream = s.writer.prefix
+	}
+	slog.Warn(
+		"antigravity_compat_empty_stream",
+		"stream", stream,
+		"model", s.model,
+		"keepalive_sent", s.preContentKeepaliveSent,
+		"upstream_data_lines", s.upstreamDataLines,
+		"upstream_tail", s.upstreamTail,
+	)
+}
+
+func truncateAntigravityCompatTailLine(line string, maxBytes int) string {
+	line = strings.TrimSpace(line)
+	if maxBytes <= 0 || len(line) <= maxBytes {
+		return line
+	}
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		return ellipsis[:maxBytes]
+	}
+	budget := maxBytes - len(ellipsis)
+	headBudget := budget / 2
+	tailBudget := budget - headBudget
+
+	headEnd := 0
+	for idx, r := range line {
+		size := utf8.RuneLen(r)
+		if idx+size > headBudget {
+			break
+		}
+		headEnd = idx + size
+	}
+
+	tailStart := len(line)
+	for tailStart > headEnd {
+		_, size := utf8.DecodeLastRuneInString(line[:tailStart])
+		if len(line)-(tailStart-size) > tailBudget {
+			break
+		}
+		tailStart -= size
+	}
+
+	if headEnd >= tailStart {
+		return line
+	}
+	return line[:headEnd] + ellipsis + line[tailStart:]
+}
+
 func (s *antigravityCompatStreamSession) hasMeaningfulData() bool {
 	return s.meaningfulData || s.processor.HasContent()
 }
 
 func (s *antigravityCompatStreamSession) writePreContentKeepalive(now time.Time) {
-	// Intentional tradeoff: this commits HTTP 200 after the keepalive interval, so later upstream
-	// failures cannot fail over; report them as SSE errors to the client instead.
+	// Pre-content keepalive comments keep proxies alive without committing semantic content,
+	// so record the comment bytes to allow retry/failover if the upstream stream ends empty.
 	if s.hasMeaningfulData() || s.writer.Disconnected() || (!s.preContentKeepaliveSent && now.Sub(s.startTime) < s.preContentKeepaliveInterval) {
 		return
 	}
-	if s.writer.Write([]byte(": ping\n\n")) {
+	if s.writer.Write([]byte(antigravityCompatKeepaliveLine)) {
 		s.preContentKeepaliveSent = true
+		RecordOpenAIStreamKeepaliveBytes(s.c, len(antigravityCompatKeepaliveLine))
 	}
 }
 
@@ -185,10 +261,7 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 		UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
 	}
 	if !s.hasMeaningfulData() && !s.writer.Disconnected() {
-		if s.preContentKeepaliveSent {
-			s.adapter.WriteError(s.writer, "empty_stream")
-			return s.result(false), newAntigravityCompatCommittedNoContentError("empty Antigravity compatibility stream after keepalive")
-		}
+		s.logEmptyStream()
 		return nil, antigravityCompatEmptyStreamError()
 	}
 	s.adapter.Finalize(s.writer)
@@ -265,6 +338,7 @@ func (s *antigravityCompatStreamSession) emitOrBuffer(event apicompat.AnthropicS
 	}
 
 	s.meaningfulData = true
+	s.upstreamTail = nil
 	ms := int(time.Since(s.startTime).Milliseconds())
 	s.firstTokenMs = &ms
 	for i := range s.pendingEvents {
@@ -366,6 +440,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 
 	writer := newAntigravityClientWriter(c.Writer, flusher, prefix)
 	writer.beforeFirstWrite = func() {
+		if c.Writer.Written() {
+			return
+		}
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")
 		c.Header("Connection", "keep-alive")
@@ -374,7 +451,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
 	session.c = c
-	session.preContentKeepaliveSent = IsResponseCommitted(c) && c.Writer.Written()
+	session.preContentKeepaliveSent = c.Writer.Written()
 	session.preContentKeepaliveInterval = interval
 	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(resp.Body)
 	defer stopScanner()
@@ -466,11 +543,8 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 	}
 }
 
-func handleAntigravityCompatEmptyStream(c *gin.Context, session *antigravityCompatStreamSession) (*antigravityStreamResult, error) {
-	if session.preContentKeepaliveSent {
-		writeAntigravityCompatStreamError(c, session.adapter, session.writer, "empty_stream")
-		return session.collectResult(false), newAntigravityCompatCommittedNoContentError("empty Antigravity compatibility stream after keepalive")
-	}
+func handleAntigravityCompatEmptyStream(_ *gin.Context, session *antigravityCompatStreamSession) (*antigravityStreamResult, error) {
+	session.logEmptyStream()
 	return nil, antigravityCompatEmptyStreamError()
 }
 
@@ -616,6 +690,7 @@ func antigravityCompatEmptyStreamError() error {
 		StatusCode:             http.StatusBadGateway,
 		ResponseBody:           []byte(`{"error":"empty stream response from upstream"}`),
 		RetryableOnSameAccount: true,
+		RequestScopedTransient: true,
 	}
 }
 

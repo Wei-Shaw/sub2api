@@ -576,14 +576,30 @@ func antigravityCredentialRejectedError(resp *http.Response, body []byte) *Upstr
 	}
 }
 
+func antigravityCompatIsResponsesRequest(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	p := strings.TrimRight(c.FullPath(), "/")
+	if p == "" && c.Request != nil && c.Request.URL != nil {
+		p = strings.TrimRight(c.Request.URL.Path, "/")
+	}
+	return strings.HasSuffix(p, "/responses") || strings.Contains(p, "/responses/")
+}
+
 func (s *AntigravityGatewayService) writeAntigravityCompatError(
 	c *gin.Context,
 	status int,
 	errType string,
 	message string,
 ) error {
-	// 组合池从 OpenAI 委派链换号而来时，心跳可能已提交 SSE 响应头。
+	// 组合池从 OpenAI 委派链换号而来，或前一次重试已发过 pre-content keepalive 时，SSE 响应头可能已提交。
 	if gatewaySSEStarted(c) {
+		if antigravityCompatIsResponsesRequest(c) {
+			MarkResponseCommitted(c)
+			writePreOutputResponsesFailedSSE(c, status, errType, message)
+			return errors.New(message)
+		}
 		writeGatewayCCError(c, status, errType, message)
 		return errors.New(message)
 	}
@@ -622,7 +638,13 @@ func (s *AntigravityGatewayService) writeMappedAntigravityCompatError(
 		Message:            message,
 	})
 	if gatewaySSEStarted(c) {
-		writeGatewayCCError(c, mapUpstreamStatusCode(upstreamStatus), "upstream_error", getPassthroughOrDefault(message, "Upstream request failed"))
+		clientStatus := mapUpstreamStatusCode(upstreamStatus)
+		clientMsg := getPassthroughOrDefault(message, "Upstream request failed")
+		if antigravityCompatIsResponsesRequest(c) {
+			writePreOutputResponsesFailedSSE(c, clientStatus, "upstream_error", clientMsg)
+			return fmt.Errorf("upstream error: %d %s", upstreamStatus, message)
+		}
+		writeGatewayCCError(c, clientStatus, "upstream_error", clientMsg)
 		return fmt.Errorf("upstream error: %d %s", upstreamStatus, message)
 	}
 	c.JSON(mapUpstreamStatusCode(upstreamStatus), gin.H{
