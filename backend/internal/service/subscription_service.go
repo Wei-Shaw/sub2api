@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
@@ -26,20 +27,21 @@ var MaxExpiresAt = time.Date(2099, 12, 31, 23, 59, 59, 0, time.UTC)
 const MaxValidityDays = 36500
 
 var (
-	ErrSubscriptionNotFound        = infraerrors.NotFound("SUBSCRIPTION_NOT_FOUND", "subscription not found")
-	ErrSubscriptionExpired         = infraerrors.Forbidden("SUBSCRIPTION_EXPIRED", "subscription has expired")
-	ErrSubscriptionSuspended       = infraerrors.Forbidden("SUBSCRIPTION_SUSPENDED", "subscription is suspended")
-	ErrSubscriptionAlreadyExists   = infraerrors.Conflict("SUBSCRIPTION_ALREADY_EXISTS", "subscription already exists for this user and group")
-	ErrSubscriptionAssignConflict  = infraerrors.Conflict("SUBSCRIPTION_ASSIGN_CONFLICT", "subscription exists but request conflicts with existing assignment semantics")
-	ErrSubscriptionNotRevoked      = infraerrors.Conflict("SUBSCRIPTION_NOT_REVOKED", "subscription is not revoked")
-	ErrSubscriptionRestoreConflict = infraerrors.Conflict("SUBSCRIPTION_RESTORE_CONFLICT", "subscription already exists for this user and group")
-	ErrGroupNotSubscriptionType    = infraerrors.BadRequest("GROUP_NOT_SUBSCRIPTION_TYPE", "group is not a subscription type")
-	ErrInvalidInput                = infraerrors.BadRequest("INVALID_INPUT", "at least one of resetDaily, resetWeekly, or resetMonthly must be true")
-	ErrDailyLimitExceeded          = infraerrors.TooManyRequests("DAILY_LIMIT_EXCEEDED", "daily usage limit exceeded")
-	ErrWeeklyLimitExceeded         = infraerrors.TooManyRequests("WEEKLY_LIMIT_EXCEEDED", "weekly usage limit exceeded")
-	ErrMonthlyLimitExceeded        = infraerrors.TooManyRequests("MONTHLY_LIMIT_EXCEEDED", "monthly usage limit exceeded")
-	ErrSubscriptionNilInput        = infraerrors.BadRequest("SUBSCRIPTION_NIL_INPUT", "subscription input cannot be nil")
-	ErrAdjustWouldExpire           = infraerrors.BadRequest("ADJUST_WOULD_EXPIRE", "adjustment would result in expired subscription (remaining days must be > 0)")
+	ErrSubscriptionNotFound          = infraerrors.NotFound("SUBSCRIPTION_NOT_FOUND", "subscription not found")
+	ErrSubscriptionExpired           = infraerrors.Forbidden("SUBSCRIPTION_EXPIRED", "subscription has expired")
+	ErrSubscriptionSuspended         = infraerrors.Forbidden("SUBSCRIPTION_SUSPENDED", "subscription is suspended")
+	ErrSubscriptionAlreadyExists     = infraerrors.Conflict("SUBSCRIPTION_ALREADY_EXISTS", "subscription already exists for this user and group")
+	ErrSubscriptionAssignConflict    = infraerrors.Conflict("SUBSCRIPTION_ASSIGN_CONFLICT", "subscription exists but request conflicts with existing assignment semantics")
+	ErrSubscriptionNotRevoked        = infraerrors.Conflict("SUBSCRIPTION_NOT_REVOKED", "subscription is not revoked")
+	ErrSubscriptionRestoreConflict   = infraerrors.Conflict("SUBSCRIPTION_RESTORE_CONFLICT", "subscription already exists for this user and group")
+	ErrGroupNotSubscriptionType      = infraerrors.BadRequest("GROUP_NOT_SUBSCRIPTION_TYPE", "group is not a subscription type")
+	ErrInvalidInput                  = infraerrors.BadRequest("INVALID_INPUT", "at least one of resetDaily, resetWeekly, or resetMonthly must be true")
+	ErrDailyLimitExceeded            = infraerrors.TooManyRequests("DAILY_LIMIT_EXCEEDED", "daily usage limit exceeded")
+	ErrWeeklyLimitExceeded           = infraerrors.TooManyRequests("WEEKLY_LIMIT_EXCEEDED", "weekly usage limit exceeded")
+	ErrMonthlyLimitExceeded          = infraerrors.TooManyRequests("MONTHLY_LIMIT_EXCEEDED", "monthly usage limit exceeded")
+	ErrSubscriptionNilInput          = infraerrors.BadRequest("SUBSCRIPTION_NIL_INPUT", "subscription input cannot be nil")
+	ErrAdjustWouldExpire             = infraerrors.BadRequest("ADJUST_WOULD_EXPIRE", "adjustment would result in expired subscription (remaining days must be > 0)")
+	ErrSubscriptionQuotaNotExhausted = infraerrors.Conflict("SUBSCRIPTION_QUOTA_NOT_EXHAUSTED", "current subscription quota is not exhausted yet; please use up the remaining quota or wait until expiry before renewing")
 )
 
 // SubscriptionService 订阅服务
@@ -245,7 +247,7 @@ func (s *SubscriptionService) assignOrExtendSubscription(ctx context.Context, in
 
 	// 已有订阅，执行续期（在事务中完成所有更新）
 	if existingSub != nil {
-		if err := s.updateExistingSubscriptionTerm(ctx, existingSub.ID, validityDays, input.Notes, false); err != nil {
+		if err := s.updateExistingSubscriptionTerm(ctx, existingSub.ID, group, validityDays, input.Notes, false); err != nil {
 			return nil, false, err
 		}
 
@@ -277,19 +279,59 @@ func (s *SubscriptionService) maybeInvalidateAssignmentCaches(userID, groupID in
 		return
 	}
 
-	s.InvalidateSubCache(userID, groupID)
+	s.InvalidateSubCacheSync(userID, groupID)
 	if s.billingCacheService != nil {
 		go func() {
 			cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = s.billingCacheService.InvalidateSubscription(cacheCtx, userID, groupID)
+			_ = s.billingCacheService.PublishSubscriptionCacheInvalidation(cacheCtx, subCacheKey(userID, groupID))
 		}()
 	}
+}
+
+// ValidateRenewalEligibility 校验用户是否可在此刻对指定订阅分组发起新一轮购买或兑换续期。
+// 若已有未过期且额度尚未耗尽的一次性日卡或单周期封顶短期卡，拒绝提前叠加天数，避免破坏一次性日额度或造成周期限额锁死。
+func (s *SubscriptionService) ValidateRenewalEligibility(ctx context.Context, userID int64, group *Group, validityDays int) error {
+	if s == nil || s.userSubRepo == nil || group == nil || userID <= 0 {
+		return nil
+	}
+	sub, err := s.userSubRepo.GetByUserIDAndGroupID(ctx, userID, group.ID)
+	if err != nil || sub == nil {
+		if err != nil && !errors.Is(err, ErrSubscriptionNotFound) {
+			return fmt.Errorf("check existing subscription for renewal: %w", err)
+		}
+		return nil
+	}
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	if blocked, remainingUSD := sub.BlocksEarlyRenewal(group, validityDays, now); blocked {
+		return ErrSubscriptionQuotaNotExhausted.WithMetadata(map[string]string{
+			"remaining":  fmt.Sprintf("%.2f", remainingUSD),
+			"expires_at": sub.ExpiresAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return nil
+}
+
+// ValidateRenewalEligibilityByGroupID 按分组 ID 查询分组并校验续期资格。
+func (s *SubscriptionService) ValidateRenewalEligibilityByGroupID(ctx context.Context, userID, groupID int64, validityDays int) error {
+	if s == nil || s.groupRepo == nil || userID <= 0 || groupID <= 0 {
+		return nil
+	}
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil || group == nil {
+		return nil
+	}
+	return s.ValidateRenewalEligibility(ctx, userID, group, validityDays)
 }
 
 func (s *SubscriptionService) updateExistingSubscriptionTerm(
 	ctx context.Context,
 	subscriptionID int64,
+	group *Group,
 	validityDays int,
 	notes string,
 	assignmentSemantics bool,
@@ -312,8 +354,12 @@ func (s *SubscriptionService) updateExistingSubscriptionTerm(
 			isExpired = existingSub.Status == SubscriptionStatusExpired ||
 				(existingSub.Status != SubscriptionStatusSuspended && !existingSub.ExpiresAt.After(now))
 		}
+		shouldResetTerm := isExpired
+		if !shouldResetTerm && !assignmentSemantics && existingSub.Status != SubscriptionStatusSuspended {
+			shouldResetTerm = existingSub.IsQuotaExhaustedForCurrentTerm(group, now)
+		}
 		newExpiresAt := existingSub.ExpiresAt.AddDate(0, 0, validityDays)
-		if isExpired {
+		if shouldResetTerm {
 			newExpiresAt = now.AddDate(0, 0, validityDays)
 		}
 		if newExpiresAt.After(MaxExpiresAt) {
@@ -323,7 +369,7 @@ func (s *SubscriptionService) updateExistingSubscriptionTerm(
 			notes = ""
 		}
 
-		if isExpired {
+		if shouldResetTerm {
 			renewed := renewedSubscriptionTerm(existingSub, notes, now, newExpiresAt)
 			if err := s.userSubRepo.Update(txCtx, renewed); err != nil {
 				return fmt.Errorf("renew expired subscription: %w", err)
@@ -527,7 +573,7 @@ func (s *SubscriptionService) assignSubscriptionWithReuse(ctx context.Context, i
 		if sub.Status == SubscriptionStatusExpired ||
 			(sub.Status != SubscriptionStatusSuspended && !sub.ExpiresAt.After(now)) {
 			validityDays := normalizeAssignValidityDays(input.ValidityDays)
-			if err := s.updateExistingSubscriptionTerm(ctx, sub.ID, validityDays, input.Notes, true); err != nil {
+			if err := s.updateExistingSubscriptionTerm(ctx, sub.ID, group, validityDays, input.Notes, true); err != nil {
 				return nil, false, err
 			}
 			s.maybeInvalidateAssignmentCaches(input.UserID, input.GroupID, false)

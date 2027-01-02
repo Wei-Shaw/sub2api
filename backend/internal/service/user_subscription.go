@@ -231,3 +231,150 @@ func (s *UserSubscription) CheckAllLimits(group *Group, additionalCost float64) 
 	monthly = s.CheckMonthlyLimit(group, additionalCost)
 	return
 }
+
+// effectiveUsageAt 返回按 now 归一化过期自然窗口后的有效已用额度（只读，不修改原对象）。
+func (s *UserSubscription) effectiveUsageAt(now time.Time) (daily, weekly, monthly float64) {
+	if s == nil {
+		return 0, 0, 0
+	}
+	daily = s.DailyUsageUSD
+	if s.canAutomaticallyResetDailyAt(now) {
+		daily = 0
+	}
+	weekly = s.WeeklyUsageUSD
+	if s.canAutomaticallyResetWeeklyAt(now) {
+		weekly = 0
+	}
+	monthly = s.MonthlyUsageUSD
+	if s.canAutomaticallyResetMonthlyAt(now) {
+		monthly = 0
+	}
+	return daily, weekly, monthly
+}
+
+// nextPeriodicWindowResetAt 返回周/月窗口在 now 之后的下一次自动重置时刻，以及该时刻是否严格早于当前 ExpiresAt。
+func (s *UserSubscription) nextPeriodicWindowResetAt(previous *time.Time, period time.Duration, now time.Time) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	var anchor time.Time
+	switch {
+	case previous != nil:
+		if advanced, ok := s.automaticWindowStartAt(previous, period, now); ok {
+			anchor = advanced
+		} else {
+			anchor = s.windowResetAnchor(*previous)
+		}
+	case !s.StartsAt.IsZero():
+		anchor = s.StartsAt
+	default:
+		anchor = now
+	}
+	next := anchor.Add(period)
+	return next, next.Before(s.ExpiresAt)
+}
+
+// IsQuotaExhaustedForCurrentTerm 判断未过期订阅在当前 ExpiresAt 到期前是否已永久耗尽可用额度：
+// 即归一化过期窗口后任一档限额已触顶（>= Limit），且在当前 ExpiresAt 之前不会再有下一次自动窗口重置。
+func (s *UserSubscription) IsQuotaExhaustedForCurrentTerm(group *Group, now time.Time) bool {
+	if s == nil || group == nil || !s.ExpiresAt.After(now) {
+		return false
+	}
+	daily, weekly, monthly := s.effectiveUsageAt(now)
+
+	if group.HasDailyLimit() && daily >= *group.DailyLimitUSD {
+		if s.HasOneTimeDailyQuota() {
+			return true
+		}
+		nextMidnight := timezone.StartOfDay(now).AddDate(0, 0, 1)
+		if !nextMidnight.Before(s.ExpiresAt) {
+			return true
+		}
+	}
+	if group.HasWeeklyLimit() && weekly >= *group.WeeklyLimitUSD {
+		if _, hasFutureReset := s.nextPeriodicWindowResetAt(s.WeeklyWindowStart, 7*24*time.Hour, now); !hasFutureReset {
+			return true
+		}
+	}
+	if group.HasMonthlyLimit() && monthly >= *group.MonthlyLimitUSD {
+		if _, hasFutureReset := s.nextPeriodicWindowResetAt(s.MonthlyWindowStart, 30*24*time.Hour, now); !hasFutureReset {
+			return true
+		}
+	}
+	return false
+}
+
+// RemainingBottleneckQuotaUSD 计算当前周期各已配置限额中剩余可用的最小额度（美元，>= 0）。
+func (s *UserSubscription) RemainingBottleneckQuotaUSD(group *Group, now time.Time) float64 {
+	if s == nil || group == nil {
+		return 0
+	}
+	daily, weekly, monthly := s.effectiveUsageAt(now)
+	hasAny := false
+	minRemaining := 0.0
+	consider := func(limit float64, used float64) {
+		rem := limit - used
+		if rem < 0 {
+			rem = 0
+		}
+		if !hasAny || rem < minRemaining {
+			minRemaining = rem
+			hasAny = true
+		}
+	}
+	if group.HasDailyLimit() {
+		consider(*group.DailyLimitUSD, daily)
+	}
+	if group.HasWeeklyLimit() {
+		consider(*group.WeeklyLimitUSD, weekly)
+	}
+	if group.HasMonthlyLimit() {
+		consider(*group.MonthlyLimitUSD, monthly)
+	}
+	return minRemaining
+}
+
+// BlocksEarlyRenewal 判断未过期且额度尚未耗尽的激活订阅是否禁止提前叠加 validityDays 天：
+//  1. 一次性日卡（HasOneTimeDailyQuota 或 1 天带日限套餐）：提前顺延会把 1 天卡拉长成多日卡，
+//     既破坏 HasOneTimeDailyQuota() 的跨零点不刷新语义（#3362），也无法将当日上限翻倍；
+//  2. 短于周/月滚动窗口且用周/月限额做单卡总封顶的短期卡（如 1 天卡同时配置 monthly_limit_usd = daily_limit_usd）：
+//     顺延后仍跨不过当前周/月窗口的下一次重置点，两份订单会被迫挤在同一份周/月限额内锁死。
+func (s *UserSubscription) BlocksEarlyRenewal(group *Group, validityDays int, now time.Time) (bool, float64) {
+	if s == nil || group == nil || s.Status != SubscriptionStatusActive || !s.ExpiresAt.After(now) {
+		return false, 0
+	}
+	if validityDays <= 0 {
+		validityDays = 30
+	}
+	if s.IsQuotaExhaustedForCurrentTerm(group, now) {
+		return false, 0
+	}
+
+	isOneTimeDaily := (s.HasOneTimeDailyQuota() && (group.HasDailyLimit() || group.HasWeeklyLimit() || group.HasMonthlyLimit())) ||
+		(validityDays == 1 && group.HasDailyLimit())
+
+	newExpiresAt := s.ExpiresAt.AddDate(0, 0, validityDays)
+	locksWeekly := false
+	if group.HasWeeklyLimit() && validityDays < 7 {
+		if !group.HasDailyLimit() || *group.WeeklyLimitUSD <= *group.DailyLimitUSD*float64(validityDays) {
+			nextReset, _ := s.nextPeriodicWindowResetAt(s.WeeklyWindowStart, 7*24*time.Hour, now)
+			if !nextReset.Before(newExpiresAt) {
+				locksWeekly = true
+			}
+		}
+	}
+	locksMonthly := false
+	if group.HasMonthlyLimit() && validityDays < 30 {
+		if !group.HasDailyLimit() || *group.MonthlyLimitUSD <= *group.DailyLimitUSD*float64(validityDays) {
+			nextReset, _ := s.nextPeriodicWindowResetAt(s.MonthlyWindowStart, 30*24*time.Hour, now)
+			if !nextReset.Before(newExpiresAt) {
+				locksMonthly = true
+			}
+		}
+	}
+
+	if !isOneTimeDaily && !locksWeekly && !locksMonthly {
+		return false, 0
+	}
+	return true, s.RemainingBottleneckQuotaUSD(group, now)
+}

@@ -156,6 +156,12 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	if !group.IsSubscriptionType() {
 		return nil, infraerrors.BadRequest("GROUP_TYPE_MISMATCH", "group is not a subscription type")
 	}
+	if s.subscriptionSvc != nil && req.UserID > 0 {
+		validityDays := psComputeValidityDays(plan.ValidityDays, plan.ValidityUnit)
+		if err := s.subscriptionSvc.ValidateRenewalEligibility(ctx, req.UserID, group, validityDays); err != nil {
+			return nil, err
+		}
+	}
 	return plan, nil
 }
 
