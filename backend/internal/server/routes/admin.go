@@ -361,6 +361,12 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+	admin.GET("/fingerprints", h.Admin.Account.NumericFP)
+	admin.GET("/fingerprints/warnings", h.Admin.Account.NumericFP)
+	admin.GET("/fingerprints/profile", h.Admin.Account.NumericFP)
+	admin.POST("/fingerprints/profile", h.Admin.Account.NumericFP)
+	admin.POST("/fingerprints/probe", h.Admin.Account.NumericFP)
+	admin.POST("/fingerprints/schedule", h.Admin.Account.NumericFP)
 	accounts := admin.Group("/accounts")
 	{
 		accounts.GET("", h.Admin.Account.List)
