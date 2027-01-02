@@ -29,7 +29,7 @@ func TestScheduledTestRunner_SkipsWhilePeerRuns(t *testing.T) {
 	ctx := context.Background()
 	cache := &fakeLeaderLockCache{}
 	repo := &countingPlanRepo{}
-	runner := NewScheduledTestRunnerService(repo, nil, nil, nil, nil)
+	runner := NewScheduledTestRunnerService(repo, nil, nil, nil, nil, nil)
 	runner.SetLeaderLock(cache, nil)
 
 	ok, err := cache.TryAcquireLeaderLock(ctx, scheduledTestRunnerLeaderLockKey, "peer", time.Minute)
@@ -49,7 +49,7 @@ func TestScheduledTestRunner_SkipsWhilePeerRuns(t *testing.T) {
 
 func TestScheduledTestRunner_NoLockRunsUngated(t *testing.T) {
 	repo := &countingPlanRepo{}
-	runner := NewScheduledTestRunnerService(repo, nil, nil, nil, nil)
+	runner := NewScheduledTestRunnerService(repo, nil, nil, nil, nil, nil)
 	runner.runDuePlans()
 	require.EqualValues(t, 1, repo.listDue.Load())
 }

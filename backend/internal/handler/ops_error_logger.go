@@ -2151,7 +2151,7 @@ func inferResponsesFailedOpsErrorType(code string) string {
 	}
 }
 
-func inferStreamFailureStatus(_ *gin.Context, parsed parsedOpsError) int {
+func inferStreamFailureStatus(c *gin.Context, parsed parsedOpsError) int {
 	if parsed.StatusCode >= 400 && parsed.StatusCode <= 599 {
 		return parsed.StatusCode
 	}
@@ -2183,6 +2183,11 @@ func inferStreamFailureStatus(_ *gin.Context, parsed parsedOpsError) int {
 		return http.StatusServiceUnavailable
 	}
 
+	// 已解析出的终止 SSE 错误代表最终上游结果，应优先于请求过程中较早记录的
+	// 带内标记。只有终止帧无法提供明确状态时，才回退到调用方记录的 IntendedStatus。
+	if mark, ok := service.GetOpsStreamError(c); ok && mark.IntendedStatus >= 400 && mark.IntendedStatus <= 599 {
+		return mark.IntendedStatus
+	}
 	return http.StatusBadGateway
 }
 

@@ -360,7 +360,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
 
 	if platform == service.PlatformGemini {
-		fs := NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
+		groupMaxSwitches := service.ResolveGroupMaxAccountSwitches(apiKey.Group, h.maxAccountSwitchesGemini)
+		fs := NewFailoverState(groupMaxSwitches, hasBoundSession)
 		fs.SetBoundAccountID(sessionBoundAccountID)
 		stickyGuard := newStickySessionRollbackGuard(h.gatewayService, sessionKey)
 		defer func() {
@@ -555,10 +556,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, service.PlatformGemini, true)
 						return
 					}
-					if c.Writer.Written() {
-						streamStarted = true
-					}
-					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, effectiveSameAccountRetryLimitForContext(c, failoverErr, account), failoverErr)
 					switch action {
 					case FailoverContinue:
 						if h.gatewayService.ShouldClearStickyAccount(account, reqModel) {
@@ -735,7 +733,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}()
 
 	for {
-		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		groupMaxSwitches := service.ResolveGroupMaxAccountSwitches(currentAPIKey.Group, h.maxAccountSwitches)
+		fs := NewFailoverState(groupMaxSwitches, hasBoundSession)
 		fs.SetBoundAccountID(sessionBoundAccountID)
 		var lastPolicyFailure compositePoolAttemptPolicyFailure
 		retryWithFallback := false
@@ -1359,11 +1358,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
 						return
 					}
-					// 委派链仅写出过心跳时仍可换号，但响应头已按 SSE 提交，后续错误须走流内错误。
-					if c.Writer.Written() {
-						streamStarted = true
-					}
-					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, effectiveSameAccountRetryLimitForContext(c, failoverErr, account), failoverErr)
 					switch action {
 					case FailoverContinue:
 						if h.gatewayService.ShouldClearStickyAccount(account, schedReqModel) {

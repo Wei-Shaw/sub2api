@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 29 // v29: group image_price_8k
+const apiKeyAuthSnapshotVersion = 29 // v29: preserve HA scheduler and force_openai_ultrafast in auth group snapshots
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -440,6 +440,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ProfitMinMargin:                 apiKey.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              apiKey.Group.ProfitSafetyBuffer,
 			RequirePrivacySet:               apiKey.Group.RequirePrivacySet,
+			Scheduler:                       apiKey.Group.Scheduler,
 		}
 	}
 	return snapshot
@@ -547,6 +548,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ProfitMinMargin:                 snapshot.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              snapshot.Group.ProfitSafetyBuffer,
 			RequirePrivacySet:               snapshot.Group.RequirePrivacySet,
+			Scheduler:                       snapshot.Group.Scheduler,
 		}
 	}
 	s.compileAPIKeyIPRules(apiKey)

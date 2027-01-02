@@ -687,9 +687,10 @@ func ProvideScheduledTestRunnerService(
 	rateLimitSvc *RateLimitService,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	openAIGatewaySvc *OpenAIGatewayService,
 	cfg *config.Config,
 ) *ScheduledTestRunnerService {
-	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
+	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, openAIGatewaySvc, cfg)
 	svc.SetLeaderLock(lockCache, db)
 	svc.Start()
 	return svc
