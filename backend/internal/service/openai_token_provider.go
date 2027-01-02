@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -85,6 +86,11 @@ type OpenAITokenProvider struct {
 	refreshAPI         *OAuthRefreshAPI
 	executor           OAuthRefreshExecutor
 	refreshPolicy      ProviderRefreshPolicy
+	// One refresh attempt per credential account, proxy and rejected token.
+	refreshMu      sync.Mutex
+	refreshFlights map[string]*oauth401Flight
+	// Credential account ID -> access token this provider minted on a 401.
+	mintedAccessTokens sync.Map
 }
 
 func NewOpenAITokenProvider(
