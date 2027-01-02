@@ -242,6 +242,7 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	// 的 base 取值同源（GetAnthropicProtocolBaseURL，adaptive 时是 Anthropic 协议
 	// 地址而非 CC/Responses 地址），详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, account.GetAnthropicProtocolBaseURL(), body)
+	body = stripKimiFixedSamplingParams(account, targetURL, body)
 
 	// Ollama Cloud 请求期定价预检（api_protocol=anthropic 的独立构造器，覆盖
 	// messages / responses / chat_completions 三条 anthropic 原生直通入站）：未定价
