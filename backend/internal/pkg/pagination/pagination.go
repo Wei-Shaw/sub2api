@@ -11,6 +11,10 @@ const (
 	SortOrderDesc = "desc"
 )
 
+// MaxPageSize is the largest page Limit allows. Larger page sizes are clamped to it,
+// so callers that need every row must read page by page.
+const MaxPageSize = 1000
+
 // PaginationParams 分页参数
 type PaginationParams struct {
 	Page      int
@@ -57,8 +61,8 @@ func (p PaginationParams) Limit() int {
 	if p.PageSize < 1 {
 		return 20
 	}
-	if p.PageSize > 1000 {
-		return 1000
+	if p.PageSize > MaxPageSize {
+		return MaxPageSize
 	}
 	return p.PageSize
 }

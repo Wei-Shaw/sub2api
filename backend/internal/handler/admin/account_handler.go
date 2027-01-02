@@ -3353,7 +3353,9 @@ func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
 	accounts := make([]*service.Account, 0)
 
 	if len(req.AccountIDs) == 0 {
-		allAccounts, _, err := h.adminService.ListAccounts(ctx, 1, 10000, "gemini", "oauth", "", "", 0, "", "name", "asc")
+		allAccounts, err := listAllPages(func(page, pageSize int) ([]service.Account, int64, error) {
+			return h.adminService.ListAccounts(ctx, page, pageSize, "gemini", "oauth", "", "", 0, "", "name", "asc")
+		}, func(account service.Account) int64 { return account.ID })
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
