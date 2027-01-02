@@ -3,7 +3,7 @@
     <!-- QR Code + Polling State -->
     <div v-if="!success" class="flex flex-col items-center space-y-4">
       <!-- QR Code mode -->
-      <template v-if="qrUrl">
+      <template v-if="qrUrl && !outcome">
         <div class="rounded-2xl bg-white p-4 shadow-sm dark:bg-dark-800">
           <canvas ref="qrCanvas" class="mx-auto"></canvas>
         </div>
@@ -12,7 +12,7 @@
         </p>
       </template>
       <!-- Popup window waiting mode (no QR code) -->
-      <template v-else>
+      <template v-else-if="!outcome">
         <div class="flex flex-col items-center py-4">
           <div class="h-10 w-10 animate-spin rounded-full border-4 border-primary-500 border-t-transparent"></div>
           <p class="mt-4 text-sm text-gray-500 dark:text-gray-400">{{ t('payment.qr.payInNewWindowHint') }}</p>
@@ -22,8 +22,8 @@
         </div>
       </template>
       <!-- Countdown -->
-      <div v-if="expired" class="text-center">
-        <p class="text-lg font-medium text-red-500">{{ t('payment.qr.expired') }}</p>
+      <div v-if="outcome" class="text-center">
+        <p class="text-lg font-medium text-red-500">{{ outcome === 'cancelled' ? t('payment.qr.cancelled') : t('payment.qr.expired') }}</p>
       </div>
       <div v-else class="text-center">
         <p class="text-sm text-gray-500 dark:text-gray-400">{{ qrUrl ? t('payment.qr.expiresIn') : '' }}</p>
@@ -56,13 +56,13 @@
     </div>
     <template #footer>
       <div class="flex justify-end gap-3">
-        <button v-if="!success && !expired" class="btn btn-secondary" :disabled="cancelling" @click="handleCancel">
+        <button v-if="!outcome" class="btn btn-secondary" :disabled="cancelling" @click="handleCancel">
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
         <button v-if="success" class="btn btn-primary" @click="handleDone">
           {{ t('common.confirm') }}
         </button>
-        <button v-if="expired" class="btn btn-primary" @click="handleClose">
+        <button v-else-if="outcome" class="btn btn-primary" @click="handleClose">
           {{ t('payment.result.backToRecharge') }}
         </button>
       </div>
@@ -75,7 +75,7 @@ import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { usePaymentStore } from '@/stores/payment'
+import { usePaymentCountdown, type PaymentOutcome } from './usePaymentCountdown'
 import { useAppStore } from '@/stores'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
@@ -102,20 +102,16 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const paymentStore = usePaymentStore()
 const appStore = useAppStore()
 
 const qrCanvas = ref<HTMLCanvasElement | null>(null)
 const qrUrl = ref('')
-const remainingSeconds = ref(0)
-const expired = ref(false)
+const outcome = ref<PaymentOutcome | null>(null)
 const cancelling = ref(false)
-const success = ref(false)
+const success = computed(() => outcome.value === 'success')
 const paidOrder = ref<PaymentOrder | null>(null)
 const creditedAmountSymbol = currencySymbol('USD')
 
-let pollTimer: ReturnType<typeof setInterval> | null = null
-let countdownTimer: ReturnType<typeof setInterval> | null = null
 let verifyAttempts = 0
 let lastVerifyAt = 0
 
@@ -142,12 +138,6 @@ const scanHint = computed(() => {
 function paymentAmountSymbol(order: PaymentOrder): string {
   return currencySymbol(order.currency)
 }
-
-const countdownDisplay = computed(() => {
-  const m = Math.floor(remainingSeconds.value / 60)
-  const s = remainingSeconds.value % 60
-  return m.toString().padStart(2, '0') + ':' + s.toString().padStart(2, '0')
-})
 
 function getLogoForType(): string | null {
   if (isAlipay.value) return alipayIcon
@@ -195,21 +185,13 @@ async function renderQR() {
   }
 }
 
-async function pollStatus() {
-  if (!props.orderId) return
-  let order = await paymentStore.pollOrderStatus(props.orderId)
-  if (!order) return
-  order = await tryRecoverPendingOrder(order)
-  if (order.status === 'COMPLETED' || order.status === 'PAID') {
-    cleanup()
+const { countdownDisplay, start, stop: cleanup } = usePaymentCountdown((result, order) => {
+  outcome.value = result
+  if (result === 'success') {
     paidOrder.value = order
-    success.value = true
     emit('success')
-  } else if (order.status === 'EXPIRED' || order.status === 'CANCELLED' || order.status === 'FAILED') {
-    cleanup()
-    expired.value = true
   }
-}
+}, tryRecoverPendingOrder)
 
 async function tryRecoverPendingOrder(order: PaymentOrder): Promise<PaymentOrder> {
   if (!isWxpay.value) return order
@@ -230,22 +212,6 @@ async function tryRecoverPendingOrder(order: PaymentOrder): Promise<PaymentOrder
   } catch {
     return order
   }
-}
-
-function startCountdown(seconds: number) {
-  remainingSeconds.value = Math.max(0, seconds)
-  const deadline = Date.now() + remainingSeconds.value * 1000
-  if (remainingSeconds.value <= 0) {
-    expired.value = true
-    return
-  }
-  countdownTimer = setInterval(() => {
-    remainingSeconds.value = Math.max(0, Math.floor((deadline - Date.now()) / 1000))
-    if (remainingSeconds.value <= 0) {
-      expired.value = true
-      cleanup()
-    }
-  }, 1000)
 }
 
 async function handleCancel() {
@@ -272,28 +238,16 @@ function handleDone() {
   emit('close')
 }
 
-function cleanup() {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-  if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null }
-}
-
 function init() {
   // Reset state
-  success.value = false
+  outcome.value = null
   paidOrder.value = null
-  expired.value = false
   cancelling.value = false
   qrUrl.value = props.qrCode
   verifyAttempts = 0
   lastVerifyAt = 0
 
-  let seconds = 30 * 60
-  if (props.expiresAt) {
-    const expiresAt = new Date(props.expiresAt)
-    seconds = Math.floor((expiresAt.getTime() - Date.now()) / 1000)
-  }
-  startCountdown(seconds)
-  pollTimer = setInterval(pollStatus, 3000)
+  start(props.orderId, props.expiresAt)
   renderQR()
 }
 
@@ -304,7 +258,7 @@ watch(() => props.show, (isOpen) => {
   } else {
     cleanup()
   }
-})
+}, { immediate: true })
 
 watch(qrUrl, () => renderQR())
 

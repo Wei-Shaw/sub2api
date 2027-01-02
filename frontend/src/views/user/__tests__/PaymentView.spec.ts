@@ -18,6 +18,7 @@ const routerReplace = vi.hoisted(() => vi.fn())
 const routerPush = vi.hoisted(() => vi.fn())
 const routerResolve = vi.hoisted(() => vi.fn(() => ({ href: '/payment/stripe?mock=1' })))
 const createOrder = vi.hoisted(() => vi.fn())
+const pollOrderStatus = vi.hoisted(() => vi.fn())
 const refreshUser = vi.hoisted(() => vi.fn())
 const fetchActiveSubscriptions = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const showError = vi.hoisted(() => vi.fn())
@@ -68,8 +69,11 @@ vi.mock('@/stores/auth', () => ({
 vi.mock('@/stores/payment', () => ({
   usePaymentStore: () => ({
     createOrder,
+    pollOrderStatus,
   }),
 }))
+
+vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn() } }))
 
 vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({
@@ -518,6 +522,66 @@ describe('PaymentView payment recovery', () => {
     bridgeInvoke.mockReset()
     window.localStorage.clear()
     ;(window as Window & { WeixinJSBridge?: { invoke: typeof bridgeInvoke } }).WeixinJSBridge = undefined
+  })
+
+  function mountSavedOrder(serverTime: string | undefined) {
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ server_time: serverTime }))
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify({
+      orderId: 42, amount: 20, payAmount: 20, qrCode: 'qr-data', expiresAt: '2026-09-30T12:10:00Z',
+      paymentType: 'ldc', paymentMode: 'qrcode', payUrl: '', clientSecret: '',
+      resumeToken: '', createdAt: Date.now() - 60_000,
+    }))
+    return shallowMount(PaymentView, {
+      global: { stubs: {
+        AppLayout: { template: '<div><slot /></div>' },
+        PaymentStatusPanel: false, Teleport: true, Transition: false,
+      } },
+    })
+  }
+
+  it.each([
+    { minutes: 15, hasCheckoutClock: true },
+    { minutes: -15, hasCheckoutClock: true },
+    { minutes: 15, hasCheckoutClock: false },
+  ])('reopens the pending QR order with $minutes minutes of skew, checkout clock $hasCheckoutClock', async ({ minutes, hasCheckoutClock }) => {
+    vi.useFakeTimers()
+    const serverTime = '2026-09-30T12:00:00Z'
+    const expiresAt = '2026-09-30T12:10:00Z'
+    vi.setSystemTime(Date.parse(serverTime) + minutes * 60_000)
+    pollOrderStatus.mockReset().mockResolvedValue({
+      id: 42, status: 'PENDING', server_time: serverTime, expires_at: expiresAt,
+    })
+    const wrapper = mountSavedOrder(hasCheckoutClock ? serverTime : undefined)
+    try {
+      await flushPromises()
+      expect(wrapper.find('canvas').exists()).toBe(true)
+      expect(wrapper.text()).toContain('10:00')
+      expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).not.toBeNull()
+      pollOrderStatus.mockResolvedValue({ id: 42, status: 'CANCELLED' })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(pollOrderStatus).toHaveBeenCalledWith(42)
+      expect(wrapper.text()).toContain('payment.qr.cancelled')
+      expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('discards a genuinely expired snapshot even on a slow device', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-30T11:56:00Z'))
+    pollOrderStatus.mockReset()
+    const wrapper = mountSavedOrder('2026-09-30T12:11:00Z')
+    try {
+      await flushPromises()
+      expect(wrapper.find('canvas').exists()).toBe(false)
+      expect(pollOrderStatus).not.toHaveBeenCalled()
+      expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('restores a custom EasyPay method as the selected payment method', async () => {

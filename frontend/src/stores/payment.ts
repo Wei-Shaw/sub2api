@@ -78,6 +78,10 @@ export const usePaymentStore = defineStore('payment', () => {
     try {
       const response = await paymentAPI.getOrder(orderId)
       const order = response.data
+      // Older servers may only provide the HTTP Date header.
+      if (!order.server_time && response.headers?.date) {
+        order.server_time = response.headers.date
+      }
       if (currentOrder.value?.id === orderId) {
         currentOrder.value = order
       }

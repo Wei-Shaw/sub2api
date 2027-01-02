@@ -273,7 +273,7 @@ export function clearPaymentRecoverySnapshot(
 
 export function readPaymentRecoverySnapshot(
   raw: string | null | undefined,
-  options: { now?: number; resumeToken?: string } = {},
+  options: { now?: number | null; resumeToken?: string } = {},
 ): PaymentRecoverySnapshot | null {
   if (!raw) return null
 
@@ -301,9 +301,10 @@ export function readPaymentRecoverySnapshot(
       return null
     }
 
-    const now = options.now ?? Date.now()
+    // A null clock defers the expiry decision to the order status poll.
+    const now = options.now === undefined ? Date.now() : options.now
     const expiresAt = Date.parse(parsed.expiresAt)
-    if (Number.isFinite(expiresAt) && expiresAt <= now) {
+    if (now !== null && Number.isFinite(expiresAt) && expiresAt <= now) {
       return null
     }
     if (options.resumeToken && parsed.resumeToken !== options.resumeToken) {

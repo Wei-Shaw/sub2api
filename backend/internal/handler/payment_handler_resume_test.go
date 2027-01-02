@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -86,12 +88,11 @@ func TestPublicOrderVerifyKeepsPaidDuringFulfillment(t *testing.T) {
 	require.False(t, buildPublicOrderVerifyResult(&dbent.PaymentOrder{Status: service.OrderStatusPending}).Paid)
 }
 
-func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
-	t.Parallel()
-
+func newPendingPaymentOrder(t *testing.T) (*dbent.Client, *dbent.PaymentOrder) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	db, err := sql.Open("sqlite", "file:payment_handler_public_verify?mode=memory&cache=shared")
+	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -128,6 +129,47 @@ func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 		SetProviderSnapshot(map[string]any{"currency": "HKD"}).
 		Save(context.Background())
 	require.NoError(t, err)
+	return client, order
+}
+
+func TestPaymentServerTime(t *testing.T) {
+	client, order := newPendingPaymentOrder(t)
+	config := service.NewPaymentConfigService(client, &staticHandlerSettingRepo{}, nil)
+	svc := service.NewPaymentService(client, payment.NewRegistry(), nil, nil, nil, config, nil, nil, nil)
+	h := NewPaymentHandler(svc, config)
+	id := strconv.FormatInt(order.ID, 10)
+	for _, tc := range []struct {
+		path   string
+		handle gin.HandlerFunc
+	}{
+		{"/payment/checkout-info", h.GetCheckoutInfo},
+		{"/payment/orders/" + id, h.GetOrder},
+	} {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+		ctx.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: order.UserID})
+		ctx.AddParam("id", id)
+		start := time.Now()
+		tc.handle(ctx)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var resp struct {
+			Data struct {
+				ServerTime time.Time `json:"server_time"`
+				ExpiresAt  time.Time `json:"expires_at"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+		require.WithinRange(t, resp.Data.ServerTime, start, time.Now(), tc.path)
+		if tc.path == "/payment/orders/"+id {
+			require.True(t, resp.Data.ExpiresAt.Equal(order.ExpiresAt))
+		}
+	}
+}
+
+func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
+	t.Parallel()
+	client, order := newPendingPaymentOrder(t)
 
 	paymentSvc := service.NewPaymentService(client, payment.NewRegistry(), nil, nil, nil, nil, nil, nil, nil)
 	h := NewPaymentHandler(paymentSvc, nil)

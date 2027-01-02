@@ -1184,9 +1184,10 @@ onMounted(async () => {
         : typeof route.query.wechat_resume_token === 'string'
           ? route.query.wechat_resume_token
           : undefined
+      const serverTime = Date.parse(res.data.server_time || res.headers?.date || '')
       const restored = readPaymentRecoverySnapshot(
         window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY),
-        { resumeToken: routeResumeToken },
+        { resumeToken: routeResumeToken, now: Number.isFinite(serverTime) ? serverTime : null },
       )
       if (restored) {
         paymentState.value = restored
