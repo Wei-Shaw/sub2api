@@ -105,12 +105,15 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 			writeOpenAIResponsesInputTokensFallback(c, account, prepared, resp.StatusCode, "upstream_unsupported")
 			return nil
 		}
+		shouldDisable := false
 		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, prepared.UpstreamModel)
+			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, prepared.UpstreamModel)
 		}
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
-		writeOpenAIResponsesInputTokensError(c, resp.StatusCode, "upstream_error", "Upstream request failed")
+		if resp.StatusCode != http.StatusBadRequest || !s.writeInputTokensBadRequest(ctx, c, account, respBody, shouldDisable, writeOpenAIResponsesInputTokensError, writeOpenAIUpstreamClientError) {
+			writeOpenAIResponsesInputTokensError(c, resp.StatusCode, "upstream_error", "Upstream request failed")
+		}
 		if upstreamMsg == "" {
 			return fmt.Errorf("responses input_tokens: upstream error: %d", resp.StatusCode)
 		}
@@ -353,8 +356,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 			return nil
 		}
 
+		shouldDisable := false
 		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, prepared.UpstreamModel)
+			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, prepared.UpstreamModel)
 		}
 
 		if isOpenAIInputTokensUnsupported(resp.StatusCode, respBody) {
@@ -379,7 +383,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		case 500, 502, 503, 504, 529:
 			errMsg = "Upstream service temporarily unavailable"
 		}
-		writeAnthropicCountTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		if resp.StatusCode != http.StatusBadRequest || !s.writeInputTokensBadRequest(ctx, c, account, respBody, shouldDisable, writeAnthropicCountTokensError, writeAnthropicCountTokensBadRequest) {
+			writeAnthropicCountTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		}
 		if upstreamMsg == "" {
 			return fmt.Errorf("input_tokens upstream error: %d", resp.StatusCode)
 		}
@@ -497,6 +503,37 @@ func writeAnthropicCountTokensError(c *gin.Context, status int, errType, message
 			"message": message,
 		},
 	})
+}
+
+func writeAnthropicCountTokensBadRequest(c *gin.Context, status int, body []byte, message string) {
+	writeAnthropicErrorWithCode(c, status, "invalid_request_error", message, publicCompatBadRequestCode(body))
+}
+
+// writeInputTokensBadRequest reports false when the caller has to write its generic error.
+func (s *OpenAIGatewayService) writeInputTokensBadRequest(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	shouldDisable bool,
+	writeError compatErrorWriter,
+	writeReason func(c *gin.Context, status int, body []byte, message string),
+) bool {
+	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
+	message := sanitizeOpenAIPassthroughClientErrorText(account, extractUpstreamErrorMessage(body))
+	if status, errType, errMsg, rule, matched := applyErrorPassthroughRuleWithRule(c, account.Platform, http.StatusBadRequest, body, http.StatusBadRequest, "upstream_error", "Upstream request failed"); matched {
+		if rule.PassthroughBody || rule.CustomMessage == nil {
+			errMsg = firstNonEmpty(message, "Upstream request failed")
+		}
+		writeError(c, status, errType, errMsg)
+		return true
+	}
+	retryable := s.shouldFailoverOpenAIUpstreamResponse(account, http.StatusBadRequest, message, body) && !isOpenAICompatibleModelNotFound400(body)
+	if retryable || shouldDisable || message == "" || !account.ShouldHandleErrorCode(http.StatusBadRequest) {
+		return false
+	}
+	writeReason(c, http.StatusBadRequest, body, message)
+	return true
 }
 
 func isOpenAIInputTokensUnsupported(statusCode int, body []byte) bool {
