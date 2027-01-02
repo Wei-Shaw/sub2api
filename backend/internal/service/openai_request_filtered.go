@@ -186,7 +186,9 @@ func filteredObject(v gjson.Result, fields ...string) bool {
 // OpenAIRequestFilteredReplaySafe examines the original input, before any
 // per-account stripping of encrypted reasoning, IDs or continuation fields.
 func OpenAIRequestFilteredReplaySafe(c *gin.Context, body []byte) bool {
-	if c.Writer.Written() || IsResponseCommitted(c) || GetOpsCyberPolicy(c) != nil || c.Request.Context().Err() != nil {
+	// SSE 心跳/排队 ping 注释不构成语义输出，不能因此阻止换号重放；与
+	// openaiForwardMayFailover 使用同一口径（扣除心跳字节后仍有写出才判不安全）。
+	if OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0 || IsResponseCommitted(c) || GetOpsCyberPolicy(c) != nil || c.Request.Context().Err() != nil {
 		return false
 	}
 	for key := range c.Request.Header {

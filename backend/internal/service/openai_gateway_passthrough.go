@@ -389,7 +389,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		upstreamStart := time.Now()
-		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		// #9887: 等待上游响应头期间也向下游发送 SSE 心跳；响应头一到即停拍，
+		// 后续由 handleStreamingResponsePassthrough 的 pre-output keepalive 接管。
+		stopHeaderWaitKeepalive := s.startOpenAIHeaderWaitSSEKeepalive(c, reqStream)
+		// 闭包 defer 保证 panic 路径也停拍，且不会在 for 循环里累积到函数返回。
+		resp, err = func() (*http.Response, error) {
+			defer stopHeaderWaitKeepalive()
+			return s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		}()
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
@@ -850,7 +857,7 @@ func validOpenAIPassthroughRetryAfter(raw string, now time.Time) bool {
 	return err == nil && parsed.After(now)
 }
 
-func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, upstreamHeaders http.Header) {
+func writeSanitizedOpenAIPassthroughError(c *gin.Context, account *Account, upstreamStatus int, upstreamHeaders http.Header) {
 	downstreamStatus := upstreamStatus
 	message := "Upstream request failed"
 	switch upstreamStatus {
@@ -865,13 +872,27 @@ func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, up
 			message = "Upstream service temporarily unavailable"
 		}
 	}
-	writeOpenAIPassthroughErrorEnvelope(c, downstreamStatus, upstreamHeaders, message)
+	writeOpenAIPassthroughErrorEnvelope(c, account, downstreamStatus, upstreamHeaders, message)
 }
 
 // writeOpenAIPassthroughErrorEnvelope 以本地 JSON 信封 + 净化后的头策略写出
 // 错误响应；message 由调用方决定（净化通用文案或脱敏后的上游消息）。
-func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, upstreamHeaders http.Header, message string) {
+func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, account *Account, downstreamStatus int, upstreamHeaders http.Header, message string) {
 	if c == nil {
+		return
+	}
+	// 等待上游响应头期间的 SSE 心跳可能已把响应提交为 200：只能以流内
+	// response.failed 终止事件回传错误，不能再写 JSON 信封（会与 SSE 交错）。
+	// pre-header 心跳只为客户端流式请求启动（reqStream=true），因此这里的
+	// text/event-stream 与客户端消费协议一致；非流式请求不会被心跳提交。
+	if (downstreamStatus < 200 || downstreamStatus >= 300) && isOpenAISSEStreamCommitted(c) {
+		// 流内错误会直接进入客户端可见的 SSE 帧；即使调用方传入管理员文案或
+		// 上游原文，也在此统一脱敏（隐藏账号凭据与自定义 base_url 主机名）。
+		safeMessage := sanitizeOpenAIPassthroughClientErrorText(account, message)
+		if safeMessage == "" {
+			safeMessage = "Upstream request failed"
+		}
+		writeOpenAICompactSSEFailureMessage(c, downstreamStatus, "upstream_error", safeMessage)
 		return
 	}
 	body, _ := json.Marshal(gin.H{
@@ -1032,11 +1053,11 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	}
 	errorPayload["message"] = message
 
-	// compact 心跳已把响应头提交为 200 时，错误只能以 response.failed 终止事件
-	// 回传。通用桥接会把 code 固定为 upstream_error，这里直接带上结构化 code，
-	// 否则本函数要保留的 error.code 恰好在 compact 流上丢失。
-	if (downstreamStatus < 200 || downstreamStatus >= 300) &&
-		openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
+	// 心跳（compact 或等待上游响应头期间的 pre-header 心跳）已把响应头提交为
+	// 200 时，错误只能以 response.failed 终止事件回传。通用桥接会把 code 固定为
+	// upstream_error，这里直接带上结构化 code，否则本函数要保留的 error.code
+	// 恰好在已提交的流上丢失。
+	if (downstreamStatus < 200 || downstreamStatus >= 300) && isOpenAISSEStreamCommitted(c) {
 		writeOpenAICompactSSEFailureWithCode(c, downstreamStatus, code, message)
 		return
 	}
@@ -1192,7 +1213,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 					errMsg = "Upstream request failed"
 				}
 			}
-			writeOpenAIPassthroughErrorEnvelope(c, status, resp.Header, errMsg)
+			writeOpenAIPassthroughErrorEnvelope(c, account, status, resp.Header, errMsg)
 		}
 		return fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 	}
@@ -1230,7 +1251,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 			"Upstream request failed",
 		)
 	} else {
-		writeSanitizedOpenAIPassthroughError(c, resp.StatusCode, resp.Header)
+		writeSanitizedOpenAIPassthroughError(c, account, resp.StatusCode, resp.Header)
 	}
 
 	return fmt.Errorf("upstream error: %d (client response sanitized)", resp.StatusCode)
