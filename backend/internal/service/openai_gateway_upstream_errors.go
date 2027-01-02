@@ -1064,14 +1064,20 @@ func (s *OpenAIGatewayService) handleCompatErrorResponseWithCode(
 	}
 
 	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
+	clientMsg := upstreamMsg
+	if account.Platform == PlatformGrok && strings.TrimSpace(extractUpstreamErrorMessage(body)) == "" {
+		if exceeded, ok := detectGrokContextLengthExceeded(resp.StatusCode, body); ok {
+			clientMsg = exceeded.Message
+		}
+	}
 	var code string
 	if writeCodedError != nil && resp.StatusCode == http.StatusBadRequest && !safeguardHit && !openAISafetyHit {
 		code = publicCompatBadRequestCode(body)
 	}
 	if code != "" {
-		writeCodedError(c, clientStatus, errType, upstreamMsg, code)
+		writeCodedError(c, clientStatus, errType, clientMsg, code)
 	} else {
-		writeError(c, clientStatus, errType, upstreamMsg)
+		writeError(c, clientStatus, errType, clientMsg)
 	}
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

@@ -4,8 +4,10 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -157,4 +159,88 @@ func TestOpenAIAccountInputTooLargeTagIsNotRemapped(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.NotEqual(t, "context_length_exceeded", gjson.Get(rec.Body.String(), "error.code").String())
 	require.Empty(t, rec.Header().Get("x-grok-context-window"))
+}
+
+func TestGrokMessagesAndChatKeepUpstreamContextError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name           string
+		body           string
+		wantMessage    string
+		wantCode       string // /v1/messages only
+		wantOpsMessage string
+	}{
+		{
+			name:           "with token counts",
+			body:           grokInputTooLargeBody,
+			wantMessage:    "The prompt is too long for this model's context window (612345 tokens > 500000 tokens)",
+			wantOpsMessage: "Upstream error: 400",
+		},
+		{
+			name:           "without token counts",
+			body:           grokInputTooLargeNoCountsBody,
+			wantMessage:    "The prompt is too long for this model's context window",
+			wantOpsMessage: "Upstream error: 400",
+		},
+		{
+			name:           "text in error.message",
+			body:           `{"error":{"message":"xAI: Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612,345 tokens > 500,000 tokens)"}}`,
+			wantMessage:    "xAI: Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612,345 tokens > 500,000 tokens)",
+			wantOpsMessage: "xAI: Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612,345 tokens > 500,000 tokens)",
+		},
+		{
+			name:           "recognized error.code",
+			body:           `{"error":{"code":"invalid_argument","error":"Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612345 tokens > 500000 tokens)"}}`,
+			wantMessage:    "The prompt is too long for this model's context window (612345 tokens > 500000 tokens)",
+			wantCode:       "invalid_argument",
+			wantOpsMessage: "Upstream error: 400",
+		},
+		{
+			name:           "other invalid argument",
+			body:           grokGenericInvalidArgumentBody,
+			wantMessage:    "Upstream error: 400",
+			wantOpsMessage: "Upstream error: 400",
+		},
+	} {
+		for _, path := range []string{"/v1/messages", "/v1/chat/completions"} {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s%s/stream=%t", tc.name, path, stream), func(t *testing.T) {
+					account := healthyGrokOAuthGatewayTestAccount(8244, "access-token")
+					repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+						accountsByID: map[int64]*Account{account.ID: account},
+					}}
+					svc := &OpenAIGatewayService{
+						httpUpstream:      &httpUpstreamRecorder{resp: newOpenAIUpstreamErrorResponse(http.StatusBadRequest, tc.body)},
+						grokTokenProvider: NewGrokTokenProvider(repo, nil),
+						accountRepo:       repo,
+					}
+					request := fmt.Sprintf(`{"model":"grok-4.6","max_tokens":32,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(request))
+					c.Set("api_key", &APIKey{ID: 8245})
+
+					forward := svc.ForwardAsAnthropic
+					wantBody := `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`
+					if tc.wantCode != "" {
+						wantBody = `{"type":"error","error":{"type":"invalid_request_error","message":%q,"code":"` + tc.wantCode + `"}}`
+					}
+					if path == "/v1/chat/completions" {
+						forward = svc.ForwardAsChatCompletions
+						wantBody = `{"error":{"type":"invalid_request_error","message":%q}}`
+					}
+					_, err := forward(context.Background(), c, account, []byte(request), "", "")
+
+					require.EqualError(t, err, "upstream error: 400 "+tc.wantOpsMessage)
+					require.Equal(t, http.StatusBadRequest, rec.Code)
+					require.JSONEq(t, fmt.Sprintf(wantBody, tc.wantMessage), rec.Body.String())
+					require.Equal(t, tc.wantOpsMessage, c.GetString(OpsUpstreamErrorMessageKey))
+					raw, _ := c.Get(OpsUpstreamErrorsKey)
+					events, _ := raw.([]*OpsUpstreamErrorEvent)
+					require.NotEmpty(t, events)
+					require.Equal(t, tc.wantOpsMessage, events[len(events)-1].Message)
+				})
+			}
+		}
+	}
 }
