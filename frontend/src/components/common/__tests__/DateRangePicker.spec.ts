@@ -4,24 +4,10 @@ import { ref } from 'vue'
 
 import DateRangePicker from '../DateRangePicker.vue'
 
-const messages: Record<string, string> = {
-  'dates.today': 'Today',
-  'dates.yesterday': 'Yesterday',
-  'dates.last24Hours': 'Last 24 Hours',
-  'dates.last7Days': 'Last 7 Days',
-  'dates.last14Days': 'Last 14 Days',
-  'dates.last30Days': 'Last 30 Days',
-  'dates.thisMonth': 'This Month',
-  'dates.lastMonth': 'Last Month',
-  'dates.startDate': 'Start Date',
-  'dates.endDate': 'End Date',
-  'dates.apply': 'Apply',
-  'dates.selectDateRange': 'Select date range'
-}
-
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (original) => ({
+  ...await original<typeof import('vue-i18n')>(),
   useI18n: () => ({
-    t: (key: string) => messages[key] ?? key,
+    t: (key: string) => key,
     locale: ref('en')
   })
 }))
@@ -34,7 +20,7 @@ const formatLocalDate = (date: Date): string => {
 }
 
 describe('DateRangePicker', () => {
-  it('uses last 24 hours as the default recognized preset', () => {
+  it('does not infer last 24 hours from a pair of dates without a cutoff', () => {
     const now = new Date()
     const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000)
 
@@ -50,10 +36,11 @@ describe('DateRangePicker', () => {
       }
     })
 
-    expect(wrapper.text()).toContain('Last 24 Hours')
+    expect(wrapper.text()).not.toContain('dates.last24Hours')
+    wrapper.unmount()
   })
 
-  it('emits range updates with last24Hours preset when applied', async () => {
+  it('applies the rolling preset in one click and closes the panel', async () => {
     const now = new Date()
     const today = formatLocalDate(now)
 
@@ -71,26 +58,15 @@ describe('DateRangePicker', () => {
 
     await wrapper.find('.date-picker-trigger').trigger('click')
     const presetButton = wrapper.findAll('.date-picker-preset').find((node) =>
-      node.text().includes('Last 24 Hours')
+      node.text().includes('dates.last24Hours')
     )
     expect(presetButton).toBeDefined()
 
     await presetButton!.trigger('click')
-    await wrapper.find('.date-picker-apply').trigger('click')
-
-    const nowAfterClick = new Date()
-    const yesterdayAfterClick = new Date(nowAfterClick.getTime() - 24 * 60 * 60 * 1000)
-    const expectedStart = formatLocalDate(yesterdayAfterClick)
-    const expectedEnd = formatLocalDate(nowAfterClick)
-
-    expect(wrapper.emitted('update:startDate')?.[0]).toEqual([expectedStart])
-    expect(wrapper.emitted('update:endDate')?.[0]).toEqual([expectedEnd])
-    expect(wrapper.emitted('change')?.[0]).toEqual([
-      {
-        startDate: expectedStart,
-        endDate: expectedEnd,
-        preset: 'last24Hours'
-      }
-    ])
+    expect(wrapper.get('.date-picker-trigger').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.emitted('change')).toEqual([[{ period: '24h' }]])
+    expect(wrapper.emitted('update:startDate')).toBeUndefined()
+    expect(wrapper.emitted('update:endDate')).toBeUndefined()
+    wrapper.unmount()
   })
 })

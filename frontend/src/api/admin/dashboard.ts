@@ -13,7 +13,8 @@ import type {
   UserUsageTrendPoint,
   UserSpendingRankingResponse,
   UserBreakdownItem,
-  UsageRequestType
+  UsageRequestType,
+  UsageRangeParams
 } from '@/types'
 
 /**
@@ -44,9 +45,7 @@ export async function getRealtimeMetrics(): Promise<{
   return data
 }
 
-export interface TrendParams {
-  start_date?: string
-  end_date?: string
+export interface TrendParams extends UsageRangeParams {
   granularity?: 'day' | 'hour'
   user_id?: number
   api_key_id?: number
@@ -77,9 +76,7 @@ export async function getUsageTrend(params?: TrendParams): Promise<TrendResponse
   return data
 }
 
-export interface ModelStatsParams {
-  start_date?: string
-  end_date?: string
+export interface ModelStatsParams extends UsageRangeParams {
   user_id?: number
   api_key_id?: number
   model?: string
@@ -109,9 +106,7 @@ export async function getModelStats(params?: ModelStatsParams): Promise<ModelSta
   return data
 }
 
-export interface GroupStatsParams {
-  start_date?: string
-  end_date?: string
+export interface GroupStatsParams extends UsageRangeParams {
   user_id?: number
   api_key_id?: number
   account_id?: number
@@ -164,9 +159,7 @@ export async function getGroupStats(params?: GroupStatsParams): Promise<GroupSta
   return data
 }
 
-export interface UserBreakdownParams {
-  start_date?: string
-  end_date?: string
+export interface UserBreakdownParams extends UsageRangeParams {
   group_id?: number
   model?: string
   model_source?: 'requested' | 'upstream' | 'mapping'
@@ -245,8 +238,7 @@ export interface UserTrendResponse {
   granularity: string
 }
 
-export interface UserSpendingRankingParams
-  extends Pick<TrendParams, 'start_date' | 'end_date'> {
+export interface UserSpendingRankingParams extends UsageRangeParams {
   limit?: number
 }
 

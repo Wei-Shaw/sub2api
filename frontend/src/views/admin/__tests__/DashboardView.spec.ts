@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 import type { DashboardStats } from '@/types'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } = vi.hoisted(() => ({
+const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, push } = vi.hoisted(() => ({
+  push: vi.fn(),
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
   getUserSpendingRanking: vi.fn()
@@ -33,7 +34,7 @@ vi.mock('@/stores/app', () => ({
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({
-    push: vi.fn()
+    push
   })
 }))
 
@@ -46,13 +47,6 @@ vi.mock('vue-i18n', async () => {
     })
   }
 })
-
-const formatLocalDate = (date: Date): string => {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
 
 const createDashboardStats = (): DashboardStats => ({
   total_users: 0,
@@ -89,6 +83,8 @@ const createDashboardStats = (): DashboardStats => ({
   rpm: 0,
   tpm: 0
 })
+
+enableAutoUnmount(afterEach)
 
 describe('admin DashboardView', () => {
   beforeEach(() => {
@@ -143,32 +139,69 @@ describe('admin DashboardView', () => {
     expect(chart.props('data').datasets[0].data).toEqual([5])
   })
 
-  it('uses last 24 hours as default dashboard range', async () => {
-    mount(DashboardView, {
-      global: {
-        stubs: {
-          AppLayout: { template: '<div><slot /></div>' },
-          LoadingSpinner: true,
-          Icon: true,
-          DateRangePicker: true,
-          Select: true,
-          ModelDistributionChart: true,
-          TokenUsageTrend: true,
-          Line: true
-        }
-      }
-    })
+  afterEach(() => { vi.useRealTimers() })
 
+  const mountRangeDashboard = () => mount(DashboardView, {
+    global: { stubs: {
+      AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true, Icon: true,
+      DateRangePicker: true, Select: true, ModelDistributionChart: true, TokenUsageTrend: true, Line: true
+    } }
+  })
+
+  it('does not display the previous window after a failed snapshot', async () => {
+    getSnapshotV2.mockResolvedValueOnce({ stats: createDashboardStats(), trend: [{ requests: 4 }], models: [{ model: 'old' }] })
+    const wrapper = mountRangeDashboard()
+    await flushPromises()
+    const chart = wrapper.getComponent({ name: 'ModelDistributionChart' })
+    const trend = wrapper.getComponent({ name: 'TokenUsageTrend' })
+    expect(chart.props('modelStats')).toEqual([{ model: 'old' }])
+    expect(trend.props('trendData')).toEqual([{ requests: 4 }])
+    getSnapshotV2.mockRejectedValueOnce(new Error('offline'))
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+      startDate: '2026-08-01', endDate: '2026-08-05'
+    })
+    await flushPromises()
+    expect(chart.props('modelStats')).toEqual([])
+    expect(trend.props('trendData')).toEqual([])
+  })
+
+  it('pins the dashboard, metric switches and ranking links until explicit refresh', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-04T23:59:55Z'))
+    const wrapper = mountRangeDashboard()
     await flushPromises()
 
-    const now = new Date()
-    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000)
+    const window = { period: '24h', as_of: '2026-08-04T23:59:00.000Z' }
+    const requests = [getSnapshotV2, getUserUsageTrend, getUserSpendingRanking]
+    const checkRange = (range: Record<string, string>) => {
+      for (const request of requests) {
+        const params = request.mock.lastCall![0]
+        expect(params).toMatchObject(range)
+        for (const key of range.period ? ['start_date', 'end_date'] : ['period', 'as_of']) {
+          expect(params).not.toHaveProperty(key)
+        }
+      }
+    }
+    checkRange(window)
+    expect(getSnapshotV2.mock.calls[0][0].granularity).toBe('hour')
+    vi.advanceTimersByTime(120_000)
+    await wrapper.findAll('button').find(b => b.text() === 'admin.dashboard.actualSpending')!.trigger('click')
+    expect(getUserUsageTrend).toHaveBeenLastCalledWith(expect.objectContaining(window))
+    const chart = wrapper.findComponent({ name: 'ModelDistributionChart' })
+    expect(chart.props('filters')).toMatchObject(window)
+    chart.vm.$emit('ranking-click', { user_id: 12 })
+    expect(push).toHaveBeenLastCalledWith({ path: '/admin/usage', query: { ...window, user_id: '12' } })
 
-    expect(getSnapshotV2).toHaveBeenCalledTimes(1)
-    expect(getSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({
-      start_date: formatLocalDate(yesterday),
-      end_date: formatLocalDate(now),
-      granularity: 'hour'
-    }))
+    await wrapper.findAll('button').find(b => b.text() === 'common.refresh')!.trigger('click')
+    await flushPromises()
+    checkRange({ period: '24h', as_of: '2026-08-05T00:01:00.000Z' })
+    wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+      startDate: '2026-08-01', endDate: '2026-08-05'
+    })
+    await flushPromises()
+    const calendar = { start_date: '2026-08-01', end_date: '2026-08-05' }
+    checkRange(calendar)
+    chart.vm.$emit('ranking-click', { user_id: 12 })
+    expect(push).toHaveBeenLastCalledWith({ path: '/admin/usage', query: { ...calendar, user_id: '12' } })
   })
 })

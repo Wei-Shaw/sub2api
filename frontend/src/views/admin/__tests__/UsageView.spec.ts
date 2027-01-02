@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
+import type { AdminUsageQueryParams } from '@/api/admin/usage'
 
 const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
@@ -42,13 +43,6 @@ const messages: Record<string, string> = {
 	'usage.upstreamModelMismatch': 'Upstream model mismatch',
 	'common.yes': 'Yes',
 	'common.no': 'No',
-}
-
-const formatLocalDate = (date: Date): string => {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
 }
 
 vi.mock('@/api/admin', () => ({
@@ -98,10 +92,6 @@ vi.mock('@/stores/app', () => ({
   }),
 }))
 
-vi.mock('@/utils/format', () => ({
-  formatReasoningEffort: (value: string | null | undefined) => value ?? '-',
-}))
-
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
@@ -120,6 +110,7 @@ vi.mock('vue-router', () => ({
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const UsageFiltersStub = defineComponent({
+  props: { modelValue: { type: Object, required: true }, modelOptions: Array },
   setup(_, { expose }) {
     const userKeyword = ref('')
     let userSearchRevision = 0
@@ -173,9 +164,11 @@ const mountRouteFilteredUsageView = () => mount(UsageView, {
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
-    EndpointDistributionChart: true, UserTokenRanking: true,
+    EndpointDistributionChart: true, UserTokenRanking: true, OpsErrorLogTable: true,
   } },
 })
+
+enableAutoUnmount(afterEach)
 
 describe('admin UsageView route filters', () => {
   beforeEach(() => {
@@ -195,6 +188,7 @@ describe('admin UsageView route filters', () => {
     getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
     getModelStats.mockReset().mockResolvedValue({ models: [] })
     getById.mockReset()
+    listErrorLogs.mockReset().mockResolvedValue({ items: [], total: 0 })
   })
 
   afterEach(() => {
@@ -215,6 +209,208 @@ describe('admin UsageView route filters', () => {
     await flushPromises()
     expect(pagination.props('total')).toBe(37)
     expect(pagination.props('totalIsLowerBound')).toBe(false)
+  })
+
+  const requests = [list, getStats, getSnapshotV2, getModelStats]
+  const calendar = { startDate: '2026-08-04', endDate: '2026-08-05' }
+
+  async function mountRangeView() {
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120) // include the delayed dashboard snapshot
+    await flushPromises()
+    const component = (name: string) => wrapper.getComponent({ name })
+    const controls = wrapper.getComponent(UsageFiltersStub)
+    const chart = component('ModelDistributionChart')
+    const pickDates = (range = calendar) => component('DateRangePicker').vm.$emit('change', range)
+    const openErrors = () => wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    return { wrapper, component, controls, chart, pickDates, openErrors }
+  }
+
+  it.each([
+    ['6h', '2026-08-04T17:57:00.000Z'],
+    ['24h', '2026-08-03T23:57:00.000Z'],
+  ])('pins a %s ranking link across filters, charts and errors until refresh', async (period, start_time) => {
+    vi.setSystemTime(new Date('2026-08-05T00:01:59.990Z'))
+    Object.assign(routeQuery, { period, as_of: '2026-08-05T07:57:35.123+08:00' })
+    const { controls, component, openErrors } = await mountRangeView()
+    const range = { period, as_of: '2026-08-04T23:57:00.000Z' }
+    controls.vm.$emit('update:modelValue', { billing_type: 0, request_type: 'sync', native_compaction_v2: false })
+    controls.vm.$emit('change')
+    await flushPromises()
+    for (const request of requests) {
+      expect(request.mock.lastCall![0]).toMatchObject({ billing_type: 0, stream: false, native_compaction_v2: false })
+      for (const [params] of request.mock.calls) {
+        expect(params).toMatchObject(range)
+        expect(params).not.toHaveProperty('start_date')
+        expect(params).not.toHaveProperty('end_date')
+      }
+    }
+    for (const name of ['ModelDistributionChart', 'GroupDistributionChart', 'EndpointDistributionChart']) {
+      expect(component(name).props()).toMatchObject({
+        filters: { ...range, billing_type: 0 }, startDate: undefined, endDate: undefined,
+      })
+    }
+    await openErrors()
+    expect(listErrorLogs.mock.lastCall![0]).toMatchObject({ start_time, end_time: range.as_of })
+    controls.vm.$emit('refresh')
+    await flushPromises()
+    const as_of = '2026-08-05T00:02:00.000Z'
+    for (const request of requests) expect(request.mock.lastCall![0]).toMatchObject({ period, as_of })
+    expect(listErrorLogs.mock.lastCall![0].end_time).toBe(as_of)
+  })
+
+  it('resets both pages and discards failed modules only when the cutoff changes', async () => {
+    vi.setSystemTime(new Date('2026-08-05T00:01:00Z'))
+    list.mockResolvedValue({ items: [{ id: 1 }], total: 200 })
+    listErrorLogs.mockResolvedValue({ items: [{ id: 2 }], total: 100 })
+    getSnapshotV2.mockResolvedValue({ trend: [{ requests: 4 }], groups: [{ id: 3 }] })
+    const { wrapper, component, controls, chart, openErrors } = await mountRangeView()
+    const errors = component('OpsErrorLogTable')
+    component('Pagination').vm.$emit('update:page', 3)
+    await openErrors()
+    errors.vm.$emit('update:page', 2)
+    await flushPromises()
+    controls.vm.$emit('refresh')
+    await flushPromises()
+    expect(list.mock.lastCall![0].page).toBe(3)
+    expect(listErrorLogs.mock.lastCall![0].page).toBe(2)
+    expect(errors.props('total')).toBe(100)
+    expect(component('TokenUsageTrend').props('trendData')).toEqual([{ requests: 4 }])
+
+    vi.advanceTimersByTime(60_000)
+    for (const request of [list, listErrorLogs, getStats, getSnapshotV2]) request.mockRejectedValueOnce(new Error('offline'))
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'new' }] })
+    controls.vm.$emit('refresh')
+    await flushPromises()
+    expect(list.mock.lastCall![0].page).toBe(1)
+    expect(listErrorLogs.mock.lastCall![0].page).toBe(1)
+    expect(errors.props()).toMatchObject({ rows: [], total: 0, page: 1 })
+    expect(component('UsageTable').props('data')).toEqual([])
+    expect(wrapper.findComponent({ name: 'Pagination' }).exists()).toBe(false)
+    expect(component('UsageStatsCards').props('stats')).toBeNull()
+    expect(component('TokenUsageTrend').props('trendData')).toEqual([])
+    expect(component('GroupDistributionChart').props('groupStats')).toEqual([])
+    expect(chart.props('modelStats')).toEqual([{ model: 'new' }])
+  })
+
+  it.each(['upstream', 'mapping'])('updates filter options independently of the %s chart', async (source) => {
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'old' }] })
+    const { chart, controls, pickDates } = await mountRangeView()
+    expect(getSnapshotV2.mock.lastCall![0].include_model_stats).toBe(false)
+    chart.vm.$emit('update:source', source)
+    await flushPromises()
+    getModelStats.mockResolvedValue({ models: [{ model: 'chart-only' }] })
+    getSnapshotV2.mockImplementation(({ include_model_stats }) => ({
+      models: include_model_stats ? [{ model: 'new' }] : [],
+    }))
+    vi.advanceTimersByTime(60_000)
+    if (source === 'upstream') controls.vm.$emit('refresh')
+    else pickDates()
+    await flushPromises()
+    expect(controls.props('modelOptions')).toEqual(['new'])
+    expect(chart.props(`${source}ModelStats`)).toEqual([{ model: 'chart-only' }])
+    chart.vm.$emit('update:source', 'requested')
+    await flushPromises()
+    expect(chart.props('modelStats')).toEqual([{ model: 'new' }])
+  })
+
+  function pendingModels(request: typeof getModelStats) {
+    let finish!: (data: { models: { model: string }[] }) => void
+    request.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    return async (model: string) => {
+      finish({ models: [{ model }] })
+      await flushPromises()
+    }
+  }
+
+  it.each(['upstream', 'mapping'])('ignores the old range when switching to %s mid-request', async (source) => {
+    const stale = pendingModels(getModelStats)
+    const current = pendingModels(getModelStats)
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'chart-only' }] })
+    const { controls, chart, pickDates } = await mountRangeView()
+    pickDates()
+    chart.vm.$emit('update:source', source)
+    await flushPromises()
+    expect(chart.props('loading')).toBe(false)
+    expect(chart.props(`${source}ModelStats`)).toEqual([{ model: 'chart-only' }])
+    await current('current')
+    expect(controls.props('modelOptions')).toEqual(['current'])
+    await stale('stale')
+    expect(controls.props('modelOptions')).toEqual(['current'])
+  })
+
+  it('ignores a late snapshot after switching back to requested models', async () => {
+    const { chart, controls } = await mountRangeView()
+    chart.vm.$emit('update:source', 'mapping')
+    await flushPromises()
+    const stale = pendingModels(getSnapshotV2)
+    controls.vm.$emit('refresh')
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'latest' }] })
+    chart.vm.$emit('update:source', 'requested')
+    await flushPromises()
+    await stale('older')
+    expect(controls.props('modelOptions')).toEqual(['latest'])
+  })
+
+  it('drops previous model options but keeps the selected filter when the window changes', async () => {
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'retired' }, { model: 'selected' }] })
+    const { controls, pickDates } = await mountRangeView()
+    expect(controls.props('modelOptions')).toEqual(['retired', 'selected'])
+    controls.vm.$emit('update:modelValue', { model: 'selected' })
+    pickDates()
+    await flushPromises()
+    expect(controls.props('modelOptions')).toEqual(['selected'])
+    expect(list.mock.lastCall![0]).toMatchObject({ model: 'selected', start_date: calendar.startDate })
+  })
+
+  it.each([
+    { period: '24h', as_of: '2026-02-30T12:34:00Z' },
+    { period: '24h', as_of: '2026-01-01T12:00:00Z', start_date: '2026-01-01', end_date: '2026-01-07' },
+  ])('falls back to the current minute without allowing cleanup for %o', async (query) => {
+    vi.setSystemTime(new Date('2026-08-05T00:01:22Z'))
+    Object.assign(routeQuery, query, { user_id: '42' })
+    const { component } = await mountRangeView()
+    expect(list.mock.lastCall![0]).toMatchObject({ period: '24h', user_id: 42, as_of: '2026-08-05T00:01:00.000Z' })
+    expect(component('UsageCleanupDialog').props()).toMatchObject({ startDate: '', endDate: '' })
+  })
+
+  it('keeps adjacent dates as calendar days, including in error records after refresh', async () => {
+    vi.setSystemTime(new Date(2026, 7, 5, 12))
+    const range = { start_date: calendar.startDate, end_date: calendar.endDate }
+    Object.assign(routeQuery, range)
+    const { controls, openErrors } = await mountRangeView()
+    await openErrors()
+    controls.vm.$emit('refresh')
+    for (const request of requests) {
+      for (const [params] of request.mock.calls) {
+        expect(params).toMatchObject(range)
+        expect(params).not.toHaveProperty('period')
+        expect(params).not.toHaveProperty('as_of')
+      }
+    }
+    expect(listErrorLogs.mock.lastCall![0]).toMatchObject({
+      start_time: new Date(2026, 7, 4).toISOString(), end_time: new Date(2026, 7, 5, 23, 59, 59, 999).toISOString(),
+    })
+  })
+
+  it.each([undefined, '2026-06-01'])('enables cleanup only for explicit dates (initial start: %s)', async (start) => {
+    vi.setSystemTime(new Date('2026-08-05T00:01:10Z'))
+    if (start) routeQuery.start_date = start
+    const { controls, component, pickDates } = await mountRangeView()
+    const noDates = { startDate: '', endDate: '' }
+    const checkCleanup = async (dates: typeof calendar) => {
+      controls.vm.$emit('cleanup')
+      await flushPromises()
+      expect(component('UsageCleanupDialog').props()).toMatchObject({ show: true, ...dates })
+    }
+    if (start) expect(list.mock.lastCall![0]).not.toHaveProperty('as_of')
+    await checkCleanup(noDates)
+    pickDates()
+    await checkCleanup(calendar)
+    vi.advanceTimersByTime(120_000)
+    controls.vm.$emit('reset')
+    await checkCleanup(noDates)
+    expect(list.mock.lastCall![0]).toMatchObject({ period: '24h', as_of: '2026-08-05T00:03:00.000Z' })
   })
 
   it('shows the routed user while applying user_id to usage requests', async () => {
@@ -391,6 +587,7 @@ describe('admin UsageView distribution metric toggles', () => {
   })
 
   it('keeps previous model stats visible during refresh until new data arrives', async () => {
+    vi.setSystemTime(new Date('2026-08-05T00:01:00Z'))
     // 首次加载返回 A
     getModelStats.mockResolvedValueOnce({ models: [{ model: 'A', total_tokens: 10 }] })
 
@@ -448,11 +645,9 @@ describe('admin UsageView distribution metric toggles', () => {
     await flushPromises()
 
     expect(getSnapshotV2).toHaveBeenCalledTimes(1)
-    const now = new Date()
-    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000)
     expect(getSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({
-      start_date: formatLocalDate(yesterday),
-      end_date: formatLocalDate(now),
+      period: '24h',
+      as_of: list.mock.calls[0][0].as_of,
       granularity: 'hour'
     }))
 
@@ -918,6 +1113,39 @@ describe('admin UsageView Excel export', () => {
 		vi.useRealTimers()
 	})
 
+	it('captures every filter and sort before workbook import and reuses the window and filename across pages', async () => {
+		vi.setSystemTime(new Date(2026, 7, 5, 12, 10, 44))
+		const wrapper = mountRouteFilteredUsageView()
+		const controls = wrapper.findComponent(UsageFiltersStub)
+		const table = wrapper.findComponent({ name: 'UsageTable' })
+		const filters: AdminUsageQueryParams = { user_id: 7, api_key_id: 3, group_id: 5, account_id: 10, model: 'initial',
+			billing_type: 0, billing_mode: 'token', native_compaction_v2: true, upstream_model_mismatch: false, request_type: 'sync' }
+		controls.vm.$emit('update:modelValue', { ...filters })
+		table.vm.$emit('sort', 'model', 'asc')
+		exportList.mockImplementationOnce(async () => {
+			wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-07-01', endDate: '2026-07-03' })
+			table.vm.$emit('sort', 'created_at', 'desc')
+			return { items: Array(100).fill({}), total: 101 }
+		})
+		// Vue Test Utils exposes setup bindings at runtime, including the async export handler.
+		const view = wrapper.vm as unknown as { exportToExcel: () => Promise<void> }
+		const exporting = view.exportToExcel()
+		controls.vm.$emit('update:modelValue', { model: 'changed' })
+		vi.advanceTimersByTime(120_000)
+		controls.vm.$emit('refresh')
+		await exporting
+		expect(exportList).toHaveBeenCalledTimes(2)
+		for (const [index, [query]] of exportList.mock.calls.entries()) {
+			expect(query).toMatchObject({ ...filters, stream: false, sort_by: 'model', sort_order: 'asc',
+				page: index + 1, page_size: 100, exact_total: true, period: '24h', as_of: new Date(2026, 7, 5, 12, 10).toISOString() })
+			expect(query).not.toHaveProperty('start_date')
+			expect(query).not.toHaveProperty('end_date')
+		}
+		const cutoff = new Date(2026, 7, 5, 12, 10).toISOString().replace(/:/g, '-')
+		expect(saveAs).toHaveBeenCalledWith(expect.any(Blob), `usage_24h_${cutoff}.xlsx`)
+		wrapper.unmount()
+	})
+
 	it('resets progress before the next page arrives and cancels without an error or download', async () => {
 		const wrapper = mountRouteFilteredUsageView()
 		const vm = wrapper.vm as any
@@ -1019,6 +1247,9 @@ describe('admin UsageView Excel export', () => {
 
 	it('writes compressed xlsx output with buffer mode to avoid binary-string array conversion', async () => {
 		const wrapper = mountRouteFilteredUsageView()
+		wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+			startDate: '2026-08-01', endDate: '2026-08-04',
+		})
 		await (wrapper.vm as any).exportToExcel()
 		await flushPromises()
 
@@ -1033,7 +1264,7 @@ describe('admin UsageView Excel export', () => {
 		expect((blob as Blob).type).toBe(
 			'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 		)
-		expect(filename).toMatch(/^usage_.*_to_.*\.xlsx$/)
+		expect(filename).toBe('usage_2026-08-01_to_2026-08-04.xlsx')
 	})
 
 	it('produces a readable ZIP-compressed xlsx payload with SheetJS buffer output', async () => {
