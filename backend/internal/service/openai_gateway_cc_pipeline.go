@@ -16,6 +16,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"go.uber.org/zap"
 )
 
@@ -223,6 +225,21 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	userAgent string,
 	grokCacheIdentity string,
 ) (*http.Response, error) {
+	if isDeepSeekCodexModel(gjson.GetBytes(body, "model").String()) && gjson.GetBytes(body, "reasoning_effort").String() == "none" {
+		// Native Chat uses thinking.type. Keep an explicit toggle and omit
+		// the unsupported effort after accounting has captured it.
+		var err error
+		if !gjson.GetBytes(body, "thinking.type").Exists() {
+			body, err = sjson.SetBytes(body, "thinking.type", "disabled")
+			if err != nil {
+				return nil, fmt.Errorf("set DeepSeek thinking toggle: %w", err)
+			}
+		}
+		body, err = sjson.DeleteBytes(body, "reasoning_effort")
+		if err != nil {
+			return nil, fmt.Errorf("remove DeepSeek none effort: %w", err)
+		}
+	}
 	// DeepSeek thinking mode 要求历史 assistant 回传 reasoning_content。
 	// Responses→CC 回退在加密-only / 缺 reasoning item 且缓存未命中时会漏掉该
 	// 字段，上游 400 "The `reasoning_content` in the thinking mode must be

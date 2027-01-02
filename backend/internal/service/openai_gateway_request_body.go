@@ -134,6 +134,10 @@ func isOpenAIRequestBodyJSONValidated(c *gin.Context) bool {
 // non-reasoning model. Treat that catalog-only "none" value as omission for
 // compatible upstreams, while preserving official OpenAI request semantics.
 func filterOpenAIResponsesNoneReasoningEffortForAccount(account *Account, body []byte) ([]byte, error) {
+	return filterOpenAIResponsesNoneForModel(account, body, "")
+}
+
+func filterOpenAIResponsesNoneForModel(account *Account, body []byte, model string) ([]byte, error) {
 	if len(body) == 0 || shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
 		return body, nil
 	}
@@ -178,6 +182,16 @@ func filterOpenAIResponsesNoneReasoningEffortForAccount(account *Account, body [
 	if !dropNestedNone && !dropTopNone && !dropEmptyReasoning {
 		return body, nil
 	}
+	// DeepSeek uses none as a real switch, not a catalog placeholder.
+	if model == "" {
+		model = resolveOpenAIForwardModel(account, root.Get("model").String(), "")
+	}
+	if isDeepSeekCodexModel(model) {
+		dropNestedNone, dropTopNone = false, false
+		if !dropEmptyReasoning {
+			return body, nil
+		}
+	}
 
 	out := body
 	if dropNestedNone {
@@ -218,6 +232,13 @@ func gjsonObjectHasMembers(value gjson.Result) bool {
 
 func deleteOpenAIResponsesNoneReasoningEffortFromObject(account *Account, body map[string]any) {
 	if body == nil || shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
+		return
+	}
+	model, _ := body["model"].(string)
+	if isDeepSeekCodexModel(resolveOpenAIForwardModel(account, model, "")) {
+		if r, ok := body["reasoning"].(map[string]any); ok && len(r) == 0 {
+			delete(body, "reasoning")
+		}
 		return
 	}
 	if effort, ok := body["reasoning_effort"].(string); ok && strings.EqualFold(strings.TrimSpace(effort), "none") {

@@ -1931,3 +1931,63 @@ func TestGPT61SolOnlyChatFallbackRejectsToolsAndDisabledReasoning(t *testing.T) 
 		}
 	}
 }
+
+func TestDeepSeekChatThinkingToggle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, model, options, want string
+		raw                        bool
+	}{
+		{"disabled", "deepseek-flash", `"thinking":{"type":"disabled"}`, "none", false},
+		{"disabled beats high", "deepseek-v4-pro", `"thinking":{"type":"disabled"},"reasoning_effort":"high"`, "none", false},
+		{"enabled", "deepseek-flash", `"thinking":{"type":"enabled"}`, "high", false},
+		{"enabled max", "deepseek-flash", `"thinking":{"type":"enabled"},"reasoning_effort":"max"`, "max", false},
+		{"enabled beats none", "deepseek-flash", `"thinking":{"type":"enabled"},"reasoning_effort":"none"`, "high", false},
+		{"default", "deepseek-flash", `"stream":false`, "", false},
+		{"other", "gpt-5.4", `"thinking":{"type":"disabled"},"reasoning_effort":"high"`, "high", false},
+		{"raw none", "deepseek-flash", `"reasoning_effort":"none"`, "disabled", true},
+		{"raw enabled", "deepseek-flash", `"thinking":{"type":"enabled"},"reasoning_effort":"none"`, "enabled", true},
+		{"raw other", "gpt-5.4", `"reasoning_effort":"none"`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"alias","messages":[{"role":"user","content":"hello"}],` + tc.options + `}`)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"test stop"}}`))}}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			account := rawChatCompletionsTestAccount()
+			account.Credentials["model_mapping"] = map[string]any{"alias": tc.model}
+			account.Extra = map[string]any{"openai_responses_supported": !tc.raw}
+			if tc.raw {
+				upstream.resp.StatusCode = http.StatusOK
+				upstream.resp.Body = io.NopCloser(strings.NewReader(`{"id":"chatcmpl_test","object":"chat.completion","model":"deepseek-flash","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+			}
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+			if tc.raw {
+				require.NoError(t, err)
+				require.NotNil(t, result.ReasoningEffort)
+				expected := "none"
+				if tc.want == "enabled" {
+					expected = "high"
+				}
+				require.Equal(t, expected, *result.ReasoningEffort)
+			} else {
+				require.Error(t, err)
+			}
+			got := gjson.ParseBytes(upstream.lastBody)
+			require.Equal(t, tc.model, got.Get("model").String())
+			if tc.raw {
+				require.True(t, got.Get("messages").Exists())
+				require.Equal(t, tc.want, got.Get("thinking.type").String())
+				if tc.want != "" {
+					require.False(t, got.Get("reasoning_effort").Exists())
+				} else {
+					require.Equal(t, "none", got.Get("reasoning_effort").String())
+				}
+			} else {
+				require.True(t, got.Get("input").Exists())
+				require.Equal(t, tc.want, got.Get("reasoning.effort").String())
+			}
+		})
+	}
+}
