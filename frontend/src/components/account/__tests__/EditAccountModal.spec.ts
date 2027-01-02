@@ -2749,3 +2749,68 @@ describe('EditAccountModal typesafe regressions', () => {
     wrapper.unmount()
   })
 })
+
+describe('EditAccountModal OpenAI Fast mode', () => {
+  beforeEach(() => {
+    resetPlatformCatalog()
+    authIsSimpleMode.value = false
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+  })
+
+  it('omits extra.openai_force_fast when untouched so concurrent Fast toggles are preserved', async () => {
+    const enabledAccount = {
+      ...buildAccount(),
+      extra: { openai_force_fast: true }
+    } as any
+    updateAccountMock.mockResolvedValue(enabledAccount)
+
+    const wrapper = mountModal(enabledAccount)
+    expect(
+      wrapper.get('[data-testid="openai-force-fast-toggle"]').attributes('aria-checked')
+    ).toBe('true')
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('openai_force_fast')
+    wrapper.unmount()
+  })
+
+  it('submits extra.openai_force_fast when explicitly toggled on or off', async () => {
+    const account = {
+      ...buildAccount(),
+      extra: {}
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="openai-force-fast-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_force_fast).toBe(true)
+
+    updateAccountMock.mockClear()
+    const enabledAccount = {
+      ...buildAccount(),
+      id: 109,
+      extra: { openai_force_fast: true }
+    } as any
+    updateAccountMock.mockResolvedValue(enabledAccount)
+    await wrapper.setProps({ account: enabledAccount })
+    expect(
+      wrapper.get('[data-testid="openai-force-fast-toggle"]').attributes('aria-checked')
+    ).toBe('true')
+
+    await wrapper.get('[data-testid="openai-force-fast-toggle"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_force_fast).toBe(false)
+    wrapper.unmount()
+  })
+})

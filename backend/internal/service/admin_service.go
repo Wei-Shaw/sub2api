@@ -535,6 +535,7 @@ type BulkUpdateAccountsResult struct {
 	FailedIDs                 []int64                   `json:"failed_ids"`
 	Results                   []BulkUpdateAccountResult `json:"results"`
 	LongContextInheritedCount int                       `json:"long_context_inherited_count,omitempty"`
+	OpenAIFastSkippedCount    int                       `json:"openai_fast_skipped_count,omitempty"`
 }
 
 type CreateProxyInput struct {

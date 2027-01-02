@@ -87,6 +87,10 @@ const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 // upstreams so Fast/Ultrafast requests are not downgraded to Standard billing.
 const OpenAIIgnoreDefaultServiceTierDowngradeExtraKey = "openai_ignore_default_service_tier_downgrade"
 
+// OpenAIForceFastExtraKey opts an OpenAI account into forcing service_tier=priority
+// on gateway requests routed through it (evaluated before global Fast/Flex policy).
+const OpenAIForceFastExtraKey = "openai_force_fast"
+
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
 	OpenAIEndpointCapabilityEmbeddings      OpenAIEndpointCapability = "embeddings"
@@ -1579,6 +1583,25 @@ func (a *Account) IsOpenAILongContextBillingEnabled() bool {
 		return false
 	}
 	enabled, ok := a.Extra[openAILongContextBillingEnabledKey].(bool)
+	return ok && enabled
+}
+
+// SupportsOpenAIForceFast reports whether the account supports the account-level
+// OpenAI/Codex force-fast flag (OpenAI OAuth, setup-token, or API-key accounts).
+func (a *Account) SupportsOpenAIForceFast() bool {
+	if a == nil {
+		return false
+	}
+	return supportsOpenAIForceFast(a.Platform, a.Type)
+}
+
+// IsOpenAIForceFastEnabled reports whether an OpenAI account explicitly forces
+// service_tier=priority on gateway requests routed through it.
+func (a *Account) IsOpenAIForceFastEnabled() bool {
+	if a == nil || !a.SupportsOpenAIForceFast() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAIForceFastExtraKey].(bool)
 	return ok && enabled
 }
 

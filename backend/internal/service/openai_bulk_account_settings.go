@@ -10,6 +10,7 @@ import (
 
 type bulkOpenAISettings struct {
 	longContextBilling                bool
+	forceFast                         bool
 	ignoreDefaultServiceTierDowngrade bool
 	endpointCapabilities              bool
 	responsesMode                     bool
@@ -18,7 +19,7 @@ type bulkOpenAISettings struct {
 }
 
 func (s bulkOpenAISettings) any() bool {
-	return s.longContextBilling || s.ignoreDefaultServiceTierDowngrade || s.endpointCapabilities || s.responsesMode
+	return s.longContextBilling || s.forceFast || s.ignoreDefaultServiceTierDowngrade || s.endpointCapabilities || s.responsesMode
 }
 
 func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISettings, error) {
@@ -30,6 +31,13 @@ func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISett
 	if _, exists := input.Extra[openAILongContextBillingEnabledKey]; exists {
 		settings.longContextBilling = true
 		if err := ValidateOpenAILongContextBillingExtra(PlatformOpenAI, input.Extra); err != nil {
+			return settings, err
+		}
+	}
+
+	if _, exists := input.Extra[OpenAIForceFastExtraKey]; exists {
+		settings.forceFast = true
+		if err := ValidateOpenAIForceFastExtra(PlatformOpenAI, input.Extra); err != nil {
 			return settings, err
 		}
 	}
@@ -163,34 +171,52 @@ func validateOpenAITierEndpoint(credentials map[string]any) error {
 	return nil
 }
 
+type bulkOpenAITargetValidationResult struct {
+	longContextInheritedCount int
+	forceFastEligibleIDs      []int64
+	forceFastSkippedCount     int
+}
+
 func validateBulkOpenAISettingsTargets(
 	input *BulkUpdateAccountsInput,
 	settings bulkOpenAISettings,
 	targetsByID map[int64]*Account,
-) (int, error) {
+) (bulkOpenAITargetValidationResult, error) {
+	var res bulkOpenAITargetValidationResult
 	if input == nil || !settings.any() {
-		return 0, nil
+		return res, nil
 	}
 
-	inheritedCount := 0
+	if settings.forceFast {
+		res.forceFastEligibleIDs = make([]int64, 0, len(input.AccountIDs))
+	}
+
 	for _, accountID := range input.AccountIDs {
 		account, ok := targetsByID[accountID]
 		if !ok || account == nil {
-			return 0, invalidBulkOpenAITarget(accountID, "account does not exist")
+			return res, invalidBulkOpenAITarget(accountID, "account does not exist")
 		}
 
 		if settings.longContextBilling {
 			if account.Platform != PlatformOpenAI || !supportsOpenAILongContextBilling(account.Type) {
-				return 0, invalidBulkOpenAITarget(accountID, "long-context billing requires an OpenAI OAuth, setup-token, or API-key account")
+				return res, invalidBulkOpenAITarget(accountID, "long-context billing requires an OpenAI OAuth, setup-token, or API-key account")
 			}
 			if account.IsShadow() {
-				inheritedCount++
+				res.longContextInheritedCount++
+			}
+		}
+
+		if settings.forceFast {
+			if account.SupportsOpenAIForceFast() {
+				res.forceFastEligibleIDs = append(res.forceFastEligibleIDs, accountID)
+			} else {
+				res.forceFastSkippedCount++
 			}
 		}
 
 		if settings.ignoreDefaultServiceTierDowngrade {
 			if account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
-				return 0, invalidBulkOpenAITarget(accountID, "ignoring default service_tier downgrade requires an OpenAI API-key account")
+				return res, invalidBulkOpenAITarget(accountID, "ignoring default service_tier downgrade requires an OpenAI API-key account")
 			}
 			if input.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
 				credentials := account.Credentials
@@ -198,31 +224,44 @@ func validateBulkOpenAISettingsTargets(
 					credentials = input.Credentials
 				}
 				if err := validateOpenAITierEndpoint(credentials); err != nil {
-					return 0, invalidBulkOpenAITarget(accountID, err.Error())
+					return res, invalidBulkOpenAITarget(accountID, err.Error())
 				}
 			}
 		}
 
 		if settings.endpointCapabilities || settings.responsesMode {
 			if account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
-				return 0, invalidBulkOpenAITarget(accountID, "endpoint capabilities and Responses routing require an OpenAI API-key account")
+				return res, invalidBulkOpenAITarget(accountID, "endpoint capabilities and Responses routing require an OpenAI API-key account")
 			}
 		}
 
 		if settings.forcedResponsesMode && !settings.capabilitiesIncludeChat &&
 			!settings.endpointCapabilities &&
 			!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions) {
-			return 0, invalidBulkOpenAITarget(accountID, "a forced Responses route requires the chat_completions endpoint capability")
+			return res, invalidBulkOpenAITarget(accountID, "a forced Responses route requires the chat_completions endpoint capability")
 		}
 	}
 
-	if settings.longContextBilling && inheritedCount == len(input.AccountIDs) && bulkUpdateOnlyChangesLongContext(input) {
-		return 0, infraerrors.BadRequest(
+	if settings.longContextBilling && res.longContextInheritedCount == len(input.AccountIDs) && bulkUpdateOnlyChangesLongContext(input) {
+		return res, infraerrors.BadRequest(
 			"OPENAI_LONG_CONTEXT_PARENT_REQUIRED",
 			"long-context billing is owned by parent accounts; select at least one parent account",
 		)
 	}
-	return inheritedCount, nil
+	if settings.forceFast && len(res.forceFastEligibleIDs) == 0 {
+		return res, infraerrors.BadRequest(
+			"OPENAI_FORCE_FAST_TARGET_REQUIRED",
+			"no selected accounts support OpenAI/Codex Fast mode; select at least one OpenAI OAuth, setup-token, or API-key account",
+		)
+	}
+	return res, nil
+}
+
+func supportsOpenAIForceFast(platform, accountType string) bool {
+	if platform != PlatformOpenAI {
+		return false
+	}
+	return supportsOpenAILongContextBilling(accountType)
 }
 
 func supportsOpenAILongContextBilling(accountType string) bool {
@@ -241,7 +280,7 @@ func invalidBulkOpenAITarget(accountID int64, message string) error {
 	).WithMetadata(map[string]string{"account_id": strconv.FormatInt(accountID, 10)})
 }
 
-func bulkUpdateOnlyChangesLongContext(input *BulkUpdateAccountsInput) bool {
+func bulkUpdateOnlyChangesExtraKey(input *BulkUpdateAccountsInput, extraKey string) bool {
 	if input == nil || input.Name != "" || input.ProxyID != nil || input.Concurrency != nil ||
 		input.Priority != nil || input.RateMultiplier != nil || input.LoadFactor != nil ||
 		input.Status != "" || input.Schedulable != nil || input.GroupIDs != nil ||
@@ -251,6 +290,14 @@ func bulkUpdateOnlyChangesLongContext(input *BulkUpdateAccountsInput) bool {
 	if len(input.Extra) != 1 {
 		return false
 	}
-	_, ok := input.Extra[openAILongContextBillingEnabledKey]
+	_, ok := input.Extra[extraKey]
 	return ok
+}
+
+func bulkUpdateOnlyChangesLongContext(input *BulkUpdateAccountsInput) bool {
+	return bulkUpdateOnlyChangesExtraKey(input, openAILongContextBillingEnabledKey)
+}
+
+func bulkUpdateOnlyChangesForceFast(input *BulkUpdateAccountsInput) bool {
+	return bulkUpdateOnlyChangesExtraKey(input, OpenAIForceFastExtraKey)
 }

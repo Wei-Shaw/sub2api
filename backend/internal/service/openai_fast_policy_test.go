@@ -773,3 +773,109 @@ func TestApplyOpenAIFastPolicyToBody_GroupForceFastAndUltrafastTogether(t *testi
 		}
 	}
 }
+
+func TestApplyOpenAIFastPolicyToBody_AccountForceFast(t *testing.T) {
+	svc := newOpenAIGatewayServiceWithSettings(t, DefaultOpenAIFastPolicySettings())
+	fastAccount := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Extra:    map[string]any{OpenAIForceFastExtraKey: true},
+	}
+	standardGroupCtx := context.WithValue(context.Background(), ctxkey.Group, &Group{
+		ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ForceOpenAIFast: false,
+	})
+
+	for _, body := range []string{
+		`{"model":"gpt-6.3-astra"}`,
+		`{"model":"gpt-6.3-astra","service_tier":"default"}`,
+		`{"model":"gpt-6.3-astra","service_tier":"flex"}`,
+	} {
+		updated, err := svc.applyOpenAIFastPolicyToBody(standardGroupCtx, fastAccount, "gpt-6.3-astra", []byte(body))
+		require.NoError(t, err)
+		require.Equal(t, OpenAIFastTierPriority, gjson.GetBytes(updated, "service_tier").String(), "body %s", body)
+	}
+
+	// Works even without a group in context (e.g. ungrouped / direct dispatch).
+	updated, err := svc.applyOpenAIFastPolicyToBody(context.Background(), fastAccount, "gpt-6.3-astra", []byte(`{"model":"gpt-6.3-astra"}`))
+	require.NoError(t, err)
+	require.Equal(t, OpenAIFastTierPriority, gjson.GetBytes(updated, "service_tier").String())
+
+	// Group Ultrafast still takes precedence over account ForceFast on supported models.
+	ultraCtx := context.WithValue(context.Background(), ctxkey.Group, &Group{
+		ID: 7, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ForceOpenAIUltrafast: true,
+	})
+	updated, err = svc.applyOpenAIFastPolicyToBody(ultraCtx, fastAccount, "gpt-6-astra", []byte(`{"model":"gpt-6-astra"}`))
+	require.NoError(t, err)
+	require.Equal(t, OpenAIFastTierUltrafast, gjson.GetBytes(updated, "service_tier").String())
+
+	// WebSocket response.create frame also respects account ForceFast.
+	wsFrame, blocked, err := svc.applyOpenAIFastPolicyToWSResponseCreate(standardGroupCtx, fastAccount, "gpt-6.3-astra", []byte(`{"type":"response.create","model":"gpt-6.3-astra"}`))
+	require.NoError(t, err)
+	require.Nil(t, blocked)
+	require.Equal(t, OpenAIFastTierPriority, gjson.GetBytes(wsFrame, "service_tier").String())
+
+	// Disabled account flag leaves client tier unchanged.
+	offAccount := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Extra:    map[string]any{OpenAIForceFastExtraKey: false},
+	}
+	updated, err = svc.applyOpenAIFastPolicyToBody(standardGroupCtx, offAccount, "gpt-6.3-astra", []byte(`{"model":"gpt-6.3-astra"}`))
+	require.NoError(t, err)
+	require.Equal(t, "", gjson.GetBytes(updated, "service_tier").String())
+}
+
+func TestValidateBulkOpenAISettingsTargets_ForceFastMixedAccounts(t *testing.T) {
+	targets := map[int64]*Account{
+		1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		3: {ID: 3, Platform: PlatformAnthropic, Type: AccountTypeOAuth},
+		4: {ID: 4, Platform: PlatformOpenAI, Type: AccountTypeUpstream},
+	}
+
+	t.Run("mixed targets partition eligible and skipped", func(t *testing.T) {
+		input := &BulkUpdateAccountsInput{
+			AccountIDs: []int64{1, 2, 3, 4},
+			Extra:      map[string]any{OpenAIForceFastExtraKey: true},
+		}
+		settings, err := normalizeBulkOpenAISettings(input)
+		require.NoError(t, err)
+		require.True(t, settings.forceFast)
+		require.True(t, bulkUpdateOnlyChangesForceFast(input))
+
+		res, err := validateBulkOpenAISettingsTargets(input, settings, targets)
+		require.NoError(t, err)
+		require.Equal(t, []int64{1, 2}, res.forceFastEligibleIDs)
+		require.Equal(t, 2, res.forceFastSkippedCount)
+	})
+
+	t.Run("combined fields still partition eligible and skipped", func(t *testing.T) {
+		concurrency := 5
+		input := &BulkUpdateAccountsInput{
+			AccountIDs:  []int64{1, 3},
+			Concurrency: &concurrency,
+			Extra:       map[string]any{OpenAIForceFastExtraKey: true},
+		}
+		settings, err := normalizeBulkOpenAISettings(input)
+		require.NoError(t, err)
+		require.False(t, bulkUpdateOnlyChangesForceFast(input))
+
+		res, err := validateBulkOpenAISettingsTargets(input, settings, targets)
+		require.NoError(t, err)
+		require.Equal(t, []int64{1}, res.forceFastEligibleIDs)
+		require.Equal(t, 1, res.forceFastSkippedCount)
+	})
+
+	t.Run("zero eligible targets rejected with explicit reason", func(t *testing.T) {
+		input := &BulkUpdateAccountsInput{
+			AccountIDs: []int64{3, 4},
+			Extra:      map[string]any{OpenAIForceFastExtraKey: true},
+		}
+		settings, err := normalizeBulkOpenAISettings(input)
+		require.NoError(t, err)
+
+		_, err = validateBulkOpenAISettingsTargets(input, settings, targets)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no selected accounts support OpenAI/Codex Fast mode")
+	})
+}
