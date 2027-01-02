@@ -322,7 +322,9 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 			}
 			failoverClientGone(c)
 			reqLog.Error("gemini.interactions.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-			return
+			if result == nil {
+				return
+			}
 		}
 
 		userAgent := c.GetHeader("User-Agent")
@@ -363,21 +365,23 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 				).Error("gemini.interactions.record_usage_failed", zap.Error(err))
 			}
 		})
-		stickyGuard.MarkServed()
-		if sessionKey != "" && (stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) || skippedIncompatible) {
-			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-			replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
-			if sessionBoundAccountID > 0 && skippedIncompatible && sessionBoundAccountID != account.ID {
-				replaceable = append(replaceable, sessionBoundAccountID)
+		if err == nil {
+			stickyGuard.MarkServed()
+			if sessionKey != "" && (stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) || skippedIncompatible) {
+				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+				replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
+				if sessionBoundAccountID > 0 && skippedIncompatible && sessionBoundAccountID != account.ID {
+					replaceable = append(replaceable, sessionBoundAccountID)
+				}
+				_ = h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable)
+				cancelBind()
 			}
-			_ = h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable)
-			cancelBind()
-		}
-		if interactionID != "" {
-			nextKey := geminiInteractionStickyKey(apiKey.ID, interactionID)
-			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-			_ = h.gatewayService.BindStickySession(bindCtx, apiKey.GroupID, nextKey, account.ID)
-			cancelBind()
+			if interactionID != "" {
+				nextKey := geminiInteractionStickyKey(apiKey.ID, interactionID)
+				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+				_ = h.gatewayService.BindStickySession(bindCtx, apiKey.GroupID, nextKey, account.ID)
+				cancelBind()
+			}
 		}
 		return
 	}

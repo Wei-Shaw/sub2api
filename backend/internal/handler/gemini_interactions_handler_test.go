@@ -16,9 +16,11 @@ import (
 
 type interactionsHandlerUpstream struct {
 	service.HTTPUpstream
-	mu         sync.Mutex
-	accountIDs []int64
-	respBody   string
+	mu           sync.Mutex
+	accountIDs   []int64
+	respBody     string
+	respHeader   http.Header
+	respBodyFunc func() io.ReadCloser
 }
 
 func (u *interactionsHandlerUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
@@ -28,11 +30,22 @@ func (u *interactionsHandlerUpstream) Do(req *http.Request, _ string, accountID 
 	u.mu.Lock()
 	u.accountIDs = append(u.accountIDs, accountID)
 	body := u.respBody
+	header := u.respHeader
+	bodyFunc := u.respBodyFunc
 	u.mu.Unlock()
+	if header == nil {
+		header = http.Header{"Content-Type": []string{"application/json"}}
+	}
+	var rc io.ReadCloser
+	if bodyFunc != nil {
+		rc = bodyFunc()
+	} else {
+		rc = io.NopCloser(strings.NewReader(body))
+	}
 	return &http.Response{
 		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     header.Clone(),
+		Body:       rc,
 	}, nil
 }
 
@@ -118,4 +131,60 @@ func TestGeminiV1BetaInteractions_OnlyIncompatibleAccountsReturns400(t *testing.
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "No compatible Gemini accounts available for Interactions API")
 	require.Empty(t, upstream.calledAccounts())
+}
+
+type handlerErrAfterDataReader struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (r *handlerErrAfterDataReader) Read(p []byte) (int, error) {
+	if r.pos < len(r.data) {
+		n := copy(p, r.data[r.pos:])
+		r.pos += n
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func TestGeminiV1BetaInteractions_StreamTransportErrorRecordsPartialUsage(t *testing.T) {
+	env := newCachedBillingEnv(t, 500, 902)
+	env.group.AllowImageGeneration = true
+	env.accounts[902].Type = service.AccountTypeAPIKey
+	env.accounts[902].Credentials = map[string]any{
+		"api_key":  "gemini-key-902",
+		"base_url": "https://generativelanguage.googleapis.com",
+	}
+
+	sseBody := strings.Join([]string{
+		"event: interaction.created",
+		`data: {"event_type":"interaction.created","interaction":{"id":"v1_partial_h","status":"in_progress"},"usage":{"total_input_tokens":33}}`,
+		"",
+		"",
+	}, "\n")
+	upstream := &interactionsHandlerUpstream{
+		respHeader: http.Header{"Content-Type": []string{"text/event-stream; charset=utf-8"}},
+		respBodyFunc: func() io.ReadCloser {
+			return io.NopCloser(&handlerErrAfterDataReader{data: []byte(sseBody), err: io.ErrUnexpectedEOF})
+		},
+	}
+	env.h.geminiCompatService = service.NewGeminiMessagesCompatService(
+		&cachedBillingAccountRepo{accounts: env.accounts},
+		nil, nil, nil, nil, nil, upstream, nil, &config.Config{},
+	)
+
+	rec := env.serve(
+		http.MethodPost,
+		"/v1beta/interactions",
+		`{"model":"gemini-2.5-flash","stream":true,"input":"hello"}`,
+		nil,
+		env.h.GeminiV1BetaInteractions,
+	)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	_ = env.waitForUsage(t, 1)
+	logEntry := env.usage.first()
+	require.Equal(t, 33, logEntry.InputTokens)
+	require.Zero(t, logEntry.ImageCount)
 }
