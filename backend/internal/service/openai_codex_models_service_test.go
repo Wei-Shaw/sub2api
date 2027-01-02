@@ -478,10 +478,14 @@ func TestCodexModelsManifestNegotiatesOnlyDuplicateStaticInstructions(t *testing
 			require.Equal(t, manifest.ETag, got.ETag)
 			var decoded map[string]any
 			require.NoError(t, json.Unmarshal(got.Body, &decoded))
-			models := decoded["models"].([]any)
+			models, ok := decoded["models"].([]any)
+			require.True(t, ok, "models must be an array")
+			require.Len(t, models, 8)
 			for _, i := range []int{0, 7} {
-				model := models[i].(map[string]any)
-				messages := model["model_messages"].(map[string]any)
+				model, ok := models[i].(map[string]any)
+				require.True(t, ok, "models[%d] must be an object", i)
+				messages, ok := model["model_messages"].(map[string]any)
+				require.True(t, ok, "models[%d].model_messages must be an object", i)
 				if version == "0.144.0" || version == "0.146.1" {
 					require.NotContains(t, messages, "instructions_template")
 					messages["instructions_template"] = model["base_instructions"]
