@@ -248,3 +248,23 @@ func TestRestoreCodexToolNamesFromSSEContextUsesEventLineTypeWithoutAddingType(t
 	require.Equal(t, codexPythonToolAlias, gjson.GetBytes(restored, "metadata.name").String())
 	require.False(t, gjson.GetBytes(restored, "type").Exists())
 }
+
+func TestAliasOpenAIOAuthReservedToolNamesAllowsLeakedAliasInHistory(t *testing.T) {
+	reqBody := map[string]any{
+		"tools": []any{
+			map[string]any{"type": "function", "name": "python"},
+		},
+		"input": []any{
+			map[string]any{"type": "function_call", "call_id": "call_1", "name": "python__sub2api", "arguments": "{}"},
+			map[string]any{"type": "function_call", "call_id": "call_2", "name": "python", "arguments": "{}"},
+		},
+	}
+
+	reverse, changed, err := aliasOpenAIOAuthReservedToolNames(reqBody)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, map[string]string{"python__sub2api": "python"}, reverse)
+	input := reqBody["input"].([]any)
+	require.Equal(t, "python__sub2api", input[0].(map[string]any)["name"])
+	require.Equal(t, "python__sub2api", input[1].(map[string]any)["name"])
+}

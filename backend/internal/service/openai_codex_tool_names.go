@@ -19,9 +19,10 @@ const (
 )
 
 type codexToolNameField struct {
-	object map[string]any
-	key    string
-	name   string
+	object    map[string]any
+	key       string
+	name      string
+	isHistory bool
 }
 
 // aliasOpenAIOAuthReservedToolNames avoids names reserved by the ChatGPT
@@ -35,11 +36,23 @@ func aliasOpenAIOAuthReservedToolNames(reqBody map[string]any) (map[string]strin
 	fields := collectOpenAIResponsesToolNameFields(reqBody)
 	owners := make(map[string]string)
 	reverse := make(map[string]string)
+
+	// Validate non-history declarations/tool_choice first so that if a reserved
+	// tool (e.g. "python") is declared without an explicit "python__sub2api"
+	// declaration, any leaked "python__sub2api" function_call in conversation
+	// history can be treated as the aliased form of that reserved tool rather
+	// than rejecting the entire conversation with a 400 collision error.
+	declaredAlias := make(map[string]bool)
 	for _, field := range fields {
+		if field.isHistory {
+			continue
+		}
 		normalized := aliasOpenAIOAuthReservedToolName(field.name)
 		original := field.name
 		if normalized != field.name {
 			original = strings.TrimSpace(field.name)
+		} else if normalized == codexPythonToolAlias {
+			declaredAlias[normalized] = true
 		}
 		if previous, exists := owners[normalized]; exists && previous != original {
 			return nil, false, fmt.Errorf("tool names %q and %q both normalize to %q", previous, original, normalized)
@@ -49,6 +62,29 @@ func aliasOpenAIOAuthReservedToolNames(reqBody map[string]any) (map[string]strin
 			reverse[normalized] = original
 		}
 	}
+
+	for _, field := range fields {
+		if !field.isHistory {
+			continue
+		}
+		normalized := aliasOpenAIOAuthReservedToolName(field.name)
+		original := field.name
+		if normalized != field.name {
+			original = strings.TrimSpace(field.name)
+		} else if normalized == codexPythonToolAlias && !declaredAlias[normalized] {
+			if _, hasReservedOwner := reverse[normalized]; hasReservedOwner {
+				continue
+			}
+		}
+		if previous, exists := owners[normalized]; exists && previous != original {
+			return nil, false, fmt.Errorf("tool names %q and %q both normalize to %q", previous, original, normalized)
+		}
+		owners[normalized] = original
+		if normalized != field.name {
+			reverse[normalized] = original
+		}
+	}
+
 	if len(reverse) == 0 {
 		return nil, false, nil
 	}
@@ -137,9 +173,19 @@ func collectOpenAIResponsesToolNameFields(reqBody map[string]any) []codexToolNam
 				collectTools(item["tools"])
 			}
 			if typ == "function_call" {
-				appendName(item, "name")
+				appendHistoryName := func(object map[string]any, key string) {
+					if object == nil {
+						return
+					}
+					name, ok := object[key].(string)
+					if !ok || strings.TrimSpace(name) == "" {
+						return
+					}
+					fields = append(fields, codexToolNameField{object: object, key: key, name: name, isHistory: true})
+				}
+				appendHistoryName(item, "name")
 				if function, ok := item["function"].(map[string]any); ok {
-					appendName(function, "name")
+					appendHistoryName(function, "name")
 				}
 			}
 		}
