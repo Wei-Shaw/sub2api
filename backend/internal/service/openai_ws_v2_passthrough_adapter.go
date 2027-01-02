@@ -76,6 +76,15 @@ func (t *openAIWSPassthroughImageTracker) CompleteTurn() (int, []string) {
 	return count, sizes
 }
 
+func (t *openAIWSPassthroughImageTracker) Unsettled() (int, []string) {
+	if t == nil {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.turn.Count(), t.turn.Sizes()
+}
+
 func (t *openAIWSPassthroughImageTracker) Finish() (int, []string) {
 	if t == nil {
 		return 0, nil
@@ -1258,6 +1267,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if hooks != nil {
 		firstTurnStartedAt = hooks.InitialTurnStartedAt
 	}
+	nativeSearch := newOpenAINativeWebSearchCounter(account)
 	imageTracker := newOpenAIWSPassthroughImageTracker()
 	failureAccountSideEffectsApplied := false
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
@@ -1292,6 +1302,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				)
 			},
 			OnTurnComplete: func(turn openaiwsv2.RelayTurnResult) {
+				nativeSearchCount := nativeSearch.Settle(turn.RequestID)
 				turnNo := int(completedTurns.Add(1))
 				if hooks != nil && hooks.TurnStarted != nil && !turn.StartedAt.IsZero() {
 					hooks.TurnStarted(turnNo, turn.StartedAt)
@@ -1299,7 +1310,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				turnRequestModel, turnUpstreamModel := usageMeta.turnModels(turn.RequestModel)
 				turnImageCount, turnImageSizes := imageTracker.CompleteTurn()
 				turnResult := &OpenAIForwardResult{
-					RequestID: turn.RequestID,
+					RequestID:            turn.RequestID,
+					NativeWebSearchCalls: nativeSearchCount,
 					Usage: OpenAIUsage{
 						InputTokens:              turn.Usage.InputTokens,
 						ImageInputTokens:         turn.Usage.ImageInputTokens,
@@ -1381,6 +1393,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}
+				nativeSearch.Add(payload)
 				switch eventType {
 				case "error", "response.failed":
 					if markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
@@ -1436,8 +1449,40 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			},
 		},
 	})
+	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
+	turnCount := int(completedTurns.Load())
+	settlePartialTurn := func(turnErr error, notifyEmpty bool) bool {
+		nativeSearchCount := nativeSearch.UnsettledCount()
+		if hooks == nil || hooks.AfterTurn == nil || (nativeSearchCount == 0 && !notifyEmpty) {
+			return false
+		}
+		if hooks.TurnStarted != nil {
+			hooks.TurnStarted(turnCount+1, time.Now().Add(-relayResult.Duration))
+		}
+		var partialResult *OpenAIForwardResult
+		if nativeSearchCount > 0 {
+			partialImageCount, partialImageSizes := imageTracker.Unsettled()
+			partialResult = &OpenAIForwardResult{
+				NativeWebSearchCalls:     nativeSearchCount,
+				Model:                    resultRequestModel,
+				UpstreamModel:            openAIWSDifferentModel(resultRequestModel, resultUpstreamModel),
+				ServiceTier:              usageMeta.serviceTier.Load(),
+				ReasoningEffort:          usageMeta.reasoningEffort.Load(),
+				RequestedReasoningEffort: usageMeta.requestedReasoningEffort.Load(),
+				Stream:                   true,
+				OpenAIWSMode:             true,
+				ResponseHeaders:          cloneHeader(handshakeHeaders),
+				Duration:                 relayResult.Duration,
+				ImageCount:               partialImageCount,
+				ImageOutputSizes:         partialImageSizes,
+			}
+		}
+		hooks.AfterTurn(turnCount+1, partialResult, turnErr)
+		return true
+	}
 	if cause := context.Cause(ctx); cause != nil {
 		if isOpenAIWSSessionPreempted(ctx) {
+			settlePartialTurn(errOpenAIWSSessionPreempted, false)
 			return errOpenAIWSSessionPreempted
 		}
 		status := coderws.StatusGoingAway
@@ -1448,13 +1493,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 		_ = clientConn.Close(status, reason)
 		_ = clientConn.CloseNow()
-		return NewOpenAIWSClientCloseError(status, reason, cause)
+		closeErr := NewOpenAIWSClientCloseError(status, reason, cause)
+		settlePartialTurn(closeErr, false)
+		return closeErr
 	}
 
-	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
 	finalImageCount, finalImageSizes := imageTracker.Finish()
 	result := &OpenAIForwardResult{
-		RequestID: relayResult.RequestID,
+		RequestID:            relayResult.RequestID,
+		NativeWebSearchCalls: nativeSearch.UnsettledCount(),
 		Usage: OpenAIUsage{
 			InputTokens:              relayResult.Usage.InputTokens,
 			ImageInputTokens:         relayResult.Usage.ImageInputTokens,
@@ -1481,7 +1528,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		ImageOutputSizes:              finalImageSizes,
 	}
 
-	turnCount := int(completedTurns.Load())
 	if relayExit == nil {
 		logOpenAIWSV2Passthrough(
 			"relay_completed account_id=%d request_id=%s terminal_event=%s duration_ms=%d c2u_frames=%d u2c_frames=%d dropped_frames=%d turns=%d",
@@ -1495,11 +1541,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			turnCount,
 		)
 		// 正常路径按 terminal 事件逐 turn 已回调；仅在零 turn 场景兜底回调一次。
-		if turnCount == 0 && hooks != nil && hooks.AfterTurn != nil {
-			if hooks.TurnStarted != nil {
-				hooks.TurnStarted(1, time.Now().Add(-result.Duration))
+		if turnCount == 0 {
+			if hooks != nil && hooks.AfterTurn != nil {
+				if hooks.TurnStarted != nil {
+					hooks.TurnStarted(1, time.Now().Add(-result.Duration))
+				}
+				hooks.AfterTurn(1, result, nil)
 			}
-			hooks.AfterTurn(1, result, nil)
+		} else {
+			settlePartialTurn(nil, false)
 		}
 		return nil
 	}
@@ -1569,12 +1619,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		relayErr,
 		relayExit.WroteDownstream,
 	)
-	if hooks != nil && hooks.AfterTurn != nil {
-		if hooks.TurnStarted != nil {
-			hooks.TurnStarted(turnCount+1, time.Now().Add(-result.Duration))
-		}
-		hooks.AfterTurn(turnCount+1, nil, turnErr)
-	}
+	settlePartialTurn(turnErr, true)
 	return turnErr
 }
 

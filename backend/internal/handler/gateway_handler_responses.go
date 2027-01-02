@@ -572,7 +572,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			accountReleaseFunc()
 		}
 		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, err, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, err, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""), delegatedResult)
 		} else if service.GetOpsCyberPolicy(c) != nil {
 			quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), apiKey)
 			if isPoolAttempt {
@@ -595,6 +595,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			h.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
 				Result:             delegatedResult,
+				ForwardErrored:     err != nil,
 				APIKey:             apiKey,
 				Account:            account,
 				Subscription:       subscription,
@@ -668,7 +669,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				})
 				return
 			}
-			if errors.As(err, &failoverErr) {
+			if errors.As(err, &failoverErr) && (delegatedResult == nil || delegatedResult.NativeWebSearchCalls == 0) {
 				// Can't failover if streaming semantic content was already sent
 				if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)

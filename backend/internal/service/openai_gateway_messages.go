@@ -599,11 +599,13 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		result, handleErr = s.handleAnthropicBufferedStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
 	}
 
-	// cyber_policy：标记已设、error 已按 Anthropic 格式发给客户端。丢弃 result、返回哨兵，
-	// 使 handler 落入 tokens=0 免费用量行（对齐 /v1/responses），不计费、不 failover。
+	// cyber_policy 错误沿专用路径结算，已完成搜索的部分结果须保留。
 	if GetOpsCyberPolicy(c) != nil {
 		if handleErr == nil {
 			handleErr = errOpenAICyberPolicyForwarded
+		}
+		if result != nil && result.NativeWebSearchCalls > 0 {
+			return result, handleErr
 		}
 		return nil, handleErr
 	}
@@ -679,10 +681,32 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 	billingModel string,
 	upstreamModel string,
 	startTime time.Time,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, imageCounter, err := s.readOpenAICompatBufferedTerminalWithImages(resp, c, account, "openai messages buffered", requestID)
+	nativeSearch := newOpenAINativeWebSearchCounter(account)
+	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, imageCounter, err := s.readOpenAICompatBufferedTerminalWithImages(resp, c, account, "openai messages buffered", requestID, nativeSearch)
+	defer func() {
+		if forwardErr != nil && forwardResult == nil && nativeSearch.Count() > 0 {
+			forwardResult = &OpenAIForwardResult{
+				NativeWebSearchCalls:          nativeSearch.Count(),
+				RequestID:                     requestID,
+				UpstreamHeaders:               resp.Header,
+				Usage:                         usage,
+				Model:                         originalModel,
+				BillingModel:                  billingModel,
+				UpstreamModel:                 upstreamModel,
+				UpstreamResponseModel:         observedUpstreamResponseModel(c),
+				UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+				UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
+				Duration:                      time.Since(startTime),
+			}
+			applyOpenAIImageOutputsToResult(forwardResult, imageCounter)
+			if finalResponse != nil {
+				forwardResult.ResponseID = finalResponse.ID
+			}
+		}
+	}()
 	if err != nil {
 		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err, upstreamModel)
 	}
@@ -778,6 +802,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 	c.JSON(http.StatusOK, anthropicResp)
 
 	result := &OpenAIForwardResult{
+		NativeWebSearchCalls:          nativeSearch.Count(),
 		RequestID:                     requestID,
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    finalResponse.ID,
@@ -938,6 +963,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 	account *Account,
 	logPrefix string,
 	requestID string,
+	nativeSearch *openAINativeWebSearchCounter,
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, *openAIImageOutputCounter, error) {
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
@@ -1031,6 +1057,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 				if frame, ok := parser.Finish(); ok {
 					payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
 					payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
+					nativeSearch.Add([]byte(payload))
 					imageCounter.AddSSEData([]byte(payload))
 					outputSlots.Observe([]byte(payload))
 					var event apicompat.ResponsesStreamEvent
@@ -1075,6 +1102,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 			}
 			payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
 			payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
+			nativeSearch.Add([]byte(payload))
 			imageCounter.AddSSEData([]byte(payload))
 			outputSlots.Observe([]byte(payload))
 
@@ -1145,6 +1173,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	var streamFailoverErr error
 	var streamNonFailoverErr error
 	terminalEventType := ""
+	nativeSearch := newOpenAINativeWebSearchCounter(account)
 	searchCount := 0
 	streamSearchSeen := make(map[string]struct{})
 	countSearch := account != nil && account.IsGrok()
@@ -1188,6 +1217,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnected,
 		}
+		out.NativeWebSearchCalls = nativeSearch.Count()
 		if searchCount > 0 {
 			out.SearchCount = searchCount
 		}
@@ -1231,6 +1261,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
 		}
+		nativeSearch.Add([]byte(payload))
 		if countSearch {
 			searchCount += countGrokNativeSearchCallsInSSEDataDedup([]byte(payload), streamSearchSeen)
 			searchCount = grokSearchCountWithTerminalUsage(searchCount, []byte(payload))
@@ -1428,7 +1459,12 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	finishReadErr := func(err error) (*OpenAIForwardResult, error) {
 		handleScanErr(err)
 		if !clientOutputStarted && !clientDisconnected && isOpenAIUpstreamStreamReadFailure(err, c.Request.Context()) {
-			return nil, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, err, upstreamModel)
+			if nativeSearch.Count() == 0 {
+				return nil, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, err, upstreamModel)
+			}
+			releaseHeld()
+			writeInterruptionError(err)
+			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
 		}
 		releaseHeld()
 		return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)

@@ -511,7 +511,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			accountReleaseFunc()
 		}
 		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, err, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, err, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""), delegatedResult)
 		} else if service.GetOpsCyberPolicy(c) != nil {
 			quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), apiKey)
 			if isPoolAttempt {
@@ -534,6 +534,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			h.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
 				Result:             delegatedResult,
+				ForwardErrored:     err != nil,
 				APIKey:             apiKey,
 				Account:            account,
 				Subscription:       subscription,
@@ -607,7 +608,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				})
 				return
 			}
-			if errors.As(err, &failoverErr) {
+			if errors.As(err, &failoverErr) && (delegatedResult == nil || delegatedResult.NativeWebSearchCalls == 0) {
 				if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
 					return

@@ -1168,7 +1168,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				accountReleaseFunc()
 			}
 			if delegated {
-				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, err, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, err, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""), delegatedResult)
 			} else if service.GetOpsCyberPolicy(c) != nil {
 				quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				if isPoolAttempt {
@@ -1194,6 +1194,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					h.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
 						Result:             delegatedResult,
+						ForwardErrored:     err != nil,
 						APIKey:             currentAPIKey,
 						Account:            account,
 						Subscription:       currentSubscription,
@@ -1341,7 +1342,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				var failoverErr *service.UpstreamFailoverError
-				if errors.As(err, &failoverErr) {
+				if errors.As(err, &failoverErr) && (delegatedResult == nil || delegatedResult.NativeWebSearchCalls == 0) {
 					// 流式语义内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
 					if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
