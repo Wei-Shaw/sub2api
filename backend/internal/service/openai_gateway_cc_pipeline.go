@@ -3,6 +3,7 @@ package service
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -306,7 +307,7 @@ type ccStreamScanState struct {
 	FirstTokenMs *int
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
-	// Err 为 scanner 读错误或读间隔超时 errAnthropicNativeStreamIdle（客户端
+	// Err 为 scanner 读错误、流内报错、缺终止信号或读间隔超时 errAnthropicNativeStreamIdle（客户端
 	// context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
@@ -329,6 +330,8 @@ func (s *OpenAIGatewayService) scanCCStream(
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
 	var st ccStreamScanState
+	var terminal openAIRawStreamTerminalState
+	var streamErr *openAIChatStreamError
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 	// handleLine 处理一行上游 SSE；返回 true 表示读到 [DONE] 哨兵，停止读取。
@@ -359,6 +362,10 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if u := extractCCStreamUsage(payload); u != nil {
 			st.Usage = *u
 		}
+		// 报错之后只取用量，不再转出内容。
+		if streamErr = cmp.Or(streamErr, parseOpenAIChatStreamError(payload)); streamErr != nil {
+			return false
+		}
 
 		var chunk apicompat.ChatCompletionsChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
@@ -368,6 +375,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 			)
 			return false
 		}
+		terminal.ObserveDataLine(payload)
 		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
 			st.FirstTokenMs = &ms
@@ -403,6 +411,12 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 	}
 
+	// 客户端已离开时与上游截断不可区分，沿用既有语义，不判为上游故障。
+	clientGone := c.Request.Context().Err() != nil
+	if st.Err == nil && streamErr == nil && !clientGone && !st.SawDone && !terminal.Terminated() {
+		st.Err = ErrOpenAIUpstreamStreamTruncated
+	}
+
 	if errors.Is(st.Err, errAnthropicNativeStreamIdle) {
 		// 关闭上游连接，解除泵 goroutine 阻塞的读并归还连接池位。
 		_ = resp.Body.Close()
@@ -411,7 +425,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 			zap.String("model", upstreamModel),
 			zap.Duration("interval", streamInterval),
 		)
-		if s.rateLimitService != nil && c.Request != nil {
+		if s.rateLimitService != nil && c.Request != nil && (streamErr == nil || openAIChatStreamRejection(streamErr) == nil) {
 			s.rateLimitService.HandleStreamTimeout(c.Request.Context(), account, upstreamModel)
 		}
 	} else if err := st.Err; err != nil {
@@ -421,6 +435,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 				zap.String("request_id", requestID),
 			)
 		}
+	}
+	if streamErr != nil && !clientGone {
+		st.Err = streamErr
 	}
 	return st
 }
