@@ -58,7 +58,7 @@ func TestGrokInputTooLargeDoesNotFailoverOrCoolDown(t *testing.T) {
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	account := &Account{ID: 8241, Platform: PlatformGrok, Type: AccountTypeOAuth}
 
-	require.False(t, svc.shouldFailoverGrokUpstreamError(http.StatusBadRequest, []byte(grokInputTooLargeBody)))
+	require.False(t, svc.shouldFailoverGrokUpstreamError(account, http.StatusBadRequest, []byte(grokInputTooLargeBody)))
 	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusBadRequest, nil, []byte(grokInputTooLargeBody))
 	require.Zero(t, repo.tempUnschedCalls)
 	require.Zero(t, repo.rateLimitedCalls)
