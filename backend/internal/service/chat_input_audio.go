@@ -11,9 +11,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func writeChatInputAudioValidationError(ctx *gin.Context, err error) bool {
+func writeChatMediaValidationError(ctx *gin.Context, err error) bool {
 	var validationErr *apicompat.InputAudioValidationError
-	if !errors.As(err, &validationErr) {
+	if !errors.As(err, &validationErr) && !errors.Is(err, apicompat.ErrUnsupportedInputVideo) {
 		return false
 	}
 	if ctx.Writer.Written() && strings.HasPrefix(ctx.Writer.Header().Get("Content-Type"), "text/event-stream") {

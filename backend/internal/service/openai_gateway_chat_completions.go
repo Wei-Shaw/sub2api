@@ -88,8 +88,8 @@ func parseChatRequestForBridge(body []byte, platform string, req *apicompat.Chat
 // 当前路由策略：
 //   - CN 账号以 credentials.api_protocol 为权威；adaptive/chat_completions 入站 Chat
 //     直转原生 CC，anthropic 走原生 Anthropic，responses 走 Responses
-//   - 其他 APIKey 账号仍按覆盖模式/探测标记分流（详见
-//     openai_compat.ShouldUseResponsesAPI）
+//   - OpenAI APIKey 账号按覆盖模式/探测标记分流，自动模式下含视频的 Chat
+//     请求保留原协议，避免转换时丢失视频或供应商特有的抽帧参数。
 func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	ctx context.Context,
 	c *gin.Context,
@@ -269,7 +269,14 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		chatReq.Model = upstreamModel
 		responsesReq, err = chatCompletionsToResponses(s.cfg, &chatReq)
 		if err != nil {
-			writeChatInputAudioValidationError(c, err)
+			// The account probe checks Responses tool support, not video support.
+			// Route only this request to native Chat before contacting the upstream.
+			mode, _ := account.Extra[openai_compat.ExtraKeyResponsesMode].(string)
+			if errors.Is(err, apicompat.ErrUnsupportedInputVideo) && account.IsOpenAIApiKey() &&
+				openai_compat.NormalizeResponsesSupportMode(mode) == openai_compat.ResponsesSupportModeAuto {
+				return s.forwardAsRawChatCompletionsWithStartTime(ctx, c, account, body, defaultMappedModel, startTime)
+			}
+			writeChatMediaValidationError(c, err)
 			return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 		}
 		responsesReq.Model = upstreamModel
