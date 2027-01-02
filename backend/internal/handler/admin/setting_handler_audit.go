@@ -419,6 +419,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.CodexCLIOnlyAllowAppServerClients != after.CodexCLIOnlyAllowAppServerClients {
 		changed = append(changed, "codex_cli_only_allow_app_server_clients")
 	}
+	if before.FreeCodexComposerPredictions != after.FreeCodexComposerPredictions {
+		changed = append(changed, "free_codex_composer_predictions")
+	}
 	if before.CodexCLIOnlyEngineFingerprintSignals != after.CodexCLIOnlyEngineFingerprintSignals {
 		changed = append(changed, "codex_cli_only_engine_fingerprint_signals")
 	}

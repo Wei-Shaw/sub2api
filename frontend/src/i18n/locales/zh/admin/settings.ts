@@ -614,6 +614,10 @@ export default {
         codexFpMatchPlaceholder: '匹配，变体用 / 分隔（如 session-id / session_id 或 x-codex-）',
         codexFpRequired: '必须',
         codexFingerprintNoRequiredWarn: '未勾选任何「必须」信号——引擎指纹门当前不生效，等于放行所有通过身份/版本的候选。如需启用校验，请至少勾选一条信号。',
+        freeCodexComposerPredictions: 'Codex 输入预测免扣费',
+        freeCodexComposerPredictionsDesc: '默认关闭。开启后，符合条件的预测仍统计 Token、原始费用和账号成本，免扣用户余额、订阅额度和 API Key 配额。',
+        freeCodexComposerPredictionsRequirements: '同一份元数据中的 thread_source 和 turn_trigger 均须为 composer_predictions，且来源会话 ID、来源轮次 ID 和触发方式均非空。最后一条用户消息须匹配 OpenAI 官方预测配置中的提示词。',
+        freeCodexComposerPredictionsWarning: '仅有「输入预测」标记不会免扣费。配置过期且刷新失败时正常计费。客户端可以复制元数据和提示词，请仅对可信客户端开启。',
         codexAllowAppServer: 'Codex app-server',
         codexAllowAppServerDesc:
           '放行内嵌 Codex 引擎、经 app-server 协议接入的第三方客户端（如 Claude Code 的 codex 插件）。默认关闭；开启后此类客户端通过引擎指纹门（下方信号列表）即放行，关闭则仅放行官方客户端与白名单。',

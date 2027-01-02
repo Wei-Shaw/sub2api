@@ -203,3 +203,21 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
 }
+
+func TestUpdateSettingsFreeCodexComposerPredictions(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	const key = service.SettingKeyFreeCodexComposerPredictions
+	for _, tc := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{key: true}, "true"},
+		{map[string]any{"site_name": "Gateway"}, "true"},
+		{map[string]any{key: false}, "false"},
+	} {
+		rec := doUpdateSettings(t, h, tc.body, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, tc.want, repo.values[key])
+		require.Contains(t, rec.Body.String(), "\""+key+"\":"+tc.want)
+	}
+}

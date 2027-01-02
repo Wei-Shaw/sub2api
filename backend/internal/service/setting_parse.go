@@ -233,6 +233,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyCodexCLIOnlyBlacklist:                "",
 		SettingKeyCodexCLIOnlyWhitelist:                "",
 		SettingKeyCodexCLIOnlyAllowAppServerClients:    "false",
+		SettingKeyFreeCodexComposerPredictions:         "false",
 		SettingKeyCodexCLIOnlyEngineFingerprintSignals: openai.DefaultEngineFingerprintSignalsJSON(),
 
 		// 分组隔离（默认不允许未分组 Key 调度）
@@ -939,6 +940,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.CodexCLIOnlyBlacklist = settings[SettingKeyCodexCLIOnlyBlacklist]
 	result.CodexCLIOnlyWhitelist = settings[SettingKeyCodexCLIOnlyWhitelist]
 	result.CodexCLIOnlyAllowAppServerClients = settings[SettingKeyCodexCLIOnlyAllowAppServerClients] == "true"
+	result.FreeCodexComposerPredictions = settings[SettingKeyFreeCodexComposerPredictions] == "true"
 	if raw := strings.TrimSpace(settings[SettingKeyCodexCLIOnlyEngineFingerprintSignals]); raw != "" {
 		result.CodexCLIOnlyEngineFingerprintSignals = raw
 	} else {

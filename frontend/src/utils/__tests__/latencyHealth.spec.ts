@@ -33,7 +33,7 @@ describe('formatUsageOutputRate', () => {
     billing_mode: 'token',
   }
 
-  it.each(['sync', 'stream', 'ws_v2', 'cyber', undefined] as const)(
+  it.each(['sync', 'stream', 'ws_v2', 'cyber', 'composer_prediction', undefined] as const)(
     'uses total duration for %s requests', (request_type) => {
       expect(formatUsageOutputRate({ ...row, request_type })).toBe('50.0 tok/s')
     }

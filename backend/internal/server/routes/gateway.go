@@ -398,6 +398,9 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodGet, "/responses", bodyLimit, func(c *gin.Context) {
 		h.OpenAIGateway.ResponsesWebSocket(c)
 	})
+	for _, prefix := range []string{"", "/v1", "/backend-api"} {
+		rootRoute(http.MethodGet, prefix+"/wham/predictions/config", bodyLimit, h.OpenAIGateway.PredictionConfig)
+	}
 	rootRoute(http.MethodGet, "/models", bodyLimit, modelsHandler)
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)

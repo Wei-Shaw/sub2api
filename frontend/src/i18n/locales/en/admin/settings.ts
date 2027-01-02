@@ -621,6 +621,10 @@ export default {
         codexFpMatchPlaceholder: "match; '/'-separate variants (e.g. session-id / session_id or x-codex-)",
         codexFpRequired: "Required",
         codexFingerprintNoRequiredWarn: "No signal is marked Required — the engine-fingerprint gate is inactive, allowing every candidate that passes identity/version. Check at least one signal to enable it.",
+        freeCodexComposerPredictions: "Waive charges for Codex input predictions",
+        freeCodexComposerPredictionsDesc: "Off by default. Eligible predictions still count toward token usage, raw cost and account cost. They do not consume user balance, subscription allowance or API key quota.",
+        freeCodexComposerPredictionsRequirements: "Both thread_source and turn_trigger must equal composer_predictions in the same metadata object, with a nonempty source thread ID, source turn ID and prediction trigger. The last user message must match the prompt in the official OpenAI prediction configuration.",
+        freeCodexComposerPredictionsWarning: "The Prediction label alone does not waive charges. Normal billing applies if expired configuration cannot be refreshed. Clients can copy metadata and prompts. Enable only for trusted clients.",
         codexAllowAppServer: "Codex app-server",
         codexAllowAppServerDesc:
           "Allow third-party clients that embed the Codex engine and connect over the app-server protocol (e.g. Claude Code's codex plugin). Off by default; when on, such clients are allowed once they pass the engine-fingerprint gate (the signal list below); off = only official clients and the whitelist are allowed.",

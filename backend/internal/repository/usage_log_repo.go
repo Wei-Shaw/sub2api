@@ -21,13 +21,12 @@ const rawUsageLogModelColumn = "model"
 // usageLogSuccessFilterUL 用于把"失败请求 usage log"（tokens=0、cost=0、不计费的占位记录）
 // 从统计性聚合中排除，避免污染 Dashboard / 用量拆分等指标。
 //
-// schema 中没有 success bool 列；新增列要做迁移，风险大；这里用 actual_cost > 0 作为代理：
-// 任何成功落账的请求都会产生 actual_cost（包括 token 计费、纯图片 token 计费、按次/按图计费），
-// 反之 failed-request usage log 的 actual_cost 为 0。
-// 早期版本用 4 项 token 和 > 0 判定会把"按次/按图计费"与"image_output_tokens 独立计费"的纯图片
-// 请求误判为失败，导致这部分请求从用量统计里消失，故改用 actual_cost。
-// 配合 `FROM usage_logs ul` JOIN 查询使用。
-const usageLogSuccessFilterUL = "ul.actual_cost > 0"
+// 没有独立的成功标记。通常以实扣为准，以兼容无 token 的按次/按图计费。
+// 输入预测（request_type=6）可能免扣费，此时按原始费用或 token 用量识别成功请求。
+const usageLogSuccessFilterUL = `(ul.actual_cost > 0 OR (ul.request_type = 6 AND (
+	ul.total_cost > 0 OR ul.input_tokens > 0 OR ul.output_tokens > 0
+	OR ul.cache_read_tokens > 0 OR ul.cache_creation_tokens > 0
+)))`
 
 // usageLogEffectivePlatformExpr 用于按"有效平台"维度聚合 usage_logs：
 // 优先取请求实际走的分组 platform，若分组未设置 platform 再 fallback 到 account.platform。

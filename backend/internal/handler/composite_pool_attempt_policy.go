@@ -480,6 +480,7 @@ type delegatedOpenAIUsage struct {
 	RequestPayloadHash string
 	ChannelUsageFields service.ChannelUsageFields
 	LogComponent       string
+	ComposerPrediction service.CodexPrediction
 }
 
 func isUpstreamFailoverError(err error) bool {
@@ -544,6 +545,7 @@ func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegated
 		PricingAt:          in.PricingAt,
 		ChannelUsageFields: in.ChannelUsageFields,
 		CyberBlocked:       service.GetOpsCyberPolicy(c) != nil,
+		ComposerPrediction: in.ComposerPrediction,
 	}
 	task := func(ctx context.Context) {
 		if err := h.openAIGatewayService.RecordUsage(ctx, input); err != nil {

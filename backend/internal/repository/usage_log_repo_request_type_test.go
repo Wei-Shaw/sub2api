@@ -896,6 +896,12 @@ func TestBuildRequestTypeFilterConditionLegacyFallback(t *testing.T) {
 			wantArg:   int16(service.RequestTypeWSV2),
 		},
 		{
+			name:      "composer_prediction_without_transport_fallback",
+			request:   int16(service.RequestTypeComposerPrediction),
+			wantWhere: "request_type = $3",
+			wantArg:   int16(service.RequestTypeComposerPrediction),
+		},
+		{
 			name:      "invalid_request_type_normalized_to_unknown",
 			request:   int16(99),
 			wantWhere: "request_type = $3",

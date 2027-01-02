@@ -7,10 +7,35 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+// PredictionConfig serves the official config only within the authenticated group.
+func (h *OpenAIGatewayHandler) PredictionConfig(c *gin.Context) {
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	if !ok || key == nil || key.Group == nil || key.GroupID == nil {
+		h.errorResponse(c, http.StatusUnauthorized, "invalid_request_error", "API key group is required")
+		return
+	}
+	if !domain.UsesOpenAIGateway(key.Group.Platform) && key.Group.Platform != service.PlatformComposite {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "OpenAI-compatible group required")
+		return
+	}
+	body, err := h.gatewayService.CodexPredictionConfig(c.Request.Context(), *key.GroupID)
+	if errors.Is(err, service.ErrPredictionAccountUnavailable) {
+		h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", "No schedulable OpenAI OAuth account in group")
+		return
+	}
+	if err != nil {
+		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Prediction configuration unavailable")
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Data(http.StatusOK, "application/json", body)
+}
 
 // CodexModels serves the Codex models manifest for Codex clients.
 //

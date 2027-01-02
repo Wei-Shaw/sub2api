@@ -74,6 +74,41 @@ const gatewayForwardingCacheTTL = 60 * time.Second
 const gatewayForwardingErrorTTL = 5 * time.Second
 const gatewayForwardingDBTimeout = 5 * time.Second
 
+type cachedFreeCodexPredictions struct {
+	enabled   bool
+	expiresAt int64
+}
+
+// GetFreeCodexComposerPredictions 仅显式开启时免扣费。读取失败时关闭并短暂缓存。
+func (s *SettingService) GetFreeCodexComposerPredictions(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	if cached := s.freeCodexPredictionsCache.Load(); cached != nil && time.Now().UnixNano() < cached.expiresAt {
+		return cached.enabled
+	}
+	result, _, _ := s.freeCodexPredictionsSF.Do(SettingKeyFreeCodexComposerPredictions, func() (any, error) {
+		cached := s.freeCodexPredictionsCache.Load()
+		if cached != nil && time.Now().UnixNano() < cached.expiresAt {
+			return cached.enabled, nil
+		}
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gatewayForwardingDBTimeout)
+		defer cancel()
+		value, err := s.settingRepo.GetValue(dbCtx, SettingKeyFreeCodexComposerPredictions)
+		ttl := gatewayForwardingCacheTTL
+		if err != nil && !errors.Is(err, ErrSettingNotFound) {
+			ttl = gatewayForwardingErrorTTL
+		}
+		entry := &cachedFreeCodexPredictions{enabled: err == nil && value == "true", expiresAt: time.Now().Add(ttl).UnixNano()}
+		// 保存设置时可能已刷新缓存，避免慢查询用旧值覆盖新值。
+		if !s.freeCodexPredictionsCache.CompareAndSwap(cached, entry) {
+			return s.freeCodexPredictionsCache.Load().enabled, nil
+		}
+		return entry.enabled, nil
+	})
+	return result.(bool)
+}
+
 // cachedAccountSchedulingThresholds 缓存平台自动停调阈值（进程内缓存，60s TTL）
 type cachedAccountSchedulingThresholds struct {
 	thresholds map[string]int

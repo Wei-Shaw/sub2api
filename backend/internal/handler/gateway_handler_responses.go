@@ -603,6 +603,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				RequestPayloadHash: service.HashUsageRequestPayload(body),
 				ChannelUsageFields: clientRequestedUsageFields(c, billingChannelMapping, reqModel, delegatedResult.UpstreamModel),
 				LogComponent:       "handler.gateway.responses",
+				ComposerPrediction: service.InspectCodexPrediction(c, body),
 			})
 		}
 
