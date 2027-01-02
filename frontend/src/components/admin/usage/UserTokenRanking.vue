@@ -4,10 +4,37 @@
     <!-- Toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-dark-700/50 sm:px-6">
       <p class="text-xs text-gray-400 dark:text-gray-500">{{ t('admin.usage.tokenRanking.subtitle') }}</p>
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3">
         <span v-if="!loading && items.length > 0" class="text-xs text-gray-400 dark:text-gray-500">
           {{ t('admin.usage.tokenRanking.userCount', { count: items.length }) }}
         </span>
+        <div ref="settingsPanel" class="relative" @keydown.esc="closeSettings">
+          <button
+            type="button"
+            ref="settingsButton"
+            data-testid="user-ranking-column-settings"
+            class="btn btn-secondary px-2 md:px-3"
+            :aria-expanded="showColumnSettings"
+            @click="showColumnSettings = !showColumnSettings"
+          >
+            {{ t('admin.usage.tokenRanking.columnSettings') }}
+          </button>
+          <div
+            v-if="showColumnSettings"
+            class="absolute right-0 top-full z-50 mt-1 w-48 rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+          >
+            <button
+              type="button"
+              data-testid="user-ranking-column-toggle-username"
+              class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+              :aria-pressed="showUsername"
+              @click="toggleUsernameColumn"
+            >
+              <span>{{ t('admin.usage.tokenRanking.columns.username') }}</span>
+              <span v-if="showUsername" class="text-primary-500" aria-hidden="true">✓</span>
+            </button>
+          </div>
+        </div>
         <div class="w-28">
           <Select v-model="limit" :options="limitOptions" @change="load" />
         </div>
@@ -23,6 +50,9 @@
             <th class="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-dark-400">
               {{ t('admin.usage.tokenRanking.columns.user') }}
             </th>
+            <th v-if="showUsername" data-testid="user-ranking-username-column" class="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-dark-400">
+              {{ t('admin.usage.tokenRanking.columns.username') }}
+            </th>
             <th
               v-for="col in sortableColumns"
               :key="col.key"
@@ -37,12 +67,12 @@
         </thead>
         <tbody class="divide-y divide-gray-200 bg-white dark:divide-dark-700 dark:bg-dark-900">
           <tr v-if="loading">
-            <td :colspan="sortableColumns.length + 2" class="py-12 text-center">
+            <td :colspan="sortableColumns.length + 2 + (showUsername ? 1 : 0)" class="py-12 text-center">
               <LoadingSpinner />
             </td>
           </tr>
           <tr v-else-if="items.length === 0">
-            <td :colspan="sortableColumns.length + 2" class="py-12 text-center text-sm text-gray-400">
+            <td :colspan="sortableColumns.length + 2 + (showUsername ? 1 : 0)" class="py-12 text-center text-sm text-gray-400">
               {{ t('admin.dashboard.noDataAvailable') }}
             </td>
           </tr>
@@ -66,6 +96,9 @@
               {{ item.email || `User #${item.user_id}` }}
               <span class="ml-1 font-normal text-gray-400 dark:text-gray-500">#{{ item.user_id }}</span>
             </td>
+            <td v-if="showUsername" class="max-w-[220px] truncate px-4 py-3 text-sm text-gray-500 dark:text-gray-400" :title="item.username">
+              {{ item.username?.trim() || t('admin.usage.tokenRanking.usernameUnset') }}
+            </td>
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-gray-500 dark:text-gray-400">{{ item.requests.toLocaleString() }}</td>
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-gray-500 dark:text-gray-400">{{ fmtTokens(item.input_tokens) }}</td>
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-gray-500 dark:text-gray-400">{{ fmtTokens(item.output_tokens) }}</td>
@@ -80,7 +113,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
+import { onClickOutside } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { getUserBreakdown, type UserBreakdownParams } from '@/api/admin/dashboard'
 import { formatCompactNumber, formatCostFixed } from '@/utils/format'
@@ -127,10 +161,30 @@ const items = ref<UserBreakdownItem[]>([])
 const loading = ref(false)
 const sortBy = ref<SortKey>('total_tokens')
 const limit = ref(50)
+const showColumnSettings = ref(false)
+const settingsPanel = ref<HTMLElement | null>(null)
+const settingsButton = ref<HTMLButtonElement | null>(null)
+onClickOutside(settingsPanel, () => { showColumnSettings.value = false })
+const closeSettings = () => {
+  showColumnSettings.value = false
+  settingsButton.value?.focus()
+}
+const showUsername = ref(false)
+const USERNAME_COLUMN_STORAGE_KEY = 'admin-usage-ranking-show-username'
 let reqSeq = 0
 
 const fmtTokens = (v: number) => formatCompactNumber(v)
 const fmtCost = (v: number) => formatCostFixed(v, 4)
+
+const toggleUsernameColumn = () => {
+  showUsername.value = !showUsername.value
+  closeSettings()
+  try {
+    localStorage.setItem(USERNAME_COLUMN_STORAGE_KEY, String(showUsername.value))
+  } catch {
+    // Storage may be blocked. Keep the selection for this view.
+  }
+}
 
 const setSort = (key: SortKey) => {
   if (sortBy.value === key) return
@@ -167,6 +221,14 @@ watch(
   () => load(),
   { immediate: true }
 )
+
+onMounted(() => {
+  try {
+    showUsername.value = localStorage.getItem(USERNAME_COLUMN_STORAGE_KEY) === 'true'
+  } catch {
+    showUsername.value = false
+  }
+})
 
 defineExpose({ reload: load })
 </script>

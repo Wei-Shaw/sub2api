@@ -21,6 +21,7 @@ vi.mock('vue-i18n', async () => {
 
 const item = (id: number, tokens: number) => ({
   user_id: id,
+  username: `user${id}`,
   email: `u${id}@test.com`,
   requests: 1,
   input_tokens: tokens,
@@ -44,6 +45,7 @@ const mountRanking = (props: Record<string, unknown> = {}) =>
 describe('UserTokenRanking', () => {
   beforeEach(() => {
     getUserBreakdown.mockReset()
+    localStorage.removeItem('admin-usage-ranking-show-username')
     getUserBreakdown.mockResolvedValue({ users: [item(1, 100), item(2, 50)] })
   })
 
@@ -77,5 +79,48 @@ describe('UserTokenRanking', () => {
 
     expect(getUserBreakdown).toHaveBeenCalledTimes(2)
     expect(getUserBreakdown).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 9 }))
+  })
+
+  it('shows the username column only after it is enabled from column settings', async () => {
+    const wrapper = mountRanking()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="user-ranking-username-column"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="user-ranking-column-settings"]').trigger('click')
+    await wrapper.find('[data-testid="user-ranking-column-toggle-username"]').trigger('click')
+
+    expect(wrapper.find('[data-testid="user-ranking-username-column"]').exists()).toBe(true)
+    expect(wrapper.find('tbody tr').text()).toContain('user1')
+    expect(localStorage.getItem('admin-usage-ranking-show-username')).toBe('true')
+    expect(getUserBreakdown).toHaveBeenCalledTimes(1)
+    getUserBreakdown.mockResolvedValueOnce({ users: [item(3, 42)] })
+    await wrapper.setProps({ filters: { user_id: 3 } })
+    await flushPromises()
+    expect(wrapper.get('tbody tr').text()).toContain('user3')
+    await wrapper.get('tbody tr').trigger('click')
+    expect(wrapper.emitted('select-user')![0]).toEqual([3, 'u3@test.com'])
+  })
+
+  it('dismisses column settings on Escape without changing visibility', async () => {
+    const wrapper = mountRanking()
+    await flushPromises()
+    const settings = wrapper.get('[data-testid="user-ranking-column-settings"]')
+    await settings.trigger('click')
+    await settings.trigger('keydown', { key: 'Escape' })
+    expect(settings.attributes('aria-expanded')).toBe('false')
+  })
+
+  it('restores visibility, handles blank names and allows hiding without reloading', async () => {
+    localStorage.setItem('admin-usage-ranking-show-username', 'true')
+    getUserBreakdown.mockResolvedValueOnce({ users: [{ ...item(1, 100), username: '' }] })
+    const wrapper = mountRanking()
+    await flushPromises()
+    expect(wrapper.get('tbody tr td:nth-child(3)').text()).toBe('admin.usage.tokenRanking.usernameUnset')
+    await wrapper.get('[data-testid="user-ranking-column-settings"]').trigger('click')
+    await wrapper.get('[data-testid="user-ranking-column-toggle-username"]').trigger('click')
+    expect(wrapper.find('[data-testid="user-ranking-username-column"]').exists()).toBe(false)
+    expect(localStorage.getItem('admin-usage-ranking-show-username')).toBe('false')
+    expect(getUserBreakdown).toHaveBeenCalledTimes(1)
   })
 })
