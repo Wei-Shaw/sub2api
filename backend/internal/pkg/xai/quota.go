@@ -195,6 +195,11 @@ func parseResetHeader(raw string) *int64 {
 		return nil
 	}
 	if value, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if value < 0 {
+			// A negative reset is invalid; the duration branch below
+			// already rejects negative durations the same way.
+			return nil
+		}
 		// xAI (and OpenAI-compatible upstreams) may express the reset as a
 		// millisecond epoch, a second epoch, or a *relative* number of seconds
 		// until reset (e.g. "60"). Disambiguate by magnitude, mirroring the
@@ -229,6 +234,11 @@ func parseRetryAfter(raw string) *int {
 		return nil
 	}
 	if value, err := strconv.Atoi(raw); err == nil {
+		// delay-seconds is non-negative (RFC 9110); clamp like the
+		// HTTP-date branch below does for past times.
+		if value < 0 {
+			value = 0
+		}
 		return &value
 	}
 	if t, err := http.ParseTime(raw); err == nil {
