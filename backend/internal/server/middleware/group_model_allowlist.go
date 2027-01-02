@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -26,7 +27,7 @@ import (
 //     model）提取模型；提取不到放行，由 handler 决定是否报「model is required」。
 //   - 带请求体的方法：读体（PrereadBody 回填，下游零拷贝）、提取 JSON
 //     `model`/`session.model` 或 multipart `model`/`session` 后回填请求体。
-//   - 拒绝：按入口协议格式返回 404，并标记运维业务限流原因
+//   - 拒绝：按入口协议格式返回 404（System One 的未知模型为 400），并标记运维业务限流原因
 //     local_model_configuration 与 ingress 拒绝原因 model_not_allowed。
 func GroupModelAllowlist() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -84,6 +85,11 @@ func GroupModelAllowlist() gin.HandlerFunc {
 
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 		MarkIngressRejected(c, IngressRejectModelNotAllowed)
+		if c.FullPath() == typesafe.SystemOnePath &&
+			(apiKey.Group.Platform == service.PlatformComposite || service.PlatformSupportsSystemOne(apiKey.Group.Platform)) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, typesafe.BadRequest("Unknown System One model"))
+			return
+		}
 		groupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, fmt.Sprintf("Model %q is not available for this group", blocked))
 		c.Abort()
 	}

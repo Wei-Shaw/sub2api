@@ -48,15 +48,23 @@ func (r *CompositeRouteResolver) SetModelOwnershipResolver(resolver CompositeMod
 	}
 }
 
-// ListExactPublicModels returns enabled, concrete route IDs suitable for a model catalog.
-func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, groupID int64, endpoint string, includeSystemOne bool) ([]string, error) {
+func (r *CompositeRouteResolver) catalogRoutes(ctx context.Context, groupID int64) ([]CompositeModelRoute, error) {
 	if r == nil || r.repo == nil || groupID <= 0 {
 		return nil, nil
 	}
-	routes, err := r.repo.ListByGroup(ctx, groupID, false)
+	return r.repo.ListByGroup(ctx, groupID, false)
+}
+
+// ListExactPublicModels returns enabled, concrete route IDs suitable for a model catalog.
+func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, groupID int64, endpoint string, includeSystemOne bool) ([]string, error) {
+	routes, err := r.catalogRoutes(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
+	return exactPublicModels(routes, endpoint, includeSystemOne), nil
+}
+
+func exactPublicModels(routes []CompositeModelRoute, endpoint string, includeSystemOne bool) []string {
 	models := make([]string, 0, len(routes))
 	for _, route := range routes {
 		if route.Enabled && route.MatchType == CompositeRouteMatchExact &&
@@ -69,7 +77,7 @@ func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, grou
 	if !includeSystemOne {
 		models = filterSystemOneRouteModels(routes, models, endpoint)
 	}
-	return models, nil
+	return models
 }
 
 func (r *CompositeRouteResolver) FilterCodexModels(ctx context.Context, groupID int64, models []string) ([]string, error) {

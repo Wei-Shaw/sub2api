@@ -114,6 +114,7 @@ func (s *gatewayModelsRouteRepoStub) ListByGroup(_ context.Context, _ int64, _ b
 type gatewayModelsResponseForTest struct {
 	Object string                    `json:"object"`
 	Data   []gatewayModelItemForTest `json:"data"`
+	Models []map[string]string       `json:"models"`
 }
 
 type codexModelsResponseForTest struct {
@@ -1851,6 +1852,7 @@ func TestGatewayModels_CompositeTypeSafeListingScope(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &models))
 	require.Contains(t, modelIDsForTest(models.Data), "jev-latest")
 	require.Contains(t, modelIDsForTest(models.Data), "claude-opus-4-6")
+	require.Equal(t, []map[string]string{{"name": "jev-latest", "description": "System One model", "release_date": ""}}, models.Models)
 
 	c, rec = newContext("/models?client_version=0.147.0")
 	h.CodexModels(c)
@@ -1860,6 +1862,99 @@ func TestGatewayModels_CompositeTypeSafeListingScope(t *testing.T) {
 	slugs := codexModelSlugsForTest(manifest.Models)
 	require.Contains(t, slugs, "claude-opus-4-6")
 	require.NotContains(t, slugs, "jev-latest")
+}
+
+func TestGatewayModelsSystemOnePublicIDs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 8721
+	accounts := &gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+		groupID: {
+			{ID: 1, Platform: service.PlatformTypeSafe, Type: service.AccountTypeAPIKey, Credentials: map[string]any{
+				"model_mapping": map[string]any{"native": "private-name", "shared": "private-name", "overridden": "private-name", "wild-*": "private-name"},
+			}},
+			{ID: 2, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{
+				"model_mapping": map[string]any{"shared": "text", "text": "text"},
+			}},
+			{ID: 3, Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey, Extra: map[string]any{"allowed_models": []any{"hosted"}}},
+		},
+	}}
+	routes := &gatewayModelsRouteRepoStub{routes: []service.CompositeModelRoute{
+		{Enabled: true, PublicModel: "public", UpstreamModel: "native", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact},
+		{Enabled: true, PublicModel: "responses-only", UpstreamModel: "native", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses},
+		{Enabled: true, PublicModel: "over", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchPrefix},
+		{Enabled: true, PublicModel: "unavailable", UpstreamModel: "missing", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact},
+	}}
+	for _, tc := range []struct {
+		name, platform string
+		allow, want    []string
+	}{
+		{"native only", service.PlatformTypeSafe, nil, []string{"native", "shared", "overridden"}},
+		{"hosted allowlist", service.PlatformOllamaCloud, nil, []string{"hosted"}},
+		{"composite", service.PlatformComposite, nil, []string{"public", "native", "hosted"}},
+		{"public route only", service.PlatformComposite, []string{"public", "text"}, []string{"public"}},
+		{"filtered out", service.PlatformComposite, []string{"text"}, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newGatewayModelsHandlerForTest(accounts, routes)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{
+				ID: groupID, Platform: tc.platform,
+				ModelAllowlist: service.GroupModelAllowlist{Enabled: tc.allow != nil, Models: tc.allow},
+			}})
+			h.Models(c)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var result gatewayModelsResponseForTest
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+			require.Equal(t, "list", result.Object)
+			require.NotNil(t, result.Models)
+			ids := modelIDsForTest(result.Data)
+			if tc.allow != nil {
+				require.ElementsMatch(t, tc.allow, ids)
+			}
+			var names []string
+			for _, entry := range result.Models {
+				require.Contains(t, entry, "release_date")
+				require.Contains(t, entry, "description")
+				require.Contains(t, ids, entry["name"])
+				names = append(names, entry["name"])
+			}
+			require.ElementsMatch(t, tc.want, names)
+			require.NotContains(t, rec.Body.String(), "private-name")
+			for _, name := range names {
+				retrieved := requestModelForTest(h, &service.Group{ID: groupID, Platform: tc.platform}, name, "")
+				require.Equal(t, http.StatusOK, retrieved.Code)
+				require.NotContains(t, retrieved.Body.String(), `"models"`)
+				var item gatewayModelItemForTest
+				require.NoError(t, json.Unmarshal(retrieved.Body.Bytes(), &item))
+				require.Equal(t, name, item.ID)
+			}
+		})
+	}
+}
+
+func TestGatewayModelsSystemOneFallbackRequiresAccount(t *testing.T) {
+	group := &service.Group{ID: 91, Platform: service.PlatformTypeSafe}
+	for _, tc := range []struct {
+		name     string
+		accounts []service.Account
+		want     int
+	}{
+		{"no account", nil, 0},
+		{"incompatible account", []service.Account{{Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey}}, 0},
+		{"default", []service.Account{{Platform: service.PlatformTypeSafe, Type: service.AccountTypeAPIKey}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{group.ID: tc.accounts}})
+			list := requestModelForTest(h, group, "", "")
+			var catalog gatewayModelsResponseForTest
+			require.NoError(t, json.Unmarshal(list.Body.Bytes(), &catalog))
+			require.Equal(t, []string{"jev-latest"}, modelIDsForTest(catalog.Data))
+			require.NotNil(t, catalog.Models)
+			require.Len(t, catalog.Models, tc.want)
+		})
+	}
 }
 
 func TestDefaultModelIDsForPlatform_CompositeFallbackExcludesTypeSafe(t *testing.T) {

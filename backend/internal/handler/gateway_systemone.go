@@ -75,20 +75,34 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			return
 		}
 		status, message := requestBodyReadFailure(reqLog, c.Request, err)
-		h.errorResponse(c, status, "invalid_request_error", message)
+		c.JSON(status, typesafe.BadRequest(message))
 		return
 	}
-	model, err := typesafe.ValidateSystemOneRequest(body)
+	model, err := typesafe.ValidateSystemOneInput(body, c.Request.Header, service.SystemOneMultipart(c))
 	if err != nil {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		var validation *typesafe.ValidationError
+		if errors.As(err, &validation) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"detail": []*typesafe.ValidationError{validation}})
+			return
+		}
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, typesafe.BadRequest("System One image or reference exceeds the size limit"))
+			return
+		}
+		c.JSON(http.StatusBadRequest, typesafe.BadRequest(err.Error()))
 		return
 	}
 	ensureCompositeTargetPlatform(c, apiKey, model)
 	if !systemOneGroupAllowed(c, apiKey, model) {
+		if apiKey.Group.Platform == service.PlatformComposite {
+			c.JSON(http.StatusBadRequest, typesafe.BadRequest("Unknown System One model"))
+			return
+		}
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", systemOneGroupUnavailableMessage)
 		return
 	}
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolTypeSafeSystemOne, model, body); decision != nil && !decision.AllowNextStage {
+	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolTypeSafeSystemOne, model, typesafe.SystemOneAuditBody(body)); decision != nil && !decision.AllowNextStage {
 		h.anthropicSecurityAuditError(c, decision)
 		return
 	}
@@ -152,10 +166,13 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			if len(fs.FailedAccountIDs) == 0 {
 				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, model, model, effectiveAPIKeyPlatform(c, apiKey), err)
 				cls = classifySelectionFailureError(err, cls)
-				if !cls.ModelNotFound {
-					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-				}
 				reqLog.Warn("systemone.select_account_no_available", zap.Bool("model_not_found", cls.ModelNotFound), zap.Error(err))
+				if cls.ModelNotFound {
+					c.JSON(http.StatusBadRequest, typesafe.BadRequest("Unknown System One model"))
+					return
+				}
+				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				cls.applyRetryAfter(c)
 				h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}
@@ -167,7 +184,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				return
 			default:
 				if fs.LastFailoverErr != nil {
-					h.handleFailoverExhausted(c, fs.LastFailoverErr, effectiveAPIKeyPlatform(c, apiKey), false)
+					h.handleSystemOneExhausted(c, fs.LastFailoverErr, effectiveAPIKeyPlatform(c, apiKey))
 				} else {
 					h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, false)
 				}
@@ -223,7 +240,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		if forwardErr != nil {
 			var pricingErr *service.SystemOnePricingError
 			if errors.As(forwardErr, &pricingErr) {
-				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", pricingErr.Error())
+				c.JSON(http.StatusBadRequest, typesafe.BadRequest("No pricing configured for this System One model"))
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError
@@ -237,7 +254,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 					)
 					continue
 				case FailoverExhausted:
-					h.handleFailoverExhausted(c, fs.LastFailoverErr, account.Platform, false)
+					h.handleSystemOneExhausted(c, fs.LastFailoverErr, account.Platform)
 					return
 				case FailoverCanceled:
 					failoverClientGone(c)
@@ -253,7 +270,17 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				if !service.IsSystemOneRequestErrorStatus(status) {
 					status = http.StatusBadGateway
 				}
-				h.errorResponse(c, status, "upstream_error", "System One rejected the request")
+				if upstreamErr.TypeSafeRequestID != "" {
+					c.Header(typesafe.RequestIDHeader, upstreamErr.TypeSafeRequestID)
+				}
+				switch {
+				case upstreamErr.Validation != nil:
+					c.JSON(status, gin.H{"detail": []*typesafe.ValidationError{upstreamErr.Validation}})
+				case upstreamErr.MaxTokensExceeded:
+					c.JSON(status, gin.H{"detail": gin.H{"code": "max_tokens_exceeded", "message": "Request exceeds the model context length"}})
+				default:
+					c.JSON(status, typesafe.BadRequest("System One rejected the request"))
+				}
 				return
 			}
 			reqLog.Warn("systemone.forward_failed", zap.Int64("account_id", account.ID), zap.Error(forwardErr))
@@ -265,10 +292,32 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			return
 		}
 
+		if id := result.UpstreamHeaders.Get(typesafe.RequestIDHeader); id != "" {
+			c.Header(typesafe.RequestIDHeader, id)
+		}
 		c.Data(result.StatusCode, result.ContentType, result.Body)
 		h.recordSystemOneUsage(c, apiKey, account, subscription, channelMapping, model, body, result, subject.UserID, pricingAt)
 		return
 	}
+}
+
+func (h *GatewayHandler) handleSystemOneExhausted(c *gin.Context, last *service.UpstreamFailoverError, platform string) {
+	if last.StatusCode == http.StatusTooManyRequests || last.StatusCode == 529 {
+		if id := last.ResponseHeaders.Get(typesafe.RequestIDHeader); id != "" {
+			c.Header(typesafe.RequestIDHeader, id)
+		}
+		if seconds := service.SystemOneRetryAfterSeconds(last.ResponseHeaders, service.DownstreamRetryAfterMaxSeconds(h.cfg)); seconds > 0 {
+			c.Header("Retry-After", strconv.Itoa(seconds))
+		}
+		if last.StatusCode == 529 {
+			// TypeSafe SDKs distinguish overload (529) from generic 5xx failures.
+			c.JSON(529, gin.H{"detail": "System One is temporarily overloaded"})
+		} else {
+			c.JSON(http.StatusTooManyRequests, gin.H{"detail": "System One rate limit exceeded"})
+		}
+		return
+	}
+	h.handleFailoverExhausted(c, last, platform, false)
 }
 
 func (h *GatewayHandler) recordSystemOneUsage(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, mapping service.ChannelMappingResult, model string, body []byte, result *service.SystemOneForwardResult, userID int64, pricingAt time.Time) {
@@ -278,7 +327,12 @@ func (h *GatewayHandler) recordSystemOneUsage(c *gin.Context, apiKey *service.AP
 	upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 	quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 	sessionID := service.ExtractClientSessionID(c)
-	requestPayloadHash := service.HashUsageRequestPayload(body)
+	var requestPayloadHash string
+	if upload := service.SystemOneMultipart(c); upload != nil {
+		requestPayloadHash = upload.PayloadHash(body)
+	} else {
+		requestPayloadHash = service.HashUsageRequestPayload(body)
+	}
 
 	// An interior pointer into SystemOneForwardResult would also retain its
 	// response body while usage waits in the queue. Copy only billing metadata.

@@ -1489,19 +1489,27 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 
 	filter := h.gatewayService.ChannelModelFilter(ctx, groupID)
 	if platform == service.PlatformComposite {
-		models := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
+		models, catalog := h.compositeAvailableModels(ctx, groupID, "", true)
 		if len(models) == 0 {
 			models = defaultModelIDsForPlatform(platform)
 		}
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 			models = apiKey.Group.ModelAllowlist.FilterForListing(models)
 		}
-		writeModelsList(c, platform, filter.FilterIDs(models))
+		writeClaudeModelsList(c, filter.FilterIDs(models), catalog.SupportsSystemOne)
 		return
 	}
 
 	// Get available models from account configurations for the selected group platform.
 	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
+	if service.PlatformSupportsSystemOne(platform) {
+		models := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
+		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
+			models = apiKey.Group.ModelAllowlist.FilterForListing(models)
+		}
+		writeClaudeModelsList(c, filter.FilterIDs(models), h.gatewayService.SystemOneModelFilter(ctx, groupID, platform))
+		return
+	}
 	if platform == service.PlatformAnthropic {
 		var group *service.Group
 		if apiKey != nil {
@@ -1543,13 +1551,8 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		writeGrokModelsList(c, filter.FilterIDs(xai.DefaultModelIDs()))
 		return
 	}
-	if platform == service.PlatformTypeSafe {
-		writeModelsList(c, platform, filter.FilterIDs([]string{typesafe.JevLatestModel}))
-		return
-	}
-
 	// Use the same platform catalogs as allowlisted and Codex discovery.
-	if platform == service.PlatformOpenCodeGo || platform == service.PlatformOllamaCloud {
+	if platform == service.PlatformOpenCodeGo {
 		writeModelsList(c, platform, filter.FilterIDs(defaultModelIDsForPlatform(platform)))
 		return
 	}
@@ -1623,7 +1626,7 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 		platform = group.Platform
 	}
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(ctx, groupID, service.CompositeRouteEndpointResponses, false)
+		availableModels, _ := h.compositeAvailableModels(ctx, groupID, service.CompositeRouteEndpointResponses, false)
 		fallbackModels := defaultCodexModelIDsForPlatform(service.PlatformComposite)
 		models := availableModels
 		if len(models) == 0 {
@@ -1652,13 +1655,13 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 // compositeAvailableModels lists the models the composite group can serve.
 // includeSystemOne adds TypeSafe models, which only work through /v1/systemone;
 // LLM client catalogs (Codex) must exclude them.
-func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) []string {
+func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) ([]string, service.CompositeModelCatalog) {
 	if h == nil || h.gatewayService == nil {
-		return nil
+		return nil, service.CompositeModelCatalog{}
 	}
 	seen := make(map[string]struct{})
 	models := make([]string, 0)
-	schedulablePlatforms := h.gatewayService.GetSchedulablePlatforms(ctx, groupID)
+	catalog := h.gatewayService.CompositeModelCatalog(ctx, groupID, endpoint, includeSystemOne)
 	for _, platform := range domain.CompositePrecedencePlatformIDs() {
 		if platform == service.PlatformTypeSafe && !includeSystemOne {
 			continue
@@ -1667,7 +1670,7 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 		if len(platformModels) == 0 && (platform != service.PlatformOpenAI || platformModels == nil) {
 			// CN 供应商没有静态默认模型列表（defaultModelIDsForPlatform 的
 			// default 分支是 Claude 列表），composite 下只暴露账号映射键。
-			if _, ok := schedulablePlatforms[platform]; ok && !service.IsMultiProtocolAPIKeyProvider(platform) {
+			if catalog.Platforms[platform] && !service.IsMultiProtocolAPIKeyProvider(platform) {
 				platformModels = defaultModelIDsForPlatform(platform)
 			}
 		}
@@ -1684,16 +1687,13 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 		}
 	}
 	// A route can expose a public ID that no account model mapping contains.
-	// On lookup failure, retain the existing account-derived catalog only.
-	if routeModels, err := h.gatewayService.GetCompositeRouteModels(ctx, groupID, endpoint, includeSystemOne); err == nil {
-		for _, model := range routeModels {
-			if _, ok := seen[model]; !ok {
-				seen[model] = struct{}{}
-				models = append(models, model)
-			}
+	for _, model := range catalog.RouteModels {
+		if _, ok := seen[model]; !ok {
+			seen[model] = struct{}{}
+			models = append(models, model)
 		}
 	}
-	return models
+	return models, catalog
 }
 
 func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
@@ -1705,6 +1705,10 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		writeGrokModelsList(c, modelIDs)
 		return
 	}
+	writeClaudeModelsList(c, modelIDs, nil)
+}
+
+func writeClaudeModelsList(c *gin.Context, modelIDs []string, supportsSystemOne func(string) bool) {
 	models := make([]claude.Model, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
 		models = append(models, claude.Model{
@@ -1714,7 +1718,22 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 			CreatedAt:   "2024-01-01T00:00:00Z",
 		})
 	}
-	writeModelsListResponse(c, models)
+	if supportsSystemOne == nil || c.Param("model") != "" {
+		writeModelsListResponse(c, models)
+		return
+	}
+	// TypeSafe SDKs read models[].name; other clients still need data[].id.
+	// Derive both from the same public IDs after group and channel filtering.
+	native := make([]gin.H, 0)
+	for _, id := range modelIDs {
+		if !strings.Contains(id, "*") && supportsSystemOne(id) {
+			native = append(native, gin.H{"name": id, "description": "System One model", "release_date": ""})
+		}
+	}
+	if id, ok := c.Request.Context().Value(ctxkey.ClientRequestID).(string); ok && id != "" {
+		c.Header(typesafe.RequestIDHeader, id)
+	}
+	c.JSON(http.StatusOK, gin.H{"object": "list", "data": models, "models": native})
 }
 
 func writeAllowlistedModelsList(c *gin.Context, platform string, modelIDs []string) {
@@ -1860,7 +1879,7 @@ func defaultModelIDsForPlatform(platform string) []string {
 	case service.PlatformOpenCodeGo:
 		return service.DefaultOpenCodeGoModelIDs()
 	case service.PlatformTypeSafe:
-		return []string{"jev-latest"}
+		return []string{typesafe.JevLatestModel}
 	case service.PlatformOllamaCloud:
 		return service.DefaultOllamaCloudModelIDs()
 	case service.PlatformComposite:
