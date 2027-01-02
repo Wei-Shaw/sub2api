@@ -12,12 +12,6 @@ import (
 const (
 	geminiProCacheStoragePrice   = 4.5e-6 // $4.50 / 1M tokens / 小时
 	geminiFlashCacheStoragePrice = 1e-6   // $1.00 / 1M tokens / 小时，Flash-Lite 同价
-
-	// 3.6/3.7/3.8 Flash 的优惠价 $0.50 / 1M tokens / 小时，有效期至 2026-12-31，
-	// 2027-01-01 起恢复为 geminiFlashCacheStoragePrice。AI Studio 价目页直接标注该优惠价；
-	// Vertex 价目页存储价标 $1.00，优惠以「按该模型净消费返还 50% 抵扣金」发放，
-	// 官方未明确存储费是否在返还范围内，两类账号统一按优惠价计。
-	geminiFlashPromoCacheStoragePrice = 0.5e-6
 )
 
 // geminiCacheStorageModelPrices 是已发布型号的存储单价。模型名等于前缀，或以「前缀-」开头
@@ -27,9 +21,9 @@ var geminiCacheStorageModelPrices = []struct {
 	price  float64
 }{
 	{"gemini-3.8-flash-cyber", geminiFlashCacheStoragePrice},
-	{"gemini-3.8-flash", geminiFlashPromoCacheStoragePrice},
-	{"gemini-3.7-flash", geminiFlashPromoCacheStoragePrice},
-	{"gemini-3.6-flash", geminiFlashPromoCacheStoragePrice},
+	{"gemini-3.8-flash", geminiFlashCacheStoragePrice},
+	{"gemini-3.7-flash", geminiFlashCacheStoragePrice},
+	{"gemini-3.6-flash", geminiFlashCacheStoragePrice},
 	{"gemini-3.5-flash-lite", geminiFlashCacheStoragePrice},
 	{"gemini-3.5-flash", geminiFlashCacheStoragePrice},
 	{"gemini-3.1-flash-lite", geminiFlashCacheStoragePrice},
@@ -44,8 +38,8 @@ var geminiCacheStorageModelPrices = []struct {
 }
 
 // builtinGeminiCacheStoragePrice 返回内置的显式缓存存储单价：先按已发布型号匹配，未命中时按系列兜底，
-// Pro 系列取 geminiProCacheStoragePrice，Flash 与 Flash-Lite 系列取 geminiFlashCacheStoragePrice（标准价，
-// 不套用优惠价）。其他 Gemini 模型与非 Gemini 模型返回 0。
+// Pro 系列取 geminiProCacheStoragePrice，Flash 与 Flash-Lite 系列取 geminiFlashCacheStoragePrice。
+// 其他 Gemini 模型与非 Gemini 模型返回 0。
 func builtinGeminiCacheStoragePrice(model string) float64 {
 	name := lastSegment(strings.ToLower(strings.TrimSpace(model)))
 	if !strings.HasPrefix(name, "gemini-") {
@@ -54,7 +48,7 @@ func builtinGeminiCacheStoragePrice(model string) float64 {
 	parts := strings.Split(name, "-")
 	lite := slices.Contains(parts, "lite")
 	for _, entry := range geminiCacheStorageModelPrices {
-		// Flash-Lite 变体只匹配 Flash-Lite 条目：gemini-3.8-flash-lite 不能落到 3.8 Flash 的优惠价。
+		// Flash-Lite 变体只匹配 Flash-Lite 条目，避免落到同版本号非 Lite 条目。
 		if lite != strings.HasSuffix(entry.prefix, "-lite") {
 			continue
 		}

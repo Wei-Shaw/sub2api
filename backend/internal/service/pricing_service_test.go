@@ -614,19 +614,22 @@ func TestBillingService_Gemini36FlashThinkingTierFallbacksAreBillable(t *testing
 		t.Run(model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, 0.75, cost.InputCost, 1e-12)
-			require.InDelta(t, 3.75, cost.OutputCost, 1e-12)
-			require.InDelta(t, 0.075, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, 4.575, cost.TotalCost, 1e-12)
+			require.InDelta(t, 1.5, cost.InputCost, 1e-12)
+			require.InDelta(t, 7.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, 0.15, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 9.15, cost.TotalCost, 1e-12)
+			priority, err := svc.CalculateCostWithServiceTier(model, tokens, 1, "priority")
+			require.NoError(t, err)
+			require.InDelta(t, 9.15*1.8, priority.TotalCost, 1e-12)
 		})
 	}
 }
 
 func TestPricingService_Gemini37FlashThinkingTiersUseBasePricing(t *testing.T) {
 	basePricing := &LiteLLMModelPricing{
-		InputCostPerToken:       0.75e-6,
-		OutputCostPerToken:      3.75e-6,
-		CacheReadInputTokenCost: 0.075e-6,
+		InputCostPerToken:       1.5e-6,
+		OutputCostPerToken:      7.5e-6,
+		CacheReadInputTokenCost: 0.15e-6,
 	}
 	svc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
 		"gemini-3.7-flash": basePricing,
@@ -659,19 +662,22 @@ func TestBillingService_Gemini37FlashThinkingTierFallbacksAreBillable(t *testing
 		t.Run(model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, 0.75, cost.InputCost, 1e-12)
-			require.InDelta(t, 3.75, cost.OutputCost, 1e-12)
-			require.InDelta(t, 0.075, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, 4.575, cost.TotalCost, 1e-12)
+			require.InDelta(t, 1.5, cost.InputCost, 1e-12)
+			require.InDelta(t, 7.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, 0.15, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 9.15, cost.TotalCost, 1e-12)
+			priority, err := svc.CalculateCostWithServiceTier(model, tokens, 1, "priority")
+			require.NoError(t, err)
+			require.InDelta(t, 9.15*1.8, priority.TotalCost, 1e-12)
 		})
 	}
 }
 
 func TestPricingService_Gemini38FlashThinkingTiersUseBasePricing(t *testing.T) {
 	basePricing := &LiteLLMModelPricing{
-		InputCostPerToken:       0.75e-6,
-		OutputCostPerToken:      3.75e-6,
-		CacheReadInputTokenCost: 0.075e-6,
+		InputCostPerToken:       1.5e-6,
+		OutputCostPerToken:      7.5e-6,
+		CacheReadInputTokenCost: 0.15e-6,
 	}
 	svc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
 		"gemini-3.8-flash": basePricing,
@@ -704,10 +710,13 @@ func TestBillingService_Gemini38FlashThinkingTierFallbacksAreBillable(t *testing
 		t.Run(model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, 0.75, cost.InputCost, 1e-12)
-			require.InDelta(t, 3.75, cost.OutputCost, 1e-12)
-			require.InDelta(t, 0.075, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, 4.575, cost.TotalCost, 1e-12)
+			require.InDelta(t, 1.5, cost.InputCost, 1e-12)
+			require.InDelta(t, 7.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, 0.15, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 9.15, cost.TotalCost, 1e-12)
+			priority, err := svc.CalculateCostWithServiceTier(model, tokens, 1, "priority")
+			require.NoError(t, err)
+			require.InDelta(t, 9.15*1.8, priority.TotalCost, 1e-12)
 		})
 	}
 }
