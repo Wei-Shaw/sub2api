@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -262,10 +263,18 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	state.FunctionTools = functionTools
 	state.ToolSearchDeclared = toolSearch
 	state.NamespaceTools = namespaceTools
+
+	var writeMu sync.Mutex
 	clientDisconnected := false
+	lastDownstreamWriteAt := time.Now()
 
 	writeEvents := func(events []apicompat.ResponsesStreamEvent) {
-		if clientDisconnected || len(events) == 0 {
+		if len(events) == 0 {
+			return
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if clientDisconnected {
 			return
 		}
 		writeStreamHeaders()
@@ -288,6 +297,55 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			}
 		}
 		c.Writer.Flush()
+		lastDownstreamWriteAt = time.Now()
+	}
+
+	// 上游（如 GLM 思考阶段）可能长时间不返回任何 chunk。写 SSE 注释行心跳，
+	// 避免 CLB/Nginx 等中间代理按空闲读超时断开下游连接；注释行不会进入客户端事件流。
+	// 与原生 Responses/Chat 路径共用 gateway.stream_keepalive_interval。
+	keepaliveInterval := time.Duration(0)
+	if s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
+		keepaliveInterval = time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second
+	}
+	if keepaliveInterval > 0 {
+		stopKeepalive := make(chan struct{})
+		keepaliveDone := make(chan struct{})
+		defer func() {
+			close(stopKeepalive)
+			<-keepaliveDone
+		}()
+		go func() {
+			defer close(keepaliveDone)
+			ticker := time.NewTicker(keepaliveInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopKeepalive:
+					return
+				case <-ticker.C:
+				}
+				writeMu.Lock()
+				if clientDisconnected || time.Since(lastDownstreamWriteAt) < keepaliveInterval {
+					writeMu.Unlock()
+					continue
+				}
+				writeStreamHeaders()
+				n, err := fmt.Fprint(c.Writer, ":\n\n")
+				recordOpenAIStreamKeepaliveBytes(c, n)
+				if err != nil {
+					clientDisconnected = true
+					writeMu.Unlock()
+					logger.L().Debug("openai responses chat fallback: client disconnected during keepalive, continuing to drain upstream for billing",
+						zap.Error(err),
+						zap.String("request_id", requestID),
+					)
+					return
+				}
+				c.Writer.Flush()
+				lastDownstreamWriteAt = time.Now()
+				writeMu.Unlock()
+			}
+		}()
 	}
 
 	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
@@ -338,15 +396,17 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	finalEvents := apicompat.FinalizeChatCompletionsResponsesStream(state)
 	s.cacheReasoningItemsFromEvents(finalEvents)
 	writeEvents(finalEvents)
+	writeMu.Lock()
 	if !clientDisconnected {
 		writeStreamHeaders()
 		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
 			clientDisconnected = true
-		}
-		if !clientDisconnected {
+		} else {
 			c.Writer.Flush()
 		}
+		lastDownstreamWriteAt = time.Now()
 	}
+	writeMu.Unlock()
 	if !scan.SawDone {
 		logCCStreamMissingDoneSentinel("openai responses chat fallback", requestID)
 	}

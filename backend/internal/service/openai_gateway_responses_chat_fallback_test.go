@@ -48,6 +48,65 @@ func TestForwardResponses_ChatFallbackPreservesProvidedStartTime(t *testing.T) {
 	}
 }
 
+func TestForwardResponses_ChatFallbackKeepaliveDuringUpstreamSilence(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"model":"glm-5.3-flash","input":"hello","stream":true}`)
+	pr, pw := io.Pipe()
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
+
+	cfg := rawChatCompletionsTestConfig()
+	cfg.Gateway.StreamKeepaliveInterval = 1
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       pr,
+	}}
+	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+	recorder := newOpenAIResponseFlushRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	type result struct {
+		forward *OpenAIForwardResult
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		forward, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, forceChatResponsesFallbackAccount(), body, time.Now())
+		done <- result{forward: forward, err: err}
+	}()
+
+	// 上游长时间不返回 chunk 时，回退路径也必须写出 SSE 注释心跳，
+	// 否则中间代理会按空闲读超时断开下游连接。
+	waitOpenAIResponseFlushCount(t, recorder, 1)
+	gotBody, _ := recorder.snapshot()
+	require.Equal(t, ":\n\n", gotBody)
+	require.Equal(t, "text/event-stream", recorder.header.Get("Content-Type"))
+	require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c),
+		"keepalive comments must not count as semantic output")
+
+	_, err := io.WriteString(pw, "data: {\"id\":\"chatcmpl_keepalive\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+	require.NoError(t, err)
+	_, err = io.WriteString(pw, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	require.NoError(t, pw.Close())
+
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.NotNil(t, got.forward)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for responses chat fallback to finish")
+	}
+
+	gotBody, _ = recorder.snapshot()
+	require.True(t, strings.HasPrefix(gotBody, ":\n\n"), "keepalive must be flushed before the first event: %q", gotBody)
+	require.Contains(t, gotBody, `"delta":"ok"`)
+	require.Contains(t, gotBody, "data: [DONE]\n\n")
+}
+
 func TestForwardResponses_CNGLMFinalCeiling(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, test := range []struct {
