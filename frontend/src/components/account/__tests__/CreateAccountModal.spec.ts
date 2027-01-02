@@ -515,6 +515,37 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     )
   })
 
+  it('shows the Responses image file offload toggle only for OpenAI-gateway API Key accounts', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-testid="create-responses-image-file-offload-toggle"]').exists()).toBe(
+      false
+    )
+
+    await selectButtonByText(wrapper, 'API Key')
+    expect(wrapper.find('[data-testid="create-responses-image-file-offload-toggle"]').exists()).toBe(
+      true
+    )
+    expect(wrapper.find('[data-testid="create-responses-image-file-offload-max-images-input"]').exists()).toBe(
+      false
+    )
+    await wrapper.get('[data-testid="create-responses-image-file-offload-toggle"]').trigger('click')
+    const maxInput = wrapper.get('[data-testid="create-responses-image-file-offload-max-images-input"]')
+    expect((maxInput.element as HTMLInputElement).value).toBe('512')
+    const ttlInput = wrapper.get('[data-testid="create-responses-image-file-offload-ttl-hours-input"]')
+    expect((ttlInput.element as HTMLInputElement).value).toBe('72')
+
+    await selectButtonByText(wrapper, 'DeepSeek')
+    expect(wrapper.find('[data-testid="create-responses-image-file-offload-toggle"]').exists()).toBe(
+      true
+    )
+
+    await selectButtonByText(wrapper, 'Anthropic')
+    expect(wrapper.find('[data-testid="create-responses-image-file-offload-toggle"]').exists()).toBe(
+      false
+    )
+  })
+
   it('sends Codex request compression only after the toggle is enabled', async () => {
     const untouched = await openCodexImportStep()
     await untouched.get('[data-testid="import-codex-session"]').trigger('click')

@@ -1119,6 +1119,93 @@ describe('EditAccountModal', () => {
     expect(wrapper.find('[data-testid="edit-codex-request-compression-toggle"]').exists()).toBe(false)
   })
 
+  it('loads and clears the Responses image file offload toggle for OpenAI-gateway API key accounts', async () => {
+    const account = buildAccount()
+    account.platform = 'deepseek'
+    account.type = 'apikey'
+    account.extra = { responses_image_file_offload: true }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="edit-responses-image-file-offload-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+
+    await toggle.trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.responses_image_file_offload).toBe(false)
+  })
+
+  it('submits the Responses image file offload toggle when switched on for OpenAI API key accounts', async () => {
+    const account = buildAccount()
+    account.platform = 'openai'
+    account.type = 'apikey'
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="edit-responses-image-file-offload-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+
+    await toggle.trigger('click')
+    const maxInput = wrapper.get('[data-testid="edit-responses-image-file-offload-max-images-input"]')
+    expect((maxInput.element as HTMLInputElement).value).toBe('512')
+    const ttlInput = wrapper.get('[data-testid="edit-responses-image-file-offload-ttl-hours-input"]')
+    expect((ttlInput.element as HTMLInputElement).value).toBe('72')
+    await maxInput.setValue('')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.responses_image_file_offload).toBe(true)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.responses_image_file_offload_max_images).toBe(0)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.responses_image_file_offload_ttl_hours).toBe(72)
+  })
+
+  it('loads and saves custom Responses image file offload max images and TTL hours', async () => {
+    const account = buildAccount()
+    account.platform = 'deepseek'
+    account.type = 'apikey'
+    account.extra = {
+      responses_image_file_offload: true,
+      responses_image_file_offload_max_images: 128,
+      responses_image_file_offload_ttl_hours: 24,
+    }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    const maxInput = wrapper.get('[data-testid="edit-responses-image-file-offload-max-images-input"]')
+    expect((maxInput.element as HTMLInputElement).value).toBe('128')
+    const ttlInput = wrapper.get('[data-testid="edit-responses-image-file-offload-ttl-hours-input"]')
+    expect((ttlInput.element as HTMLInputElement).value).toBe('24')
+
+    await maxInput.setValue('1024')
+    await ttlInput.setValue('12')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.responses_image_file_offload).toBe(true)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.responses_image_file_offload_max_images).toBe(1024)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.responses_image_file_offload_ttl_hours).toBe(12)
+  })
+
+  it('omits the Responses image file offload toggle for OpenAI OAuth accounts', async () => {
+    const account = buildAccount()
+    account.platform = 'openai'
+    account.type = 'oauth'
+    const wrapper = mountModal(account)
+
+    expect(wrapper.find('[data-testid="edit-responses-image-file-offload-toggle"]').exists()).toBe(false)
+  })
+
   it('writes the upstream request id header into extra only when it changes', async () => {
     const account = buildAccount()
     account.extra = { openai_compact_mode: 'force_on' }

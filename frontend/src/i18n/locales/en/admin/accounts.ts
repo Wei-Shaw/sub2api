@@ -754,6 +754,17 @@ export default {
         codexRequestCompression: 'Compress Codex requests (zstd)',
         codexRequestCompressionDesc:
           'Compresses HTTP request bodies sent to the ChatGPT Codex Responses endpoint with zstd, as the official Codex client does when signed in with ChatGPT. Greatly reduces upload traffic for long conversations. WebSocket traffic and /compact are not affected.',
+        responsesImageFileOffload: 'Offload Responses images to Files API (file_id)',
+        responsesImageFileOffloadDesc:
+          'Uploads inline base64 images (≥16 KiB) in Responses API requests once to the upstream /files endpoint and replaces repeated copies with file_id across turns. Greatly reduces outbound traffic and 413 errors for multimodal sessions on OpenAI, DeepSeek, and compatible providers; falls back to inline data on upload failure.',
+        responsesImageFileOffloadMaxImages: 'Max distinct images per request',
+        responsesImageFileOffloadMaxImagesPlaceholder: '0 or empty for unlimited',
+        responsesImageFileOffloadMaxImagesHint:
+          'Maximum distinct inline images offloaded per request (default 512). Set to 0 or leave empty for unlimited.',
+        responsesImageFileOffloadTTLHours: 'File expiration (hours)',
+        responsesImageFileOffloadTTLHoursPlaceholder: 'Default 72 (1-720)',
+        responsesImageFileOffloadTTLHoursHint:
+          'Upstream /files auto-expiration in hours (1–720, default 72). Lower values help stay within upstream file-count quotas.',
         codexFingerprintMode: 'Codex fingerprint convergence',
         codexFingerprintModeDesc: 'When multiple users share the same OAuth account, converge device/session identifiers to account-level stable values to reduce upstream-visible device and session count. Off by default (client identifiers pass through as-is); opt in explicitly when needed. Some accounts reported quota shrinkage after enabling convergence, so choose based on your own measurements.',
         codexFingerprintOff: 'Off (passthrough, default)',
