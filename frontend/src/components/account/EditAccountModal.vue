@@ -40,6 +40,8 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
+      <AccountUnavailableWindowsField v-model="unavailableWindows" />
+
       <!-- API Key fields (only for apikey type) -->
       <div v-if="account.type === 'apikey'" class="space-y-4">
         <div v-if="!isCNApiKeyAccount || editApiProtocol !== 'adaptive'">
@@ -3608,6 +3610,9 @@
 </template>
 
 <script setup lang="ts">
+import AccountUnavailableWindowsField from './AccountUnavailableWindowsField.vue'
+import { hasInvalidAccountUnavailableWindows } from './accountAvailability'
+import type { AccountUnavailableWindow } from '@/types'
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -4841,6 +4846,8 @@ const mixedChannelWarningMessageText = computed(() => {
   return mixedChannelWarningRawMessage.value
 })
 
+const unavailableWindows = ref<AccountUnavailableWindow[]>([])
+
 const form = reactive({
   name: '',
   notes: '',
@@ -4972,6 +4979,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   mixedChannelWarningAction.value = null
   form.name = newAccount.name
   form.notes = newAccount.notes || ''
+  unavailableWindows.value = (newAccount.unavailable_windows ?? []).map(window => ({
+    ...window,
+    days: [...window.days]
+  }))
   form.proxy_id = newAccount.proxy_id
   form.concurrency = newAccount.concurrency
   form.load_factor = newAccount.load_factor ?? null
@@ -6072,6 +6083,11 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
 }
 
 const handleSubmit = async () => {
+  if (hasInvalidAccountUnavailableWindows(unavailableWindows.value)) {
+    appStore.showError(t('admin.accounts.unavailableWindows.invalid'))
+    return
+  }
+
   if (!props.account) return
   const accountID = props.account.id
 
@@ -6107,6 +6123,10 @@ const handleSubmit = async () => {
   }
 
   const updatePayload: Record<string, unknown> = { ...form }
+  // Leave an untouched schedule out of unrelated edits, including edits from a stale form.
+  if (JSON.stringify(unavailableWindows.value) !== JSON.stringify(props.account.unavailable_windows ?? [])) {
+    updatePayload.unavailable_windows = unavailableWindows.value
+  }
   try {
     // 后端期望 proxy_id: 0 表示清除代理，而不是 null
     if (updatePayload.proxy_id === null) {

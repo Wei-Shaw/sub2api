@@ -237,3 +237,20 @@ func TestSchedulerMetadataAccountDropsInvalidUpstreamBillingProbe(t *testing.T) 
 		require.NotContains(t, metadata.Extra, service.UpstreamBillingProbeExtraKey)
 	}
 }
+
+func TestSchedulerCacheKeepsAccountAvailabilityInBothRecords(t *testing.T) {
+	account := service.Account{
+		ID: 24, Status: service.StatusActive, Schedulable: true,
+		UnavailableWindows: []service.AccountUnavailableWindow{
+			{Days: []int{1, 2, 3, 4, 5, 6, 7}, Start: "00:00", End: "00:00"},
+		},
+	}
+	full, metadata, err := marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	for _, payload := range [][]byte{full, metadata} {
+		var cached service.Account
+		require.NoError(t, json.Unmarshal(payload, &cached))
+		require.Equal(t, account.UnavailableWindows, cached.UnavailableWindows)
+		require.False(t, cached.IsSchedulable())
+	}
+}

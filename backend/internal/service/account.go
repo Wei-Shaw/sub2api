@@ -23,6 +23,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 )
 
+type AccountUnavailableWindow = domain.AccountUnavailableWindow
+
 type Account struct {
 	ID                      int64
 	Name                    string
@@ -48,7 +50,8 @@ type Account struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 
-	Schedulable bool
+	Schedulable        bool
+	UnavailableWindows []AccountUnavailableWindow `json:",omitempty"`
 
 	RateLimitedAt    *time.Time
 	RateLimitResetAt *time.Time
@@ -214,6 +217,9 @@ func (a *Account) IsSchedulable() bool {
 		return false
 	}
 	now := time.Now()
+	if a.UnavailableAt(now) {
+		return false
+	}
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return false
 	}
@@ -235,7 +241,7 @@ func (a *Account) IsSchedulable() bool {
 // IsCredentialUsableForShadow 报告本账号(作为某 spark 影子的母账号)的凭据/传输是否可被影子透传使用。
 //
 // 检查「凭据/账号/传输可用性」:
-//   - 账号 active(非禁用/删除);
+//   - 账号 active(非禁用/删除)，且不在账号不可用时段;
 //   - OAuth token 未过期(AutoPauseOnExpired+ExpiresAt);
 //   - 未处于 TempUnschedulableUntil 冷却期 —— 对 OpenAI 账号该字段由 401 鉴权失败 /
 //     token 刷新耗尽 / transport·proxy 故障写入(ratelimit/token_refresh/upstream_transport),
@@ -249,6 +255,9 @@ func (a *Account) IsCredentialUsableForShadow() bool {
 		return false
 	}
 	now := time.Now()
+	if a.UnavailableAt(now) {
+		return false
+	}
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return false
 	}

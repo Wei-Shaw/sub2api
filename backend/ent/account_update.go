@@ -10,12 +10,14 @@ import (
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
+	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/proxy"
 	"github.com/Wei-Shaw/sub2api/ent/usagelog"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
 // AccountUpdate is the builder for updating Account entities.
@@ -128,6 +130,18 @@ func (_u *AccountUpdate) SetCredentials(v map[string]interface{}) *AccountUpdate
 // SetExtra sets the "extra" field.
 func (_u *AccountUpdate) SetExtra(v map[string]interface{}) *AccountUpdate {
 	_u.mutation.SetExtra(v)
+	return _u
+}
+
+// SetUnavailableWindows sets the "unavailable_windows" field.
+func (_u *AccountUpdate) SetUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountUpdate {
+	_u.mutation.SetUnavailableWindows(v)
+	return _u
+}
+
+// AppendUnavailableWindows appends value to the "unavailable_windows" field.
+func (_u *AccountUpdate) AppendUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountUpdate {
+	_u.mutation.AppendUnavailableWindows(v)
 	return _u
 }
 
@@ -832,6 +846,14 @@ func (_u *AccountUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.Extra(); ok {
 		_spec.SetField(account.FieldExtra, field.TypeJSON, value)
 	}
+	if value, ok := _u.mutation.UnavailableWindows(); ok {
+		_spec.SetField(account.FieldUnavailableWindows, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedUnavailableWindows(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, account.FieldUnavailableWindows, value)
+		})
+	}
 	if value, ok := _u.mutation.ProxyFallbackOriginID(); ok {
 		_spec.SetField(account.FieldProxyFallbackOriginID, field.TypeInt64, value)
 	}
@@ -1268,6 +1290,18 @@ func (_u *AccountUpdateOne) SetCredentials(v map[string]interface{}) *AccountUpd
 // SetExtra sets the "extra" field.
 func (_u *AccountUpdateOne) SetExtra(v map[string]interface{}) *AccountUpdateOne {
 	_u.mutation.SetExtra(v)
+	return _u
+}
+
+// SetUnavailableWindows sets the "unavailable_windows" field.
+func (_u *AccountUpdateOne) SetUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountUpdateOne {
+	_u.mutation.SetUnavailableWindows(v)
+	return _u
+}
+
+// AppendUnavailableWindows appends value to the "unavailable_windows" field.
+func (_u *AccountUpdateOne) AppendUnavailableWindows(v []domain.AccountUnavailableWindow) *AccountUpdateOne {
+	_u.mutation.AppendUnavailableWindows(v)
 	return _u
 }
 
@@ -2001,6 +2035,14 @@ func (_u *AccountUpdateOne) sqlSave(ctx context.Context) (_node *Account, err er
 	}
 	if value, ok := _u.mutation.Extra(); ok {
 		_spec.SetField(account.FieldExtra, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.UnavailableWindows(); ok {
+		_spec.SetField(account.FieldUnavailableWindows, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedUnavailableWindows(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, account.FieldUnavailableWindows, value)
+		})
 	}
 	if value, ok := _u.mutation.ProxyFallbackOriginID(); ok {
 		_spec.SetField(account.FieldProxyFallbackOriginID, field.TypeInt64, value)

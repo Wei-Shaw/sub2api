@@ -66,7 +66,7 @@ func (r *transientExpiryAccountRepo) ListSchedulableByPlatform(context.Context, 
 }
 
 func TestSchedulerSnapshotRecoversTransientCooldownWithoutIntervalRebuild(t *testing.T) {
-	for _, field := range []string{"rate_limit_reset_at", "overload_until", "temp_unschedulable_until"} {
+	for _, field := range []string{"rate_limit_reset_at", "overload_until", "temp_unschedulable_until", "unavailable_windows"} {
 		t.Run(field, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				until := time.Now().Add(30 * time.Second)
@@ -75,6 +75,11 @@ func TestSchedulerSnapshotRecoversTransientCooldownWithoutIntervalRebuild(t *tes
 				cooling := ready
 				cooling.ID = 2
 				switch field {
+				case "unavailable_windows":
+					local := time.Now().In(accountScheduleZone)
+					cooling.UnavailableWindows = []AccountUnavailableWindow{{
+						Days: []int{1, 2, 3, 4, 5, 6, 7}, Start: local.Format("15:04"), End: local.Add(time.Minute).Format("15:04"),
+					}}
 				case "rate_limit_reset_at":
 					cooling.RateLimitResetAt = &until
 				case "overload_until":
@@ -113,7 +118,7 @@ func TestSchedulerSnapshotRecoversTransientCooldownWithoutIntervalRebuild(t *tes
 				require.Len(t, cache.accounts, 4, "the stored pool retains cooling and expired configured members")
 				require.Equal(t, 1, repo.calls)
 
-				time.Sleep(31 * time.Second)
+				time.Sleep(61 * time.Second)
 				require.True(t, cooling.IsSchedulable(), "the account's own cooldown has expired")
 				accounts, _, err = svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
 				require.NoError(t, err)

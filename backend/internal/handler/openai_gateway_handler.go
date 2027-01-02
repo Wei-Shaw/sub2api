@@ -3868,6 +3868,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// 已打开的连接生效。
 		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
 		// Passthrough ingress does not invoke BeforeTurn for the first frame.
+		if account.UnavailableAt(time.Now()) {
+			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "upstream account is unavailable, please reconnect")
+			return
+		}
 		if err := checkSimpleModeTurnBilling(wsAttemptCtx); err != nil {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 			return
@@ -3954,6 +3958,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return mapping.MappedModel, nil
 			},
 			BeforeTurn: func(turn int) error {
+				if turn > 1 && !h.gatewayService.OpenAIWSScheduleAllowsTurn(wsAttemptCtx, account) {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "upstream account is unavailable, please reconnect", nil)
+				}
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)

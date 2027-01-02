@@ -176,6 +176,8 @@ type OpenAIRefreshTokenRequest struct {
 }
 
 type OpenAICodexPATCreateRequest struct {
+	UnavailableWindows []service.AccountUnavailableWindow `json:"unavailable_windows"`
+
 	AccessToken             string         `json:"access_token" binding:"required"`
 	Name                    string         `json:"name"`
 	Notes                   *string        `json:"notes"`
@@ -454,6 +456,7 @@ func (h *OpenAIOAuthHandler) CreateAccountFromCodexPAT(c *gin.Context) {
 
 	account, err := h.adminService.CreateAccount(c.Request.Context(), &service.CreateAccountInput{
 		Name:                  buildOpenAICodexPATAccountName(req.Name, tokenInfo),
+		UnavailableWindows:    req.UnavailableWindows,
 		Notes:                 req.Notes,
 		Platform:              service.PlatformOpenAI,
 		Type:                  service.AccountTypeOAuth,

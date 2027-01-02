@@ -22,6 +22,8 @@ import (
 const codexImportClockSkewSeconds int64 = 120
 
 type CodexSessionImportRequest struct {
+	UnavailableWindows *[]service.AccountUnavailableWindow `json:"unavailable_windows"`
+
 	Content                 string         `json:"content"`
 	Contents                []string       `json:"contents"`
 	Name                    string         `json:"name"`
@@ -281,6 +283,7 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 			mergedCredentials := mergeCodexImportCredentials(existing.Credentials, credentials, item)
 			mergedExtra := mergeCodexImportMap(existing.Extra, extra)
 			updateInput := &service.UpdateAccountInput{
+				UnavailableWindows: req.UnavailableWindows,
 				Credentials:        mergedCredentials,
 				Extra:              mergedExtra,
 				Concurrency:        req.Concurrency,
@@ -332,7 +335,12 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 			continue
 		}
 
+		var unavailableWindows []service.AccountUnavailableWindow
+		if req.UnavailableWindows != nil {
+			unavailableWindows = *req.UnavailableWindows
+		}
 		account, createErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
+			UnavailableWindows:    unavailableWindows,
 			Name:                  accountName,
 			Notes:                 req.Notes,
 			Platform:              service.PlatformOpenAI,

@@ -68,7 +68,7 @@ vi.mock('@/stores/auth', () => ({
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
-  return { ...actual, useI18n: () => ({ t: (key: string) => key }) }
+  return { ...actual, useI18n: () => ({ locale: { value: 'en' }, t: (key: string, params?: { time?: string }) => params?.time ? `${key} ${params.time}` : key }) }
 })
 
 const DataTableStub = defineComponent({
@@ -464,6 +464,34 @@ describe('admin AccountsView lite account list', () => {
       expect.objectContaining({ lite: '1' }),
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
+    wrapper.unmount()
+  })
+
+  it('shows a closed upstream and updates at the scheduled reopening without reloading the list', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-16T18:59:59+08:00'))
+    listAccounts.mockResolvedValueOnce({
+      items: [
+        { ...listRow, unavailable_windows: [{ days: [1], start: '13:00', end: '19:00' }] },
+        { ...listRow, id: 43, name: 'other upstream' }
+      ],
+      total: 2, page: 1, page_size: 20, pages: 1
+    })
+    const wrapper = mountView(true, true)
+    await flushPromises()
+
+    const row = wrapper.get('[data-account-name="compact row"]')
+    const status = row.get('[data-testid="account-schedule-status"]')
+    expect(status.text()).toContain('admin.accounts.status.scheduleUnavailable')
+    expect(status.text()).toContain('19:00')
+    expect(wrapper.get('[data-account-name="other upstream"]').find('[data-testid="account-schedule-status"]').exists()).toBe(false)
+    expect(row.text()).not.toContain('admin.accounts.status.active')
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(row.find('[data-testid="account-schedule-status"]').exists()).toBe(false)
+    expect(row.text()).toContain('admin.accounts.status.active')
+    expect(listAccounts).toHaveBeenCalledTimes(1)
+    expect(getById).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

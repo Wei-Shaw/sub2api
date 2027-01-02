@@ -2081,6 +2081,27 @@ func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accoun
 	return account, nil
 }
 
+// OpenAIWSScheduleAllowsTurn rechecks an already selected account for a new turn.
+// Unlike HTTP, an open WebSocket does not run account selection for every turn.
+func (s *OpenAIGatewayService) OpenAIWSScheduleAllowsTurn(ctx context.Context, selected *Account) bool {
+	if selected == nil {
+		return false
+	}
+	latest := selected
+	var err error
+	if s.schedulerSnapshot != nil {
+		latest, err = s.schedulerSnapshot.GetAccount(ctx, selected.ID)
+		// Do not replace a fresh DB selection with an older cached schedule.
+		if latest != nil && latest.UpdatedAt.Before(selected.UpdatedAt) {
+			latest = selected
+		}
+	} else if s.accountRepo != nil {
+		latest, err = s.accountRepo.GetByID(ctx, selected.ID)
+	}
+	return err == nil && latest != nil && !latest.UnavailableAt(time.Now()) &&
+		parentHealthyForShadow(latest, s.parentAccountLookup(ctx))
+}
+
 // filterGrokFreeQuotaAccountsForOpenAI applies the same local free soft-gate as
 // GatewayService / advanced scheduler, for OpenAI-compatible legacy selection.
 func (s *OpenAIGatewayService) filterGrokFreeQuotaAccountsForOpenAI(ctx context.Context, accounts []Account) []Account {

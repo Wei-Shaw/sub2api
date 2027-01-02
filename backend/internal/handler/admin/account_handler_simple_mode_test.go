@@ -141,7 +141,8 @@ func TestAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t *testing.T) 
 	account := service.Account{
 		ID: 3, Name: "account", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Status: service.StatusActive,
 		GroupIDs: []int64{7, 9}, Groups: []*service.Group{richGroup, historicalComposite},
-		AccountGroups: []service.AccountGroup{{AccountID: 3, GroupID: 7, Group: richGroup}, {AccountID: 3, GroupID: 9, Group: historicalComposite}},
+		AccountGroups:      []service.AccountGroup{{AccountID: 3, GroupID: 7, Group: richGroup}, {AccountID: 3, GroupID: 9, Group: historicalComposite}},
+		UnavailableWindows: []service.AccountUnavailableWindow{{Days: []int{1}, Start: "08:00", End: "12:00"}},
 	}
 	svc := &simpleModeAccountService{stubAdminService: newStubAdminService(), account: account}
 	svc.accounts = []service.Account{account}
@@ -162,6 +163,7 @@ func TestAccountHandlerSimpleModeLitePreservesCompactShapeAndETag(t *testing.T) 
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &payload))
 	require.Len(t, payload.Data.Items, 1)
 	require.Equal(t, []any{float64(7)}, payload.Data.Items[0]["group_ids"])
+	require.Equal(t, []any{map[string]any{"days": []any{float64(1)}, "start": "08:00", "end": "12:00"}}, payload.Data.Items[0]["unavailable_windows"])
 	require.NotContains(t, payload.Data.Items[0], "groups")
 	require.NotContains(t, payload.Data.Items[0], "account_groups")
 

@@ -30,7 +30,8 @@ func isPinnedCodexModelsAccountUsable(account *Account) bool {
 	if account == nil || !account.IsActive() || !account.Schedulable {
 		return false
 	}
-	if account.AutoPauseOnExpired && account.ExpiresAt != nil && !account.ExpiresAt.After(time.Now()) {
+	now := time.Now()
+	if account.UnavailableAt(now) || (account.AutoPauseOnExpired && account.ExpiresAt != nil && !account.ExpiresAt.After(now)) {
 		return false
 	}
 	return true

@@ -2294,6 +2294,8 @@ type AccountMutation struct {
 	_type                       *string
 	credentials                 *map[string]interface{}
 	extra                       *map[string]interface{}
+	unavailable_windows         *[]domain.AccountUnavailableWindow
+	appendunavailable_windows   []domain.AccountUnavailableWindow
 	proxy_fallback_origin_id    *int64
 	addproxy_fallback_origin_id *int64
 	concurrency                 *int
@@ -2784,6 +2786,57 @@ func (m *AccountMutation) OldExtra(ctx context.Context) (v map[string]interface{
 // ResetExtra resets all changes to the "extra" field.
 func (m *AccountMutation) ResetExtra() {
 	m.extra = nil
+}
+
+// SetUnavailableWindows sets the "unavailable_windows" field.
+func (m *AccountMutation) SetUnavailableWindows(duw []domain.AccountUnavailableWindow) {
+	m.unavailable_windows = &duw
+	m.appendunavailable_windows = nil
+}
+
+// UnavailableWindows returns the value of the "unavailable_windows" field in the mutation.
+func (m *AccountMutation) UnavailableWindows() (r []domain.AccountUnavailableWindow, exists bool) {
+	v := m.unavailable_windows
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUnavailableWindows returns the old "unavailable_windows" field's value of the Account entity.
+// If the Account object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AccountMutation) OldUnavailableWindows(ctx context.Context) (v []domain.AccountUnavailableWindow, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUnavailableWindows is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUnavailableWindows requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUnavailableWindows: %w", err)
+	}
+	return oldValue.UnavailableWindows, nil
+}
+
+// AppendUnavailableWindows adds duw to the "unavailable_windows" field.
+func (m *AccountMutation) AppendUnavailableWindows(duw []domain.AccountUnavailableWindow) {
+	m.appendunavailable_windows = append(m.appendunavailable_windows, duw...)
+}
+
+// AppendedUnavailableWindows returns the list of values that were appended to the "unavailable_windows" field in this mutation.
+func (m *AccountMutation) AppendedUnavailableWindows() ([]domain.AccountUnavailableWindow, bool) {
+	if len(m.appendunavailable_windows) == 0 {
+		return nil, false
+	}
+	return m.appendunavailable_windows, true
+}
+
+// ResetUnavailableWindows resets all changes to the "unavailable_windows" field.
+func (m *AccountMutation) ResetUnavailableWindows() {
+	m.unavailable_windows = nil
+	m.appendunavailable_windows = nil
 }
 
 // SetProxyID sets the "proxy_id" field.
@@ -4138,7 +4191,7 @@ func (m *AccountMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AccountMutation) Fields() []string {
-	fields := make([]string, 0, 31)
+	fields := make([]string, 0, 32)
 	if m.created_at != nil {
 		fields = append(fields, account.FieldCreatedAt)
 	}
@@ -4165,6 +4218,9 @@ func (m *AccountMutation) Fields() []string {
 	}
 	if m.extra != nil {
 		fields = append(fields, account.FieldExtra)
+	}
+	if m.unavailable_windows != nil {
+		fields = append(fields, account.FieldUnavailableWindows)
 	}
 	if m.proxy != nil {
 		fields = append(fields, account.FieldProxyID)
@@ -4258,6 +4314,8 @@ func (m *AccountMutation) Field(name string) (ent.Value, bool) {
 		return m.Credentials()
 	case account.FieldExtra:
 		return m.Extra()
+	case account.FieldUnavailableWindows:
+		return m.UnavailableWindows()
 	case account.FieldProxyID:
 		return m.ProxyID()
 	case account.FieldProxyFallbackOriginID:
@@ -4329,6 +4387,8 @@ func (m *AccountMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldCredentials(ctx)
 	case account.FieldExtra:
 		return m.OldExtra(ctx)
+	case account.FieldUnavailableWindows:
+		return m.OldUnavailableWindows(ctx)
 	case account.FieldProxyID:
 		return m.OldProxyID(ctx)
 	case account.FieldProxyFallbackOriginID:
@@ -4444,6 +4504,13 @@ func (m *AccountMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetExtra(v)
+		return nil
+	case account.FieldUnavailableWindows:
+		v, ok := value.([]domain.AccountUnavailableWindow)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUnavailableWindows(v)
 		return nil
 	case account.FieldProxyID:
 		v, ok := value.(int64)
@@ -4842,6 +4909,9 @@ func (m *AccountMutation) ResetField(name string) error {
 		return nil
 	case account.FieldExtra:
 		m.ResetExtra()
+		return nil
+	case account.FieldUnavailableWindows:
+		m.ResetUnavailableWindows()
 		return nil
 	case account.FieldProxyID:
 		m.ResetProxyID()

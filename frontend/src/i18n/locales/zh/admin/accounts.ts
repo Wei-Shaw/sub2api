@@ -80,6 +80,23 @@ export default {
       searchAccounts: '搜索账号...',
       notes: '备注',
       notesPlaceholder: '请输入备注',
+      unavailableWindows: {
+        title: '不可用时段',
+        hint: '按北京时间每周重复，适用于使用该上游账号的所有分组。结束时间早于开始时间时跨到次日，00:00 到 00:00 表示全天。',
+        add: '添加时段',
+        remove: '移除',
+        start: '开始时间',
+        end: '结束时间',
+        windowLabel: '不可用时段 {index}',
+        invalid: '每条时段至少选择一天，并填写不同的开始和结束时间。全天可填 00:00 到 00:00。',
+        day1: '周一',
+        day2: '周二',
+        day3: '周三',
+        day4: '周四',
+        day5: '周五',
+        day6: '周六',
+        day7: '周日',
+      },
       notesHint: '备注可选',
       // Filter options
       allPlatforms: '全部平台',
@@ -484,7 +501,10 @@ export default {
         creditsExhaustedUntil: 'AI Credits 已用尽，预计 {time} 恢复',
         overloadedUntil: '负载过重，重置时间：{time}',
         viewTempUnschedDetails: '查看临时不可调度详情',
-        tempUnschedulableUntil: '预计 {time} 恢复'
+        tempUnschedulableUntil: '预计 {time} 恢复',
+        scheduleUnavailable: '时段不可用',
+        scheduleResumes: '北京时间 {time} 解除限制',
+        scheduleNoResume: '无计划恢复时间'
       },
       tempUnschedulable: {
         title: '临时不可调度',
