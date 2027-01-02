@@ -147,10 +147,7 @@ func (h *GroupHandler) scopedAdminListGroupModels(c *gin.Context) {
 			status = ""
 		}
 	}
-	search := strings.TrimSpace(c.Query("search"))
-	if len(search) > 100 {
-		search = search[:100]
-	}
+	search := pagination.NormalizeSearch(c.Query("search"), 100)
 	groups, total, err := api.ScopedAdminListGroupModels(c.Request.Context(), pagination.PaginationParams{Page: page, PageSize: size}, all, c.Query("platform"), status, search)
 	if err != nil {
 		response.ErrorFrom(c, err)
