@@ -68,12 +68,8 @@ func chatDuplicateFields(fields []chatJSONField, names ...string) bool {
 	return false
 }
 
-func chatContentAudioStatus(raw json.RawMessage) (bool, bool) {
-	var parts []json.RawMessage
-	if json.Unmarshal(raw, &parts) != nil {
-		return false, false
-	}
-	hasAudio, duplicate := false, false
+func chatContentMediaStatus(parts []json.RawMessage) (hasAudio, ambiguousAudio, hasVideo bool) {
+	duplicate := false
 	for _, part := range parts {
 		fields := chatJSONFields(part)
 		duplicate = duplicate || chatDuplicateFields(fields, "type", "text", "image_url", "file", "input_audio", "prompt_cache_breakpoint")
@@ -81,8 +77,14 @@ func chatContentAudioStatus(raw json.RawMessage) (bool, bool) {
 			switch {
 			case strings.EqualFold(field.name, "type"):
 				var partType string
-				if json.Unmarshal(field.value, &partType) == nil && partType == "input_audio" {
+				if json.Unmarshal(field.value, &partType) != nil {
+					continue
+				}
+				switch partType {
+				case "input_audio":
 					hasAudio = true
+				case "video_url", "video":
+					hasVideo = true
 				}
 			case strings.EqualFold(field.name, "input_audio"):
 				duplicate = duplicate || chatDuplicateFields(chatJSONFields(field.value), "data", "format")
@@ -93,7 +95,7 @@ func chatContentAudioStatus(raw json.RawMessage) (bool, bool) {
 			}
 		}
 	}
-	return hasAudio, hasAudio && duplicate
+	return hasAudio, hasAudio && duplicate, hasVideo
 }
 
 func chatRequestHasAmbiguousAudio(raw []byte) bool {
@@ -112,7 +114,11 @@ func chatRequestHasAmbiguousAudio(raw []byte) bool {
 			messageAudio := false
 			for _, messageField := range messageFields {
 				if strings.EqualFold(messageField.name, "content") {
-					contentAudio, contentAmbiguous := chatContentAudioStatus(messageField.value)
+					var parts []json.RawMessage
+					if json.Unmarshal(messageField.value, &parts) != nil {
+						continue
+					}
+					contentAudio, contentAmbiguous, _ := chatContentMediaStatus(parts)
 					messageAudio = messageAudio || contentAudio
 					ambiguous = ambiguous || contentAmbiguous
 				}

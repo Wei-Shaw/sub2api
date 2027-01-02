@@ -1213,6 +1213,98 @@ func TestForwardAsRawChatCompletions_UpstreamRequestIgnoresClientCancel(t *testi
 	require.NoError(t, upstream.lastReq.Context().Err())
 }
 
+func TestForwardAsChatCompletions_PreservesVideoInputs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		extra  map[string]any
+		part   string
+		stream bool
+	}{
+		{"unknown", nil, `{"type":"video_url","video_url":{"url":"https://media.example/clip.mp4","fps":2}}`, true},
+		{"supported", map[string]any{openai_compat.ExtraKeyResponsesSupported: true}, `{"type":"video_url","video_url":{"url":"ms://file-id"},"fps":1}`, false},
+		{"frames", map[string]any{openai_compat.ExtraKeyResponsesSupported: true}, `{"type":"video","video":["https://media.example/1.jpg","https://media.example/2.jpg"]}`, false},
+		{"unsupported", map[string]any{openai_compat.ExtraKeyResponsesSupported: false}, `{"type":"video_url","video_url":{"file_id":"file-id"}}`, false},
+		{"forced chat", map[string]any{openai_compat.ExtraKeyResponsesMode: "force_chat_completions"}, `{"type":"video_url","video_url":{"url":"data:video/mp4;base64,AAAA"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"alias","stream":%t,"reasoning_effort":"none","messages":[
+				{"role":"system","content":"describe"},
+				{"role":"user","content":[{"type":"text","text":"watch"},%s,{"type":"text","text":"carefully"}]},
+				{"role":"assistant","content":"ok"},{"role":"user","content":"what happened?"}]}`, tc.stream, tc.part))
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			account := rawChatCompletionsTestAccount()
+			account.Extra = tc.extra
+			account.Credentials["model_mapping"] = map[string]any{"alias": "provider-model"}
+			contentType := "application/json"
+			response := `{"id":"chatcmpl_test","model":"provider-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}`
+			if tc.stream {
+				contentType = "text/event-stream"
+				response = `data: {"id":"chatcmpl_test","object":"chat.completion.chunk","model":"provider-model","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}
+
+data: [DONE]
+
+`
+			}
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{contentType}},
+				Body: io.NopCloser(strings.NewReader(response)),
+			}}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+			require.Len(t, upstream.requests, 1)
+			require.Equal(t, "/v1/chat/completions", upstream.lastReq.URL.Path)
+			require.NoError(t, err)
+			require.Equal(t, "/v1/chat/completions", result.UpstreamEndpoint)
+			require.Equal(t, "provider-model", gjson.GetBytes(upstream.lastBody, "model").String())
+			require.Equal(t, "none", gjson.GetBytes(upstream.lastBody, "reasoning_effort").String())
+			require.JSONEq(t, gjson.GetBytes(body, "messages").Raw, gjson.GetBytes(upstream.lastBody, "messages").Raw)
+			require.Equal(t, 9, result.Usage.InputTokens)
+			require.Equal(t, 4, result.Usage.OutputTokens)
+			if tc.stream {
+				require.True(t, gjson.GetBytes(upstream.lastBody, "stream_options.include_usage").Bool())
+				require.Contains(t, rec.Body.String(), "data: [DONE]")
+			}
+		})
+	}
+}
+
+func TestForwardAsChatCompletions_ForcedResponsesRejectsVideoBeforeSending(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, committed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("committed=%t", committed), func(t *testing.T) {
+			body := []byte(`{"model":"provider-model","stream":true,"messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"https://media.example/private.mp4"}},{"type":"text","text":"describe"}]}]}`)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			if committed {
+				c.Header("Content-Type", "text/event-stream")
+				c.Writer.Flush()
+			}
+			account := rawChatCompletionsTestAccount()
+			account.Extra = map[string]any{openai_compat.ExtraKeyResponsesMode: "force_responses"}
+			upstream := &httpUpstreamRecorder{err: errors.New("unexpected upstream request")}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+			require.Error(t, err)
+			require.Empty(t, upstream.requests)
+			if committed {
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.True(t, strings.HasPrefix(rec.Body.String(), "data: "))
+			} else {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+			}
+			require.Contains(t, rec.Body.String(), "invalid_request_error")
+			require.Contains(t, rec.Body.String(), "video_url")
+			require.NotContains(t, rec.Body.String(), "private.mp4")
+		})
+	}
+}
+
 func TestForwardAsChatCompletions_UnknownResponsesSupportFallbackUsesVersionedChatURL(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

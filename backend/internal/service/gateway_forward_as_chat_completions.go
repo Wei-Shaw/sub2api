@@ -75,7 +75,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		ReplayAnthropicThinking: chatReplaysAnthropicThinking(mappedModel),
 	})
 	if err != nil {
-		writeChatInputAudioValidationError(c, err)
+		writeChatMediaValidationError(c, err)
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
 	if err := validateClaude55Request(body, mappedModel); err != nil {

@@ -13,6 +13,33 @@ import (
 // ChatCompletionsToResponses tests
 // ---------------------------------------------------------------------------
 
+func TestChatCompletionsToResponses_VideoRequiresNativeChat(t *testing.T) {
+	for _, content := range []string{
+		`[{"type":"video_url","video_url":{"url":"https://example.com/clip.mp4"}}]`,
+		`[{"type":"text","text":"describe"},{"type":"video","video":["frame1","frame2"]}]`,
+	} {
+		req := &ChatCompletionsRequest{Messages: []ChatMessage{
+			{Role: "user", Content: json.RawMessage(`[{"type":"input_audio","input_audio":{"format":"wav","data":"YQ=="}}]`)},
+			{Role: "user", Content: json.RawMessage(content)},
+		}}
+		for _, convert := range []func(*ChatCompletionsRequest) (*ResponsesRequest, error){ChatCompletionsToResponses, ChatCompletionsToResponsesForGemini} {
+			resp, err := convert(req)
+			require.ErrorIs(t, err, ErrUnsupportedInputVideo)
+			require.Nil(t, resp)
+		}
+	}
+}
+
+func TestChatCompletionsToResponses_VideoMentionIsText(t *testing.T) {
+	req := &ChatCompletionsRequest{Messages: []ChatMessage{{Role: "user", Content: json.RawMessage(
+		`[{"type":"text","text":"Explain {\"type\":\"video_url\"}"},{"type":"image_url","image_url":{"url":"https://example.com/video.jpg"}}]`,
+	)}}}
+	resp, err := ChatCompletionsToResponses(req)
+	require.NoError(t, err)
+	require.Contains(t, string(resp.Input), "video_url")
+	require.Contains(t, string(resp.Input), "input_image")
+}
+
 func TestChatCompletionsToResponses_BasicText(t *testing.T) {
 	req := &ChatCompletionsRequest{
 		Model: "gpt-4o",

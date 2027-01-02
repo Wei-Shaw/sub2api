@@ -46,6 +46,10 @@ func ChatCompletionsToResponsesWithOptions(req *ChatCompletionsRequest, opts Cha
 
 var ErrUnsupportedInputAudio = errors.New("input_audio is not supported on this conversion route")
 
+// ErrUnsupportedInputVideo prevents lossy conversion of provider-specific video
+// URLs, file references and frame lists into a text-only Responses request.
+var ErrUnsupportedInputVideo = errors.New("video_url and video inputs require a native Chat Completions route")
+
 func ChatCompletionsToResponsesForGemini(req *ChatCompletionsRequest) (*ResponsesRequest, error) {
 	return ChatCompletionsToResponsesForGeminiWithMinOutputTokens(req, DefaultMinMaxOutputTokens)
 }
@@ -64,17 +68,23 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, op
 	converted := *req
 	converted.Messages = append([]ChatMessage(nil), req.Messages...)
 	messageAudio := make(map[int]map[int]string)
+	unsupportedAudio := false
 	for index, message := range converted.Messages {
 		var rawParts []json.RawMessage
 		if json.Unmarshal(message.Content, &rawParts) != nil {
 			continue
 		}
-		hasAudio, ambiguous := chatContentAudioStatus(message.Content)
+		hasAudio, ambiguous, hasVideo := chatContentMediaStatus(rawParts)
+		if hasVideo {
+			return nil, ErrUnsupportedInputVideo
+		}
 		if !hasAudio {
 			continue
 		}
 		if !allowAudio || message.Role != "user" {
-			return nil, newInputAudioValidationError("%w", ErrUnsupportedInputAudio)
+			// A later video part can route the entire conversation to native Chat.
+			unsupportedAudio = true
+			continue
 		}
 		if ambiguous {
 			return nil, newInputAudioValidationError("invalid input_audio: duplicate content fields")
@@ -128,6 +138,9 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, op
 			converted.Messages[index].Content = content
 			messageAudio[index] = audioParts
 		}
+	}
+	if unsupportedAudio {
+		return nil, newInputAudioValidationError("%w", ErrUnsupportedInputAudio)
 	}
 	req = &converted
 	if err := openai.ValidateGPT61ReasoningEffort(req.Model, req.ReasoningEffort); err != nil {
