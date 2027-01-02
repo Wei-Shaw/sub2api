@@ -244,6 +244,16 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
+				if isClaudeFiveHourSelectionFailure(err) {
+					setClaudeFiveHourLimitRetryHint(c)
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					if streamStarted {
+						h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage, true)
+					} else {
+						h.chatCompletionsErrorResponse(c, http.StatusTooManyRequests, "rate_limit_error", claudeFiveHourLimitMessage)
+					}
+					return
+				}
 				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, groupPlatform, err)
 				cls = classifySelectionFailureError(err, cls)
 				if !cls.ModelNotFound {
@@ -734,6 +744,11 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 	if lastErr != nil && service.IsOpenAISilentRefusalErrorBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		writeError(http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage())
+		return
+	}
+	if isClaudeFiveHourFailover(lastErr) {
+		setClaudeFiveHourLimitRetryHint(c)
+		writeError(statusCode, "rate_limit_error", claudeFiveHourLimitMessage)
 		return
 	}
 	writeError(statusCode, "server_error", "All available accounts exhausted")
