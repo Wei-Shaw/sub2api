@@ -1173,6 +1173,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return nil, wsErr
 	}
 
+	// Apply HTTP-only aliases after Codex tool policy and the native WS branch.
+	if aliased, changed, aliasErr := aliasOpenAIResponsesHistoryToolNames(c, account, body); aliasErr != nil {
+		return nil, aliasErr
+	} else if changed {
+		body = aliased
+		requestView = newOpenAIRequestView(body)
+		reqBody = nil
+	}
 	reasoningEffort := extractOpenAIReasoningEffortFromView(requestView, upstreamModel, billingModel, originalModel)
 	// 国产模型默认 effort 补充：此处 reqModel 已被 mapping 重写为 billingModel。
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
