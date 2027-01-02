@@ -28,10 +28,11 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 
 > 支付宝官方 / 微信官方与易支付可以同时作为后台服务商实例存在，但前台始终只展示 `支付宝`、`微信支付` 两个可见按钮。管理员需要分别为这两个按钮选择唯一支付来源：官方或易支付。官方渠道直接对接 API，资金直达商户账户，手续费更低；易支付通过第三方平台聚合，接入门槛更低。
 
-> **易支付服务商推荐**：以下两家均为兼容易支付协议的第三方聚合支付，按资金通道与结算方式选择：
+> **易支付服务商推荐**：以下三家均为兼容易支付协议的第三方服务，按资金通道与结算方式选择：
 >
 > - **国内渠道 / 人民币结算** — [ZPay](https://z-pay.cn/?uid=23808)（`https://z-pay.cn/?uid=23808`）：支付宝 / 微信官方 API 直连，手续费 **1.6%**；资金直达商家账户，**T+1 自动到账**。支持**个人用户**（无营业执照）每日 1 万元以内交易；拥有营业执照则无限额。链接含 [Sub2ApiPay](https://github.com/touwaeriol/sub2apipay) 原作者 [@touwaeriol](https://github.com/touwaeriol) 的邀请码，介意可去掉。
 > - **国际渠道 / USDT 或美元结算** — [启润支付](https://merchant.kyrenpay.com/?code=SUB2API)（`https://merchant.kyrenpay.com/?code=SUB2API`）：为 AI 项目提供低门槛国际收款通道，支持国际版微信支付与支付宝，本地货币支付、美元结算。微信 2.5%、支付宝 2.5%；多种提现方式，海外公司账户提现手续费 20 美金，USDT 提现手续费 30 美金 + 0.4% 流水，以 **USDT 或美元** 到账。无资质审核、注册即用，使用门槛最低；提现门槛略高，适合**不使用国内支付渠道、无法接受 Stripe 高达 6%+ 手续费、流水较大，且拥有美元或 USDT 渠道可接收提现资金**的用户。启润支付开户费 200 美元，通过本链接注册（含 Sub2Api 作者 [@Wei-Shaw](https://github.com/Wei-Shaw) 邀请码）可**免开户费**，介意可去掉。
+> - **链上 USDT / USDC 直收（非托管）** — [HashNut](https://business.hashnut.com)（`https://business.hashnut.com`）：买家用 USDT / USDC 付款，钱直接进你自己的钱包地址，HashNut 不经手资金，没有平台余额，也没有提现这一步。网络：TRON（USDT）、BNB Chain、Ethereum、Polygon、Solana（USDT / USDC）。不按笔抽成，按每月主网流水定档：每月 1,000 美元以内免费，1 万美元以内 19 美元/月。易支付 API 地址 `https://pay.hashnut.com/epay`，Sub2API 配置见 [HashNut 文档](https://business.hashnut.com/docs/epay#sub2api)。不收微信、支付宝和银行卡，适合买家本身用稳定币付款的站点；业务须在中国大陆以外运营（开通时需确认）。本条由 HashNut 团队提交，链接不含邀请码。
 >
 > 支付渠道的安全性、稳定性及合规性请自行鉴别，本项目不对任何第三方支付服务商做担保或背书。
 
