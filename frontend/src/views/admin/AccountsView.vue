@@ -1,8 +1,8 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <TablePageLayout class="accounts-page">
       <template #filters>
-        <div class="flex flex-wrap-reverse items-start justify-between gap-3">
+        <div class="account-toolbar flex flex-wrap-reverse items-start justify-between gap-3 lg:gap-2">
           <AccountTableFilters
             v-model:searchQuery="params.search"
             :filters="params"
@@ -12,6 +12,7 @@
             @update:searchQuery="debouncedReload"
           />
           <AccountTableActions
+            class="lg:ml-auto lg:gap-2"
             :loading="loading"
             @refresh="handleManualRefresh"
             @create="showCreate = true"
@@ -223,7 +224,7 @@
             <span class="font-mono text-xs text-gray-500 dark:text-gray-400">#{{ value }}</span>
           </template>
           <template #cell-name="{ row, value }">
-            <div class="flex flex-col">
+            <div class="flex flex-col lg:max-w-56 lg:whitespace-normal lg:[overflow-wrap:anywhere]">
               <div class="flex items-center gap-1">
                 <HelpTooltip
                   v-if="accountHomepageUrl(row)"
@@ -327,6 +328,7 @@
           </template>
           <template #cell-usage="{ row }">
             <AccountUsageCell
+              class="lg:leading-4 lg:[&_button]:min-h-6"
               :account="row"
               :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
               :today-stats-loading="todayStatsLoading"
@@ -466,7 +468,7 @@
         </DataTable>
         </div>
       </template>
-      <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
+      <template #pagination><Pagination v-if="pagination.total > 0" class="lg:py-1" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
     <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
@@ -2720,6 +2722,37 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+@screen lg {
+  .accounts-page.table-page-layout {
+    @apply gap-2;
+  }
+
+  .account-toolbar :deep(.input),
+  .account-toolbar :deep(.select-trigger),
+  .account-toolbar :deep(.btn) {
+    @apply py-1.5;
+  }
+
+  .account-toolbar :deep(.select-trigger) {
+    @apply gap-1 px-2;
+  }
+
+  /* 保留虚拟列表占位行和空状态单元格的高度。 */
+  .accounts-page :deep(.table-wrapper th),
+  .accounts-page :deep(.table-wrapper td:not([colspan])) {
+    @apply px-2 py-1.5;
+  }
+
+  /* 勾选列宽度与名称列的 sticky 偏移保持一致。 */
+  .accounts-page :deep(.table-wrapper .sticky-col-left-first) {
+    width: var(--select-col-width);
+  }
+
+  .accounts-page :deep(.sticky-col-left-first input) {
+    @apply mx-auto block;
+  }
+}
+
 .account-tools-menu-item {
   @apply flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700;
 }
