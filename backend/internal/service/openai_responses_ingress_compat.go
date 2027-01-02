@@ -24,7 +24,7 @@ func normalizeOpenAIResponsesLegacyIngress(body []byte) ([]byte, bool, error) {
 	return normalizeOpenAIResponsesLegacyIngressWithConfig(nil, body)
 }
 
-func normalizeOpenAIResponsesLegacyIngressValidated(cfg *config.Config, body []byte, validated bool) ([]byte, bool, error) {
+func normalizeOpenAIResponsesLegacyIngressValidated(cfg *config.Config, body []byte, validated bool, platform string) ([]byte, bool, error) {
 	if len(body) == 0 {
 		return body, false, nil
 	}
@@ -52,17 +52,17 @@ func normalizeOpenAIResponsesLegacyIngressValidated(cfg *config.Config, body []b
 			}
 		}
 	}
-	return normalizeOpenAIResponsesLegacyIngressWithConfig(cfg, body)
+	return normalizeOpenAIResponsesLegacyIngressForUpstream(cfg, body, "", platform)
 }
 
 func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []byte) ([]byte, bool, error) {
-	return normalizeOpenAIResponsesLegacyIngressForUpstream(cfg, body, "")
+	return normalizeOpenAIResponsesLegacyIngressForUpstream(cfg, body, "", "")
 }
 
 // normalizeOpenAIResponsesLegacyIngressForUpstream also applies the history
 // rules of the mapped upstream model to legacy messages. Callers that do not
 // know the upstream model pass an empty string and keep history as sent.
-func normalizeOpenAIResponsesLegacyIngressForUpstream(cfg *config.Config, body []byte, upstreamModel string) ([]byte, bool, error) {
+func normalizeOpenAIResponsesLegacyIngressForUpstream(cfg *config.Config, body []byte, upstreamModel, platform string) ([]byte, bool, error) {
 	if len(body) == 0 {
 		return body, false, nil
 	}
@@ -102,6 +102,7 @@ func normalizeOpenAIResponsesLegacyIngressForUpstream(cfg *config.Config, body [
 			hasNativeInput := hasInput && input != nil
 			if !hasNativeInput {
 				request["input"] = legacy.input
+				fitWebSearchTools(platform, legacy.tools)
 				applyLegacyResponsesTopLevelFields(request, legacy)
 				delete(request, "previous_response_id")
 			}
@@ -146,7 +147,7 @@ type convertedLegacyResponsesMessages struct {
 	maxOutputTokens    *int
 	temperature        *float64
 	topP               *float64
-	tools              any
+	tools              []apicompat.ResponsesTool
 	reasoning          any
 	toolChoice         any
 	serviceTier        string

@@ -274,6 +274,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		}
 		responsesReq.Model = upstreamModel
 		normalizeResponsesRequestServiceTier(responsesReq)
+		fitWebSearchTools(account.Platform, responsesReq.Tools)
 		responsesBody, err = json.Marshal(responsesReq)
 		if err != nil {
 			return nil, fmt.Errorf("marshal responses request: %w", err)

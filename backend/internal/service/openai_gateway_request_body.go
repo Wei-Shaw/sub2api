@@ -2175,7 +2175,7 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 	changed := false
 	if account.IsOpenAIOAuthLike() {
 		var err error
-		normalized, changed, err = normalizeOpenAIResponsesLegacyIngressWithConfig(opts.Config, body)
+		normalized, changed, err = normalizeOpenAIResponsesLegacyIngressForUpstream(opts.Config, body, "", account.Platform)
 		if err != nil {
 			return body, false, err
 		}

@@ -63,7 +63,7 @@ func (s *GatewayService) ForwardAsResponses(
 
 	// Legacy messages need the final upstream model to decide which history to keep.
 	ingressModel := resolveAnthropicResponsesModel(account, gjson.GetBytes(body, "model").String())
-	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressForUpstream(s.cfg, body, ingressModel)
+	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressForUpstream(s.cfg, body, ingressModel, account.Platform)
 	if err != nil {
 		return nil, err
 	}
