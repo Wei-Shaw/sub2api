@@ -99,6 +99,7 @@ func provideCleanupFromLifecycle(lifecycle *AppLifecycle) func() {
 }
 
 func provideCleanup(
+	dingTalkOrganization *handler.DingTalkOrganizationHandler,
 	entClient *ent.Client,
 	rdb *redis.Client,
 	opsMetricsCollector *service.OpsMetricsCollector,
@@ -153,6 +154,7 @@ func provideCleanup(
 	pluginManager *service.PluginManager,
 ) func() {
 	return provideAppLifecycle(
+		dingTalkOrganization,
 		entClient,
 		rdb,
 		opsMetricsCollector,
@@ -209,6 +211,7 @@ func provideCleanup(
 }
 
 func provideAppLifecycle(
+	dingTalkOrganization *handler.DingTalkOrganizationHandler,
 	entClient *ent.Client,
 	rdb *redis.Client,
 	opsMetricsCollector *service.OpsMetricsCollector,
@@ -287,6 +290,10 @@ func provideAppLifecycle(
 	// Background schedulers & queue consumers that should stop as soon as a
 	// retiring worker begins draining (guarded by bgStopOnce so they never run twice).
 	backgroundSteps := []cleanupStep{
+		{"DingTalkDailySync", func() error {
+			dingTalkOrganization.StopDailySync()
+			return nil
+		}},
 		{"OpenAIQuotaAutoResetService", func() error {
 			if openAIAutoReset != nil {
 				openAIAutoReset.Stop()
