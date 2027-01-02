@@ -191,10 +191,10 @@
               ]"
               @click="editAccountMode = opt.value"
             >
-              {{ t(`admin.accounts.cnProviders.accountMode.${opt.labelKey}`) }}
+              {{ t(account.platform === 'stepfun' && opt.value === 'coding' ? 'admin.accounts.cnProviders.accountMode.stepPlan' : `admin.accounts.cnProviders.accountMode.${opt.labelKey}`) }}
             </button>
           </div>
-          <p class="input-hint">{{ t(`admin.accounts.cnProviders.accountMode.${editAccountMode}Desc`) }}</p>
+          <p class="input-hint">{{ t(account.platform === 'stepfun' && editAccountMode === 'coding' ? 'admin.accounts.cnProviders.accountMode.stepPlanDesc' : `admin.accounts.cnProviders.accountMode.${editAccountMode}Desc`) }}</p>
         </div>
         <!-- API Protocol Selection (CN providers / OpenCode) -->
         <div v-if="isCNApiKeyAccount">
@@ -3698,6 +3698,7 @@ import {
   validateHeaderOverrideRows,
   cnSupportsNativeResponses,
   defaultCNAdaptiveBaseUrls,
+  syncProviderModeUrls,
   defaultCNBaseUrl,
   isCNProviderPlatform,
   HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY,
@@ -4023,20 +4024,14 @@ watch(editAccountMode, (mode, previousMode) => {
       )
     }
   }
+  syncProviderModeUrls(editAdaptiveBaseUrls.value, adaptivePresetPlatform.value, previousMode, mode)
   if (editApiProtocol.value === 'adaptive') {
-    const previousDefaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, previousMode)
-    const nextDefaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, mode)
-    for (const item of editAdaptiveProtocolOptions.value) {
-      if (!editAdaptiveBaseUrls.value[item.value] || editAdaptiveBaseUrls.value[item.value] === previousDefaults[item.value]) {
-        editAdaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
-      }
-    }
     editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
     return
   }
   const previousDefault = defaultCNBaseUrl(props.account!.platform, previousMode, editApiProtocol.value)
   const nextDefault = defaultCNBaseUrl(props.account!.platform, mode, editApiProtocol.value)
-  if (!editBaseUrl.value.trim() || editBaseUrl.value.trim() === previousDefault) {
+  if (!editBaseUrl.value.trim() || editBaseUrl.value.trim().replace(/\/+$/, '') === previousDefault) {
     editBaseUrl.value = nextDefault
   }
 })

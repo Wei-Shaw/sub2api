@@ -348,7 +348,7 @@ export const GROK_BASE_URL_PRESETS: GrokBaseUrlPreset[] = [
 export type CnAccountMode = 'payg' | 'coding'
 export type OpenCodeAccountMode = 'zen' | 'go'
 export type OllamaCloudAccountMode = 'ollama_legacy' | 'ollama_credits'
-export type CnProviderPlatform = 'kimi' | 'zhipu' | 'deepseek' | 'minimax'
+export type CnProviderPlatform = 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'stepfun'
 
 /** adaptive 按入站协议（或按模型规则）选择原生端点。 */
 export type CnApiProtocol = 'adaptive' | 'chat_completions' | 'anthropic' | 'responses'
@@ -357,7 +357,7 @@ export type CnNativeApiProtocol = Exclude<CnApiProtocol, 'adaptive'>
 const NATIVE_API_PROTOCOLS: CnNativeApiProtocol[] = ['chat_completions', 'anthropic', 'responses']
 
 export function isCNProviderPlatform(platform: string): platform is CnProviderPlatform {
-  return platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax'
+  return platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax' || platform === 'stepfun'
 }
 
 /** 平台是否为多协议 API Key 供应商（平台清单中带 profile）。 */
@@ -593,6 +593,14 @@ export const CN_BASE_URL_PRESETS: Record<CnProviderPlatform, CnBaseUrlPreset[]> 
     { mode: 'payg', protocol: 'anthropic', label: 'DeepSeek Anthropic', url: 'https://api.deepseek.com/anthropic' },
     { mode: 'payg', protocol: 'responses', label: 'DeepSeek Responses', url: 'https://api.deepseek.com' }
   ],
+  stepfun: [
+    { mode: 'payg', protocol: 'chat_completions', label: 'StepFun API', url: 'https://api.stepfun.com/v1' },
+    { mode: 'payg', protocol: 'anthropic', label: 'StepFun API', url: 'https://api.stepfun.com' },
+    { mode: 'payg', protocol: 'responses', label: 'StepFun API', url: 'https://api.stepfun.com/v1' },
+    { mode: 'coding', protocol: 'chat_completions', label: 'Step Plan', url: 'https://api.stepfun.com/step_plan/v1' },
+    { mode: 'coding', protocol: 'anthropic', label: 'Step Plan', url: 'https://api.stepfun.com/step_plan' },
+    { mode: 'coding', protocol: 'responses', label: 'Step Plan', url: 'https://api.stepfun.com/step_plan/v1' }
+  ],
   minimax: [
     { mode: 'payg', protocol: 'chat_completions', label: 'MiniMax CN', url: 'https://api.minimaxi.com/v1' },
     { mode: 'payg', protocol: 'anthropic', label: 'MiniMax CN Anthropic', url: 'https://api.minimaxi.com/anthropic' },
@@ -641,6 +649,22 @@ export function defaultCNAdaptiveBaseUrls(
     chat_completions: baseUrls.chat_completions ?? '',
     anthropic: baseUrls.anthropic ?? '',
     responses: baseUrls.responses ?? ''
+  }
+}
+
+// 模式切换时同步暂未使用的协议端点，避免回到 adaptive 后仍走旧套餐。
+// 只替换空值和之前的官方默认值，保留用户填写的中转地址。
+export function syncProviderModeUrls(
+  urls: Record<CnNativeApiProtocol, string>,
+  platform: string,
+  previousMode: string,
+  mode: string
+) {
+  const previous = defaultCNAdaptiveBaseUrls(platform, previousMode)
+  const next = defaultCNAdaptiveBaseUrls(platform, mode)
+  for (const protocol of providerNativeProtocols(platform, mode)) {
+    const current = urls[protocol]?.trim().replace(/\/+$/, '')
+    if (!current || current === previous[protocol]) urls[protocol] = next[protocol]
   }
 }
 
@@ -704,6 +728,17 @@ function officialAccountAPISupported(account: CNUsageCellAccount, mode: string):
 export function cnQuotaCellVisible(account: CNUsageCellAccount): boolean {
   const { platform } = account
   const mode = cnUsageCellAccountMode(account)
+  if (platform === 'stepfun') {
+    if (mode !== 'coding' || account.type !== 'apikey') return false
+    const urls = [accountChatBaseUrl(account, mode)]
+    if (account.credentials?.api_protocol === 'adaptive') {
+      const bases = account.credentials.api_base_urls as Record<string, unknown> | undefined
+      for (const url of [bases?.anthropic, bases?.responses]) {
+        if (typeof url === 'string' && url.trim()) urls.push(url.trim())
+      }
+    }
+    return urls.every(url => /^https:\/\/api\.stepfun\.com(?::443)?\/step_plan(?:\/v1)?\/*$/i.test(url))
+  }
   if (platform === 'opencode_go') return mode !== 'zen'
   // Command Code、Cline：订阅窗口与积分由一次探测同时刷新。
   if (OFFICIAL_ACCOUNT_API_PLATFORMS.includes(platform)) return officialAccountAPISupported(account, mode)

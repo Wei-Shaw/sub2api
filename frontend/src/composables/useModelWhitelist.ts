@@ -259,6 +259,10 @@ const doubaoModels = [
   'doubao-1.5-pro-vision-32k', 'doubao-1.5-thinking-pro'
 ]
 
+const stepfunModels = [
+  'step-5', 'step-3.7-flash', 'step-3.5-flash-2603', 'step-3.5-flash', 'deepseek-v4.1-flash'
+]
+
 // MiniMax
 const minimaxModels = [
   'MiniMax-M4', 'MiniMax-M4-Highspeed',
@@ -322,6 +326,7 @@ const allModelsList: string[] = Array.from(new Set([
   ...moonshotModels,
   ...doubaoModels,
   ...minimaxModels,
+  ...stepfunModels,
   ...baiduModels,
   ...sparkModels,
   ...hunyuanModels,
@@ -589,6 +594,7 @@ export function getModelsByPlatform(platform: string): string[] {
     ]
     case 'doubao': return doubaoModels
     case 'minimax': return minimaxModels
+    case 'stepfun': return stepfunModels
     case 'baidu': return baiduModels
     case 'spark': return sparkModels
     case 'hunyuan': return hunyuanModels

@@ -46,6 +46,24 @@ describe('CNProviderQuotaCell', () => {
     queryQuota.mockReset()
   })
 
+  it('renders the Step Plan subscription percentage without inventing a reset time', async () => {
+    const wrapper = mount(CNProviderQuotaCell, {
+      props: {
+        account: {
+          ...account,
+          platform: 'stepfun',
+          extra: { stepfun_monthly_used_percent: 38.5625, stepfun_usage_updated_at: new Date().toISOString() }
+        }
+      }
+    })
+    await flushPromises()
+    expect(queryQuota).not.toHaveBeenCalled()
+    const bar = wrapper.getComponent(UsageProgressBar)
+    expect(bar.props('label')).toBe('admin.accounts.cnProviders.windowMonthly')
+    expect(bar.props('utilization')).toBe(38.5625)
+    expect(bar.props('resetsAt')).toBeFalsy()
+  })
+
   it('renders tier rows through the shared UsageProgressBar inside the account table cell', async () => {
     queryQuota.mockResolvedValue({
       success: true,

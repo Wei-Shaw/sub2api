@@ -56,6 +56,14 @@ func TestCNProviderBalanceCheckRunOnceProbesCodingPlanQuota(t *testing.T) {
 		PlatformKimi:    {kimiActive, kimiPaused, kimiInactive},
 		PlatformZhipu:   {zhipuCoding},
 		PlatformMiniMax: {minimaxCoding},
+		PlatformStepFun: {
+			{ID: 6, Platform: PlatformStepFun, Type: AccountTypeAPIKey, Status: StatusActive,
+				Credentials: map[string]any{"account_mode": "coding"}},
+			{ID: 7, Platform: PlatformStepFun, Type: AccountTypeAPIKey, Status: StatusActive,
+				Credentials: map[string]any{"account_mode": "coding", "base_url": "https://relay.example/v1"}},
+			{ID: 8, Platform: PlatformStepFun, Type: AccountTypeAPIKey, Status: StatusActive,
+				Credentials: map[string]any{"account_mode": "payg"}},
+		},
 	}}
 	prober := &fakeCNQuotaProber{}
 	svc := &CNProviderBalanceCheckService{
@@ -66,7 +74,7 @@ func TestCNProviderBalanceCheckRunOnceProbesCodingPlanQuota(t *testing.T) {
 
 	svc.runOnce()
 
-	require.ElementsMatch(t, []int64{1, 2, 4, 5}, prober.probed)
+	require.ElementsMatch(t, []int64{1, 2, 4, 5, 6}, prober.probed)
 }
 
 // runOnceZhipuQuota 在 quotaService 缺失时安全跳过（Start 门控不启动的老部署路径）。

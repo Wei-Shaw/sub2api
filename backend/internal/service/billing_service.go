@@ -1036,6 +1036,20 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 
+	// StepFun USD API prices, independent of Step Plan subscription credits.
+	// https://platform.stepfun.ai/docs/en/guides/pricing/details
+	s.fallbackPrices["step-5"] = &ModelPricing{
+		InputPricePerToken: 1e-6, OutputPricePerToken: 2.7e-6, CacheReadPricePerToken: 0.1e-6,
+	}
+	s.fallbackPrices["step-5-preview"] = s.fallbackPrices["step-5"]
+	s.fallbackPrices["step-3.7-flash"] = &ModelPricing{
+		InputPricePerToken: 0.2e-6, OutputPricePerToken: 1.15e-6, CacheReadPricePerToken: 0.04e-6,
+	}
+	s.fallbackPrices["step-3.5-flash"] = &ModelPricing{
+		InputPricePerToken: 0.1e-6, OutputPricePerToken: 0.3e-6, CacheReadPricePerToken: 0.02e-6,
+	}
+	s.fallbackPrices["step-3.5-flash-2603"] = s.fallbackPrices["step-3.5-flash"]
+
 	// ---- MiniMax M 系列 ----
 	// Source: https://platform.minimax.io/docs/guides/pricing-paygo
 	s.fallbackPrices["minimax-m4"] = &ModelPricing{
@@ -1563,6 +1577,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["kimi-k2"]
 	}
 
+	if strings.HasPrefix(modelLower, "step-") {
+		return s.fallbackPrices[modelLower]
+	}
 	// MiniMax M 系列（M4 / M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
 	switch modelID {
 	case "minimax-m4", "minimax-m4-highspeed":

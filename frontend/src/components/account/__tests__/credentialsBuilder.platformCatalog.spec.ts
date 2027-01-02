@@ -59,16 +59,16 @@ const legacyZenRules = [
 ]
 
 function legacyIsMultiProtocol(platform: string): boolean {
-  return ['kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline', 'ollama_cloud'].includes(platform)
+  return ['kimi', 'zhipu', 'deepseek', 'minimax', 'stepfun', 'opencode_go', 'command_code', 'cline', 'ollama_cloud'].includes(platform)
 }
 
 function legacySupportsResponses(platform: string): boolean {
-  return ['deepseek', 'kimi', 'minimax', 'opencode_go', 'command_code', 'ollama_cloud'].includes(platform)
+  return ['deepseek', 'kimi', 'minimax', 'stepfun', 'opencode_go', 'command_code', 'ollama_cloud'].includes(platform)
 }
 
 function legacyHeaderOverride(platform: string, type: string): boolean {
   // ollama_cloud：后端 IsHeaderOverrideCapable 一直放行 apikey，旧前端漏列，改由清单驱动后对齐。
-  if (['anthropic', 'openai', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline', 'ollama_cloud'].includes(platform)) {
+  if (['anthropic', 'openai', 'kimi', 'zhipu', 'deepseek', 'minimax', 'stepfun', 'opencode_go', 'command_code', 'cline', 'ollama_cloud'].includes(platform)) {
     return type === 'apikey'
   }
   if (platform === 'grok') return type === 'apikey' || type === 'oauth'
@@ -144,6 +144,18 @@ afterEach(() => {
 })
 
 describe('credentialsBuilder derives multi-protocol data from the platform catalog', () => {
+  it('shows monthly Step Plan usage only for official subscription accounts', () => {
+    const account = { platform: 'stepfun', type: 'apikey' }
+    const credentials = { account_mode: 'coding', api_protocol: 'adaptive' }
+    expect(cnQuotaCellVisible(account)).toBe(false)
+    expect(cnQuotaCellVisible({ ...account, credentials })).toBe(true)
+    expect(cnBalanceCellVisible({ ...account, credentials })).toBe(false)
+    expect(cnQuotaCellVisible({
+      ...account,
+      credentials: { ...credentials, api_base_urls: { responses: 'https://relay.example/v1' } }
+    })).toBe(false)
+  })
+
   it('matches the legacy predicates for every platform', () => {
     for (const platform of probePlatforms) {
       expect(isMultiProtocolApiKeyPlatform(platform), platform).toBe(legacyIsMultiProtocol(platform))

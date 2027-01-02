@@ -142,8 +142,8 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	if provider == PlatformCline {
 		return s.queryClineUsage(ctx, account)
 	}
-	if provider != PlatformKimi && provider != PlatformZhipu && provider != PlatformMiniMax && provider != PlatformOpenCodeGo {
-		return nil, infraerrors.New(http.StatusBadRequest, "CN_QUOTA_NOT_CODING_PLAN", "account is not a kimi/zhipu/minimax coding plan or opencode go account")
+	if provider != PlatformKimi && provider != PlatformZhipu && provider != PlatformMiniMax && provider != PlatformStepFun && provider != PlatformOpenCodeGo {
+		return nil, infraerrors.New(http.StatusBadRequest, "CN_QUOTA_NOT_CODING_PLAN", "account does not support subscription quota queries")
 	}
 
 	apiKey := strings.TrimSpace(account.GetCNAPIKey())
@@ -173,6 +173,9 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		if zhipuOrg != "" {
 			targetURL += "?type=2"
 		}
+	case PlatformStepFun:
+		targetURL = DefaultStepPlanBaseURL + "/v1/usage"
+		authHeader = "Bearer " + apiKey
 	case PlatformMiniMax:
 		targetURL = minimaxQuotaURL(baseURL)
 		authHeader = "Bearer " + apiKey
@@ -255,6 +258,9 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	case PlatformZhipu:
 		tiers = parseZhipuTokenTiers(gjson.GetBytes(bodyBytes, "data"))
 		result.PlanLevel = strings.TrimSpace(gjson.GetBytes(bodyBytes, "data.level").String())
+	case PlatformStepFun:
+		tiers = parseStepPlanUsageTiers(bodyBytes)
+		result.PlanLevel = strings.TrimSpace(gjson.GetBytes(bodyBytes, "plan.name").String())
 	case PlatformMiniMax:
 		if status := gjson.GetBytes(bodyBytes, "base_resp.status_code"); status.Exists() && status.Int() != 0 {
 			msg := strings.TrimSpace(gjson.GetBytes(bodyBytes, "base_resp.status_msg").String())
@@ -284,6 +290,9 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	result.CredentialValid = true
 
 	updates := cnQuotaExtraUpdates(provider, tiers, now)
+	if provider == PlatformStepFun && tiers[0].ResetAt == "" {
+		updates[cnExtraKey(provider, cnExtraSuffixMonthlyReset)] = nil
+	}
 	// 只对 5h/weekly/monthly 三档通吃的供应商清理缺席窗口；Command Code 与
 	// Cline 走各自的取舍（抓取失败时保留月度），不在这里处理。
 	if provider == PlatformKimi || provider == PlatformZhipu || provider == PlatformMiniMax || provider == PlatformOpenCodeGo {
@@ -758,6 +767,30 @@ func parseZhipuTokenTiers(data gjson.Result) []CNQuotaTier {
 		tiers = append(tiers, CNQuotaTier{Window: "weekly", UsedPercent: weekly.percentage, ResetAt: weekly.resetISO})
 	}
 	return tiers
+}
+
+// https://platform.stepfun.com/docs/zh/step-plan/usage
+// Only the subscription bucket represents monthly usage. Add-ons have their
+// own expiry dates, and a subscription expiry is not a reset time.
+func parseStepPlanUsageTiers(body []byte) []CNQuotaTier {
+	if !gjson.ValidBytes(body) || gjson.GetBytes(body, "plan.family").String() != "token" ||
+		gjson.GetBytes(body, "quota.state").String() != "known" {
+		return nil
+	}
+	for _, bucket := range gjson.GetBytes(body, "quota.credit_buckets").Array() {
+		if bucket.Get("type").String() != "subscription" {
+			continue
+		}
+		used := bucket.Get("used_percent")
+		if used.Type != gjson.Number || used.Float() < 0 || used.Float() > 100 {
+			return nil
+		}
+		return []CNQuotaTier{{
+			Window: "monthly", UsedPercent: used.Float(),
+			ResetAt: cnMillisToRFC3339(bucket.Get("resets_at_ms").Int()),
+		}}
+	}
+	return nil
 }
 
 // cnQuotaExtraUpdates 根据 tier 列表构造 provider 维度的 Extra 快照更新。

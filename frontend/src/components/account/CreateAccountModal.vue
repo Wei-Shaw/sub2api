@@ -188,7 +188,7 @@
             TypeSafe / Jev
           </button>
         </div>
-        <!-- 国产厂商：Kimi / Zhipu GLM / DeepSeek / MiniMax -->
+        <!-- 国产厂商：Kimi / Zhipu GLM / DeepSeek / MiniMax / StepFun -->
         <div class="mt-2 flex flex-wrap rounded-lg bg-gray-100 p-1 dark:bg-dark-700" data-testid="platform-row-cn">
           <button
             type="button"
@@ -241,6 +241,19 @@
           >
             <PlatformIcon platform="minimax" size="sm" />
             MiniMax
+          </button>
+          <button
+            type="button"
+            @click="selectCNPlatform('stepfun')"
+            :class="[
+              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              form.platform === 'stepfun'
+                ? 'bg-white text-blue-600 shadow-sm dark:bg-dark-600 dark:text-blue-400'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+            ]"
+          >
+            <PlatformIcon platform="stepfun" size="sm" />
+            StepFun
           </button>
         </div>
 
@@ -775,7 +788,7 @@
               <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.cnProviders.accountMode.paygDesc') }}</span>
             </div>
           </button>
-          <!-- Coding Plan (kimi / zhipu only — DeepSeek has no coding plan) -->
+          <!-- Subscription plan -->
           <button
             v-if="form.platform !== 'deepseek'"
             type="button"
@@ -798,8 +811,8 @@
               <Icon name="bolt" size="sm" />
             </div>
             <div>
-              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.cnProviders.accountMode.coding') }}</span>
-              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.cnProviders.accountMode.codingDesc') }}</span>
+              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t(form.platform === 'stepfun' ? 'admin.accounts.cnProviders.accountMode.stepPlan' : 'admin.accounts.cnProviders.accountMode.coding') }}</span>
+              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t(form.platform === 'stepfun' ? 'admin.accounts.cnProviders.accountMode.stepPlanDesc' : 'admin.accounts.cnProviders.accountMode.codingDesc') }}</span>
             </div>
           </button>
         </div>
@@ -4482,6 +4495,7 @@ import {
   cloneOpenCodeGoProtocolRules,
   cnSupportsNativeResponses,
   defaultCNAdaptiveBaseUrls,
+  syncProviderModeUrls,
   defaultCNBaseUrl,
   defaultOpenCodeProtocolRules,
   defaultProviderProtocolRules,
@@ -4939,14 +4953,8 @@ watch(accountMode, (mode, previousMode) => {
       openCodeGoProtocolRules.value = cloneOpenCodeGoProtocolRules(defaultProviderProtocolRules(form.platform, mode))
     }
   }
+  syncProviderModeUrls(adaptiveBaseUrls.value, adaptivePresetPlatform.value, previousMode, mode)
   if (apiProtocol.value === 'adaptive') {
-    const previousDefaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, previousMode)
-    const nextDefaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, mode)
-    for (const item of cnAdaptiveProtocolOptions.value) {
-      if (!adaptiveBaseUrls.value[item.value] || adaptiveBaseUrls.value[item.value] === previousDefaults[item.value]) {
-        adaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
-      }
-    }
     apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
     return
   }
