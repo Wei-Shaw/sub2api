@@ -266,6 +266,11 @@ func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context
 	} else if s.rateLimitService != nil {
 		cooldown, ok := s.rateLimitService.get429FallbackCooldown(ctx, account)
 		if !ok || cooldown <= 0 {
+			if disposition == openAIOAuth429Transient {
+				// No account block marks this window as spent, so record it here;
+				// otherwise the next check opens a new window.
+				s.openaiOAuth429RetrySpentUntil.LoadOrStore(account.ID, now.Add(openAIOAuth429FallbackCooldown))
+			}
 			s.openaiOAuth429RetryStartedAt.Delete(account.ID)
 			return
 		}
@@ -313,6 +318,12 @@ func (s *OpenAIGatewayService) openAIOAuth429RetryWindowActive(account *Account)
 		return false
 	}
 	now := time.Now()
+	if value, ok := s.openaiOAuth429RetrySpentUntil.Load(account.ID); ok {
+		if spentUntil, isTime := value.(time.Time); isTime && now.Before(spentUntil) {
+			return false
+		}
+		s.openaiOAuth429RetrySpentUntil.CompareAndDelete(account.ID, value)
+	}
 	value, _ := s.openaiOAuth429RetryStartedAt.LoadOrStore(account.ID, now)
 	startedAt, ok := value.(time.Time)
 	if !ok {
