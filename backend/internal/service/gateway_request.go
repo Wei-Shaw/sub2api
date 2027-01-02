@@ -315,6 +315,10 @@ func normalizeClaudeCodeLongContextModel(model string) string {
 	return model
 }
 
+func NormalizeClaudeCodeLongContextModel(model string) string {
+	return normalizeClaudeCodeLongContextModel(model)
+}
+
 // parseGatewayRequestBody 只做标量和 raw range 轻量解析，不恢复 system/messages 对象图。
 // validate 为 false 时要求调用方已经确认 body 是合法 JSON（见 ParseGatewayRequestValidated）。
 func parseGatewayRequestBody(parsed *ParsedRequest, protocol string, validate bool) error {

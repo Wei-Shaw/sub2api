@@ -497,15 +497,26 @@ func (s *OpenAIGatewayService) clearOpenAIAccountModelTransientState(accountID i
 }
 
 func (s *OpenAIGatewayService) isOpenAIAccountModelRuntimeBlocked(account *Account, requestedModel string) bool {
+	return s.openAIAccountModelTransientRemaining(account, requestedModel) > 0
+}
+
+func (s *OpenAIGatewayService) openAIAccountModelTransientRemaining(account *Account, requestedModel string) time.Duration {
 	if s == nil || account == nil {
-		return false
+		return 0
+	}
+	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, requestedModel)
+	return s.openAIAccountModelTransientRemainingByKey(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
+}
+
+func (s *OpenAIGatewayService) openAIAccountModelTransientRemainingByKey(accountID int64, modelKey string, now time.Time) time.Duration {
+	if s == nil || accountID <= 0 || modelKey == "" {
+		return 0
 	}
 	state := s.getOpenAIAccountModelTransientState()
 	if state == nil {
-		return false
+		return 0
 	}
-	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, requestedModel)
-	return state.isBlocked(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
+	return state.remaining(accountID, modelKey, now)
 }
 
 func accountPersistedSchedulingCooldownActive(account *Account) bool {

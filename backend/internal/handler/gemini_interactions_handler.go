@@ -181,7 +181,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, service.PlatformGemini)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, service.PlatformGemini, err)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}

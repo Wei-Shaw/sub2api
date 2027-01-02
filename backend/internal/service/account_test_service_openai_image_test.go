@@ -139,3 +139,97 @@ func TestAccountTestService_OpenAIImageAPIKeyOmitsUnsupportedResponseFormat(t *t
 		})
 	}
 }
+
+func TestAccountTestService_OpenAIImagePassthroughIgnoresStaleMappingTarget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+	}{
+		{
+			name:  "unfiltered passthrough",
+			extra: map[string]any{"openai_passthrough": true},
+		},
+		{
+			name:  "filtered passthrough allowlist",
+			extra: map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1/test", nil)
+
+			upstream := &httpUpstreamRecorder{
+				resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"aGVsbG8="}]}`)),
+				},
+			}
+			svc := &AccountTestService{httpUpstream: upstream, cfg: &config.Config{}}
+			account := &Account{
+				ID:       55,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Credentials: map[string]any{
+					"api_key":  "test-api-key",
+					"base_url": "https://image-upstream.example/v1",
+					"model_mapping": map[string]any{
+						"gpt-image-2.6-sunburst": "stale-non-image-target",
+					},
+				},
+				Extra: tc.extra,
+			}
+
+			err := svc.testOpenAIAccountConnection(c, account, "gpt-image-2.6-sunburst", "draw a cat", AccountTestModeDefault)
+			require.NoError(t, err)
+			require.NotNil(t, upstream.lastReq)
+			require.Equal(t, "https://image-upstream.example/v1/images/generations", upstream.lastReq.URL.String())
+
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(upstream.lastBody, &payload))
+			require.Equal(t, "gpt-image-2.6-sunburst", payload["model"])
+			require.Contains(t, rec.Body.String(), `"success":true`)
+		})
+	}
+}
+
+func TestAccountTestService_OpenAIImageNonPassthroughResolvesTrimmedAliasTarget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1/test", nil)
+
+	upstream := &httpUpstreamRecorder{
+		resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"aGVsbG8="}]}`)),
+		},
+	}
+	svc := &AccountTestService{httpUpstream: upstream, cfg: &config.Config{}}
+	account := &Account{
+		ID:       56,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "test-api-key",
+			"base_url": "https://image-upstream.example/v1",
+			"model_mapping": map[string]any{
+				"paint": "  gpt-image-2.5-flare  ",
+			},
+		},
+	}
+
+	err := svc.testOpenAIAccountConnection(c, account, "paint", "draw a cat", AccountTestModeDefault)
+	require.NoError(t, err)
+	require.NotNil(t, upstream.lastReq)
+	require.Equal(t, "https://image-upstream.example/v1/images/generations", upstream.lastReq.URL.String())
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(upstream.lastBody, &payload))
+	require.Equal(t, "gpt-image-2.5-flare", payload["model"])
+	require.Contains(t, rec.Body.String(), `"success":true`)
+}
