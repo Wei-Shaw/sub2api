@@ -16,6 +16,11 @@ func (s *APIKeyService) InvalidateAuthCacheByUserID(ctx context.Context, userID 
 	if userID <= 0 {
 		return
 	}
+	if s.concurrencyService != nil {
+		if pool, ok := s.concurrencyService.cache.(interface{ InvalidateUserPoolCapacity(context.Context) }); ok {
+			pool.InvalidateUserPoolCapacity(ctx)
+		}
+	}
 	keys, err := s.apiKeyRepo.ListKeysByUserID(ctx, userID)
 	if err != nil {
 		return

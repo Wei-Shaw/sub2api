@@ -107,6 +107,7 @@ const DataTableStub = {
         <slot :name="'header-' + col.key" :column="col" />
       </template>
       <div v-for="row in data" :key="row.id">
+        <div :data-test="'concurrency-' + row.id"><slot name="cell-concurrency" :row="row" /></div>
         <slot name="cell-last_used_at" :value="row.last_used_at" :row="row" />
         <div :data-test="'actions-' + row.id"><slot name="cell-actions" :row="row" /></div>
       </div>
@@ -207,6 +208,21 @@ describe('admin UsersView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('labels only the concurrency reported as borrowed by the server', async () => {
+    listUsers.mockResolvedValueOnce({
+      items: [
+        createAdminUser({ id: 42, current_concurrency: 3, borrowed_concurrency: 2 }),
+        createAdminUser({ id: 43, current_concurrency: 3 })
+      ],
+      total: 2, page: 1, page_size: 20, pages: 1
+    })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    expect(wrapper.get('[data-test="concurrency-42"]').text()).toContain('admin.users.borrowedConcurrency:2')
+    expect(wrapper.get('[data-test="concurrency-43"]').text()).not.toContain('admin.users.borrowedConcurrency')
+    wrapper.unmount()
   })
 
   it('cancels bulk deletion without deleting or clearing selected users', async () => {

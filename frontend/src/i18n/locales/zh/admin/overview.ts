@@ -666,6 +666,7 @@ export default {
       userDeletedSuccess: '用户删除成功',
       balanceAdjustedSuccess: '余额调整成功',
       concurrencyAdjustedSuccess: '并发数调整成功',
+      borrowedConcurrency: '借用 {count}',
       failedToSave: '保存用户失败',
       failedToAdjust: '调整失败',
       emailRequired: '请输入邮箱',
