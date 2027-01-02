@@ -311,7 +311,7 @@ func geminiGroundingToAnthropicBlocks(info *geminiGroundingInfo) []map[string]an
 
 	blocks := make([]map[string]any, 0, len(queries)*2)
 	for i, q := range queries {
-		toolUseID := "srvtoolu_" + randomHex(8)
+		toolUseID := webSearchToolUseIDPrefix + randomHex(8)
 		blocks = append(blocks, map[string]any{
 			"type":  "server_tool_use",
 			"id":    toolUseID,

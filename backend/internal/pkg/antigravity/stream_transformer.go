@@ -38,6 +38,8 @@ type StreamingProcessor struct {
 	thinkingSignaturePrefix string
 	// dropTextSignatures 见 ResponseTransformOptions.DropTextSignatures。
 	dropTextSignatures bool
+	// webSearchBlocks 见 ResponseTransformOptions.WebSearchBlocks。
+	webSearchBlocks func(*GeminiGroundingMetadata) []map[string]any
 
 	// 累计 usage
 	inputTokens       int
@@ -72,6 +74,12 @@ func (p *StreamingProcessor) SetThinkingSignaturePrefix(prefix string) {
 // block is emitted to carry them. Thinking and tool_use signatures are kept.
 func (p *StreamingProcessor) SetDropTextSignatures(drop bool) {
 	p.dropTextSignatures = drop
+}
+
+// SetWebSearchBlocks makes the processor emit the search queries and sources as the
+// content blocks returned by fn instead of a text footer.
+func (p *StreamingProcessor) SetWebSearchBlocks(fn func(*GeminiGroundingMetadata) []map[string]any) {
+	p.webSearchBlocks = fn
 }
 
 // SetUsageMapHook sets an optional hook that modifies usage maps before they are emitted.
@@ -318,6 +326,12 @@ func (p *StreamingProcessor) processPart(part *GeminiPart) []byte {
 
 func (p *StreamingProcessor) captureGrounding(grounding *GeminiGroundingMetadata) {
 	if grounding == nil {
+		return
+	}
+
+	if p.webSearchBlocks != nil {
+		p.webSearchQueries = append(p.webSearchQueries, grounding.WebSearchQueries...)
+		p.groundingChunks = append(p.groundingChunks, grounding.GroundingChunks...)
 		return
 	}
 
@@ -573,11 +587,16 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 	}
 
 	if len(p.webSearchQueries) > 0 || len(p.groundingChunks) > 0 {
-		groundingText := buildGroundingText(&GeminiGroundingMetadata{
+		grounding := &GeminiGroundingMetadata{
 			WebSearchQueries: p.webSearchQueries,
 			GroundingChunks:  p.groundingChunks,
-		})
-		if groundingText != "" {
+		}
+		if p.webSearchBlocks != nil {
+			for _, block := range p.webSearchBlocks(grounding) {
+				_, _ = result.Write(p.startBlock(BlockTypeFunction, block))
+				_, _ = result.Write(p.endBlock())
+			}
+		} else if groundingText := buildGroundingText(grounding); groundingText != "" {
 			_, _ = result.Write(p.startBlock(BlockTypeText, map[string]any{
 				"type": "text",
 				"text": "",

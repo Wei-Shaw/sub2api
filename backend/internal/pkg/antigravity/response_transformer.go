@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -66,6 +67,8 @@ type ResponseTransformOptions struct {
 	// Vertex 只强制校验 functionCall part 的签名，见
 	// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
 	DropTextSignatures bool
+	// WebSearchBlocks 把搜索词和来源转成 Claude 内容块，代替正文末尾的文字脚注；为 nil 时仍输出脚注。
+	WebSearchBlocks func(*GeminiGroundingMetadata) []map[string]any
 }
 
 // TransformGeminiToClaude 将 Gemini 响应转换为 Claude 格式（非流式）
@@ -100,6 +103,7 @@ func TransformGeminiToClaudeWithOptions(geminiResp []byte, originalModel string,
 	// 使用处理器转换
 	processor := NewNonStreamingProcessor()
 	processor.dropTextSignatures = opts.DropTextSignatures
+	processor.webSearchBlocks = opts.WebSearchBlocks
 	claudeResp := processor.Process(&v1Resp.Response, v1Resp.ResponseID, originalModel)
 	if len(v1Resp.Response.Candidates) > 0 && !hasVisibleContent(claudeResp.Content) {
 		switch finishReason := v1Resp.Response.Candidates[0].FinishReason; {
@@ -136,6 +140,8 @@ type NonStreamingProcessor struct {
 	hasToolCall       bool
 	// dropTextSignatures 见 ResponseTransformOptions.DropTextSignatures。
 	dropTextSignatures bool
+	// webSearchBlocks 见 ResponseTransformOptions.WebSearchBlocks。
+	webSearchBlocks func(*GeminiGroundingMetadata) []map[string]any
 }
 
 // NewNonStreamingProcessor 创建非流式响应处理器
@@ -304,6 +310,21 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 }
 
 func (p *NonStreamingProcessor) processGrounding(grounding *GeminiGroundingMetadata) {
+	if p.webSearchBlocks != nil {
+		p.flushThinking()
+		p.flushText()
+		// 和 Anthropic 一样排在正文之前。
+		at := slices.IndexFunc(p.contentBlocks, func(block ClaudeContentItem) bool { return block.Type == "text" })
+		if at < 0 {
+			at = len(p.contentBlocks)
+		}
+		var searchBlocks []ClaudeContentItem
+		for _, block := range p.webSearchBlocks(grounding) {
+			searchBlocks = append(searchBlocks, ClaudeContentItem{webSearchBlock: block})
+		}
+		p.contentBlocks = slices.Insert(p.contentBlocks, at, searchBlocks...)
+		return
+	}
 	groundingText := buildGroundingText(grounding)
 	if groundingText == "" {
 		return

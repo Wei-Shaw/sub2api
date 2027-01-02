@@ -775,9 +775,24 @@ func (s *AntigravityGatewayService) writeGoogleError(c *gin.Context, status int,
 	return fmt.Errorf("%s", message)
 }
 
+// antigravityMessagesResponseOptions 用于 /v1/messages；Chat Completions 和 Responses 仍输出文字脚注。
+var antigravityMessagesResponseOptions = antigravity.ResponseTransformOptions{
+	WebSearchBlocks: func(grounding *antigravity.GeminiGroundingMetadata) []map[string]any {
+		var metadata map[string]any
+		if raw, err := json.Marshal(grounding); err != nil || json.Unmarshal(raw, &metadata) != nil {
+			return nil
+		}
+		return geminiGroundingToAnthropicBlocks(parseGeminiGroundingMetadata(metadata))
+	},
+}
+
 // collectClaudeStreamResponse 收集上游流式响应，转换为 Claude 非流式格式返回
 // 用于处理客户端非流式请求但上游只支持流式的情况
 func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) ([]byte, *antigravityStreamResult, error) {
+	return s.collectClaudeStreamResponseWithOptions(c, resp, startTime, originalModel, antigravity.ResponseTransformOptions{})
+}
+
+func (s *AntigravityGatewayService) collectClaudeStreamResponseWithOptions(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, opts antigravity.ResponseTransformOptions) ([]byte, *antigravityStreamResult, error) {
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
@@ -797,6 +812,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	var lastWithParts map[string]any
 	var collectedParts []map[string]any // 收集所有 parts（包括 text、thinking、functionCall、inlineData 等）
 	var meaningfulResponse bool
+	grounding := map[string]any{}
 
 	type scanEvent struct {
 		line string
@@ -903,6 +919,18 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 
 			last = parsed
 
+			if opts.WebSearchBlocks != nil {
+				metadata := extractRawGeminiGroundingMetadata(parsed)
+				for _, key := range []string{"webSearchQueries", "groundingChunks"} {
+					items, _ := metadata[key].([]any)
+					if len(items) > 0 {
+						seen, _ := grounding[key].([]any)
+						grounding[key] = append(seen, items...)
+						delete(metadata, key)
+					}
+				}
+			}
+
 			// 保留最后一个有 parts 的响应，并收集所有 parts
 			parts := extractGeminiParts(parsed)
 			if len(parts) > 0 {
@@ -950,6 +978,8 @@ returnResponse:
 		finalResponse = mergeCollectedPartsToResponse(finalResponse, collectedParts)
 	}
 
+	finalResponse = attachGeminiGroundingMetadata(finalResponse, grounding)
+
 	// 序列化为 JSON（Gemini 格式）
 	geminiBody, err := json.Marshal(finalResponse)
 	if err != nil {
@@ -957,7 +987,7 @@ returnResponse:
 	}
 
 	// 转换 Gemini 响应为 Claude 格式
-	claudeResp, agUsage, err := antigravity.TransformGeminiToClaude(geminiBody, originalModel)
+	claudeResp, agUsage, err := antigravity.TransformGeminiToClaudeWithOptions(geminiBody, originalModel, opts)
 	if err != nil {
 		logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Forward] transform_error error=%v body=%s", err, string(geminiBody))
 		return nil, nil, fmt.Errorf("failed to parse upstream response: %w", err)
@@ -981,7 +1011,7 @@ returnResponse:
 // handleClaudeStreamToNonStreaming 收集上游流式响应，转换为 Claude 非流式格式返回
 // 用于处理客户端非流式请求但上游只支持流式的情况
 func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*antigravityStreamResult, error) {
-	claudeResp, streamRes, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel)
+	claudeResp, streamRes, err := s.collectClaudeStreamResponseWithOptions(c, resp, startTime, originalModel, antigravityMessagesResponseOptions)
 	if err != nil {
 		var failoverErr *UpstreamFailoverError
 		if errors.As(err, &failoverErr) {
@@ -1015,7 +1045,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*antigravityStreamResult, error) {
 	return streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.settingService.cfg, func(line string) {
 		s.observeAntigravityGeminiSSELine(c, line)
-	}, antigravity.ResponseTransformOptions{})
+	}, antigravityMessagesResponseOptions)
 }
 
 // streamGeminiSSEAsClaude 把上游 Gemini SSE 转换为 Claude SSE 写给客户端。
@@ -1038,6 +1068,7 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 	var cumulativeUsage *ClaudeUsage
 	processor.SetThinkingSignaturePrefix(opts.ThinkingSignaturePrefix)
 	processor.SetDropTextSignatures(opts.DropTextSignatures)
+	processor.SetWebSearchBlocks(opts.WebSearchBlocks)
 	var firstTokenMs *int
 	// 使用 Scanner 并限制单行大小，避免 ReadString 无上限导致 OOM
 	scanner := bufio.NewScanner(resp.Body)

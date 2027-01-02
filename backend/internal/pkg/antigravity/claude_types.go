@@ -126,11 +126,17 @@ type ClaudeContentItem struct {
 	ID    string `json:"id,omitempty"`
 	Name  string `json:"name,omitempty"`
 	Input any    `json:"input,omitempty"`
+
+	// webSearchBlock 是网页搜索的 server_tool_use 或 web_search_tool_result，非空时原样输出。
+	webSearchBlock map[string]any
 }
 
 // MarshalJSON 保证 thinking 块始终带 thinking/signature 字段（即使为空），
 // 与 Anthropic 官方一致；Grok Build 等严格客户端缺少 signature 会解析失败。
 func (c ClaudeContentItem) MarshalJSON() ([]byte, error) {
+	if c.webSearchBlock != nil {
+		return json.Marshal(c.webSearchBlock)
+	}
 	type claudeContentItem ClaudeContentItem
 	if c.Type != "thinking" {
 		return json.Marshal(claudeContentItem(c))
