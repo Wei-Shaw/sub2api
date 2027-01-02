@@ -92,6 +92,35 @@ func TestCalculateOpenAIRecordUsageCost_ZeroImageBilling(t *testing.T) {
 	}
 }
 
+// DeepSeek 独立工具回执带 DeepseekToolsBilling 标志：即使候选模型配置了
+// 按次定价，也只结算搜索费，不叠加按次费。
+func TestCalculateOpenAIRecordUsageCost_DeepseekToolsSearchOnlyBillsSearch(t *testing.T) {
+	groupID := int64(8950)
+	model := "text-per-request"
+	resolver := newOpenAIImageChannelPricingResolverForTest(t, groupID, model, 3)
+	pricing := ChannelModelPricing{
+		Models: []string{model}, BillingMode: BillingModePerRequest,
+		PerRequestPrice: f64p(3), InputPrice: f64p(3e-6), OutputPrice: f64p(15e-6),
+	}
+	cache := resolver.channelService.cache.Load().(*channelCache)
+	cache.pricingByGroupModel[channelModelKey{groupID: groupID, model: model}] = &pricing
+	group := &Group{
+		ID: groupID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		RateMultiplier: 1.3, ImageRateIndependent: true, ImageRateMultiplier: 1,
+		SearchPricePer1k: f64p(10),
+	}
+	apiKey := &APIKey{ID: 1, GroupID: &groupID, Group: group}
+	svc := &OpenAIGatewayService{billingService: resolver.billingService, resolver: resolver}
+	result := &OpenAIForwardResult{Model: "deepseek-tools-search", SearchCount: 100, DeepseekToolsBilling: true}
+	cost, err := svc.calculateOpenAIRecordUsageCost(context.Background(), result, apiKey,
+		[]string{model}, 1.3, 1, 1, 2, UsageTokens{}, "", boolPtr(false), false, time.Time{})
+	require.NoError(t, err)
+	require.NotNil(t, cost)
+	require.Equal(t, string(BillingModePerRequest), cost.BillingMode)
+	require.InDelta(t, 1, cost.TotalCost, 1e-12)
+	require.InDelta(t, 2, cost.ActualCost, 1e-12)
+}
+
 func TestCalculateCostUnified_UnknownRequestCountStillBillsOne(t *testing.T) {
 	for _, mode := range []BillingMode{BillingModeImage, BillingModePerRequest} {
 		t.Run(string(mode), func(t *testing.T) {

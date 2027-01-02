@@ -434,6 +434,17 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 		dst.thinkingTokens = src.OutputTokensDetails.ThinkingTokens
 		dst.thinkingTokensPresent = true
 	}
+	// DeepSeek's nested server_tool_use per-call counters (tool_search /
+	// tool_fetch / tool_image_search) follow the same max-across-events
+	// semantics as the token fields: message_start and message_delta repeat the
+	// same count, so taking the larger value avoids double billing. Unknown
+	// shapes (non-object / display-only fields) yield zero and are ignored.
+	if stu := gjson.ParseBytes(src.ServerToolUse); stu.Exists() {
+		calls := int(stu.Get("tool_search").Int() + stu.Get("tool_fetch").Int() + stu.Get("tool_image_search").Int())
+		if calls > dst.ServerToolUseCalls {
+			dst.ServerToolUseCalls = calls
+		}
+	}
 }
 
 func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptCacheMissTokens *int) {

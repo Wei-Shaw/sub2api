@@ -205,6 +205,14 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	}
 	upstreamBody = applyRawChatCompletionsReasoningCompatRequest(account, upstreamModel, upstreamBody)
 	upstreamBody = clampOllamaCloudUpstreamMaxTokens(account, upstreamBody)
+	// Ollama Cloud 等非 DeepSeek 官方上游会以 400 "invalid message format" 拒绝
+	// assistant content 数组里的 DeepSeek 专有块，而 DeepSeek 官方需要原样回传
+	//（多轮 signature 透传）。每次 attempt 独立判定：handler failover 换号会以
+	// 新账号重新进入本函数，handler 缓存的原始 forwardBody 不被改写（过滤返回
+	// 新 slice）。
+	if !targetsDeepSeekAPIHost(account) {
+		upstreamBody = FilterDeepseekServerToolBlocksFromChatCompletions(upstreamBody)
+	}
 
 	logger.L().Debug("openai chat_completions raw: forwarding without protocol conversion",
 		zap.Int64("account_id", account.ID),

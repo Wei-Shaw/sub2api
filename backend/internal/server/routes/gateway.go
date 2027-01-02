@@ -237,8 +237,6 @@ func RegisterGatewayRoutes(
 		gateway.GET("/usage", h.Gateway.Usage)
 		gateway.POST("/live", h.OpenAIGateway.Live)
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
-		gateway.POST("/files", h.OpenAIGateway.UploadVideoFile)
-		gateway.DELETE("/files/:file_id", h.OpenAIGateway.DeleteVideoFile)
 		// OpenAI Responses API: auto-route based on group platform
 		gateway.POST("/responses", func(c *gin.Context) {
 			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.Responses, h.Gateway.Responses)
@@ -349,6 +347,56 @@ func RegisterGatewayRoutes(
 			}
 			h.Gateway.XSearch(c)
 		})
+
+		// DeepSeek 独立工具接口（DeepSeek 平台专属）：/v1/tools/* 与 /v1/files*。
+		// POST /v1/files 与 DELETE /v1/files/:file_id 同时是上游 video_read 暂存
+		// 视频上传的路径，同一方法+路径不能重复注册，按分组平台分流：deepseek
+		// 分组与带 anthropic-beta files-api-2025-04-14 头的 composite 请求走
+		// DeepSeek 文件管理；其余 composite 请求在中继对该 API Key 开启时走上游
+		// 暂存上传、关闭时走 DeepSeek 文件管理；其他平台一律走上游暂存上传
+		// （与上游行为一致，中继关闭时 404 Files API is not enabled）。
+		// GET /files* 仅挂 DeepSeek；只挂 /v1 组，不加根路径别名。
+		// OCR/ASR/files 上传可能是大 multipart，沿用组级 bodyLimit，不收紧 textBodyLimit。
+		deepseekToolsGate := func(handler gin.HandlerFunc) gin.HandlerFunc {
+			return func(c *gin.Context) {
+				if platform := getGroupPlatform(c); platform != service.PlatformDeepseek && platform != service.PlatformComposite {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+					c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "DeepSeek tools API is not supported for this platform"}})
+					return
+				}
+				handler(c)
+			}
+		}
+		gatewayFilesHandler := func(deepseekHandler, upstreamHandler gin.HandlerFunc) gin.HandlerFunc {
+			gatedDeepseekHandler := deepseekToolsGate(deepseekHandler)
+			return func(c *gin.Context) {
+				platform := getGroupPlatform(c)
+				videoBridgeEnabled := false
+				if platform == service.PlatformComposite {
+					videoBridgeEnabled = h.OpenAIGateway.IsVideoReadBridgeEnabledForRequest(c)
+				}
+				if gatewayFilesRouteUsesDeepseek(platform, hasAnthropicFilesBetaHeader(c), videoBridgeEnabled) {
+					gatedDeepseekHandler(c)
+					return
+				}
+				upstreamHandler(c)
+			}
+		}
+		gateway.POST("/tools/search", deepseekToolsGate(func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "search") }))
+		gateway.POST("/tools/fetch", deepseekToolsGate(func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "fetch") }))
+		gateway.POST("/tools/ocr", deepseekToolsGate(func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "ocr") }))
+		gateway.POST("/tools/asr", deepseekToolsGate(func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "asr") }))
+		gateway.POST("/tools/tts", deepseekToolsGate(func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "tts") }))
+		gateway.POST("/files", gatewayFilesHandler(
+			func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "files_create") },
+			h.OpenAIGateway.UploadVideoFile,
+		))
+		gateway.GET("/files", deepseekToolsGate(func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "files_list") }))
+		gateway.GET("/files/:file_id", deepseekToolsGate(func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "files_get/"+c.Param("file_id")) }))
+		gateway.DELETE("/files/:file_id", gatewayFilesHandler(
+			func(c *gin.Context) { h.OpenAIGateway.DeepseekTools(c, "files_delete/"+c.Param("file_id")) },
+			h.OpenAIGateway.DeleteVideoFile,
+		))
 	}
 
 	// Gemini 原生 API 兼容层（Gemini SDK/CLI 直连）

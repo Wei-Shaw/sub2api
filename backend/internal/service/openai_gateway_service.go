@@ -244,6 +244,16 @@ type OpenAIUsage struct {
 	HasBillingServiceTier bool   `json:"-"`
 
 	cacheCreationInputTokensPresent bool
+
+	// ServerToolUseCalls 是 DeepSeek usage.server_tool_use 的按次计费工具调用数
+	// （tool_search + tool_fetch + tool_image_search 合计，各 ¥5/千次；
+	// web_search_requests / web_fetch_requests 仅展示不计费；全为 0 时上游省略
+	// 整个字段）。复用 SearchCount 的按次计费通道（CalculateSearchCost）。
+	ServerToolUseCalls int
+	// SafetyTokens 是审核产生的 token 明细（output_tokens_details /
+	// completion_tokens_details.safety_tokens）。按输出 token 计费且已含在
+	// OutputTokens 中，仅保留展示，不重复计费。
+	SafetyTokens int
 }
 
 // OpenAIForwardResult represents the result of forwarding
@@ -319,6 +329,10 @@ type OpenAIForwardResult struct {
 	WebSearchCalls int
 	// SearchCount is Grok-native web_search / tool search call count (per 1k pricing).
 	SearchCount int
+	// DeepseekToolsBilling 标记该 result 由 DeepSeek 独立工具接口（search/fetch）
+	// 的落账回执构造，仅服务端内部设置，不来自任何客户端或上游输入。>0 次数的
+	// 纯工具请求据此走独立按次结算，避免与对话模型的 token/按次定价通道混淆。
+	DeepseekToolsBilling bool
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
 

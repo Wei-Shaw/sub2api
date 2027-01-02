@@ -674,6 +674,7 @@ func claudeUsageToOpenAIUsage(u *ClaudeUsage) OpenAIUsage {
 		CacheCreation5mTokens:           u.CacheCreation5mTokens,
 		CacheCreation1hTokens:           u.CacheCreation1hTokens,
 		CacheReadInputTokens:            u.CacheReadInputTokens,
+		ServerToolUseCalls:              u.ServerToolUseCalls,
 		cacheCreationInputTokensPresent: u.cacheCreationInputTokensPresent,
 	}
 }

@@ -230,6 +230,11 @@ type AnthropicUsage struct {
 	PromptTokensDetails   *AnthropicPromptTokensDetails `json:"prompt_tokens_details,omitempty"`
 	PromptCacheHitTokens  *int                          `json:"prompt_cache_hit_tokens,omitempty"`
 	PromptCacheMissTokens *int                          `json:"prompt_cache_miss_tokens,omitempty"`
+	// ServerToolUse carries DeepSeek's nested per-call billing counters
+	// (tool_search / tool_fetch / tool_image_search), kept as raw bytes so
+	// unknown provider shapes cannot break token decoding and the field is
+	// never re-serialized to clients (display counters are not tracked).
+	ServerToolUse json.RawMessage `json:"-"`
 
 	// Presence distinguishes explicit zero from missing/null; TTL details remain raw.
 	CacheCreationInputTokensPresent bool `json:"-"`
@@ -241,14 +246,16 @@ func (usage *AnthropicUsage) UnmarshalJSON(data []byte) error {
 	type usageAlias AnthropicUsage
 	var decoded struct {
 		usageAlias
-		CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
-		CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
-		CachedTokens             *int `json:"cached_tokens"`
+		CacheCreationInputTokens *int            `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     *int            `json:"cache_read_input_tokens"`
+		CachedTokens             *int            `json:"cached_tokens"`
+		ServerToolUse            json.RawMessage `json:"server_tool_use"`
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	*usage = AnthropicUsage(decoded.usageAlias)
+	usage.ServerToolUse = decoded.ServerToolUse
 	if decoded.CacheCreationInputTokens != nil {
 		usage.CacheCreationInputTokens = *decoded.CacheCreationInputTokens
 		usage.CacheCreationInputTokensPresent = true
@@ -362,6 +369,22 @@ type ResponsesRequest struct {
 	// （string 或 []string），仅在降级到 Chat Completions 时透传，避免客户端设的
 	// 停止序列在转换层被静默丢弃。
 	Stop json.RawMessage `json:"stop,omitempty"`
+
+	// DeepSeek extension fields, passed through verbatim.
+	SafetyCheck *SafetyCheckParam `json:"safety_check,omitempty"`
+	Title       *TitleParam       `json:"title,omitempty"`
+}
+
+// SafetyCheckParam is the DeepSeek extension field enabling content safety
+// review: {"level":"low"} (default) | {"level":"high"}.
+type SafetyCheckParam struct {
+	Level string `json:"level"` // "low" | "high"
+}
+
+// TitleParam is the DeepSeek extension field requesting a conversation title:
+// {"enabled":true}.
+type TitleParam struct {
+	Enabled bool `json:"enabled"`
 }
 
 // ResponsesReasoning configures reasoning effort in the Responses API.
@@ -834,6 +857,10 @@ type ChatCompletionsRequest struct {
 	// Legacy function calling (deprecated but still supported)
 	Functions    []ChatFunction  `json:"functions,omitempty"`
 	FunctionCall json.RawMessage `json:"function_call,omitempty"`
+
+	// DeepSeek extension fields, passed through verbatim.
+	SafetyCheck *SafetyCheckParam `json:"safety_check,omitempty"`
+	Title       *TitleParam       `json:"title,omitempty"`
 }
 
 // ChatStreamOptions configures streaming behavior.
@@ -897,8 +924,11 @@ type ChatFile struct {
 
 // ChatTool describes a tool available to the model.
 type ChatTool struct {
-	Type     string        `json:"type"` // "function" | "web_search" | "code_execution" | "x_search"
+	Type     string        `json:"type"` // "function" | "web_search" | "code_execution" | "x_search" | "deepseek_web_search" | "deepseek_read_url"
 	Function *ChatFunction `json:"function,omitempty"`
+	// Name is the tool name for name-carrying server tools such as the DeepSeek
+	// extensions ("deepseek_web_search" / "deepseek_read_url").
+	Name string `json:"name,omitempty"`
 
 	// type=x_search
 	AllowedXHandles          []string `json:"allowed_x_handles,omitempty"`
