@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -1813,10 +1814,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		enforceCodexIdentityHeadersWithUA(req.Header, s.codexIdentityOverrideUA(account))
 	}
 
-	// Ensure required headers exist
-	if req.Header.Get("content-type") == "" {
-		req.Header.Set("content-type", "application/json")
-	}
+	ensureOpenAIResponsesContentType(req, account)
 
 	// 官方 OpenCode / Command Code 上游收敛为规范客户端 UA：客户端透传的编程库
 	// UA 会命中其前置 Cloudflare bot 拦截（CF 1010/403），并被计入账号 403 strike。
@@ -1835,6 +1833,31 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		return nil, err
 	}
 	return req, nil
+}
+
+func ensureOpenAIResponsesContentType(req *http.Request, account *Account) {
+	const jsonType = "application/json"
+	values := req.Header.Values("Content-Type")
+	if len(values) == 0 || values[0] == "" {
+		req.Header.Set("Content-Type", jsonType)
+		return
+	}
+	if len(values) == 1 && values[0] == jsonType {
+		return
+	}
+	if !account.UsesOpenAICodexProtocol() || !isCodexResponsesUpstreamRequest(req) {
+		return
+	}
+
+	// Codex Responses can reject JSON with a charset. Collapse only JSON
+	// values, leaving other media types and conflicting headers untouched.
+	for _, value := range values {
+		mediaType, _, err := mime.ParseMediaType(value)
+		if err != nil || mediaType != jsonType {
+			return
+		}
+	}
+	req.Header.Set("Content-Type", jsonType)
 }
 
 // codexIdentityOverrideUA 返回账号级显式配置的出站 User-Agent，供强制统一身份时作为覆写来源。
