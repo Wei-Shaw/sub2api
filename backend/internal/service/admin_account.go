@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
@@ -364,6 +365,98 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	return duplicate, nil
 }
 
+const anthropicSetupTokenDefaultExpiresIn int64 = 365 * 24 * 60 * 60
+
+// IsAnthropicDirectSetupTokenCredentials reports whether credentials represent a
+// directly pasted Anthropic setup-token (non-empty access_token without refresh_token).
+func IsAnthropicDirectSetupTokenCredentials(platform, accountType string, credentials map[string]any) bool {
+	if platform != PlatformAnthropic || accountType != AccountTypeSetupToken || credentials == nil {
+		return false
+	}
+	accessToken, ok := credentials["access_token"].(string)
+	if !ok || strings.TrimSpace(accessToken) == "" {
+		return false
+	}
+	if refreshToken, ok := credentials["refresh_token"].(string); ok && strings.TrimSpace(refreshToken) != "" {
+		return false
+	}
+	return true
+}
+
+func hasNonEmptyCredentialValue(credentials map[string]any, key string) bool {
+	val, exists := credentials[key]
+	if !exists || val == nil {
+		return false
+	}
+	switch v := val.(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case int:
+		return v > 0
+	case int64:
+		return v > 0
+	case float64:
+		return v > 0
+	case json.Number:
+		parsed, err := v.Int64()
+		return err == nil && parsed > 0
+	default:
+		return true
+	}
+}
+
+func parsePositiveCredentialInt64(credentials map[string]any, key string) (int64, bool) {
+	val, exists := credentials[key]
+	if !exists || val == nil {
+		return 0, false
+	}
+	switch v := val.(type) {
+	case int:
+		return int64(v), v > 0
+	case int64:
+		return v, v > 0
+	case float64:
+		return int64(v), int64(v) > 0
+	case json.Number:
+		parsed, err := v.Int64()
+		return parsed, err == nil && parsed > 0
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return parsed, err == nil && parsed > 0
+	default:
+		return 0, false
+	}
+}
+
+func normalizeAnthropicDirectSetupTokenCredentials(platform, accountType string, credentials map[string]any, now time.Time) map[string]any {
+	if !IsAnthropicDirectSetupTokenCredentials(platform, accountType, credentials) {
+		return credentials
+	}
+	normalized := maps.Clone(credentials)
+	if accessToken, ok := normalized["access_token"].(string); ok {
+		normalized["access_token"] = strings.TrimSpace(accessToken)
+	}
+	if refreshToken, ok := normalized["refresh_token"].(string); ok && strings.TrimSpace(refreshToken) == "" {
+		delete(normalized, "refresh_token")
+	}
+	if tokenType, ok := normalized["token_type"].(string); !ok || strings.TrimSpace(tokenType) == "" {
+		normalized["token_type"] = "Bearer"
+	}
+	if scope, ok := normalized["scope"].(string); !ok || strings.TrimSpace(scope) == "" {
+		normalized["scope"] = oauth.ScopeInference
+	}
+	effectiveExpiresIn := anthropicSetupTokenDefaultExpiresIn
+	if !hasNonEmptyCredentialValue(normalized, "expires_in") {
+		normalized["expires_in"] = strconv.FormatInt(anthropicSetupTokenDefaultExpiresIn, 10)
+	} else if parsed, ok := parsePositiveCredentialInt64(normalized, "expires_in"); ok {
+		effectiveExpiresIn = parsed
+	}
+	if !hasNonEmptyCredentialValue(normalized, "expires_at") {
+		normalized["expires_at"] = strconv.FormatInt(now.Unix()+effectiveExpiresIn, 10)
+	}
+	return normalized
+}
+
 func normalizeAccountConcurrency(platform, accountType string, concurrency int) int {
 	if platform == PlatformGrok && accountType == AccountTypeOAuth {
 		if concurrency <= 0 {
@@ -630,6 +723,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	}
 	// Never persist ephemeral SSO/password secrets after OAuth conversion.
 	input.Credentials = SanitizeStoredCredentials(input.Platform, input.Credentials)
+	input.Credentials = normalizeAnthropicDirectSetupTokenCredentials(input.Platform, input.Type, input.Credentials, time.Now())
 
 	account, err := buildAccountForCreate(input, accountExtra)
 	if err != nil {
@@ -782,6 +876,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 		// Strip SSO/password residue that must never sit next to OAuth tokens.
 		account.Credentials = SanitizeStoredCredentials(account.Platform, account.Credentials)
+		account.Credentials = normalizeAnthropicDirectSetupTokenCredentials(account.Platform, account.Type, account.Credentials, time.Now())
 	}
 	// 放在 credentials 分支之外：只改账号类型（不带 credentials）的更新同样要拦，
 	// 否则 api_key 账号改成 OAuth 后会把带变量的覆写值留在 OAuth 账号上。

@@ -6,6 +6,7 @@ export type AddMethod = 'oauth' | 'setup-token'
 export type AuthInputMethod =
   | 'manual'
   | 'cookie'
+  | 'setup_token'
   | 'refresh_token'
   | 'mobile_refresh_token'
   | 'session_token'

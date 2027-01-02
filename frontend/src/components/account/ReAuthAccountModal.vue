@@ -126,12 +126,14 @@
         :show-help="isAnthropic"
         :show-proxy-warning="isAnthropic"
         :show-cookie-option="isAnthropic"
+        :show-setup-token-option="isAnthropic && addMethod === 'setup-token'"
         :allow-multiple="false"
         :method-label="t('admin.accounts.inputMethod')"
         :platform="isOpenAI ? 'openai' : isGemini ? 'gemini' : isAntigravity ? 'antigravity' : 'anthropic'"
         :show-project-id="isGemini && geminiOAuthType === 'code_assist'"
         @generate-url="handleGenerateUrl"
         @cookie-auth="handleCookieAuth"
+        @direct-setup-token="handleDirectSetupToken"
       />
 
     </div>
@@ -196,6 +198,13 @@ import type { Account } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
+import {
+  buildAnthropicDirectSetupTokenCredentials,
+  parseAnthropicTokenLines,
+  validateAnthropicCookieInput,
+  validateAnthropicManualCodeInput,
+  validateAnthropicSetupTokenInput
+} from '@/utils/anthropicAuthInput'
 
 // Type for exposed OAuthAuthorizationFlow component
 // Note: defineExpose automatically unwraps refs, so we use the unwrapped types
@@ -278,13 +287,22 @@ const canExchangeCode = computed(() => {
   const authCode = oauthFlowRef.value?.authCode || ''
   const sessionId = currentSessionId.value
   const loading = currentLoading.value
-  return authCode.trim() && sessionId && !loading
+  if (isAnthropic.value && validateAnthropicManualCodeInput(authCode)) {
+    return false
+  }
+  return Boolean(authCode.trim() && sessionId && !loading)
+})
+
+watch(addMethod, () => {
+  if (isAnthropic.value) {
+    claudeOAuth.error.value = ''
+  }
 })
 
 // Watchers
 watch(
   () => props.show,
-  (newVal) => {
+  (newVal, oldVal) => {
     if (newVal && props.account) {
       // Initialize addMethod based on current account type (Claude only)
       if (
@@ -302,10 +320,11 @@ watch(
               ? 'ai_studio'
               : 'code_assist'
       }
-    } else {
+    } else if (oldVal) {
       resetState()
     }
-  }
+  },
+  { immediate: true }
 )
 
 // Methods
@@ -455,6 +474,12 @@ const handleExchangeCode = async () => {
     }
   } else {
     // Claude OAuth flow
+    const manualValidation = validateAnthropicManualCodeInput(authCode)
+    if (manualValidation) {
+      claudeOAuth.error.value = t(manualValidation.messageKey)
+      return
+    }
+
     const sessionId = claudeOAuth.sessionId.value
     if (!sessionId) return
 
@@ -501,6 +526,12 @@ const handleExchangeCode = async () => {
 const handleCookieAuth = async (sessionKey: string) => {
   if (!props.account || isOpenAILike.value) return
 
+  const cookieValidation = validateAnthropicCookieInput(sessionKey)
+  if (cookieValidation) {
+    claudeOAuth.error.value = t(cookieValidation.messageKey)
+    return
+  }
+
   claudeOAuth.loading.value = true
   claudeOAuth.error.value = ''
 
@@ -535,6 +566,49 @@ const handleCookieAuth = async (sessionKey: string) => {
   } catch (error: any) {
     claudeOAuth.error.value =
       error.response?.data?.detail || t('admin.accounts.oauth.cookieAuthFailed')
+  } finally {
+    claudeOAuth.loading.value = false
+  }
+}
+
+const handleDirectSetupToken = async (setupTokenInput: string) => {
+  if (!props.account || !isAnthropic.value || addMethod.value !== 'setup-token') return
+
+  const tokens = parseAnthropicTokenLines(setupTokenInput)
+  if (tokens.length === 0) {
+    claudeOAuth.error.value = t('admin.accounts.oauth.pleaseEnterSetupToken')
+    return
+  }
+
+  const validation = validateAnthropicSetupTokenInput(setupTokenInput, { allowMultiple: false })
+  if (validation) {
+    claudeOAuth.error.value = t(validation.messageKey)
+    return
+  }
+
+  claudeOAuth.loading.value = true
+  claudeOAuth.error.value = ''
+
+  try {
+    const credentials = buildAnthropicDirectSetupTokenCredentials(tokens[0], {
+      clearRefreshToken: true
+    })
+    await adminAPI.accounts.update(props.account.id, {
+      type: 'setup-token',
+      credentials
+    })
+    await adminAPI.accounts.clearError(props.account.id)
+
+    appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
+    emit('reauthorized')
+    handleClose()
+  } catch (error: any) {
+    claudeOAuth.error.value =
+      error.response?.data?.detail ||
+      error.response?.data?.message ||
+      error.message ||
+      t('admin.accounts.oauth.authFailed')
+    appStore.showError(claudeOAuth.error.value)
   } finally {
     claudeOAuth.loading.value = false
   }

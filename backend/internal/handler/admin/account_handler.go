@@ -1657,7 +1657,22 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 	// Re-auth only returns authentication fields. Preserve account configuration
 	// stored alongside them (for example model_mapping), while allowing the new
 	// OAuth values to replace their existing counterparts.
-	req.Credentials = service.MergeCredentials(existing.Credentials, req.Credentials)
+	mergeBase := existing.Credentials
+	if service.IsAnthropicDirectSetupTokenCredentials(existing.Platform, req.Type, req.Credentials) {
+		mergeBase = make(map[string]any, len(existing.Credentials))
+		for k, v := range existing.Credentials {
+			switch k {
+			case "refresh_token", "expires_in", "expires_at", "scope", "token_type":
+				continue
+			default:
+				mergeBase[k] = v
+			}
+		}
+		// Explicitly mark refresh_token empty so UpdateAccount's MergePreservingSensitiveCreds
+		// clears any previous OAuth refresh_token before setup-token normalization removes it.
+		req.Credentials["refresh_token"] = ""
+	}
+	req.Credentials = service.MergeCredentials(mergeBase, req.Credentials)
 	// Drop SSO/password residue; re-auth must leave only OAuth tokens on disk.
 	req.Credentials = service.SanitizeStoredCredentials(existing.Platform, req.Credentials)
 

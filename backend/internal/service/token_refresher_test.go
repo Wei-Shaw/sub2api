@@ -179,6 +179,77 @@ func TestClaudeTokenRefresher_NeedsRefresh_OutsideWindow(t *testing.T) {
 	}
 }
 
+func TestClaudeTokenRefresher_NeedsRefresh_SetupToken(t *testing.T) {
+	refresher := &ClaudeTokenRefresher{}
+	refreshWindow := 30 * time.Minute
+	withinWindow := strconv.FormatInt(time.Now().Add(15*time.Minute).Unix(), 10)
+	outsideWindow := strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10)
+
+	tests := []struct {
+		name        string
+		credentials map[string]any
+		wantRefresh bool
+	}{
+		{
+			name: "setup-token without refresh_token - expired is skipped",
+			credentials: map[string]any{
+				"access_token": "sk-ant-oat01-long-lived",
+				"expires_at":   "1000",
+			},
+			wantRefresh: false,
+		},
+		{
+			name: "setup-token with empty refresh_token - within window is skipped",
+			credentials: map[string]any{
+				"access_token":  "sk-ant-oat01-long-lived",
+				"refresh_token": "",
+				"expires_at":    withinWindow,
+			},
+			wantRefresh: false,
+		},
+		{
+			name: "setup-token with whitespace refresh_token - within window is skipped",
+			credentials: map[string]any{
+				"access_token":  "sk-ant-oat01-long-lived",
+				"refresh_token": "   ",
+				"expires_at":    withinWindow,
+			},
+			wantRefresh: false,
+		},
+		{
+			name: "setup-token with refresh_token - within window still refreshes",
+			credentials: map[string]any{
+				"access_token":  "sk-ant-oat01-short-lived",
+				"refresh_token": "sk-ant-ort01-valid",
+				"expires_at":    withinWindow,
+			},
+			wantRefresh: true,
+		},
+		{
+			name: "setup-token with refresh_token - outside window does not refresh",
+			credentials: map[string]any{
+				"access_token":  "sk-ant-oat01-short-lived",
+				"refresh_token": "sk-ant-ort01-valid",
+				"expires_at":    outsideWindow,
+			},
+			wantRefresh: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			account := &Account{
+				Platform:    PlatformAnthropic,
+				Type:        AccountTypeSetupToken,
+				Credentials: tt.credentials,
+			}
+
+			got := refresher.NeedsRefresh(account, refreshWindow)
+			require.Equal(t, tt.wantRefresh, got)
+		})
+	}
+}
+
 func TestClaudeTokenRefresher_CanRefresh(t *testing.T) {
 	refresher := &ClaudeTokenRefresher{}
 
