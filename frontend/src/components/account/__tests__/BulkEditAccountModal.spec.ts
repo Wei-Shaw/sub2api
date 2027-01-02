@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import BulkEditAccountModal from '../BulkEditAccountModal.vue'
+import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
 import { adminAPI } from '@/api/admin'
 
@@ -1446,5 +1447,30 @@ describe('BulkEditAccountModal', () => {
     })
 
     wrapper.unmount()
+  })
+
+  it('passes selected account platforms to GroupSelector in selected and filtered modes', () => {
+    const selectedWrapper = mountModal({
+      selectedPlatforms: ['openai', 'anthropic']
+    })
+    expect(selectedWrapper.findComponent(GroupSelector).props('platforms')).toEqual([
+      'openai',
+      'anthropic'
+    ])
+    selectedWrapper.unmount()
+
+    const filteredWrapper = mountModal({
+      accountIds: [],
+      selectedPlatforms: [],
+      target: {
+        mode: 'filtered',
+        filters: { platform: 'openai' },
+        previewCount: 5,
+        selectedPlatforms: ['openai'],
+        selectedTypes: ['oauth']
+      }
+    })
+    expect(filteredWrapper.findComponent(GroupSelector).props('platforms')).toEqual(['openai'])
+    filteredWrapper.unmount()
   })
 })

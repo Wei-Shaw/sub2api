@@ -176,7 +176,11 @@ func (r *scopedAdminWriteTestRepo) BindGroups(ctx context.Context, id int64, gro
 type scopedAdminWriteTestGroups struct{ GroupRepository }
 
 func (*scopedAdminWriteTestGroups) GetByID(_ context.Context, id int64) (*Group, error) {
-	return &Group{ID: id}, nil
+	return &Group{ID: id, Platform: PlatformOpenAI}, nil
+}
+
+func (*scopedAdminWriteTestGroups) GetByIDLite(_ context.Context, id int64) (*Group, error) {
+	return &Group{ID: id, Platform: PlatformOpenAI}, nil
 }
 
 func TestScopedAdminWriteEnforcesScopeAndAtomicCreate(t *testing.T) {
