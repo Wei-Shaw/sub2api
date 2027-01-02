@@ -9,6 +9,7 @@ vi.mock('@/api/admin/usage', () => ({
   adminUsageAPI: { listCleanupTasks: async () => ({ items: [] }), createCleanupTask }
 }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: vi.fn() }) }))
+vi.mock('@/i18n', () => ({ getLocale: () => 'ru' }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.restoreAllMocks() })
@@ -33,7 +34,7 @@ it('shows the active cleanup scope on open, after edits and on confirmation', as
   expect(model.text()).toBe('first-model')
   await model.trigger('click')
   await wrapper.findAll('[role="option"]').find(option => option.text() === 'second-model')!.trigger('click')
-  await wrapper.get('[aria-label="Clear user filter"]').trigger('click')
+  await wrapper.get('[aria-label="admin.usage.clearUserFilter"]').trigger('click')
   expect(wrapper.text()).toContain('Asia/Tokyo')
   zone.mockReturnValue({ ...options, timeZone: 'Europe/Paris' })
   await wrapper.get('button.btn-danger').trigger('click')

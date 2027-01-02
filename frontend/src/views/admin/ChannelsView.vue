@@ -372,7 +372,7 @@
 
             <!-- Codex Video Read Bridge (OpenAI only) -->
             <div v-if="section.platform === 'openai'" class="border-t border-gray-200 pt-3 dark:border-dark-600">
-              <div class="flex items-center justify-between gap-4">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                 <div class="min-w-0">
                   <label class="text-xs font-medium text-gray-700 dark:text-gray-300">
                     {{ t('admin.channels.form.codexVideoReadBridge') }}
@@ -381,7 +381,7 @@
                     {{ t('admin.channels.form.codexVideoReadBridgeHint') }}
                   </p>
                 </div>
-                <div class="w-36 flex-shrink-0">
+                <div class="w-full sm:w-64 sm:shrink-0">
                   <Select
                     v-model="section.codex_video_read_bridge"
                     data-testid="channel-codex-video-read-bridge-select"
@@ -667,6 +667,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateOnly } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { adminAPI } from '@/api/admin'
@@ -833,8 +834,7 @@ const compositePlatforms = platformOrder
 
 // ── Helpers ──
 function formatDate(value: string): string {
-  if (!value) return '-'
-  return new Date(value).toLocaleDateString()
+  return formatDateOnly(value) || '-'
 }
 
 // ── Platform section helpers ──
@@ -1634,7 +1634,9 @@ async function handleSubmit() {
       if ((entry.billing_mode === 'per_request' || entry.billing_mode === 'image') &&
           (entry.per_request_price == null || entry.per_request_price === '') &&
           (!entry.intervals || entry.intervals.length === 0)) {
-        appStore.showError(t('admin.channels.form.perRequestPriceRequired'))
+        appStore.showError(t(entry.billing_mode === 'image'
+          ? 'admin.channels.form.perImagePriceRequired'
+          : 'admin.channels.form.perRequestPriceRequired'))
         return
       }
     }

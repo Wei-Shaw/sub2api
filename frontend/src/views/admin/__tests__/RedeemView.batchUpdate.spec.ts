@@ -48,6 +48,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
+      te: () => true,
       t: (key: string) => key
     })
   }

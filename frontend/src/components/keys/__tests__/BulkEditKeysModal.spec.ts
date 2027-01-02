@@ -8,8 +8,9 @@ const { bulkUpdate, showSuccess, showError } = vi.hoisted(() => ({
 }))
 vi.mock('@/api', () => ({ keysAPI: { bulkUpdate } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess, showError }) }))
+const inputLocale = vi.hoisted(() => ({ value: 'en' }))
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => `${key} ${JSON.stringify(params ?? {})}` })
+  useI18n: () => ({ locale: inputLocale, t: (key: string, params?: Record<string, unknown>) => `${key} ${JSON.stringify(params ?? {})}` })
 }))
 
 const mountModal = () => mount(BulkEditKeysModal, {
@@ -40,8 +41,30 @@ const mountModal = () => mount(BulkEditKeysModal, {
 
 describe('BulkEditKeysModal', () => {
   beforeEach(() => {
+    inputLocale.value = 'en'
     vi.clearAllMocks()
     bulkUpdate.mockResolvedValue({ succeededIds: [1, 2], failures: [] })
+  })
+
+  it('preserves selected-only, zero and arbitrary fractional limits with Russian decimal input', async () => {
+    inputLocale.value = 'ru'
+    const wrapper = mountModal()
+    for (const [field, value] of [['quota', '7,50'], ['rate_limit_5h', '0,125'], ['rate_limit_1d', '0']]) {
+      await wrapper.get(`[data-test="enable-${field}"]`).setValue(true)
+      await wrapper.get(`[data-test="${field}-input"]`).setValue(value)
+    }
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(bulkUpdate).toHaveBeenCalledWith([1, 2], { quota: 7.5, rate_limit_5h: 0.125, rate_limit_1d: 0 })
+  })
+
+  it.each(['', '7,5.0', '-', '-7,5', '7,', '1 000'])('rejects selected invalid Russian amount %s without a request', async (value) => {
+    inputLocale.value = 'ru'
+    const wrapper = mountModal()
+    await wrapper.get('[data-test="enable-quota"]').setValue(true)
+    await wrapper.get('[data-test="quota-input"]').setValue(value)
+    await wrapper.get('form').trigger('submit')
+    expect(bulkUpdate).not.toHaveBeenCalled()
   })
 
   it('requires an explicit field choice and sends only that field', async () => {

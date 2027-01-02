@@ -3,7 +3,9 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import type { PaymentOrder } from '@/types/payment'
 import AdminRefundDialog from '../AdminRefundDialog.vue'
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal()),
+   useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
 
 async function openRefund(overrides: Partial<PaymentOrder> = {}) {

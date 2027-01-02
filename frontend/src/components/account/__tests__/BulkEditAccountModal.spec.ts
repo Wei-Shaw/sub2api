@@ -5,11 +5,12 @@ import BulkEditAccountModal from '../BulkEditAccountModal.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
 import { adminAPI } from '@/api/admin'
+import ruAccounts from '@/i18n/locales/ru/admin/accounts'
 
 const { showError, showSuccess, translate } = vi.hoisted(() => ({
   showError: vi.fn(),
   showSuccess: vi.fn(),
-  translate: vi.fn((key: string) => key)
+  translate: vi.fn((key: string, _params?: { model?: string }) => key)
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -138,14 +139,20 @@ describe('BulkEditAccountModal', () => {
     expect(wrapper.text()).not.toContain('gpt-5.3-codex')
   })
 
-  it('antigravity 映射预设包含图片映射并过滤 OpenAI 预设', async () => {
+  it('shows Antigravity image mapping presets in Russian without mixing in OpenAI presets', async () => {
+    translate.mockImplementation((key, params) =>
+      key === 'admin.accounts.passthroughPreset'
+        ? ruAccounts.accounts.passthroughPreset.replace('{model}', params?.model ?? '')
+        : key
+    )
     const wrapper = mountModal()
 
     const mappingTab = wrapper.findAll('button').find((btn) => btn.text().includes('admin.accounts.modelMapping'))
     expect(mappingTab).toBeTruthy()
     await mappingTab!.trigger('click')
 
-    expect(wrapper.text()).toContain('3.1-Flash-Image透传')
+    expect(wrapper.text()).toContain('3.1-Flash-Image без замены')
+    expect(wrapper.text()).not.toMatch(/\p{Script=Han}/u)
     expect(wrapper.text()).toContain('3-Pro-Image→3.1')
     expect(wrapper.text()).not.toContain('GPT-5.3 Codex Spark')
   })
@@ -1390,6 +1397,25 @@ describe('BulkEditAccountModal', () => {
       }
     })
     apiKeyWrapper.unmount()
+  })
+
+  it('rejects malformed bulk rates and preserves the decimal comma on blur', async () => {
+    const wrapper = mountModal()
+    await wrapper.get('#bulk-edit-rate-multiplier-enabled').setValue(true)
+    const rate = wrapper.get('#bulk-edit-rate-multiplier')
+    const form = wrapper.get('#bulk-edit-account-form')
+    await rate.setValue('1,2.5')
+    await rate.trigger('blur')
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.billingRateMultiplierInvalid')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+    await rate.setValue('1,025')
+    await rate.trigger('blur')
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { rate_multiplier: 1.025 })
+    wrapper.unmount()
   })
 
   it('allows clearing concurrency, priority, and rate multiplier with placeholder 1 and resolves defaults on submit', async () => {

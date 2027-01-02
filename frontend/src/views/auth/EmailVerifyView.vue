@@ -6,9 +6,8 @@
         <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
           {{ t('auth.verifyYourEmail') }}
         </h2>
-        <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
-          {{ t('auth.sendCodeDesc') }}
-          <span class="font-medium text-gray-700 dark:text-gray-300">{{ email }}</span>
+        <p v-if="hasRegisterData" class="mt-2 text-sm text-gray-500 [overflow-wrap:anywhere] dark:text-dark-400">
+          {{ t('auth.sendCodeDesc', { email }) }}
         </p>
       </div>
 
@@ -331,7 +330,7 @@ onMounted(async () => {
   if (registerDataStr) {
     try {
       const registerData = JSON.parse(registerDataStr)
-      email.value = registerData.email || ''
+      email.value = registerData.email?.trim() || ''
       password.value = registerData.password || ''
       initialTurnstileToken.value =
         registerData.tencent_captcha_ticket || registerData.turnstile_token || ''

@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import UsageProgressBar from '../UsageProgressBar.vue'
+import commonLocale from '@/i18n/locales/ru/common'
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string, values: Record<string, number> = {}) => {
+        const prefix = 'common.time.countdown.'
+        if (!key.startsWith(prefix)) return key
+        const countdown = commonLocale.common.time.countdown
+        const message = countdown[key.slice(prefix.length) as keyof typeof countdown]
+        return message.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name]))
+      }
     })
   }
 })
@@ -55,7 +62,7 @@ describe('UsageProgressBar', () => {
       }
     })
 
-    expect(wrapper.text()).toContain('2h 30m')
+    expect(wrapper.text()).toContain('2 ч 30 мин')
     expect(wrapper.text()).not.toContain('usage.resetNow')
   })
 
@@ -70,7 +77,7 @@ describe('UsageProgressBar', () => {
       }
     })
 
-    expect(wrapper.text()).toContain('2h 30m')
+    expect(wrapper.text()).toContain('2 ч 30 мин')
     expect(wrapper.text()).not.toContain('usage.resetNow')
     expect(wrapper.text()).not.toContain('usage.resetPending')
   })
@@ -86,7 +93,7 @@ describe('UsageProgressBar', () => {
       }
     })
 
-    expect(wrapper.text()).toContain('2h 30m')
+    expect(wrapper.text()).toContain('2 ч 30 мин')
     expect(wrapper.text()).not.toContain('usage.resetNow')
   })
 
@@ -100,13 +107,13 @@ describe('UsageProgressBar', () => {
       }
     })
 
-    expect(wrapper.text()).toContain('2h 30m')
+    expect(wrapper.text()).toContain('2 ч 30 мин')
     // Background tabs can throttle the periodic timer while time advances.
     vi.setSystemTime(new Date('2026-03-17T01:00:00Z'))
     document.dispatchEvent(new Event('visibilitychange'))
     await wrapper.vm.$nextTick()
 
-    expect(wrapper.text()).toContain('1h 30m')
+    expect(wrapper.text()).toContain('1 ч 30 мин')
     wrapper.unmount()
   })
 

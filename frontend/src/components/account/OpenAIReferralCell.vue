@@ -91,6 +91,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateTime } from '@/utils/format'
 import type { Account } from '@/types'
 import type { OpenAIReferralEligibility } from '@/types/openaiReferrals'
 import { refreshOpenAIReferrals, sendOpenAIReferralInvite } from '@/api/admin/accounts'
@@ -119,7 +120,7 @@ const count = computed(() => {
 const countDisplay = computed(() => count.value ?? '—')
 const countTitle = computed(() => {
   const time = eligibility.value?.fetched_at
-  return time ? t('admin.accounts.openaiReferral.checkedAt', { time: new Date(time * 1000).toLocaleString() }) : t('admin.accounts.openaiReferral.queryHint')
+  return time ? t('admin.accounts.openaiReferral.checkedAt', { time: formatDateTime(new Date(time * 1000)) }) : t('admin.accounts.openaiReferral.queryHint')
 })
 const programLabel = computed(() => t(eligibility.value?.program_id === 'codex_referral_workspace'
   ? 'admin.accounts.openaiReferral.workspace' : 'admin.accounts.openaiReferral.personal'))

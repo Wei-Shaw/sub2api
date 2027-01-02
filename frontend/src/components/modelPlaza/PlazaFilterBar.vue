@@ -1,8 +1,8 @@
 <template>
-  <div class="space-y-3">
+  <div class="grid grid-cols-1 items-start gap-2 [overflow-wrap:anywhere] sm:grid-cols-[max-content_minmax(0,1fr)] sm:gap-y-3">
     <!-- 一级:平台 -->
-    <div class="flex items-start gap-2">
-      <span class="w-10 shrink-0 pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
+    <div class="contents">
+      <span class="pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.platformLabel') }}
       </span>
       <div class="flex flex-wrap items-center gap-2">
@@ -23,8 +23,8 @@
     </div>
 
     <!-- 二级:分组(按所属平台着色,当前组合下无结果的置灰) -->
-    <div class="flex items-start gap-2">
-      <span class="w-10 shrink-0 pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
+    <div class="contents">
+      <span class="pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.groupLabel') }}
       </span>
       <div class="flex flex-wrap items-center gap-2">
@@ -52,8 +52,8 @@
     </div>
 
     <!-- 三级:倍率(当前组合下不存在的置灰) -->
-    <div class="flex items-start gap-2">
-      <span class="w-10 shrink-0 pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
+    <div class="contents">
+      <span class="pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.rateLabel') }}
       </span>
       <div class="flex flex-wrap items-center gap-2">
@@ -74,17 +74,17 @@
           :disabled="!rateEnabled(r)"
           @click="$emit('update:rate', r)"
         >
-          {{ r }}x
+          {{ formatGroupRate(r) }}
         </button>
       </div>
     </div>
 
     <!-- 四级:模型名搜索(纯前端过滤) -->
-    <div class="flex flex-wrap items-start gap-2">
-      <span class="w-10 shrink-0 pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
+    <div class="contents">
+      <span class="pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.modelLabel') }}
       </span>
-      <div class="relative w-full sm:w-72">
+      <div class="relative w-full sm:max-w-72">
         <Icon
           name="search"
           size="sm"
@@ -112,6 +112,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { formatGroupRate } from '@/utils/formatters'
 import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformAccentColor } from '@/utils/platformColors'

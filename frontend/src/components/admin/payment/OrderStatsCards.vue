@@ -12,7 +12,7 @@
             {{ formatMoney(currency, amount) }}
           </p>
           <p class="text-xs text-gray-500 dark:text-gray-400">
-            {{ stats.today_count }} {{ t('payment.admin.orders') }}
+            {{ t('payment.admin.ordersWithCount', { count: stats.today_count }) }}
           </p>
         </div>
       </div>
@@ -30,7 +30,7 @@
             {{ formatMoney(currency, amount) }}
           </p>
           <p class="text-xs text-gray-500 dark:text-gray-400">
-            {{ stats.total_count }} {{ t('payment.admin.orders') }}
+            {{ t('payment.admin.ordersWithCount', { count: stats.total_count }) }}
           </p>
         </div>
       </div>
@@ -68,10 +68,11 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { getDisplayLocale } from '@/utils/format'
 import Icon from '@/components/icons/Icon.vue'
 import type { CurrencyAmounts, DashboardStats } from '@/types/payment'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 defineProps<{
   stats: DashboardStats
@@ -82,6 +83,6 @@ function sortedAmounts(amounts: CurrencyAmounts): [string, number][] {
 }
 
 function formatMoney(currency: string, amount: number): string {
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
+  return new Intl.NumberFormat(getDisplayLocale(locale.value), { style: 'currency', currency }).format(amount)
 }
 </script>

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { opsAPI, type OpsAccountAvailabilityStatsResponse, type OpsConcurrencyStatsResponse, type OpsUserConcurrencyStatsResponse } from '@/api/admin/ops'
+import { formatOpsDurationUnit } from '../utils/opsFormatters'
 
 interface Props {
   platformFilter?: string
@@ -14,7 +15,7 @@ const props = withDefaults(defineProps<Props>(), {
   groupIdFilter: null
 })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const loading = ref(false)
 const errorMessage = ref('')
@@ -320,12 +321,10 @@ function getLoadTextClass(loadPct: number): string {
 }
 
 function formatDuration(seconds: number): string {
-  if (seconds <= 0) return '0s'
-  if (seconds < 60) return `${Math.round(seconds)}s`
+  if (seconds < 60) return formatOpsDurationUnit(Math.max(0, Math.round(seconds)), 'second', locale.value)
   const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m`
-  const hours = Math.floor(minutes / 60)
-  return `${hours}h`
+  if (minutes < 60) return formatOpsDurationUnit(minutes, 'minute', locale.value)
+  return formatOpsDurationUnit(Math.floor(minutes / 60), 'hour', locale.value)
 }
 
 

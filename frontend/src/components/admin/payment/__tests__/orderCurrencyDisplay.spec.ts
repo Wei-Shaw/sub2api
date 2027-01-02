@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
 import type { PaymentOrder } from '@/types/payment'
 import AdminOrderDetail from '../AdminOrderDetail.vue'
 import AdminOrderTable from '../AdminOrderTable.vue'
@@ -11,7 +12,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      locale,
+      t: (key: string, values?: { amount?: string }) => values?.amount || key,
     }),
   }
 })
@@ -27,6 +29,7 @@ const DataTableStub = {
     <div>
       <div v-for="row in data" :key="row.id">
         <slot name="cell-pay_amount" :value="row.pay_amount" :row="row" />
+        <slot name="cell-created_at" :value="row.created_at" :row="row" />
       </div>
     </div>
   `,
@@ -51,7 +54,37 @@ function orderFactory(overrides: Partial<PaymentOrder> = {}): PaymentOrder {
   }
 }
 
+const locale = ref('en')
+
 describe('admin order currency display', () => {
+  it('updates dates, fractional fees and mixed currencies when switching language', async () => {
+    const wrapper = mount(OrderTable, {
+      props: {
+        orders: [
+          orderFactory({ currency: 'JPY', amount: 1234.56, bonus_amount: 0.25, pay_amount: 100, fee_rate: 1.2, created_at: '2026-07-04T15:05:04' }),
+          orderFactory({ id: 2, currency: 'KWD', pay_amount: 12.345, created_at: '' }),
+        ],
+        loading: false,
+      },
+      global: { stubs: { DataTable: DataTableStub } },
+    })
+    try {
+      expect(wrapper.text()).toContain('$1,234.56')
+      locale.value = 'ru'
+      await nextTick()
+      expect(wrapper.text()).toContain('100 ¥')
+      expect(wrapper.text()).toContain('12,345')
+      expect(wrapper.text()).toContain('1 234,56 $')
+      expect(wrapper.text()).toContain('0,25 $')
+      expect(wrapper.get('[title]').attributes('title')).toContain('1,2 %')
+      expect(wrapper.text()).toContain('04.07.2026, 15:05:04')
+      expect(wrapper.text()).toMatch(/-$/)
+    } finally {
+      wrapper.unmount()
+      locale.value = 'en'
+    }
+  })
+
   it('uses order currency for paid/base/fee amounts and USD for credited/refund amounts', () => {
     const wrapper = mount(AdminOrderDetail, {
       props: {

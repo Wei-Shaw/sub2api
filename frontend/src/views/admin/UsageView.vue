@@ -661,7 +661,7 @@ const exportToExcel = async () => {
   } catch (error) {
     if (c.signal.aborted) return
     console.error('Failed to export:', error)
-    appStore.showError('Export Failed')
+    appStore.showError(t('usage.exportFailed'))
   } finally {
     if (exportAbortController === c) {
       exportAbortController = null

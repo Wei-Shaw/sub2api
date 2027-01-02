@@ -221,7 +221,8 @@ const displayValue = computed(() => {
     if (localStartDate.value === localEndDate.value) {
       return formatDate(localStartDate.value)
     }
-    return `${formatDate(localStartDate.value)} - ${formatDate(localEndDate.value)}`
+    const separator = locale.value === 'ru' ? ' – ' : ' - '
+    return `${formatDate(localStartDate.value)}${separator}${formatDate(localEndDate.value)}`
   }
 
   return t('dates.selectDateRange')
@@ -229,7 +230,7 @@ const displayValue = computed(() => {
 
 const formatDate = (dateStr: string): string => {
   const date = new Date(dateStr + 'T00:00:00')
-  const dateLocale = locale.value === 'zh' ? 'zh-CN' : 'en-US'
+  const dateLocale = locale.value === 'ru' ? 'ru-RU' : locale.value === 'zh' ? 'zh-CN' : 'en-US'
   return date.toLocaleDateString(dateLocale, { month: 'short', day: 'numeric' })
 }
 

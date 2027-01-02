@@ -28,12 +28,12 @@
         data-testid="grok-diagnostics-sync"
         class="btn btn-secondary btn-sm"
         :title="t('admin.accounts.grokModelDiagnostics.syncSavedConfig')"
-        :aria-label="`${t('admin.accounts.grokModelDiagnostics.syncCatalog')} — ${t('admin.accounts.grokModelDiagnostics.syncSavedConfig')}`"
+        :aria-label="`${syncLabel} — ${t('admin.accounts.grokModelDiagnostics.syncSavedConfig')}`"
         :disabled="syncing || loading"
         @click="requestSync"
       >
         <Icon name="refresh" size="xs" aria-hidden="true" class="max-sm:hidden" />
-        {{ syncing ? t('common.loading') : t('admin.accounts.grokModelDiagnostics.syncCatalog') }}
+        {{ syncing ? t('admin.accounts.syncUpstreamModelsLoading') : syncLabel }}
       </button>
     </div>
 
@@ -225,13 +225,15 @@ const props = withDefaults(defineProps<{
   refreshFailed?: boolean
   canSync?: boolean
   syncing?: boolean
+  addModels?: boolean
 }>(), {
   diagnostics: null,
   loading: false,
   dirty: false,
   refreshFailed: false,
   canSync: false,
-  syncing: false
+  syncing: false,
+  addModels: false
 })
 
 const emit = defineEmits<{
@@ -239,6 +241,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const syncLabel = computed(() => t(props.addModels ? 'admin.accounts.syncUpstreamModels' : 'admin.accounts.grokModelDiagnostics.syncCatalog'))
 const nowMs = ref(Date.now())
 const detailsOpen = ref(false)
 const differencesOpen = ref(false)

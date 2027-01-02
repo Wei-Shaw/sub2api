@@ -13,6 +13,7 @@ import {
   type ReleaseInfo
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
+import { extractLocalizedApiErrorMessage } from '@/utils/apiError'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -214,6 +215,7 @@ export const useAppStore = defineStore('app', () => {
     } catch (error) {
       const message =
         errorMessage ||
+        extractLocalizedApiErrorMessage(error) ||
         (error as { message?: string }).message ||
         i18n.global.t('common.unknownError')
       showError(message)

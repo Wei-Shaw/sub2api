@@ -1,5 +1,10 @@
 export default {
     scheduledTests: {
+      loadPlansFailed: '加载测试计划失败',
+      createPlanFailed: '创建测试计划失败',
+      updatePlanFailed: '更新测试计划失败',
+      deletePlanFailed: '删除测试计划失败',
+      loadResultsFailed: '加载测试结果失败',
       title: '定时测试',
       addPlan: '添加计划',
       editPlan: '编辑计划',
@@ -299,6 +304,7 @@ export default {
       generateCodesTitle: '生成兑换码',
       generatedSuccessfully: '生成成功',
       codesCreated: '已创建 {count} 个兑换码',
+      invalidBalanceAmount: '金额不得低于 0.01 美元，最多保留两位小数。',
       codeType: '类型',
       amount: '金额 ($)',
       value: '面值',
@@ -328,6 +334,7 @@ export default {
       groupRequired: '请选择订阅分组',
       days: '天',
       status: {
+        active: '有效',
         unused: '未使用',
         used: '已使用',
         expired: '已过期',
@@ -510,6 +517,9 @@ export default {
 
     // Usage Records
     usage: {
+      clearUserFilter: '清除用户筛选条件',
+      clearApiKeyFilter: '清除 API 密钥筛选条件',
+      clearAccountFilter: '清除账号筛选条件',
       title: '使用记录',
       description: '查看和管理所有用户的使用记录',
       userFilter: '用户',

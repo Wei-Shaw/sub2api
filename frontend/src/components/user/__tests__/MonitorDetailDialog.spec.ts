@@ -4,7 +4,9 @@ import MonitorDetailDialog from '../MonitorDetailDialog.vue'
 const mocks = vi.hoisted(() => ({ status: vi.fn(), showError: vi.fn() }))
 vi.mock('@/api/channelMonitor', () => ({ status: mocks.status }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => mocks }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal()),
+   useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
 beforeEach(() => vi.clearAllMocks())
 function deferred() {

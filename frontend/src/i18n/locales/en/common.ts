@@ -1,10 +1,17 @@
 export default {
   common: {
+    topN: 'Top {count}',
+    closeDialog: "Close modal",
+    closeNotification: "Close notification",
+    loadingPage: "Loading",
+    clearSelection: "Clear selection",
+    pageLoadFailed: "Failed to load page",
     loading: 'Loading...',
     submitting: 'Submitting...',
     justNow: 'just now',
     peakRateTooltip: 'Peak rate: {window}',
     peakRateImageNote: '; image tokens billed as tokens are also affected, per-image billing is unaffected',
+    invalidDecimalAmount: 'Enter a non-negative amount without spaces, with up to two digits after the decimal separator.',
     save: 'Save',
     saved: 'Saved successfully',
     deleted: 'Deleted successfully',
@@ -74,6 +81,7 @@ export default {
     searchPlaceholder: 'Search...',
     noOptionsFound: 'No options found',
     noGroupsAvailable: 'No groups available',
+    userById: 'User #{id}',
     unknownError: 'Unknown error occurred',
     saving: 'Saving...',
     selectedCount: '({count} selected)',
@@ -134,6 +142,7 @@ export default {
   },
 
   legal: {
+    documentTitle: 'Legal Document',
     loadFailed: 'Failed to load document',
     retryLater: 'Refresh the page and try again later.',
     notFound: 'Document not found',
@@ -276,7 +285,7 @@ export default {
     sendCode: 'Send code',
     clickToResend: 'Click to resend code',
     resendCode: 'Resend verification code',
-    sendCodeDesc: "We'll send a verification code to",
+    sendCodeDesc: "We'll send a verification code to {email}.",
     codeSentSuccess: 'Verification code sent! Please check your inbox.',
     verifying: 'Verifying...',
     verifyAndCreate: 'Verify & Create Account',
@@ -320,6 +329,7 @@ export default {
       completeRegistrationFailed: 'Registration failed. Please check your invitation code and try again.'
     },
     dingtalk: {
+      emailTitle: 'Email for DingTalk Sign-In',
       signIn: 'Continue with DingTalk',
       callbackTitle: 'Signing you in with DingTalk',
       callbackProcessing: 'Completing DingTalk login, please wait...',
@@ -365,6 +375,7 @@ export default {
       completeRegistrationFailed: 'Registration failed. Please check your invitation code and try again.'
     },
     oauthFlow: {
+      wechatNativeAppOnly: "This site only has WeChat mobile app login configured. Continue from the native app through the WeChat SDK.",
       profileDetailsTitle: 'Use {providerName} profile details',
       profileDetailsDescription: 'Choose whether to apply the nickname or avatar from {providerName} to this account.',
       useDisplayName: 'Use display name',

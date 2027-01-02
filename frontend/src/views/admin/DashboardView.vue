@@ -8,7 +8,7 @@
 
       <template v-else-if="stats">
         <!-- Row 1: Core Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="grid grid-cols-1 gap-4 [overflow-wrap:anywhere] sm:grid-cols-2 xl:grid-cols-4">
           <!-- Total API Keys -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -23,7 +23,7 @@
                   {{ stats.total_api_keys }}
                 </p>
                 <p class="text-xs text-green-600 dark:text-green-400">
-                  {{ stats.active_api_keys }} {{ t('common.active') }}
+                  {{ t('admin.dashboard.activeCount', { count: formatNumber(stats.active_api_keys) }) }}
                 </p>
               </div>
             </div>
@@ -42,13 +42,11 @@
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
                   {{ stats.total_accounts }}
                 </p>
-                <p class="text-xs">
-                  <span class="text-green-600 dark:text-green-400"
-                    >{{ stats.normal_accounts }} {{ t('common.active') }}</span
-                  >
-                  <span v-if="stats.error_accounts > 0" class="ml-1 text-red-500"
-                    >{{ stats.error_accounts }} {{ t('common.error') }}</span
-                  >
+                <p class="text-xs text-green-600 dark:text-green-400">
+                  {{ t('admin.dashboard.activeCount', { count: formatNumber(stats.normal_accounts) }) }}
+                </p>
+                <p v-if="stats.error_accounts > 0" class="text-xs text-red-500">
+                  {{ t('admin.dashboard.errorCount', { count: formatNumber(stats.error_accounts) }) }}
                 </p>
               </div>
             </div>
@@ -96,7 +94,7 @@
         </div>
 
         <!-- Row 2: Token Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="grid grid-cols-1 gap-4 [overflow-wrap:anywhere] sm:grid-cols-2 xl:grid-cols-4">
           <!-- Today Tokens -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -114,19 +112,19 @@
                   <span
                     class="text-green-600 dark:text-green-400"
                     :title="t('admin.dashboard.actual')"
-                    >${{ formatCost(stats.today_actual_cost) }}</span
+                    >{{ formatCost(stats.today_actual_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-orange-500 dark:text-orange-400"
                     :title="t('admin.dashboard.accountCost')"
-                    >${{ formatCost(stats.today_account_cost) }}</span
+                    >{{ formatCost(stats.today_account_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-gray-400 dark:text-gray-500"
                     :title="t('admin.dashboard.standard')"
-                    >${{ formatCost(stats.today_cost) }}</span
+                    >{{ formatCost(stats.today_cost) }}</span
                   >
                 </p>
               </div>
@@ -150,19 +148,19 @@
                   <span
                     class="text-green-600 dark:text-green-400"
                     :title="t('admin.dashboard.actual')"
-                    >${{ formatCost(stats.total_actual_cost) }}</span
+                    >{{ formatCost(stats.total_actual_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-orange-500 dark:text-orange-400"
                     :title="t('admin.dashboard.accountCost')"
-                    >${{ formatCost(stats.total_account_cost) }}</span
+                    >{{ formatCost(stats.total_account_cost) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-gray-400 dark:text-gray-500"
                     :title="t('admin.dashboard.standard')"
-                    >${{ formatCost(stats.total_cost) }}</span
+                    >{{ formatCost(stats.total_cost) }}</span
                   >
                 </p>
               </div>
@@ -179,13 +177,13 @@
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
                   {{ t('admin.dashboard.performance') }}
                 </p>
-                <div class="flex items-baseline gap-2">
+                <div class="flex flex-wrap items-baseline gap-x-2">
                   <p class="text-xl font-bold text-gray-900 dark:text-white">
                     {{ formatTokens(stats.rpm) }}
                   </p>
                   <span class="text-xs text-gray-500 dark:text-gray-400">RPM</span>
                 </div>
-                <div class="flex items-baseline gap-2">
+                <div class="flex flex-wrap items-baseline gap-x-2">
                   <p class="text-sm font-semibold text-violet-600 dark:text-violet-400">
                     {{ formatTokens(stats.tpm) }}
                   </p>
@@ -209,7 +207,7 @@
                   {{ formatDuration(stats.average_duration_ms) }}
                 </p>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ stats.active_users }} {{ t('admin.dashboard.activeUsers') }}
+                  {{ t('admin.dashboard.activeUserCount', { count: formatNumber(stats.active_users) }, stats.active_users) }}
                 </p>
               </div>
             </div>
@@ -227,13 +225,13 @@
             <button
               v-if="canUseBatchImage"
               type="button"
-              class="group flex items-center gap-3 rounded-lg bg-gray-50 p-3 text-left transition-colors hover:bg-sky-50 dark:bg-dark-800/50 dark:hover:bg-sky-900/20"
+              class="group flex flex-wrap items-center gap-3 rounded-lg bg-gray-50 p-3 [overflow-wrap:anywhere] text-left transition-colors hover:bg-sky-50 dark:bg-dark-800/50 dark:hover:bg-sky-900/20"
               @click="router.push('/batch-image')"
             >
               <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-sky-100 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400">
                 <Icon name="sparkles" size="md" :stroke-width="2" />
               </span>
-              <span class="min-w-0 flex-1">
+              <span class="min-w-0 flex-[1_1_8rem]">
                 <span class="block text-sm font-medium text-gray-900 dark:text-white">
                   {{ t('admin.dashboard.batchImage') }}
                 </span>
@@ -245,13 +243,13 @@
             </button>
             <button
               type="button"
-              class="group flex items-center gap-3 rounded-lg bg-gray-50 p-3 text-left transition-colors hover:bg-emerald-50 dark:bg-dark-800/50 dark:hover:bg-emerald-900/20"
+              class="group flex flex-wrap items-center gap-3 rounded-lg bg-gray-50 p-3 [overflow-wrap:anywhere] text-left transition-colors hover:bg-emerald-50 dark:bg-dark-800/50 dark:hover:bg-emerald-900/20"
               @click="router.push('/admin/groups')"
             >
               <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400">
                 <Icon name="grid" size="md" :stroke-width="2" />
               </span>
-              <span class="min-w-0 flex-1">
+              <span class="min-w-0 flex-[1_1_8rem]">
                 <span class="block text-sm font-medium text-gray-900 dark:text-white">
                   {{ t('admin.dashboard.groupPricing') }}
                 </span>
@@ -267,9 +265,9 @@
         <!-- Charts Section -->
         <div class="space-y-6">
           <!-- Date Range Filter -->
-          <div class="card p-4">
+          <div class="card p-2 sm:p-4">
             <div class="flex flex-wrap items-center gap-4">
-              <div class="flex items-center gap-2">
+              <div class="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere] max-sm:[&_.date-picker-trigger]:!gap-1 max-sm:[&_.date-picker-trigger]:!px-1">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300"
                   >{{ t('admin.dashboard.timeRange') }}:</span
                 >
@@ -282,11 +280,11 @@
               <button @click="loadDashboardStats" :disabled="chartsLoading" class="btn btn-secondary">
                 {{ t('common.refresh') }}
               </button>
-              <div class="ml-auto flex items-center gap-2">
+              <div class="ml-auto flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300"
                   >{{ t('admin.dashboard.granularity') }}:</span
                 >
-                <div class="w-28">
+                <div class="w-28 max-w-full">
                   <Select
                     v-model="granularity"
                     :options="granularityOptions"
@@ -318,9 +316,9 @@
 
           <!-- User Usage Trend (Full Width) -->
           <div class="card p-4">
-            <div class="mb-4 flex items-center justify-between gap-3">
-              <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.dashboard.recentUsage') }} (Top 12)</h3>
-              <div class="flex gap-1" role="group" :aria-label="t('admin.dashboard.recentUsage')">
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-3 [overflow-wrap:anywhere]">
+              <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.dashboard.topUsersTrend', { count: userTrendLimit }) }}</h3>
+              <div class="flex max-w-full flex-wrap gap-1" role="group" :aria-label="t('admin.dashboard.topUsersTrend', { count: userTrendLimit })">
                 <button v-for="metric in (['tokens', 'actual_cost'] as const)" :key="metric" type="button"
                   class="rounded px-2 py-1 text-xs" :class="userTrendMetric === metric ? 'bg-blue-600 text-white' : 'text-gray-600 dark:text-gray-300'"
                   :aria-pressed="userTrendMetric === metric" @click="setUserTrendMetric(metric)">
@@ -352,8 +350,10 @@ import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
+import { formatCompactNumber, formatCurrency, formatNumberLocaleString } from '@/utils/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const userTrendLimit = 12
 import { adminAPI } from '@/api/admin'
 import type {
   DashboardStats,
@@ -580,10 +580,11 @@ const userTrendChartData = computed(() => {
 
 // Format helpers
 const formatUserTrendValue = (value: number): string =>
-  userTrendMetric.value === 'tokens' ? formatTokens(value) : `$${formatCost(value)}`
+  userTrendMetric.value === 'tokens' ? formatTokens(value) : formatCost(value)
 
 const formatTokens = (value: number | undefined): string => {
   if (value === undefined || value === null) return '0'
+  if (locale.value === 'ru') return formatCompactNumber(value, { fractionDigits: 2, locale: locale.value })
   if (value >= 1_000_000_000) {
     return `${(value / 1_000_000_000).toFixed(2)}B`
   } else if (value >= 1_000_000) {
@@ -600,22 +601,31 @@ const toFiniteNumber = (value: unknown): number => {
 }
 
 const formatNumber = (value: number | null | undefined): string => {
-  return toFiniteNumber(value).toLocaleString()
+  return formatNumberLocaleString(toFiniteNumber(value), locale.value)
 }
 
 const formatCost = (value: number | null | undefined): string => {
   const safeValue = toFiniteNumber(value)
-  if (safeValue >= 1000) {
-    return (safeValue / 1000).toFixed(2) + 'K'
-  } else if (safeValue >= 1) {
-    return safeValue.toFixed(2)
-  } else if (safeValue >= 0.01) {
-    return safeValue.toFixed(3)
+  if (locale.value === 'ru') {
+    const fractionDigits = safeValue >= 1 ? 2 : safeValue >= 0.01 ? 3 : 4
+    return formatCurrency(safeValue, 'USD', { fractionDigits, locale: locale.value })
   }
-  return safeValue.toFixed(4)
+  if (safeValue >= 1000) {
+    return `$${(safeValue / 1000).toFixed(2) + 'K'}`
+  } else if (safeValue >= 1) {
+    return `$${safeValue.toFixed(2)}`
+  } else if (safeValue >= 0.01) {
+    return `$${safeValue.toFixed(3)}`
+  }
+  return `$${safeValue.toFixed(4)}`
 }
 
 const formatDuration = (ms: number): string => {
+  if (locale.value === 'ru') {
+    if (ms < 1000) return t('admin.dashboard.durationMilliseconds', { count: formatNumber(Math.round(ms)) })
+    const count = (ms / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 2 })
+    return t('admin.dashboard.durationSeconds', { count })
+  }
   if (ms >= 1000) {
     return `${(ms / 1000).toFixed(2)}s`
   }
@@ -705,7 +715,7 @@ const loadUsersTrend = async () => {
       start_date: startDate.value,
       end_date: endDate.value,
       granularity: granularity.value,
-      limit: 12,
+      limit: userTrendLimit,
       metric: userTrendMetric.value
     })
     if (currentSeq !== usersTrendLoadSeq) return

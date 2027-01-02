@@ -551,13 +551,35 @@ watch(
   }
 )
 
+// The API interceptor supplies Axios' default English message for empty HTTP
+// responses. Keep the status and any diagnostics, without translating provider text.
+function scheduledTestError(error: unknown, fallback: string): string {
+  const err = error as {
+    status?: number
+    message?: string
+    error?: string
+    reason?: string
+    code?: string
+    response?: { status?: number; data?: { message?: string; detail?: string } }
+  } | null
+  const detail = err?.response?.data?.detail || err?.response?.data?.message
+  if (detail) return detail
+  const status = err?.status ?? err?.response?.status
+  const message = err?.message
+  if (status && message === `Request failed with status code ${status}`) {
+    const cause = err?.error || err?.reason || (typeof err?.code === 'string' ? err.code : '')
+    return `${fallback} (HTTP ${status})${cause ? `: ${cause}` : ''}`
+  }
+  return message || err?.error || fallback
+}
+
 const loadPlans = async () => {
   if (!props.accountId) return
   loading.value = true
   try {
     plans.value = await adminAPI.scheduledTests.listByAccount(props.accountId)
   } catch (error: any) {
-    appStore.showError(error?.message || 'Failed to load plans')
+    appStore.showError(scheduledTestError(error, t('admin.scheduledTests.loadPlansFailed')))
   } finally {
     loading.value = false
   }
@@ -581,7 +603,7 @@ const handleCreate = async () => {
     resetNewPlan()
     await loadPlans()
   } catch (error: any) {
-    appStore.showError(error?.message || 'Failed to create plan')
+    appStore.showError(scheduledTestError(error, t('admin.scheduledTests.createPlanFailed')))
   } finally {
     creating.value = false
   }
@@ -596,7 +618,7 @@ const handleToggleEnabled = async (plan: ScheduledTestPlan, enabled: boolean) =>
     }
     appStore.showSuccess(t('admin.scheduledTests.updateSuccess'))
   } catch (error: any) {
-    appStore.showError(error?.message || 'Failed to update plan')
+    appStore.showError(scheduledTestError(error, t('admin.scheduledTests.updatePlanFailed')))
   }
 }
 
@@ -631,7 +653,7 @@ const handleEdit = async () => {
     appStore.showSuccess(t('admin.scheduledTests.updateSuccess'))
     editingPlanId.value = null
   } catch (error: any) {
-    appStore.showError(error?.message || 'Failed to update plan')
+    appStore.showError(scheduledTestError(error, t('admin.scheduledTests.updatePlanFailed')))
   } finally {
     updating.value = false
   }
@@ -653,7 +675,7 @@ const handleDelete = async () => {
       results.value = []
     }
   } catch (error: any) {
-    appStore.showError(error?.message || 'Failed to delete plan')
+    appStore.showError(scheduledTestError(error, t('admin.scheduledTests.deletePlanFailed')))
   } finally {
     showDeleteConfirm.value = false
     deletingPlan.value = null
@@ -678,7 +700,7 @@ const toggleExpand = async (planId: number) => {
     results.value = data
   } catch (error: any) {
     if (requestId !== resultsRequestId) return
-    appStore.showError(error?.message || 'Failed to load results')
+    appStore.showError(scheduledTestError(error, t('admin.scheduledTests.loadResultsFailed')))
     results.value = []
   } finally {
     if (requestId === resultsRequestId) loadingResults.value = false

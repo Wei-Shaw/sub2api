@@ -56,7 +56,6 @@ const messages: Record<string, string> = {
   'usage.original': 'Original',
   'usage.userBilled': 'User billed',
   'usage.accountBilled': 'Account billed',
-  'usage.imageUnit': ' images',
   'usage.imageCount': 'Image count',
   'usage.imageBillingSize': 'Billing size',
   'usage.imageInputSize': 'Input size',
@@ -96,7 +95,11 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => localizedMessages[locale][key] ?? messages[key] ?? key,
+      locale: { value: locale },
+
+      t: (key: string, values?: { count?: string }) => key === 'usage.imageQuantity'
+        ? `${values?.count} ${values?.count === '1' ? 'image' : 'images'}`
+        : localizedMessages[locale][key] ?? messages[key] ?? key,
     }),
   }
 })

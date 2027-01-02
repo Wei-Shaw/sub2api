@@ -120,6 +120,13 @@
       </button>
     </div>
 
+    <div class="mb-3 space-y-1">
+      <p class="input-hint">{{ t('admin.accounts.fillRelatedModelsHint') }}</p>
+      <p v-if="canSyncUpstream && showSyncButton" class="input-hint">
+        {{ t('admin.accounts.syncUpstreamModelsHint') }}
+      </p>
+    </div>
+
     <!-- Custom Model Input -->
     <div class="mb-3">
       <label class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.accounts.customModelName') }}</label>

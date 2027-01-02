@@ -10,7 +10,7 @@ import { adminAPI } from '@/api'
 import { opsAPI, type OpsDashboardOverview, type OpsMetricThresholds, type OpsRealtimeTrafficSummary } from '@/api/admin/ops'
 import type { OpsRequestDetailsPreset } from './OpsRequestDetailsModal.vue'
 import { useAdminSettingsStore } from '@/stores'
-import { formatDateTimeLocalInput, formatNumber } from '@/utils/format'
+import { formatCostFixed, formatDateTime, formatDateTimeLocalInput, formatNumber, formatPercent, formatTime } from '@/utils/format'
 import { formatMemorySizeMB } from '../utils/opsFormatters'
 
 type RealtimeWindow = '1min' | '5min' | '30min' | '1h'
@@ -49,8 +49,16 @@ interface Emits {
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const adminSettingsStore = useAdminSettingsStore()
+const lastUpdatedLabel = computed(() => {
+  if (!props.lastUpdated) return t('common.unknown')
+  if (locale.value === 'ru') return formatDateTime(props.lastUpdated)
+  return props.lastUpdated.toLocaleString('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit'
+  }).replace(/\//g, '-')
+})
 
 const realtimeWindow = ref<RealtimeWindow>('1min')
 
@@ -638,10 +646,11 @@ const diagnosisReport = computed<DiagnosisItem[]>(() => {
 // --- System health (secondary) ---
 
 function formatTimeShort(ts?: string | null): string {
-  if (!ts) return '-'
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return '-'
-  return d.toLocaleTimeString()
+  return formatTime(ts) || '-'
+}
+
+function formatOutputTps(value?: number | null): string {
+  return value == null ? '—' : formatCostFixed(value, 1)
 }
 
 const cpuPercentValue = computed<number | null>(() => {
@@ -701,8 +710,8 @@ const dbUsagePercent = computed<number | null>(() => {
 })
 
 const dbMiddleLabel = computed(() => {
-  if (systemMetrics.value?.db_ok === false) return 'FAIL'
-  if (dbUsagePercent.value != null) return `${dbUsagePercent.value.toFixed(0)}%`
+  if (systemMetrics.value?.db_ok === false) return t('common.error')
+  if (dbUsagePercent.value != null) return formatPercent(dbUsagePercent.value / 100, 0, locale.value)
   if (systemMetrics.value?.db_ok === true) return t('admin.ops.ok')
   return t('admin.ops.noData')
 })
@@ -744,8 +753,8 @@ const redisUsagePercent = computed<number | null>(() => {
 })
 
 const redisMiddleLabel = computed(() => {
-  if (systemMetrics.value?.redis_ok === false) return 'FAIL'
-  if (redisUsagePercent.value != null) return `${redisUsagePercent.value.toFixed(0)}%`
+  if (systemMetrics.value?.redis_ok === false) return t('common.error')
+  if (redisUsagePercent.value != null) return formatPercent(redisUsagePercent.value / 100, 0, locale.value)
   if (systemMetrics.value?.redis_ok === true) return t('admin.ops.ok')
   return t('admin.ops.noData')
 })
@@ -884,7 +893,7 @@ function handleToolbarRefresh() {
           </span>
 
           <span>·</span>
-          <span>{{ t('common.refresh') }}: {{ props.lastUpdated ? props.lastUpdated.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/\//g, '-') : t('common.unknown') }}</span>
+          <span>{{ t('common.refresh') }}: {{ lastUpdatedLabel }}</span>
 
           <template v-if="props.autoRefreshEnabled && props.autoRefreshCountdown !== undefined">
             <span>·</span>
@@ -1262,7 +1271,7 @@ function handleToolbarRefresh() {
             </button>
           </div>
           <div class="mt-2 text-3xl font-black" :class="getThresholdColorClass(getSLAThresholdLevel(slaPercent))">
-            {{ slaPercent == null ? '-' : `${slaPercent.toFixed(3)}%` }}
+            {{ slaPercent == null ? '-' : formatPercent(slaPercent / 100, 3, locale) }}
           </div>
           <div class="mt-3 h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
             <div class="h-full transition-all" :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-red-500' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-yellow-500' : 'bg-green-500'" :style="{ width: `${Math.max((slaPercent ?? 0) - 90, 0) * 10}%` }"></div>
@@ -1389,7 +1398,7 @@ function handleToolbarRefresh() {
             </button>
           </div>
           <div class="mt-2 text-3xl font-black" :class="getThresholdColorClass(getRequestErrorRateThresholdLevel(errorRatePercent))">
-            {{ errorRatePercent == null ? '-' : `${errorRatePercent.toFixed(2)}%` }}
+            {{ errorRatePercent == null ? '-' : formatPercent(errorRatePercent / 100, 2, locale) }}
           </div>
           <div class="mt-3 space-y-1 text-xs">
             <div class="flex justify-between">
@@ -1415,7 +1424,7 @@ function handleToolbarRefresh() {
             </button>
           </div>
           <div class="mt-2 text-3xl font-black" :class="getThresholdColorClass(getUpstreamErrorRateThresholdLevel(upstreamErrorRatePercent))">
-            {{ upstreamErrorRatePercent == null ? '-' : `${upstreamErrorRatePercent.toFixed(2)}%` }}
+            {{ upstreamErrorRatePercent == null ? '-' : formatPercent(upstreamErrorRatePercent / 100, 2, locale) }}
           </div>
           <div class="mt-3 space-y-1 text-xs">
             <div class="flex justify-between">
@@ -1436,14 +1445,14 @@ function handleToolbarRefresh() {
             <HelpTooltip v-if="!props.fullscreen" :content="t('admin.ops.tooltips.outputTps')" />
           </div>
           <div class="mt-2 flex flex-wrap items-baseline gap-2">
-            <div class="text-3xl font-black text-gray-900 dark:text-white" data-testid="output-tps-p50">{{ overview.output_tps?.p50?.toFixed(1) ?? '—' }}</div>
-            <span class="text-xs font-bold text-gray-400">tok/s (P50)</span>
+            <div class="text-3xl font-black text-gray-900 dark:text-white" data-testid="output-tps-p50">{{ formatOutputTps(overview.output_tps?.p50) }}</div>
+            <span class="text-xs font-bold text-gray-400">{{ t('admin.ops.outputTpsUnit') }} (P50)</span>
           </div>
-          <div class="mt-3 grid grid-cols-1 gap-x-3 gap-y-1 text-xs 2xl:grid-cols-2">
-            <div v-for="metric in ['p5', 'p10', 'avg'] as const" :key="metric" class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-gray-500">{{ metric === 'avg' ? 'Avg' : metric.toUpperCase() }}:</span>
-              <span class="font-bold text-gray-900 dark:text-white" :data-testid="`output-tps-${metric}`">{{ overview.output_tps?.[metric]?.toFixed(1) ?? '—' }}</span>
-              <span class="text-gray-400">tok/s</span>
+          <div class="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+            <div v-for="metric in ['p5', 'p10', 'avg'] as const" :key="metric" class="flex flex-wrap items-baseline gap-1">
+              <span class="text-gray-500">{{ metric === 'avg' ? t('admin.ops.outputTpsAverage') : metric.toUpperCase() }}:</span>
+              <span class="font-bold text-gray-900 dark:text-white" :data-testid="`output-tps-${metric}`">{{ formatOutputTps(overview.output_tps?.[metric]) }}</span>
+              <span class="text-gray-400">{{ t('admin.ops.outputTpsUnit') }}</span>
             </div>
           </div>
           <div class="mt-2 text-xs text-gray-500" data-testid="output-tps-samples">
@@ -1463,7 +1472,7 @@ function handleToolbarRefresh() {
             <HelpTooltip v-if="!props.fullscreen" :content="t('admin.ops.tooltips.cpu')" />
           </div>
           <div class="mt-1 text-lg font-black" :class="cpuPercentClass">
-            {{ cpuPercentValue == null ? '-' : `${cpuPercentValue.toFixed(1)}%` }}
+            {{ cpuPercentValue == null ? '-' : formatPercent(cpuPercentValue / 100, 1, locale) }}
           </div>
           <div v-if="!props.fullscreen" class="mt-1 text-[10px] text-gray-500 dark:text-gray-400">
             {{ t('common.warning') }} 80% · {{ t('common.critical') }} 95%
@@ -1477,7 +1486,7 @@ function handleToolbarRefresh() {
             <HelpTooltip v-if="!props.fullscreen" :content="t('admin.ops.tooltips.memory')" />
           </div>
           <div class="mt-1 text-lg font-black" :class="memPercentClass">
-            {{ memPercentValue == null ? '-' : `${memPercentValue.toFixed(1)}%` }}
+            {{ memPercentValue == null ? '-' : formatPercent(memPercentValue / 100, 1, locale) }}
           </div>
           <div v-if="!props.fullscreen" class="mt-1 text-[10px] text-gray-500 dark:text-gray-400">
             {{

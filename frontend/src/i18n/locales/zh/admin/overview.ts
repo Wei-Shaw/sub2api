@@ -1,6 +1,14 @@
 export default {
     // Dashboard
     dashboard: {
+      topUsersTrend: "用量排名前 {count} 的用户趋势",
+      activeCount: "活跃：{count}",
+      errorCount: "异常：{count}",
+      activeUserCount: "{count} 位活跃用户",
+      durationMilliseconds: "{count} 毫秒",
+      durationSeconds: "{count} 秒",
+      actualCost: "实际扣费",
+      standardCost: "按基础费率",
       title: '管理控制台',
       description: '系统概览与统计数据',
       apiKeys: 'API 密钥',
@@ -98,6 +106,7 @@ export default {
         secretAccessKey: 'Secret Access Key',
         secretConfigured: '已配置，留空保持不变',
         forcePathStyle: '强制路径风格',
+        forcePathStyleHint: '使用路径样式时，存储桶名称在 URL 路径中，例如 https://s3.example.com/bucket/object。',
         testConnection: '测试连接',
         testSuccess: 'S3 连接测试成功',
         testFailed: 'S3 连接测试失败',
@@ -112,7 +121,7 @@ export default {
         bucketInherited: '留空则沿用备份存储桶',
         prefix: 'Key 前缀',
         publicBaseUrl: '公开访问域名',
-        publicBaseUrlPlaceholder: '留空则返回预签名临时链接',
+        publicBaseUrlHint: '留空则返回预签名临时链接',
         presignExpiryHours: '预签名链接有效期（小时）',
         saved: '异步生图对象存储配置已保存'
       },
@@ -650,7 +659,7 @@ export default {
         concurrencyPlaceholder: '0 表示不限制',
         concurrencyHint: '该用户的最大并发请求数，0 = 不限制',
         rpmLimitPlaceholder: '0 表示不限制',
-        rpmLimitHint: '该用户每分钟最大请求数，0 = 不限制；仅在所用分组未设置 rpm_limit 时作为兜底生效'
+        rpmLimitHint: '用户的每分钟请求总量限制与分组限制同时生效。设为 0 仅关闭用户总量限制。'
       },
       adjustBalance: '调整余额',
       adjustConcurrency: '调整并发数',
@@ -816,6 +825,7 @@ export default {
           usage: '当前用量',
         },
         placeholder: '不限制',
+        limitLabel: '{platform} 平台{window}限额（美元）',
         save: '保存',
         saving: '保存中...',
         cancel: '取消',
@@ -823,6 +833,7 @@ export default {
         clearAllConfirm: '确认清空全部平台的日 / 周 / 月限额？所有平台将变为"无限额"，本地无法撤销，需要在保存前手动重填。',
         reset: {
           button: '重置该窗口',
+          label: '重置 {platform} 平台的{window}用量',
           unavailable: '该平台未配置限额，没有可重置的用量窗口',
           confirm: '确认重置该用户 {platform} 平台的 {window} 用量？此操作立即生效。',
           success: '已重置 {platform} {window} 用量',
@@ -908,7 +919,7 @@ export default {
         rateMultiplierHint: '1.0 = 标准费率，0.5 = 半价，2.0 = 双倍',
         rpmLimit: '每分钟请求数 (RPM)',
         rpmLimitPlaceholder: '0 表示不限制',
-        rpmLimitHint: '每用户在本分组每分钟最大请求数，0 = 不限制；一旦设置即接管该用户的限流（覆盖用户级 rpm_limit）',
+        rpmLimitHint: '每个用户在此分组的每分钟请求上限。0 表示关闭分组限制。用户在该分组的专属限额优先，用户全局限额仍然生效。',
         maxReasoningEffort: '推理强度上限',
         maxReasoningEffortUnlimited: '不限制（跟随请求）',
         maxReasoningEffortHint: '仅限制客户端主动请求的 Anthropic/OpenAI 推理强度；Composite 分组按实际目标平台生效。不会为缺省请求主动开启推理。上限优先级高于推理强度映射。',
@@ -997,7 +1008,7 @@ export default {
       exclusiveFilter: '专属',
       nonExclusive: '公开',
       public: '公开',
-      rateAndAccounts: '{rate}x 费率 · {count} 个账号',
+      rateAndAccounts: '{rate} 费率 · {count} 个账号',
       accountsCount: '{count} 个账号',
       rateLabel: '倍率',
       accountFilters: {
@@ -1177,6 +1188,7 @@ export default {
         enabledHint: '账号来源限定为当前分组内的 OpenAI 账号，最多选择 10 个。',
         disabledHint: '未启用：普通列表使用本地映射或默认模型；Codex 优先使用本地目录，无本地目录时由调度器选账。',
         accounts: '选定账号',
+        unpinAccount: '取消固定账号 {id}',
         searchPlaceholder: '搜索账号（当前分组内 OpenAI 账号）',
         searchEmpty: '未找到匹配账号',
         fallback: '选定账号全部不可用时回退调度器',

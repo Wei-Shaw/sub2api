@@ -19,7 +19,7 @@
             />
           </div>
 
-          <div class="w-full sm:w-40">
+          <div class="w-full sm:w-52">
             <Select
               v-model="filters.protocol"
               :options="protocolOptions"
@@ -27,7 +27,7 @@
               @change="handleFilterChange"
             />
           </div>
-          <div class="w-full sm:w-36">
+          <div class="w-full sm:w-52">
             <Select
               v-model="filters.status"
               :options="statusOptions"
@@ -883,7 +883,7 @@
               {{ t('admin.proxies.qualityBaseLatency') }}:
               {{ typeof qualityReport.base_latency_ms === 'number' ? `${qualityReport.base_latency_ms}ms` : '-' }}
             </div>
-            <div>{{ t('admin.proxies.qualityCheckedAt') }}: {{ new Date(qualityReport.checked_at * 1000).toLocaleString() }}</div>
+            <div>{{ t('admin.proxies.qualityCheckedAt') }}: {{ formatDateTime(new Date(qualityReport.checked_at * 1000)) }}</div>
           </div>
         </div>
 

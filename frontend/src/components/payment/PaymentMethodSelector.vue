@@ -33,7 +33,7 @@
               v-if="method.fee_rate > 0"
               class="text-[10px] tracking-wide text-gray-500 dark:text-dark-400"
             >
-              {{ t('payment.fee') }} {{ method.fee_rate }}%
+              {{ t('payment.fee') }} {{ formatFeeRate(method.fee_rate, locale) }}
             </span>
           </span>
         </span>
@@ -45,6 +45,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatFeeRate } from '@/components/payment/orderUtils'
 import { METHOD_ORDER, isBuiltInAlipayMethod, isBuiltInWxpayMethod } from './providerConfig'
 import alipayIcon from '@/assets/icons/alipay.svg'
 import wxpayIcon from '@/assets/icons/wxpay.svg'
@@ -68,7 +69,7 @@ const emit = defineEmits<{
   select: [type: string]
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const METHOD_ICONS: Record<string, string> = {
   alipay: alipayIcon,

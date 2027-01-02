@@ -17,7 +17,7 @@
           </svg>
           {{ t('payment.admin.refundRequestInfo') }}
         </div>
-        <div v-if="order?.refund_requested_at" class="mt-2 flex justify-between text-sm">
+        <div v-if="order?.refund_requested_at" class="mt-2 flex flex-wrap justify-between gap-x-2 text-sm">
           <span class="text-violet-600 dark:text-violet-400">{{ t('payment.admin.refundRequestedAt') }}</span>
           <span class="text-violet-800 dark:text-violet-200">{{ formatDateTime(order.refund_requested_at) }}</span>
         </div>
@@ -29,21 +29,21 @@
 
       <!-- Order Info -->
       <div class="rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
-        <div class="flex justify-between text-sm">
+        <div class="flex flex-wrap justify-between gap-x-2 text-sm">
           <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</span>
           <span class="font-mono text-gray-900 dark:text-white">#{{ order?.id }}</span>
         </div>
-        <div class="mt-1 flex justify-between text-sm">
-          <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</span>
-          <span class="font-medium text-gray-900 dark:text-white">{{ creditedAmountSymbol }}{{ order?.amount?.toFixed(2) }}</span>
+        <div class="mt-1 flex flex-wrap justify-between gap-x-2 text-sm">
+          <span class="text-gray-500 dark:text-gray-400">{{ isSubscription ? t('payment.orders.subscriptionPrice') : t('payment.orders.creditedAmount') }}</span>
+          <span class="font-medium text-gray-900 dark:text-white">{{ order ? formatPaymentAmount(order.amount, 'USD', locale) : '-' }}</span>
         </div>
-        <div class="mt-1 flex justify-between text-sm">
+        <div class="mt-1 flex flex-wrap justify-between gap-x-2 text-sm">
           <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
-          <span class="font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol }}{{ order?.pay_amount?.toFixed(2) }}</span>
+          <span class="font-medium text-gray-900 dark:text-white">{{ order ? formatPaymentAmount(order.pay_amount, order.currency, locale) : '-' }}</span>
         </div>
-        <div v-if="actuallyRefunded > 0" class="mt-1 flex justify-between text-sm">
+        <div v-if="actuallyRefunded > 0" class="mt-1 flex flex-wrap justify-between gap-x-2 text-sm">
           <span class="text-gray-500 dark:text-gray-400">{{ t('payment.admin.alreadyRefunded') }}</span>
-          <span class="font-medium text-red-600 dark:text-red-400">{{ creditedAmountSymbol }}{{ actuallyRefunded.toFixed(2) }}</span>
+          <span class="font-medium text-red-600 dark:text-red-400">{{ formatPaymentAmount(actuallyRefunded, 'USD', locale) }}</span>
         </div>
       </div>
 
@@ -52,31 +52,34 @@
         <div class="flex items-center gap-2">
           <input
             id="deduct-balance"
+            aria-describedby="deduct-balance-hint"
             v-model="form.deduct_balance"
             type="checkbox"
-            class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+            class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
           />
           <label for="deduct-balance" class="text-sm text-gray-700 dark:text-gray-300">
-            {{ t('payment.admin.deductBalance') }}
+            {{ isSubscription ? t('payment.admin.deductSubscription') : t('payment.admin.deductBalance') }}
           </label>
-          <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.deductBalanceHint') }}</span>
         </div>
+        <p v-if="form.deduct_balance" id="deduct-balance-hint" class="ml-6 mt-1 text-xs text-gray-500 dark:text-gray-400">
+          {{ isSubscription ? t('payment.admin.deductSubscriptionHint') : t('payment.admin.deductBalanceHint') }}
+        </p>
 
         <!-- User Balance Info (when deduct_balance is checked) -->
         <div v-if="form.deduct_balance && userBalance != null" class="mt-3 grid grid-cols-2 gap-3">
           <div class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-700">
             <div class="text-gray-500 dark:text-gray-400">{{ t('payment.admin.userBalance') }}</div>
-            <div class="mt-1 font-semibold text-gray-900 dark:text-white">{{ creditedAmountSymbol }}{{ userBalance.toFixed(2) }}</div>
+            <div class="mt-1 font-semibold text-gray-900 dark:text-white">{{ formatPaymentAmount(userBalance, 'USD', locale) }}</div>
           </div>
           <div class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-700">
             <div class="text-gray-500 dark:text-gray-400">{{ t('payment.admin.orderAmount') }}</div>
-            <div class="mt-1 font-semibold text-gray-900 dark:text-white">{{ creditedAmountSymbol }}{{ order?.amount?.toFixed(2) }}</div>
+            <div class="mt-1 font-semibold text-gray-900 dark:text-white">{{ order ? formatPaymentAmount(order.amount, 'USD', locale) : '-' }}</div>
           </div>
         </div>
 
         <!-- Insufficient balance warning -->
         <div
-          v-if="form.deduct_balance && balanceInsufficient"
+          v-if="form.deduct_balance && !isSubscription && balanceInsufficient"
           class="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
         >
           {{ t('payment.admin.insufficientBalance') }}
@@ -85,18 +88,20 @@
         <!-- No deduction info -->
         <div
           v-if="!form.deduct_balance"
+          id="deduct-balance-hint"
           class="mt-2 rounded-lg bg-blue-50 p-3 text-sm text-blue-700 dark:bg-blue-900/20 dark:text-blue-300"
         >
-          {{ t('payment.admin.noDeduction') }}
+          {{ isSubscription ? t('payment.admin.noSubscriptionDeduction') : t('payment.admin.noDeduction') }}
         </div>
       </div>
 
       <!-- Refund Amount -->
       <div>
-        <label class="input-label">{{ t('payment.admin.refundAmount') }}</label>
+        <label for="refund-amount" class="input-label">{{ t('payment.admin.refundAmount') }}</label>
         <div class="relative">
           <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{{ creditedAmountSymbol }}</span>
           <input
+            id="refund-amount"
             v-model.number="form.amount"
             type="number"
             step="0.01"
@@ -107,14 +112,15 @@
           />
         </div>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          {{ t('payment.admin.maxRefundable') }}: {{ creditedAmountSymbol }}{{ maxRefundable.toFixed(2) }}
+          {{ t('payment.admin.maxRefundable') }}: {{ formatPaymentAmount(maxRefundable, 'USD', locale) }}
         </p>
       </div>
 
       <!-- Reason -->
       <div>
-        <label class="input-label">{{ t('payment.admin.refundReason') }}</label>
+        <label for="refund-reason" class="input-label">{{ t('payment.admin.refundReason') }}</label>
         <textarea
+          id="refund-reason"
           v-model="form.reason"
           rows="3"
           class="input"
@@ -128,7 +134,7 @@
         v-if="warning"
         class="rounded-lg bg-yellow-50 p-3 text-sm text-yellow-700 dark:bg-yellow-900/20 dark:text-yellow-300"
       >
-        {{ warning }}
+        {{ warningText }}
       </div>
 
       <!-- Force Refund -->
@@ -137,7 +143,7 @@
           id="force-refund"
           v-model="form.force"
           type="checkbox"
-          class="h-4 w-4 rounded border-gray-300 text-red-600 focus:ring-red-500"
+          class="h-4 w-4 shrink-0 rounded border-gray-300 text-red-600 focus:ring-red-500"
         />
         <label for="force-refund" class="text-sm font-medium text-red-600 dark:text-red-400">
           {{ t('payment.admin.forceRefund') }}
@@ -146,7 +152,7 @@
     </form>
 
     <template #footer>
-      <div class="flex justify-end gap-3">
+      <div class="flex flex-wrap justify-end gap-3">
         <button type="button" @click="emit('cancel')" class="btn btn-secondary">
           {{ t('common.cancel') }}
         </button>
@@ -169,9 +175,9 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { PaymentOrder } from '@/types/payment'
 import { formatOrderDateTime } from '@/components/payment/orderUtils'
-import { currencySymbol } from '@/components/payment/currency'
+import { currencySymbol, formatPaymentAmount } from '@/components/payment/currency'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   show: boolean
@@ -182,6 +188,22 @@ const props = defineProps<{
   warning?: string
 }>()
 
+const isSubscription = computed(() => props.order?.order_type === 'subscription')
+
+// These three fixed PrepareRefund warnings have no code. Keep all other diagnostics verbatim.
+const warningText = computed(() => {
+  switch (props.warning) {
+    case 'cannot find active subscription for deduction, use force':
+      return t('payment.admin.subscriptionNotFound')
+    case 'cannot fetch user balance, use force':
+      return t('payment.admin.balanceUnavailable')
+    case 'user balance is insufficient for deduction, use force':
+      return t('payment.admin.insufficientBalance')
+    default:
+      return props.warning
+  }
+})
+
 const emit = defineEmits<{
   (e: 'confirm', data: { amount: number; reason: string; deduct_balance: boolean; force: boolean }): void
   (e: 'cancel'): void
@@ -189,7 +211,6 @@ const emit = defineEmits<{
 
 const creditedAmountSymbol = currencySymbol('USD')
 
-const paymentAmountSymbol = computed(() => currencySymbol(props.order?.currency))
 
 const form = reactive({
   amount: 0,
@@ -232,7 +253,7 @@ watch(() => props.show, (val) => {
 })
 
 function formatDateTime(dateStr: string): string {
-  return formatOrderDateTime(dateStr)
+  return formatOrderDateTime(dateStr, locale.value)
 }
 
 function handleSubmit() {

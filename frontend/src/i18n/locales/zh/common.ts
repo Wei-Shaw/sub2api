@@ -1,10 +1,17 @@
 export default {
   common: {
+    topN: '前 {count} 名',
+    closeDialog: "关闭对话框",
+    closeNotification: "关闭通知",
+    loadingPage: "正在加载页面",
+    clearSelection: "清除选择",
+    pageLoadFailed: "页面加载失败",
     loading: '加载中...',
     submitting: '提交中...',
     justNow: '刚刚',
     peakRateTooltip: '高峰倍率：{window}',
     peakRateImageNote: '；token 计费的图片 token 同样适用，图片按次计费不受高峰影响',
+    invalidDecimalAmount: '请输入非负金额，不含空格，最多保留两位小数。',
     save: '保存',
     saved: '保存成功',
     deleted: '删除成功',
@@ -74,6 +81,7 @@ export default {
     searchPlaceholder: '搜索...',
     noOptionsFound: '无匹配选项',
     noGroupsAvailable: '无可用分组',
+    userById: '用户 #{id}',
     unknownError: '发生未知错误',
     saving: '保存中...',
     selectedCount: '（已选 {count} 个）',
@@ -134,6 +142,7 @@ export default {
   },
 
   legal: {
+    documentTitle: '法律文件',
     loadFailed: '文档加载失败',
     retryLater: '请稍后刷新页面重试。',
     notFound: '文档不存在',
@@ -275,7 +284,7 @@ export default {
     sendCode: '发送验证码',
     clickToResend: '点击重新发送验证码',
     resendCode: '重新发送验证码',
-    sendCodeDesc: '我们将发送验证码到',
+    sendCodeDesc: '我们将向 {email} 发送验证码。',
     codeSentSuccess: '验证码已发送！请查收您的邮箱。',
     verifying: '验证中...',
     verifyAndCreate: '验证并创建账户',
@@ -319,6 +328,7 @@ export default {
       completeRegistrationFailed: '注册失败，请检查邀请码后重试。'
     },
     dingtalk: {
+      emailTitle: '钉钉登录邮箱',
       signIn: '钉钉登录',
       callbackTitle: '正在完成钉钉登录',
       callbackProcessing: '正在验证钉钉登录信息，请稍候...',
@@ -363,6 +373,7 @@ export default {
       completeRegistrationFailed: '注册失败，请检查邀请码后重试。'
     },
     oauthFlow: {
+      wechatNativeAppOnly: "当前仅配置微信移动应用登录，需要在原生 App 中通过微信 SDK 发起授权。",
       profileDetailsTitle: '使用 {providerName} 资料',
       profileDetailsDescription: '选择是否将 {providerName} 的昵称或头像应用到当前账户。',
       useDisplayName: '使用昵称',

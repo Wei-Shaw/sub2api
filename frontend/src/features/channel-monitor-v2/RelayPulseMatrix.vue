@@ -274,7 +274,7 @@ const pulseStyle = computed(() => {
   }
 })
 const axisStart = computed(() =>
-  bucketStarts.value.length ? formatAxisTime(bucketStarts.value[0]) : '时间脉冲'
+  bucketStarts.value.length ? formatAxisTime(bucketStarts.value[0]) : t('channelMonitorV2.matrix.timeAxis')
 )
 const axisEnd = computed(() =>
   bucketStarts.value.length ? formatAxisTime(bucketStarts.value[bucketStarts.value.length - 1]) : ''
