@@ -505,6 +505,42 @@ func requirePassthroughUpstreamWrite(t *testing.T, upstream *stagedPassthroughCo
 	}
 }
 
+func TestPassthroughLifecycle_PreservesReasoningIDAcrossTurns(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(context.Canceled)
+	cfg := passthroughLifecycleConfig()
+	cfg.Gateway.OpenAIPreserveReasoningID = true
+	upstream := newStagedPassthroughConn()
+	svc := newPassthroughLifecycleService(cfg, upstream)
+	server, serverErr := startPassthroughLifecycleServer(t, ctx, svc, passthroughLifecycleAccount())
+	defer server.Close()
+
+	const frame = `{"type":"response.create","model":"gpt-5.1","store":false,"input":[{"type":"reasoning","id":"%s","encrypted_content":"opaque","summary":[]},{"type":"message","role":"user","content":"continue"}]}`
+	conn := dialPassthroughLifecycleClientWithPayload(t, server, fmt.Sprintf(frame, "rs_first"))
+	defer func() { _ = conn.CloseNow() }()
+	first := requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+	require.Equal(t, "rs_first", gjson.GetBytes(first, "input.0.id").String())
+	upstream.Send(`{"type":"response.completed","response":{"id":"resp_first","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
+	_, err := readPassthroughLifecycleFrame(t, conn, 3*time.Second)
+	require.NoError(t, err)
+
+	writeCtx, cancelWrite := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelWrite()
+	require.NoError(t, conn.Write(writeCtx, coderws.MessageText, []byte(fmt.Sprintf(frame, "rs_second"))))
+	second := requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+	require.Equal(t, "rs_second", gjson.GetBytes(second, "input.0.id").String())
+	upstream.Send(`{"type":"response.completed","response":{"id":"resp_second","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
+	_, err = readPassthroughLifecycleFrame(t, conn, 3*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close(coderws.StatusNormalClosure, "done"))
+	select {
+	case <-serverErr:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the passthrough session to close")
+	}
+}
+
 func TestPassthroughLifecycle_ResponsesLiteFirstFramePinsParallelToolCalls(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	controlCtx, cancelControl := context.WithCancelCause(context.Background())

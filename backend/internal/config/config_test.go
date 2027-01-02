@@ -826,6 +826,36 @@ func TestLoadOpenAIWSForceHTTPFromEnv(t *testing.T) {
 	require.True(t, cfg.Gateway.OpenAIWS.ForceHTTP)
 }
 
+func TestLoadOpenAIPreserveReasoningID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yaml string
+		env  string
+		want bool
+	}{
+		{name: "default", want: true},
+		{name: "disabled by env", env: "false"},
+		{name: "empty Compose env respects YAML", yaml: "false"},
+		{name: "env overrides YAML", yaml: "false", env: "true", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			body := "gateway: {}"
+			if tc.yaml != "" {
+				body = "gateway:\n  openai_preserve_reasoning_id: " + tc.yaml + "\n"
+			}
+			require.NoError(t, os.WriteFile(configPath, []byte(body), 0600))
+			t.Setenv("CONFIG_FILE", configPath)
+			t.Setenv("GATEWAY_OPENAI_PRESERVE_REASONING_ID", tc.env)
+
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Gateway.OpenAIPreserveReasoningID)
+		})
+	}
+}
+
 func TestLoadDefaultOpenAICompactModel(t *testing.T) {
 	resetViperWithJWTSecret(t)
 

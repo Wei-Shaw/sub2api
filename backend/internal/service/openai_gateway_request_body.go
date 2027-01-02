@@ -493,7 +493,7 @@ func asDeepSeekResponsesSlice(value any) ([]any, bool) {
 	}
 }
 
-func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
+func trimOpenAIEncryptedReasoningItems(reqBody map[string]any, stripReasoningID bool) bool {
 	if len(reqBody) == 0 {
 		return false
 	}
@@ -508,7 +508,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item)
+			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item, stripReasoningID)
 			if itemChanged {
 				changed = true
 			}
@@ -530,7 +530,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item)
+			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item, stripReasoningID)
 			if itemChanged {
 				changed = true
 			}
@@ -554,7 +554,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		reqBody["input"] = filtered
 		return true
 	case map[string]any:
-		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(input)
+		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(input, stripReasoningID)
 		if !changed {
 			return false
 		}
@@ -573,7 +573,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 	}
 }
 
-func sanitizeEncryptedReasoningInputItem(item any) (next any, changed bool, keep bool) {
+func sanitizeEncryptedReasoningInputItem(item any, stripReasoningID bool) (next any, changed bool, keep bool) {
 	inputItem, ok := item.(map[string]any)
 	if !ok {
 		return item, false, true
@@ -593,6 +593,11 @@ func sanitizeEncryptedReasoningInputItem(item any) (next any, changed bool, keep
 
 	if _, has := inputItem["encrypted_content"]; has {
 		delete(inputItem, "encrypted_content")
+		// Without the ciphertext a retained rs_* would be a server-side
+		// reference. Only remove it on stateless API-key retries.
+		if id, _ := inputItem["id"].(string); stripReasoningID && strings.HasPrefix(strings.TrimSpace(id), "rs_") {
+			delete(inputItem, "id")
+		}
 		changed = true
 	}
 
@@ -620,9 +625,9 @@ func sanitizeEncryptedReasoningInputItem(item any) (next any, changed bool, keep
 // OpenAI passthrough account (which forwards upstream-native encrypted reasoning,
 // e.g. Kiro) to a non-passthrough account (e.g. Bedrock Mantle) that rejects the
 // provider-specific reasoning IDs/shape, the whole reasoning item must go before
-// the request reaches the new upstream. Unlike trimOpenAIEncryptedReasoningItems,
-// which only strips the encrypted_content / null-content fields while preserving
-// the reasoning item's id and summary, this drops the entire item.
+// the request reaches the new upstream. Same-account retries can keep the
+// reasoning summary. For stateless API-key replay they drop the retained rs_*
+// ID together with the rejected ciphertext.
 //
 // The input slice is treated as immutable and is never mutated; a distinct slice
 // is returned only when changed is true.
@@ -987,7 +992,13 @@ func normalizeOpenAIResponsesReasoningContentReplayWithInput(body []byte, input 
 	return normalized, true, nil
 }
 
-func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse bool) ([]byte, bool, error) {
+// A stateless replay can carry a self-contained reasoning item. Keep its
+// original ID for upstream history matching, but never invent a missing ID.
+func preserveOpenAIReasoningID(cfg *config.Config) bool {
+	return cfg == nil || cfg.Gateway.OpenAIPreserveReasoningID
+}
+
+func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse, preserveID bool) ([]byte, bool, error) {
 	if !knownStoreFalse && gjson.GetBytes(body, "store").Type != gjson.False {
 		return body, false, nil
 	}
@@ -997,7 +1008,7 @@ func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse
 		return body, false, nil
 	}
 	if !root.IsObject() || !gjson.ValidBytes(body) || !utf8.Valid(body) || hasDuplicateJSONObjectKeys(root) {
-		return normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, knownStoreFalse)
+		return normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, knownStoreFalse, preserveID)
 	}
 
 	// Only reasoning metadata needs decoding. Keep large image/tool results as
@@ -1023,7 +1034,7 @@ func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse
 			changed = true
 			return true
 		}
-		stripID := typ == "reasoning" && strings.HasPrefix(id, "rs_")
+		stripID := typ == "reasoning" && !preserveID && strings.HasPrefix(id, "rs_")
 		addSummary := typ == "reasoning" && item.Get("summary").Type == gjson.Null
 		stripCallID := shouldStripOpenAIResponsesNonPairCallID(typ) && item.Get("call_id").Exists()
 		if !stripID && !addSummary && !stripCallID {
@@ -1054,7 +1065,7 @@ func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse
 		return true
 	})
 	if fallback {
-		return normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, knownStoreFalse)
+		return normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, knownStoreFalse, preserveID)
 	}
 	if itemErr != nil {
 		return body, false, fmt.Errorf("normalize API-key store=false reasoning replay: %w", itemErr)
@@ -1066,7 +1077,7 @@ func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse
 }
 
 // Preserve the decoder's handling of unusual or duplicate-key input objects.
-func normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body []byte, knownStoreFalse bool) ([]byte, bool, error) {
+func normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body []byte, knownStoreFalse, preserveID bool) ([]byte, bool, error) {
 	if !knownStoreFalse && gjson.GetBytes(body, "store").Type != gjson.False {
 		return body, false, nil
 	}
@@ -1100,7 +1111,7 @@ func normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body []byte, knownSto
 				changed = true
 				continue
 			}
-			if strings.HasPrefix(id, "rs_") {
+			if !preserveID && strings.HasPrefix(id, "rs_") {
 				delete(item, "id")
 				changed = true
 			}
@@ -2209,7 +2220,7 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 			normalized = next
 			changed = true
 		}
-		if next, normalizedReasoning, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(normalized, false); err != nil {
+		if next, normalizedReasoning, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(normalized, opts.Compact, preserveOpenAIReasoningID(opts.Config)); err != nil {
 			return body, false, err
 		} else if normalizedReasoning {
 			normalized = next

@@ -23,7 +23,7 @@ func TestTrimOpenAIEncryptedReasoningItems_ContentNull(t *testing.T) {
 		},
 	}
 
-	changed := trimOpenAIEncryptedReasoningItems(reqBody)
+	changed := trimOpenAIEncryptedReasoningItems(reqBody, false)
 	require.True(t, changed)
 
 	input, ok := reqBody["input"].([]any)
@@ -52,7 +52,7 @@ func TestTrimOpenAIEncryptedReasoningItems_ContentNullOnly(t *testing.T) {
 		},
 	}
 
-	changed := trimOpenAIEncryptedReasoningItems(reqBody)
+	changed := trimOpenAIEncryptedReasoningItems(reqBody, false)
 	require.True(t, changed)
 
 	input, ok := reqBody["input"].([]any)
@@ -77,7 +77,7 @@ func TestTrimOpenAIEncryptedReasoningItems_ContentNonNull(t *testing.T) {
 		},
 	}
 
-	changed := trimOpenAIEncryptedReasoningItems(reqBody)
+	changed := trimOpenAIEncryptedReasoningItems(reqBody, false)
 	assert.False(t, changed, "non-null content should not be stripped")
 
 	input, ok := reqBody["input"].([]any)
@@ -95,7 +95,7 @@ func TestTrimOpenAIEncryptedReasoningItems_NoReasoningItems(t *testing.T) {
 		},
 	}
 
-	changed := trimOpenAIEncryptedReasoningItems(reqBody)
+	changed := trimOpenAIEncryptedReasoningItems(reqBody, false)
 	assert.False(t, changed)
 }
 
@@ -122,7 +122,7 @@ func TestTrimOpenAIEncryptedReasoningItems_Compaction(t *testing.T) {
 				map[string]any{"type": "message", "content": "hi"},
 			}}
 
-			changed := trimOpenAIEncryptedReasoningItems(reqBody)
+			changed := trimOpenAIEncryptedReasoningItems(reqBody, false)
 			assert.Equal(t, tt.changed, changed)
 			input, ok := reqBody["input"].([]any)
 			require.True(t, ok)
@@ -194,7 +194,7 @@ func TestTrimOpenAIEncryptedReasoningItems_ContentNullDropsBareSkeleton(t *testi
 		},
 	}
 
-	changed := trimOpenAIEncryptedReasoningItems(reqBody)
+	changed := trimOpenAIEncryptedReasoningItems(reqBody, false)
 	require.True(t, changed)
 	_, hasInput := reqBody["input"]
 	assert.False(t, hasInput, "bare reasoning skeleton should be dropped, emptying input")
@@ -209,7 +209,7 @@ func TestNormalizeOpenAIAPIKeyStoreFalseReasoningReplay(t *testing.T) {
 		`{"type":"message","id":"msg_keep","role":"user","content":"continue"}` +
 		`]}`)
 
-	normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false)
+	normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false, false)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Equal(t, int64(3), gjson.GetBytes(normalized, "input.#").Int())
@@ -228,7 +228,7 @@ func TestNormalizeOpenAIAPIKeyStoreFalseReasoningReplayRequiresExplicitStoreFals
 		`{"input":[{"type":"reasoning","id":"rs_keep"}]}`,
 		`{"store":true,"input":[{"type":"reasoning","id":"rs_keep"}]}`,
 	} {
-		normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay([]byte(body), false)
+		normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay([]byte(body), false, false)
 		require.NoError(t, err)
 		require.False(t, changed)
 		require.Equal(t, body, string(normalized))
@@ -238,7 +238,7 @@ func TestNormalizeOpenAIAPIKeyStoreFalseReasoningReplayRequiresExplicitStoreFals
 func TestNormalizeOpenAIAPIKeyStoreFalseReasoningReplayKnownCompactMode(t *testing.T) {
 	body := []byte(`{"input":[{"type":"reasoning","id":"rs_drop","summary":[]},{"type":"message","content":"continue"}]}`)
 
-	normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, true)
+	normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, true, false)
 
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -249,7 +249,7 @@ func TestNormalizeOpenAIAPIKeyStoreFalseReasoningReplayKnownCompactMode(t *testi
 func TestNormalizeOpenAIAPIKeyStoreFalseReasoningReplayRejectsEmptyEncryptedContent(t *testing.T) {
 	for _, encrypted := range []string{"null", `""`, `"   "`, "123"} {
 		body := []byte(`{"store":false,"input":[{"type":"reasoning","id":"rs_drop","encrypted_content":` + encrypted + `},{"type":"message","content":"continue"}]}`)
-		normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false)
+		normalized, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false, true)
 		require.NoError(t, err)
 		require.True(t, changed)
 		require.Equal(t, int64(1), gjson.GetBytes(normalized, "input.#").Int())

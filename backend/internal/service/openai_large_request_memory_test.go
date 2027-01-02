@@ -25,7 +25,7 @@ func TestLargeNativeResponsesRemainsByteIdentical(t *testing.T) {
 		sanitizeOpenAIResponsesInputItemIDs,
 		normalizeOpenAIResponsesReasoningContentReplay,
 		func(body []byte) ([]byte, bool, error) {
-			return normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false)
+			return normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false, false)
 		},
 	} {
 		out, changed, err := fn(body)
@@ -52,6 +52,7 @@ func TestRawInputRewritePreservesImagesAndSurroundingFields(t *testing.T) {
 
 func TestStoreFalseRawReplayMatchesDecodedBehavior(t *testing.T) {
 	fixtures := []string{
+		`{"store":false,"input":[{"type":"message","type":"reasoning","id":"rs_original","encrypted_content":"cipher","summary":null}]}`,
 		` {"store":false,"input":[{"type":"reasoning","id":"rs_a","encrypted_content":"opaque","summary":null,"opaque":9007199254740993},{"type":"custom_tool_call_output","id":"fc_a","output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}],"tail":"keep"} `,
 		`{"store":false,"input":[null,42,"keep",{"type":"reasoning","encrypted_content":" "},{"type":"item_reference","id":"rs_drop"},{"type":"item_reference","id":"msg_keep"}]}`,
 		`{"store":false,"input":[{"type":"reasoning","id":"keep","encrypted_content":"opaque","summary":[]},{"type":"message","call_id":null,"content":"keep"}]}`,
@@ -61,16 +62,18 @@ func TestStoreFalseRawReplayMatchesDecodedBehavior(t *testing.T) {
 		`{"store":false,"input":[{"type":"reasoning","id":"rs_drop"}]`,
 		`{"store":false,"input":[]}`,
 	}
-	for _, fixture := range fixtures {
-		body := []byte(fixture)
-		want, wantChanged, wantErr := normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, false)
-		got, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false)
-		require.Equal(t, wantErr != nil, err != nil)
-		if wantErr != nil {
-			continue
+	for _, preserve := range []bool{true, false} {
+		for _, fixture := range fixtures {
+			body := []byte(fixture)
+			want, wantChanged, wantErr := normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, false, preserve)
+			got, changed, err := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false, preserve)
+			require.Equal(t, wantErr != nil, err != nil)
+			if wantErr != nil {
+				continue
+			}
+			require.Equal(t, wantChanged, changed)
+			require.JSONEq(t, string(want), string(got))
 		}
-		require.Equal(t, wantChanged, changed)
-		require.JSONEq(t, string(want), string(got))
 	}
 }
 
@@ -97,7 +100,7 @@ func BenchmarkOpenAILargeNativeRequest(b *testing.B) {
 		{"input_ids", sanitizeOpenAIResponsesInputItemIDs},
 		{"reasoning_replay", normalizeOpenAIResponsesReasoningContentReplay},
 		{"api_key_store_false", func(body []byte) ([]byte, bool, error) {
-			return normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false)
+			return normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, false, false)
 		}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {

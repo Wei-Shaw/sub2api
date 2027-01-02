@@ -327,6 +327,10 @@ gateway:
   #
   # 注意：开启后会影响所有客户端的行为（不仅限于 VS Code / Codex CLI），请谨慎开启。
   force_codex_cli: false
+  # Preserve original rs_* IDs on encrypted reasoning items for OpenAI API Key Responses (store=false or compact).
+  # 默认保留带密文的推理项原有 ID，便于上游 WebSocket 匹配历史。缺失时不会生成 ID。
+  # 如果上游拒绝回放这些 ID，可设为 false 恢复原有的清理逻辑。
+  openai_preserve_reasoning_id: true
   # Stop rewriting load-shed Codex originators to the official CLI identity.
   # 关闭「把落在上游降载桶的 Codex originator 改写为官方 CLI 身份（codex_cli_rs）」。
   #

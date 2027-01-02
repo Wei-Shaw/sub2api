@@ -362,7 +362,7 @@ func sanitizeGrokCompactionReplayBody(body []byte) ([]byte, bool, error) {
 	}
 
 	changed := !bytes.Equal(converted, body)
-	if trimOpenAIEncryptedReasoningItems(requestBody) {
+	if trimOpenAIEncryptedReasoningItems(requestBody, false) {
 		changed = true
 	}
 	if dropEmptyGrokReplayReasoning(requestBody) {
@@ -548,7 +548,7 @@ func trimGrokInvalidEncryptedContentRetryBody(body []byte) ([]byte, bool, error)
 	if err := decoder.Decode(&requestBody); err != nil {
 		return nil, false, err
 	}
-	if !trimOpenAIEncryptedReasoningItems(requestBody) {
+	if !trimOpenAIEncryptedReasoningItems(requestBody, false) {
 		return body, false, nil
 	}
 	// sanitizeGrokResponsesModelInput injects an empty summary array on reasoning

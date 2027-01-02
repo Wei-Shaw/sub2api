@@ -3,6 +3,7 @@ package service
 import (
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -111,10 +112,18 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBody_APIKeyStoreFalseRepl
 	require.True(t, changed)
 	require.False(t, gjson.GetBytes(normalized, "parallel_tool_calls").Exists())
 	require.Equal(t, int64(2), gjson.GetBytes(normalized, "input.#").Int())
-	require.False(t, gjson.GetBytes(normalized, "input.0.id").Exists())
+	require.Equal(t, "rs_keep", gjson.GetBytes(normalized, "input.0.id").String())
 	require.False(t, gjson.GetBytes(normalized, "input.0.call_id").Exists())
 	require.True(t, gjson.GetBytes(normalized, "input.0.summary").IsArray())
 	require.Equal(t, "message", gjson.GetBytes(normalized, "input.1.type").String())
+
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIPreserveReasoningID = false
+	disabled, _, err := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(cfg, body,
+		&Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, false)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(disabled, "input.0.id").Exists())
+	require.Equal(t, "cipher", gjson.GetBytes(disabled, "input.0.encrypted_content").String())
 }
 
 func TestNormalizeOpenAIResponsesReasoningMode(t *testing.T) {

@@ -205,6 +205,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return s.forwardGrokResponses(ctx, c, account, body, originalModel, reqStream, startTime)
 	}
 
+	// A retained ID must be removed along with its ciphertext on a failed replay.
+	preserveReasoningID := false
 	if account.IsOpenAIApiKey() {
 		apiKeyBodyChanged := false
 		if !responsesLite && requestView.HasParallelToolCalls {
@@ -217,7 +219,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 		}
 		if compactPath || requestView.StoreIsFalse {
-			if normalized, changed, normalizeErr := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, compactPath); normalizeErr != nil {
+			preserveReasoningID = preserveOpenAIReasoningID(s.cfg)
+			if normalized, changed, normalizeErr := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body, compactPath, preserveReasoningID); normalizeErr != nil {
 				return nil, normalizeErr
 			} else if changed {
 				body = normalized
@@ -884,7 +887,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if stateStore := s.getOpenAIWSStateStore(); stateStore != nil && stateStore.HasAnySessionInvalidEncryptedContent() {
 		if invalidDigests := s.invalidEncryptedContentDigestsForAccount(lineageGroupID, resolveLineageSessionHash(), apiKeyID, account.ID); len(invalidDigests) > 0 {
 			strippedBody, strippedCount := s.stripSessionInvalidEncryptedContentLogged(
-				body, invalidDigests, "invalid_encrypted_lineage_strip", account.ID, 0,
+				body, invalidDigests, preserveReasoningID, "invalid_encrypted_lineage_strip", account.ID, 0,
 			)
 			if strippedCount > 0 {
 				body = strippedBody
@@ -993,13 +996,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			usedTargetedStrip := false
 			if targeted && !wsInvalidEncryptedTargetedRetried {
 				if digestSet := openAIEncryptedDigestSet(invalidDigests); len(digestSet) > 0 &&
-					stripOpenAIInvalidEncryptedContentItems(wsReqBody, digestSet) > 0 {
+					stripOpenAIInvalidEncryptedContentItems(wsReqBody, digestSet, preserveReasoningID) > 0 {
 					removedReasoningItems = true
 					usedTargetedStrip = true
 				}
 			}
 			if !removedReasoningItems {
-				removedReasoningItems = trimOpenAIEncryptedReasoningItems(wsReqBody)
+				removedReasoningItems = trimOpenAIEncryptedReasoningItems(wsReqBody, preserveReasoningID)
 			}
 			if !removedReasoningItems {
 				logOpenAIWSModeInfo(
@@ -1353,13 +1356,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					usedTargetedStrip := false
 					if targeted && !httpInvalidEncryptedTargetedRetried {
 						if digestSet := openAIEncryptedDigestSet(invalidDigests); len(digestSet) > 0 &&
-							stripOpenAIInvalidEncryptedContentItems(decoded, digestSet) > 0 {
+							stripOpenAIInvalidEncryptedContentItems(decoded, digestSet, preserveReasoningID) > 0 {
 							removed = true
 							usedTargetedStrip = true
 						}
 					}
 					if !removed {
-						removed = trimOpenAIEncryptedReasoningItems(decoded)
+						removed = trimOpenAIEncryptedReasoningItems(decoded, preserveReasoningID)
 					}
 					if removed {
 						body, err = marshalOpenAIUpstreamJSON(decoded)
