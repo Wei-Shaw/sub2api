@@ -5988,6 +5988,7 @@
                           { value: 'tavily', label: 'Tavily' },
                           { value: 'exa', label: 'Exa' },
                           { value: 'searchapi', label: 'SearchApi' },
+                          { value: 'tinyfish', label: 'TinyFish' },
                         ]"
                         class="w-36"
                         @click.stop
