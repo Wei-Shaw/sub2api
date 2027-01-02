@@ -111,6 +111,10 @@ func isWebSearchToolJSON(tool gjson.Result) bool {
 	if strings.HasPrefix(toolType, toolTypeWebSearchPrefix) || toolType == toolTypeGoogleSearch {
 		return true
 	}
+	// A client tool may share these names; it carries an input_schema.
+	if tool.Get("input_schema").IsObject() || tool.Get("custom.input_schema").IsObject() {
+		return false
+	}
 	switch tool.Get("name").String() {
 	case toolNameWebSearch, toolNameGoogleSearch, toolNameWebSearch2025:
 		return true
