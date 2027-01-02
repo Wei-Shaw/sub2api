@@ -28,6 +28,8 @@ const (
 )
 
 type GrokQuotaProbeResult struct {
+	ClearedRateLimit *ObservedRateLimit `json:"cleared_rate_limit,omitempty"`
+
 	Source            string              `json:"source"`
 	Model             string              `json:"model,omitempty"`
 	Billing           *xai.BillingSummary `json:"billing,omitempty"`
@@ -201,21 +203,23 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 		})
 		persisted = persistErr == nil
 	}
+	var cleared *ObservedRateLimit
 	if limited {
 		persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
 	} else if isSuccessfulGrokRateLimitRecovery(account, snapshot) {
-		clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
+		cleared = clearObservedRateLimit(ctx, s.accountRepo, account)
 	}
 
 	result := &GrokQuotaProbeResult{
-		Source:          "active_probe",
-		Model:           probeModel,
-		Snapshot:        snapshot,
-		StatusCode:      resp.StatusCode,
-		HeadersObserved: snapshot.HeadersObserved,
-		ResetSupported:  false,
-		FetchedAt:       time.Now().Unix(),
-		Persisted:       persisted,
+		ClearedRateLimit: cleared,
+		Source:           "active_probe",
+		Model:            probeModel,
+		Snapshot:         snapshot,
+		StatusCode:       resp.StatusCode,
+		HeadersObserved:  snapshot.HeadersObserved,
+		ResetSupported:   false,
+		FetchedAt:        time.Now().Unix(),
+		Persisted:        persisted,
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return result, nil

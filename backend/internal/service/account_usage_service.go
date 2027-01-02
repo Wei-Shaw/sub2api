@@ -1,14 +1,15 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
-	"math"
 	"math/rand/v2"
 	"net/http"
 	"sort"
@@ -104,11 +105,6 @@ type apiUsageCache struct {
 	response  *ClaudeUsageResponse
 	err       error // 非 nil 表示缓存的错误（负缓存）
 	timestamp time.Time
-}
-
-type apiUsageFetchResult struct {
-	response *ClaudeUsageResponse
-	fresh    bool
 }
 
 // windowStatsCache 缓存从本地数据库查询的窗口统计（requests, tokens, cost）
@@ -229,6 +225,8 @@ type AICredit struct {
 
 // UsageInfo 账号使用量信息
 type UsageInfo struct {
+	ClearedRateLimit *ObservedRateLimit `json:"cleared_rate_limit,omitempty"`
+
 	Source             string         `json:"source,omitempty"`               // "passive" or "active"
 	UpdatedAt          *time.Time     `json:"updated_at,omitempty"`           // 更新时间
 	FiveHour           *UsageProgress `json:"five_hour"`                      // 5小时窗口
@@ -301,18 +299,29 @@ type UsageInfo struct {
 type ClaudeUsageWindow struct {
 	Utilization float64 `json:"utilization"`
 	ResetsAt    string  `json:"resets_at"`
+	reported    bool
+}
+
+// Missing and null utilization must not count as a confirmed reset to zero.
+func (w *ClaudeUsageWindow) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Utilization *float64 `json:"utilization"`
+		ResetsAt    string   `json:"resets_at"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*w = ClaudeUsageWindow{ResetsAt: raw.ResetsAt, reported: raw.Utilization != nil}
+	if raw.Utilization != nil {
+		w.Utilization = *raw.Utilization
+	}
+	return nil
 }
 
 // ClaudeUsageResponse Anthropic API返回的usage结构
 type ClaudeUsageResponse struct {
-	FiveHour struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    string  `json:"resets_at"`
-	} `json:"five_hour"`
-	SevenDay struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    string  `json:"resets_at"`
-	} `json:"seven_day"`
+	FiveHour       ClaudeUsageWindow `json:"five_hour"`
+	SevenDay       ClaudeUsageWindow `json:"seven_day"`
 	SevenDaySonnet struct {
 		Utilization float64 `json:"utilization"`
 		ResetsAt    string  `json:"resets_at"`
@@ -333,38 +342,6 @@ type ClaudeUsageResponse struct {
 			Surface json.RawMessage `json:"surface"`
 		} `json:"scope"`
 	} `json:"limits"`
-	fiveHourPresent            bool
-	sevenDayPresent            bool
-	fiveHourUtilizationPresent bool
-	sevenDayUtilizationPresent bool
-}
-
-func (r *ClaudeUsageResponse) UnmarshalJSON(data []byte) error {
-	type responseAlias ClaudeUsageResponse
-	if err := json.Unmarshal(data, (*responseAlias)(r)); err != nil {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	r.fiveHourPresent = len(fields["five_hour"]) > 0 && !bytes.Equal(bytes.TrimSpace(fields["five_hour"]), []byte("null"))
-	r.sevenDayPresent = len(fields["seven_day"]) > 0 && !bytes.Equal(bytes.TrimSpace(fields["seven_day"]), []byte("null"))
-	r.fiveHourUtilizationPresent = jsonObjectFieldPresent(fields["five_hour"], "utilization")
-	r.sevenDayUtilizationPresent = jsonObjectFieldPresent(fields["seven_day"], "utilization")
-	return nil
-}
-
-func jsonObjectFieldPresent(raw json.RawMessage, field string) bool {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return false
-	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &object); err != nil {
-		return false
-	}
-	value, ok := object[field]
-	return ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
 
 // ClaudeUsageFetchOptions 包含获取 Claude 用量数据所需的所有选项
@@ -487,7 +464,11 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	// 只有oauth类型账号可以通过API获取usage（有profile scope）
 	if account.CanGetUsage() {
 		var apiResp *ClaudeUsageResponse
-		freshResponse := false
+		var cleared *ObservedRateLimit
+		var refreshAfter time.Time
+		if forceProbe && account.Platform == PlatformAnthropic && account.IsRateLimited() && adminaccess.RestrictedFromContext(ctx) == nil {
+			refreshAfter = time.Now()
+		}
 
 		// 1. 检查缓存（成功响应 3 分钟 / 错误响应 1 分钟）
 		if cached, ok := s.cache.apiCache.Load(accountID); ok {
@@ -497,7 +478,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 					// 负缓存命中：返回缓存的错误，避免重试风暴
 					return nil, cache.err
 				}
-				if cache.response != nil && age < apiCacheTTL {
+				if cache.response != nil && age < apiCacheTTL && !cache.timestamp.Before(refreshAfter) {
 					apiResp = cache.response
 				}
 			}
@@ -523,8 +504,8 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 						if cache.err != nil && age < apiErrorCacheTTL {
 							return nil, cache.err
 						}
-						if cache.response != nil && age < apiCacheTTL {
-							return apiUsageFetchResult{response: cache.response}, nil
+						if cache.response != nil && age < apiCacheTTL && !cache.timestamp.Before(refreshAfter) {
+							return cache.response, nil
 						}
 					}
 				}
@@ -537,27 +518,28 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 					})
 					return nil, fetchErr
 				}
+				// Only the caller that made the request can attest to the
+				// pre-request cooldown. Cache hits and flight waiters cannot.
+				if anthropicQuotaRecovered(account, resp, time.Now()) {
+					cleared = clearObservedRateLimit(ctx, s.accountRepo, account)
+				}
 				// 缓存成功响应
 				s.cache.apiCache.Store(accountID, &apiUsageCache{
 					response:  resp,
 					timestamp: time.Now(),
 				})
-				return apiUsageFetchResult{response: resp, fresh: true}, nil
+				return resp, nil
 			})
 			if flightErr != nil {
 				return nil, flightErr
 			}
-			fetchResult, ok := result.(apiUsageFetchResult)
-			if !ok {
-				return nil, fmt.Errorf("unexpected usage fetch result type %T", result)
-			}
-			apiResp = fetchResult.response
-			freshResponse = fetchResult.fresh
+			apiResp, _ = result.(*ClaudeUsageResponse)
 		}
 
 		// 3. 构建 UsageInfo（每次都重新计算 RemainingSeconds）
 		now := time.Now()
 		usage := s.buildUsageInfo(apiResp, &now)
+		usage.ClearedRateLimit = cleared
 
 		// 4. 添加窗口统计（有独立缓存，1 分钟）
 		s.addWindowStats(ctx, account, usage)
@@ -565,9 +547,6 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 		// 5. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值；
 		// 其中还会在上游明确给出已回落的 7d_oi 用量时撤销窗口耗尽写入的模型级限流。
 		s.syncActiveToPassive(ctx, account, usage)
-		if freshResponse {
-			recoverAnthropicOAuthAccountRateLimit(ctx, s.accountRepo, account, apiResp)
-		}
 
 		// 6. 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
 		// （7d_oi 响应头）的数据，避免主动查询后 7d F 进度条丢失。
@@ -591,39 +570,6 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 
 	// API Key账号不支持usage查询
 	return nil, fmt.Errorf("account type %s does not support usage query", account.Type)
-}
-
-type anthropicOAuthAccountRateLimitRecoveryRepository interface {
-	ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error)
-}
-
-func recoverAnthropicOAuthAccountRateLimit(ctx context.Context, repo AccountRepository, account *Account, response *ClaudeUsageResponse) bool {
-	if repo == nil || account == nil || response == nil || account.Platform != PlatformAnthropic || account.Type != AccountTypeOAuth ||
-		account.RateLimitedAt == nil || account.RateLimitResetAt == nil || !response.fiveHourPresent || !response.sevenDayPresent ||
-		!response.fiveHourUtilizationPresent || !response.sevenDayUtilizationPresent {
-		return false
-	}
-	if !validRecoveredAnthropicUtilization(response.FiveHour.Utilization) || !validRecoveredAnthropicUtilization(response.SevenDay.Utilization) {
-		return false
-	}
-	recoveryRepo, ok := repo.(anthropicOAuthAccountRateLimitRecoveryRepository)
-	if !ok {
-		return false
-	}
-	cleared, err := recoveryRepo.ClearAnthropicOAuthRateLimitIfObserved(ctx, account.ID, *account.RateLimitedAt, *account.RateLimitResetAt)
-	if err != nil {
-		slog.Warn("anthropic_account_rate_limit_recovery_clear_failed", "account_id", account.ID, "error", err)
-		return false
-	}
-	if cleared {
-		account.RateLimitedAt = nil
-		account.RateLimitResetAt = nil
-	}
-	return cleared
-}
-
-func validRecoveredAnthropicUtilization(utilization float64) bool {
-	return !math.IsNaN(utilization) && !math.IsInf(utilization, 0) && utilization >= 0 && utilization < 100
 }
 
 // GetUsage 获取账号使用量
@@ -924,7 +870,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 				}
 			}
 		} else {
-			if updates, err := s.probeOpenAICodexSnapshot(ctx, account); err == nil && hasOpenAIQuotaObservation(updates) {
+			if updates, err := s.probeOpenAICodexSnapshot(ctx, account, usage); err == nil && hasOpenAIQuotaObservation(updates) {
 				mergeAccountExtra(account, updates)
 				applyExtraToUsage(usage, account.Extra, now)
 				usage.Source = "active"
@@ -1044,7 +990,7 @@ func (s *AccountUsageService) releaseOpenAIForceProbeCooldown(accountID int64, p
 	}
 }
 
-func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account) (map[string]any, error) {
+func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account, usage *UsageInfo) (map[string]any, error) {
 	if account == nil || !account.IsOAuth() {
 		return nil, nil
 	}
@@ -1124,9 +1070,56 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 	}
 	if hasOpenAIQuotaObservation(updates) {
 		s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
+		usage.ClearedRateLimit = s.recoverOpenAICodexRateLimit(ctx, account, resp, updates)
 		return updates, nil
 	}
 	return nil, nil
+}
+
+// A 429 can carry fresh quota headers and a 200 stream can still fail. Only a
+// completed inference with available quota proves that the cooldown is stale.
+func (s *AccountUsageService) recoverOpenAICodexRateLimit(ctx context.Context, account *Account, resp *http.Response, updates map[string]any) *ObservedRateLimit {
+	if !account.IsOpenAIOAuth() || account.IsShadow() || account.RateLimitedAt == nil || !account.IsRateLimited() ||
+		resp.StatusCode != http.StatusOK || !hasOpenAIQuotaObservation(updates) {
+		return nil
+	}
+	for _, key := range []string{"codex_5h_used_percent", "codex_7d_used_percent"} {
+		if value, present := updates[key]; present {
+			if used, ok := value.(float64); !ok || !hasRemainingQuota(used) {
+				return nil
+			}
+		}
+	}
+	if !codexProbeCompleted(resp.Body) {
+		return nil
+	}
+	return clearObservedRateLimit(ctx, s.accountRepo, account)
+}
+
+func codexProbeCompleted(body io.Reader) bool {
+	// The probe requests a short reply. Bound the read even for a broken stream.
+	scanner := bufio.NewScanner(io.LimitReader(body, 1<<20))
+	for scanner.Scan() {
+		data, ok := extractOpenAISSEDataLine(scanner.Text())
+		if !ok {
+			continue
+		}
+		var event struct {
+			Type     string `json:"type"`
+			Response struct {
+				Status string `json:"status"`
+			} `json:"response"`
+		}
+		if json.Unmarshal([]byte(data), &event) != nil {
+			return false
+		}
+		if openAIStreamEventTypeIsTerminal(event.Type) {
+			return (event.Type == "response.completed" || event.Type == "response.done") &&
+				(event.Response.Status == "" || event.Response.Status == "completed") &&
+				!openAIResponsesCompletedHasError([]byte(data))
+		}
+	}
+	return false
 }
 
 func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(accountID int64, updates map[string]any) {
@@ -1312,6 +1305,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 	}
 
 	flightKey := fmt.Sprintf("ag-usage:%d:%x", account.ID, accessTokenHash)
+	var cleared *ObservedRateLimit
 	result, flightErr, _ := s.cache.antigravityFlight.Do(flightKey, func() (any, error) {
 		if usage, ok := s.cachedAntigravityUsage(account.ID, accessTokenHash, force); ok {
 			return usage, nil
@@ -1333,6 +1327,16 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 			return degraded, nil
 		}
 
+		// A positive balance on one model cannot establish account recovery.
+		// Compare the old exhausted group with the fresh quota summary before
+		// replacing it. Never cache the result of the conditional clear.
+		if account.IsRateLimited() {
+			previous, _ := s.cache.antigravityCache.Load(account.ID)
+			if old, ok := previous.(*antigravityUsageCache); ok && old.accessTokenHash == accessTokenHash &&
+				antigravityQuotaRecovered(account, old, fetchResult.UsageInfo, time.Now()) {
+				cleared = clearObservedRateLimit(ctx, s.accountRepo, account)
+			}
+		}
 		s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
 			accessTokenHash: accessTokenHash,
 			usageInfo:       fetchResult.UsageInfo,
@@ -1349,7 +1353,9 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		now := time.Now()
 		return &UsageInfo{UpdatedAt: &now}, nil
 	}
-	return antigravityUsageWithAccountStatus(usage, account), nil
+	info := antigravityUsageWithAccountStatus(usage, account)
+	info.ClearedRateLimit = cleared
+	return info, nil
 }
 
 func (s *AccountUsageService) getGrokUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
