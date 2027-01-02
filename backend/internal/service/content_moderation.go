@@ -338,6 +338,7 @@ type ContentModerationCheckInput struct {
 	Model              string
 	Protocol           string
 	Body               []byte
+	AuditAllItems      bool
 }
 
 type ContentModerationInput struct {
@@ -997,6 +998,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		input.Body,
 		keywordEnabled,
 		needImages,
+		input.AuditAllItems,
 	)
 
 	if cfg.Mode == ContentModerationModePreBlock {

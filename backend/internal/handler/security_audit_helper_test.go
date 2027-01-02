@@ -81,6 +81,32 @@ func TestRunSecurityAuditDeduplicatesRepeatedPayloadWithinWebSocketTurn(t *testi
 	require.Equal(t, int64(2), engine.evaluates.Load())
 }
 
+func TestRunSecurityAuditDedupeRespectsModelChangesWithinWebSocketTurn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := &turnCountingEngine{mode: securityaudit.ModeBlocking}
+	coordinator := securityaudit.NewCoordinator(nil, engine)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	payload := []byte(`{"type":"response.create","response":{"input":"same turn"}}`)
+	c.Set(securityAuditWSTurnContextKey, 2)
+
+	first := runSecurityAudit(c, nil, coordinator, nil, nil, middleware2.AuthSubject{UserID: 7}, "openai_responses", "gpt-4o-mini", payload, "subsequent_turn")
+	require.NotNil(t, first)
+	require.True(t, first.AllowNextStage)
+	require.Equal(t, int64(1), engine.evaluates.Load())
+
+	sameModel := runSecurityAudit(c, nil, coordinator, nil, nil, middleware2.AuthSubject{UserID: 7}, "openai_responses", " GPT-4O-MINI ", payload, "subsequent_turn")
+	require.NotNil(t, sameModel)
+	require.True(t, sameModel.AllowNextStage)
+	require.Equal(t, int64(1), engine.evaluates.Load())
+
+	switchedModel := runSecurityAudit(c, nil, coordinator, nil, nil, middleware2.AuthSubject{UserID: 7}, "openai_responses", "gpt-5.4", payload, "subsequent_turn")
+	require.NotNil(t, switchedModel)
+	require.True(t, switchedModel.AllowNextStage)
+	require.Equal(t, int64(2), engine.evaluates.Load())
+}
+
 func TestRunSecurityAuditDoesNotCacheFailedWebSocketDecision(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := &turnCountingEngine{

@@ -19,6 +19,8 @@ const securityAuditWSDedupeContextKey = "sub2api.security_audit.ws_dedupe"
 type securityAuditWSDedupeEntry struct {
 	stage    string
 	turn     int
+	model    string
+	auditAll bool
 	bodyHash [sha256.Size]byte
 	decision securityaudit.Decision
 }
@@ -62,10 +64,21 @@ func (h *OpenAIGatewayHandler) checkSecurityAuditStage(c *gin.Context, reqLog *z
 	if h == nil {
 		return nil
 	}
-	return runSecurityAudit(c, reqLog, h.securityAuditCoordinator, h.contentModerationService, apiKey, subject, protocol, model, body, stage)
+	return runSecurityAuditWithOptions(c, reqLog, h.securityAuditCoordinator, h.contentModerationService, apiKey, subject, protocol, model, body, stage, false)
+}
+
+func (h *OpenAIGatewayHandler) checkSecurityAuditStageWithOptions(c *gin.Context, reqLog *zap.Logger, apiKey *service.APIKey, subject middleware2.AuthSubject, protocol, model string, body []byte, stage string, auditAll bool) *securityaudit.Decision {
+	if h == nil {
+		return nil
+	}
+	return runSecurityAuditWithOptions(c, reqLog, h.securityAuditCoordinator, h.contentModerationService, apiKey, subject, protocol, model, body, stage, auditAll)
 }
 
 func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securityaudit.Coordinator, legacy *service.ContentModerationService, apiKey *service.APIKey, subject middleware2.AuthSubject, protocol, model string, body []byte, stage string) *securityaudit.Decision {
+	return runSecurityAuditWithOptions(c, reqLog, coordinator, legacy, apiKey, subject, protocol, model, body, stage, false)
+}
+
+func runSecurityAuditWithOptions(c *gin.Context, reqLog *zap.Logger, coordinator *securityaudit.Coordinator, legacy *service.ContentModerationService, apiKey *service.APIKey, subject middleware2.AuthSubject, protocol, model string, body []byte, stage string, auditAll bool) *securityaudit.Decision {
 	if c == nil || c.Request == nil {
 		return nil
 	}
@@ -76,6 +89,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 		}
 	}
 	legacyInput := buildContentModerationInput(c, apiKey, subject, protocol, model, body)
+	legacyInput.AuditAllItems = auditAll
 	if strings.TrimSpace(stage) == "subsequent_turn" {
 		legacyInput.AccountID = boundAccountIDFromGinContext(c)
 	}
@@ -108,12 +122,15 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 	request := buildSecurityAuditRequestFromLegacy(apiKey, legacyInput, body, stage)
 	request.AccountID = legacyInput.AccountID
 	request.SkipLegacy = deferredLegacy
+	request.AuditAllSegments = auditAll
 	if isSecurityAuditWebSocketStage(request.Stage) {
 		if turnNo, ok := securityAuditWSTurn(c); ok {
 			bodyHash := sha256.Sum256(body)
+			normalizedModel := strings.ToLower(strings.TrimSpace(request.Model))
 			if cached, exists := c.Get(securityAuditWSDedupeContextKey); exists {
 				if entry, ok := cached.(securityAuditWSDedupeEntry); ok &&
-					entry.stage == request.Stage && entry.turn == turnNo && entry.bodyHash == bodyHash {
+					entry.stage == request.Stage && entry.turn == turnNo && entry.model == normalizedModel &&
+					entry.auditAll == auditAll && entry.bodyHash == bodyHash {
 					decision := entry.decision
 					logSecurityAuditDone(reqLog, request, decision, true)
 					return &decision
@@ -123,7 +140,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 			decision := coordinator.Check(c.Request.Context(), request)
 			if decision.Kind == securityaudit.DecisionAllow {
 				c.Set(securityAuditWSDedupeContextKey, securityAuditWSDedupeEntry{
-					stage: request.Stage, turn: turnNo, bodyHash: bodyHash, decision: decision,
+					stage: request.Stage, turn: turnNo, model: normalizedModel, auditAll: auditAll, bodyHash: bodyHash, decision: decision,
 				})
 			}
 			logSecurityAuditDone(reqLog, request, decision, false)

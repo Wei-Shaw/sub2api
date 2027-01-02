@@ -263,3 +263,105 @@ func TestExtractContentModerationInput_AnthropicURLImageSources(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractContentModerationInput_ResponsesWebSocketConversationItemCreate(t *testing.T) {
+	t.Run("user text and image", func(t *testing.T) {
+		body := []byte(`{
+			"type":"conversation.item.create",
+			"item":{
+				"type":"message",
+				"role":"user",
+				"content":[
+					{"type":"input_text","text":"blocked user prompt"},
+					{"type":"input_image","image_url":"https://example.com/ws.png"}
+				]
+			}
+		}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Equal(t, "blocked user prompt", input.Text)
+		require.Equal(t, []string{"https://example.com/ws.png"}, input.Images)
+	})
+
+	t.Run("tool output skipped", func(t *testing.T) {
+		body := []byte(`{
+			"type":"conversation.item.create",
+			"item":{"type":"function_call_output","call_id":"call_1","output":"all passed"}
+		}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Empty(t, input.Text)
+		require.Empty(t, input.Images)
+	})
+
+	t.Run("assistant message skipped", func(t *testing.T) {
+		body := []byte(`{
+			"type":"conversation.item.create",
+			"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"assistant reply"}]}
+		}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Empty(t, input.Text)
+		require.Empty(t, input.Images)
+	})
+}
+
+func TestExtractContentModerationInput_ResponsesWebSocketFrames(t *testing.T) {
+	t.Run("response.create falls back to response.input", func(t *testing.T) {
+		body := []byte(`{
+			"type":"response.create",
+			"input":[],
+			"response":{"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"nested ws prompt"}]}]}
+		}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Equal(t, "nested ws prompt", input.Text)
+	})
+
+	t.Run("response.create combines input and response.input", func(t *testing.T) {
+		body := []byte(`{
+			"type":"response.create",
+			"input":"benign top",
+			"response":{"input":"forbidden nested"}
+		}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Equal(t, "benign top forbidden nested", input.Text)
+	})
+
+	t.Run("response.create string array", func(t *testing.T) {
+		body := []byte(`{"type":"response.create","input":["first","latest string prompt"]}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Equal(t, "latest string prompt", input.Text)
+	})
+
+	t.Run("response.append extracts all items", func(t *testing.T) {
+		body := []byte(`{
+			"type":"response.append",
+			"input":[
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"part a"}]},
+				{"type":"message","role":"user","content":[{"type":"input_text","text":"part b"}]}
+			],
+			"item":{"type":"message","role":"user","content":[{"type":"input_text","text":"part c"}]}
+		}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Equal(t, "part a part b part c", input.Text)
+	})
+
+	t.Run("input_audio transcript", func(t *testing.T) {
+		body := []byte(`{
+			"type":"conversation.item.create",
+			"item":{"type":"message","role":"user","content":[{"type":"input_audio","audio":"QUJD","transcript":"spoken forbidden text"}]}
+		}`)
+		input := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, body)
+		require.Equal(t, "spoken forbidden text", input.Text)
+	})
+}
+
+func TestExtractContentModerationInput_AuditAllResponses(t *testing.T) {
+	body := []byte(`{
+		"type":"response.create",
+		"input":[
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"alpha_part"}]},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"beta_part"}]}
+		]
+	}`)
+	content, kw := extractContentModerationInputFast(ContentModerationProtocolOpenAIResponses, body, true, true, true)
+	require.Equal(t, "alpha_part beta_part", content.Text)
+	require.Equal(t, "alpha_part beta_part", kw)
+}

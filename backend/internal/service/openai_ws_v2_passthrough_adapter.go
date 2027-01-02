@@ -885,6 +885,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	usageMeta.captureRequestedReasoningEffort(originalFirstClientMessage, capturedSessionModel, initialRequestModel)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
+
+	auditBuffer := newOpenAIWSPassthroughAuditBuffer()
+	var beforeClientFrameHook func(turn int, payload []byte, auditAll bool, originalModel string) error
+	if hooks != nil {
+		beforeClientFrameHook = hooks.BeforeClientFrame
+	}
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
 	if err != nil {
 		return fmt.Errorf("build ws url: %w", err)
@@ -1058,14 +1064,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
 				return payload, nil, nil
 			}
+			if !gjson.ValidBytes(payload) {
+				return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
+			}
 			// passthrough 原样转发 session.update 等所有客户端事件；任何帧内的重复
 			// 字段都会让网关（gjson 取首个、sjson 只改首个）与上游读到不同的值
 			// （GHSA-p3r4-jcm3-2hph），在读取任何字段之前拒绝。
 			if field, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
 				return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 			}
-			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-			isResponseCreate := eventType == "response.create"
+			eventType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "type").String()))
+			isResponseCreate := eventType == "" || eventType == "response.create"
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
 			if isResponseCreate {
@@ -1127,14 +1136,32 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if turnNo < 2 {
 				turnNo = 2
 			}
+			// 在评估策略与审计前先刷新 capturedSessionModel：客户端可能通过
+			// session.update 修改 session-level model（Realtime /
+			// Responses WS 协议允许），如果不刷新就会出现
+			// "首帧 model=gpt-4o（pass）→ session.update 改成 gpt-5.5
+			// → 不带 model 的 response.create fallback 到 gpt-4o" 的
+			// 绕过路径。这里只看 session.update 事件中的 session.model
+			// 字段，response.create 自己的 model 仍然由其本帧字段决定。
+			if updated := openAIWSPassthroughPolicyModelFromSessionFrame(account, payload); updated != "" {
+				capturedSessionModel = updated
+			}
+			usageMeta.updateSessionRequestModel(payload)
 			requestModelForThisFrame := ""
 			if isResponseCreate {
 				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
 				if requestModelForThisFrame == "" {
 					requestModelForThisFrame = capturedSessionModel
 				}
-				if hooks != nil && hooks.BeforeRequest != nil {
-					if err := hooks.BeforeRequest(turnNo, payload, requestModelForThisFrame); err != nil {
+				if err := auditBuffer.auditPendingImagesForModel(turnNo, requestModelForThisFrame, beforeClientFrameHook); err != nil {
+					return payload, nil, err
+				}
+				auditPayload, auditAll, auditErr := auditBuffer.buildResponseCreateAuditPayload(payload)
+				if auditErr != nil {
+					return payload, nil, auditErr
+				}
+				if hooks != nil {
+					if err := hooks.callBeforeRequest(turnNo, payload, auditPayload, auditAll, requestModelForThisFrame); err != nil {
 						return payload, nil, err
 					}
 				}
@@ -1152,18 +1179,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						payload = s.ReplaceModelInBody(payload, upstreamModel)
 					}
 				}
+			} else {
+				effectiveModel := usageMeta.requestModelForFrame(payload)
+				if effectiveModel == "" {
+					effectiveModel = capturedSessionModel
+				}
+				if err := auditBuffer.handleClientFrame(eventType, turnNo, payload, effectiveModel, beforeClientFrameHook); err != nil {
+					return payload, nil, err
+				}
 			}
-			// 在评估策略前先刷新 capturedSessionModel：客户端可能通过
-			// session.update 修改 session-level model（Realtime /
-			// Responses WS 协议允许），如果不刷新就会出现
-			// "首帧 model=gpt-4o（pass）→ session.update 改成 gpt-5.5
-			// → 不带 model 的 response.create fallback 到 gpt-4o" 的
-			// 绕过路径。这里只看 session.update 事件中的 session.model
-			// 字段，response.create 自己的 model 仍然由其本帧字段决定。
-			if updated := openAIWSPassthroughPolicyModelFromSessionFrame(account, payload); updated != "" {
-				capturedSessionModel = updated
-			}
-			usageMeta.updateSessionRequestModel(payload)
 			if requestModelForThisFrame == "" {
 				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
 			}
@@ -1209,6 +1233,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				responseCreateAtCopy := responseCreateAt
 				acceptedTurnStartedAt.Store(&responseCreateAtCopy)
 				acceptedTurn = true
+				if !isOutOfBandResponseCreate(payload) {
+					auditBuffer.clearPendingItems()
+				}
 			}
 			return out, blocked, policyErr
 		},
@@ -1245,8 +1272,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if readErr != nil {
 				return msgType, payload, readErr
 			}
-			if (msgType == coderws.MessageText || msgType == coderws.MessageBinary) && strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
-				return msgType, payload, nil
+			if msgType == coderws.MessageText || msgType == coderws.MessageBinary {
+				eventType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "type").String()))
+				if eventType == "" || eventType == "response.create" {
+					return msgType, payload, nil
+				}
 			}
 			if writeErr := upstreamFrameConn.WriteFrame(readCtx, msgType, payload); writeErr != nil {
 				return msgType, payload, writeErr
@@ -1378,6 +1408,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				imageTracker.Observe(msgType, payload)
 				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+				switch eventType {
+				case "conversation.item.deleted":
+					auditBuffer.confirmDeletedItem(gjson.GetBytes(payload, "item_id").String())
+				case "session.updated":
+					auditBuffer.confirmSessionUpdated(payload)
+				}
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}

@@ -260,14 +260,32 @@ type OpenAIWSIngressHooks struct {
 	// exceeds the ceiling: downgrade (default) or deny.
 	MaxReasoningEffortOverLimit string
 	// ReasoningEffortMappings rewrites explicit effort values for this WS session.
-	ReasoningEffortMappings []ReasoningEffortMapping
-	TurnStarted             func(turn int, startedAt time.Time)
-	BeforeTurn              func(turn int) error
-	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	ReasoningEffortMappings       []ReasoningEffortMapping
+	TurnStarted                   func(turn int, startedAt time.Time)
+	BeforeTurn                    func(turn int) error
+	BeforeRequest                 func(turn int, payload []byte, originalModel string) error
+	BeforeRequestWithAuditPayload func(turn int, payload []byte, auditPayload []byte, auditAll bool, originalModel string) error
+	BeforeClientFrame             func(turn int, payload []byte, auditAll bool, originalModel string) error
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)
 	AfterTurn       func(turn int, result *OpenAIForwardResult, turnErr error)
+}
+
+func (h *OpenAIWSIngressHooks) callBeforeRequest(turn int, payload, auditPayload []byte, auditAll bool, originalModel string) error {
+	if h == nil {
+		return nil
+	}
+	if h.BeforeRequestWithAuditPayload != nil {
+		if len(auditPayload) == 0 {
+			auditPayload = payload
+		}
+		return h.BeforeRequestWithAuditPayload(turn, payload, auditPayload, auditAll, originalModel)
+	}
+	if h.BeforeRequest != nil {
+		return h.BeforeRequest(turn, payload, originalModel)
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) getOpenAIWSConnPool() *openAIWSConnPool {
