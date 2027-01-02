@@ -261,6 +261,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result == nil {
 		return errors.New("openai usage result is nil")
 	}
+	if result.ResponseOutcome.Failed() && !result.HasObservedConsumption() {
+		// Never persist a fake zero-consumption row for an undelivered response;
+		// the caller audits the consumption as unknown instead.
+		return nil
+	}
 	apiKey := input.APIKey
 	user := input.User
 	account := input.Account
@@ -275,7 +280,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
-	if s.rateLimitService != nil && account != nil && account.Platform == PlatformOpenAI {
+	// A failed response outcome is not upstream success evidence.
+	if s.rateLimitService != nil && account != nil && account.Platform == PlatformOpenAI && !result.ResponseOutcome.Failed() {
 		s.rateLimitService.ResetOpenAI403Counter(ctx, account.ID)
 	}
 	billingAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
@@ -541,6 +547,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ImageSizeSource:          optionalTrimmedStringPtr(result.ImageSizeSource),
 		ImageSizeBreakdown:       imageSizeBreakdown,
 		NativeCompactionV2:       input.NativeCompactionV2,
+		ResponseOutcome:          ResponseOutcomePtr(result.ResponseOutcome),
 	}
 	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {

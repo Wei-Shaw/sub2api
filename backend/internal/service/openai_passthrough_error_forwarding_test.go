@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -333,6 +334,32 @@ func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindowPreservesCodeAndCom
 		// 心跳已提交时 error.code 也必须保留，否则 compact 流上客户端仍无法识别该错误。
 		require.Equal(t, "invalid_encrypted_content", gjson.Get(events[0][1], "response.error.code").String())
 	})
+}
+
+func TestOpenAIPassthroughCompactStructuredFailurePropagatesFlushError(t *testing.T) {
+	w := newDeliveryTestWriter()
+	w.flushErr = syscall.EPIPE
+	c := newDeliveryTestContext(t, context.Background(), w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
+	MarkOpenAICompactClientStream(c)
+	// A heartbeat already committed the 200 stream. No racing ticker is needed.
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.WriteHeaderNow()
+	c.Set(openAICompactSSEKeepaliveKey, &openAICompactSSEKeepalive{started: true, stop: make(chan struct{})})
+	response := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}}
+	body := []byte(`{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}`)
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	err := (&OpenAIGatewayService{}).handleErrorResponsePassthrough(c.Request.Context(), response, c, account, nil, body)
+	var delivery *OpenAIDeliveryError
+	require.ErrorAs(t, err, &delivery)
+	require.ErrorIs(t, err, syscall.EPIPE)
+	require.Equal(t, ResponseOutcomeWriteFailed, delivery.Outcome)
+	var failover *UpstreamFailoverError
+	require.NotErrorAs(t, err, &failover)
+	events := parseCompactBridgeSSE(t, w.body())
+	require.Len(t, events, 1)
+	require.Equal(t, "response.failed", events[0][0])
+	require.Equal(t, "invalid_encrypted_content", gjson.Get(events[0][1], "response.error.code").String())
 }
 
 // forwardOpenAIPassthroughErrorForTest 让透传账号收到给定的上游错误响应，返回写给客户端的结果。

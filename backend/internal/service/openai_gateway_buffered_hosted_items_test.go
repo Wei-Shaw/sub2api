@@ -133,7 +133,7 @@ func TestReadOpenAICompatBufferedTerminal_EmptyTerminalOutputGainsHostedItems(t 
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1}
 
 	response, _, acc, _, _, _, _, err := (&OpenAIGatewayService{}).readOpenAICompatBufferedTerminalWithImages(
-		bufferedHostedItemsSSEResponse(bufferedHostedItemsSSE), c, account, "openai chat buffered", "req-1")
+		bufferedHostedItemsSSEResponse(bufferedHostedItemsSSE), c, account, "openai chat buffered", "req-1", c.Request.Context())
 	require.NoError(t, err)
 	require.NotNil(t, response)
 
@@ -161,7 +161,7 @@ func TestReadOpenAICompatBufferedTerminal_HostedItemsWithoutOutputIndexKeepArriv
 	)
 
 	response, _, _, _, _, _, _, err := (&OpenAIGatewayService{}).readOpenAICompatBufferedTerminalWithImages(
-		bufferedHostedItemsSSEResponse(sse), c, account, "openai chat buffered", "req-1")
+		bufferedHostedItemsSSEResponse(sse), c, account, "openai chat buffered", "req-1", c.Request.Context())
 	require.NoError(t, err)
 
 	var ids []string
@@ -320,14 +320,24 @@ func TestBufferedCompat_FailedTerminalKeepsErrorPayload(t *testing.T) {
 			cfg:          cfg,
 		}
 		account := bufferedHostedItemsOAuthAccount()
-		var err error
-		if path == "/v1/chat/completions" {
-			_, err = svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
-		} else {
-			_, err = svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
-		}
 		var failoverErr *UpstreamFailoverError
-		require.ErrorAs(t, err, &failoverErr)
+		if path == "/v1/chat/completions" {
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+			stopped, ok := AsOpenAIUpstreamFailedWithUsage(err)
+			require.True(t, ok, "confirmed usage must stop another billable attempt: %v", err)
+			// The original terminal frame carries a rate-limit error even though
+			// the upstream HTTP stream opened successfully.
+			require.Equal(t, http.StatusTooManyRequests, stopped.Failover.StatusCode)
+			require.NotNil(t, stopped.Failover.StreamFailedFrame)
+			require.JSONEq(t, failed, string(stopped.Failover.StreamFailedFrame.Payload))
+			require.NotErrorAs(t, err, &failoverErr)
+			require.NotNil(t, result)
+			require.Equal(t, ResponseOutcomeUpstreamFailed, result.ResponseOutcome)
+			require.Equal(t, 10, result.Usage.InputTokens)
+		} else {
+			_, err := svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
+			require.ErrorAs(t, err, &failoverErr)
+		}
 		events, _ := c.Get(OpsUpstreamErrorsKey)
 		recorded, _ := events.([]*OpsUpstreamErrorEvent)
 		require.NotEmpty(t, recorded)
@@ -353,7 +363,7 @@ func readBufferedOutputItems(t *testing.T, sse string) []string {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1}
 	response, _, _, _, _, _, _, err := (&OpenAIGatewayService{}).readOpenAICompatBufferedTerminalWithImages(
-		bufferedHostedItemsSSEResponse(sse), c, account, "openai chat buffered", "req-1")
+		bufferedHostedItemsSSEResponse(sse), c, account, "openai chat buffered", "req-1", c.Request.Context())
 	require.NoError(t, err)
 	require.NotNil(t, response)
 	var items []string

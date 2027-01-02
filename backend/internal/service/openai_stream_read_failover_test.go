@@ -58,6 +58,22 @@ func runChatStreamReadFailover(c *gin.Context, body io.ReadCloser, keepaliveSeco
 	)
 }
 
+func TestChatStreamReadErrorPreservesUsageBeforeOutput(t *testing.T) {
+	const progress = "data: {\"type\":\"response.in_progress\",\"response\":{\"usage\":{\"input_tokens\":42,\"output_tokens\":7}}}\n\n"
+	for _, keepalive := range []int{0, 30} {
+		c, rec := newStreamReadFailoverContext(context.Background(), "/v1/chat/completions")
+		body := &errTailReader{data: []byte(progress), err: io.ErrUnexpectedEOF}
+		result, err := runChatStreamReadFailover(c, body, keepalive, 70*1024)
+		require.NotNil(t, result)
+		require.Empty(t, rec.Body.String())
+		require.Equal(t, 42, result.Usage.InputTokens)
+		require.Equal(t, 7, result.Usage.OutputTokens)
+		_, stopErr := classifyOpenAIHTTPPartialFailure(c, deliveryTestOAuthAccount(), result, err)
+		_, stopped := AsOpenAIUpstreamFailedWithUsage(stopErr)
+		require.True(t, stopped, "already billed attempts must not replay")
+	}
+}
+
 func TestChatStreamReadErrorBeforeOutputFailsOver(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

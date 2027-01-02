@@ -33,14 +33,15 @@ func TestOpsRepositoryGetOpenAITokenStats_WeightsRateByDuration(t *testing.T) {
 
 	now := time.Now().UTC()
 	_, err := integrationDB.ExecContext(ctx, `
-INSERT INTO usage_logs (user_id, api_key_id, account_id, group_id, created_at, model, output_tokens, duration_ms)
+INSERT INTO usage_logs (user_id, api_key_id, account_id, group_id, created_at, model, output_tokens, duration_ms, response_outcome, first_token_ms)
 VALUES
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 1000),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 4000),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 0, 9000),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 10, 0),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 7, NULL),
-  ($1, $2, $3, $4, $5, 'gpt-no-valid-samples', 0, 1000)
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 1000, NULL, 100),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 4000, 'response_written', 200),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 0, 9000, NULL, NULL),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 10, 0, NULL, NULL),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 7, NULL, NULL, NULL),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 1000, 8000, 'write_failed', 3000),
+  ($1, $2, $3, $4, $5, 'gpt-no-valid-samples', 0, 1000, NULL, NULL)
 `, user.ID, key.ID, account.ID, group.ID, now)
 	require.NoError(t, err)
 
@@ -59,7 +60,11 @@ VALUES
 	require.NotNil(t, mixed.AvgTokensPerSec)
 	require.Equal(t, 40.0, *mixed.AvgTokensPerSec)
 	require.Equal(t, int64(5), mixed.RequestCount)
-	require.Equal(t, int64(217), mixed.TotalOutputTokens)
+	require.Equal(t, int64(1217), mixed.TotalOutputTokens)
+	require.Equal(t, int64(3500), mixed.AvgDurationMs)
+	require.Equal(t, int64(2), mixed.RequestsWithFirstToken)
+	require.NotNil(t, mixed.AvgFirstTokenMs)
+	require.Equal(t, 150.0, *mixed.AvgFirstTokenMs)
 
 	require.Equal(t, "gpt-no-valid-samples", stats.Items[1].Model)
 	require.Nil(t, stats.Items[1].AvgTokensPerSec)

@@ -274,7 +274,7 @@ func TestWriteOpenAICompactSSEFailureWithCode_ReportsCompositePublicModel(t *tes
 		Matched: true, PublicModel: "public-alias", UpstreamModel: "upstream-model",
 	}))
 
-	writeOpenAICompactSSEFailureWithCode(c, http.StatusBadGateway, "upstream_error", "boom")
+	require.NoError(t, writeOpenAICompactSSEFailureWithCode(c, http.StatusBadGateway, "upstream_error", "boom", true))
 	events := parseCompactBridgeSSE(t, rec.Body.String())
 	require.Len(t, events, 1)
 	require.Equal(t, "public-alias", gjson.Get(events[0][1], "response.model").String())

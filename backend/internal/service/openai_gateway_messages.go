@@ -683,7 +683,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, imageCounter, err := s.readOpenAICompatBufferedTerminalWithImages(resp, c, account, "openai messages buffered", requestID)
+	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, imageCounter, err := s.readOpenAICompatBufferedTerminalWithImages(resp, c, account, "openai messages buffered", requestID, nil)
 	if err != nil {
 		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err, upstreamModel)
 	}
@@ -933,13 +933,20 @@ func (s *OpenAIGatewayService) sanitizeOpenAICompatClientErrorMessage(c *gin.Con
 	return clientMsg
 }
 
+// downstreamCtx, when non-nil, aborts buffering as soon as the downstream
+// request ends (covered GPT Chat path); nil keeps the legacy behavior.
 func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 	resp *http.Response,
 	c *gin.Context,
 	account *Account,
 	logPrefix string,
 	requestID string,
+	downstreamCtx context.Context,
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, *openAIImageOutputCounter, error) {
+	var downstreamDone <-chan struct{}
+	if downstreamCtx != nil {
+		downstreamDone = downstreamCtx.Done()
+	}
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
@@ -1041,13 +1048,13 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 						recordPrior(&event)
 						if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
 							if event.Usage != nil {
-								usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
+								applyOpenAITerminalUsage(&usage, copyOpenAIUsageFromResponsesUsage(event.Usage))
 								if response.Usage == nil {
 									response.Usage = event.Usage
 								}
 							}
 							if response.Usage != nil {
-								usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
+								applyOpenAITerminalUsage(&usage, copyOpenAIUsageFromResponsesUsage(response.Usage))
 							}
 							outputSlots.fillTerminalOutput(event.Type, response)
 							return response, usage, acc, prior, event.Type, []byte(payload), imageCounter, nil
@@ -1094,13 +1101,13 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 
 			if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
 				if event.Usage != nil {
-					usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
+					applyOpenAITerminalUsage(&usage, copyOpenAIUsageFromResponsesUsage(event.Usage))
 					if response.Usage == nil {
 						response.Usage = event.Usage
 					}
 				}
 				if response.Usage != nil {
-					usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
+					applyOpenAITerminalUsage(&usage, copyOpenAIUsageFromResponsesUsage(response.Usage))
 				}
 				outputSlots.fillTerminalOutput(event.Type, response)
 				return response, usage, acc, prior, event.Type, []byte(payload), imageCounter, nil
@@ -1113,6 +1120,12 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 				zap.Duration("interval", streamInterval),
 			)
 			return nil, usage, acc, prior, "", nil, imageCounter, fmt.Errorf("stream data interval timeout")
+
+		case <-downstreamDone:
+			// Stop generation instead of buffering for a client that left; the
+			// reader goroutine exits once the closed body fails its read.
+			_ = resp.Body.Close()
+			return nil, usage, acc, prior, "", nil, imageCounter, &openAICompatBufferedReadError{cause: downstreamCtx.Err()}
 		}
 	}
 }

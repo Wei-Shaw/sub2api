@@ -586,7 +586,10 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(body), 2048))
 		if isOpenAISSEStreamCommitted(c) {
 			MarkResponseCommitted(c)
-			writeOpenAICompactSSEFailureWithCode(c, resp.StatusCode, code, firstNonEmpty(cyberMsg, "Upstream request failed"))
+			checked := account != nil && account.IsOpenAI() && c.Request != nil
+			if err := writeOpenAICompactSSEFailureWithCode(c, resp.StatusCode, code, firstNonEmpty(cyberMsg, "Upstream request failed"), checked); err != nil {
+				return nil, err
+			}
 		} else {
 			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 			contentType := resp.Header.Get("Content-Type")

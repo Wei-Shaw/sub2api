@@ -137,6 +137,33 @@ func TestOpenAIForwardRetriesConnectionResetBeforeOutputOnSameAccount(t *testing
 	require.NotContains(t, rec.Body.String(), "upstream_stream_read_error")
 }
 
+// The gateway records confirmed upstream consumption even if the
+// client has not received the first semantic event. A reset in that window
+// must not start another billable attempt or lose the observed usage.
+func TestOpenAIForwardDoesNotRetryConnectionResetWithReportedUsage(t *testing.T) {
+	upstream := &openAIResetRetryUpstream{
+		responses: []*http.Response{
+			openAIResetRetryStreamResponse("rid-reset-with-usage", &openAIStreamReadThenErrorCloser{
+				reader: strings.NewReader("event: response.created\n" +
+					`data: {"type":"response.created","response":{"id":"resp_used","status":"in_progress","usage":{"input_tokens":120,"output_tokens":7}}}` + "\n\n"),
+				err: syscall.ECONNRESET,
+			}),
+			openAIResetRetryStreamResponse("rid-unused", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+		},
+	}
+	c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+	result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
+	require.Error(t, err)
+	_, stopped := AsOpenAIUpstreamFailedWithUsage(err)
+	require.True(t, stopped, "confirmed usage must stop both reset replay and account failover")
+	require.Len(t, upstream.requests, 1)
+	require.NotNil(t, result)
+	require.Equal(t, ResponseOutcomeUpstreamFailed, result.ResponseOutcome)
+	require.Equal(t, 120, result.Usage.InputTokens)
+	require.Equal(t, 7, result.Usage.OutputTokens)
+	require.NotContains(t, rec.Body.String(), "response.completed")
+}
+
 // 响应头到达前 TCP 连接被重置（issue 中 146/147 的形态）：同账号重放一次后成功。
 func TestOpenAIForwardRetriesTransportConnectionResetBeforeResponseHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
