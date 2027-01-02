@@ -4648,7 +4648,9 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 }
 
 func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError) (int, string) {
-	if failoverErr != nil && failoverErr.Reason == service.OpenAIUpstreamAccessStateReason && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+	if failoverErr != nil &&
+		(failoverErr.Reason == service.OpenAIUpstreamAccessStateReason || failoverErr.Reason == service.OpenAICreditBalanceExhaustedReason) &&
+		strings.TrimSpace(failoverErr.ClientMessage) != "" {
 		status := failoverErr.ClientStatusCode
 		if status <= 0 {
 			status = http.StatusServiceUnavailable
@@ -4666,7 +4668,7 @@ func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError
 // and generic 5xx responses advertise long windows that clients would honor by
 // sleeping through a transient blip (#8560, #8938).
 func applyRateLimitRetryAfter(c *gin.Context, failoverErr *service.UpstreamFailoverError, cfg *config.Config) {
-	if c == nil || failoverErr == nil || failoverErr.IsOpenAICapacityShed() {
+	if c == nil || failoverErr == nil || failoverErr.IsOpenAICapacityShed() || failoverErr.Reason == service.OpenAICreditBalanceExhaustedReason {
 		return
 	}
 	service.SetUpstreamRateLimitRetryAfter(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody, cfg)
@@ -5060,7 +5062,10 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 		if reason := strings.TrimSpace(string(failoverErr.Reason)); reason != "" {
 			errorCode = reason
 		}
-		if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
+		if failoverErr.Reason == service.OpenAICreditBalanceExhaustedReason {
+			intendedStatus, message = credentialFailoverClientResponse(failoverErr)
+			closeStatus = coderws.StatusTryAgainLater
+		} else if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
 			intendedStatus, message = credentialFailoverClientResponse(failoverErr)
 			if failoverErr.Reason == service.OpenAIUpstreamAccessStateReason {
 				errorType = "upstream_error"

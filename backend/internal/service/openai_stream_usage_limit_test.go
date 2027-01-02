@@ -24,7 +24,7 @@ func TestOpenAIStreamUsageLimitStatus(t *testing.T) {
 		{"unrelated failure", `{"type":"response.failed","response":{"error":{"code":"server_error"}}}`, http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := openAIStreamFailureStatus([]byte(tc.frame), ""); got != tc.want {
+			if got := openAIStreamFailureStatus(nil, []byte(tc.frame), ""); got != tc.want {
 				t.Fatalf("openAIStreamFailureStatus() = %d, want %d", got, tc.want)
 			}
 		})
