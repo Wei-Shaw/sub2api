@@ -8,6 +8,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
+const toolResultErrorPrefix = "is_error=true\n"
+
 // AnthropicToResponses converts an Anthropic Messages request directly into
 // a Responses API request. This preserves fields that would be lost in a
 // Chat Completions intermediary round-trip (e.g. thinking, cache_control,
@@ -273,6 +275,9 @@ func anthropicUserToResponses(raw json.RawMessage) ([]ResponsesInputItem, error)
 			continue
 		}
 		outputText, imageParts := convertToolResultOutput(b)
+		if b.IsError {
+			outputText = toolResultErrorPrefix + outputText
+		}
 		out = append(out, ResponsesInputItem{
 			Type:   "function_call_output",
 			CallID: toResponsesCallID(b.ToolUseID),

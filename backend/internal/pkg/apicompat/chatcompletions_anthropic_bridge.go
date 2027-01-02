@@ -186,6 +186,9 @@ func anthropicUserToChatMessages(raw json.RawMessage) ([]ChatMessage, error) {
 			continue
 		}
 		text, imageParts := convertToolResultOutput(b)
+		if b.IsError {
+			text = toolResultErrorPrefix + text
+		}
 		content, _ := json.Marshal(text)
 		out = append(out, ChatMessage{
 			Role:       "tool",
