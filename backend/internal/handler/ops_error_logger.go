@@ -886,6 +886,27 @@ func writeErrorEvent(writer gin.ResponseWriter, data string) error {
 	return err
 }
 
+// prepareFallbackErrorEvent reports whether the client still needs an SSE event named error.
+// If Ops already captured an upstream error, it keeps that one and ignores the fallback.
+func prepareFallbackErrorEvent(writer gin.ResponseWriter) bool {
+	w, ok := writer.(*opsCaptureWriter)
+	if !ok {
+		return true
+	}
+	state, _ := w.lockActiveWrite()
+	if state == nil {
+		return true
+	}
+	defer state.mu.Unlock()
+	if state.errorEvent.sent {
+		return false
+	}
+	if state.terminalFound {
+		state.limit = 0
+	}
+	return true
+}
+
 // sseErrorEvent reads a stream like the Anthropic SDKs: the event name loses one space after
 // the colon and nothing else, and the event is out only once a blank line ends it.
 type sseErrorEvent struct {
@@ -1027,7 +1048,7 @@ func (state *opsCaptureWriterState) captureResponseChunk(chunk []byte, status in
 		if !state.frameTruncated {
 			if len(state.probe) < opsTerminalSSEFrameProbeLimit {
 				state.probe = append(state.probe, b)
-			} else {
+			} else if state.frameLineLen != 0 || (b != '\n' && b != '\r') {
 				state.frameTruncated = true
 			}
 		}

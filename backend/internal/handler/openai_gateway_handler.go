@@ -2076,7 +2076,12 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				if shouldReportOpenAIHTTPAccountFailure(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
 				}
+				opsWriter, _ := c.Writer.(*opsCaptureWriter)
+				_, captured := opsWriter.capturedTerminalError()
 				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)
+				if wroteFallback && !captured && result != nil && result.Stream {
+					h.gatewayService.RecordOpenAIMessagesStreamUpstreamError(c, account, result.RequestID, "stream_error", "Upstream stream ended early")
+				}
 				reqLog.Warn("openai_messages.forward_failed",
 					zap.Int64("account_id", account.ID),
 					zap.Bool("fallback_error_response_written", wroteFallback),
@@ -2180,12 +2185,19 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 	h.anthropicStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 
-// ensureAnthropicErrorResponse writes a fallback Anthropic error if no response was written.
+// ensureAnthropicErrorResponse writes a fallback Anthropic error unless the client already got
+// an error or a complete response.
 func (h *OpenAIGatewayHandler) ensureAnthropicErrorResponse(c *gin.Context, streamStarted bool) bool {
+	if c == nil || c.Writer == nil || failoverClientGone(c) {
+		return false
+	}
 	// Keepalive pings alone do not count as a written response, but they do
 	// commit the response as SSE, so the fallback must then be an SSE event.
-	if c == nil || c.Writer == nil || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0 {
-		return false
+	if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0 {
+		sse := streamStarted || strings.HasPrefix(strings.ToLower(c.Writer.Header().Get("Content-Type")), "text/event-stream")
+		if !sse || service.IsResponseCommitted(c) || !prepareFallbackErrorEvent(c.Writer) {
+			return false
+		}
 	}
 	h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted || c.Writer.Written())
 	return true
