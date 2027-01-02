@@ -201,3 +201,105 @@ func TestFilterWebSearchHistoryBlocks_OtherToolsDeclarationDoesNotExemptPassback
 
 	require.Equal(t, []string{"text"}, collectContentTypes(t, out))
 }
+
+// deepseekChatCompletionsServerToolBody mirrors the raw Chat Completions
+// passthrough body that Ollama Cloud rejects with 400 "invalid message format"
+// when assistant content arrays contain DeepSeek-proprietary blocks.
+const deepseekChatCompletionsServerToolBody = `{"model":"deepseek-v4","messages":[` +
+	`{"role":"user","content":"search the weather"},` +
+	`{"role":"assistant","content":[` +
+	`{"type":"server_tool_use","id":"srvtoolu_01ABCDEF","name":"web_search","input":{"query":"weather"}},` +
+	`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_01ABCDEF","content":[{"type":"web_search_result","url":"https://example.com","title":"Weather"}]},` +
+	`{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_01ABCDEF","content":[{"type":"web_fetch_result","url":"https://example.com"}]},` +
+	`{"type":"text","text":"Here are the results:"}]},` +
+	`{"role":"user","content":"thanks"}` +
+	`]}`
+
+func TestFilterDeepseekServerToolBlocksFromChatCompletions_StripsAllThreeBlockTypes(t *testing.T) {
+	out := FilterDeepseekServerToolBlocksFromChatCompletions([]byte(deepseekChatCompletionsServerToolBody))
+
+	require.True(t, gjson.ValidBytes(out))
+	var assistantTypes []string
+	for _, block := range gjson.GetBytes(out, "messages.1.content").Array() {
+		assistantTypes = append(assistantTypes, block.Get("type").String())
+	}
+	require.Equal(t, []string{"text"}, assistantTypes)
+	require.NotContains(t, string(out), "server_tool_use")
+	require.NotContains(t, string(out), "web_search_tool_result")
+	require.NotContains(t, string(out), "web_fetch_tool_result")
+	require.Contains(t, string(out), "Here are the results:")
+}
+
+func TestFilterDeepseekServerToolBlocksFromChatCompletions_PreservesOtherBlocks(t *testing.T) {
+	body := []byte(`{"model":"deepseek-v4","messages":[` +
+		`{"role":"assistant","content":[` +
+		`{"type":"server_tool_use","id":"srvtoolu_01ABCDEF","name":"web_search","input":{"query":"q"}},` +
+		`{"type":"text","text":"result"},` +
+		`{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)
+
+	out := FilterDeepseekServerToolBlocksFromChatCompletions(body)
+
+	require.True(t, gjson.ValidBytes(out))
+	require.Equal(t, []string{"text", "image_url"}, collectContentTypes(t, out))
+	require.Contains(t, string(out), "result")
+	require.Contains(t, string(out), "https://example.com/a.png")
+}
+
+func TestFilterDeepseekServerToolBlocksFromChatCompletions_EmptiedAssistantContentBecomesEmptyString(t *testing.T) {
+	body := []byte(`{"model":"deepseek-v4","messages":[` +
+		`{"role":"user","content":"search"},` +
+		`{"role":"assistant","content":[` +
+		`{"type":"server_tool_use","id":"srvtoolu_01ABCDEF","name":"web_search","input":{"query":"q"}},` +
+		`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_01ABCDEF","content":[]}]}]}`)
+
+	out := FilterDeepseekServerToolBlocksFromChatCompletions(body)
+
+	require.True(t, gjson.ValidBytes(out))
+	content := gjson.GetBytes(out, "messages.1.content")
+	require.True(t, content.Type == gjson.String, "content should become an empty string, got %s", content.Raw)
+	require.Equal(t, "", content.String())
+	require.NotContains(t, string(out), "server_tool_use")
+	require.NotContains(t, string(out), "web_search_tool_result")
+}
+
+func TestFilterDeepseekServerToolBlocksFromChatCompletions_NoTargetBlocksReturnsSameSlice(t *testing.T) {
+	body := []byte(`{"model":"deepseek-v4","messages":[` +
+		`{"role":"assistant","content":[{"type":"text","text":"plain"}]},` +
+		`{"role":"user","content":"hi"}]}`)
+
+	out := FilterDeepseekServerToolBlocksFromChatCompletions(body)
+
+	require.Equal(t, string(body), string(out))
+	require.True(t, &body[0] == &out[0], "fast path must return the same slice")
+}
+
+func TestFilterDeepseekServerToolBlocksFromChatCompletions_NonAssistantMessagesUntouched(t *testing.T) {
+	body := []byte(`{"model":"deepseek-v4","messages":[` +
+		`{"role":"user","content":[` +
+		`{"type":"server_tool_use","id":"srvtoolu_01ABCDEF","name":"web_search","input":{"query":"q"}},` +
+		`{"type":"text","text":"keep"}]}]}`)
+
+	out := FilterDeepseekServerToolBlocksFromChatCompletions(body)
+
+	require.Equal(t, string(body), string(out))
+	require.Equal(t, []string{"server_tool_use", "text"}, collectContentTypes(t, out))
+}
+
+func TestFilterDeepseekServerToolBlocksFromChatCompletions_StringContentUntouched(t *testing.T) {
+	body := []byte(`{"model":"deepseek-v4","messages":[` +
+		`{"role":"assistant","content":"plain \"server_tool_use\" mention"},` +
+		`{"role":"assistant","content":"just text"}]}`)
+
+	out := FilterDeepseekServerToolBlocksFromChatCompletions(body)
+
+	require.Equal(t, string(body), string(out))
+	require.True(t, &body[0] == &out[0], "string content must not trigger a rewrite")
+}
+
+func TestFilterDeepseekServerToolBlocksFromChatCompletions_InvalidMessagesUnchanged(t *testing.T) {
+	body := []byte(`{"model":"deepseek-v4","messages":"server_tool_use"}`)
+
+	out := FilterDeepseekServerToolBlocksFromChatCompletions(body)
+
+	require.Equal(t, string(body), string(out))
+}

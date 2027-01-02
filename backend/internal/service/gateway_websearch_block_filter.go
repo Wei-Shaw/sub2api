@@ -13,6 +13,7 @@ import (
 const (
 	blockTypeServerToolUse       = "server_tool_use"
 	blockTypeWebSearchToolResult = "web_search_tool_result"
+	blockTypeWebFetchToolResult  = "web_fetch_tool_result"
 )
 
 // DeepSeek's 2026-11-13+ Messages API exposes server-side tools declared by
@@ -37,6 +38,7 @@ var deepSeekServerToolTypes = map[string]struct{}{
 var (
 	patternServerToolUse       = []byte(`"server_tool_use"`)
 	patternWebSearchToolResult = []byte(`"web_search_tool_result"`)
+	patternWebFetchToolResult  = []byte(`"web_fetch_tool_result"`)
 )
 
 // FilterWebSearchHistoryBlocks removes web-search content blocks from
@@ -136,6 +138,110 @@ func FilterWebSearchHistoryBlocks(body []byte, mappedModel string) []byte {
 		return body
 	}
 	return out
+}
+
+// FilterDeepseekServerToolBlocksFromChatCompletions removes DeepSeek-proprietary
+// server-side tool blocks from assistant content arrays on the Chat Completions
+// passthrough path:
+//
+//   - Upstreams other than DeepSeek official (for example Ollama Cloud) reject
+//     assistant content arrays containing server_tool_use /
+//     web_search_tool_result / web_fetch_tool_result blocks with 400
+//     "invalid message format".
+//   - DeepSeek official requires those blocks back verbatim on the next turn
+//     (multi-turn signature passthrough), so callers apply this filter only when
+//     the selected account does not target api.deepseek.com
+//     (see targetsDeepSeekAPIHost).
+//
+// Only assistant messages whose content is an array are touched; other roles and
+// string content are left as-is. Other blocks (text, ...) are preserved. When
+// stripping leaves no blocks, content becomes the empty string. Returns the
+// original body (same slice) unchanged when no target block type string is
+// present, keeping the byte-for-byte passthrough fast path.
+func FilterDeepseekServerToolBlocksFromChatCompletions(body []byte) []byte {
+	if !bytes.Contains(body, patternServerToolUse) &&
+		!bytes.Contains(body, patternWebSearchToolResult) &&
+		!bytes.Contains(body, patternWebFetchToolResult) {
+		return body
+	}
+
+	jsonStr := *(*string)(unsafe.Pointer(&body))
+	msgsRes := gjson.Get(jsonStr, "messages")
+	if !msgsRes.Exists() || !msgsRes.IsArray() {
+		return body
+	}
+
+	var messages []any
+	if err := decodeOpenAIJSONUseNumber(sliceRawFromBody(body, msgsRes), &messages); err != nil {
+		return body
+	}
+
+	modified := false
+	for _, msg := range messages {
+		msgMap, ok := msg.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := msgMap["role"].(string)
+		if role != "assistant" {
+			continue
+		}
+		content, ok := msgMap["content"].([]any)
+		if !ok {
+			continue
+		}
+
+		// 延迟分配：只有命中需剥离的块才构建新 slice。
+		var newContent []any
+		for i, block := range content {
+			blockMap, isMap := block.(map[string]any)
+			if isMap && isDeepseekServerToolBlock(blockMap) {
+				if newContent == nil {
+					newContent = make([]any, 0, len(content))
+					newContent = append(newContent, content[:i]...)
+				}
+				continue
+			}
+			if newContent != nil {
+				newContent = append(newContent, block)
+			}
+		}
+		if newContent == nil {
+			continue
+		}
+		modified = true
+		if len(newContent) == 0 {
+			// Chat Completions 允许 assistant content 为空字符串，比注入占位
+			// text 更贴近客户端原始对话（不伪造模型输出）。
+			msgMap["content"] = ""
+			continue
+		}
+		msgMap["content"] = newContent
+	}
+
+	if !modified {
+		return body
+	}
+
+	msgsBytes, err := json.Marshal(messages)
+	if err != nil {
+		return body
+	}
+	out, err := sjson.SetRawBytes(body, "messages", msgsBytes)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func isDeepseekServerToolBlock(block map[string]any) bool {
+	blockType, _ := block["type"].(string)
+	switch blockType {
+	case blockTypeServerToolUse, blockTypeWebSearchToolResult, blockTypeWebFetchToolResult:
+		return true
+	default:
+		return false
+	}
 }
 
 func shouldStripWebSearchBlock(block map[string]any, stripAll bool) bool {
