@@ -124,6 +124,9 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	if isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, upstreamModel) {
 		return nil
 	}
+	if openAIImagePatchLimitMessage(resp.StatusCode, respBody) != "" {
+		return nil
+	}
 	shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 	tempUnscheduled := false
 	if c != nil && account != nil && account.Platform != PlatformGrok && !shouldFailover && !IsResponseCommitted(c) && s.rateLimitService != nil {

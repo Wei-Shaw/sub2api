@@ -257,6 +257,9 @@ func hasOpenAIStreamTransientRetryMarker(combinedLower string) bool {
 // shedding, rate/billing/quota limits, model availability errors, and
 // credential/access errors take precedence and return false.
 func isOpenAIStreamDeterministicClientError(payload []byte, message string) bool {
+	if openAIImagePatchLimitMessage(http.StatusOK, payload) != "" && !openAIStreamCredentialAuthFailure(payload) && !isOpenAIUpstreamAccessStateError(message, payload) {
+		return true
+	}
 	if explicitStatus, ok := openAIStreamExplicitErrorStatus(payload); ok && explicitStatus != http.StatusBadRequest {
 		return false
 	}
