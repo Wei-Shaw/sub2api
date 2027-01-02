@@ -5,6 +5,7 @@ import resources from './resources'
 import ops from './ops'
 import settings from './settings'
 import audit from './audit'
+import sessions from './sessions'
 import promptAudit from './promptAudit'
 import plugins from './plugins'
 
@@ -16,6 +17,7 @@ export default {
   ...ops,
   ...settings,
   ...audit,
+  ...sessions,
   ...promptAudit,
   ...plugins,
 }

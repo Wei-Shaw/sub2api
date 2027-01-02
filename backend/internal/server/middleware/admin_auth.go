@@ -2,6 +2,7 @@
 package middleware
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"strings"
@@ -11,6 +12,15 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+// AdminSocketAccess keeps a long-lived admin connection within the JWT
+// lifetime without handing the raw token to the WebSocket handler.
+type AdminSocketAccess struct {
+	ExpiresAt time.Time
+	Check     func(context.Context) bool
+}
+
+const ContextKeyAdminSocketAccess = "admin_socket_access"
 
 // NewAdminAuthMiddleware 创建管理员认证中间件
 func NewAdminAuthMiddleware(
@@ -226,6 +236,23 @@ func validateJWTForAdmin(
 	c.Set(ContextKeyAuthEmail, user.Email)
 	c.Set(ContextKeySessionID, claims.SessionID)
 	c.Set("auth_method", "jwt")
+	if isWebSocketUpgradeRequest(c) && claims.ExpiresAt != nil {
+		id, version := user.ID, user.TokenVersion
+		c.Set(ContextKeyAdminSocketAccess, AdminSocketAccess{
+			ExpiresAt: claims.ExpiresAt.Time,
+			Check: func(ctx context.Context) bool {
+				u, err := userService.GetByID(ctx, id)
+				if err != nil || u == nil || !u.IsActive() || !u.IsAdmin() || u.TokenVersion != version {
+					return false
+				}
+				if settingService == nil {
+					return true
+				}
+				ok, err := settingService.IsAdminComplianceAcknowledged(ctx, id)
+				return err == nil && ok
+			},
+		})
+	}
 
 	return true
 }

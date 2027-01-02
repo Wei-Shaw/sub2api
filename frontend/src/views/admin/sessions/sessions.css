@@ -1,0 +1,56 @@
+.session-inspector {
+  @apply text-sm text-gray-800 dark:text-gray-100;
+}
+.session-inspector .toolbar {
+  @apply mb-4 flex flex-wrap items-center gap-2;
+}
+.session-inspector .tab {
+  @apply whitespace-nowrap px-3 py-1.5;
+}
+.session-inspector .muted {
+  @apply text-xs text-gray-500 dark:text-dark-400;
+}
+.session-inspector .pane {
+  @apply flex min-h-0 min-w-0 flex-col overflow-hidden;
+}
+.session-inspector .pane + .pane {
+  @apply border-l border-gray-100 dark:border-dark-700;
+}
+.session-inspector .pane-title {
+  @apply flex min-h-12 shrink-0 items-center gap-2 border-b border-gray-100 px-3 py-2 text-sm font-semibold dark:border-dark-700;
+}
+.session-inspector .pane-content {
+  @apply min-h-0 flex-1 overflow-y-auto overscroll-contain;
+  scrollbar-gutter: stable;
+}
+.session-inspector .record {
+  @apply block w-full border-b border-gray-100 px-3 py-3 text-left transition-colors hover:bg-gray-50 dark:border-dark-700 dark:hover:bg-dark-700/60;
+  overflow-wrap: anywhere;
+}
+.session-inspector .record.selected {
+  @apply bg-primary-50 text-primary-800 dark:bg-primary-900/30 dark:text-primary-200;
+  box-shadow: inset 3px 0 currentColor;
+}
+.session-inspector .empty {
+  @apply flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-gray-500 dark:text-dark-400;
+}
+.session-inspector .live-dot {
+  @apply inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-500;
+}
+.session-inspector .tool-chip {
+  @apply flex min-w-0 items-center gap-2 rounded-lg border border-gray-100 bg-gray-50 px-2 py-1 font-mono text-xs text-gray-700 dark:border-dark-600 dark:bg-dark-900 dark:text-dark-200;
+}
+.session-inspector .packet-card {
+  @apply overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600;
+}
+.session-inspector .packet-heading {
+  @apply flex min-h-10 flex-wrap items-center gap-2 border-b border-gray-100 px-3 py-1.5 font-medium dark:border-dark-700;
+}
+.session-inspector pre,
+.session-inspector code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.session-inspector pre {
+  @apply text-xs leading-5;
+}

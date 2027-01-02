@@ -154,6 +154,11 @@ export default defineConfig(({ mode }) => {
       host: '0.0.0.0',
       port: devPort,
       proxy: {
+        '/api/v1/admin/sessions/ws': {
+          target: backendUrl,
+          ws: true,
+          changeOrigin: false
+        },
         '/api': {
           target: backendUrl,
           changeOrigin: true

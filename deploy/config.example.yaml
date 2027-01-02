@@ -242,6 +242,14 @@ security:
 # 网关配置
 # =============================================================================
 gateway:
+  # Optional admin session inspector. Obtain consent before enabling. Prompts, code,
+  # tool results and responses may contain sensitive data even after header redaction.
+  # 管理员会话记录。启用前须征得同意，正文可能含敏感数据。请固定 TOTP 加密密钥。
+  session_recording:
+    enabled: false
+    group_ids: []        # Empty = all groups / 留空表示所有分组
+    retention_days: 7    # 0 = no expiry / 0 表示不过期
+    max_storage_mb: 1024 # Soft limit on compressed payloads, 0 disables / 正文软上限，0 不限
   # Minimum max_output_tokens when converting Chat Completions or Anthropic requests to Responses (minimum 16, default 128)
   # Chat Completions 或 Anthropic 请求转换为 Responses 时的最小 max_output_tokens（最小 16，默认 128）
   min_output_tokens: 128

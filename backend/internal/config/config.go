@@ -1073,8 +1073,17 @@ const (
 	ImageConcurrencyOverflowModeWait   = "wait"
 )
 
+// SessionRecordingConfig controls optional, sensitive gateway diagnostics.
+type SessionRecordingConfig struct {
+	Enabled       bool    `mapstructure:"enabled"`
+	GroupIDs      []int64 `mapstructure:"group_ids"`
+	RetentionDays int     `mapstructure:"retention_days"`
+	MaxStorageMB  int     `mapstructure:"max_storage_mb"`
+}
+
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
+	SessionRecording SessionRecordingConfig `mapstructure:"session_recording"`
 	// MinOutputTokens is the minimum max_output_tokens used when
 	// converting Chat Completions or Anthropic requests to Responses.
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
@@ -2713,6 +2722,10 @@ func setDefaults() {
 	viper.SetDefault("gateway.antigravity_gemini_omit_include_thoughts", false)
 	viper.SetDefault("gateway.antigravity_fallback_cooldown_minutes", 1)
 	viper.SetDefault("gateway.antigravity_extra_retries", 10)
+	viper.SetDefault("gateway.session_recording.enabled", false)
+	viper.SetDefault("gateway.session_recording.group_ids", []int64{})
+	viper.SetDefault("gateway.session_recording.retention_days", 7)
+	viper.SetDefault("gateway.session_recording.max_storage_mb", 1024)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
@@ -3563,6 +3576,22 @@ func (c *Config) Validate() error {
 	}
 	if c.Idempotency.CleanupBatchSize <= 0 {
 		return fmt.Errorf("idempotency.cleanup_batch_size must be positive")
+	}
+	if recording := c.Gateway.SessionRecording; recording.Enabled {
+		if !c.Totp.EncryptionKeyConfigured {
+			return fmt.Errorf("gateway.session_recording requires a persistent totp.encryption_key to read recordings after a restart")
+		}
+		if recording.RetentionDays < 0 || recording.RetentionDays > 3650 {
+			return fmt.Errorf("gateway.session_recording.retention_days must be between 0 and 3650")
+		}
+		if recording.MaxStorageMB < 0 || recording.MaxStorageMB > 1<<30 {
+			return fmt.Errorf("gateway.session_recording.max_storage_mb is out of range")
+		}
+		for _, id := range recording.GroupIDs {
+			if id <= 0 {
+				return fmt.Errorf("gateway.session_recording.group_ids must contain positive IDs")
+			}
+		}
 	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
