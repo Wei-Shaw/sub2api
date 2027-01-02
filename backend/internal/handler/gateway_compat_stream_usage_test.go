@@ -4,6 +4,7 @@ package handler
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"net/http"
@@ -184,11 +185,12 @@ func TestGatewayCompatibilityHandlers_StreamUsageRecordedOnceWithTerminalEvent(t
 type cutStreamUpstream struct {
 	service.HTTPUpstream
 	stream string
+	status int
 }
 
 func (u *cutStreamUpstream) Do(*http.Request, string, int64, int) (*http.Response, error) {
 	return &http.Response{
-		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}},
+		StatusCode: cmp.Or(u.status, http.StatusOK), Header: http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body: io.NopCloser(io.MultiReader(strings.NewReader(u.stream), iotest.ErrReader(io.ErrUnexpectedEOF))),
 	}, nil
 }

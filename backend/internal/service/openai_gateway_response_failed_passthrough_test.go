@@ -355,3 +355,58 @@ func TestForwardAsAnthropic_ResponseFailed_ErrorCodeRuleMatchesViaSemanticStatus
 	respBody := rec.Body.String()
 	require.NotEmpty(t, gjson.Get(respBody, "error.message").String())
 }
+
+func TestForwardAsAnthropic_StreamErrorType(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		created = `data: {"type":"response.created","response":{"id":"resp_1","object":"response","model":"gpt-5.4","status":"in_progress","output":[]}}` + "\n\n"
+		ping    = "event: ping\ndata: {\"type\":\"ping\"}\n\n"
+	)
+	for _, tc := range []struct {
+		name       string
+		ping       string
+		status     int
+		body       string
+		ruleStatus int
+		wantType   string
+	}{
+		{"rule on the first event, nothing sent", "", http.StatusOK, buildContextLengthFailedSSE(), http.StatusBadGateway, "upstream_error"},
+		{"rule on the first event, after a ping", ping, http.StatusOK, buildContextLengthFailedSSE(), http.StatusBadGateway, "api_error"},
+		{"rule with a 4xx on the first event, after a ping", ping, http.StatusOK, buildContextLengthFailedSSE(), http.StatusTeapot, "upstream_error"},
+		{"rule on a later event", "", http.StatusOK, created + buildContextLengthFailedSSE(), http.StatusBadGateway, "api_error"},
+		{"rule with a 4xx on a later event", "", http.StatusOK, created + buildContextLengthFailedSSE(), http.StatusTeapot, "upstream_error"},
+		{"rule on an HTTP error, nothing sent", "", http.StatusUnprocessableEntity, `{"error":{"code":"context_length_exceeded","message":"no"}}`, http.StatusBadGateway, "upstream_error"},
+		{"rule on an HTTP error, after a ping", ping, http.StatusUnprocessableEntity, `{"error":{"code":"context_length_exceeded","message":"no"}}`, http.StatusBadGateway, "api_error"},
+		{"HTTP 400, after a ping", ping, http.StatusBadRequest, `{"error":{"message":"no"}}`, http.StatusBadGateway, "invalid_request_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-5.4","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"stream":true}`)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
+			bindPassthroughRule(c, "openai", []string{"context_length_exceeded"}, tc.ruleStatus)
+			if tc.ping != "" {
+				c.Header("Content-Type", "text/event-stream")
+				_, err := c.Writer.WriteString(tc.ping)
+				require.NoError(t, err)
+			}
+			svc := &OpenAIGatewayService{
+				cfg: rawChatCompletionsTestConfig(),
+				httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body)),
+				}},
+			}
+
+			_, err := svc.ForwardAsAnthropic(context.Background(), c, rawChatCompletionsTestAccount(), body, "", "")
+
+			require.Error(t, err)
+			payload := rec.Body.String()
+			if rec.Code == http.StatusOK {
+				_, data, found := strings.Cut(payload, "event: error\ndata: ")
+				require.True(t, found, payload)
+				payload = data
+			}
+			require.Equal(t, tc.wantType, gjson.Get(payload, "error.type").String(), rec.Body.String())
+		})
+	}
+}

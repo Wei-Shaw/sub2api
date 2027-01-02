@@ -53,6 +53,8 @@ const (
 	OpsStreamErrorsKey = "ops_stream_errors"
 	OpsStreamTurnKey   = "ops_stream_turn"
 
+	opsAnthropicStreamUpstreamErrorKey = "ops_anthropic_stream_upstream_error"
+
 	// Client-side configuration denials should remain visible in ops_error_logs,
 	// but should be excluded from SLA/error-rate calculations.
 	// ResponseCommittedKey 由 handleErrorResponse 系列函数在写完 HTTP 错误响应后设置。
@@ -295,6 +297,24 @@ func MarkOpsStreamError(c *gin.Context, errType, message string, intendedStatus 
 		Message:        message,
 		IntendedStatus: intendedStatus,
 	})
+}
+
+// AnthropicStreamErrorType returns the error type to send on a started Anthropic stream.
+// Anthropic has no upstream_error, so clients do not retry it. That is right for a status below
+// 500, so only server errors change. Ops records upstream_error for both.
+func AnthropicStreamErrorType(c *gin.Context, status int, errType, message string) string {
+	if errType != "upstream_error" || status < http.StatusInternalServerError {
+		return errType
+	}
+	c.Set(opsAnthropicStreamUpstreamErrorKey, strings.TrimSpace(message))
+	return "api_error"
+}
+
+// IsAnthropicStreamUpstreamError reports whether an api_error with this message, read back from
+// the stream, was sent for an upstream_error. Ops gives an empty message a text of its own.
+func IsAnthropicStreamUpstreamError(c *gin.Context, message string) bool {
+	sent, ok := c.Get(opsAnthropicStreamUpstreamErrorKey)
+	return ok && (sent == "" || sent == strings.TrimSpace(message))
 }
 
 // MarkOpsStreamFailure records an in-band stream error that represents a failed

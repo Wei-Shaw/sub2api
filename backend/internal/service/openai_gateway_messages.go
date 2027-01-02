@@ -1338,7 +1338,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					if !clientOutputStarted && held.Len() == 0 {
 						writeAnthropicError(c, errStatus, errType, errMsg)
 						clientOutputStarted = true
-					} else if emit(buildAnthropicStreamErrorSSE(errType, errMsg), true) == nil {
+					} else if emit(buildAnthropicStreamErrorSSE(AnthropicStreamErrorType(c, errStatus, errType, errMsg), errMsg), true) == nil {
 						c.Writer.Flush()
 					}
 				}
@@ -1632,7 +1632,7 @@ func writeAnthropicError(c *gin.Context, statusCode int, errType, message string
 func writeAnthropicErrorWithCode(c *gin.Context, statusCode int, errType, message, code string) {
 	MarkResponseCommitted(c)
 	if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-		if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(errType, message)); err == nil {
+		if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(AnthropicStreamErrorType(c, statusCode, errType, message), message)); err == nil {
 			c.Writer.Flush()
 		}
 		return

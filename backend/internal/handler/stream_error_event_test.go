@@ -264,8 +264,15 @@ func TestGatewayHandleStreamingAwareError_MessagesStreamingEmitsErrorEvent(t *te
 	h := &GatewayHandler{}
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "boom", true)
 
-	body := w.Body.String()
-	assert.True(t, strings.HasPrefix(body, "event: error\ndata: {\"type\":\"error\""), "got: %q", body)
+	assert.Equal(t, "event: error\n"+`data: {"type":"error","error":{"type":"api_error","message":"boom"}}`+"\n\n", w.Body.String())
+}
+
+func TestGatewayHandleStreamingAwareError_ChatCompletionsKeepsUpstreamError(t *testing.T) {
+	c, w := newGinContextForEndpoint(t, EndpointChatCompletions)
+	h := &GatewayHandler{}
+	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "boom", true)
+
+	assert.Equal(t, "event: error\n"+`data: {"type":"error","error":{"type":"upstream_error","message":"boom"}}`+"\n\n", w.Body.String())
 }
 
 // 项目里 /responses 注册在多组路由：/v1/responses（gateway）、裸 /responses（top-level）、

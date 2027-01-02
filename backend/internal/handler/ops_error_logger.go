@@ -1199,6 +1199,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				parsed = terminal
 			}
 		}
+		if parsed.StreamFailure && parsed.ErrorType == "api_error" && service.IsAnthropicStreamUpstreamError(c, parsed.Message) {
+			parsed.ErrorType = "upstream_error"
+		}
 		if status < 400 {
 			if parsed.StreamFailure {
 				status = inferStreamFailureStatus(c, parsed)

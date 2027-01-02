@@ -386,6 +386,77 @@ func TestGatewayMessagesErrorAfterQueuePing(t *testing.T) {
 	}
 }
 
+func TestGatewayMessagesFailoverExhaustedErrorType(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(1)
+	group := &service.Group{ID: groupID, Hydrated: true, Platform: service.PlatformAnthropic, Status: service.StatusActive}
+	account := &service.Account{
+		ID: 4, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Status: service.StatusActive,
+		Schedulable: true, Concurrency: 1, AccountGroups: []service.AccountGroup{{AccountID: 4, GroupID: groupID}},
+		Credentials: map[string]any{"api_key": "test-key", "pool_mode": true, "pool_mode_retry_count": 0},
+		Extra:       map[string]any{"anthropic_passthrough": true},
+	}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+
+	for _, tc := range []struct {
+		name     string
+		pinged   bool
+		upstream cutStreamUpstream
+		wantType string
+		opsType  string
+	}{
+		{"server error", false, cutStreamUpstream{status: http.StatusBadGateway}, "upstream_error", "upstream_error"},
+		{"server error after a ping", true, cutStreamUpstream{status: http.StatusBadGateway}, "api_error", "upstream_error"},
+		{"connection reset after a ping", true, cutStreamUpstream{}, "api_error", "upstream_error"},
+		{"rate limit after a ping", true, cutStreamUpstream{status: http.StatusTooManyRequests}, "rate_limit_error", "rate_limit_error"},
+		{"overloaded after a ping", true, cutStreamUpstream{status: 529}, "overloaded_error", "overloaded_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 2)
+			rec := httptest.NewRecorder()
+			var slots service.ConcurrencyCache = &fakeConcurrencyCache{}
+			if tc.pinged {
+				slots = &pingedUserSlotCache{helperConcurrencyCacheStub: helperConcurrencyCacheStub{waitAllowed: true, accountSeq: []bool{true}}, rec: rec}
+			}
+			h := &GatewayHandler{
+				gatewayService: service.NewGatewayService(
+					nil, &fakeGroupRepo{group: group}, nil, nil, nil, nil, nil, nil, cfg,
+					service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{account}}, nil, nil, nil, nil),
+					nil, nil, nil, nil, nil, &tc.upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+				),
+				billingCacheService: billing, cfg: cfg, maxAccountSwitches: 1,
+				concurrencyHelper: NewConcurrencyHelper(service.NewConcurrencyService(slots), SSEPingFormatClaude, 5*time.Millisecond),
+			}
+			router := gin.New()
+			router.Use(OpsErrorLoggerMiddleware(service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)))
+			router.POST("/v1/messages", func(c *gin.Context) {
+				c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 2, UserID: 3, GroupID: &groupID, Group: group, User: &service.User{ID: 3, Concurrency: 1, Balance: 100}})
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 3, Concurrency: 1})
+				h.Messages(c)
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+
+			router.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), ctxkey.Group, group)))
+
+			payload := rec.Body.String()
+			if tc.pinged {
+				_, data, found := strings.Cut(payload, "event: error\ndata: ")
+				require.True(t, found, payload)
+				payload = data
+			} else {
+				require.Equal(t, http.StatusBadGateway, rec.Code)
+			}
+			require.Equal(t, tc.wantType, gjson.Get(payload, "error.type").String(), rec.Body.String())
+			require.Len(t, opsErrorLogQueue, 1)
+			entry := (<-opsErrorLogQueue).entry
+			require.Equal(t, tc.opsType, entry.ErrorType)
+			require.Equal(t, "upstream", entry.ErrorPhase)
+		})
+	}
+}
+
 func TestHandleCCFailoverExhaustedAfterQueueHeartbeat(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
