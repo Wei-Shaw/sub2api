@@ -202,6 +202,32 @@ func TestCodexModelsAppliesLocalFiltersBeforeClientETag(t *testing.T) {
 	}
 }
 
+func TestCodexModelsDiscoverySharesETagAcrossClientVersions(t *testing.T) {
+	handler, upstream, groupID := newCodexModelsFailoverTestHandler(http.StatusOK)
+	upstream.firstBody = `{"object":"list","data":[{"id":"gpt-5.5"}]}`
+	group := &service.Group{ID: groupID, Platform: service.PlatformOpenAI}
+	request := func(version, etag string) *httptest.ResponseRecorder {
+		return performCodexModelsRequestForVersion(t, handler, group, version, etag)
+	}
+	full := request("", "")
+	require.Equal(t, http.StatusOK, full.Code)
+	etag := service.CodexModelsManifestETag(full.Body.Bytes())
+	require.Equal(t, etag, full.Header().Get("ETag"))
+	for _, version := range []string{"0.146.0", "0.147.0", "0.181.0", "1.0.0", "0.146.0"} {
+		r := request(version, "")
+		require.Equal(t, http.StatusOK, r.Code)
+		require.Equal(t, etag, r.Header().Get("ETag"))
+		require.Equal(t, []string{"gpt-5.5"}, codexHandlerManifestSlugs(t, r))
+		require.Equal(t, version == "0.146.0", strings.Contains(r.Body.String(), `"base_instructions":`))
+		require.Equal(t, version != "0.146.0", strings.Contains(r.Body.String(), `"instructions_template":`))
+		cached := request(version, etag)
+		require.Equal(t, http.StatusNotModified, cached.Code)
+		require.Empty(t, cached.Body.Bytes())
+		require.Equal(t, etag, cached.Header().Get("ETag"))
+	}
+	require.Equal(t, full.Body.Bytes(), request("", "").Body.Bytes())
+}
+
 func TestCodexModelsAPIKeyCacheDoesNotLeakGroupFilters(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := &codexModelsFailoverAccountRepo{accounts: []service.Account{
@@ -613,9 +639,14 @@ func performCodexModelsRequestForPlatform(t *testing.T, handler *OpenAIGatewayHa
 
 func performCodexModelsRequestForGroup(t *testing.T, handler *OpenAIGatewayHandler, group *service.Group, etag string) *httptest.ResponseRecorder {
 	t.Helper()
+	return performCodexModelsRequestForVersion(t, handler, group, "0.144.0", etag)
+}
+
+func performCodexModelsRequestForVersion(t *testing.T, handler *OpenAIGatewayHandler, group *service.Group, version, etag string) *httptest.ResponseRecorder {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.144.0", nil)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models?client_version="+version, nil)
 	if etag != "" {
 		c.Request.Header.Set("If-None-Match", etag)
 	}
@@ -665,9 +696,9 @@ func requireCompleteCodexModelsHandlerResponse(t *testing.T, recorder *httptest.
 	if levels, ok := model["supported_reasoning_levels"].([]any); !ok || len(levels) == 0 {
 		t.Fatalf("supported_reasoning_levels must be populated: %v", model["supported_reasoning_levels"])
 	}
-	if messages, ok := model["model_messages"].(map[string]any); !ok || messages["instructions_template"] == "" {
-		t.Fatalf("model_messages.instructions_template must be populated: %v", model["model_messages"])
-	}
+	// The test client requests 0.144.0, which requires top-level instructions.
+	require.NotEmpty(t, model["base_instructions"])
+	require.Contains(t, model, "model_messages")
 	if policy, ok := model["truncation_policy"].(map[string]any); !ok || len(policy) == 0 {
 		t.Fatalf("truncation_policy must be populated: %v", model["truncation_policy"])
 	}

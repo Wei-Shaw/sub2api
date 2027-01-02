@@ -211,5 +211,5 @@ func (h *OpenAIGatewayHandler) writeCodexModelsResponse(c *gin.Context, group *s
 	if group != nil && h.gatewayService != nil {
 		h.gatewayService.RecordCodexModelsManifestETag(group.ID, manifest)
 	}
-	writeOpenAIModelsResponse(c, manifest)
+	writeOpenAIModelsResponse(c, manifest.ForCodexClient(c.Query("client_version")))
 }

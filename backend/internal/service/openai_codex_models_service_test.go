@@ -460,6 +460,73 @@ func TestBuildCodexModelsManifestIncludesBaseInstructions(t *testing.T) {
 	require.Equal(t, official.BaseInstructions, models[2]["base_instructions"])
 }
 
+func TestCodexModelsManifestNegotiatesOnlyDuplicateStaticInstructions(t *testing.T) {
+	const body = `  {"other":42,"models":[
+		{"base_instructions":"use {{plugin_id}}","model_messages":{"instructions_template":"use {{plugin_id}}","approvals":{"key":1}}},
+		{"base_instructions":"one","model_messages":{"instructions_template":"two"}},
+		{"base_instructions":"a","model_messages":{"instructions_template":"a","instructions_variables":{}}},
+		{"base_instructions":"{{ personality }}","model_messages":{"instructions_template":"{{ personality }}"}},
+		{"base_instructions":"","model_messages":{"instructions_template":""}},
+		{"base_instructions":"only base"},
+		{"model_messages":{"instructions_template":"only template"}},
+		{"base_instructions":"line\n二","model_messages":{"instructions_template":"line\n二","instructions_variables":null,"future":true}}
+	],"tail":true}`
+	manifest := OpenAIModelsResponse{Body: []byte(body), ETag: CodexModelsManifestETag([]byte(body))}
+	for _, version := range []string{"0.144.0", "0.146.1", "0.147.0", "0.180.0", "0.181.0", "1.0.0"} {
+		t.Run(version, func(t *testing.T) {
+			got := manifest.ForCodexClient(version)
+			require.Equal(t, manifest.ETag, got.ETag)
+			var decoded map[string]any
+			require.NoError(t, json.Unmarshal(got.Body, &decoded))
+			models, ok := decoded["models"].([]any)
+			require.True(t, ok, "models must be an array")
+			require.Len(t, models, 8)
+			for _, i := range []int{0, 7} {
+				model, ok := models[i].(map[string]any)
+				require.True(t, ok, "models[%d] must be an object", i)
+				messages, ok := model["model_messages"].(map[string]any)
+				require.True(t, ok, "models[%d].model_messages must be an object", i)
+				if version == "0.144.0" || version == "0.146.1" {
+					require.NotContains(t, messages, "instructions_template")
+					messages["instructions_template"] = model["base_instructions"]
+				} else {
+					require.NotContains(t, model, "base_instructions")
+					model["base_instructions"] = messages["instructions_template"]
+				}
+			}
+			restored, err := json.Marshal(decoded)
+			require.NoError(t, err)
+			require.JSONEq(t, body, string(restored))
+			require.Equal(t, body, string(manifest.Body))
+		})
+	}
+}
+
+func TestCodexModelsManifestCompactsDefaultOpenAICatalog(t *testing.T) {
+	ids := FilterCodexModelIDsForGroup(openai.DefaultModelIDs(), nil)
+	body, err := BuildCodexModelsManifest(ids)
+	require.NoError(t, err)
+	manifest := OpenAIModelsResponse{Body: body, ETag: CodexModelsManifestETag(body)}
+	for _, version := range []string{"0.146.0", "0.180.0", "1.0.0"} {
+		got := manifest.ForCodexClient(version)
+		require.Less(t, len(got.Body), len(body), version)
+		require.LessOrEqual(t, len(got.Body), 1<<20, version)
+		require.Equal(t, ids, codexManifestModelSlugs(t, got.Body), version)
+	}
+}
+
+func TestCodexModelsManifestKeepsUnknownClientsAndPassthroughsIntact(t *testing.T) {
+	body := []byte(`{"models":[{"base_instructions":"x","model_messages":{"instructions_template":"x"}}]}`)
+	manifest := OpenAIModelsResponse{Body: body, ETag: CodexModelsManifestETag(body)}
+	for _, v := range []string{"", "invalid", "0.147", "0.147.0.1", "0.147.0-alpha.1", "0.143.0"} {
+		require.Equal(t, manifest, *manifest.ForCodexClient(v), v)
+	}
+	for _, tag := range []string{"", `"strong"`, `W/"upstream"`} {
+		pass := OpenAIModelsResponse{Body: body, ETag: tag, upstreamETag: tag}
+		require.Equal(t, pass, *pass.ForCodexClient("0.147.0"))
+	}
+}
+
 func TestBuildCodexModelsManifestUsesGPT6AstraInstructions(t *testing.T) {
 	body, err := BuildCodexModelsManifest([]string{"gpt-6-astra"})
 	require.NoError(t, err)

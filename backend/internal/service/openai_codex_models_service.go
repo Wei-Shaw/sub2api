@@ -23,6 +23,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+	"golang.org/x/mod/semver"
 	"golang.org/x/net/http2"
 	"golang.org/x/sync/singleflight"
 )
@@ -2299,10 +2302,61 @@ func codexModelsManifestBodyETag(body []byte) string {
 	return fmt.Sprintf(`W/"%x"`, sum)
 }
 
-// CodexModelsManifestETag returns the ETag for a generated client catalog. It
-// is based on the final JSON body after local filtering.
+// CodexModelsManifestETag hashes the complete catalog after local filtering,
+// before selecting a wire representation for a particular Codex version.
 func CodexModelsManifestETag(body []byte) string {
 	return codexModelsManifestBodyETag(body)
+}
+
+// ForCodexClient selects a wire representation after conditional requests and
+// WS ETag registration. Keep the complete catalog's weak validator for both
+// representations and never edit shared cache entries or upstream passthroughs.
+func (m OpenAIModelsResponse) ForCodexClient(clientVersion string) *OpenAIModelsResponse {
+	if m.NotModified || m.ETag == m.upstreamETag || !strings.HasPrefix(m.ETag, "W/") {
+		return &m
+	}
+	// Negotiate explicit stable versions. New releases inherit the canonical
+	// format until Codex introduces another incompatible schema change.
+	v := "v" + clientVersion
+	if semver.Canonical(v) != v || semver.Prerelease(v) != "" || semver.Compare(v, "v0.144.0") < 0 {
+		return &m
+	}
+	// 0.146 still requires base_instructions. From 0.147 ModelMessages is
+	// canonical. Sending both copies can exceed the 1 MiB discovery limit.
+	drop := "base_instructions"
+	if semver.Compare(v, "v0.147.0") < 0 {
+		drop = "model_messages.instructions_template"
+	}
+	models := gjson.GetBytes(m.Body, "models")
+	if !models.IsArray() {
+		return &m
+	}
+	// Edit each entry separately to avoid copying the entire catalog per model.
+	var out []byte
+	start := 0
+	models.ForEach(func(_, model gjson.Result) bool {
+		base := model.Get("base_instructions").Str
+		messages := model.Get("model_messages")
+		if base == "" || messages.Get("instructions_template").Str != base ||
+			messages.Get("instructions_variables").Type != gjson.Null || strings.Contains(base, "{{ personality }}") {
+			return true
+		}
+		entry, err := sjson.Delete(model.Raw, drop)
+		if err != nil {
+			return true
+		}
+		if out == nil {
+			out = make([]byte, 0, len(m.Body))
+		}
+		out = append(out, m.Body[start:model.Index]...)
+		out = append(out, entry...)
+		start = model.Index + len(model.Raw)
+		return true
+	})
+	if out != nil {
+		m.Body = append(out, m.Body[start:]...)
+	}
+	return &m
 }
 
 var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
