@@ -2071,6 +2071,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					// 断开排水期间上游已计量的 usage 必须入账（此前直接 return 丢弃，
 					// payg 上游照常计费而平台漏记）。
 					submitMessagesUsage(result)
+					failoverClientGone(c)
 					return
 				}
 				if shouldReportOpenAIHTTPAccountFailure(c, err) {

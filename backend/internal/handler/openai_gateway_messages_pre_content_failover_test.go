@@ -15,12 +15,14 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/model"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const (
@@ -83,6 +85,7 @@ type unexpectedEOFReader struct{}
 func (unexpectedEOFReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 type preContentFailoverScenario struct {
+	requestContext context.Context
 	maxSwitches    int
 	accounts       []service.Account
 	respond        func(call int) (*http.Response, error)
@@ -185,6 +188,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	}
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(requestBody))
 	req.Header.Set("Content-Type", "application/json")
+	if sc.requestContext != nil {
+		req = req.WithContext(sc.requestContext)
+	}
 	router.ServeHTTP(rec, req)
 	return rec, upstream
 }
@@ -246,6 +252,48 @@ func TestOpenAIMessagesKeepaliveThenFailoverExhaustedEndsWithSSEError(t *testing
 	require.Equal(t, 1, upstream.calls(), "body: %q", body)
 	require.Contains(t, body, "event: ping")
 	requireEndsWithSSEError(t, body)
+}
+
+func TestOpenAIMessagesClientCancelBeforeContentIsNotForwardFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sent       string
+		failFirst  bool
+		wantCalls  int
+		wantStatus int
+	}{
+		{"start held", preContentHandlerCreated, false, 1, http.StatusOK},
+		{"nothing sent", "", false, 1, statusClientClosedRequest},
+		{"nothing sent after failover", "", true, 2, statusClientClosedRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			ctx, cancel := context.WithCancel(logger.IntoContext(context.Background(), zap.New(core)))
+			defer cancel()
+			rec, upstream := serveMessagesScenario(t, preContentFailoverScenario{
+				accounts:       preContentAccounts(3),
+				requestContext: ctx,
+				respond: func(call int) (*http.Response, error) {
+					if tc.failFirst && call == 1 {
+						return preContentSSEResponse(io.NopCloser(strings.NewReader(preContentHandlerFailed))), nil
+					}
+					pr, pw := io.Pipe()
+					go func() {
+						_, _ = io.WriteString(pw, tc.sent)
+						cancel()
+						_ = pw.CloseWithError(io.ErrUnexpectedEOF)
+					}()
+					return preContentSSEResponse(pr), nil
+				},
+			})
+
+			require.Equal(t, tc.wantCalls, upstream.calls())
+			require.Equal(t, tc.wantStatus, rec.Code)
+			require.NotContains(t, rec.Body.String(), "error")
+			require.Len(t, logs.FilterMessage("openai_messages.client_disconnected").All(), 1)
+			require.Empty(t, logs.FilterMessage("openai_messages.forward_failed").All())
+		})
+	}
 }
 
 func TestOpenAIMessagesFailoverThenSecondAccountReadErrorEndsWithSSEError(t *testing.T) {

@@ -1224,6 +1224,15 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		}
 	}
 
+	// While the prelude is held only a failed ping shows that the client has left,
+	// so a canceled request counts as the disconnect too.
+	releaseHeldResult := func() *OpenAIForwardResult {
+		clientGone := !clientOutputStarted && c.Request.Context().Err() != nil
+		releaseHeld()
+		clientDisconnected = clientDisconnected || clientGone
+		return resultWithUsage()
+	}
+
 	// processDataLine handles a single "data: ..." SSE line from upstream.
 	processDataLine := func(payload string) bool {
 		payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
@@ -1431,8 +1440,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		if !clientOutputStarted && !clientDisconnected && isOpenAIUpstreamStreamReadFailure(err, c.Request.Context()) {
 			return nil, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, err, upstreamModel)
 		}
-		releaseHeld()
-		return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
+		return releaseHeldResult(), fmt.Errorf("stream usage incomplete: %w", err)
 	}
 	missingTerminalErr := func() (*OpenAIForwardResult, error) {
 		if !clientOutputStarted && c.Request.Context().Err() != nil {
@@ -1586,8 +1594,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				zap.String("model", originalModel),
 				zap.Duration("interval", streamInterval),
 			)
-			releaseHeld()
-			return resultWithUsage(), fmt.Errorf("stream data interval timeout")
+			return releaseHeldResult(), fmt.Errorf("stream data interval timeout")
 
 		case <-keepaliveCh:
 			if clientDisconnected {

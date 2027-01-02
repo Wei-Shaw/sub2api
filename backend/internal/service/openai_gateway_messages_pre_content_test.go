@@ -159,6 +159,48 @@ func TestForwardAsAnthropic_PreContentReadErrorDoesNotFailOverOnClientCancelOrLi
 	}
 }
 
+func TestForwardAsAnthropic_PreContentClientCancelIsClientDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		keepalive       int
+		intervalTimeout int
+		readErr         error
+		wantErr         string
+	}{
+		{"read error", 0, 0, errStreamReadFailoverHTTP2, "stream usage incomplete"},
+		{"read error, keepalive loop", 30, 0, errStreamReadFailoverHTTP2, "stream usage incomplete"},
+		{"drain canceled", 0, 0, context.Canceled, "stream usage incomplete"},
+		{"interval timeout", 0, 1, nil, "stream data interval timeout"},
+		{"interval timeout after pings", 1, 2, nil, "stream data interval timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := rawChatCompletionsTestConfig()
+			cfg.Gateway.StreamKeepaliveInterval = tc.keepalive
+			cfg.Gateway.StreamDataIntervalTimeout = tc.intervalTimeout
+			_, c, body := newPreContentContext()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			go func() {
+				_, _ = io.WriteString(pw, preContentCreatedFrame)
+				cancel()
+				if tc.readErr != nil {
+					_ = pw.CloseWithError(tc.readErr)
+				}
+			}()
+			svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: &httpUpstreamRecorder{resp: newStreamReadFailoverResponse(pr)}}
+			result, err := svc.ForwardAsAnthropic(ctx, c, rawChatCompletionsTestAccount(), body, "", "")
+
+			require.ErrorContains(t, err, tc.wantErr)
+			require.NotNil(t, result)
+			require.True(t, result.ClientDisconnect)
+			require.Empty(t, streamReadFailoverEvents(c))
+		})
+	}
+}
+
 func TestForwardAsAnthropic_PreContentPingKeepsFailover(t *testing.T) {
 	cfg := rawChatCompletionsTestConfig()
 	cfg.Gateway.StreamKeepaliveInterval = 1
