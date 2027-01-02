@@ -195,6 +195,26 @@ func TestBackfillOpenAIImagesB64JSON(t *testing.T) {
 	}
 }
 
+func TestBackfillOpenAIImagesB64JSON_ConfiguredLimit(t *testing.T) {
+	const limit = 1 << 20
+	for _, size := range []int{limit, limit + 1} {
+		payload := make([]byte, size)
+		copy(payload, b64BackfillPNGBytes)
+		upstream := &httpUpstreamRecorder{resp: b64BackfillImageResponse(http.StatusOK, "image/png", payload)}
+		cfg := &config.Config{}
+		cfg.Gateway.ImagesURLToB64MaxMB = 1
+		svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+		body := []byte(`{"data":[{"url":"https://cdn.example.com/cat.png"}]}`)
+		got := svc.backfillOpenAIImagesB64JSON(context.Background(), b64BackfillAccount(true), nil, body)
+		require.Len(t, upstream.requests, 1)
+		if size > limit {
+			require.Equal(t, body, got)
+		} else {
+			require.Equal(t, base64.StdEncoding.EncodeToString(payload), gjson.GetBytes(got, "data.0.b64_json").String())
+		}
+	}
+}
+
 func TestBackfillOpenAIImagesB64JSON_DownloadRequestShape(t *testing.T) {
 	upstream := &httpUpstreamRecorder{resp: b64BackfillImageResponse(http.StatusOK, "image/png", b64BackfillPNGBytes)}
 	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
