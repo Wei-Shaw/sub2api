@@ -241,6 +241,20 @@
           >
             {{ t('keys.useKeyModal.codexModelCatalog.errorDescription') }}
           </p>
+          <p
+            v-if="configuredCodexModelMissingFromCatalog"
+            data-testid="codex-config-model-missing"
+            class="border-t border-amber-200 px-4 py-2 text-xs text-amber-700 dark:border-amber-900 dark:text-amber-300"
+          >
+            {{ t('keys.useKeyModal.codexModelCatalog.configuredModelMissing', { model: props.codexConfigDefaultModel }) }}
+          </p>
+          <p
+            v-if="configuredCodexReviewModelMissingFromCatalog"
+            data-testid="codex-config-review-model-missing"
+            class="border-t border-amber-200 px-4 py-2 text-xs text-amber-700 dark:border-amber-900 dark:text-amber-300"
+          >
+            {{ t('keys.useKeyModal.codexModelCatalog.configuredReviewModelMissing', { model: props.codexConfigReviewModel }) }}
+          </p>
         </section>
 
         <!-- Usage Note -->
@@ -276,12 +290,8 @@ import { useClipboard } from '@/composables/useClipboard'
 import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
 import type { GroupPlatform } from '@/types'
 import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
-import {
-  findCodexCatalogModel,
-  formatCodexReasoningEffortTomlLine,
-  parseCodexCatalogModels,
-  selectCodexConfigReasoningEffort
-} from '@/utils/codexCatalogConfig'
+import { getCodexDefaultModel, getCodexDefaultReviewModel } from '@/constants/codexConfig'
+import { parseCodexCatalogModelSlugs } from '@/utils/codexCatalogConfig'
 
 interface Props {
   show: boolean
@@ -290,6 +300,8 @@ interface Props {
   platform: GroupPlatform | null
   claudeCodeOnly?: boolean
   allowMessagesDispatch?: boolean
+  codexConfigDefaultModel?: string
+  codexConfigReviewModel?: string
 }
 
 interface Emits {
@@ -704,19 +716,32 @@ function downloadCodexModelManifest() {
 }
 
 const codexCatalogModelSlugs = computed(() =>
-  parseCodexCatalogModels(codexModelManifestContent.value).map((model) => model.slug)
+  parseCodexCatalogModelSlugs(codexModelManifestContent.value)
 )
 
-function selectCodexCatalogModel(preferredModel: string): string {
-  if (codexCatalogModelSlugs.value.includes(preferredModel)) return preferredModel
-  return codexCatalogModelSlugs.value[0] || preferredModel
+function resolveCodexModels(platform: GroupPlatform) {
+  const model = props.codexConfigDefaultModel?.trim() || getCodexDefaultModel(platform, codexCatalogModelSlugs.value)
+  const reviewModel = props.codexConfigReviewModel?.trim() || getCodexDefaultReviewModel(platform, model)
+  return { model, reviewModel }
 }
 
-function codexReasoningEffortTomlLine(modelSlug: string): string {
-  return formatCodexReasoningEffortTomlLine(
-    selectCodexConfigReasoningEffort(findCodexCatalogModel(codexModelManifestContent.value, modelSlug))
-  )
+function codexModelTomlLine(key: 'model' | 'review_model', model: string): string {
+  return model ? `${key} = "${escapeTomlBasicString(model)}"\n` : ''
 }
+
+const configuredCodexReviewModelMissingFromCatalog = computed(() => {
+  const configured = props.codexConfigReviewModel?.trim() || ''
+  return codexModelManifestState.value === 'ready' &&
+    Boolean(configured) &&
+    !codexCatalogModelSlugs.value.includes(configured)
+})
+
+const configuredCodexModelMissingFromCatalog = computed(() => {
+  const configured = props.codexConfigDefaultModel?.trim() || ''
+  return codexModelManifestState.value === 'ready' &&
+    Boolean(configured) &&
+    !codexCatalogModelSlugs.value.includes(configured)
+})
 
 const escapeHtml = (value: string) => value
   .replace(/&/g, '&amp;')
@@ -782,9 +807,6 @@ const currentFiles = computed((): FileConfig[] => {
       if (activeClientTab.value === 'claude') {
         // Anthropic clients append /v1/messages themselves.
         return generateAnthropicFiles(baseRoot, apiKey)
-      }
-      if (activeClientTab.value === 'codex-ws') {
-        return generateOpenAIWsFiles(apiBase, apiKey)
       }
       // Codex appends /responses directly and does not add /v1.
       return generateOpenAIFiles(apiBase, apiKey)
@@ -1033,26 +1055,15 @@ function generateOpenAIFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const isWindows = activeTab.value === 'windows'
   const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
 
-  const model = selectCodexCatalogModel('gpt-6.1-sol')
-  const reasoningEffortLine = codexReasoningEffortTomlLine(model)
-
-  // config.toml content
+  const { model, reviewModel } = resolveCodexModels('openai')
   const configContent = `model_provider = "OpenAI"
-model = "${model}"
-review_model = "${model}"
-web_search = "live"
-${reasoningEffortLine}${codexLocalCatalogToml.value}
-[sandbox_workspace_write]
-network_access = true
-
+${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}${codexLocalCatalogToml.value}
 [model_providers.OpenAI]
 name = "OpenAI"
-base_url = "${baseUrl}"
+base_url = "${escapeTomlBasicString(baseUrl)}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}wire_api = "responses"
-${generateCodexProviderAuthConfig(apiKey)}
-
-[features]
-${codexModelCatalogMode.value === 'remote' ? 'api_key_model_discovery = true\n' : ''}${codexAuthMode.value === 'api-key' ? 'image_generation = true\n' : ''}goals = true`
+supports_websockets = ${activeClientTab.value === 'codex-ws'}
+${generateCodexProviderAuthConfig(apiKey)}`
 
   return buildOpenAICodexFileConfigs(configDir, configContent, apiKey)
 }
@@ -1094,7 +1105,14 @@ function joinConfigPath(dir: string, file: string, windows: boolean): string {
 }
 
 function escapeTomlBasicString(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .split(String.fromCharCode(8)).join('\\b')
+    .replace(/\t/g, '\\t')
+    .replace(/\n/g, '\\n')
+    .replace(/\f/g, '\\f')
+    .replace(/\r/g, '\\r')
 }
 
 function generateGrokFiles(baseUrl: string, apiKey: string): FileConfig[] {
@@ -1245,7 +1263,7 @@ function generateGrokCodexFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const shell = activeTab.value
   const isWindowsPath = shell === 'windows' || shell === 'cmd' || shell === 'powershell'
   const configDir = isWindowsPath ? '%userprofile%\\.codex' : '~/.codex'
-  const model = selectCodexCatalogModel('grok-4.5')
+  const { model, reviewModel } = resolveCodexModels('grok')
 
   let envPath: string
   let envContent: string
@@ -1271,15 +1289,15 @@ function generateGrokCodexFiles(baseUrl: string, apiKey: string): FileConfig[] {
 # Switch model: grok-4.5 | grok-4.3 | grok-build-0.1 | grok-4.20-multi-agent-0309 (text / web_search)
 
 model_provider = "sub2api"
-model = "${model}"
-${codexLocalCatalogToml.value}# Optional:
-# review_model = "${model}"
+model = "${escapeTomlBasicString(model)}"
+${codexLocalCatalogToml.value}${props.codexConfigReviewModel?.trim() ? '' : '# '}review_model = "${escapeTomlBasicString(reviewModel)}"
+# Optional:
 # model_reasoning_effort = "medium"
 # model_context_window = 500000
 
 [model_providers.sub2api]
-name = "Sub2API Grok"
-base_url = "${baseUrl}"
+name = "OpenAI"
+base_url = "${escapeTomlBasicString(baseUrl)}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}# Prefer env_key (variable NAME). Do not combine with experimental_bearer_token.
 env_key = "SUB2API_API_KEY"
 # Fallback only if you cannot set env (discouraged — keeps secret on disk):
@@ -1288,10 +1306,7 @@ wire_api = "responses"
 # API-key providers: do not require ChatGPT OAuth login
 requires_openai_auth = false
 # Grok/Sub2API path is HTTP/SSE; disable WS (Codex may otherwise try WebSocket first)
-supports_websockets = false
-
-${codexModelCatalogMode.value === 'remote' ? '[features]\napi_key_model_discovery = true\n\n# Optional:' : '# Optional:\n# [features]'}
-# goals = true`
+supports_websockets = false`
 
   return [
     { path: envPath, content: envContent },
@@ -1310,22 +1325,7 @@ function generateRoutedCodexFiles(
 ): FileConfig[] {
   const isWindows = activeTab.value === 'windows'
   const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
-  const preferredModels: Partial<Record<GroupPlatform, string>> = {
-    openai: 'gpt-6.1-sol',
-    anthropic: 'claude-sonnet-4-6',
-    gemini: 'gemini-2.5-pro',
-    antigravity: 'claude-sonnet-4-6',
-    grok: 'grok-4.5',
-    kimi: 'kimi-k2.5',
-    zhipu: 'glm-4.7',
-    deepseek: 'deepseek-v4-pro',
-    minimax: 'MiniMax-M3',
-    opencode_go: 'glm-5.3',
-    ollama_cloud: 'gpt-oss:120b',
-    composite: 'gpt-6.1-sol'
-  }
-  const preferredModel = preferredModels[platform] || ''
-  const model = selectCodexCatalogModel(preferredModel)
+  const { model, reviewModel } = resolveCodexModels(platform)
   const labels: Record<GroupPlatform, string> = {
     anthropic: 'Anthropic',
     openai: 'OpenAI',
@@ -1343,23 +1343,22 @@ function generateRoutedCodexFiles(
     ollama_cloud: 'Ollama Cloud',
     composite: 'Composite'
   }
-  const label = labels[platform]
+  const label = Object.prototype.hasOwnProperty.call(labels, platform) ? labels[platform] : platform
   const envContent = isWindows
     ? `$env:SUB2API_API_KEY="${apiKey}"`
     : `export SUB2API_API_KEY="${apiKey}"`
 
   const configContent = `# Codex CLI -> Sub2API ${label} group
 model_provider = "sub2api"
-model = "${model}"
-review_model = "${model}"
+${codexModelTomlLine('model', model)}${codexModelTomlLine('review_model', reviewModel)}
 ${codexLocalCatalogToml.value}
 [model_providers.sub2api]
-name = "Sub2API ${label}"
-base_url = "${baseUrl}"
+name = "OpenAI"
+base_url = "${escapeTomlBasicString(baseUrl)}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}env_key = "SUB2API_API_KEY"
 wire_api = "responses"
 requires_openai_auth = false
-supports_websockets = false${codexModelCatalogMode.value === 'remote' ? '\n\n[features]\napi_key_model_discovery = true' : ''}`
+supports_websockets = false`
 
   return [
     { path: isWindows ? 'PowerShell' : 'Terminal', content: envContent },
@@ -1373,35 +1372,6 @@ supports_websockets = false${codexModelCatalogMode.value === 'remote' ? '\n\n[fe
       )
     }
   ]
-}
-
-function generateOpenAIWsFiles(baseUrl: string, apiKey: string): FileConfig[] {
-  const isWindows = activeTab.value === 'windows'
-  const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
-  const model = selectCodexCatalogModel('gpt-6.1-sol')
-  const reasoningEffortLine = codexReasoningEffortTomlLine(model)
-
-  // config.toml content with WebSocket v2
-  const configContent = `model_provider = "OpenAI"
-model = "${model}"
-review_model = "${model}"
-web_search = "live"
-${reasoningEffortLine}${codexLocalCatalogToml.value}
-[sandbox_workspace_write]
-network_access = true
-
-[model_providers.OpenAI]
-name = "OpenAI"
-base_url = "${baseUrl}"
-${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}wire_api = "responses"
-supports_websockets = true
-${generateCodexProviderAuthConfig(apiKey)}
-
-[features]
-${codexModelCatalogMode.value === 'remote' ? 'api_key_model_discovery = true\n' : ''}${codexAuthMode.value === 'api-key' ? 'image_generation = true\n' : ''}responses_websockets_v2 = true
-goals = true`
-
-  return buildOpenAICodexFileConfigs(configDir, configContent, apiKey)
 }
 
 function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: string, pathLabel?: string): FileConfig {

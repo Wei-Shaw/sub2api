@@ -168,7 +168,7 @@ export default {
       openai: {
         description: '将以下配置文件添加到 Codex CLI 配置目录中。',
         authModeTitle: 'Codex 认证模式',
-        authModeDescription: '配置默认启用实时联网搜索；API Key 模式支持 Codex 原生生图，旧版客户端可选择兼容模式。',
+        authModeDescription: 'API Key 模式支持 Codex 原生生图。旧版客户端可选择兼容模式。',
         authModeLegacy: '兼容模式',
         authModeApiKey: 'API Key 模式（推荐）',
         authModeApiKeyRestartNotice: '此配置包含 API 密钥，请勿共享或提交到仓库。保存后新建会话验证；若配置未加载，再重启 Codex。生图仍需分组权限、可用余额和上游支持。',
@@ -259,7 +259,9 @@ export default {
         retry: '重试',
         download: '下载目录',
         modelsCount: '已获取 {count} 个模型',
-        errorDescription: '无法使用当前 API Key 获取模型目录。'
+        errorDescription: '无法使用当前 API Key 获取模型目录。',
+        configuredModelMissing: '分组指定的模型“{model}”不在当前目录中，仍将保留该模型，不会自动替换。',
+        configuredReviewModelMissing: '分组指定的审查模型“{model}”不在当前目录中，仍将保留该模型，不会自动替换。',
       },
       opencode: {
         title: 'OpenCode 配置示例',

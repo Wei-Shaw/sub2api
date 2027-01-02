@@ -1270,6 +1270,15 @@ export default {
         targetModelPlaceholder: '例如: gpt-5.4',
         removeExactMapping: '删除精确映射'
       },
+      codexConfig: {
+        noDefaultModel: '手动配置示例省略 model',
+        noDefaultReviewModel: '不生成 review_model 配置项',
+        defaultModel: 'Codex 配置首选模型',
+        defaultModelHint: '用于“使用密钥”中的 Codex 示例和 CC Switch 导入，不改变模型映射或请求限制。',
+        openaiDefaultModelHint: '留空时，手动配置由 Codex 选择模型，CC Switch 导入使用 {model}。此设置不改变模型映射或请求限制。',
+        reviewModel: 'Codex 配置审查模型',
+        reviewModelHint: '指定后，Codex 配置示例和 CC Switch 的 Codex 导入都会写入 review_model。'
+      },
       openaiLive: {
         title: 'OpenAI Live',
         allow: '允许访问 Live',

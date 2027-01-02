@@ -1272,6 +1272,15 @@ export default {
         targetModelPlaceholder: 'e.g., gpt-5.4',
         removeExactMapping: 'Remove Exact Mapping'
       },
+      codexConfig: {
+        noDefaultModel: 'Omit model in the manual example',
+        noDefaultReviewModel: 'Omit the review_model configuration entry',
+        defaultModel: 'Codex Config Preferred Model',
+        defaultModelHint: 'Sets the model in “Use Key” Codex examples and CC Switch imports without changing model mapping or request limits.',
+        openaiDefaultModelHint: 'If blank, Codex chooses the model for manual setup and CC Switch imports use {model}. This does not change model mapping or request limits.',
+        reviewModel: 'Codex Config Review Model',
+        reviewModelHint: 'When set, Codex examples and CC Switch imports for Codex include review_model.'
+      },
       openaiLive: {
         title: 'OpenAI Live',
         allow: 'Allow Live access',
