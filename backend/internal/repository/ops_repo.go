@@ -222,7 +222,7 @@ func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsEr
 	}
 
 	where, args := buildOpsErrorLogsWhere(filter)
-	countSQL := "SELECT COUNT(*) FROM ops_error_logs e " + where
+	countSQL := "SELECT COUNT(*) FROM ops_error_logs e " + opsErrorLogsPlatformJoin(filter) + " " + where
 
 	var total int
 	if err := r.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
@@ -241,7 +241,7 @@ SELECT
   COALESCE(e.error_source, ''),
   e.severity,
   COALESCE(e.upstream_status_code, e.status_code, 0),
-  COALESCE(e.platform, ''),
+  COALESCE(` + opsErrorEffectivePlatformExpr("e", "g", "a") + `, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
   e.resolved_at,
@@ -412,7 +412,7 @@ SELECT
   COALESCE(e.error_source, ''),
   e.severity,
   COALESCE(e.upstream_status_code, e.status_code, 0),
-  COALESCE(e.platform, ''),
+  COALESCE(` + opsErrorEffectivePlatformExpr("e", "g", "a") + `, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
   e.resolved_at,
@@ -891,6 +891,13 @@ func escapeLikePattern(s string) string {
 	return likePatternReplacer.Replace(s)
 }
 
+func opsErrorLogsPlatformJoin(filter *service.OpsErrorLogFilter) string {
+	if filter == nil || strings.TrimSpace(filter.Platform) == "" {
+		return ""
+	}
+	return "LEFT JOIN accounts a ON e.account_id = a.id LEFT JOIN groups g ON e.group_id = g.id"
+}
+
 func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 	clauses := make([]string, 0, 12)
 	args := make([]any, 0, 12)
@@ -927,9 +934,9 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 		// Keep time-window semantics consistent with other ops queries: [start, end)
 		clauses = append(clauses, "e.created_at < $"+itoa(len(args)))
 	}
-	if p := strings.TrimSpace(filter.Platform); p != "" {
+	if p := strings.TrimSpace(strings.ToLower(filter.Platform)); p != "" {
 		args = append(args, p)
-		clauses = append(clauses, "e.platform = $"+itoa(len(args)))
+		clauses = append(clauses, opsErrorEffectivePlatformExpr("e", "g", "a")+" = $"+itoa(len(args)))
 	}
 	if filter.GroupID != nil && *filter.GroupID > 0 {
 		args = append(args, *filter.GroupID)

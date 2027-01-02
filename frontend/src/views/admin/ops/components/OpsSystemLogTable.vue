@@ -69,6 +69,7 @@ const filters = reactive({
   model: '',
   q: ''
 })
+const platformManuallyOverridden = ref(false)
 
 const runtimeLevelOptions = [
   { value: 'debug', label: 'debug' },
@@ -352,6 +353,7 @@ const resetFilters = () => {
   filters.user_id = ''
   filters.api_key_id = ''
   filters.account_id = ''
+  platformManuallyOverridden.value = false
   filters.platform = props.platformFilter || ''
   filters.model = ''
   filters.q = ''
@@ -359,9 +361,11 @@ const resetFilters = () => {
   fetchLogs()
 }
 
-watch(() => props.platformFilter, (v) => {
-  if (v && !filters.platform) {
-    filters.platform = v
+watch(() => props.platformFilter, (next) => {
+  if (platformManuallyOverridden.value) return
+  const normalizedNext = next || ''
+  if (filters.platform !== normalizedNext) {
+    filters.platform = normalizedNext
     page.value = 1
     fetchLogs()
   }
@@ -523,7 +527,7 @@ onMounted(async () => {
       </label>
       <label class="text-xs text-gray-600 dark:text-gray-300">
         {{ t('admin.ops.systemLogs.platform') }}
-        <input v-model="filters.platform" type="text" class="input mt-1" />
+        <input v-model="filters.platform" type="text" class="input mt-1" @input="platformManuallyOverridden = true" />
       </label>
       <label class="text-xs text-gray-600 dark:text-gray-300">
         {{ t('admin.ops.systemLogs.model') }}

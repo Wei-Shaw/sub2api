@@ -31,13 +31,14 @@ func (r *opsRepository) UpsertHourlyMetrics(ctx context.Context, startTime, endT
 WITH usage_base AS (
   SELECT
     date_trunc('hour', ul.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_start,
-    g.platform AS platform,
+    COALESCE(NULLIF(LOWER(TRIM(` + usageLogEffectivePlatformExpr + `)), ''), 'unknown') AS platform,
     ul.group_id AS group_id,
     ul.duration_ms AS duration_ms,
     ul.first_token_ms AS first_token_ms,
     (ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens) AS tokens
   FROM usage_logs ul
-  JOIN groups g ON g.id = ul.group_id
+  LEFT JOIN groups g ON g.id = ul.group_id
+  LEFT JOIN accounts a ON a.id = ul.account_id
   WHERE ul.created_at >= $1 AND ul.created_at < $2
 ),
 usage_agg AS (
@@ -68,22 +69,25 @@ usage_agg AS (
     (bucket_start, platform),
     (bucket_start, platform, group_id)
   )
+  HAVING GROUPING(group_id) = 1 OR group_id IS NOT NULL
 ),
 error_base AS (
   SELECT
-    date_trunc('hour', created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_start,
+    date_trunc('hour', e.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_start,
     -- platform is NULL for some early-phase errors (e.g. before routing); map to a sentinel
     -- value so platform-level GROUPING SETS don't collide with the overall (platform=NULL) row.
-    COALESCE(platform, 'unknown') AS platform,
-    group_id AS group_id,
-    is_business_limited AS is_business_limited,
-    error_owner AS error_owner,
-    status_code AS client_status_code,
-    COALESCE(upstream_status_code, status_code, 0) AS effective_status_code
-  FROM ops_error_logs
+    COALESCE(` + opsErrorEffectivePlatformExpr("e", "g", "a") + `, 'unknown') AS platform,
+    e.group_id AS group_id,
+    e.is_business_limited AS is_business_limited,
+    e.error_owner AS error_owner,
+    e.status_code AS client_status_code,
+    COALESCE(e.upstream_status_code, e.status_code, 0) AS effective_status_code
+  FROM ops_error_logs e
+  LEFT JOIN groups g ON g.id = e.group_id
+  LEFT JOIN accounts a ON a.id = e.account_id
   -- Exclude count_tokens requests from error metrics as they are informational probes
-  WHERE created_at >= $1 AND created_at < $2
-    AND is_count_tokens = FALSE
+  WHERE e.created_at >= $1 AND e.created_at < $2
+    AND e.is_count_tokens = FALSE
 ),
 error_agg AS (
   SELECT
@@ -224,8 +228,26 @@ ON CONFLICT (bucket_start, COALESCE(platform, ''), COALESCE(group_id, 0)) DO UPD
   computed_at = NOW()
 `
 
-	_, err := r.db.ExecContext(ctx, q, start, end)
-	return err
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Remove stale legacy 'composite' buckets in the recomputed window so group-scoped
+	// queries do not double-count once composite rows are split into concrete platforms.
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM ops_metrics_hourly WHERE bucket_start >= $1 AND bucket_start < $2 AND platform = 'composite'`,
+		start,
+		end,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, q, start, end); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *opsRepository) UpsertDailyMetrics(ctx context.Context, startTime, endTime time.Time) error {
@@ -337,8 +359,27 @@ ON CONFLICT (bucket_date, COALESCE(platform, ''), COALESCE(group_id, 0)) DO UPDA
   computed_at = NOW()
 `
 
-	_, err := r.db.ExecContext(ctx, q, start, end)
-	return err
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM ops_metrics_daily
+WHERE platform = 'composite'
+  AND bucket_date >= ($1::timestamptz AT TIME ZONE 'UTC')::date
+  AND bucket_date <= (($2::timestamptz - INTERVAL '1 microsecond') AT TIME ZONE 'UTC')::date`,
+		start,
+		end,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, q, start, end); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *opsRepository) GetLatestHourlyBucketStart(ctx context.Context) (time.Time, bool, error) {

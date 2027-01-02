@@ -35,7 +35,7 @@ func (r *opsRepository) GetRealtimeTrafficSummary(ctx context.Context, filter *s
 	}
 
 	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
-	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
+	errorJoin, errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
 
 	q := `
 WITH usage_buckets AS (
@@ -50,11 +50,12 @@ WITH usage_buckets AS (
 ),
 error_buckets AS (
   SELECT
-    date_trunc('minute', created_at) AS bucket,
+    date_trunc('minute', e.created_at) AS bucket,
     COALESCE(COUNT(*), 0) AS error_count
-  FROM ops_error_logs
+  FROM ops_error_logs e
+  ` + errorJoin + `
   ` + errorWhere + `
-    AND COALESCE(status_code, 0) >= 400
+    AND COALESCE(e.status_code, 0) >= 400
   GROUP BY 1
 ),
 combined AS (

@@ -33,7 +33,7 @@ func (r *opsRepository) GetThroughputTrend(ctx context.Context, filter *service.
 	end := filter.EndTime.UTC()
 
 	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
-	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
+	errorJoin, errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
 
 	usageBucketExpr := opsBucketExprForUsage(bucketSeconds)
 	errorBucketExpr := opsBucketExprForError(bucketSeconds)
@@ -51,9 +51,10 @@ WITH usage_buckets AS (
 error_buckets AS (
   SELECT ` + errorBucketExpr + ` AS bucket,
          COUNT(*) AS error_count
-  FROM ops_error_logs
+  FROM ops_error_logs e
+  ` + errorJoin + `
   ` + errorWhere + `
-    AND COALESCE(status_code, 0) >= 400
+    AND COALESCE(e.status_code, 0) >= 400
   GROUP BY 1
 ),
 switch_buckets AS (
@@ -62,12 +63,13 @@ switch_buckets AS (
            WHEN split_part(ev->>'kind', ':', 1) IN ('failover', 'retry_exhausted_failover', 'failover_on_400') THEN 1
            ELSE 0
          END), 0) AS switch_count
-  FROM ops_error_logs
+  FROM ops_error_logs e
+  ` + errorJoin + `
   CROSS JOIN LATERAL jsonb_array_elements(
-    COALESCE(NULLIF(upstream_errors, 'null'::jsonb), '[]'::jsonb)
+    COALESCE(NULLIF(e.upstream_errors, 'null'::jsonb), '[]'::jsonb)
   ) AS ev
   ` + errorWhere + `
-    AND upstream_errors IS NOT NULL
+    AND e.upstream_errors IS NOT NULL
   GROUP BY 1
 ),
 combined AS (
@@ -187,7 +189,7 @@ ORDER BY bucket ASC`
 func (r *opsRepository) getThroughputBreakdownByPlatform(ctx context.Context, start, end time.Time) ([]*service.OpsThroughputPlatformBreakdownItem, error) {
 	q := `
 WITH usage_totals AS (
-  SELECT COALESCE(NULLIF(g.platform,''), a.platform) AS platform,
+  SELECT ` + usageLogEffectivePlatformExpr + ` AS platform,
          COUNT(*) AS success_count,
          COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS token_consumed
   FROM usage_logs ul
@@ -197,12 +199,14 @@ WITH usage_totals AS (
   GROUP BY 1
 ),
 error_totals AS (
-  SELECT platform,
+  SELECT ` + opsErrorEffectivePlatformExpr("e", "g", "a") + ` AS platform,
          COUNT(*) AS error_count
-  FROM ops_error_logs
-  WHERE created_at >= $1 AND created_at < $2
-    AND COALESCE(status_code, 0) >= 400
-    AND is_count_tokens = FALSE  -- 排除 count_tokens 请求的错误
+  FROM ops_error_logs e
+  LEFT JOIN groups g ON g.id = e.group_id
+  LEFT JOIN accounts a ON a.id = e.account_id
+  WHERE e.created_at >= $1 AND e.created_at < $2
+    AND COALESCE(e.status_code, 0) >= 400
+    AND e.is_count_tokens = FALSE  -- 排除 count_tokens 请求的错误
   GROUP BY 1
 ),
 combined AS (
@@ -249,7 +253,8 @@ ORDER BY request_count DESC`
 }
 
 func (r *opsRepository) getThroughputTopGroupsByPlatform(ctx context.Context, start, end time.Time, platform string, limit int) ([]*service.OpsThroughputGroupBreakdownItem, error) {
-	if strings.TrimSpace(platform) == "" {
+	platform = strings.TrimSpace(strings.ToLower(platform))
+	if platform == "" {
 		return nil, nil
 	}
 	if limit <= 0 || limit > 100 {
@@ -264,19 +269,22 @@ WITH usage_totals AS (
          COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS token_consumed
   FROM usage_logs ul
   JOIN groups g ON g.id = ul.group_id
+  LEFT JOIN accounts a ON a.id = ul.account_id
   WHERE ul.created_at >= $1 AND ul.created_at < $2
-    AND g.platform = $3
+    AND ` + usageLogEffectivePlatformExpr + ` = $3
   GROUP BY 1, 2
 ),
 error_totals AS (
-  SELECT group_id,
+  SELECT e.group_id AS group_id,
          COUNT(*) AS error_count
-  FROM ops_error_logs
-  WHERE created_at >= $1 AND created_at < $2
-    AND platform = $3
-    AND group_id IS NOT NULL
-    AND COALESCE(status_code, 0) >= 400
-    AND is_count_tokens = FALSE  -- 排除 count_tokens 请求的错误
+  FROM ops_error_logs e
+  LEFT JOIN groups g ON g.id = e.group_id
+  LEFT JOIN accounts a ON a.id = e.account_id
+  WHERE e.created_at >= $1 AND e.created_at < $2
+    AND ` + opsErrorEffectivePlatformExpr("e", "g", "a") + ` = $3
+    AND e.group_id IS NOT NULL
+    AND COALESCE(e.status_code, 0) >= 400
+    AND e.is_count_tokens = FALSE  -- 排除 count_tokens 请求的错误
   GROUP BY 1
 ),
 combined AS (
@@ -346,11 +354,11 @@ func opsBucketExprForUsage(bucketSeconds int) string {
 func opsBucketExprForError(bucketSeconds int) string {
 	switch bucketSeconds {
 	case 3600:
-		return "date_trunc('hour', created_at)"
+		return "date_trunc('hour', e.created_at)"
 	case 300:
-		return "to_timestamp(floor(extract(epoch from created_at) / 300) * 300)"
+		return "to_timestamp(floor(extract(epoch from e.created_at) / 300) * 300)"
 	default:
-		return "date_trunc('minute', created_at)"
+		return "date_trunc('minute', e.created_at)"
 	}
 }
 
@@ -445,19 +453,20 @@ func (r *opsRepository) GetErrorTrend(ctx context.Context, filter *service.OpsDa
 
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
-	where, args, _ := buildErrorWhere(filter, start, end, 1)
+	join, where, args, _ := buildErrorWhere(filter, start, end, 1)
 	bucketExpr := opsBucketExprForError(bucketSeconds)
 
 	q := `
 SELECT
   ` + bucketExpr + ` AS bucket,
-  COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 400) AS error_total,
-  COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 400 AND is_business_limited) AS business_limited,
-  COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 400 AND NOT is_business_limited) AS error_sla,
-  COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND COALESCE(upstream_status_code, status_code, 0) NOT IN (429, 529)) AS upstream_excl,
-  COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND COALESCE(upstream_status_code, status_code, 0) = 429) AS upstream_429,
-  COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND COALESCE(upstream_status_code, status_code, 0) = 529) AS upstream_529
-FROM ops_error_logs
+  COUNT(*) FILTER (WHERE COALESCE(e.status_code, 0) >= 400) AS error_total,
+  COUNT(*) FILTER (WHERE COALESCE(e.status_code, 0) >= 400 AND e.is_business_limited) AS business_limited,
+  COUNT(*) FILTER (WHERE COALESCE(e.status_code, 0) >= 400 AND NOT e.is_business_limited) AS error_sla,
+  COUNT(*) FILTER (WHERE e.error_owner = 'provider' AND NOT e.is_business_limited AND COALESCE(e.upstream_status_code, e.status_code, 0) NOT IN (429, 529)) AS upstream_excl,
+  COUNT(*) FILTER (WHERE e.error_owner = 'provider' AND NOT e.is_business_limited AND COALESCE(e.upstream_status_code, e.status_code, 0) = 429) AS upstream_429,
+  COUNT(*) FILTER (WHERE e.error_owner = 'provider' AND NOT e.is_business_limited AND COALESCE(e.upstream_status_code, e.status_code, 0) = 529) AS upstream_529
+FROM ops_error_logs e
+` + join + `
 ` + where + `
 GROUP BY 1
 ORDER BY 1 ASC`
@@ -558,17 +567,18 @@ func (r *opsRepository) GetErrorDistribution(ctx context.Context, filter *servic
 
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
-	where, args, _ := buildErrorWhere(filter, start, end, 1)
+	join, where, args, _ := buildErrorWhere(filter, start, end, 1)
 
 	q := `
 SELECT
-  COALESCE(upstream_status_code, status_code, 0) AS status_code,
+  COALESCE(e.upstream_status_code, e.status_code, 0) AS status_code,
   COUNT(*) AS total,
-  COUNT(*) FILTER (WHERE NOT is_business_limited) AS sla,
-  COUNT(*) FILTER (WHERE is_business_limited) AS business_limited
-FROM ops_error_logs
+  COUNT(*) FILTER (WHERE NOT e.is_business_limited) AS sla,
+  COUNT(*) FILTER (WHERE e.is_business_limited) AS business_limited
+FROM ops_error_logs e
+` + join + `
 ` + where + `
-  AND COALESCE(status_code, 0) >= 400
+  AND COALESCE(e.status_code, 0) >= 400
 GROUP BY 1
 ORDER BY total DESC
 LIMIT 20`
