@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -91,6 +94,10 @@ func buildOpenAIImagesOAuthPayloadForContext(ctx context.Context, parsed *OpenAI
 			prompt = rawPrompt
 		}
 	}
+	// Codex direct Images ignores the `size` field for gpt-image-2 (~1.57M fixed
+	// pixel budget) but honors natural-language aspect ratio hints in `prompt`.
+	// Mutate only the local variable so retries reusing `parsed` never duplicate it.
+	prompt = appendCodexGPTImage2AspectRatioHint(prompt, parsed, model)
 	payload["prompt"] = prompt
 	for _, field := range []struct {
 		key   string
@@ -177,6 +184,166 @@ func buildOpenAIImagesOAuthPayloadForContext(ctx context.Context, parsed *OpenAI
 		return nil, "", fmt.Errorf("marshal Codex Images request: %w", err)
 	}
 	return body, strings.TrimSuffix(chatgptCodexURL, "/responses") + endpoint, nil
+}
+
+type openAIImageAspectRatio struct {
+	width  int
+	height int
+}
+
+// Canonical aspect ratios accepted when translating an explicit WxH size into a
+// prompt hint for gpt-image-2 Codex direct image requests. Keys are GCD-reduced
+// (e.g. 21:9 reduces to 7:3) and values are the canonical display ratio.
+var codexGPTImage2CanonicalAspectRatios = map[openAIImageAspectRatio]string{
+	{1, 1}:  "1:1",
+	{3, 2}:  "3:2",
+	{2, 3}:  "2:3",
+	{4, 3}:  "4:3",
+	{3, 4}:  "3:4",
+	{16, 9}: "16:9",
+	{9, 16}: "9:16",
+	{7, 3}:  "21:9",
+	{3, 7}:  "9:21",
+	{4, 5}:  "4:5",
+	{5, 4}:  "5:4",
+	{2, 1}:  "2:1",
+	{1, 2}:  "1:2",
+}
+
+// Unreduced standard ratio literals recognized in user prompts without requiring
+// surrounding aspect-ratio keywords. Keeping this unreduced prevents clock times
+// like 10:20 (which reduces to 1:2) from being mistaken for aspect ratios.
+var codexGPTImage2KnownPromptAspectRatios = map[openAIImageAspectRatio]struct{}{
+	{1, 1}:  {},
+	{3, 2}:  {},
+	{2, 3}:  {},
+	{4, 3}:  {},
+	{3, 4}:  {},
+	{16, 9}: {},
+	{9, 16}: {},
+	{21, 9}: {},
+	{9, 21}: {},
+	{4, 5}:  {},
+	{5, 4}:  {},
+	{2, 1}:  {},
+	{1, 2}:  {},
+}
+
+var (
+	codexAspectRatioCandidateRe     = regexp.MustCompile(`(\d+)\s*[:：]\s*(\d+)`)
+	codexAspectRatioContextBeforeRe = regexp.MustCompile(`(?i)(?:(?:\b(?:aspect[\s-]*ratio|ratio|format|canvas|frame)\b|(?:^|[\s(\[{"'])--ar\b|\bar\b|画幅|比例|长宽比|宽高比|纵横比)\s*(?:of\b|is\b|to\b|for\b|为|是)?\s*[:：=\-]?\s*)$`)
+	codexAspectRatioContextAfterRe  = regexp.MustCompile(`(?i)^\s*(?:(?:square|landscape|portrait|vertical|horizontal|wide(?:screen)?)\s+)?(?:(?:aspect[\s-]*ratio|ratio|format|canvas|frame)\b|画幅|比例|长宽比|宽高比|纵横比)`)
+	codexNonRatioContextBeforeRe    = regexp.MustCompile(`(?i)(?:\b(?:score|scored|scores|scoreboard|time|clock|timer|stopwatch)\b|比分|战绩|领先|时间|时钟|表盘)\s*(?:is\b|of\b|shows?\b|showing\b|reads?\b|reading\b|display(?:s|ing)?\b|at\b|为|是)?\s*[:：=\-]?\s*$`)
+	codexTimeMeridiemAfterRe        = regexp.MustCompile(`(?i)^\s*(?:am|pm|a\.m\.|p\.m\.)(?:[^a-zA-Z]|$)`)
+	codexChainedRatioBeforeRe       = regexp.MustCompile(`\d\s*[:：]\s*$`)
+	codexChainedRatioAfterRe        = regexp.MustCompile(`^\s*[:：]\s*\d`)
+	codexExplicitAspectPhraseRe     = regexp.MustCompile(`(?i)(?:\b(?:square|landscape|portrait|vertical|horizontal|wide(?:screen)?)\s+(?:aspect[\s-]*ratio|canvas|frame)\b|\baspect[\s-]*ratio\s*(?:of|is|[:：=])?\s*(?:square|landscape|portrait|vertical|horizontal|wide(?:screen)?|\d+\s*(?:by|to|x|×)\s*\d+)\b|(?:正方形|宽屏|横屏|竖屏|横版|竖版)\s*(?:画幅|比例|构图)|(?:画幅|比例|长宽比|宽高比|纵横比)\s*(?:为|是|:|：)?\s*(?:正方形|方图|横版|竖版|横屏|竖屏|宽屏))`)
+)
+
+func appendCodexGPTImage2AspectRatioHint(prompt string, parsed *OpenAIImagesRequest, model string) string {
+	if strings.TrimSpace(model) != "gpt-image-2" {
+		return prompt
+	}
+	if parsed == nil || !parsed.ExplicitSize || hasCodexDirectImageMaskOrMarkup(parsed) {
+		return prompt
+	}
+	size := strings.TrimSpace(parsed.Size)
+	if size == "" || strings.EqualFold(size, "auto") {
+		return prompt
+	}
+	hint, ok := codexGPTImage2AspectRatioHint(size)
+	if !ok || promptHasExplicitAspectRatio(prompt) {
+		return prompt
+	}
+	return prompt + "\n\n" + hint
+}
+
+func hasCodexDirectImageMaskOrMarkup(parsed *OpenAIImagesRequest) bool {
+	return parsed.HasMask ||
+		parsed.MaskUpload != nil ||
+		strings.TrimSpace(parsed.MaskImageURL) != "" ||
+		parsed.MarkupUpload != nil ||
+		strings.TrimSpace(parsed.MarkupImageURL) != ""
+}
+
+func codexGPTImage2AspectRatioHint(size string) (string, bool) {
+	width, height, ok := parseImageBillingDimensions(size)
+	if !ok {
+		return "", false
+	}
+	g := gcdInt(width, height)
+	ratio, ok := codexGPTImage2CanonicalAspectRatios[openAIImageAspectRatio{
+		width:  width / g,
+		height: height / g,
+	}]
+	if !ok {
+		return "", false
+	}
+	orientation := "square"
+	if width > height {
+		orientation = "landscape"
+	} else if width < height {
+		orientation = "portrait"
+	}
+	return fmt.Sprintf("Use a %s %s aspect ratio.", ratio, orientation), true
+}
+
+func gcdInt(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a < 0 {
+		return -a
+	}
+	return a
+}
+
+func promptHasExplicitAspectRatio(prompt string) bool {
+	if codexExplicitAspectPhraseRe.MatchString(prompt) {
+		return true
+	}
+	for _, match := range codexAspectRatioCandidateRe.FindAllStringSubmatchIndex(prompt, -1) {
+		if match[0] > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(prompt[:match[0]])
+			if prev == '.' || (prev >= '0' && prev <= '9') {
+				continue
+			}
+		}
+		if match[1] < len(prompt) {
+			next, _ := utf8.DecodeRuneInString(prompt[match[1]:])
+			if next == '.' || (next >= '0' && next <= '9') {
+				continue
+			}
+		}
+		before := prompt[:match[0]]
+		after := prompt[match[1]:]
+		if codexChainedRatioBeforeRe.MatchString(before) || codexChainedRatioAfterRe.MatchString(after) {
+			continue
+		}
+		rawW := prompt[match[2]:match[3]]
+		rawH := prompt[match[4]:match[5]]
+		if (len(rawW) > 1 && rawW[0] == '0') || (len(rawH) > 1 && rawH[0] == '0') {
+			continue
+		}
+		w, errW := strconv.Atoi(rawW)
+		h, errH := strconv.Atoi(rawH)
+		if errW != nil || errH != nil || w <= 0 || h <= 0 {
+			continue
+		}
+		if codexTimeMeridiemAfterRe.MatchString(after) {
+			continue
+		}
+		if codexAspectRatioContextBeforeRe.MatchString(before) || codexAspectRatioContextAfterRe.MatchString(after) {
+			return true
+		}
+		if codexNonRatioContextBeforeRe.MatchString(before) {
+			continue
+		}
+		if _, ok := codexGPTImage2KnownPromptAspectRatios[openAIImageAspectRatio{width: w, height: h}]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // 原生 JSON 响应与后台图片预览使用同一份校验，防止空 data 被计为成功。

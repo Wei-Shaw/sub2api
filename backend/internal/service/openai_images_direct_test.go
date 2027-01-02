@@ -259,3 +259,174 @@ func TestCodexDirectImagesAccountTestAndWhitelist(t *testing.T) {
 		require.NotEqual(t, "gpt-image-2.5-sunburst", model.ID)
 	}
 }
+
+func TestCodexDirectImagesGPTImage2AspectRatioHint(t *testing.T) {
+	t.Run("canonical explicit sizes append hint without mutating parsed prompt", func(t *testing.T) {
+		tests := []struct {
+			size     string
+			wantHint string
+		}{
+			{size: "1536x1024", wantHint: "\n\nUse a 3:2 landscape aspect ratio."},
+			{size: "1024x1536", wantHint: "\n\nUse a 2:3 portrait aspect ratio."},
+			{size: "1024x1024", wantHint: "\n\nUse a 1:1 square aspect ratio."},
+			{size: "2048x1152", wantHint: "\n\nUse a 16:9 landscape aspect ratio."},
+			{size: "2520x1080", wantHint: "\n\nUse a 21:9 landscape aspect ratio."},
+		}
+		for _, tc := range tests {
+			t.Run(tc.size, func(t *testing.T) {
+				rawBody := []byte(fmt.Sprintf(`{"model":"gpt-image-2","prompt":"  draw a cyberpunk cat  ","size":%q}`, tc.size))
+				c, _ := newOpenAIImagesTestContext(t, rawBody)
+				svc := newOpenAIImagesTestService(&httpUpstreamRecorder{resp: openAIImagesJSONResponse()})
+				parsed, err := svc.ParseOpenAIImagesRequest(c, rawBody)
+				require.NoError(t, err)
+				require.True(t, parsed.ExplicitSize)
+				originalPrompt := parsed.Prompt
+
+				body1, target1, err := buildOpenAIImagesOAuthPayloadForContext(context.Background(), parsed, "gpt-image-2")
+				require.NoError(t, err)
+				require.Equal(t, "https://chatgpt.com/backend-api/codex/images/generations", target1)
+				require.Equal(t, "  draw a cyberpunk cat  "+tc.wantHint, gjson.GetBytes(body1, "prompt").String())
+				require.Equal(t, tc.size, gjson.GetBytes(body1, "size").String())
+				require.Equal(t, originalPrompt, parsed.Prompt)
+
+				// Calling twice with the same parsed request must not duplicate the hint.
+				body2, target2, err := buildOpenAIImagesOAuthPayloadForContext(context.Background(), parsed, "gpt-image-2")
+				require.NoError(t, err)
+				require.Equal(t, target1, target2)
+				require.Equal(t, gjson.GetBytes(body1, "prompt").String(), gjson.GetBytes(body2, "prompt").String())
+				require.Equal(t, originalPrompt, parsed.Prompt)
+			})
+		}
+	})
+
+	t.Run("auto or non-explicit size skips hint", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			parsed *OpenAIImagesRequest
+		}{
+			{
+				name:   "explicit auto",
+				parsed: &OpenAIImagesRequest{Prompt: "draw a cat", Size: "auto", ExplicitSize: true},
+			},
+			{
+				name:   "explicit AUTO uppercase",
+				parsed: &OpenAIImagesRequest{Prompt: "draw a cat", Size: "AUTO", ExplicitSize: true},
+			},
+			{
+				name:   "implicit size default",
+				parsed: &OpenAIImagesRequest{Prompt: "draw a cat", Size: "1536x1024", ExplicitSize: false},
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				body, _, err := buildOpenAIImagesOAuthPayloadForContext(context.Background(), tc.parsed, "gpt-image-2")
+				require.NoError(t, err)
+				require.Equal(t, "draw a cat", gjson.GetBytes(body, "prompt").String())
+			})
+		}
+	})
+
+	t.Run("non-gpt-image-2 models skip hint", func(t *testing.T) {
+		for _, model := range []string{"gpt-image-1.5", "gpt-image-2.5-flare", "gpt-image-2.6-flare"} {
+			t.Run(model, func(t *testing.T) {
+				parsed := &OpenAIImagesRequest{Prompt: "draw a cat", Size: "1536x1024", ExplicitSize: true}
+				body, _, err := buildOpenAIImagesOAuthPayloadForContext(context.Background(), parsed, model)
+				require.NoError(t, err)
+				require.Equal(t, "draw a cat", gjson.GetBytes(body, "prompt").String())
+				require.Equal(t, "1536x1024", gjson.GetBytes(body, "size").String())
+			})
+		}
+		// Upstream response model name must not match the mapped model guard.
+		parsed := &OpenAIImagesRequest{Prompt: "draw a cat", Size: "1536x1024", ExplicitSize: true}
+		require.Equal(t, "draw a cat", appendCodexGPTImage2AspectRatioHint("draw a cat", parsed, "gpt-image-2-codex"))
+	})
+
+	t.Run("irregular or unparseable sizes skip hint", func(t *testing.T) {
+		for _, size := range []string{"1312x1199", "1000x777", "not-a-size"} {
+			t.Run(size, func(t *testing.T) {
+				parsed := &OpenAIImagesRequest{Prompt: "draw a cat", Size: size, ExplicitSize: true}
+				body, _, err := buildOpenAIImagesOAuthPayloadForContext(context.Background(), parsed, "gpt-image-2")
+				require.NoError(t, err)
+				require.Equal(t, "draw a cat", gjson.GetBytes(body, "prompt").String())
+			})
+		}
+	})
+
+	t.Run("edits append hint unless mask or markup is present", func(t *testing.T) {
+		pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+		baseEdit := func() *OpenAIImagesRequest {
+			return &OpenAIImagesRequest{
+				Endpoint:       openAIImagesEditsEndpoint,
+				Prompt:         "change background to sunset",
+				Size:           "1024x1536",
+				ExplicitSize:   true,
+				InputImageURLs: []string{"data:image/png;base64,AA=="},
+			}
+		}
+
+		body, target, err := buildOpenAIImagesOAuthPayloadForContext(context.Background(), baseEdit(), "gpt-image-2")
+		require.NoError(t, err)
+		require.Equal(t, "https://chatgpt.com/backend-api/codex/images/edits", target)
+		require.Equal(t, "change background to sunset\n\nUse a 2:3 portrait aspect ratio.", gjson.GetBytes(body, "prompt").String())
+
+		withMaskURL := baseEdit()
+		withMaskURL.MaskImageURL = "data:image/png;base64,AA=="
+		body, _, err = buildOpenAIImagesOAuthPayloadForContext(context.Background(), withMaskURL, "gpt-image-2")
+		require.NoError(t, err)
+		require.Equal(t, "change background to sunset", gjson.GetBytes(body, "prompt").String())
+
+		withMaskUpload := baseEdit()
+		withMaskUpload.MaskUpload = &OpenAIImagesUpload{ContentType: "image/png", Data: pngBytes}
+		body, _, err = buildOpenAIImagesOAuthPayloadForContext(context.Background(), withMaskUpload, "gpt-image-2")
+		require.NoError(t, err)
+		require.Equal(t, "change background to sunset", gjson.GetBytes(body, "prompt").String())
+
+		withMarkupURL := baseEdit()
+		withMarkupURL.MarkupImageURL = "data:image/png;base64,AA=="
+		body, _, err = buildOpenAIImagesOAuthPayloadForContext(context.Background(), withMarkupURL, "gpt-image-2")
+		require.NoError(t, err)
+		require.Equal(t, "change background to sunset", gjson.GetBytes(body, "prompt").String())
+
+		withMarkupUpload := baseEdit()
+		withMarkupUpload.MarkupUpload = &OpenAIImagesUpload{ContentType: "image/png", Data: pngBytes}
+		body, _, err = buildOpenAIImagesOAuthPayloadForContext(context.Background(), withMarkupUpload, "gpt-image-2")
+		require.NoError(t, err)
+		require.Equal(t, "change background to sunset", gjson.GetBytes(body, "prompt").String())
+	})
+
+	t.Run("existing aspect ratio in prompt skips hint while times and scores still append", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			prompt     string
+			wantAppend bool
+		}{
+			{name: "standard ASCII ratio", prompt: "a cyber cat, 16:9", wantAppend: false},
+			{name: "full-width colon ratio", prompt: "画一只橘猫 3：4", wantAppend: false},
+			{name: "spaced ratio with keyword", prompt: "a poster with aspect ratio 4 : 3", wantAppend: false},
+			{name: "Chinese label immediately followed by ratio", prompt: "比例：16：9 的电影海报", wantAppend: false},
+			{name: "non-canonical ratio with flag", prompt: "cinematic shot --ar 5:7", wantAppend: false},
+			{name: "explicit square aspect ratio phrase", prompt: "minimalist logo in square aspect ratio", wantAppend: false},
+			{name: "clock time 12:30", prompt: "a vintage wall clock showing 12:30", wantAppend: true},
+			{name: "clock time with leading zero", prompt: "digital display showing 03:04", wantAppend: true},
+			{name: "clock time with meridiem", prompt: "coffee shop scene at 3:2 pm", wantAppend: true},
+			{name: "unreduced clock time 10:20", prompt: "train station board showing 10:20", wantAppend: true},
+			{name: "chained timestamp", prompt: "VHS frame timestamp 12:03:04", wantAppend: true},
+			{name: "English score", prompt: "stadium scoreboard showing score 2:1", wantAppend: true},
+			{name: "Chinese score", prompt: "球场大屏比分 3:2", wantAppend: true},
+			{name: "subject word portrait", prompt: "a studio portrait of a young woman", wantAppend: true},
+			{name: "subject word landscape", prompt: "a mountain landscape at sunset", wantAppend: true},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				parsed := &OpenAIImagesRequest{Prompt: tc.prompt, Size: "1536x1024", ExplicitSize: true}
+				body, _, err := buildOpenAIImagesOAuthPayloadForContext(context.Background(), parsed, "gpt-image-2")
+				require.NoError(t, err)
+				want := tc.prompt
+				if tc.wantAppend {
+					want += "\n\nUse a 3:2 landscape aspect ratio."
+				}
+				require.Equal(t, want, gjson.GetBytes(body, "prompt").String())
+			})
+		}
+	})
+}
