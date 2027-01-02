@@ -244,13 +244,29 @@ func (c *openAIWSGatedConn) Close() error {
 	return nil
 }
 
-// runOpenAIWSCodexThreadPair 用 OAuth 账号（抢占只对 OAuth ctx_pool 生效）跑两条并发接入：
+type openAIWSCodexPairRequest struct {
+	headers http.Header
+	body    string
+}
+
+func dialOpenAIWSExecutionScopeClientWithHeaders(t *testing.T, wsURL string, header http.Header) *coderws.Conn {
+	t.Helper()
+	dialCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsURL, "http"), &coderws.DialOptions{HTTPHeader: header})
+	require.NoError(t, err)
+	return conn
+}
+
+// runOpenAIWSCodexRequestPair 用 OAuth ctx_pool 账号跑两条并发接入：
 // A 的请求发到上游后 B 才接入并立即完成，B 完成后才放行 A 的上游事件。
 // 返回 A 与 B 的服务端返回值、A 客户端读结果的错误。
-func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverErrs []error, aReadErr error) {
+func runOpenAIWSCodexRequestPair(t *testing.T, reqA, reqB openAIWSCodexPairRequest, expectPreempt bool) (serverErrs []error, aReadErr error) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	cfg := newOpenAIWSExecutionScopeTestConfig()
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	cfg.Gateway.OpenAIWS.IngressModeDefault = OpenAIWSIngressModeCtxPool
 
 	gatedConn := newOpenAIWSGatedConn(`{"type":"response.completed","response":{"id":"resp_thread_a","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
 	fastConn := &openAIWSCaptureConn{
@@ -281,7 +297,10 @@ func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverEr
 		Schedulable: true,
 		Concurrency: 2,
 		Credentials: map[string]any{"access_token": "test-token"},
-		Extra:       map[string]any{"openai_oauth_responses_websockets_v2_enabled": true},
+		Extra: map[string]any{
+			"openai_oauth_responses_websockets_v2_enabled": true,
+			"openai_oauth_responses_websockets_v2_mode":    OpenAIWSIngressModeCtxPool,
+		},
 	}
 
 	serverErrCh := make(chan error, 2)
@@ -310,18 +329,18 @@ func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverEr
 	}))
 	defer wsServer.Close()
 
-	connA := dialOpenAIWSExecutionScopeClient(t, wsServer.URL, threadA)
+	connA := dialOpenAIWSExecutionScopeClientWithHeaders(t, wsServer.URL, reqA.headers)
 	defer func() { _ = connA.CloseNow() }()
-	writeOpenAIWSExecutionScopeRequest(t, connA, `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"thread a"}]}`)
+	writeOpenAIWSExecutionScopeRequest(t, connA, reqA.body)
 	select {
 	case <-gatedConn.sent:
 	case <-time.After(3 * time.Second):
 		t.Fatal("A 的请求应先到达上游")
 	}
 
-	connB := dialOpenAIWSExecutionScopeClient(t, wsServer.URL, threadB)
+	connB := dialOpenAIWSExecutionScopeClientWithHeaders(t, wsServer.URL, reqB.headers)
 	defer func() { _ = connB.CloseNow() }()
-	writeOpenAIWSExecutionScopeRequest(t, connB, `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"thread b"}]}`)
+	writeOpenAIWSExecutionScopeRequest(t, connB, reqB.body)
 	readCtxB, cancelB := context.WithTimeout(context.Background(), 3*time.Second)
 	_, completedB, readErrB := connB.Read(readCtxB)
 	cancelB()
@@ -338,10 +357,10 @@ func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverEr
 			break
 		}
 		require.Equal(t, "resp_thread_a", gjson.GetBytes(completedA, "response.id").String())
-		if threadA != threadB {
+		if !expectPreempt {
 			break
 		}
-		// 抢占关闭帧异步发送，已在飞的响应可能先到达；同线程必须继续读到关闭帧。
+		// 抢占关闭帧异步发送，已在飞的响应可能先到达；预期抢占时必须继续读到关闭帧。
 	}
 	cancelA()
 	if aReadErr == nil {
@@ -358,6 +377,25 @@ func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverEr
 		}
 	}
 	return serverErrs, aReadErr
+}
+
+// runOpenAIWSCodexThreadPair 用 OAuth 账号（抢占只对 OAuth ctx_pool 生效）跑两条并发接入：
+// A 的请求发到上游后 B 才接入并立即完成，B 完成后才放行 A 的上游事件。
+// 返回 A 与 B 的服务端返回值、A 客户端读结果的错误。
+func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverErrs []error, aReadErr error) {
+	t.Helper()
+	makeReq := func(threadID, content string) openAIWSCodexPairRequest {
+		header := http.Header{}
+		header.Set("session-id", "root-session")
+		if threadID != "" {
+			header.Set(openAIWSTurnMetadataHeader, `{"session_id":"root-session","thread_id":"`+threadID+`"}`)
+		}
+		return openAIWSCodexPairRequest{
+			headers: header,
+			body:    `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"` + content + `"}]}`,
+		}
+	}
+	return runOpenAIWSCodexRequestPair(t, makeReq(threadA, "thread a"), makeReq(threadB, "thread b"), threadA == threadB)
 }
 
 func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexThreadsDoNotPreemptEachOther(t *testing.T) {
@@ -384,6 +422,73 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_SameCodexThreadS
 		}
 	}
 	require.Equal(t, 1, preempted, "应恰好有一条会话被抢占")
+}
+
+func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_AsyncCompactionDoesNotPreemptSameThreadTurn(t *testing.T) {
+	turnHeaders := http.Header{}
+	turnHeaders.Set("session-id", "root-session")
+	turnHeaders.Set(openAIWSThreadIDHeader, "thread-async")
+	turnHeaders.Set(openAIWSTurnMetadataHeader, `{"session_id":"root-session","thread_id":"thread-async","request_kind":"turn"}`)
+	turnReq := openAIWSCodexPairRequest{
+		headers: turnHeaders,
+		body:    `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"foreground turn"}]}`,
+	}
+
+	t.Run("explicit request_kind compaction", func(t *testing.T) {
+		compactionHeaders := http.Header{}
+		compactionHeaders.Set("session-id", "root-session")
+		compactionHeaders.Set(openAIWSThreadIDHeader, "thread-async")
+		compactionHeaders.Set(openAIWSTurnMetadataHeader, `{"session_id":"root-session","thread_id":"thread-async","request_kind":"compaction"}`)
+		compactionReq := openAIWSCodexPairRequest{
+			headers: compactionHeaders,
+			body:    `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"history"},{"type":"compaction_trigger"}]}`,
+		}
+
+		serverErrs, aReadErr := runOpenAIWSCodexRequestPair(t, turnReq, compactionReq, false)
+		require.NoError(t, aReadErr, "同线程并发 compaction 不得 1013 抢占在飞 turn")
+		for _, err := range serverErrs {
+			require.NoError(t, err)
+		}
+	})
+
+	t.Run("compaction_trigger without request_kind", func(t *testing.T) {
+		compactionHeaders := http.Header{}
+		compactionHeaders.Set("session-id", "root-session")
+		compactionHeaders.Set(openAIWSThreadIDHeader, "thread-async")
+		compactionReq := openAIWSCodexPairRequest{
+			headers: compactionHeaders,
+			body:    `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"history"},{"type":"compaction_trigger"}]}`,
+		}
+
+		serverErrs, aReadErr := runOpenAIWSCodexRequestPair(t, turnReq, compactionReq, false)
+		require.NoError(t, aReadErr, "剥离 request_kind 后带 compaction_trigger 的同线程压缩也不得 1013 抢占在飞 turn")
+		for _, err := range serverErrs {
+			require.NoError(t, err)
+		}
+	})
+
+	t.Run("same-thread turn reconnect still preempts with 1013", func(t *testing.T) {
+		turnReconnect := openAIWSCodexPairRequest{
+			headers: turnHeaders.Clone(),
+			body:    `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"foreground turn retry"}]}`,
+		}
+
+		serverErrs, aReadErr := runOpenAIWSCodexRequestPair(t, turnReq, turnReconnect, true)
+		require.Error(t, aReadErr, "同线程 turn 重连仍必须 1013 抢占旧 turn 连接")
+		var closeErr coderws.CloseError
+		require.True(t, errors.As(aReadErr, &closeErr), "被抢占的 turn 应收到关闭帧: %v", aReadErr)
+		require.Equal(t, coderws.StatusTryAgainLater, closeErr.Code)
+		require.Equal(t, openAIWSSessionPreemptedCloseReason, closeErr.Reason)
+		preempted := 0
+		for _, err := range serverErrs {
+			if IsOpenAIWSSessionPreemptedError(err) {
+				preempted++
+			} else {
+				require.NoError(t, err)
+			}
+		}
+		require.Equal(t, 1, preempted, "应恰好有一条 turn 会话被抢占")
+	})
 }
 
 func startOpenAIWSLineageTestServer(

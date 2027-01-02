@@ -488,6 +488,92 @@ func TestOpenAIWSIngressSessionPreemptionKeepsDetachedRequestsApart(t *testing.T
 	require.NoError(t, scorerCtx.Err())
 }
 
+func TestOpenAIWSIngressSessionPreemptionIsolatesCompactionFromTurn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	turnMessage := []byte(`{"type":"response.create","input":[{"role":"user","content":"hello"}]}`)
+	compactionTriggerMessage := []byte(`{"type":"response.create","input":[{"role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
+
+	// 1. Concurrent turn + explicit request_kind="compaction" on the same thread_id must not preempt each other.
+	turnCtx, turnCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-a", "turn"), account, turnMessage,
+	)
+	require.True(t, armed)
+	defer turnCleanup()
+
+	compactionCtx, compactionCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-a", "compaction"), account, compactionTriggerMessage,
+	)
+	require.True(t, armed)
+	defer compactionCleanup()
+	require.NoError(t, turnCtx.Err(), "concurrent compaction on the same thread must not preempt the user turn")
+	require.NoError(t, compactionCtx.Err())
+
+	// 2. Compaction reconnect (even when x-codex-turn-metadata omits request_kind) preempts prior compaction only.
+	triggerOnlyCompactionCtx, triggerOnlyCompactionCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexContext(11, "thread-a"), account, compactionTriggerMessage,
+	)
+	require.True(t, armed)
+	defer triggerOnlyCompactionCleanup()
+	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(compactionCtx)), "compaction reconnect must preempt prior compaction")
+	require.NoError(t, turnCtx.Err(), "compaction reconnect must leave the active turn untouched")
+	require.NoError(t, triggerOnlyCompactionCtx.Err())
+
+	// 3. Compaction reconnect with stale request_kind="turn" + compaction_trigger also stays in the compaction lane.
+	staleTurnCompactionCtx, staleTurnCompactionCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-a", "turn"), account, compactionTriggerMessage,
+	)
+	require.True(t, armed)
+	defer staleTurnCompactionCleanup()
+	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(triggerOnlyCompactionCtx)), "compaction with stale request_kind=turn must preempt prior compaction")
+	require.NoError(t, turnCtx.Err(), "compaction with stale request_kind=turn must leave the active turn untouched")
+	require.NoError(t, staleTurnCompactionCtx.Err())
+
+	// 4. Turn / prewarm reconnect still preempts prior turn without affecting compaction.
+	prewarmCtx, prewarmCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-a", "prewarm"), account, turnMessage,
+	)
+	require.True(t, armed)
+	defer prewarmCleanup()
+	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(turnCtx)), "prewarm reconnect must preempt prior turn")
+	require.NoError(t, staleTurnCompactionCtx.Err(), "prewarm reconnect must leave compaction untouched")
+
+	turnRetryCtx, turnRetryCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-a", "turn"), account, turnMessage,
+	)
+	require.True(t, armed)
+	defer turnRetryCleanup()
+	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(prewarmCtx)), "turn reconnect must preempt prior prewarm")
+	require.NoError(t, staleTurnCompactionCtx.Err(), "turn reconnect must leave compaction untouched")
+	require.NoError(t, turnRetryCtx.Err())
+
+	// 5. Proxy stripping x-codex-turn-metadata entirely (thread-id header only + compaction_trigger) also stays isolated from turn.
+	turnB, turnBCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-b", "turn"), account, turnMessage,
+	)
+	require.True(t, armed)
+	defer turnBCleanup()
+
+	strippedCompactionReq := newOpenAIWSPreemptCodexContext(11, "")
+	strippedCompactionReq.Request.Header.Set(openAIWSThreadIDHeader, "thread-b")
+	strippedCompactionCtx, strippedCompactionCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), strippedCompactionReq, account, compactionTriggerMessage,
+	)
+	require.True(t, armed)
+	defer strippedCompactionCleanup()
+	require.NoError(t, turnB.Err(), "compaction_trigger without request_kind must not preempt concurrent turn")
+	require.NoError(t, strippedCompactionCtx.Err())
+
+	_, explicitCompactionBCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-b", "compaction"), account, compactionTriggerMessage,
+	)
+	require.True(t, armed)
+	defer explicitCompactionBCleanup()
+	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(strippedCompactionCtx)), "explicit compaction reconnect must preempt prior compaction_trigger session")
+	require.NoError(t, turnB.Err(), "compaction reconnect on thread-b must leave turn untouched")
+}
+
 func TestOpenAIWSIngressSessionPreemptionSkipsContentOnlyIdentity(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(7)

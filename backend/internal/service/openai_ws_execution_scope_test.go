@@ -101,8 +101,37 @@ func TestResolveOpenAIWSExecutionLane(t *testing.T) {
 			want:    "",
 		},
 		{
-			name:    "compaction shares the turn lane",
+			name:    "compaction gets its own lane",
 			headers: map[string]string{openAIWSTurnMetadataHeader: `{"thread_id":"t","request_kind":"compaction"}`},
+			want:    "kind=compaction",
+		},
+		{
+			name: "compaction declared in body client_metadata gets its own lane",
+			body: `{"client_metadata":{"x-codex-turn-metadata":"{\"thread_id\":\"t\",\"request_kind\":\"compaction\"}"}}`,
+			want: "kind=compaction",
+		},
+		{
+			name:    "compaction_trigger without turn metadata header gets compaction lane",
+			headers: map[string]string{openAIWSThreadIDHeader: "t"},
+			body:    `{"type":"response.create","input":[{"role":"user","content":"hi"},{"type":"compaction_trigger"}]}`,
+			want:    "kind=compaction",
+		},
+		{
+			name:    "compaction_trigger with missing request_kind gets compaction lane",
+			headers: map[string]string{openAIWSTurnMetadataHeader: `{"thread_id":"t"}`},
+			body:    `{"type":"response.create","input":[{"role":"user","content":"hi"},{"type":"compaction_trigger"}]}`,
+			want:    "kind=compaction",
+		},
+		{
+			name:    "compaction_trigger with stale request_kind turn gets compaction lane",
+			headers: map[string]string{openAIWSTurnMetadataHeader: `{"thread_id":"t","request_kind":"turn"}`},
+			body:    `{"type":"response.create","input":[{"role":"user","content":"hi"},{"type":"compaction_trigger"}]}`,
+			want:    "kind=compaction",
+		},
+		{
+			name:    "plain turn mentioning compaction_trigger in message stays in main lane",
+			headers: map[string]string{openAIWSTurnMetadataHeader: `{"thread_id":"t","request_kind":"turn"}`},
+			body:    `{"type":"response.create","input":[{"type":"message","role":"user","content":"compaction_trigger"}]}`,
 			want:    "",
 		},
 		{
@@ -211,7 +240,27 @@ func TestResolveOpenAIWSExecutionScope(t *testing.T) {
 	require.Equal(t, "thread-a", memoryThread)
 	require.NotEqual(t, byThread, byMemory, "同线程的记忆整理请求不得与用户 turn 同键")
 	require.Equal(t, byMemory, scopeOf(memoryHeaders, bodyRetry, 11), "记忆整理重连仍命中同一键")
-	for _, kind := range []string{"turn", "prewarm", "compaction"} {
+	compactionHeaders := map[string]string{
+		"session-id":               "root-session",
+		openAIWSTurnMetadataHeader: `{"session_id":"root-session","thread_id":"thread-a","request_kind":"compaction"}`,
+	}
+	byCompaction, compactionThread := resolveOpenAIWSExecutionScope(newOpenAIWSExecutionScopeTestContext(compactionHeaders), bodyFirst, 11)
+	require.Len(t, byCompaction, 16)
+	require.Equal(t, "thread-a", compactionThread)
+	require.NotEqual(t, byThread, byCompaction, "同线程的上下文压缩请求不得与用户 turn 同键")
+	require.NotEqual(t, byMemory, byCompaction, "上下文压缩不得与记忆整理同键")
+	require.Equal(t, byCompaction, scopeOf(compactionHeaders, bodyRetry, 11), "上下文压缩重连仍命中同一键")
+	bodyCompactionTrigger := []byte(`{"type":"response.create","model":"gpt-5.1","instructions":"sys","input":[{"role":"user","content":"first"},{"type":"compaction_trigger"}]}`)
+	require.Equal(t, byCompaction, scopeOf(threadHeaders, bodyCompactionTrigger, 11), "缺失 request_kind 时 compaction_trigger 仍落入 compaction 道")
+	require.Equal(t, byCompaction, scopeOf(map[string]string{openAIWSThreadIDHeader: "thread-a"}, bodyCompactionTrigger, 11), "剥离 turn metadata 头时 compaction_trigger 仍落入 compaction 道")
+	turnHeaders := map[string]string{
+		"session-id":               "root-session",
+		openAIWSTurnMetadataHeader: `{"session_id":"root-session","thread_id":"thread-a","request_kind":"turn"}`,
+	}
+	require.Equal(t, byCompaction, scopeOf(turnHeaders, bodyCompactionTrigger, 11), "过期 request_kind=turn 带 compaction_trigger 仍落入 compaction 道")
+	bodyClientMetaCompaction := []byte(`{"type":"response.create","input":"hi","client_metadata":{"x-codex-turn-metadata":"{\"thread_id\":\"thread-a\",\"request_kind\":\"compaction\"}"}}`)
+	require.Equal(t, byCompaction, scopeOf(nil, bodyClientMetaCompaction, 11), "body client_metadata 中的 compaction 落入同一 compaction 道")
+	for _, kind := range []string{"turn", "prewarm"} {
 		sameLane := map[string]string{
 			"session-id":               "root-session",
 			openAIWSTurnMetadataHeader: `{"session_id":"root-session","thread_id":"thread-a","request_kind":"` + kind + `"}`,
@@ -233,6 +282,10 @@ func TestResolveOpenAIWSExecutionScope(t *testing.T) {
 	require.NotEqual(t, bySession, scopeOf(sessionOnly, bodyFirst, 12))
 	sessionMemory := []byte(`{"type":"response.create","input":"hi","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"memory\"}"}}`)
 	require.NotEqual(t, bySession, scopeOf(sessionOnly, sessionMemory, 11), "只有会话标识时记忆整理也单独成道")
+	sessionCompaction := []byte(`{"type":"response.create","input":[{"type":"compaction_trigger"}]}`)
+	sessionCompactionMeta := []byte(`{"type":"response.create","input":"hi","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}}`)
+	require.NotEqual(t, bySession, scopeOf(sessionOnly, sessionCompaction, 11), "只有会话标识时原生压缩也单独成道")
+	require.Equal(t, scopeOf(sessionOnly, sessionCompaction, 11), scopeOf(sessionOnly, sessionCompactionMeta, 11), "只有会话标识时 compaction_trigger 与 request_kind=compaction 共用 compaction 道")
 
 	byCacheKey := scopeOf(nil, []byte(`{"type":"response.create","prompt_cache_key":"cache-1","input":"hi"}`), 11)
 	require.Len(t, byCacheKey, 16)
