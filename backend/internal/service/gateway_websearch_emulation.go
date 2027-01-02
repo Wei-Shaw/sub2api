@@ -30,6 +30,7 @@ const (
 	webSearchMsgIDPrefix       = "msg_ws_"
 	webSearchToolUseIDPrefix   = "srvtoolu_ws_"
 	tokenEstimateDivisor       = 4
+	webSearchEmulationEndpoint = "web_search_emulation"
 
 	// featureKeyWebSearchEmulation is the key used in Account.Extra and Channel.FeaturesConfig.
 	featureKeyWebSearchEmulation = "web_search_emulation"
@@ -190,6 +191,7 @@ func writeEmulatedWebSearch(
 
 	resp, providerName, err := doWebSearch(ctx, account, query)
 	if err != nil {
+		SetOpsUpstreamEndpoint(c, webSearchEmulationEndpoint)
 		// Proxy unavailable → trigger account switch via UpstreamFailoverError
 		if errors.Is(err, websearch.ErrProxyUnavailable) {
 			return nil, &UpstreamFailoverError{
@@ -261,7 +263,7 @@ func writeWebSearchStreamResponse(
 	}
 	w.Flush()
 
-	return &ForwardResult{Model: model, Duration: time.Since(startTime), Usage: ClaudeUsage{}}, nil
+	return &ForwardResult{Model: model, UpstreamEndpoint: webSearchEmulationEndpoint, Duration: time.Since(startTime), Usage: ClaudeUsage{}}, nil
 }
 
 func setSSEHeaders(c *gin.Context) {
@@ -386,7 +388,7 @@ func writeWebSearchNonStreamResponse(
 	}
 	c.Data(http.StatusOK, "application/json", body)
 
-	return &ForwardResult{Model: model, Duration: time.Since(startTime), Usage: ClaudeUsage{}}, nil
+	return &ForwardResult{Model: model, UpstreamEndpoint: webSearchEmulationEndpoint, Duration: time.Since(startTime), Usage: ClaudeUsage{}}, nil
 }
 
 // --- Helpers ---
