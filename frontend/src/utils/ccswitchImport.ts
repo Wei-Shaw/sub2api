@@ -13,6 +13,7 @@ export interface CcSwitchImportConfig {
 }
 
 export interface CcSwitchImportDeeplinkInput {
+  homepage: string
   baseUrl: string
   platform?: GroupPlatform | null
   clientType: CcSwitchClientType
@@ -119,7 +120,7 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     ['resource', 'provider'],
     ['app', config.app],
     ['name', input.providerName],
-    ['homepage', input.baseUrl],
+    ['homepage', input.homepage],
     ['endpoint', config.endpoint],
     ['apiKey', input.apiKey],
     ['configFormat', 'json'],

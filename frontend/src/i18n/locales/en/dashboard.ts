@@ -71,6 +71,7 @@ export default {
     searchPlaceholder: 'Search name or key...',
     endpoints: {
       title: 'API Endpoints',
+      selectHint: 'Use this endpoint for setup instructions and CC Switch imports',
       default: 'Default',
       copied: 'Copied',
       copiedHint: 'Copied to clipboard',

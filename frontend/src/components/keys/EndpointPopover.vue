@@ -7,7 +7,10 @@ import type { CustomEndpoint } from '@/types'
 const props = defineProps<{
   apiBaseUrl: string
   customEndpoints: CustomEndpoint[]
+  selectedUrl: string
 }>()
+
+const emit = defineEmits<{ select: [url: string] }>()
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -26,6 +29,7 @@ const allEndpoints = computed(() => {
     })
   }
   for (const ep of props.customEndpoints) {
+    if (!ep.endpoint || items.some((item) => item.endpoint === ep.endpoint)) continue
     items.push({ ...ep, isDefault: false })
   }
   return items
@@ -64,21 +68,42 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="allEndpoints.length > 0" class="flex flex-wrap gap-2">
+  <div
+    v-if="allEndpoints.length > 0"
+    role="radiogroup"
+    :aria-label="t('keys.endpoints.title')"
+    class="flex flex-wrap gap-2"
+  >
     <div
-      v-for="(item, index) in allEndpoints"
-      :key="index"
-      class="flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs transition-colors hover:border-primary-200 dark:border-dark-600 dark:bg-dark-800 dark:hover:border-primary-700"
+      v-for="item in allEndpoints"
+      :key="item.endpoint"
+      class="flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors"
+      :class="selectedUrl === item.endpoint
+        ? 'border-primary-500 bg-primary-50 dark:border-primary-400 dark:bg-primary-900/30'
+        : 'border-gray-200 bg-white hover:border-primary-200 dark:border-dark-600 dark:bg-dark-800 dark:hover:border-primary-700'"
     >
-      <span class="font-medium text-gray-600 dark:text-gray-300">{{ item.name }}</span>
-      <span
-        v-if="item.isDefault"
-        class="rounded bg-primary-50 px-1 py-px text-[10px] font-medium leading-tight text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-      >{{ t('keys.endpoints.default') }}</span>
+      <label
+        class="flex cursor-pointer items-center gap-1.5 font-medium text-gray-600 dark:text-gray-300"
+        :title="t('keys.endpoints.selectHint')"
+      >
+        <input
+          type="radio"
+          name="api-endpoint"
+          class="h-3.5 w-3.5 shrink-0 accent-primary-600"
+          :value="item.endpoint"
+          :checked="selectedUrl === item.endpoint"
+          @change="emit('select', item.endpoint)"
+        />
+        {{ item.name }}
+        <span
+          v-if="item.isDefault"
+          class="rounded bg-primary-50 px-1 py-px text-[10px] font-medium leading-tight text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
+        >{{ t('keys.endpoints.default') }}</span>
+      </label>
 
       <span class="text-gray-300 dark:text-dark-500">|</span>
 
-      <div class="group/endpoint relative flex items-center gap-1.5">
+      <div class="group/endpoint relative flex min-w-0 items-center gap-1.5">
         <div
           class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 w-max max-w-[24rem] -translate-x-1/2 translate-y-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left opacity-0 shadow-[0_14px_36px_-20px_rgba(15,23,42,0.35)] ring-1 ring-slate-200/80 transition-all duration-150 group-hover/endpoint:translate-y-0 group-hover/endpoint:opacity-100 group-focus-within/endpoint:translate-y-0 group-focus-within/endpoint:opacity-100 dark:border-slate-700 dark:bg-slate-900 dark:ring-slate-700/70"
         >
@@ -99,7 +124,7 @@ onBeforeUnmount(() => {
         </div>
 
         <code
-          class="cursor-pointer font-mono text-gray-500 decoration-gray-400 decoration-dashed underline-offset-2 hover:text-primary-600 hover:underline focus:text-primary-600 focus:underline focus:outline-none dark:text-gray-400 dark:decoration-gray-500 dark:hover:text-primary-400 dark:focus:text-primary-400"
+          class="cursor-pointer break-all font-mono text-gray-500 decoration-gray-400 decoration-dashed underline-offset-2 hover:text-primary-600 hover:underline focus:text-primary-600 focus:underline focus:outline-none dark:text-gray-400 dark:decoration-gray-500 dark:hover:text-primary-400 dark:focus:text-primary-400"
           role="button"
           tabindex="0"
           @click="copy(item.endpoint)"

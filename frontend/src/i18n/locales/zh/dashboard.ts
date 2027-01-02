@@ -71,6 +71,7 @@ export default {
     searchPlaceholder: '搜索名称或Key...',
     endpoints: {
       title: 'API 端点',
+      selectHint: '在使用说明和 CC Switch 导入中使用此端点',
       default: '默认',
       copied: '已复制',
       copiedHint: '已复制到剪贴板',

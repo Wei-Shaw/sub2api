@@ -241,9 +241,7 @@ const mountView = async () => {
         Select: SelectStub,
         SearchInput: SearchInputStub,
         Icon: IconStub,
-        UseKeyModal: true,
         BulkEditKeysModal: true,
-        EndpointPopover: true,
         GroupBadge: true,
         GroupOptionItem: true,
         Teleport: true,
@@ -298,6 +296,210 @@ describe('user KeysView column settings', () => {
     getAvailableGroups.mockResolvedValue([])
     getUserGroupRates.mockResolvedValue({})
     isCurrentStep.mockReturnValue(false)
+  })
+
+  const hk = { name: 'Hong Kong', endpoint: 'https://hk.example.com/proxy/v1/', description: '' }
+  const backup = { name: 'Backup', endpoint: 'https://backup.example.com', description: '' }
+  const settings = {
+    site_name: 'Example Site',
+    api_base_url: 'https://api.example.com',
+    custom_endpoints: [hk, backup],
+  }
+  const selectedUrls = (wrapper: VueWrapper) =>
+    wrapper.findAll<HTMLInputElement>('input[name="api-endpoint"]:checked').map((radio) => radio.element.value)
+  const mockKeyWithPlatform = (platform: string) => {
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Test group', platform } }],
+      total: 1, page: 1, page_size: 20, pages: 1,
+    })
+  }
+
+  it('waits for settings before exposing setup and import with a restored endpoint', async () => {
+    let resolveSettings!: (value: typeof settings) => void
+    getPublicSettings.mockReturnValueOnce(new Promise<typeof settings>((resolve) => {
+      resolveSettings = resolve
+    }))
+    localStorage.setItem('api-key-selected-endpoint', hk.endpoint)
+    mockKeyWithPlatform('anthropic')
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      const guide = getButtonByText(wrapper, 'keys.useKey')
+      const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
+      expect(guide.attributes('disabled')).toBeDefined()
+      expect(importButton.attributes('disabled')).toBeDefined()
+      await guide.trigger('click')
+      await importButton.trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(open).not.toHaveBeenCalled()
+
+      resolveSettings(settings)
+      await flushPromises()
+      await guide.trigger('click')
+      expect(wrapper.get('pre code').text()).toContain(hk.endpoint)
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await importButton.trigger('click')
+      const params = new URL(open.mock.lastCall![0] as string).searchParams
+      expect(params.get('endpoint')).toBe(hk.endpoint)
+      expect(params.get('name')).toBe(settings.site_name)
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('falls back to the site origin without using or clearing an unverified preference if settings fail', async () => {
+    localStorage.setItem('api-key-selected-endpoint', hk.endpoint)
+    getPublicSettings.mockRejectedValueOnce(new Error('Settings unavailable'))
+    mockKeyWithPlatform('anthropic')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = await mountView()
+    try {
+      await getButtonByText(wrapper, 'keys.useKey').trigger('click')
+      expect(wrapper.get('pre code').text()).toContain(window.location.origin)
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      const params = new URL(open.mock.lastCall![0] as string).searchParams
+      expect(params.get('endpoint')).toBe(window.location.origin)
+      expect(localStorage.getItem('api-key-selected-endpoint')).toBe(hk.endpoint)
+    } finally {
+      log.mockRestore()
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('remembers the selected address across renames and reordering and can return to the default', async () => {
+    getPublicSettings.mockResolvedValue(settings)
+    const first = await mountView()
+    expect(selectedUrls(first)).toEqual([settings.api_base_url])
+    await first.get(`input[value="${backup.endpoint}"]`).setValue()
+    expect(selectedUrls(first)).toEqual([backup.endpoint])
+    await first.get(`input[value="${hk.endpoint}"]`).setValue()
+    expect(selectedUrls(first)).toEqual([hk.endpoint])
+    expect(localStorage.getItem('api-key-selected-endpoint')).toBe(hk.endpoint)
+    first.unmount()
+
+    getPublicSettings.mockResolvedValueOnce({
+      ...settings, custom_endpoints: [backup, { ...hk, name: 'Renamed' }],
+    })
+    const restored = await mountView()
+    expect(selectedUrls(restored)).toEqual([hk.endpoint])
+    expect(restored.get('input:checked').element.closest('label')?.textContent).toContain('Renamed')
+    await restored.get(`input[value="${settings.api_base_url}"]`).setValue()
+    expect(selectedUrls(restored)).toEqual([settings.api_base_url])
+    expect(localStorage.getItem('api-key-selected-endpoint')).toBeNull()
+    restored.unmount()
+  })
+
+  it.each([
+    [hk.endpoint, [backup]],
+    [hk.endpoint, [{ ...hk, endpoint: 'https://new.example.com' }]],
+    ['invalid', [hk]],
+    ['https://hk.example.com.evil.test/proxy/v1/', [hk]],
+  ] as const)('rejects a missing or unconfigured endpoint %s', async (saved, custom_endpoints) => {
+    localStorage.setItem('api-key-selected-endpoint', saved)
+    getPublicSettings.mockResolvedValueOnce({ ...settings, custom_endpoints })
+    mockKeyWithPlatform('anthropic')
+    const wrapper = await mountView()
+    expect(selectedUrls(wrapper)).toEqual([settings.api_base_url])
+    expect(localStorage.getItem('api-key-selected-endpoint')).toBeNull()
+    await getButtonByText(wrapper, 'keys.useKey').trigger('click')
+    expect(wrapper.get('pre code').text()).toContain(settings.api_base_url)
+    expect(wrapper.get('pre code').text()).not.toContain(saved)
+    wrapper.unmount()
+  })
+
+  it('uses the site origin by default and keeps the homepage fixed when switching endpoints', async () => {
+    getPublicSettings.mockResolvedValueOnce({ ...settings, api_base_url: '' })
+    mockKeyWithPlatform('anthropic')
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      expect(selectedUrls(wrapper)).toEqual([window.location.origin])
+      for (const url of [window.location.origin, hk.endpoint, backup.endpoint]) {
+        await wrapper.get(`input[value="${url}"]`).setValue()
+        await getButtonByText(wrapper, 'keys.useKey').trigger('click')
+        expect(wrapper.get('pre code').text()).toContain(`ANTHROPIC_BASE_URL="${url}"`)
+        await wrapper.get('[data-test="close-dialog"]').trigger('click')
+        await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+        const params = new URL(open.mock.lastCall![0] as string).searchParams
+        expect(params.get('name')).toBe(settings.site_name)
+        expect(params.get('homepage')).toBe(window.location.origin)
+        expect(params.get('endpoint')).toBe(url)
+      }
+      expect(listKeys).toHaveBeenCalledTimes(1)
+      expect(getPublicSettings).toHaveBeenCalledTimes(1)
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    ['gemini', '', ''],
+    ['antigravity', 'claudeCode', '/antigravity'],
+    ['composite', 'claudeCode', ''],
+    ['grok', '', '/v1'],
+  ])('keeps the %s client path on a restored endpoint', async (platform, choice, suffix) => {
+    const url = 'https://backup.example.com/gateway'
+    localStorage.setItem('api-key-selected-endpoint', url)
+    getPublicSettings.mockResolvedValueOnce({ ...settings, custom_endpoints: [{ ...backup, endpoint: url }] })
+    mockKeyWithPlatform(platform)
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      await getButtonByText(wrapper, 'keys.useKey').trigger('click')
+      expect(wrapper.get('pre code').text()).toContain(url + suffix)
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      if (choice) await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+      const params = new URL(open.mock.lastCall![0] as string).searchParams
+      expect(params.get('homepage')).toBe(window.location.origin)
+      expect(params.get('endpoint')).toBe(url + suffix)
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['openai', 'composite'])('uses the selected endpoint for %s Codex setup, catalog and usage', async (platform) => {
+    getPublicSettings.mockResolvedValueOnce(settings)
+    mockKeyWithPlatform(platform)
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const fetchCatalog = vi.fn().mockResolvedValue({ ok: true, text: async () => '{"models":[]}' })
+    vi.stubGlobal('fetch', fetchCatalog)
+    try {
+      await wrapper.get(`input[value="${hk.endpoint}"]`).setValue()
+      await getButtonByText(wrapper, 'keys.useKey').trigger('click')
+      if (platform === 'composite') {
+        await getButtonByText(wrapper, 'keys.useKeyModal.cliTabs.codexCli').trigger('click')
+      }
+      const endpoint = 'https://hk.example.com/proxy/v1'
+      const guide = wrapper.findAll('pre code').map((item) => item.text()).join('\n')
+      expect(guide).toContain(`base_url = "${endpoint}"`)
+      expect(guide).toContain(`model_catalog_url = "${endpoint}/models"`)
+      await wrapper.get('[data-testid="codex-model-catalog-mode"]').setValue('file')
+      await wrapper.get('[data-testid="codex-model-catalog-fetch"]').trigger('click')
+      await flushPromises()
+      expect(fetchCatalog).toHaveBeenCalledWith(`${endpoint}/models?format=codex`, expect.any(Object))
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      await getButtonByText(wrapper, 'keys.ccsClientSelect.codexHttp').trigger('click')
+      const params = new URL(open.mock.lastCall![0] as string).searchParams
+      expect(params.get('homepage')).toBe(window.location.origin)
+      expect(params.get('endpoint')).toBe(endpoint)
+      expect(JSON.parse(atob(params.get('config')!)).config).toContain(`base_url = "${endpoint}"`)
+      const script = atob(params.get('usageScript')!).replace('{{baseUrl}}', endpoint)
+      // eslint-disable-next-line no-new-func
+      expect(new Function(`return ${script}`)().request.url).toBe(`${endpoint}/usage`)
+    } finally {
+      vi.unstubAllGlobals()
+      open.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it.each([
@@ -380,7 +582,8 @@ describe('user KeysView column settings', () => {
 
       if (app === 'claude' || app === 'gemini') {
         expect(params.get('endpoint')).toBe(window.location.origin)
-        expect(params.has('config')).toBe(false)
+        expect(params.has('model')).toBe(false)
+        if (app === 'gemini') expect(params.has('config')).toBe(false)
       } else {
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
         const [, provider] = config.split('[model_providers.sub2api]\n')

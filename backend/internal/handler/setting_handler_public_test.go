@@ -53,6 +53,35 @@ func (s *settingHandlerPublicRepoStub) Delete(ctx context.Context, key string) e
 	panic("unexpected Delete call")
 }
 
+func TestSettingHandler_GetPublicSettings_ExposesAPIEndpoints(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const endpoints = `[
+		{"name":"Hong Kong","endpoint":"https://hk.example.com/proxy/v1/","description":"Direct"},
+		{"name":"Backup","endpoint":"https://backup.example.com","description":""}
+	]`
+	repo := &settingHandlerPublicRepoStub{values: map[string]string{
+		service.SettingKeyAPIBaseURL:      "https://api.example.com/",
+		service.SettingKeyCustomEndpoints: endpoints,
+	}}
+	h := NewSettingHandler(service.NewSettingService(repo, &config.Config{}), "test-version")
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+
+	h.GetPublicSettings(c)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var resp struct {
+		Data struct {
+			APIBaseURL      string          `json:"api_base_url"`
+			CustomEndpoints json.RawMessage `json:"custom_endpoints"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+	require.Equal(t, "https://api.example.com/", resp.Data.APIBaseURL)
+	require.JSONEq(t, endpoints, string(resp.Data.CustomEndpoints))
+}
+
 func TestSettingHandler_GetPublicSettings_ExposesForceEmailOnThirdPartySignup(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

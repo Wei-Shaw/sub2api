@@ -25,8 +25,10 @@
           </div>
           <EndpointPopover
             v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
-            :api-base-url="publicSettings?.api_base_url || ''"
+            :api-base-url="defaultApiBaseUrl"
             :custom-endpoints="publicSettings?.custom_endpoints || []"
+            :selected-url="selectedApiBaseUrl"
+            @select="selectApiEndpoint"
           />
           <div v-if="selectedIds.length" class="flex flex-wrap items-center gap-3 text-sm">
             <span class="text-gray-600 dark:text-gray-300">
@@ -405,8 +407,9 @@
             <div class="flex items-center gap-1">
               <!-- Use Key Button -->
               <button
+                :disabled="publicSettingsLoading"
                 @click="openUseKeyModal(row)"
-                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-green-50 hover:text-green-600 disabled:cursor-wait disabled:opacity-50 dark:hover:bg-green-900/20 dark:hover:text-green-400"
               >
                 <Icon name="terminal" size="sm" />
                 <span class="text-xs">{{ t('keys.useKey') }}</span>
@@ -414,8 +417,9 @@
               <!-- Import to CC Switch Button -->
               <button
                 v-if="!publicSettings?.hide_ccs_import_button"
+                :disabled="publicSettingsLoading"
                 @click="importToCcswitch(row)"
-                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/20 dark:hover:text-blue-400"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 disabled:cursor-wait disabled:opacity-50 dark:hover:bg-blue-900/20 dark:hover:text-blue-400"
               >
                 <Icon name="upload" size="sm" />
                 <span class="text-xs">{{ t('keys.importToCcSwitch') }}</span>
@@ -1084,7 +1088,7 @@
     <UseKeyModal
       :show="showUseKeyModal"
       :api-key="selectedKey?.key || ''"
-      :base-url="publicSettings?.api_base_url || ''"
+      :base-url="selectedApiBaseUrl"
       :platform="selectedKey?.group?.platform || null"
       :claude-code-only="selectedKey?.group?.claude_code_only || false"
       :allow-messages-dispatch="selectedKey?.group?.allow_messages_dispatch || false"
@@ -1433,6 +1437,30 @@ const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
 const publicSettings = ref<PublicSettings | null>(null)
+const publicSettingsLoading = ref(true)
+const API_ENDPOINT_KEY = 'api-key-selected-endpoint'
+const preferredApiBaseUrl = ref('')
+const defaultApiBaseUrl = computed(() => publicSettings.value?.api_base_url || window.location.origin)
+// Only use addresses from public settings. A stored preference is just a lookup key.
+const selectedApiBaseUrl = computed(() => {
+  const match = publicSettings.value?.custom_endpoints?.find(({ endpoint }) => endpoint === preferredApiBaseUrl.value)
+  return match?.endpoint || defaultApiBaseUrl.value
+})
+
+const selectApiEndpoint = (url: string) => {
+  preferredApiBaseUrl.value = url
+  try {
+    if (selectedApiBaseUrl.value === defaultApiBaseUrl.value) {
+      preferredApiBaseUrl.value = ''
+      localStorage.removeItem(API_ENDPOINT_KEY)
+    } else {
+      localStorage.setItem(API_ENDPOINT_KEY, selectedApiBaseUrl.value)
+    }
+  } catch {
+    // The current selection still works when browser storage is disabled.
+  }
+}
+
 const dropdownRef = ref<HTMLElement | null>(null)
 const columnDropdownRef = ref<HTMLElement | null>(null)
 const dropdownPosition = ref<{ top?: number; bottom?: number; left: number } | null>(null)
@@ -1688,11 +1716,23 @@ const loadUserGroupRates = async () => {
   }
 }
 
+const restoreApiEndpoint = () => {
+  try {
+    const saved = localStorage.getItem(API_ENDPOINT_KEY)
+    if (saved !== null) selectApiEndpoint(saved)
+  } catch {
+    // Use the default endpoint if browser storage is unavailable.
+  }
+}
+
 const loadPublicSettings = async () => {
   try {
     publicSettings.value = await authAPI.getPublicSettings()
+    restoreApiEndpoint()
   } catch (error) {
     console.error('Failed to load public settings:', error)
+  } finally {
+    publicSettingsLoading.value = false
   }
 }
 
@@ -2055,12 +2095,13 @@ const importToCcswitch = (row: ApiKey) => {
 }
 
 const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
-  const baseUrl = publicSettings.value?.api_base_url || window.location.origin
+  const baseUrl = selectedApiBaseUrl.value
   const platform = row.group?.platform || 'anthropic'
 
   const usageScript = CC_SWITCH_USAGE_SCRIPT
   const providerName = (publicSettings.value?.site_name || 'sub2api').trim() || 'sub2api'
   const deeplink = buildCcSwitchImportDeeplink({
+    homepage: window.location.origin,
     baseUrl,
     platform,
     clientType,
