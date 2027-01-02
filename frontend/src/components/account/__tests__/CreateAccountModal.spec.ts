@@ -144,7 +144,7 @@ const ModelWhitelistSelectorStub = defineComponent({
   >models</button>`,
 })
 
-function mountModal(groups: any[] = []) {
+function mountModal(groups: any[] = [], showQuotaCard = false) {
   return mount(CreateAccountModal, {
     props: { show: true, proxies: [], groups },
     global: {
@@ -159,7 +159,7 @@ function mountModal(groups: any[] = []) {
         ProxyAdBanner: true,
         GroupSelector: GroupSelectorStub,
         ModelWhitelistSelector: ModelWhitelistSelectorStub,
-        QuotaLimitCard: true,
+        QuotaLimitCard: !showQuotaCard,
       },
     },
   })
@@ -581,6 +581,27 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await selectButtonByText(anthropicWrapper, 'admin.accounts.claudeConsole')
     expect(anthropicWrapper.find('[data-testid="create-codex-video-read-bridge-select"]').exists()).toBe(false)
     anthropicWrapper.unmount()
+  })
+
+  it('saves a calendar monthly quota and timezone without enabling daily or weekly limits', async () => {
+    const wrapper = mountModal([], true)
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    const form = wrapper.get('form#create-account-form')
+    await form.get('input[type="text"]').setValue('monthly test')
+    await form.get('input[type="password"]').setValue('test-api-key')
+    const card = wrapper.getComponent({ name: 'QuotaLimitCard' })
+    await card.get('button').trigger('click')
+    const monthly = card.get('[data-quota-dimension="monthly"]')
+    expect(monthly.findAll('select')).toHaveLength(1)
+    await monthly.get('input').setValue('40')
+    await monthly.get('select').setValue('Asia/Shanghai')
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    const extra = createAccountMock.mock.calls[0]?.[0]?.extra
+    expect(extra).toMatchObject({ quota_monthly_limit: 40, quota_reset_timezone: 'Asia/Shanghai' })
+    expect(extra).not.toHaveProperty('quota_daily_limit')
+    expect(extra).not.toHaveProperty('quota_weekly_limit')
   })
 
   it('enables upstream billing probes by default for new OpenAI API key accounts', async () => {

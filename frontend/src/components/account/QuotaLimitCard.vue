@@ -10,6 +10,7 @@ const props = withDefaults(defineProps<{
   totalLimit: number | null
   dailyLimit: number | null
   weeklyLimit: number | null
+  monthlyLimit: number | null
   dailyResetMode: QuotaResetMode | null
   dailyResetHour: number | null
   weeklyResetMode: QuotaResetMode | null
@@ -43,6 +44,7 @@ const emit = defineEmits<{
   'update:totalLimit': [value: number | null]
   'update:dailyLimit': [value: number | null]
   'update:weeklyLimit': [value: number | null]
+  'update:monthlyLimit': [value: number | null]
   'update:dailyResetMode': [value: QuotaResetMode | null]
   'update:dailyResetHour': [value: number | null]
   'update:weeklyResetMode': [value: QuotaResetMode | null]
@@ -63,7 +65,8 @@ const emit = defineEmits<{
 const enabled = computed(() =>
   (props.totalLimit != null && props.totalLimit > 0) ||
   (props.dailyLimit != null && props.dailyLimit > 0) ||
-  (props.weeklyLimit != null && props.weeklyLimit > 0)
+  (props.weeklyLimit != null && props.weeklyLimit > 0) ||
+  (props.monthlyLimit ?? 0) > 0
 )
 
 const localEnabled = ref(enabled.value)
@@ -81,6 +84,7 @@ watch(localEnabled, (val) => {
     emit('update:totalLimit', null)
     emit('update:dailyLimit', null)
     emit('update:weeklyLimit', null)
+    emit('update:monthlyLimit', null)
     emit('update:dailyResetMode', null)
     emit('update:dailyResetHour', null)
     emit('update:weeklyResetMode', null)
@@ -216,6 +220,27 @@ const dailyFixedHint = computed(() =>
           @update:reset-mode="emit('update:weeklyResetMode', $event)"
           @update:reset-hour="emit('update:weeklyResetHour', $event)"
           @update:reset-day="emit('update:weeklyResetDay', $event)"
+          @update:reset-timezone="emit('update:resetTimezone', $event)"
+        />
+
+        <QuotaDimensionRow
+          dim="monthly"
+          :label="t('admin.accounts.quotaMonthlyLimit')"
+          :limit="monthlyLimit"
+          :quota-notify-global-enabled="false"
+          :notify-enabled="null"
+          :notify-threshold="null"
+          :notify-threshold-type="null"
+          reset-mode="fixed"
+          :reset-hour="0"
+          :reset-day="1"
+          :reset-timezone="resetTimezone"
+          hint-rolling=""
+          :hint-fixed="t('admin.accounts.quotaMonthlyLimitHint', { timezone: resetTimezone || 'UTC' })"
+          :hour-options="hourOptions"
+          :day-options="dayOptions"
+          :timezone-options="timezoneOptions"
+          @update:limit="emit('update:monthlyLimit', $event)"
           @update:reset-timezone="emit('update:resetTimezone', $event)"
         />
 

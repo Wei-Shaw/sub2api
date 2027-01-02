@@ -532,7 +532,8 @@ const accountQuotaIncrementReturning = `
 			COALESCE((extra->>'quota_daily_used')::numeric, 0),
 			COALESCE((extra->>'quota_daily_limit')::numeric, 0),
 			COALESCE((extra->>'quota_weekly_used')::numeric, 0),
-			COALESCE((extra->>'quota_weekly_limit')::numeric, 0)`
+			COALESCE((extra->>'quota_weekly_limit')::numeric, 0),
+ COALESCE((extra->>'quota_monthly_used')::numeric,0), COALESCE((extra->>'quota_monthly_limit')::numeric,0)`
 
 // accountQuotaIncrementSQLs 按 accountQuotaIncrementSQLIndex 存放账号配额累加语句。省略日或周维度的语句
 // 在 WHERE 中附加 accountQuotaExtraIsObjectCond 与被省略维度的未设置条件，条件不成立时命中 0 行；
@@ -554,7 +555,7 @@ func buildAccountQuotaIncrementSQLs() [4]string {
 	var sqls [4]string
 	for _, daily := range []bool{false, true} {
 		for _, weekly := range []bool{false, true} {
-			set := accountQuotaTotalIncrementExpr
+			set := accountQuotaTotalIncrementExpr + accountQuotaMonthlyIncrementExpr
 			where := "id = $2 AND deleted_at IS NULL"
 			if !daily || !weekly {
 				where += "\n\t\t\tAND " + accountQuotaExtraIsObjectCond
@@ -602,7 +603,8 @@ func incrementUsageBillingAccountQuota(ctx context.Context, tx *sql.Tx, accountI
 	crossedTotal := state.TotalLimit > 0 && state.TotalUsed >= state.TotalLimit && (state.TotalUsed-amount) < state.TotalLimit
 	crossedDaily := state.DailyLimit > 0 && state.DailyUsed >= state.DailyLimit && (state.DailyUsed-amount) < state.DailyLimit
 	crossedWeekly := state.WeeklyLimit > 0 && state.WeeklyUsed >= state.WeeklyLimit && (state.WeeklyUsed-amount) < state.WeeklyLimit
-	if crossedTotal || crossedDaily || crossedWeekly {
+	crossedMonthly := state.MonthlyLimit > 0 && state.MonthlyUsed >= state.MonthlyLimit && state.MonthlyUsed-amount < state.MonthlyLimit
+	if crossedMonthly || crossedTotal || crossedDaily || crossedWeekly {
 		if err := enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventAccountChanged, &accountID, nil, nil); err != nil {
 			logger.LegacyPrintf("repository.usage_billing", "[SchedulerOutbox] enqueue quota exceeded failed: account=%d err=%v", accountID, err)
 			return nil, err
@@ -625,6 +627,7 @@ func execAccountQuotaIncrement(ctx context.Context, tx *sql.Tx, query string, ac
 			&state.TotalUsed, &state.TotalLimit,
 			&state.DailyUsed, &state.DailyLimit,
 			&state.WeeklyUsed, &state.WeeklyLimit,
+			&state.MonthlyUsed, &state.MonthlyLimit,
 		); err != nil {
 			_ = rows.Close()
 			return nil, err

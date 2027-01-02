@@ -1695,6 +1695,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"quota_daily_start",
 		"quota_daily_reset_mode",
 		"quota_daily_reset_hour",
+		"quota_monthly_used", "quota_monthly_start", "quota_monthly_limit",
 		"quota_weekly_limit",
 		"quota_weekly_used",
 		"quota_weekly_start",

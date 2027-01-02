@@ -654,6 +654,13 @@
             color="emerald"
           />
           <UsageProgressBar
+            v-if="quotaMonthlyBar"
+            label="1mo"
+            :utilization="quotaMonthlyBar.utilization"
+            :resets-at="quotaMonthlyBar.resetsAt"
+            color="amber"
+          />
+          <UsageProgressBar
             v-if="quotaTotalBar"
             label="total"
             :utilization="quotaTotalBar.utilization"
@@ -767,6 +774,13 @@
         :utilization="quotaWeeklyBar.utilization"
         :resets-at="quotaWeeklyBar.resetsAt"
         color="emerald"
+      />
+      <UsageProgressBar
+        v-if="quotaMonthlyBar"
+        label="1mo"
+        :utilization="quotaMonthlyBar.utilization"
+        :resets-at="quotaMonthlyBar.resetsAt"
+        color="amber"
       />
       <UsageProgressBar
         v-if="quotaTotalBar"
@@ -1752,6 +1766,7 @@ const hasApiKeyQuota = computed(() => {
   return (
     (props.account.quota_daily_limit ?? 0) > 0 ||
     (props.account.quota_weekly_limit ?? 0) > 0 ||
+    (props.account.quota_monthly_limit ?? 0) > 0 ||
     (props.account.quota_limit ?? 0) > 0
   )
 })
@@ -1766,6 +1781,15 @@ const quotaWeeklyBar = computed((): QuotaBarInfo | null => {
   const limit = props.account.quota_weekly_limit ?? 0
   if (limit <= 0) return null
   return makeQuotaBar(props.account.quota_weekly_used ?? 0, limit, 'quota_weekly_start')
+})
+
+const quotaMonthlyBar = computed((): QuotaBarInfo | null => {
+  const limit = props.account.quota_monthly_limit ?? 0
+  if (limit <= 0) return null
+  return {
+    utilization: ((props.account.quota_monthly_used ?? 0) / limit) * 100,
+    resetsAt: props.account.quota_monthly_reset_at ?? null
+  }
 })
 
 const quotaTotalBar = computed((): QuotaBarInfo | null => {

@@ -2308,6 +2308,23 @@ describe('AccountUsageCell', () => {
     expect(getUsage).not.toHaveBeenCalled()
   })
 
+  it('shows the calendar month reset from the API without guessing a 30-day window', async () => {
+    const reset = '2027-01-01T00:00:00+08:00'
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({
+          platform: 'openai', type: 'apikey', quota_monthly_limit: 40, quota_monthly_used: 10,
+          quota_monthly_reset_at: reset
+        }),
+        todayStats: null, todayStatsLoading: false
+      },
+      global: { stubs: { UsageProgressBar: true, AccountQuotaInfo: true } }
+    })
+    await flushPromises()
+    const bar = wrapper.getComponent({ name: 'UsageProgressBar' })
+    expect(bar.props()).toMatchObject({ label: '1mo', utilization: 25, resetsAt: reset })
+  })
+
   it('Vertex 账号设置了配额上限时显示配额进度条', async () => {
     const wrapper = mount(AccountUsageCell, {
       props: {

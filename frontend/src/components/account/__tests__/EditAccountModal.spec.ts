@@ -1849,6 +1849,31 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('codex_video_read_bridge_enabled')
   })
 
+  it.each([['45.5', 45.5], ['', undefined]])('changes or removes a monthly-only quota (%s)', async (input, expected) => {
+    const account = buildAccount()
+    account.type = 'apikey'
+    account.extra = {
+      quota_monthly_limit: 40, quota_monthly_used: 8, quota_monthly_start: '2026-12-01T00:00:00Z',
+      quota_monthly_reset_at: '2027-01-01T00:00:00Z', quota_reset_timezone: 'UTC'
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const monthly = wrapper.get('[data-quota-dimension="monthly"]')
+    expect(monthly.get<HTMLInputElement>('input').element.value).toBe('40')
+    await monthly.get('input').setValue(input)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const extra = updateAccountMock.mock.calls[0][1].extra
+    expect(extra.quota_monthly_limit).toBe(expected)
+    expect(extra.quota_reset_timezone).toBe(expected ? 'UTC' : undefined)
+    expect(extra.quota_monthly_used).toBe(expected ? 8 : undefined)
+    if (!expected) {
+      expect(extra).not.toHaveProperty('quota_monthly_reset_at')
+      expect(extra).not.toHaveProperty('quota_monthly_start')
+    }
+  })
+
   it('hydrates and submits Codex video_read bridge explicit opt-in for OpenAI API Key accounts', async () => {
     const account = buildAccount()
     account.type = 'apikey'

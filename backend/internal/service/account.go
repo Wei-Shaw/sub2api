@@ -4,6 +4,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/url"
@@ -3171,6 +3172,11 @@ func ComputeQuotaResetAt(extra map[string]any) {
 		tz = time.UTC
 	}
 
+	if parseExtraFloat64(extra["quota_monthly_limit"]) > 0 {
+		extra["quota_monthly_reset_at"] = (&Account{Extra: extra}).NextMonthlyQuotaReset(now).UTC().Format(time.RFC3339)
+	} else {
+		delete(extra, "quota_monthly_reset_at")
+	}
 	// 日配额固定重置时间
 	if mode, _ := extra["quota_daily_reset_mode"].(string); mode == "fixed" {
 		hour := int(parseExtraFloat64(extra["quota_daily_reset_hour"]))
@@ -3259,6 +3265,11 @@ func NormalizeFixedQuotaWindows(extra map[string]any) {
 
 // ValidateQuotaResetConfig 校验配额固定重置时间配置的合法性
 func ValidateQuotaResetConfig(extra map[string]any) error {
+	if v, ok := extra["quota_monthly_limit"]; ok && v != nil {
+		if n, err := strconv.ParseFloat(fmt.Sprint(v), 64); err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+			return errors.New("quota_monthly_limit must be a non-negative amount")
+		}
+	}
 	if extra == nil {
 		return nil
 	}
@@ -3306,7 +3317,7 @@ func ValidateQuotaResetConfig(extra map[string]any) error {
 
 // HasAnyQuotaLimit 检查是否配置了任一维度的配额限制
 func (a *Account) HasAnyQuotaLimit() bool {
-	return a.GetQuotaLimit() > 0 || a.GetQuotaDailyLimit() > 0 || a.GetQuotaWeeklyLimit() > 0
+	return a.GetQuotaMonthlyLimit() > 0 || a.GetQuotaLimit() > 0 || a.GetQuotaDailyLimit() > 0 || a.GetQuotaWeeklyLimit() > 0
 }
 
 // isPeriodExpired 检查指定周期（自 periodStart 起经过 dur）是否已过期
@@ -3337,6 +3348,9 @@ func (a *Account) IsWeeklyQuotaPeriodExpired() bool {
 
 // IsQuotaExceeded 检查 API Key 账号配额是否已超限（任一维度超限即返回 true）
 func (a *Account) IsQuotaExceeded() bool {
+	if limit := a.GetQuotaMonthlyLimit(); limit > 0 && a.MonthlyQuotaUsedAt(time.Now()) >= limit {
+		return true
+	}
 	// 总额度
 	if limit := a.GetQuotaLimit(); limit > 0 && a.GetQuotaUsed() >= limit {
 		return true
