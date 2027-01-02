@@ -67,13 +67,42 @@ func TestPrepareGrokImageEditSourceLimit(t *testing.T) {
 				require.Equal(t, "application/json", outputType)
 				if format == "json" {
 					require.Len(t, gjson.GetBytes(out, "images").Array(), count-1)
+					require.NotEmpty(t, gjson.GetBytes(out, "image.url").String())
 				} else {
 					require.Len(t, gjson.GetBytes(out, "images").Array(), count)
+					require.False(t, gjson.GetBytes(out, "image").Exists())
 				}
-				require.NotEmpty(t, gjson.GetBytes(out, "image.url").String())
 				require.NotEmpty(t, gjson.GetBytes(out, "mask.url").String())
 			})
 		}
+	}
+}
+
+// xAI refuses an edit that carries both "image" and "images".
+func TestPrepareGrokImageEditMultipartSendsOneSourceField(t *testing.T) {
+	for _, test := range []struct {
+		count          int
+		present, unset string
+	}{
+		{1, "image", "images"},
+		{2, "images", "image"},
+	} {
+		t.Run(fmt.Sprintf("%d images", test.count), func(t *testing.T) {
+			var buffer bytes.Buffer
+			writer := multipart.NewWriter(&buffer)
+			for index := range test.count {
+				part, err := writer.CreateFormFile("image[]", fmt.Sprintf("%d.png", index))
+				require.NoError(t, err)
+				_, err = part.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+				require.NoError(t, err)
+			}
+			require.NoError(t, writer.Close())
+
+			out, _, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, buffer.Bytes(), writer.FormDataContentType())
+			require.NoError(t, err)
+			require.True(t, gjson.GetBytes(out, test.present).Exists())
+			require.False(t, gjson.GetBytes(out, test.unset).Exists())
+		})
 	}
 }
 
