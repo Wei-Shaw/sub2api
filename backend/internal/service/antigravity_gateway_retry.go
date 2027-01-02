@@ -874,6 +874,14 @@ func isGoogleProjectConfigError(lowerMsg string) bool {
 	return strings.Contains(lowerMsg, "invalid project resource name")
 }
 
+// isGoogleRegionBlockedError 判断（已提取的小写）错误消息是否为 Google 按出口 IP 判定的地区限制
+// （400 FAILED_PRECONDITION "User location is not supported for the API use."）。
+// 这是账号/出口级的瞬时故障：同一账号同一出口重试仍会失败，换号通常可以成功，
+// 账号本身是健康的，因此只切换账号，不做同账号重试，也不临时封禁。
+func isGoogleRegionBlockedError(lowerMsg string) bool {
+	return strings.Contains(lowerMsg, "user location is not supported")
+}
+
 // googleConfigErrorCooldown 服务端配置类 400 错误的临时封禁时长
 const googleConfigErrorCooldown = 1 * time.Minute
 
