@@ -21,12 +21,12 @@ Sub2API has a built-in payment system that enables user self-service top-up with
 
 | Provider | Payment Methods | Description |
 |----------|----------------|-------------|
-| **EasyPay** | Alipay, WeChat Pay | Third-party aggregation via EasyPay protocol |
+| **EasyPay** | Alipay, WeChat Pay, custom methods | Third-party aggregation via EasyPay protocol |
 | **Alipay (Direct)** | Desktop QR code, mobile Alipay redirect | Direct integration with Alipay Open Platform, returning desktop QR codes and mobile WAP/app launch links |
 | **WeChat Pay (Direct)** | Native QR, H5, MP/JSAPI Pay | Direct integration with WeChat Pay APIv3 with environment-aware routing |
 | **Stripe** | Card, Alipay, WeChat Pay, Link, etc. | International payments, multi-currency support |
 
-> Alipay/WeChat Pay direct and EasyPay can both exist as backend provider instances, but the frontend always exposes only two visible buttons: `Alipay` and `WeChat Pay`. Admins choose exactly one source for each visible method: direct or EasyPay. Direct channels connect to payment APIs directly with lower fees; EasyPay aggregates through third-party platforms with easier setup.
+> Direct and EasyPay instances can coexist. For each built-in button (`Alipay` or `WeChat Pay`), choose either direct or EasyPay as its source. EasyPay instances can also offer custom payment methods. Direct channels connect to payment APIs with lower fees. EasyPay aggregates through third-party platforms for easier setup.
 
 > **EasyPay Provider Recommendations**: Both options below are third-party aggregators compatible with the EasyPay protocol. Pick based on the funding channel and settlement currency you need:
 >
@@ -67,7 +67,7 @@ Configure the following in Admin Dashboard **Settings → Payment Settings**:
 
 ### Frontend Visible Method Routing
 
-The current payment UX keeps the frontend method list unified and does not expose provider brands directly:
+The following rules apply to the built-in Alipay and WeChat Pay buttons. Customers see the same button regardless of the provider.
 
 - **Alipay**: when enabled, this button must be routed to either `Alipay (Direct)` or `EasyPay Alipay`
 - **WeChat Pay**: when enabled, this button must be routed to either `WeChat Pay (Direct)` or `EasyPay WeChat`
@@ -110,7 +110,7 @@ Each provider type requires different credentials. Select the type when adding a
 
 ### EasyPay
 
-Compatible with any payment service that implements the EasyPay protocol.
+The EasyPay gateway must support order queries (`POST /api.php` with `act=order`). After verifying the signature on a payment notification, Sub2API checks the payment status and amount with the same gateway before crediting the balance. Sub2API sends the same parameters in the query string and form body. Redact `key` in both application and proxy logs.
 
 | Parameter | Description | Required |
 |-----------|-------------|----------|
@@ -119,6 +119,14 @@ Compatible with any payment service that implements the EasyPay protocol.
 | **API Base URL** | EasyPay API base address | Yes |
 | **Alipay Channel ID** | Specify Alipay channel (optional) | No |
 | **WeChat Channel ID** | Specify WeChat channel (optional) | No |
+
+#### Custom method example (USDT on BSC)
+
+1. On a dedicated EasyPay instance, go to **Custom EasyPay methods** → **Add method**. Set **Payment type** (stored on the order) to `usdt`. If the gateway accepts `type=usdt`, set **Upstream type** to `usdt` as well. Set **Display name** to `USDT · BSC`.
+2. Under **Supported Payment Types**, select only `USDT · BSC`. Leave both channel IDs blank. Enable and save the instance, then check that the method appears on `/purchase`.
+3. A custom payment method does not change the order currency. If the gateway locks a rate of 8.00 CNY per USDT for an 8.00 CNY charge, the buyer pays 1 USDT. Both the signed notification and the order query response must return `money=8.00` in CNY.
+
+For the [self-hosted Stapleport Collect EPay 0.2.1 example](https://github.com/ZWJKFLC/collect-checkout/blob/main/sub2api/Stapleport_EPay/README.md#sub2api-setup), set `EPAY_MODE=sub2api` and `EPAY_CNY_PER_TOKEN=8.00` on the gateway for the sample rate above. Disable refunds on the instance.
 
 ### Alipay (Direct)
 
