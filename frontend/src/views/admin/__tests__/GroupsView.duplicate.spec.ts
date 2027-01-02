@@ -60,12 +60,11 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => authState
 }))
 
-vi.mock('@/stores/onboarding', () => ({
-  useOnboardingStore: () => ({
-    isCurrentStep: vi.fn(() => false),
-    nextStep: vi.fn()
-  })
+const tour = vi.hoisted(() => ({
+  isCurrentStep: vi.fn((_selector: string) => false),
+  nextStep: vi.fn()
 }))
+vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => tour }))
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
@@ -216,6 +215,33 @@ describe('GroupsView duplicate action', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('keeps the group name on failure and advances once after a successful retry', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    tour.isCurrentStep.mockImplementationOnce(selector => selector === '[data-tour="group-form-submit"]')
+    const create = vi.mocked(adminAPI.groups.create)
+    create.mockRejectedValueOnce(new Error('duplicate')).mockResolvedValueOnce(sourceGroup)
+    await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    const name = wrapper.get<HTMLInputElement>('[data-tour="group-form-name"]')
+    const form = wrapper.get('#create-group-form')
+    await name.setValue('  ')
+    await form.trigger('submit')
+    expect(create).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.groups.nameRequired')
+    await name.setValue('Primary')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(name.element.value).toBe('Primary')
+    expect(tour.nextStep).not.toHaveBeenCalled()
+    await name.setValue('Retry')
+    await Promise.all([form.trigger('submit'), form.trigger('submit')])
+    await flushPromises()
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Retry' }))
+    expect(tour.nextStep).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 
   it('duplicates the selected group, reports success, and refreshes the list', async () => {

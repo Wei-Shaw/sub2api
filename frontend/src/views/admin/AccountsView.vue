@@ -507,6 +507,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
+import { useOnboardingStore } from '@/stores/onboarding'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
@@ -649,6 +650,10 @@ watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[]
 // Batch creation can partially succeed and keep the dialog open for the
 // remaining items, so refresh counts on every successful creation too.
 const handleAccountsCreated = (): void => {
+  const onboardingStore = useOnboardingStore()
+  if (onboardingStore.isCurrentStep('[data-tour="account-form-submit"]')) {
+    void onboardingStore.nextStep(500)
+  }
   void reload()
   void loadProxies()
 }
