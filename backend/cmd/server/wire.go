@@ -149,6 +149,7 @@ func provideCleanup(
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	auditLog *service.AuditLogService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
+	zhipuAutoReset *service.ZhipuQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
 ) func() {
@@ -203,6 +204,7 @@ func provideCleanup(
 		opencodeGoUsage,
 		auditLog,
 		openAIAutoReset,
+		zhipuAutoReset,
 		promptAudit,
 		pluginManager,
 	).Cleanup
@@ -259,6 +261,7 @@ func provideAppLifecycle(
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	auditLog *service.AuditLogService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
+	zhipuAutoReset *service.ZhipuQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
 ) *AppLifecycle {
@@ -290,6 +293,12 @@ func provideAppLifecycle(
 		{"OpenAIQuotaAutoResetService", func() error {
 			if openAIAutoReset != nil {
 				openAIAutoReset.Stop()
+			}
+			return nil
+		}},
+		{"ZhipuQuotaAutoResetService", func() error {
+			if zhipuAutoReset != nil {
+				zhipuAutoReset.Stop()
 			}
 			return nil
 		}},

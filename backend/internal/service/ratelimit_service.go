@@ -177,6 +177,9 @@ func (s *RateLimitService) ApplyAccountSchedulingThreshold(ctx context.Context, 
 		s.applyAnthropicFableSchedulingThreshold(ctx, account, thresholds, now)
 		return false
 	}
+	if decision.Platform == PlatformZhipu && ResolveZhipuAutoResetConfig(account).Enabled && !isZhipuFairUsePaused(account, now) {
+		notifyZhipuAutoResetFromScheduler(account.ID)
+	}
 
 	reason := BuildDetailedAccountSchedulingThresholdReason(AccountSchedulingThresholdReasonInput{
 		Platform:         decision.Platform,
@@ -335,6 +338,16 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	// Team 联动熔断必须先于池模式/自定义错误码/临时不可调度的各类早退；
 	// 同请求内与 fastpath 调用点的重复触发由方法内去重吸收。
 	s.maybeHandleOpenAITeamLinkedError(ctx, account, statusCode, responseBody)
+	if account != nil && account.Platform == PlatformZhipu && isZhipuFairUseErrorBody(responseBody) {
+		if s.accountRepo != nil {
+			if err := s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
+				ZhipuFairUseLimitedAtExtraKey: time.Now().UTC().Format(time.RFC3339),
+			}); err != nil {
+				slog.Warn("zhipu_fair_use_mark_failed", "account_id", account.ID, "error", err)
+			}
+		}
+		NotifyZhipuAutoReset(account.ID)
+	}
 	customErrorCodesEnabled := account.IsCustomErrorCodesEnabled()
 
 	// 池模式默认不标记本地账号状态；但管理员显式配置的临时不可调度规则优先。
@@ -1366,6 +1379,9 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 
 		// 其他平台：没有重置时间，使用可配置的秒级默认回避，避免误伤长时间不可调度。
 		s.apply429FallbackRateLimit(ctx, account, "no_reset_time")
+		if account.IsZhipu() && account.IsCodingPlan() && isZhipuQuotaExhausted429Body(responseBody) {
+			NotifyZhipuAutoResetForceProbe(account.ID)
+		}
 		return
 	}
 

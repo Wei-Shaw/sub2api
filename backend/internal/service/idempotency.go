@@ -86,7 +86,11 @@ type IdempotencyExecuteOptions struct {
 	IdempotencyKey string
 	Payload        any
 	TTL            time.Duration
-	RequireKey     bool
+	// ProcessingTTL bounds how long an abandoned processing claim stays unexpired
+	// before TryReclaim can take it over. When zero, TTL is used for all statuses.
+	// MarkSucceeded and MarkFailedRetryable still persist for TTL.
+	ProcessingTTL time.Duration
+	RequireKey    bool
 	// ExecutionTimeout opts into bounded execution independent of client cancellation,
 	// with lease renewal and a separate short window to persist the final result.
 	ExecutionTimeout time.Duration
@@ -246,9 +250,18 @@ func (c *IdempotencyCoordinator) Execute(
 	if ttl <= 0 {
 		ttl = c.cfg.DefaultTTL
 	}
+	processingTTL := ttl
+	if opts.ProcessingTTL > 0 {
+		processingTTL = opts.ProcessingTTL
+	}
+	processingLockTimeout := c.cfg.ProcessingTimeout
+	if opts.ProcessingTTL > 0 && (processingLockTimeout <= 0 || processingLockTimeout > processingTTL) {
+		processingLockTimeout = processingTTL
+	}
 	now := time.Now()
 	expiresAt := now.Add(ttl)
-	lockedUntil := now.Add(c.cfg.ProcessingTimeout)
+	processingExpiresAt := now.Add(processingTTL)
+	lockedUntil := now.Add(processingLockTimeout)
 	keyHash := HashIdempotencyKey(key)
 
 	record := &IdempotencyRecord{
@@ -257,7 +270,7 @@ func (c *IdempotencyCoordinator) Execute(
 		RequestFingerprint: fingerprint,
 		Status:             IdempotencyStatusProcessing,
 		LockedUntil:        &lockedUntil,
-		ExpiresAt:          expiresAt,
+		ExpiresAt:          processingExpiresAt,
 	}
 
 	owner, err := c.repo.CreateProcessing(ctx, record)
@@ -297,7 +310,7 @@ func (c *IdempotencyCoordinator) Execute(
 		}
 		reclaimedByExpired := false
 		if !existing.ExpiresAt.After(now) {
-			taken, reclaimErr := c.repo.TryReclaim(ctx, existing.ID, existing.Status, now, lockedUntil, expiresAt)
+			taken, reclaimErr := c.repo.TryReclaim(ctx, existing.ID, existing.Status, now, lockedUntil, processingExpiresAt)
 			if reclaimErr != nil {
 				RecordIdempotencyStoreUnavailable(opts.Route, opts.Scope, "try_reclaim_expired_error")
 				logIdempotencyAudit(opts.Route, opts.Scope, keyHash, existing.Status+"->store_unavailable", false, map[string]string{
@@ -362,7 +375,7 @@ func (c *IdempotencyCoordinator) Execute(
 					logIdempotencyAudit(opts.Route, opts.Scope, keyHash, "failed_retryable->retry_backoff_conflict", false, nil)
 					return nil, c.conflictWithRetryAfter(ErrIdempotencyRetryBackoff, existing.LockedUntil, now)
 				}
-				taken, reclaimErr := c.repo.TryReclaim(ctx, existing.ID, IdempotencyStatusFailedRetryable, now, lockedUntil, expiresAt)
+				taken, reclaimErr := c.repo.TryReclaim(ctx, existing.ID, IdempotencyStatusFailedRetryable, now, lockedUntil, processingExpiresAt)
 				if reclaimErr != nil {
 					RecordIdempotencyStoreUnavailable(opts.Route, opts.Scope, "try_reclaim_error")
 					logIdempotencyAudit(opts.Route, opts.Scope, keyHash, "failed_retryable->store_unavailable", false, map[string]string{
@@ -401,7 +414,7 @@ func (c *IdempotencyCoordinator) Execute(
 	}
 
 	if opts.ExecutionTimeout > 0 {
-		stopRenewal := c.renewProcessingLease(ctx, record, ttl)
+		stopRenewal := c.renewProcessingLease(ctx, record, processingTTL)
 		defer stopRenewal()
 	}
 
@@ -465,6 +478,9 @@ func (c *IdempotencyCoordinator) renewProcessingLease(ctx context.Context, recor
 	lease := c.cfg.ProcessingTimeout
 	if lease <= 0 {
 		lease = DefaultIdempotencyConfig().ProcessingTimeout
+	}
+	if ttl > 0 && lease > ttl {
+		lease = ttl
 	}
 	interval := min(lease/3, ttl/3)
 	if interval < time.Millisecond {

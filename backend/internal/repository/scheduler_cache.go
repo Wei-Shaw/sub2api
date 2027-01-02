@@ -1766,6 +1766,26 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.OpenAIAutoResetCredit5hDisabledExtraKey,
 		service.OpenAIAutoResetCredit7dDisabledExtraKey,
 		service.OpenAIAutoResetCreditStateExtraKey,
+		// Zhipu Coding Plan scheduling threshold and automatic reset card projection.
+		// Candidate filtering evaluates pause thresholds on this projection; keeping
+		// quota windows and auto-reset config/state allows accounts with matching
+		// cards to continue scheduling between the pause and auto-reset thresholds.
+		"zhipu_5h_used_percent",
+		"zhipu_5h_reset_at",
+		"zhipu_weekly_used_percent",
+		"zhipu_weekly_reset_at",
+		"zhipu_week_reset_count",
+		"zhipu_5h_reset_count",
+		"zhipu_week_reset_expire_at",
+		"zhipu_5h_reset_expire_at",
+		"zhipu_reset_cards_updated_at",
+		service.ZhipuAutoResetEnabledExtraKey,
+		service.ZhipuAutoReset5hThresholdExtraKey,
+		service.ZhipuAutoReset7dThresholdExtraKey,
+		service.ZhipuAutoReset5hDisabledExtraKey,
+		service.ZhipuAutoReset7dDisabledExtraKey,
+		service.ZhipuAutoResetStateExtraKey,
+		service.ZhipuFairUseLimitedAtExtraKey,
 		"model_rate_limits",
 		service.UpstreamBillingProbeExtraKey,
 		service.GrokMediaEligibleExtraKey,

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -76,6 +77,13 @@ type CNProviderQuotaService struct {
 	httpUpstream HTTPUpstream
 	cfg          *config.Config
 	flight       singleflight.Group
+
+	// zhipuResetRecoverer restores account runtime state after consuming a Zhipu reset card.
+	zhipuResetRecoverer ZhipuResetAccountRecoverer
+	// zhipuResetUseLocks serializes reset card redemptions per account across manual and auto callers.
+	zhipuResetUseMu      sync.Mutex
+	zhipuResetUseLocks   map[int64]*zhipuResetUseAccountLock
+	zhipuLastResetStatus map[int64]*zhipuResetPostStatus
 }
 
 // NewCNProviderQuotaService 构造 Coding Plan 额度探测服务。
@@ -113,6 +121,9 @@ func (s *CNProviderQuotaService) QueryUsageForAccount(ctx context.Context, accou
 		return nil, err
 	}
 	key := "cn_quota:" + strconv.FormatInt(account.ID, 10)
+	if account.GetCodingPlanProvider() == PlatformZhipu {
+		key += ":" + strconv.FormatUint(s.zhipuRedemptionGeneration(account.ID), 10)
+	}
 	resultCh := s.flight.DoChan(key, func() (any, error) {
 		probeCtx, cancel := context.WithTimeout(context.Background(), cnQuotaUpstreamTimeout+5*time.Second)
 		defer cancel()
@@ -208,6 +219,10 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	// 探测与真实转发保持同一套账号级请求头覆写，避免探测通过但转发失败。
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
+	var startGen uint64
+	if provider == PlatformZhipu {
+		startGen = s.zhipuRedemptionGeneration(account.ID)
+	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, maxInt(account.Concurrency, 1))
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "upstream request failed: %v", err)
@@ -284,12 +299,21 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	result.CredentialValid = true
 
 	updates := cnQuotaExtraUpdates(provider, tiers, now)
+	if provider == PlatformZhipu {
+		updates[cnExtraKey(PlatformZhipu, zhipuExtraSuffixResetCardsRefreshPending)] = false
+	}
 	// 只对 5h/weekly/monthly 三档通吃的供应商清理缺席窗口；Command Code 与
 	// Cline 走各自的取舍（抓取失败时保留月度），不在这里处理。
 	if provider == PlatformKimi || provider == PlatformZhipu || provider == PlatformMiniMax || provider == PlatformOpenCodeGo {
 		clearAbsentCNQuotaWindows(provider, tiers, updates)
 	}
-	if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
+	if provider == PlatformZhipu {
+		if persisted, _, err := s.persistZhipuExtraIfGenerationUnchanged(ctx, account.ID, startGen, updates, true, now); err != nil {
+			slog.Warn("cn_quota_persist_failed", "account_id", account.ID, "provider", provider, "error", err)
+		} else if persisted {
+			result.Persisted = true
+		}
+	} else if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
 		slog.Warn("cn_quota_persist_failed", "account_id", account.ID, "provider", provider, "error", err)
 	} else {
 		result.Persisted = true

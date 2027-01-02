@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -153,4 +155,46 @@ func TestAllCNBalancesBelowThreshold(t *testing.T) {
 	require.True(t, allCNBalancesBelowThreshold(singleLow, 5.0))
 	singleOK := &CNProviderBalanceResult{Balance: 10.0, Currency: "CNY"}
 	require.False(t, allCNBalancesBelowThreshold(singleOK, 5.0))
+}
+
+type fakeCNQuotaProberWithResetCards struct {
+	mu      sync.Mutex
+	probed  []int64
+	listed  []int64
+	listErr map[int64]error
+}
+
+func (f *fakeCNQuotaProberWithResetCards) QueryUsage(_ context.Context, accountID int64) (*CNProviderQuotaProbeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.probed = append(f.probed, accountID)
+	return &CNProviderQuotaProbeResult{Success: true, Persisted: true}, nil
+}
+
+func (f *fakeCNQuotaProberWithResetCards) ListZhipuResetCards(_ context.Context, accountID int64) (*ZhipuResetCards, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listed = append(f.listed, accountID)
+	if err := f.listErr[accountID]; err != nil {
+		return nil, err
+	}
+	return &ZhipuResetCards{WeekCards: []ZhipuResetCard{}, FiveHourCards: []ZhipuResetCard{}}, nil
+}
+
+func TestCNProviderBalanceCheckProbeQuotaRefreshesZhipuResetCards(t *testing.T) {
+	prober := &fakeCNQuotaProberWithResetCards{
+		listErr: map[int64]error{
+			11: infraerrors.BadRequest(ZhipuResetErrRegionUnsupported, "unsupported region"),
+			12: infraerrors.New(http.StatusBadGateway, ZhipuResetErrUpstream, "temporary upstream error"),
+		},
+	}
+	svc := &CNProviderBalanceCheckService{quotaService: prober}
+
+	svc.probeQuota(context.Background(), 10, PlatformZhipu)
+	svc.probeQuota(context.Background(), 11, PlatformZhipu)
+	svc.probeQuota(context.Background(), 12, PlatformZhipu)
+	svc.probeQuota(context.Background(), 20, PlatformKimi)
+
+	require.Equal(t, []int64{10, 11, 12, 20}, prober.probed)
+	require.Equal(t, []int64{10, 11, 12}, prober.listed)
 }

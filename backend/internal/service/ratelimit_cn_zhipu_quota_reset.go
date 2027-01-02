@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 // zhipuQuotaResetPattern 匹配智谱 Coding Plan 额度耗尽 429 文案中的重置时刻。
@@ -39,6 +41,24 @@ func parseZhipuQuotaResetTime(responseBody []byte, now time.Time) *time.Time {
 		return nil
 	}
 	return &resetAt
+}
+
+// isZhipuQuotaExhausted429Body reports whether a Zhipu 429 response carries a
+// quota-exhaustion error code (1308 5h limit or 1310 weekly/monthly limit).
+// Transient frequency/overload codes (1302/1305) and fair-use pauses (1313) return false.
+func isZhipuQuotaExhausted429Body(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	switch extractUpstreamErrorCode(body) {
+	case "1308", "1310":
+		return true
+	}
+	switch strings.TrimSpace(gjson.GetBytes(body, "code").String()) {
+	case "1308", "1310":
+		return true
+	}
+	return false
 }
 
 // cooldownZhipuQuotaToStatedReset 把智谱 Coding Plan 账号冷却到 429 文案声明的
