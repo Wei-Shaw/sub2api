@@ -619,36 +619,47 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			}
 
 		case "tool_use":
+			origID, idSig := DecodeToolUseIDSignature(block.ID)
 			// 存储 id -> name 映射
 			if block.ID != "" && block.Name != "" {
 				toolIDToName[block.ID] = block.Name
+			}
+			if origID != "" && block.Name != "" {
+				toolIDToName[origID] = block.Name
 			}
 
 			part := GeminiPart{
 				FunctionCall: &GeminiFunctionCall{
 					Name: block.Name,
 					Args: block.Input,
-					ID:   block.ID,
+					ID:   origID,
 				},
 			}
 			// tool_use 的 signature 处理：
 			// - Claude 模型（allowDummyThought=false）：必须是上游返回的真实 signature（dummy 视为缺失）
 			// - Gemini 模型（allowDummyThought=true）：优先透传真实 signature，缺失时使用 dummy signature
-			if block.Signature != "" && (allowDummyThought || block.Signature != DummyThoughtSignature) {
-				part.ThoughtSignature = block.Signature
+			sig := block.Signature
+			if sig == "" {
+				sig = idSig
+			}
+			if sig != "" && (allowDummyThought || sig != DummyThoughtSignature) {
+				part.ThoughtSignature = sig
 			} else if allowDummyThought {
 				part.ThoughtSignature = DummyThoughtSignature
 			}
 			parts = append(parts, part)
 
 		case "tool_result":
+			origToolUseID, _ := DecodeToolUseIDSignature(block.ToolUseID)
 			// 获取函数名
 			funcName := block.Name
 			if funcName == "" {
 				if name, ok := toolIDToName[block.ToolUseID]; ok {
 					funcName = name
+				} else if name, ok := toolIDToName[origToolUseID]; ok {
+					funcName = name
 				} else {
-					funcName = block.ToolUseID
+					funcName = origToolUseID
 				}
 			}
 
@@ -658,7 +669,7 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			response := &GeminiFunctionResponse{
 				Name:     funcName,
 				Response: map[string]any{"result": resultContent},
-				ID:       block.ToolUseID,
+				ID:       origToolUseID,
 			}
 			media := extractToolResultInlineParts(block.Content)
 			if multimodalToolResults {

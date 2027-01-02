@@ -1611,13 +1611,15 @@ func FilterSignatureSensitiveBlocksForRetry(body []byte, mappedModel string) []b
 //   - 对 5.5 模型，只要历史中有无效 thinking，就移除所有 thinking/redacted_thinking，
 //     避免留下不连续的签名历史
 func filterThinkingBlocksInternal(body []byte, alwaysThinking bool) []byte {
-	// Fast path: if body doesn't contain "thinking", skip parsing
-	if !bytes.Contains(body, []byte(`"type":"thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type": "thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type":"redacted_thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type": "redacted_thinking"`)) &&
-		!bytes.Contains(body, []byte(`"thinking":`)) &&
-		!bytes.Contains(body, []byte(`"thinking" :`)) {
+	// Fast path: if body contains neither thinking markers nor a tool_use signature, skip parsing
+	hasThinkingMarker := bytes.Contains(body, []byte(`"type":"thinking"`)) ||
+		bytes.Contains(body, []byte(`"type": "thinking"`)) ||
+		bytes.Contains(body, []byte(`"type":"redacted_thinking"`)) ||
+		bytes.Contains(body, []byte(`"type": "redacted_thinking"`)) ||
+		bytes.Contains(body, []byte(`"thinking":`)) ||
+		bytes.Contains(body, []byte(`"thinking" :`))
+	hasToolUseSignature := bytes.Contains(body, []byte(`"tool_use"`)) && bytes.Contains(body, []byte(`"signature"`))
+	if !hasThinkingMarker && !hasToolUseSignature {
 		return body
 	}
 	// Signed thinking history and top-level thinking config defeat the substring
@@ -1692,6 +1694,7 @@ func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decid
 			}
 			var blockType, data, signature gjson.Result
 			hasThinking := false
+			hasSignature := false
 			block.ForEach(func(key, value gjson.Result) bool {
 				switch key.String() {
 				case "type":
@@ -1700,6 +1703,7 @@ func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decid
 					data = value
 				case "signature":
 					signature = value
+					hasSignature = true
 				case "thinking":
 					hasThinking = true
 				}
@@ -1719,6 +1723,8 @@ func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decid
 						return true
 					}
 				}
+				needs = true
+			case typ == "tool_use" && hasSignature:
 				needs = true
 			case typ == "" && hasThinking:
 				needs = true
@@ -1749,7 +1755,8 @@ func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
 		return body
 	}
 
-	filtered := false
+	filteredThinking := false
+	filteredToolSig := false
 	for _, msg := range messages {
 		msgMap, ok := msg.(map[string]any)
 		if !ok {
@@ -1790,15 +1797,23 @@ func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
 						continue
 					}
 				}
-				filtered = true
+				filteredThinking = true
 				filteredThisMessage = true
 				continue
+			}
+
+			if blockType == "tool_use" {
+				if _, hasSig := blockMap["signature"]; hasSig {
+					delete(blockMap, "signature")
+					filteredToolSig = true
+					filteredThisMessage = true
+				}
 			}
 
 			// Handle blocks without type discriminator but with "thinking" key
 			if blockType == "" {
 				if _, hasThinking := blockMap["thinking"]; hasThinking {
-					filtered = true
+					filteredThinking = true
 					filteredThisMessage = true
 					continue
 				}
@@ -1812,10 +1827,10 @@ func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
 		}
 	}
 
-	if !filtered {
+	if !filteredThinking && !filteredToolSig {
 		return body
 	}
-	if alwaysThinking {
+	if alwaysThinking && filteredThinking {
 		for _, msg := range messages {
 			msgMap, ok := msg.(map[string]any)
 			if !ok {
